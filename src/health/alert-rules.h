@@ -16,6 +16,9 @@ typedef void (*alert_rules_show_t)(struct sql_alert_instance_v2_entry *entry, ST
 // The alert rules of alerts.d, which src/crates/netdata-alerts runs on their own thread. The alerts of health.d are not
 // involved: the two kinds only MUST NOT share a name.
 
+// Their numbers begin here, and those of the alerts of health.d stay below. Both are in the tables for Netdata Cloud.
+#define ALERT_RULES_FIRST_NUMBER (1U << 31)
+
 #ifdef ENABLE_HEALTH_RUST
 
 void alert_rules_main(void *ptr);

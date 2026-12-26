@@ -190,6 +190,10 @@ static bool same_double(NETDATA_DOUBLE a, NETDATA_DOUBLE b) {
 // ids
 
 static uint32_t alert_number(uint32_t id) {
+    // from an Agent that went on with the numbers of the alerts of alerts.d
+    if(id > ALERT_RULES_FIRST_NUMBER)
+        return NUMBERS_PER_NODE / 100 + (id - ALERT_RULES_FIRST_NUMBER);
+
     if(!trace.has_first_alert) {
         trace.has_first_alert = true;
         trace.first_alert = id;
@@ -1450,6 +1454,13 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "node") == 0)
         play_node(step);
 
+    else if(strcmp(what, "online") == 0) {
+        RRDHOST *host = trace.node[find_node(member_text(step, "node", NULL))].host;
+        if(member_int(step, "on", 1))
+            rrdhost_flag_set(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
+        else
+            rrdhost_flag_clear(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
+    }
     else if(strcmp(what, "labels") == 0)
         play_host_labels(step);
 

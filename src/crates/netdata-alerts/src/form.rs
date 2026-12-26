@@ -17,6 +17,9 @@ pub(crate) type Fields = Map<String, Value>;
 pub(crate) const FILE: &str = "file";
 const EXCEPTIONS: &str = "exceptions";
 
+/// The largest form in bytes. Nobody else can change an alert while one is read.
+const LARGEST: usize = 256 * 1024;
+
 /// What the user sent for an alert, understood.
 pub(crate) struct Edit {
     /// Without the empty fields.
@@ -30,6 +33,9 @@ pub(crate) struct Edit {
 
 impl Edit {
     pub(crate) fn read(name: &str, json: &str, options: EngineOptions) -> Result<Self, String> {
+        if json.len() > LARGEST {
+            return Err(format!("the form is larger than {} KB", LARGEST / 1024));
+        }
         let mut form: Fields =
             serde_json::from_str(json).map_err(|error| format!("the JSON is wrong: {error}"))?;
         // The page puts the name of a new alert in here too.
@@ -165,6 +171,12 @@ fn is_same(one: Option<&Value>, other: Option<&Value>) -> bool {
     one == other || (number(one).is_some() && number(one) == number(other))
 }
 
+fn is_upward(limit: &Fields) -> Option<bool> {
+    let is = limit.get("is")?.as_str()?;
+    let named = Comparison::NAMES.into_iter().find(|named| named.0 == is);
+    named.map(|named| named.1.upward())
+}
+
 /// Removes the fields that the file has with the same value.
 fn keep_changes(fields: &mut Fields, file: &Fields) -> Result<(), String> {
     for level in RAISED.map(|level| level.name()) {
@@ -173,24 +185,26 @@ fn keep_changes(fields: &mut Fields, file: &Fields) -> Result<(), String> {
         else {
             continue;
         };
-        // Another comparison has nothing of the old one.
-        if own.get("is") != known.get("is") {
+        if own.get("is").is_some_and(|is| is == "off") {
             continue;
         }
         for (field, instead) in [
             ("clear", "Set it to the limit, and the level ends at once"),
             ("when", "Give one that is always true"),
         ] {
-            if known.contains_key(field) && !own.contains_key(field) {
+            // A limit in the other direction does not take the old value.
+            let is_kept = field != "clear" || is_upward(own) == is_upward(known);
+            if known.contains_key(field) && !own.contains_key(field) && is_kept {
                 return Err(format!(
                     "{level}: the file has the field {field}, which cannot be empty here. {instead}"
                 ));
             }
-            if is_same(own.get(field), known.get(field)) {
+            // Another comparison has all values itself.
+            if own.get("is") == known.get("is") && is_same(own.get(field), known.get(field)) {
                 own.remove(field);
             }
         }
-        if is_same(own.get("limit"), known.get("limit")) {
+        if own.get("is") == known.get("is") && is_same(own.get("limit"), known.get("limit")) {
             own.remove("is");
             own.remove("limit");
         }
@@ -224,7 +238,12 @@ fn to_words(mut fields: Fields) -> Result<Fields, String> {
                 let missing = || format!("{level}: the limit is missing");
                 limit.insert(is, value.ok_or_else(missing)?);
             }
-            _ => {}
+            None if value.is_none() => {}
+            _ => {
+                return Err(format!(
+                    "{level}: say what the value is, for example \"above\", because there is a limit"
+                ));
+            }
         }
     }
     if let Some(Value::Object(no_data)) = fields.get_mut("no_data")
@@ -638,6 +657,25 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_field_is_refused_with_another_comparison_too() {
+        for (is, emptied, is_refused) in [
+            ("at_least", "clear", true),
+            ("at_least", "when", true),
+            ("below", "clear", false),
+            ("below", "when", true),
+            ("off", "clear", false),
+        ] {
+            let mut form = sent(RULE, &[("/warning/is", json!(is))]);
+            form["warning"][emptied] = Value::Null;
+            if is == "below" && emptied == "when" {
+                form["warning"]["clear"] = json!(95);
+            }
+            let result = read(&form).map(|_| ());
+            assert_eq!(result.is_err(), is_refused, "{is} {emptied} {result:?}");
+        }
+    }
+
+    #[test]
     fn exceptions_have_only_what_is_filled_in() {
         let mut form = sent(RULE, &[]);
         form["exceptions"] = json!([{
@@ -706,6 +744,10 @@ overrides:
             (
                 json!({"warning": {"is": "above"}}),
                 "warning: the limit is missing",
+            ),
+            (
+                json!({"exceptions": [{"labels": {"a": "1"}, "critical": {"limit": 40}}]}),
+                "critical: say what the value is",
             ),
             (
                 json!({"exceptions": [{"for": "5m"}]}),

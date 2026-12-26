@@ -98,7 +98,11 @@ impl Trial {
     /// `spent` is the part of the allowed time that is over.
     pub(crate) fn run(mut self, data: &impl Data, now_ms: i64, spent: impl Fn() -> f64) -> String {
         let every_ms = self.every_ms;
-        let last_ms = now_ms.div_euclid(every_ms) * every_ms;
+        // A rule that runs less often than this looks back is only tried now.
+        let last_ms = match every_ms > LONGEST_MS {
+            true => now_ms,
+            false => now_ms.div_euclid(every_ms) * every_ms,
+        };
         let mut told = (Vec::new(), Vec::new());
         let mut go = |time_ms: i64| {
             let shared = Shared {
@@ -111,14 +115,14 @@ impl Trial {
             }
         };
         let first_ms = last_ms - LONGEST_MS;
-        for part in 0..PROBES {
+        for part in (0..PROBES).take_while(|_| spent() < 1.0) {
             // An error comes again in the last run, which tells it.
             _ = data.rows(&self.query, first_ms + LONGEST_MS / PROBES * part);
         }
         // Other queries of the rule can need as long again.
         let part = 2.0 * spent().max(1e-9) / PROBES as f64;
         let possible = ((1.0 - spent()).max(0.0) / part) as i64;
-        let begin_ms = first_ms.max(last_ms - possible.saturating_mul(every_ms));
+        let begin_ms = last_ms - possible.min(LONGEST_MS / every_ms) * every_ms;
         let mut end_ms = begin_ms;
         go(end_ms);
         while end_ms < last_ms && spent() < 1.0 {
@@ -165,7 +169,11 @@ impl Trial {
             text += "The queries are too slow, so the test ended early.\n";
         }
         for one in changed.iter().rev().take(MOST) {
-            let end = one.to_ms.map_or("now".into(), minute);
+            let end = match one.to_ms {
+                Some(end_ms) => minute(end_ms),
+                None if end_ms == last_ms => "now".into(),
+                None => format!("after {}", minute(end_ms)),
+            };
             let hidden = |name: &str| matches!(name, "alertname" | "netdata_host_id");
             let labels = one.labels.iter().filter(|(name, _)| !hidden(name));
             let labels: Vec<_> = labels
@@ -252,6 +260,21 @@ mod tests {
         );
         let text = trial(10).run(&Disk, NOW_MS, || 0.0);
         assert!(text.contains("change: raised 1 time."), "{text}");
+    }
+
+    #[test]
+    fn the_times_are_those_of_the_rule() {
+        for (every_ms, begin) in [
+            (11 * 60_000, "2027-01-08 07:56"),
+            (7 * 24 * HOUR_MS, "2027-01-07 00:00"),
+            (30 * 24 * HOUR_MS, "2027-01-15 08:00"),
+            (i64::MAX / 2, "2027-01-15 08:00"),
+        ] {
+            let mut trial = trial(80);
+            trial.every_ms = every_ms;
+            let text = trial.run(&Disk, NOW_MS, || 0.0);
+            assert!(text.contains(&format!("From {begin}")), "{text}");
+        }
     }
 
     #[test]

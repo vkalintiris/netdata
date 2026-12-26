@@ -88,6 +88,8 @@ pub(crate) enum Command<'a> {
     Remove,
     Enable,
     Disable,
+    /// Whether the alert is on, as the answer to a change says it.
+    State,
     /// The same as [`Command::Change`], as a text for a file.
     ToFile(&'a str),
 }
@@ -380,6 +382,10 @@ impl Config {
 
     fn done(&mut self, name: &str) -> Answer {
         self.version += 1;
+        self.state(name)
+    }
+
+    fn state(&self, name: &str) -> Answer {
         match (self.is_on(name), self.off.contains(name)) {
             (true, _) => (
                 DONE,
@@ -401,6 +407,10 @@ impl Config {
         let edit = self.edits.get(name);
         let own_rule = edit.filter(|edit| edit.rule.is_some());
         if let Command::Change { json, is_new } = *command {
+            if !is_new && edit.is_some() {
+                // At a reload the Agent repeats what it stored. A person can have changed it since it was read there.
+                return self.state(name);
+            }
             let edit = self.read(name, json).and_then(|edit| {
                 if is_new {
                     self.check(name, &edit)?;
@@ -471,6 +481,7 @@ impl Config {
                     false => (DONE, "The alert is enabled.".into()),
                 }
             }
+            Command::State => self.state(name),
             Command::Change { .. } | Command::ToFile(_) => unreachable!("they are done above"),
         }
     }

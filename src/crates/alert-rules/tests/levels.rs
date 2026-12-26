@@ -915,6 +915,23 @@ fn an_override_that_makes_no_sense_is_reported() {
 }
 
 #[test]
+fn a_level_that_does_not_fit_is_all_that_is_passed_over() {
+    let change =
+        "{alert: disk, warning: {above: 70}, critical: {above: 97}, enabled: false, for: 1m}";
+    let story = Story::new(&format!("{RULE}overrides: [{change}]\n"));
+    assert_eq!(story.engine.override_problems().len(), 1);
+    let rules = file::parse(&text(RULE), Default::default()).expect("a correct file");
+    let rule = &rules.groups[0].rules[0];
+    let changes = text(&format!("{RULE}overrides: [{change}]\n"));
+    let changes = file::parse(&changes, Default::default()).expect("a correct file");
+    let (settings, problem) = changes.overrides[0].apply(rule, &rule.settings);
+    assert!(problem.is_some_and(|problem| problem.starts_with("warning: ")));
+    let limits = settings.limits.map(|limit| limit.map(|limit| limit.limit));
+    assert_eq!(limits, [Some(90.0), Some(97.0)]);
+    assert!(!settings.enabled && settings.hold_ms == MINUTE * 1000);
+}
+
+#[test]
 fn below_works_like_above() {
     let rule = "
       - alert: free

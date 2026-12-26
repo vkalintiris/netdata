@@ -773,6 +773,8 @@ _Static_assert((int)NETDATA_ALERTS_CLOUD_STATUS_REMOVED == (int)RRDCALC_STATUS_R
                (int)NETDATA_ALERTS_CLOUD_STATUS_WARNING == (int)RRDCALC_STATUS_WARNING &&
                (int)NETDATA_ALERTS_CLOUD_STATUS_CRITICAL == (int)RRDCALC_STATUS_CRITICAL, "both are stored");
 
+_Static_assert(NETDATA_ALERTS_FIRST_ALARM == ALERT_RULES_FIRST_NUMBER, "both number the same tables");
+
 void nd_alerts_tell_cloud(const netdata_alerts_cloud_entry_t *e) {
     RRDHOST *host = pin_node(e->node);
     if(!host)
@@ -795,7 +797,7 @@ bool nd_alerts_is_cloud_listening(netdata_alerts_bytes_t node) {
         return false;
 
     struct aclk_sync_cfg_t *config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    bool listens = config && aclk_alert_streaming_enabled(config) &&
+    bool listens = config && aclk_alert_streaming_enabled(config) && !rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED) &&
                    aclk_alert_snapshot_state_get(config) == ACLK_ALERT_SNAPSHOT_IDLE;
     rrdhost_pin_release(host);
     return listens;
@@ -972,6 +974,13 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
             return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "alerts do not have this command");
     }
 
+    if(command == NETDATA_ALERTS_COMMAND_CHANGE) {
+        // else the change is in use, but DynCfg cannot store it
+        CLEAN_CHAR_P *whole_id = dyncfg_id_of(alert), *file = dyncfg_escape_id_for_filename(whole_id);
+        if(strlen(file) + strlen(".dyncfg") > NAME_MAX)
+            return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "the name of the alert is too long");
+    }
+
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
     int status = cmd == DYNCFG_CMD_TEST ? try_change(name, json, answer)
                                         : netdata_alerts_configure(command, name, json, write_text, answer);
@@ -979,8 +988,12 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
         // the next run takes it into use
         if(cmd != DYNCFG_CMD_TEST && DYNCFG_RESP_SUCCESS(status))
             __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
-        if(cmd == DYNCFG_CMD_ADD && DYNCFG_RESP_SUCCESS(status))
+        if(cmd == DYNCFG_CMD_ADD && DYNCFG_RESP_SUCCESS(status)) {
             list_alert(alert, source, DYNCFG_SOURCE_TYPE_DYNCFG);
+            // DynCfg has switched it off meanwhile, when the user wants that for this one or for all
+            buffer_flush(answer);
+            status = netdata_alerts_configure(NETDATA_ALERTS_COMMAND_STATE, name, json, write_text, answer);
+        }
         if((cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE) && DYNCFG_RESP_SUCCESS(status))
             dyncfg_status(localhost, id, status == DYNCFG_RESP_ACCEPTED_DISABLED ? DYNCFG_STATUS_DISABLED : DYNCFG_STATUS_RUNNING);
         return dyncfg_default_response(result, status, buffer_tostring(answer));
@@ -1033,6 +1046,9 @@ void nd_alerts_unlist(netdata_alerts_bytes_t name) {
 // files
 
 char *alert_rules_load_and_tell(void) {
+    if(!health_plugin_enabled())
+        return strdupz("The alerts are disabled in netdata.conf.");
+
     CLEAN_BUFFER *text = buffer_create(0, NULL);
     problems = text;
     alert_rules_load();
@@ -1051,7 +1067,7 @@ void alert_rules_load(void) {
         .user = bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
         .retention_ms = (int64_t)health_globals.config.health_log_retention_s * MSEC_PER_SEC,
         // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
-        .first_number = (1U << 31) | (os_random32() >> 2),
+        .first_number = ALERT_RULES_FIRST_NUMBER | (os_random32() >> 2),
         .default_recipient = bytes_of(string2str(health_globals.config.default_recipient)),
     };
     const char *stock_directory =

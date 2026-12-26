@@ -136,6 +136,7 @@ impl<'a> Reader<'a> {
 
     fn map(&mut self, depth: usize) -> Result<Vec<Entry>, Problem> {
         let mut entries: Vec<Entry> = Vec::new();
+        let mut lines: HashMap<String, usize> = HashMap::new();
         let mut merged = Vec::new();
         loop {
             let (event, span) = self.event()?;
@@ -156,8 +157,7 @@ impl<'a> Reader<'a> {
                 merged.push(value);
                 continue;
             }
-            if let Some(first) = entries.iter().find(|entry| entry.key == name) {
-                let line = first.position.line;
+            if let Some(line) = lines.insert(name.clone(), key.position.line) {
                 let message = format!("the key \"{name}\" is already on line {line}");
                 return Err(problem(key.position, message));
             }
@@ -168,25 +168,30 @@ impl<'a> Reader<'a> {
             });
         }
         for node in merged {
-            merge(&mut entries, node)?;
+            merge(&mut entries, &mut lines, node)?;
         }
         Ok(entries)
     }
 }
 
 /// `<<: *name`: the keys that the map does not have itself. Of several maps the first one with a key counts.
-fn merge(entries: &mut Vec<Entry>, node: Node) -> Result<(), Problem> {
+fn merge(
+    entries: &mut Vec<Entry>,
+    lines: &mut HashMap<String, usize>,
+    node: Node,
+) -> Result<(), Problem> {
     match node.value {
         Value::Map(more) => {
             for entry in more {
-                if entries.iter().all(|known| known.key != entry.key) {
+                if !lines.contains_key(&entry.key) {
+                    lines.insert(entry.key.clone(), entry.position.line);
                     entries.push(entry);
                 }
             }
             Ok(())
         }
         Value::List(nodes) => nodes.into_iter().try_for_each(|node| match node.value {
-            Value::Map(_) => merge(entries, node),
+            Value::Map(_) => merge(entries, lines, node),
             _ => Err(problem(node.position, "only a map can be merged")),
         }),
         _ => Err(problem(node.position, "only a map can be merged")),

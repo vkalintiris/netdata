@@ -14,12 +14,13 @@ use crate::{
     interface::{self as c, CloudStatus as Status, DbResult},
     log::no_tag,
     nodes::Nodes,
+    place::Place,
     published::{One, Published},
     readers,
     store::Store,
     transition::{Origin, Transition},
 };
-use netdata_alert_rules::settings::Level;
+use netdata_alert_rules::{query::Labels, settings::Level};
 use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
@@ -49,11 +50,22 @@ struct Key {
     chart: String,
 }
 
+impl Key {
+    fn of(place: &Place, labels: &Labels) -> Self {
+        Self {
+            node: Uuid::parse_str(&place.node).unwrap_or_default(),
+            name: text_of(labels, "alertname").into(),
+            chart: place.chart.clone(),
+        }
+    }
+}
+
 /// The last entry of an alert in the tables.
 struct Row {
     /// `health_log_id`.
     id: i64,
-    alert: u32,
+    /// `alarm_id`: the number of the row for older Agents and for Cloud, not that of the alert.
+    alarm: i64,
     /// `unique_id`, which grows with each entry of the row.
     number: i64,
     uuid: Uuid,
@@ -68,7 +80,6 @@ struct Row {
 
 /// An entry to write.
 struct Entry {
-    alert: u32,
     uuid: Uuid,
     status: Status,
     when_s: i64,
@@ -146,7 +157,6 @@ fn info_of_alert(one: &One) -> String {
 fn entry_of(transition: &Transition, status: Status) -> Entry {
     let message = &transition.message;
     Entry {
-        alert: message.alert,
         uuid: transition.uuid,
         status,
         when_s: seconds(message.time_ms),
@@ -166,7 +176,6 @@ fn entry_of_alert(one: &One, transition: Option<&Transition>) -> Entry {
     let status = Status::of(alert.told);
     let mut entry = transition.map_or_else(
         || Entry {
-            alert: alert.id,
             uuid: shown.transition_uuid,
             status,
             when_s: seconds(shown.changed_ms.unwrap_or_default()),
@@ -256,16 +265,11 @@ impl Cloud {
             if !self.nodes.contains(&node) || (!status.is_raised() && !one.notifies_clear) {
                 continue;
             }
-            let key = Key {
-                node,
-                name: text_of(&one.alert.labels, "alertname").into(),
-                chart: place.chart.clone(),
-            };
+            let key = Key::of(place, &one.alert.labels);
             let last = rows.get_mut(&key);
-            let is_same = last.as_ref().is_some_and(|row| {
-                (row.alert, row.uuid, row.status)
-                    == (one.alert.id, one.shown.transition_uuid, status)
-            });
+            let is_same = last
+                .as_ref()
+                .is_some_and(|row| (row.uuid, row.status) == (one.shown.transition_uuid, status));
             match last {
                 Some(row) if is_same => {
                     let now = (one.shown.origin.definition, no_data_s(one));
@@ -299,6 +303,11 @@ impl Cloud {
         if gone.is_empty() {
             return Ok(());
         }
+        let made: HashMap<Key, &Transition> = transitions
+            .unwrap_or_default()
+            .iter()
+            .map(|one| (Key::of(&one.place, &one.message.labels), one))
+            .collect();
         let mut waiting = HashSet::new();
         db.each(
             "SELECT health_log_id FROM alert_queue UNION SELECT health_log_id FROM aclk_queue",
@@ -309,6 +318,11 @@ impl Cloud {
             let Some(row) = rows.get_mut(&key) else {
                 continue;
             };
+            if is_taken_over(db, &key)? {
+                delete(db, row.id)?;
+                rows.remove(&key);
+                continue;
+            }
             if row.status.is_raised() {
                 if transitions.is_none() {
                     continue;
@@ -317,7 +331,7 @@ impl Cloud {
                     true => Status::Clear,
                     false => Status::Removed,
                 };
-                match made.get(&row.alert) {
+                match made.get(&key) {
                     Some(made) => add(db, &key, row, entry_of(made, status))?,
                     None => end(db, &key, row, status, seconds(time_ms))?,
                 }
@@ -376,7 +390,7 @@ fn read(db: &Db, nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, DbResult> {
             };
             let row = Row {
                 id: number(&cells[3]),
-                alert: number(&cells[4]).try_into().unwrap_or_default(),
+                alarm: number(&cells[4]),
                 number: number(&cells[5]),
                 uuid: uuid(&cells[6]),
                 status: Status::read(number(&cells[7])),
@@ -446,21 +460,26 @@ fn define(db: &Db, origin: &Origin, store: &Store) -> Result<(), DbResult> {
 
 /// A row without an entry.
 fn create(db: &Db, key: &Key, one: &One) -> Result<Row, DbResult> {
-    let mut id = 0;
-    let values = vec![
-        blob(key.node),
-        Value::Number(one.alert.id.into()),
-        text(&key.name),
-        text(&key.chart),
-    ];
+    let (mut id, mut alarm) = (0, 0);
+    // An older Agent took these alerts for its own and gave the next numbers to alerts of `health.d`.
     db.each(
-        "INSERT INTO health_log (host_id, alarm_id, name, chart, kind) VALUES (?, ?, ?, ?, 1) RETURNING health_log_id",
-        values,
-        |[new]| id = number(&new).unwrap_or_default(),
+        "INSERT INTO health_log (host_id, alarm_id, name, chart, kind) \
+         SELECT ?1, 1 + max(?2, ifnull(max(alarm_id), 0)), ?3, ?4, 1 FROM health_log WHERE host_id = ?1 \
+         RETURNING health_log_id, alarm_id",
+        vec![
+            blob(key.node),
+            Value::Number(c::FIRST_ALARM.into()),
+            text(&key.name),
+            text(&key.chart),
+        ],
+        |[new, number_of_new]| {
+            id = number(&new).unwrap_or_default();
+            alarm = number(&number_of_new).unwrap_or_default();
+        },
     )?;
     Ok(Row {
         id,
-        alert: one.alert.id,
+        alarm,
         number: 0,
         uuid: Uuid::nil(),
         status: Status::Removed,
@@ -476,10 +495,9 @@ fn describe(db: &Db, row: &Row, one: &One) -> Result<(), DbResult> {
     let place = &one.shown.place;
     let context: String = place.context.chars().take(LONGEST_CONTEXT).collect();
     db.run(
-        "UPDATE health_log SET alarm_id = ?, config_hash_id = ?, recipient = ?, units = ?, chart_context = ?, chart_name = ? \
+        "UPDATE health_log SET config_hash_id = ?, recipient = ?, units = ?, chart_context = ?, chart_name = ? \
          WHERE health_log_id = ?",
         &[vec![
-            Value::Number(one.alert.id.into()),
             blob(one.shown.origin.definition),
             text(&one.recipient),
             text(&one.alert.unit),
@@ -500,14 +518,13 @@ fn add(db: &Db, key: &Key, row: &mut Row, entry: Entry) -> Result<(), DbResult> 
     row.number += 1;
     // Cloud ignores what is older than what it has.
     row.when_s = entry.when_s.max(row.when_s + 1);
-    row.alert = entry.alert;
     row.uuid = entry.uuid;
     row.status = entry.status;
     row.no_data_s = entry.no_data_s;
     let numbers = [
         row.id,
         row.number,
-        entry.alert.into(),
+        row.alarm,
         row.number,
         row.when_s,
         entry.duration_s,
@@ -621,9 +638,29 @@ fn delete(db: &Db, id: i64) -> Result<(), DbResult> {
         "DELETE FROM health_log WHERE health_log_id = ?",
         "DELETE FROM health_log_detail WHERE health_log_id = ?",
         "DELETE FROM alert_version WHERE health_log_id = ?",
+        "DELETE FROM alert_queue WHERE health_log_id = ?",
+        "DELETE FROM aclk_queue WHERE health_log_id = ?",
     ]
     .iter()
     .try_for_each(|sql| db.run(sql, &[vec![Value::Number(id)]]))
+}
+
+/// Whether an alert of `health.d` goes on with the name and the chart. Cloud takes both for one, so the end of ours would end it.
+fn is_taken_over(db: &Db, key: &Key) -> Result<bool, DbResult> {
+    let mut is_there = false;
+    db.each(
+        "SELECT 1 FROM health_log l JOIN health_log_detail d ON d.health_log_id = l.health_log_id \
+         AND d.transition_id = l.last_transition_id \
+         WHERE l.host_id = ? AND l.name = ? AND l.chart = ? AND l.kind IS NOT 1 AND d.new_status <> ?",
+        vec![
+            blob(key.node),
+            text(&key.name),
+            text(&key.chart),
+            Value::Number(Status::Removed.number()),
+        ],
+        |[_]| is_there = true,
+    )?;
+    Ok(is_there)
 }
 
 fn is_listening(key: &Key) -> bool {

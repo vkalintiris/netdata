@@ -210,6 +210,51 @@ def test_an_older_agent_in_between(rules, tmp_path):
     assert [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CRITICAL"]
 
 
+def test_the_numbers_of_an_older_agent(rules, tmp_path):
+    """It took the alerts for its own, and its next alerts of health.d got the numbers after theirs."""
+    charts, seen = [chart("disk.root", "/"), chart("disk.data", "/data"), chart("disk.home", "/home")], Cloud()
+    seen.play(rules([charts[0], *KNOWN, run(60, {"disk.root": 95}), cloud("version")], alerts=OLD, root=tmp_path, start={"save": 1}))
+    with contextlib.closing(sqlite3.connect(tmp_path / "state.db")) as state, state:
+        (number,), = state.execute("SELECT alarm_id + 1 FROM health_log WHERE kind = 1")
+        state.execute("UPDATE health_log_detail SET alarm_id = ? WHERE health_log_id IN (SELECT health_log_id FROM health_log WHERE kind IS NOT 1)",
+                      (number,))
+        state.execute("UPDATE health_log SET alarm_id = ? WHERE kind IS NOT 1", (number,))
+    high = {"disk.root": 95, "disk.data": 95, "disk.home": 95}
+    trace = rules([*charts, *known(seen), run(300, high), cloud("version"), get("/api/v3/alerts", WHOLE + "&status=raised")], alerts=OLD,
+                  root=tmp_path, start={"at": BEGIN + 60, "restart": 1, "save": 1})
+    seen.play(trace)
+    assert raised(seen) == listed(answers(trace)[0]) and len(raised(seen)) == 6
+    with contextlib.closing(sqlite3.connect(tmp_path / "state.db")) as state:
+        numbers = state.execute("SELECT alarm_id, kind IS 1 FROM health_log WHERE alarm_id <> ?", (number,)).fetchall()
+    assert len(numbers) == 5 and all((one > 2**31) == is_new for one, is_new in numbers)
+
+
+def test_an_alert_of_health_d_takes_the_name(rules):
+    """Cloud takes both for one, so what the first one leaves behind must not end the second."""
+    same = OLD["old.conf"].replace("old_usage", "disk_usage")
+    high = {"disk.root": 95}
+    for until in (20, 60):
+        trace = rules([chart("disk.root", "/"), *KNOWN, run(until, high), {"do": "file", "name": "old.conf", "text": same}, {"do": "reload"},
+                       run(LONG, high), cloud("version"), run(LONG, high), cloud("version"), run(LONG, {"disk.root": 1}), cloud("version")])
+        seen = Cloud().play(trace)
+        told_ends(seen.told)
+        # the end of the rule is said, and then the new alert is raised
+        assert [step[-1] for step in seen.steps_told()][-1] == "CLEAR" and len(seen.told) <= 4
+        assert seen.states() == [("unittest", "disk_usage", "disk.root", "CLEAR")]
+
+
+def test_a_node_that_is_away(rules):
+    """The alerts of health.d wait for it. Those of alerts.d go on, and `no_data` is for this."""
+    text = USAGE.replace('unit: "%"', 'unit: "%"\n        no_data: {warning: 1m}')
+    web, there = {"do": "node", "node": "web"}, {"web:disk.web": 10}
+    away = {"do": "online", "node": "web", "on": 0}
+    trace = rules([web, {**chart("disk.web", "/"), "node": "web"}, *KNOWN, run(60, there), away, run(900, {}), cloud("version"),
+                   {**away, "on": 1}, run(120, there), cloud("version")], text)
+    seen = Cloud().play(trace)
+    assert [step[-1] for step in seen.steps_told()] == ["WARNING", "CLEAR"]
+    assert seen.told[0][0] < BEGIN + 60 + 900
+
+
 def test_a_rule_of_the_dashboard(rules):
     """There is no file to edit. Cloud shows where the rule is from, and what the form says."""
     form = {"expr": "max(context_disk)", "warning": {"is": "above", "limit": 30}, "every": "10s"}

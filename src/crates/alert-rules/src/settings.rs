@@ -49,7 +49,7 @@ impl Comparison {
         named.expect("each comparison has a name").0
     }
 
-    fn upward(self) -> bool {
+    pub fn upward(self) -> bool {
         matches!(self, Self::Above | Self::AtLeast)
     }
 
@@ -216,8 +216,10 @@ impl Override {
             && self.labels.iter().all(|label| other.labels.contains(label))
     }
 
-    /// The settings of an alert of the rule with this change on top.
-    pub fn apply(&self, rule: &Rule, settings: &Settings) -> Result<Settings, String> {
+    /// The settings of an alert of the rule with this change on top. A level that does not fit is passed over, and the text says
+    /// why. All else counts: an alert that the user switched off stays off when an update of the package changes its levels.
+    pub fn apply(&self, rule: &Rule, settings: &Settings) -> (Settings, Option<String>) {
+        let mut problem = None;
         let mut changed = settings.clone();
         for (index, level) in self.levels.iter().enumerate() {
             match level {
@@ -225,25 +227,35 @@ impl Override {
                 Some(LevelChange::Off) => changed.limits[index] = None,
                 Some(LevelChange::Change(change)) => {
                     let limit = change_limit(settings.limits[index].as_ref(), change)
-                        .and_then(|limit| limit.check().map(|()| limit))
-                        .map_err(|error| format!("{}: {error}", RAISED[index].name()))?;
-                    changed.limits[index] = Some(limit);
+                        .and_then(|limit| limit.check().map(|()| limit));
+                    match limit {
+                        Ok(limit) => changed.limits[index] = Some(limit),
+                        Err(error) => {
+                            problem.get_or_insert(format!("{}: {error}", RAISED[index].name()));
+                        }
+                    }
                 }
             }
         }
-        changed.enabled = self.enabled.unwrap_or(changed.enabled);
         changed.no_data = self.no_data.clone().unwrap_or(changed.no_data);
-        changed.hold_ms = self.hold_ms.unwrap_or(changed.hold_ms);
-        changed.keep_firing_ms = self.keep_firing_ms.unwrap_or(changed.keep_firing_ms);
-        changed.notify = self.notify.clone().or(changed.notify);
-        changed.notify_clear = self.notify_clear.unwrap_or(changed.notify_clear);
-        match (settings.has_levels(), changed.has_levels()) {
+        let levels = match (settings.has_levels(), changed.has_levels()) {
             (true, false) => {
                 Err("no level is left; use `enabled: false` to switch the alert off".into())
             }
             (false, true) => Err("the rule has no levels, so its condition is in `expr`".into()),
-            _ => changed.check(&rule.query).map(|()| changed),
+            _ => changed.check(&rule.query),
+        };
+        if let Err(error) = levels {
+            problem = Some(error);
+            changed.limits = settings.limits.clone();
+            changed.no_data = settings.no_data.clone();
         }
+        changed.enabled = self.enabled.unwrap_or(changed.enabled);
+        changed.hold_ms = self.hold_ms.unwrap_or(changed.hold_ms);
+        changed.keep_firing_ms = self.keep_firing_ms.unwrap_or(changed.keep_firing_ms);
+        changed.notify = self.notify.clone().or(changed.notify);
+        changed.notify_clear = self.notify_clear.unwrap_or(changed.notify_clear);
+        (changed, problem)
     }
 }
 
@@ -278,7 +290,7 @@ pub struct Overrides {
 
 impl Overrides {
     /// The settings that all alerts of the rule start from: those of the rule, then the first general change in the files, then
-    /// that of the dashboard. A change that does not fit is passed over, and the text says why.
+    /// that of the dashboard. What does not fit is passed over, and the text says why.
     pub fn general<'a>(&self, rule: &'a Rule) -> (Cow<'a, Settings>, Option<String>) {
         let mut result = (Cow::Borrowed(&rule.settings), None);
         for source in [&self.files, &self.dashboard] {
@@ -316,11 +328,11 @@ impl Overrides {
             };
             let named = rules.clone().filter(|rule| rule.name == change.alert);
             let results: Vec<_> = named
-                .map(|rule| change.apply(rule, &before(rule)))
+                .map(|rule| change.apply(rule, &before(rule)).1)
                 .collect();
-            let fits_one = results.iter().any(Result::is_ok) && !change.is_general();
+            let fits_one = results.iter().any(Option::is_none) && !change.is_general();
             let is_unknown = results.is_empty();
-            let problem = match results.into_iter().find_map(Result::err) {
+            let problem = match results.into_iter().flatten().next() {
                 Some(error) if !fits_one => error,
                 _ if is_unknown => "there is no such alert".into(),
                 _ => return None,
@@ -333,20 +345,16 @@ impl Overrides {
     }
 }
 
-/// With the first change that fits.
+/// With the first change.
 fn with_first<'a, 'b>(
     rule: &Rule,
     settings: Cow<'a, Settings>,
-    changes: impl Iterator<Item = &'b Override>,
+    mut changes: impl Iterator<Item = &'b Override>,
 ) -> (Cow<'a, Settings>, Option<String>) {
-    let mut problem = None;
-    for change in changes {
-        match change.apply(rule, &settings) {
-            Ok(changed) => return (Cow::Owned(changed), problem),
-            Err(error) => {
-                problem.get_or_insert(format!("an override of the alert is not used: {error}"));
-            }
-        }
-    }
-    (settings, problem)
+    let Some(change) = changes.next() else {
+        return (settings, None);
+    };
+    let (changed, problem) = change.apply(rule, &settings);
+    let told = |error| format!("a part of an override of the alert is not used: {error}");
+    (Cow::Owned(changed), problem.map(told))
 }

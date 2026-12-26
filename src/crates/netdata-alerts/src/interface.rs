@@ -338,6 +338,9 @@ pub struct Cell {
 /// How many cells a row of an answer has. Those that the statement does not have are NULL.
 pub const MOST_COLUMNS: usize = 16;
 
+/// The alerts of `alerts.d` have numbers above this one, and those of `health.d` below.
+pub const FIRST_ALARM: u32 = 0x8000_0000;
+
 /// Gets each row of an answer. The cells are valid for the call.
 pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell);
 
@@ -396,6 +399,8 @@ pub enum Command {
     Remove,
     Enable,
     Disable,
+    /// Whether the alert is on, as the answer to a change says it.
+    State,
     /// Answers with the YAML of the values, for a file.
     ToFile,
 }
@@ -525,6 +530,7 @@ pub unsafe extern "C" fn netdata_alerts_configure(
         Command::Remove => config::Command::Remove,
         Command::Enable => config::Command::Enable,
         Command::Disable => config::Command::Disable,
+        Command::State => config::Command::State,
         Command::ToFile => config::Command::ToFile(&json),
     };
     let (status, answer) = entry::configure(&id, &command);

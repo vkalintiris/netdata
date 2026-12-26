@@ -247,7 +247,7 @@ fn block(pieces: &mut Pieces<'_>, depth: usize) -> Result<(Vec<Part>, Stop), Str
         match &*word {
             "if" | "with" => {
                 words.next();
-                let condition = pipeline(&mut words, false)?;
+                let condition = pipeline(&mut words, 0)?;
                 parts.push(branch(word == "with", condition, pieces, depth)?);
             }
             "else" => {
@@ -255,7 +255,7 @@ fn block(pieces: &mut Pieces<'_>, depth: usize) -> Result<(Vec<Part>, Stop), Str
                 let next = match words.next() {
                     None => None,
                     Some(Word::Name(name)) if name == "if" || name == "with" => {
-                        Some((name == "with", pipeline(&mut words, false)?))
+                        Some((name == "with", pipeline(&mut words, 0)?))
                     }
                     Some(_) => return Err("{{ else }} takes only if or with".into()),
                 };
@@ -265,7 +265,7 @@ fn block(pieces: &mut Pieces<'_>, depth: usize) -> Result<(Vec<Part>, Stop), Str
             "range" | "define" | "template" | "block" | "break" | "continue" => {
                 return Err(format!("{{{{ {word} }}}} is not supported"));
             }
-            _ => parts.push(Part::Print(pipeline(&mut words, false)?)),
+            _ => parts.push(Part::Print(pipeline(&mut words, 0)?)),
         }
     }
     Ok((parts, Stop::Text))
@@ -426,8 +426,12 @@ fn word(source: &str) -> Result<Word, String> {
 
 type Words = std::iter::Peekable<std::vec::IntoIter<Word>>;
 
-/// `inside`: between parentheses, of which this reads the closing one.
-fn pipeline(words: &mut Words, inside: bool) -> Result<Pipeline, String> {
+/// `depth`: how many parentheses are open. This reads the closing one of the last.
+fn pipeline(words: &mut Words, depth: usize) -> Result<Pipeline, String> {
+    if depth > DEEPEST {
+        return Err("the text is nested too deep".into());
+    }
+    let inside = depth > 0;
     let mut commands: Pipeline = Vec::new();
     loop {
         let mut function = None;
@@ -435,7 +439,7 @@ fn pipeline(words: &mut Words, inside: bool) -> Result<Pipeline, String> {
         let more = loop {
             match words.next() {
                 Some(Word::Term(term)) => arguments.push(term),
-                Some(Word::Open) => arguments.push(Term::Pipeline(pipeline(words, true)?)),
+                Some(Word::Open) => arguments.push(Term::Pipeline(pipeline(words, depth + 1)?)),
                 Some(Word::Name(name)) if function.is_none() && arguments.is_empty() => {
                     let known = FUNCTIONS.iter().find(|known| known.0 == name);
                     function = Some(known.ok_or(format!("the function {name} is not supported"))?);

@@ -42,7 +42,8 @@ use std::{
 const QUERY_TIME: Duration = Duration::from_secs(30);
 /// How long the end of the Agent waits for messages on their way. Those that need longer are sent again after the start.
 const LAST_MESSAGES: Duration = Duration::from_secs(1);
-/// How long the trial of a change may take. Meanwhile, other requests on the same thread of the web server wait.
+/// How long the trial of a change may take, and twice that when its last query is slow. Meanwhile, other requests on the same
+/// thread of the web server wait.
 const TRIAL_TIME: Duration = Duration::from_secs(5);
 /// The exit code of a script that could not be started, as for the alerts of `health.d`.
 const NOT_STARTED: i32 = 128;
@@ -191,6 +192,10 @@ pub(crate) fn configure(id: &str, command: &Command<'_>) -> Answer {
         if matches!(taken, c::Taken::Yes) {
             return (REFUSED, refusal(&name));
         }
+        if name != id && config::to_id(&name) != id {
+            // It would be a second entry for one alert.
+            return (REFUSED, format!("write the name as {name}"));
+        }
     }
     let answer = catch_unwind(AssertUnwindSafe(|| config::lock().answer(&name, command)));
     answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()))
@@ -231,7 +236,8 @@ pub(crate) unsafe fn try_out(
         false => start.elapsed().as_secs_f64() / TRIAL_TIME.as_secs_f64(),
     };
     let reads = |guid: &[u8]| nodes.runs(guid);
-    let world = World::new(agent, &reads, &nodes, stop, settings);
+    let mut world = World::new(agent, &reads, &nodes, stop, settings);
+    world.end = Some(start + 2 * TRIAL_TIME);
     let told = catch_unwind(AssertUnwindSafe(|| trial.run(&world, time_ms, spent)));
     match told {
         Ok(text) => (config::DONE, text),
@@ -814,6 +820,8 @@ struct World<'a> {
     nodes: &'a Nodes,
     stop: &'static AtomicBool,
     options: EngineOptions,
+    /// When all queries have to be done.
+    end: Option<Instant>,
     /// The answers of queries that ask only for labels, which alerts of one rule share.
     answers: RefCell<HashMap<String, Rc<Vec<Row>>>>,
 }
@@ -831,6 +839,7 @@ impl<'a> World<'a> {
             nodes,
             stop,
             options: EngineOptions::from(settings),
+            end: None,
             answers: RefCell::default(),
         }
     }
@@ -850,9 +859,10 @@ impl<'a> World<'a> {
 
 impl Data for World<'_> {
     fn rows(&self, query: &Query, time_ms: i64) -> Result<Vec<Row>, String> {
+        let end = Instant::now() + QUERY_TIME;
         let control = Control {
             cancellation: self.stop.into(),
-            deadline: Some(Instant::now() + QUERY_TIME),
+            deadline: Some(self.end.map_or(end, |all| end.min(all))),
         };
         // Before the engine has changed anything, so only this rule fails.
         let mut rows = catch_unwind(AssertUnwindSafe(|| {

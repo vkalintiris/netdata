@@ -739,7 +739,8 @@ done:
 
 #define SQL_PROCESS_ALERT_PENDING_QUEUE                                                                                \
     "SELECT health_log_id, unique_id, status, rowid"                                                                   \
-    " FROM alert_queue WHERE host_id = @host_id AND date_scheduled <= UNIXEPOCH() ORDER BY rowid ASC"
+    " FROM alert_queue WHERE host_id = @host_id AND date_scheduled <= UNIXEPOCH()"                                     \
+    " AND (alarm_id = 0 OR NOT @only_alerts_d) ORDER BY rowid ASC"
 
 #define SQL_ALERT_PENDING_QUEUE_NEXT_DUE "SELECT MIN(date_scheduled) FROM alert_queue WHERE host_id = @host_id"
 
@@ -782,7 +783,7 @@ done:
     return ok;
 }
 
-bool process_alert_pending_queue(RRDHOST *host)
+static bool process_alert_pending_queue_of(RRDHOST *host, bool only_alerts_d)
 {
     if (!REQUIRE_HEALTH_DB_OPEN())
         return false;
@@ -806,6 +807,7 @@ bool process_alert_pending_queue(RRDHOST *host)
     int added = 0, count = 0, kept = 0;
     bool drained = false;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, only_alerts_d));
 
     param = 0;
     int rc;
@@ -841,13 +843,27 @@ done:
 
     // A row left behind (re-pointed during the drain, or a failed delete) is already due, so it brings the gate
     // back to the past and the next call drains it.
-    time_t next_due;
+    time_t next_due, retry = nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S);
     if (drained && alert_queue_get_next_due(host, &next_due))
-        alert_queue_next_due_lower(host, next_due);
+        // those of health.d that are left here can be due for as long as the node is away
+        alert_queue_next_due_lower(host, only_alerts_d && next_due < retry ? retry : next_due);
     else
-        alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
+        alert_queue_next_due_lower(host, retry);
 
     return added > 0;
+}
+
+bool process_alert_pending_queue(RRDHOST *host)
+{
+    return process_alert_pending_queue_of(host, false);
+}
+
+// The alerts of alerts.d go on while their node is away. Those of health.d wait for it. See nd_alerts_tell_cloud().
+void process_alert_pending_queue_of_alerts_d(RRDHOST *host)
+{
+    struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
+    if (aclk_host_config && process_alert_pending_queue_of(host, true))
+        rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
 }
 
 // A submit-queue row is consumed by naming its exact transition, so a row whose transition no longer exists

@@ -14,6 +14,7 @@ void aclk_alert_version_check(char *node_id, char *claim_id, uint64_t cloud_vers
 
 void send_alert_snapshot_to_cloud(RRDHOST *host __maybe_unused);
 bool process_alert_pending_queue(RRDHOST *host);
+void process_alert_pending_queue_of_alerts_d(RRDHOST *host);
 // Sends the entry of a transition once more, because its texts are other ones now.
 bool aclk_queue_alert_again(RRDHOST *host, int64_t health_log_id, uint32_t unique_id);
 void alert_queue_next_due_lower(RRDHOST *host, time_t when);

@@ -908,7 +908,8 @@ void sql_health_alarm_log_load(RRDHOST *host)
         if(unlikely(ae->unique_id > host->health_max_unique_id))
             host->health_max_unique_id = ae->unique_id;
 
-        if(unlikely(ae->alarm_id >= host->health_max_alarm_id))
+        // an Agent that did not know the alerts of alerts.d went on with their numbers
+        if(unlikely(ae->alarm_id >= host->health_max_alarm_id && ae->alarm_id < ALERT_RULES_FIRST_NUMBER))
             host->health_max_alarm_id = ae->alarm_id;
         loaded++;
     }

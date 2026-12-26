@@ -150,6 +150,25 @@ def test_all_alerts_switched_off(rules):
     assert [end for _, _, end in levels(trace)] == ["critical", "clear", "critical"]
 
 
+def test_an_own_alert_that_is_switched_off(rules, tmp_path):
+    """The page says so after a restart too, and for one that is added while all are off."""
+    trace = rules([ROOT, run(1, {"disk.root": 50}), ask("add", ALL, NEW, "new"), ask("disable", ALL + ":new"), tree()], root=tmp_path)
+    assert jobs(answers(trace)[-1][1])["new"][1] == "disabled"
+    trace = rules([ROOT, run(20, {"disk.root": 50}), tree(), ask("disable", ALL), ask("add", ALL, NEW, "other"), tree()], root=tmp_path,
+                  start={"at": BEGIN + 100})
+    before, *_, after = [jobs(answer) for _, answer in answers(trace) if "tree" in answer]
+    assert before["new"][1] == "disabled" and after["other"][1] == "disabled" and levels(trace) == []
+
+
+def test_an_update_of_the_package_does_not_switch_an_alert_on(rules):
+    """A level of the user that the new file has no place for is passed over, and nothing else."""
+    form = answers(rules([ROOT, run(1, {"disk.root": 10}), ask("get")]))[0][1]
+    form["enabled"], form["warning"]["clear"] = False, 75
+    trace = rules([ROOT, run(1, {"disk.root": 10}), ask("update", payload=form), write("a.yaml", USAGE.replace("above: 80, clear: 70", "above: 60, clear: 50")),
+                   {"do": "reload"}, run(60, {"disk.root": 95}), tree()])
+    assert levels(trace) == [] and jobs(answers(trace)[-1][1])["disk_usage"][1] == "disabled"
+
+
 def test_an_alert_that_the_file_has_off(rules):
     trace = rules([ROOT, run(1, {"disk.root": 95}), ask("enable"), ask("update", payload={"enabled": True}), run(20, {"disk.root": 95})],
                   USAGE.replace("        unit:", "        enabled: false\n        unit:"))
@@ -175,6 +194,11 @@ def test_a_file_that_switches_its_alert_on(rules):
     (ask("add", ALL, {"warning": {"is": "above", "limit": 5}}, "new"), "expr"),
     (ask("add", ALL, NEW, "disk_usage"), "exists"),
     (ask("add", ALL, NEW, "old_usage"), "old_usage"),
+    (ask("add", ALL, NEW, "a%62"), "write the name as ab"),
+    (ask("add", ALL, NEW, "n" * 300), "too long"),
+    (ask("update", payload={"exceptions": [{"labels": {"mount_point": "/"}, "warning": {"limit": 40, "clear": 30}}]}), "say what the value is"),
+    (ask("userconfig", ALL, {**NEW, "annotations": {"summary": "{{ " + "(" * 20000 + "1" + ")" * 20000 + " }}"}}, "new"), "nested too deep"),
+    (ask("update", payload={"exceptions": [{"labels": {str(n): "" for n in range(60000)}}]}), "larger than"),
 ], ids=str)
 def test_what_is_refused(rules, step, says):
     old = {"old.conf": "template: old_usage\n on: context.disk\n calc: $used\n every: 10s\n warn: $this > 99\n"}

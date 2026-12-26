@@ -397,8 +397,10 @@ int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_
 
 // Everything before the evaluation of the alerts of a host. Returns false if they are not evaluated now.
 static bool health_prepare_host(RRDHOST *host, bool apply_hibernation_delay, time_t now) {
-    if(unlikely(!rrdhost_should_run_health(host)))
+    if(unlikely(!rrdhost_should_run_health(host))) {
+        process_alert_pending_queue_of_alerts_d(host);
         return false;
+    }
 
     rrdhost_set_health_evloop_iteration(host);
 
