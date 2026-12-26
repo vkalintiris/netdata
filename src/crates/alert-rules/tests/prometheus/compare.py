@@ -34,16 +34,17 @@ def state(answer, unique):
 
 
 def messages(answer):
-    """Without the ends that only Netdata tells: of an alert whose rule is another one now, or is gone."""
+    """Without the ends that only Netdata tells: of an alert whose rule is another one now or is gone, or has too many alerts. In Prometheus the last message says until when it counts."""
     return sorted((sorted(message["labels"].items()), message["to"]) for message in answer["messages"]
-                  if message.get("reason") != "rule changed")
+                  if message.get("reason") not in ("rule changed", "limit"))
 
 
 EXPRESSIONS = ["m > 5", "m", "m < 3", 'm{a="1"} > 4', "sum by (a) (m) > 12", "sum(m) > 20", "m > n", "m / n > 1", "absent(m)", "vector(1)", "vector(time()) % 600 < 240", "m > 1 > 2 >",
                "count(m) < 4", "changes(m[3m]) > 1", "m > 5 or n > 7", 'label_replace(m, "a", "x", "", "") > 6', "m / 0", "0 / (m - m)", "m > bool 5", "n unless m > 5",
                "avg_over_time(m[5m]) > 5", "vector(scalar(sum(m))) > 20", "last_over_time(m[2m]) > 6"]
 TEXTS = ["{{ $labels.a }}", "{{ $value }}", "{{ $value | humanize }}", "x", "{{ if gt $value 7.0 }}high{{ else }}low{{ end }}", "", "{{ with $labels.b }}{{ . }}{{ end }}",
-         '{{ $value | printf "%.1f" }}']
+         '{{ $value | printf "%.1f" }}', '{{ printf "%d %s" $value }}', '{{ printf "%s" "a" 3 true }}', '{{ $labels.a | printf "%f|%5d|%v" }}', '{{/* }} " */}}y',
+         '{{- /* a */ -}} z', '{{ $value | printf "%s %v" "x" }}']
 WAITS = ["0s", "1m", "2m", "5m", "90s"]
 
 

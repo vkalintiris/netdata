@@ -4,10 +4,10 @@
 //! `{{ $labels.device }} is {{ $value | humanize }}% full`, and `{{ with ... }}` or `{{ if ... }}` with `{{ else }}` and `{{ end }}`.
 use std::fmt::Write;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Template(Vec<Part>);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 enum Part {
     Text(String),
     Print(Pipeline),
@@ -23,13 +23,13 @@ enum Part {
 /// Each command gets the value of the one before as its last argument.
 type Pipeline = Vec<Command>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Command {
     function: Option<Function>,
     arguments: Vec<Term>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 enum Term {
     Text(String),
     Number(f64),
@@ -92,7 +92,7 @@ pub struct Context<'a> {
     pub value: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 enum Datum<'a> {
     Text(String),
     Number(f64),
@@ -168,10 +168,15 @@ fn split(mut text: &str) -> Result<Vec<Piece<'_>>, String> {
             .strip_prefix('-')
             .filter(|rest| rest.starts_with(blank))
         {
-            (before, rest) = (before.trim_end_matches(blank), after);
+            (before, rest) = (before.trim_end_matches(blank), &after[1..]);
         }
         pieces.push(Piece::Text(before));
-        let end = action_end(rest).ok_or("an action without }}")?;
+        // Between the marks of a comment, neither quotes nor braces mean anything.
+        let comment = match rest.strip_prefix("/*") {
+            Some(inner) => 4 + inner.find("*/").ok_or("a comment without its end")?,
+            None => 0,
+        };
+        let end = comment + action_end(&rest[comment..]).ok_or("an action without }}")?;
         let (mut action, mut after) = (&rest[..end], &rest[end + 2..]);
         if let Some(inner) = action
             .strip_suffix('-')
@@ -179,9 +184,10 @@ fn split(mut text: &str) -> Result<Vec<Piece<'_>>, String> {
         {
             (action, after) = (inner, after.trim_start_matches(blank));
         }
-        let comment = action.trim_matches(blank);
-        if !(comment.starts_with("/*") && comment.ends_with("*/")) {
+        if comment == 0 {
             pieces.push(Piece::Action(action));
+        } else if action.len() != comment && !action[comment..].trim_matches(blank).is_empty() {
+            return Err("a comment is the whole action".into());
         }
         text = after;
     }
@@ -291,7 +297,7 @@ fn branch(
     })
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 enum Word {
     Term(Term),
     Name(String),
@@ -452,6 +458,11 @@ fn pipeline(words: &mut Words, inside: bool) -> Result<Pipeline, String> {
             }
             _ => {}
         }
+        if let (Some((_, Function::Printf, ..)), Some(Term::Text(format))) =
+            (function, arguments.first())
+        {
+            printf(format, &[])?;
+        }
         commands.push(Command {
             function: function.map(|known| known.1),
             arguments,
@@ -601,6 +612,18 @@ impl Datum<'_> {
         }
     }
 
+    /// As Go writes a value that does not fit.
+    fn with_type(&self) -> Result<String, String> {
+        let kind = match self {
+            Datum::Text(_) => "string",
+            Datum::Number(_) => "float64",
+            Datum::Integer(_) => "int",
+            Datum::Bool(_) => "bool",
+            Datum::Labels(_) | Datum::Everything => return Err("printf takes one value".into()),
+        };
+        Ok(format!("{kind}={}", self.text()?))
+    }
+
     fn text(&self) -> Result<String, String> {
         Ok(match self {
             Datum::Text(text) => text.clone(),
@@ -716,6 +739,7 @@ fn humanize_duration(value: f64) -> String {
     }
 }
 
+/// A value that does not fit its verb, or is missing, is written as Go writes it. Only a wrong format is an error.
 fn printf(format: &str, arguments: &[Datum<'_>]) -> Result<String, String> {
     let mut out = String::new();
     let mut arguments = arguments.iter();
@@ -738,7 +762,13 @@ fn printf(format: &str, arguments: &[Datum<'_>]) -> Result<String, String> {
             out.push('%');
             continue;
         }
-        let argument = arguments.next().ok_or("printf has too few values")?;
+        if !"vsdgf".contains(verb) {
+            return Err(format!("printf does not know %{verb} here"));
+        }
+        let Some(argument) = arguments.next() else {
+            write!(out, "%!{verb}(MISSING)").expect("a String takes all");
+            continue;
+        };
         let numeric = !matches!(argument, Datum::Text(_));
         let mut text = match (verb, argument) {
             ('v' | 's', Datum::Text(text)) => match precision {
@@ -752,7 +782,10 @@ fn printf(format: &str, arguments: &[Datum<'_>]) -> Result<String, String> {
             }
             ('f', Datum::Number(number)) => general(*number, None),
             ('v', _) => argument.text()?,
-            _ => return Err(format!("printf cannot write this value with %{verb}")),
+            _ => {
+                write!(out, "%!{verb}({})", argument.with_type()?).expect("a String takes all");
+                continue;
+            }
         };
         if numeric && flags.contains('+') && !text.starts_with(['+', '-']) {
             text.insert(0, '+');
@@ -772,10 +805,12 @@ fn printf(format: &str, arguments: &[Datum<'_>]) -> Result<String, String> {
         }
     }
     out.push_str(rest);
-    match arguments.next() {
-        Some(_) => Err("printf has too many values".into()),
-        None => Ok(out),
+    let extra = arguments.map(Datum::with_type);
+    let extra = extra.collect::<Result<Vec<_>, _>>()?;
+    if !extra.is_empty() {
+        write!(out, "%!(EXTRA {})", extra.join(", ")).expect("a String takes all");
     }
+    Ok(out)
 }
 
 /// The number at the start of the text, and what follows it. A text must not ask for more characters than anybody reads.
@@ -831,6 +866,17 @@ mod tests {
             ),
             ("a {{- /* a comment */ -}} b", 1.0, "ab"),
             ("a {{- $value -}} b", 1.0, "a1b"),
+            ("{{/* }} and \" are nothing here */}}a", 1.0, "a"),
+            (
+                "{{ printf \"%d %s\" $value }}",
+                95.0,
+                "%!d(float64=95) %!s(MISSING)",
+            ),
+            (
+                "{{ printf \"%s\" $labels.device 3 true }}",
+                1.0,
+                "sda%!(EXTRA int=3, bool=true)",
+            ),
             ("{{ $labels }}", 1.0, "map[device:sda mount_point:/]"),
             ("{{ \"}}\" }}", 1.0, "}}"),
             ("{{ (printf \"%05.1f\" $value) | toUpper }}", -2.5, "-02.5"),
@@ -855,6 +901,10 @@ mod tests {
             "{{ $labels.a.b }}",
             "{{ ( $value }}",
             "{{ \"a }}",
+            "{{ $value | printf \"%x\" }}",
+            "{{ printf \"%2000d\" $value }}",
+            "{{/* a",
+            "{{/* a */ $value }}",
         ] {
             assert!(Template::parse(text).is_err(), "{text}");
         }
