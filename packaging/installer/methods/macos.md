@@ -140,7 +140,7 @@ We don't recommend installing Netdata from source on macOS, as it can be difficu
    brew install ossp-uuid autoconf automake pkg-config libuv lz4 json-c openssl libtool cmake
    ```
 
-   To include the OpenTelemetry plugin (`otel-plugin`), also install a Rust toolchain — either `brew install rust` or a stable toolchain via [rustup](https://rustup.rs/). The plugin is built automatically when a toolchain covering the minimum version (`rust-version` in `src/crates/Cargo.toml`) is available; without one, the installer prints a warning and builds the agent without the plugin.
+   Netdata also needs a Rust toolchain. Install one with `brew install rust`, or install a stable toolchain with [rustup](https://rustup.rs/). The minimum version is `rust-version` in `src/crates/Cargo.toml`. Without this toolchain, the installer stops.
 
 4. Download Netdata from our GitHub repository:
 

@@ -246,14 +246,6 @@ case "${PKG_TYPE}" in
             add_cmake_option CMAKE_MODULE_LINKER_FLAGS "-Wl,--as-needed"
             add_cmake_option CMAKE_SHARED_LINKER_FLAGS "-Wl,--as-needed -Wl,-z,now"
         fi
-
-        # The Rust plugins are built only when a Rust toolchain is present;
-        # the v2 builder images always ship one, so this matters only if the
-        # script runs outside them.
-        if ! command -v rustc >/dev/null 2>&1; then
-            add_cmake_option ENABLE_PLUGIN_NETFLOW Off
-            add_cmake_option ENABLE_PLUGIN_OTEL Off
-        fi
         ;;
     *) echo "Unrecognized package type ${PKG_TYPE}." ; exit 1 ;;
 esac

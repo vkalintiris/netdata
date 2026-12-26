@@ -389,8 +389,8 @@ func validateScopedSelector(expr, path string, effectiveMetrics map[string]struc
 const maxVariableNameLen = 299
 
 // healthBuiltinVariables are the names Netdata health resolves before the
-// chart's dimensions and variables (src/health/health_variable.c), so a chart
-// variable with one of these names would never be read.
+// chart's dimensions and variables (src/crates/health-engine/src/engine/variables.rs),
+// so a chart variable with one of these names would never be read.
 var healthBuiltinVariables = []string{
 	"this", "now", "after", "before", "status", "REMOVED", "UNINITIALIZED", "UNDEFINED",
 	"CLEAR", "WARNING", "CRITICAL", "last_collected_t", "update_every",

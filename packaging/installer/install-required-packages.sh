@@ -1191,8 +1191,7 @@ suitable_package() {
   fi
 }
 
-# Minimum Rust version needed to build Netdata's Rust components
-# (otel-plugin). Keep in sync with `rust-version` in src/crates/Cargo.toml.
+# Minimum Rust version needed to build Netdata. Keep in sync with `rust-version` in src/crates/Cargo.toml.
 NETDATA_RUST_MSRV="1.91"
 
 # Succeeds when version ${2} >= version ${1}; components compared numerically,
@@ -2134,14 +2133,11 @@ else
 fi
 
 if [ "${tree}" = "macos" ] && [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INSTALLED}" -eq 0 ]; then
-  # The otel-plugin is enabled by default on macOS and needs a Rust
-  # toolchain covering the MSRV; fail loudly when one could not be set up.
+  # Netdata needs a Rust toolchain covering the MSRV; fail loudly when one could not be set up.
   if ! ensure_rustup_toolchain || ! rust_toolchain_ok; then
     echo >&2
-    echo >&2 "Failed to set up a Rust toolchain covering version ${NETDATA_RUST_MSRV}, which"
-    echo >&2 "the Netdata otel-plugin (enabled by default on macOS) requires."
-    echo >&2 "Install one with 'rustup default stable' or 'brew install rust' and run this script again,"
-    echo >&2 "or build Netdata with --disable-plugin-otel."
+    echo >&2 "Failed to set up a Rust toolchain covering version ${NETDATA_RUST_MSRV}, which Netdata requires."
+    echo >&2 "Install one with 'rustup default stable' or 'brew install rust' and run this script again."
     remote_log "FAILED" "rust-toolchain"
     exit 1
   fi

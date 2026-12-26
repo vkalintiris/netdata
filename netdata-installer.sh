@@ -221,7 +221,7 @@ USAGE: ${PROGRAM} [options]
   --enable-plugin-systemd-journal Enable the systemd journal plugin. Default: enable it when libsystemd is available.
   --disable-plugin-systemd-journal Explicitly disable the systemd journal plugin.
   --internal-systemd-journal Enable the internal journal file reader instead of using libsystemd
-  --enable-plugin-otel Enable the Netdata OpenTelemetry plugin. Default: disabled, except on macOS where it is enabled when a suitable Rust toolchain is found
+  --enable-plugin-otel Enable the Netdata OpenTelemetry plugin. Default: disabled, except on macOS
   --disable-plugin-otel Explicitly disable the Netdata OpenTelemetry plugin.
   --enable-plugin-netflow    Enable the NetFlow/IPFIX/sFlow flow analysis plugin. Default: disabled.
   --disable-plugin-netflow   Explicitly disable the NetFlow/IPFIX/sFlow flow analysis plugin.
@@ -662,14 +662,12 @@ if [ "${ENABLE_IBM}" -eq 1 ]; then
 fi
 
 # -----------------------------------------------------------------------------
-# The otel-plugin needs a Rust toolchain covering the workspace MSRV. On macOS
-# it is enabled automatically when one is present (the dependency script,
-# packaging/installer/install-required-packages.sh, provisions one via rustup
-# or Homebrew), and an explicit --enable-plugin-otel without a usable
-# toolchain fails fast. Toolchain provisioning cannot happen here: on macOS
+# Netdata needs a Rust toolchain covering the workspace MSRV. On macOS the
+# dependency script (packaging/installer/install-required-packages.sh)
+# provisions one via rustup or Homebrew. That cannot happen here: on macOS
 # this script runs as root, where Homebrew refuses to operate. These checks
-# are macOS-only by design — on every other platform the plugin stays opt-in
-# and toolchain resolution is left to CMake/Corrosion, exactly as before.
+# are macOS-only by design: elsewhere toolchain resolution is left to
+# CMake/Corrosion. The otel-plugin is on by default only on macOS.
 
 if [ "$(uname -s)" = "Darwin" ]; then
   required_rust_version() {
@@ -712,17 +710,11 @@ if [ "$(uname -s)" = "Darwin" ]; then
     export PATH="${cargo_cmd%/*}:${PATH}"
   }
 
-  if [ -z "${ENABLE_OTEL}" ]; then
-    ENABLE_OTEL=0
-    if rust_covers_required_version; then
-      progress "Found Rust toolchain (${rustc_cmd}), the otel-plugin will be built."
-      ENABLE_OTEL=1
-    else
-      warning "Building without the otel-plugin: no Rust toolchain covering version $(required_rust_version) found. Run packaging/installer/install-required-packages.sh (or install Rust via rustup or 'brew install rust') and re-run the installer to enable it."
-    fi
-  elif [ "${ENABLE_OTEL}" -eq 1 ] && ! rust_covers_required_version; then
-    fatal "The otel-plugin was explicitly enabled, but no Rust toolchain covering version $(required_rust_version) was found. Install one (via rustup or 'brew install rust') and re-run the installer." I0015
+  if ! rust_covers_required_version; then
+    fatal "Netdata needs a Rust toolchain covering version $(required_rust_version), and none was found. Run packaging/installer/install-required-packages.sh (or install Rust via rustup or 'brew install rust') and re-run the installer." I0015
   fi
+  progress "Found Rust toolchain (${rustc_cmd})."
+  ENABLE_OTEL="${ENABLE_OTEL:-1}"
 else
   # otel-plugin remains opt-in on non-macOS platforms; empty means default-off.
   if [ -z "${ENABLE_OTEL}" ]; then

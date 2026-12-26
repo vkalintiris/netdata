@@ -74,7 +74,7 @@ PLUGIN_PLATFORMS = {
 # Alerts on the Agent's own charts belong to no integration.
 AGENT_INTERNAL_PREFIXES = ('netdata.', 'anomaly_detection.')
 
-# Variables the Agent resolves before chart dimensions (src/health/health_variable.c). `green` and `red` are
+# Variables the Agent resolves before chart dimensions (src/crates/health-engine/src/engine/variables.rs). `green` and `red` are
 # substituted by the configuration loader only in a rule that sets them (health_config.c, replace_green_red).
 HEALTH_BUILTIN_VARIABLES = frozenset({
     'this', 'now', 'after', 'before', 'status', 'REMOVED', 'UNINITIALIZED', 'UNDEFINED', 'CLEAR', 'WARNING', 'CRITICAL',
@@ -426,7 +426,7 @@ def _qualified_references(dimension: str) -> List[Tuple[str, str]]:
 def check_expression_variables(rules: Sequence[dict], dimensions: Mapping[str, Iterable[str]],
                                chart_variables: Mapping[str, Mapping[str, Sequence[str]]] = CHART_VARIABLES,
                                host_variables: Mapping[str, Sequence[str]] = HOST_VARIABLES) -> List[str]:
-    """Problems with the variables stock alerts read, checked in the Agent's resolution order (health_variable.c): a
+    """Problems with the variables stock alerts read, checked in the Agent's resolution order (variables.rs): a
     dimension of the alert's chart, a chart variable, a host variable, an alert name, then a dimension of another
     context for a name with two or more dots.
 

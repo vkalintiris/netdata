@@ -438,8 +438,8 @@ var (
 	// healthVariable is a $name or ${name} reference, as the expression lexer
 	// (libnetdata/eval) reads it.
 	healthVariable = regexp.MustCompile(`\$\{([^}]*)\}|\$([^\s&|!><=%+\-*/?(){}]+)`)
-	// healthBuiltins are the variables health_variable.c resolves before
-	// dimensions, plus green and red, which health_config.c substitutes.
+	// healthBuiltins are the variables the Agent resolves before dimensions
+	// (health-engine/src/engine/variables.rs), plus green and red, which health_config.c substitutes.
 	healthBuiltins = map[string]bool{
 		"this": true, "now": true, "after": true, "before": true, "status": true, "REMOVED": true,
 		"UNINITIALIZED": true, "UNDEFINED": true, "CLEAR": true, "WARNING": true, "CRITICAL": true,
