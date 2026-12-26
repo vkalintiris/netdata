@@ -266,4 +266,6 @@
 {"r":"expression","text":"1 ? 0 : 3 || 4","source":"1 ? 0 : 3 || 4","printed":"1 ? 0 : (3 || 4)","v":0,"log":""}
 {"r":"expression","text":"0 ? 2 : 0 && 4","source":"0 ? 2 : 0 && 4","printed":"0 ? 2 : (0 && 4)","v":0,"log":""}
 {"r":"expression","text":"1 ? 2 : 3 ? 4 : 5","source":"1 ? 2 : 3 ? 4 : 5","printed":"1 ? 2 : 3 ? 4 : 5","v":2,"log":""}
+{"r":"expression","text":"(inf / 2) > 1","source":"(inf / 2) > 1","printed":"(((inf / 2)) > 1)","log":"failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"nan == (($unknown == 1) / 5)","source":"nan == (($unknown == 1) / 5)","printed":"(nan == ((((${unknown} == 1)) / 5)))","v":1,"log":"[ undefined variable 'unknown' ] "}
 {"r":"end"}

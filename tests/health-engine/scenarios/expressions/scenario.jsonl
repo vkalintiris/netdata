@@ -270,3 +270,5 @@
 {"do": "expression", "text": "1 ? 0 : 3 || 4"}
 {"do": "expression", "text": "0 ? 2 : 0 && 4"}
 {"do": "expression", "text": "1 ? 2 : 3 ? 4 : 5"}
+{"do": "expression", "text": "(inf / 2) > 1"}
+{"do": "expression", "text": "nan == (($unknown == 1) / 5)"}

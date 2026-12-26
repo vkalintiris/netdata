@@ -39,7 +39,7 @@ def play(agent, root, steps, alerts, conf="", engine="rust", rules=None):
 
     with open(root / "agent.log", "w") as log:
         done = subprocess.run([agent, "-c", root / "etc/netdata.conf", "-W", f"health-trace={root}"],
-                              stdout=log, stderr=log, timeout=600, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"})
+                              stdout=log, stderr=log, timeout=600, cwd=root, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"})
     lines = open(root / "agent.log", errors="replace").readlines()
     if done.returncode != 0:
         raise RuntimeError(f"the driver ended with status {done.returncode}\n{''.join(lines[-20:])}")

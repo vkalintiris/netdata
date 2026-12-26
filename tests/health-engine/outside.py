@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What a run leaves outside of the engine: what its script was told, its tables, the answers of the API, the messages to Netdata Cloud.
+
+All of it as lines of text that are the same for each run: ids are random, so they are numbered as they come.
+"""
+
+import json
+import re
+import sqlite3
+import uuid
+
+import scenario
+
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+TABLES = ["health_log", "health_log_detail", "alert_hash", "alert_hash_cloud", "alert_version", "alert_queue", "aclk_queue"]
+
+# One file for each call, since many run at once. CRITICAL ends with an error, and the log has to say so.
+RECORDER = """#!/bin/sh
+printf '%s\\000' "$@" > "$0.$$"
+[ "$9" != CRITICAL ] || exit 3
+"""
+
+
+def play(agent, root, steps, alerts, conf="", engine="rust"):
+    """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace. Two runs to compare need
+    directories with names of the same length, since messages to Cloud have the length of a path."""
+    root.mkdir(parents=True, exist_ok=True)
+    for told_before in root.glob("tell.*"):
+        told_before.unlink()
+    recorder = root / "tell"
+    recorder.write_text(RECORDER)
+    recorder.chmod(0o755)
+    steps = list(steps)
+    steps[0] = {**steps[0], "save": True}
+    return scenario.play(agent, root, steps, alerts, f"{conf}\n[registry]\n    registry hostname = parent\n[health]\n    script to execute on alarm = {recorder}\n", engine=engine)
+
+
+def steady(value):
+    """An answer of the API without what changes from run to run: the order of labels in memory and of members, the microseconds of a time, and
+    the version of the Agent."""
+    if isinstance(value, dict):
+        return {key: one // 1_000_000 if key in ("gi", "global_id", "created_ut", "modified_ut") else
+                sorted(map(steady, one), key=str) if key == "labels" and isinstance(one, list) else steady(one)
+                for key, one in value.items() if key not in ("version", "v") or not str(one).startswith("v")}
+    if isinstance(value, list):
+        return sorted(value) if value and all(isinstance(one, str) for one in value) else [steady(one) for one in value]
+    return value
+
+
+def answer(text):
+    try:
+        return steady(json.loads(text))
+    except json.JSONDecodeError:
+        return text
+
+
+def traced(trace, kinds):
+    for line in open(trace):
+        if kinds and json.loads(line)["r"] not in kinds:
+            continue
+        if line.startswith(('{"r":"cloud",', '{"r":"get",')):
+            record = json.loads(line)
+            if record["r"] == "cloud":
+                record["hex"] = bytes.fromhex(record["hex"]).decode("latin-1")
+            else:
+                record["answer"] = answer(record["answer"])
+            line = json.dumps(record, sort_keys=True) + "\n"
+        yield line
+
+
+def told(root):
+    """The arguments of each call of the script, in the order of the entries of the log."""
+    calls = [path.read_bytes().decode("latin-1").split("\0")[:-1] for path in root.glob("tell.*")]
+    # the number of the entry, and the time: a reminder has the number of its entry
+    for call in sorted(calls, key=lambda call: (int(call[2]), int(call[5]), call)):
+        yield "told " + json.dumps(call) + "\n"
+
+
+def rows(root):
+    """The tables of alerts as the run left them. The hash of a definition is not random, and stays."""
+    database = root / "state.db"
+    if not database.exists():
+        return
+    with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
+        db.text_factory = lambda text: text.decode("utf-8", "surrogateescape")
+        for table in TABLES:
+            cursor = db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+            names = [column[0] for column in cursor.description]
+            for row in cursor:
+                values = dict(zip(names, row))
+                for name, value in values.items():
+                    if isinstance(value, bytes):
+                        values[name] = value.hex() if "hash" in name else str(uuid.UUID(bytes=value))
+                    elif name == "global_id":
+                        values[name] = value // 1_000_000
+                yield f"{table} {json.dumps(values)}\n"
+
+
+def everything(trace, root, kinds=()):
+    """kinds: the records of the trace to look at, all if there are none."""
+    ids = {}
+    for lines in (traced(trace, kinds), told(root), rows(root)):
+        for line in lines:
+            yield UUID.sub(lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
+
+
+def first_difference(want, got):
+    """None if two runs left the same."""
+    want, got = list(want), list(got)
+    for number, (one, other) in enumerate(zip(want, got), 1):
+        if one != other:
+            at = next((i for i, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
+            return f"line {number}, {one[:80]!r}\n  want ...{one[max(0, at - 100):at + 150]!r}\n  got  ...{other[max(0, at - 100):at + 150]!r}"
+    if len(want) != len(got):
+        return f"{len(want)} lines, and {len(got)}: {(want + got)[-1][:200]!r}"
+    return None
+
+
+def play_on_both(agent, reference, root, runs, alerts, conf="", turns=False):
+    """The runs of a scenario on this Agent and on the reference. Returns the first difference, and the last trace of the reference.
+    turns: every other run is on the reference too, as when somebody goes back to an older Agent and comes again."""
+    for number, steps in enumerate(runs):
+        c = play(reference, root / "refc", steps, alerts, conf, engine="c")
+        rust = play(*((reference, root / "rust", steps, alerts, conf, "c") if turns and number % 2 == 0 else (agent, root / "rust", steps, alerts, conf)))
+        difference = first_difference(everything(c, root / "refc"), everything(rust, root / "rust"))
+        if difference:
+            return f"run {number}: {difference}", c
+    return None, c

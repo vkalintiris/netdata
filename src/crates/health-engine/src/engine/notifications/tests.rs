@@ -25,6 +25,8 @@ struct Fake {
     entries: u32,
     /// The alerts that were shown, with their statuses.
     shown: Vec<(u32, Status)>,
+    /// What each query finds.
+    found: Option<Answer>,
 }
 
 impl Node for Fake {
@@ -94,7 +96,7 @@ impl Node for Fake {
     fn charts_of(&self, _: &[u8], _: &mut dyn FnMut(ChartId)) {}
 
     fn query(&mut self, _: Handle, _: ChartId) -> Answer {
-        unreachable!("no rule has a lookup")
+        self.found.clone().expect("no rule has a lookup")
     }
 
     fn make(&mut self, _: ChartId, _: &Shared) -> Option<Made> {
@@ -219,6 +221,61 @@ fn a_pass_that_ends_early_loses_nothing() {
     };
     assert!(last.notify(&mut outbox));
     assert_eq!(outbox.sent.len(), 3);
+}
+
+#[test]
+fn a_query_that_fails_is_shown_with_the_alert() {
+    let (_, mut node) = engine(1, 0);
+    let mut rules = Rules::new(Pattern::default());
+    rules.add(
+        0,
+        Rule {
+            name: "average".into(),
+            enabled: true,
+            on: "0".into(),
+            warning: Expression::parse(b"$this > 5").ok(),
+            after: -10,
+            every: 1,
+            ..Rule::default()
+        },
+    );
+    let mut engine = Engine::default();
+    for shared in rules.matching(None, ChartId(0), &node) {
+        engine.attach(ChartId(0), &shared, &mut node);
+    }
+    for (value, empty, flags) in [
+        (Some(9.0), false, Flags::RUNNABLE.0),
+        (None, false, Flags::RUNNABLE.0 | Flags::QUERY_FAILED.0),
+        (Some(9.0), true, Flags::RUNNABLE.0 | Flags::QUERY_EMPTY.0),
+    ] {
+        node.found = Some(Answer {
+            value,
+            empty,
+            after: 990,
+            before: 1000,
+        });
+        pass(&mut engine, &mut node).expect("a pass");
+        let alert = engine.alerts().next().expect("an alert");
+        assert_eq!(
+            (alert.flags.0, alert.value.is_nan()),
+            (flags, flags != Flags::RUNNABLE.0)
+        );
+    }
+}
+
+#[test]
+fn a_message_has_no_expression_while_the_chart_is_new() {
+    for (is_new, has_expression) in [(None, true), (Some(ChartId(0)), false)] {
+        let (mut engine, mut node) = engine(1, 0);
+        pass(&mut engine, &mut node).expect("a pass");
+        node.values = vec![9.0];
+        let stopped = pass(&mut engine, &mut node).expect("a pass");
+        engine.keep(&stopped);
+        node.is_new = is_new;
+        let next = pass(&mut engine, &mut node).expect("a pass");
+        assert_eq!(next.due.len(), 1);
+        assert_eq!(!next.due[0].expression.is_empty(), has_expression);
+    }
 }
 
 #[test]

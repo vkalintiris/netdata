@@ -1,20 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Who reads and changes the alerts of health.d (API, configuration page, Netdata Cloud) gets the same from this Agent and from the reference.
 
-Random runs of the engine, with requests, edits and messages to Cloud between their steps. Ids are random, so they are numbered as they come.
+Random runs of the engine, with requests, edits and messages to Cloud between their steps. All that a run leaves is compared, see outside.py.
 """
 
 import json
 import random
-import re
 from pathlib import Path
 
 import pytest
 
+import outside
 import random_engine
 import scenario
 
-UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PROTOTYPE = "health:alert:prototype"
 
 
@@ -22,14 +21,22 @@ def get(path, query="", **more):
     return {"do": "get", "path": path, "query": query, **more}
 
 
+# without `after`, the history of alerts is empty; the days before now, on the clock of the run
+WINDOW = "after=-864000"
+
 READS = [
     get("/api/v1/alarms", "all"), get("/api/v1/alarms"), get("/api/v1/alarms_values", "all"), get("/api/v1/alarms_values"), get("/api/v1/alarm_count"),
     get("/api/v1/alarm_count", "status=WARNING"), get("/api/v1/alarm_log"), get("/api/v1/alarm_log", "after=1000000010"),
     get("/api/v1/alarm_variables", "chart=test.a"), get("/api/v1/variable", "chart=test.a&variable=value"), get("/api/v1/manage/health", "cmd=LIST"),
     get("/api/v3/alerts", "options=summary,values,instances,minify"), get("/api/v3/alerts", "options=summary,minify&status=raised"),
     get("/api/v3/alerts", "options=instances,minify&status=clear,undefined&alert=t*"), get("/api/v3/alerts", "options=summary,values&scope_contexts=test.d*"),
-    get("/api/v3/alert_transitions", "last=50&options=minify"), get("/api/v3/alert_transitions", "last=3&f_status=WARNING,CRITICAL"),
-    get("/api/v3/alert_transitions", "last=100&anchor_gi=1700000100000000"), get("/api/v1/config", "action=tree&path=/health/alerts/prototypes"),
+    get("/api/v3/alert_transitions", f"{WINDOW}&last=50&options=minify"), get("/api/v3/alert_transitions", f"{WINDOW}&last=3&f_status=WARNING,CRITICAL"),
+    get("/api/v3/alert_transitions", f"{WINDOW}&last=100&anchor_gi=1700000100000000"),
+    get("/api/v3/alert_transitions", f"{WINDOW}&last=20&f_context=test.d0"), get("/api/v3/alert_transitions", f"{WINDOW}&last=20&alert=t*&options=mcp"),
+    get("/api/v3/alert_transitions", f"{WINDOW}&last=10&options=rfc3339,long-keys,configurations"),
+    get("/api/v1/alarm_log", "chart=test.a"), get("/api/v1/alarm_count", "status=RAISED"), get("/api/v1/alarm_count", "status=CLEAR&context=test.d0"),
+    get("/api/v1/alarm_count", "status=UNDEFINED"), get("/api/v1/allmetrics", "format=shell"), get("/api/v1/charts"),
+    get("/api/v1/badge.svg", "chart=test.b&alarm=two&refresh=auto"), get("/api/v1/badge.svg", "chart=test.a&alarm=none"), get("/api/v1/config", "action=tree&path=/health/alerts/prototypes"),
     get("/api/v1/badge.svg", "chart=test.a&alarm=one"), get("/api/v1/chart", "chart=test.a"),
 ]
 
@@ -50,8 +57,9 @@ def cloud(draw):
     return {"do": "cloud", "what": what, **versions}
 
 
-def readers(draw, steps, payloads):
+def readers(draw, steps, payloads, hashes):
     """The steps with more between them, from the first samples on."""
+    reads = READS + ([get("/api/v3/alert_config", f"config={draw.choice(hashes)}")] if hashes else [])
     first = next(i for i, step in enumerate(steps) if step["do"] == "run")
     found = steps[:first + 1]
     if draw.random() < 0.8:
@@ -62,59 +70,59 @@ def readers(draw, steps, payloads):
     for step in steps[first + 1:]:
         found.append(step)
         if draw.random() < 0.4:
-            found += draw.sample(READS, 3)
+            found += draw.sample(reads, 3)
         if payloads and draw.random() < 0.3:
             found += [edit(draw, payloads) for _ in range(draw.choice([1, 1, 2]))]
         if clouded and draw.random() < 0.4:
             found.append(cloud(draw))
-    return found + READS + [{"do": "cloud", "what": "version"}] * clouded
+    return found + reads + [{"do": "cloud", "what": "version"}] * clouded
 
 
-def steady(value):
-    """An answer of the API without what changes from run to run: the order of labels in memory and of members, and the microseconds of a time."""
-    if isinstance(value, dict):
-        return {key: one // 1_000_000 if key in ("gi", "created_ut", "modified_ut") else steady(one) for key, one in value.items()}
-    if isinstance(value, list):
-        return sorted(value) if value and all(isinstance(one, str) for one in value) else [steady(one) for one in value]
-    return value
-
-
-def normal(trace, root):
-    """The lines of a trace, the same for each run: ids are numbered as they come. Messages to Cloud have the length of a path, so the
-    directories of two runs have names of the same length."""
-    ids = {}
-    for line in open(trace):
-        if line.startswith(('{"r":"cloud",', '{"r":"get",')):
-            record = json.loads(line)
-            if record["r"] == "cloud":
-                record["hex"] = bytes.fromhex(record["hex"]).decode("latin-1")
-            elif record["answer"][:1] in "{[":
-                record["answer"] = steady(json.loads(record["answer"]))
-            line = json.dumps(record, sort_keys=True) + "\n"
-        yield UUID.sub(lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
+@pytest.fixture
+def agents(pytestconfig):
+    if not pytestconfig.getoption("--agent") or not pytestconfig.getoption("--reference"):
+        pytest.skip("needs --agent and --reference")
+    return [Path(pytestconfig.getoption(name)).resolve() for name in ("--agent", "--reference")]
 
 
 @pytest.mark.reference
 @pytest.mark.parametrize("part", range(8))
-def test_random_readers(pytestconfig, tmp_path, part):
-    if not pytestconfig.getoption("--agent") or not pytestconfig.getoption("--reference"):
-        pytest.skip("needs --agent and --reference")
-    agent, reference = (Path(pytestconfig.getoption(name)).resolve() for name in ("--agent", "--reference"))
+def test_random_readers(pytestconfig, agents, tmp_path, part):
+    agent, reference = agents
     seed = pytestconfig.getoption("--seed")
-    failed = []
-    for number in range(part, pytestconfig.getoption("--count") // 200, 8):
+    failed, history, told = [], 0, 0
+    count = pytestconfig.getoption("--count") // 200
+    assert count >= 8, "nothing would be played"
+    for number in range(part, count, 8):
         draw = random.Random(f"readers {seed} {number}")
         runs, alerts, conf = random_engine.scenario(draw)
         root = tmp_path / str(number)
         rules = scenario.play(reference, root / "rules", [{"do": "start"}], {"c.conf": random_engine.alert_file(draw), **alerts}, engine="c")
         payloads = [(json.loads(r["text"])["name"], r["text"]) for r in scenario.records(rules, "config")]
         payloads = [(name, text) for name, text in payloads if name]
-        for steps in runs:
-            steps = readers(draw, steps, payloads)
-            c = scenario.play(reference, root / "refc", steps, alerts, conf, engine="c")
-            rust = scenario.play(agent, root / "rust", steps, alerts, conf)
-            for at, (want, got) in enumerate(zip(normal(c, root / "refc"), normal(rust, root / "rust"), strict=True), 1):
-                if want != got:
-                    failed.append((number, at, want[:300], got[:300]))
-                    break
-    assert not failed, "\n".join(map(str, failed[:5]))
+        hashes = [r["hash"] for r in scenario.records(rules, "config")]
+        difference, c = outside.play_on_both(agent, reference, root, [readers(draw, steps, payloads, hashes) for steps in runs], alerts, conf)
+        history += sum(len(json.loads(r["answer"]).get("transitions", [])) for r in scenario.records(c, "get") if "transitions" in r["path"])
+        told += sum(1 for _ in outside.told(root / "refc"))
+        if difference:
+            failed.append(f"{number}, {difference}")
+    assert not failed, "\n".join(failed[:5])
+    assert history and told, "the history of alerts was empty in all runs, or no script was started"
+
+
+@pytest.mark.reference
+@pytest.mark.parametrize("part", range(4))
+def test_there_and_back(pytestconfig, agents, tmp_path, part):
+    """An older Agent and this one take turns on the same database. They leave there what the older one alone does."""
+    played = 0
+    for number in range(part, pytestconfig.getoption("--count") // 100, 4):
+        draw = random.Random(f"turns {pytestconfig.getoption('--seed')} {number}")
+        runs, alerts, conf = random_engine.scenario(draw)
+        if len(runs) == 1:
+            continue
+        first, later = runs
+        runs = [first, *([{**later[0], "at": 1_700_000_000 + 100_000 * turn}, *later[1:]] for turn in (1, 2, 3))]
+        difference, _ = outside.play_on_both(*agents, tmp_path / str(number), [readers(draw, steps, [], []) for steps in runs], alerts, conf, turns=True)
+        assert not difference, f"{number}, {difference}"
+        played += 1
+    assert played, "nothing was played"

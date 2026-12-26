@@ -360,3 +360,13 @@ def test_alerts_do_not_wait_for_cloud(history, before):
     text = alert("a", "calc: $value", "warn: $this > 10", "every: 5s")
     h = history(text, {"do": "cloud", "what": "know"}, *before, run(15, 0), run(60, 15), compare=False)
     assert h.statuses["a"][-2:] == ["CLEAR", "WARNING"] and h.sent["a"][-1] == "WARNING"
+
+
+def test_a_variable_of_another_chart(history):
+    """Such a name finds a dimension of another chart. A chart variable is only found if its own name is the whole text."""
+    other = {"do": "chart", "id": "test.b", "context": "test.other", "dims": [{"id": "value"}]}
+    values = {"do": "run", "n": 11, "set": {"test.a": {"value": 1}, "test.b": {"value": 1}}}
+    text = alert("whole", "calc: ${test.other.size}", "every: 5s") + alert("short", "calc: ${test.other.limit}", "every: 5s")
+    h = history(text, {"do": "variable", "chart": "test.b", "name": "test.other.size", "value": 42},
+                {"do": "variable", "chart": "test.b", "name": "limit", "value": 21}, values, charts=[chart(), other])
+    assert set(h.values["whole"]) == {42} and set(h.values["short"]) == {None}

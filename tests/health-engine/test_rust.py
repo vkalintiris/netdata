@@ -193,21 +193,26 @@ def test_random_files(play_on_reference, health_check, pytestconfig):
     assert scenario.compare(health_check, trace) > count
 
 
+@pytest.mark.reference
 @pytest.mark.parametrize("part", range(8))
 def test_random_engines(play, health_check, pytestconfig, part):
+    if not pytestconfig.getoption("--reference"):
+        pytest.skip("no --reference given")
     seed = pytestconfig.getoption("--seed")
     count = pytestconfig.getoption("--count") // 200
+    assert count >= 8, "nothing would be played"
     for number in range(part, count, 8):
         name = f"{seed} {number}"
         runs, alerts, conf = random_engine.scenario(random.Random(name))
         for steps in runs:
             try:
-                play(steps, alerts, conf, place=str(number))
+                play(steps, alerts, conf, replay=random_engine.is_replayed(steps), place=str(number))
             except (AssertionError, RuntimeError) as error:
                 pytest.fail(f"scenario '{name}': {error}")
 
 
 STORED = random_engine.stored()
+assert len(STORED) == 400
 
 
 @pytest.mark.parametrize("part", range(8))
@@ -216,5 +221,5 @@ def test_random_engines_as_stored(play, part):
     for name in list(STORED)[part::8]:
         runs, alerts, conf = random_engine.scenario(random.Random(name))
         for steps, digest in zip(runs, STORED[name], strict=True):
-            if random_engine.digest(play(steps, alerts, conf, place=name)) != digest:
+            if random_engine.digest(play(steps, alerts, conf, replay=random_engine.is_replayed(steps), place=name)) != digest:
                 pytest.fail(f"scenario '{name}' is not as with the C engine; compare it with a --reference")

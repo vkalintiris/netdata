@@ -71,7 +71,8 @@ impl Rules {
                 rules: Vec::new(),
             }
         });
-        if !rule.enabled || !self.allowed.accepts(&rule.name) {
+        // The check of a rule refuses one that is for nothing. Here it would be for each chart without a context.
+        if !rule.enabled || rule.on.is_empty() || !self.allowed.accepts(&rule.name) {
             return;
         }
         // C gives each alert the text of an expression and parses it there. `$green` and `$red` are numbers with 7 digits in
@@ -161,5 +162,48 @@ impl Rules {
             })
             .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(name: &str, on: &str) -> Rule {
+        Rule {
+            name: name.as_bytes().into(),
+            on: on.as_bytes().into(),
+            enabled: true,
+            template: true,
+            ..Rule::default()
+        }
+    }
+
+    #[test]
+    fn a_name_that_was_forgotten_comes_last() {
+        let mut rules = Rules::new(Pattern::default());
+        for name in ["a", "b"] {
+            rules.add(0, rule(name, "x"));
+        }
+        let order = |rules: &Rules| -> Vec<Vec<u8>> {
+            rules.of_context[&b"x"[..]]
+                .iter()
+                .map(|shared| shared.name.to_vec())
+                .collect()
+        };
+        rules.take(b"a");
+        rules.add(0, rule("a", "x"));
+        assert_eq!(order(&rules), [b"a", b"b"]);
+        rules.take(b"a");
+        rules.forget(b"a");
+        rules.add(0, rule("a", "x"));
+        assert_eq!(order(&rules), [b"b", b"a"]);
+    }
+
+    #[test]
+    fn a_rule_for_nothing_fits_nothing() {
+        let mut rules = Rules::new(Pattern::default());
+        rules.add(0, rule("a", ""));
+        assert!(rules.of_context.is_empty() && rules.of_chart.is_empty());
     }
 }
