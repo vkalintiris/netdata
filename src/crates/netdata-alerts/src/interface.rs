@@ -135,6 +135,7 @@ pub struct About {
     pub chart: Bytes,
     pub chart_name: Bytes,
     pub unit: Bytes,
+    /// Both can be empty.
     pub summary: Bytes,
     pub info: Bytes,
     /// Who is told. Empty for the default.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one engine of the Agent, and what the Agent gives it.
 use crate::{
-    definition::{Definition, summary, text_of},
+    definition::{Definition, text_of},
     files::Files,
     interface as c,
     mail::{Mails, Post, Told},
@@ -511,15 +511,14 @@ pub(crate) fn about(
 ) -> c::About {
     let (labels, annotations) = texts;
     let label = |name: &str| c::Bytes::of(text_of(labels, name));
-    let name = text_of(labels, "alertname");
     c::About {
-        name: c::Bytes::of(name),
+        name: label("alertname"),
         node: c::Bytes::of(&place.node),
         context: c::Bytes::of(&place.context),
         chart: c::Bytes::of(&place.chart),
         chart_name: c::Bytes::of(&place.chart_name),
         unit: c::Bytes::of(unit),
-        summary: c::Bytes::of(summary(annotations, name)),
+        summary: c::Bytes::of(text_of(annotations, "summary")),
         info: c::Bytes::of(text_of(annotations, "description")),
         recipient: c::Bytes::of(notify.unwrap_or_default()),
         class: label("class"),

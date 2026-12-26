@@ -57,11 +57,6 @@ pub(crate) fn text_of<'a>(labels: &'a Labels, name: &str) -> &'a str {
     label.map_or("", |label| &label.1)
 }
 
-pub(crate) fn summary<'a>(annotations: &'a Labels, name: &'a str) -> &'a str {
-    let summary = Some(text_of(annotations, "summary"));
-    summary.filter(|text| !text.is_empty()).unwrap_or(name)
-}
-
 /// When each level is raised and ends, in the words of the file.
 pub(crate) fn levels(rule: &Rule, settings: &Settings) -> [Option<String>; 2] {
     let time = |name: &str, ms: i64| (ms > 0).then(|| format!("{name}: {}", duration::text(ms)));

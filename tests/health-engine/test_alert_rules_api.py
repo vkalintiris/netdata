@@ -209,3 +209,13 @@ def test_rules_and_alerts_of_prometheus(rules):
     assert wrong == {"status": "error", "errorType": "bad_data", "error": 'invalid parameter "type": not supported value "x"'}
     # the level alert is well, the ordinary one is held by keep_firing_for
     assert {(a["labels"]["alertname"], "keepFiringSince" in a) for a in ended["data"]["alerts"]} == {("Full", True)}
+
+
+def test_without_a_summary(rules):
+    """The dashboard makes one from the name, and the script gets the name."""
+    trace = rules([chart("disk.root", "/"), run(30, {"disk.root": 90}), get("/api/v3/alerts", WHOLE)],
+                  "groups: [{name: g, interval: 10s, rules: [{alert: whole_node, expr: context_disk, warning: {above: 1}}]}]")
+    alert, = answers(trace)[0]["alert_instances"]
+    assert not alert["sum"]
+    message, = messages(trace)
+    assert message["summary"] == "whole_node"

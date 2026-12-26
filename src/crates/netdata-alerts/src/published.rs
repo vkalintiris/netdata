@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rules and the alerts as a run left them, copied for the threads that show them.
 use crate::{
-    definition::{self, summary},
+    definition::{self, text_of},
     files::Files,
     transition::Shown,
 };
@@ -93,7 +93,7 @@ impl Published {
                         Some(Arc::new(One {
                             alert: alert.clone(),
                             shown: shown.get(&alert.id)?.clone(),
-                            summary_text: summary(&rule.annotation_texts, &rule.name).to_owned(),
+                            summary_text: text_of(&rule.annotation_texts, "summary").to_owned(),
                             notify: engine.settings(rule, alert).notify.clone(),
                             has_levels: rule.settings.has_levels(),
                         }))

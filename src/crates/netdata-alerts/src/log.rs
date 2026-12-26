@@ -2,7 +2,7 @@
 //! Reads the log of transitions for the API, with a connection of its own: a run of the rules goes on meanwhile.
 use crate::{
     db::{Db, Mode, Value},
-    definition::{Definition, summary, text_of},
+    definition::{Definition, text_of},
     entry,
     interface::{self as c, DbResult},
     transition::Transition,
@@ -93,7 +93,7 @@ pub(crate) unsafe fn definition(uuid: Uuid, to: To<c::DefinitionVisitor>) {
             warning: c::Bytes::of(&levels[0]),
             critical: c::Bytes::of(&levels[1]),
             recipient: c::Bytes::of(definition.notify.as_deref().unwrap_or_default()),
-            summary: c::Bytes::of(summary(annotations, &definition.name)),
+            summary: c::Bytes::of(text_of(annotations, "summary")),
             info: c::Bytes::of(text_of(annotations, "description")),
             class: c::Bytes::of(text_of(labels, "class")),
             component: c::Bytes::of(text_of(labels, "component")),

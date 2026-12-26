@@ -258,7 +258,8 @@ void *nd_alerts_send(const netdata_alerts_letter_t *l) {
 
     CLEAN_CHAR_P *name = argument_of(t->about.name), *context = argument_of(t->about.context), *chart = argument_of(t->about.chart),
                  *chart_name = argument_of(t->about.chart_name), *unit = argument_of(t->about.unit), *info = argument_of(t->about.info),
-                 *summary = argument_of(health_globals.config.use_summary_for_notifications ? t->about.summary : t->about.name),
+                 *summary = argument_of(health_globals.config.use_summary_for_notifications && t->about.summary.len ?
+                                            t->about.summary : t->about.name),
                  *recipient = argument_of(t->about.recipient), *classification = argument_of(t->about.class_),
                  *component = argument_of(t->about.component), *type = argument_of(t->about.type),
                  *expression = argument_of(l->expression), *labels = argument_of(l->labels),
