@@ -140,9 +140,9 @@ impl Filter {
                     continue;
                 }
                 "exclude_alerts" => {
-                    filter.without_alerts = match &*value {
-                        "1" | "t" | "T" | "true" | "TRUE" | "True" => true,
-                        "" | "0" | "f" | "F" | "false" | "FALSE" | "False" => false,
+                    filter.without_alerts = match &*value.to_lowercase() {
+                        "1" | "t" | "true" => true,
+                        "" | "0" | "f" | "false" => false,
                         _ => return Err(wrong(&name, &format!("{value:?} is not a boolean"))),
                     };
                     continue;
@@ -283,7 +283,7 @@ fn seconds(ms: i64) -> f64 {
     ms as f64 / 1000.0
 }
 
-fn time(ms: i64) -> String {
+pub(crate) fn time(ms: i64) -> String {
     let mut text = String::new();
     write_rfc3339(ms.div_euclid(1000), &mut text).expect("a string takes all texts");
     text
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn parameters() {
         let filter =
-            Filter::new("type=Alert&rule_name%5B%5D=a+b&rule_name[]=c%26d&exclude_alerts=t&x=1")
+            Filter::new("type=Alert&rule_name%5B%5D=a+b&rule_name[]=c%26d&exclude_alerts=tRuE&x=1")
                 .expect("correct");
         assert_eq!(filter.rules, ["a b", "c&d"]);
         assert!(filter.without_alerts && !filter.only_recordings);

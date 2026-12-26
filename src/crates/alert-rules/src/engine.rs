@@ -6,7 +6,7 @@
 use crate::{
     file::{File, Rule},
     query::{DIMENSION, Labels, Query, Row},
-    settings::{Level, Limit, NoData, Override, RAISED, Settings, effective, general},
+    settings::{Level, Limit, NoData, Override, Overrides, RAISED, Settings},
     template::{Context, Template},
 };
 use serde::{Deserialize, Serialize};
@@ -205,7 +205,7 @@ pub struct Described<'a> {
 
 pub struct Engine {
     groups: Vec<RunningGroup>,
-    overrides: Vec<Override>,
+    overrides: Overrides,
     /// Rules that are gone, with their raised alerts. The next run tells that these end.
     gone: Vec<SavedRule>,
     next_id: u32,
@@ -215,7 +215,7 @@ pub struct Engine {
 struct Pass<'a, D> {
     time_ms: i64,
     data: &'a D,
-    overrides: &'a [Override],
+    overrides: &'a Overrides,
     next_id: &'a mut u32,
     messages: Vec<Message>,
 }
@@ -308,10 +308,19 @@ const GRACE_MS: i64 = 10 * 60_000;
 const OUTAGE_MS: i64 = 60 * 60_000;
 
 impl Engine {
-    /// `files` are names and contents. An override in an earlier file comes before those in later ones. Rules go on with the
-    /// state that is theirs, see [`Engine::resume`].
-    pub fn new(files: Vec<(String, File)>, default_interval_ms: i64, saved: Saved) -> Self {
-        let (mut groups, mut overrides) = (Vec::new(), Vec::new());
+    /// `files` are names and contents. An override in an earlier file comes before those in later ones; `dashboard` are those of
+    /// the dashboard. Rules go on with the state that is theirs, see [`Engine::resume`].
+    pub fn new(
+        files: Vec<(String, File)>,
+        dashboard: Vec<Override>,
+        default_interval_ms: i64,
+        saved: Saved,
+    ) -> Self {
+        let mut groups = Vec::new();
+        let mut overrides = Overrides {
+            dashboard,
+            ..Overrides::default()
+        };
         for (file, content) in files {
             for group in content.groups {
                 let same = |old: &&(String, String, _)| old.0 == file && old.1 == group.name;
@@ -331,7 +340,7 @@ impl Engine {
                     limit: group.limit,
                 });
             }
-            overrides.extend(content.overrides);
+            overrides.files.extend(content.overrides);
         }
         let mut engine = Self {
             groups,
@@ -397,45 +406,17 @@ impl Engine {
                     continue; // no run was missed
                 }
                 for alert in running.alerts.values_mut() {
-                    let (settings, _) = effective(&running.rule, &self.overrides, &alert.labels);
+                    let (settings, _) = self.overrides.effective(&running.rule, &alert.labels);
                     alert.after_outage(last_ms, time_ms, settings.hold_ms);
                 }
             }
         }
     }
 
-    /// What is wrong with the overrides. That is no reason to stop the alerts: an update can change or rename one. An override
-    /// must make sense for all rules with its name, or for one of them when it is only for some labels: the others may have
-    /// none of these alerts.
+    /// See [`Overrides::problems`].
     pub fn override_problems(&self) -> Vec<String> {
-        let problem = |change: &Override| {
-            let rules = self.rules().map(|running| &running.rule);
-            let rules = rules.filter(|rule| rule.name == change.alert);
-            let results: Vec<_> = rules
-                .map(|rule| match change.is_general() {
-                    true => change.apply(rule, &rule.settings),
-                    false => change.apply(rule, &general(rule, &self.overrides).0),
-                })
-                .collect();
-            let fits_one = results.iter().any(Result::is_ok) && !change.is_general();
-            match results.into_iter().find_map(Result::err) {
-                Some(error) if !fits_one => Some(error),
-                _ => self
-                    .rules()
-                    .all(|running| running.rule.name != change.alert)
-                    .then(|| "there is no such alert".into()),
-            }
-        };
-        let overrides = self.overrides.iter();
-        overrides
-            .filter_map(|change| {
-                Some(format!(
-                    "the override of {}: {}",
-                    change.alert,
-                    problem(change)?
-                ))
-            })
-            .collect()
+        self.overrides
+            .problems(self.rules().map(|running| &running.rule))
     }
 
     /// When [`Engine::run`] has something to do. None without rules.
@@ -457,7 +438,7 @@ impl Engine {
         groups.chain(gone).min()
     }
 
-    fn rules(&self) -> impl Iterator<Item = &Running> {
+    fn rules(&self) -> impl Iterator<Item = &Running> + Clone {
         self.groups.iter().flat_map(|group| &group.rules)
     }
 
@@ -539,7 +520,7 @@ impl Engine {
 
     /// Those of the rule, with the overrides for this alert.
     pub fn settings<'a>(&self, rule: &'a Rule, alert: &Alert) -> Cow<'a, Settings> {
-        effective(rule, &self.overrides, &alert.labels).0
+        self.overrides.effective(rule, &alert.labels).0
     }
 
     /// Tells the end of an alert whose rule is gone. When another rule raised the same alert in this run, as after a new name of
@@ -729,7 +710,7 @@ impl Running {
         }
         let (mut settings, mut problem) = (Vec::new(), None);
         for (labels, _) in &judged {
-            let (own, unfit) = effective(rule, overrides, labels);
+            let (own, unfit) = overrides.effective(rule, labels);
             problem = problem.or(unfit);
             for guard in own
                 .limits

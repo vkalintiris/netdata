@@ -64,7 +64,12 @@ struct Story {
 fn engine(rules: &str, saved: Saved) -> Result<Engine, String> {
     let file = file::parse(&text(rules), Default::default())
         .map_err(|problems| format!("{problems:?}"))?;
-    Ok(Engine::new(vec![("f".into(), file)], 60_000, saved))
+    Ok(Engine::new(
+        vec![("f".into(), file)],
+        Vec::new(),
+        60_000,
+        saved,
+    ))
 }
 
 impl Story {
@@ -455,7 +460,7 @@ fn each_alert_that_was_told_has_its_end() {
             let file = file::parse(&text(rule), Default::default()).expect("correct rules");
             (name.to_string(), file)
         };
-        Engine::new(files.iter().map(read).collect(), 60_000, saved)
+        Engine::new(files.iter().map(read).collect(), Vec::new(), 60_000, saved)
     };
     let mut world = World::default();
     world.rows.insert("used > 5", vec![("/", 9.0)]);
@@ -536,7 +541,7 @@ fn an_ordinary_alert_in_a_renamed_group_is_not_told_again() {
     let run = |group: &str, saved: Saved, time_ms: i64| {
         let text = text(rule).replace("name: g", &format!("name: {group}"));
         let file = file::parse(&text, Default::default()).expect("correct rules");
-        let mut engine = Engine::new(vec![("f".into(), file)], 60_000, saved);
+        let mut engine = Engine::new(vec![("f".into(), file)], Vec::new(), 60_000, saved);
         let mut world = World::default();
         world.rows.insert("used > 5", vec![("/", 9.0)]);
         let messages = engine.run(time_ms, &world);
@@ -803,6 +808,83 @@ overrides:
         .rows
         .insert("used", vec![("/", 94.0), ("/data", 94.0)]);
     assert_eq!(story.go(10 * MINUTE).len(), 1);
+}
+
+/// Which limit counts, as in `warning` of the settings: of the rule, a file and the dashboard, each for all disks and for one.
+#[test]
+fn the_dashboard_comes_on_top_of_the_files_and_a_label_on_top_of_both() {
+    let change = |labels: &str, limit: i32| {
+        format!("{{alert: disk, {labels} warning: {{above: {limit}, clear: 1}}}}")
+    };
+    let one = "labels: {disk: /data},";
+    let sources = [
+        change("", 10),
+        change("", 20),
+        change(one, 30),
+        change(one, 40),
+    ];
+    for present in 0..16 {
+        let part = |indexes: [usize; 2]| {
+            let present = indexes
+                .into_iter()
+                .filter(|index| present >> index & 1 == 1);
+            let texts: Vec<_> = present.map(|index| &*sources[index]).collect();
+            let text = text(&format!("{RULE}overrides: [{}]\n", texts.join(", ")));
+            file::parse(&text, Default::default()).expect("a correct file")
+        };
+        let (file, dashboard) = (part([0, 2]), part([1, 3]).overrides);
+        let files = vec![("f".into(), file)];
+        let mut engine = Engine::new(files, dashboard, 60_000, Saved::default());
+        let mut world = World::default();
+        world.rows.insert("used", vec![("/", 0.0), ("/data", 0.0)]);
+        engine.run(0, &world);
+        assert_eq!(engine.override_problems(), [""; 0]);
+        let limit = |disk: &str| {
+            let (rule, alerts, _) = engine.alerts().next().expect("a rule");
+            let alert = alerts
+                .values()
+                .find(|alert| alert.labels.contains(&("disk".into(), disk.into())));
+            let settings = engine.settings(rule, alert.expect("an alert"));
+            settings.limits[0].as_ref().map(|limit| limit.limit)
+        };
+        let last = |indexes: &[usize]| {
+            let last = indexes
+                .iter()
+                .rev()
+                .find(|index| present >> *index & 1 == 1);
+            Some(last.map_or(90.0, |index| 10.0 * (index + 1) as f64))
+        };
+        assert_eq!(
+            (limit("/"), limit("/data")),
+            (last(&[0, 1]), last(&[0, 1, 2, 3]))
+        );
+    }
+}
+
+#[test]
+fn a_change_of_the_dashboard_that_does_not_fit_is_reported() {
+    let parse = |changes: &str| {
+        let text = text(&format!("{RULE}overrides: [{changes}]\n"));
+        file::parse(&text, Default::default()).expect("a correct file")
+    };
+    let problems = |file: &str, dashboard: &str| {
+        let (file, dashboard) = (parse(file), parse(dashboard).overrides);
+        let files = vec![("f".into(), file)];
+        Engine::new(files, dashboard, 60_000, Saved::default()).override_problems()
+    };
+    let clear = "{alert: disk, warning: {clear: 85}}";
+    assert_eq!(problems("", clear), [""; 0]);
+    let file = "{alert: disk, warning: {above: 70, clear: 60}}";
+    assert_eq!(
+        problems(file, clear),
+        [
+            "the override of disk: warning: clear is 85, which is above the limit of 70: the level would end while it is raised"
+        ]
+    );
+    assert_eq!(
+        problems(file, "{alert: disk, warning: {above: 99}}"),
+        [""; 0]
+    );
 }
 
 #[test]
@@ -1138,6 +1220,7 @@ fn a_rule_is_found_again_by_its_query() {
     );
     story.engine = Engine::new(
         vec![("f2".into(), file.expect("a correct file"))],
+        Vec::new(),
         60_000,
         story.engine.save(),
     );
@@ -1163,7 +1246,12 @@ fn a_limit_counts_what_is_raised() {
     let text = text(RULE).replace("interval: 30s", "interval: 30s\n    limit: 1");
     let file = file::parse(&text, Default::default()).expect("a correct file");
     let mut story = Story::new(RULE);
-    story.engine = Engine::new(vec![("f".into(), file)], 60_000, Saved::default());
+    story.engine = Engine::new(
+        vec![("f".into(), file)],
+        Vec::new(),
+        60_000,
+        Saved::default(),
+    );
     let mut go = |disks: &[(&'static str, f64)]| {
         story.world.rows.insert("used", disks.to_vec());
         let told = story.go(2 * MINUTE);
@@ -1193,7 +1281,12 @@ fn too_many_alerts_of_an_ordinary_rule_end() {
     let text = text(rule).replace("interval: 30s", "interval: 30s\n    limit: 1");
     let file = file::parse(&text, Default::default()).expect("a correct file");
     let mut story = Story::new(rule);
-    story.engine = Engine::new(vec![("f".into(), file)], 60_000, Saved::default());
+    story.engine = Engine::new(
+        vec![("f".into(), file)],
+        Vec::new(),
+        60_000,
+        Saved::default(),
+    );
     story.world.rows.insert("used > 90", vec![("/", 91.0)]);
     assert_eq!(story.go(30).len(), 1);
     let both = vec![("/", 91.0), ("/a", 91.0)];
@@ -1256,6 +1349,6 @@ fn the_engine_knows_when_it_has_something_to_do() {
     assert_eq!(story.engine.next_run_ms(35_000), Some(35_000));
     // The clock was set back.
     assert_eq!(story.engine.next_run_ms(5_000), Some(5_000));
-    let nothing = Engine::new(Vec::new(), 60_000, story.engine.save());
+    let nothing = Engine::new(Vec::new(), Vec::new(), 60_000, story.engine.save());
     assert_eq!(nothing.next_run_ms(35_000), None);
 }

@@ -324,6 +324,11 @@ static void dyncfg_send_updates(const struct dyncfg_add_spec *s, const DICTIONAR
     string_freez(template);
 }
 
+bool dyncfg_exists(const char *id) {
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
+    return dyncfg_lookup(id) != NULL;
+}
+
 bool dyncfg_is_user_disabled(const char *id) {
     const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dyncfg_globals.nodes, id);
     if(!item)

@@ -2384,6 +2384,7 @@ dependencies = [
  "netdata-alert-rules",
  "netdata-promql",
  "netdata-promql-engine",
+ "percent-encoding",
  "serde",
  "serde_json",
  "twox-hash",

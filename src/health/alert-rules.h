@@ -23,6 +23,9 @@ void alert_rules_main(void *ptr);
 // Reads the files again; the alerts go on.
 void alert_rules_load(void);
 
+// The same, and returns what is wrong in the files, a line for each problem, or NULL. Free it with freez().
+char *alert_rules_load_and_tell(void);
+
 // Evaluates the rules that are due now.
 void alert_rules_tick(void);
 

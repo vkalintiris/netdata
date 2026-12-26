@@ -44,7 +44,7 @@ impl Comparison {
         ("at_most", Self::AtMost),
     ];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         let named = Self::NAMES.iter().find(|named| named.1 == self);
         named.expect("each comparison has a name").0
     }
@@ -268,27 +268,69 @@ fn change_limit(limit: Option<&Limit>, change: &LimitChange) -> Result<Limit, St
     })
 }
 
-/// The settings of one alert: those of the rule, then the first general override, then the first one that is for the labels
-/// of the alert. One that does not fit is passed over, and the text says why.
-pub fn effective<'a>(
-    rule: &'a Rule,
-    overrides: &[Override],
-    labels: &Labels,
-) -> (Cow<'a, Settings>, Option<String>) {
-    let (settings, problem) = general(rule, overrides);
-    let own = overrides
-        .iter()
-        .filter(|change| !change.is_general() && change.is_for(&rule.name, labels));
-    let (settings, other) = with_first(rule, settings, own);
-    (settings, problem.or(other))
+/// What the user changed. A change for some labels comes on top of one for all alerts of a rule, and one of the dashboard on top
+/// of one in a file.
+#[derive(Clone, Debug, Default)]
+pub struct Overrides {
+    pub files: Vec<Override>,
+    pub dashboard: Vec<Override>,
 }
 
-/// The settings that all alerts of the rule start from.
-pub fn general<'a>(rule: &'a Rule, overrides: &[Override]) -> (Cow<'a, Settings>, Option<String>) {
-    let general = overrides
-        .iter()
-        .filter(|change| change.is_general() && change.alert == rule.name);
-    with_first(rule, Cow::Borrowed(&rule.settings), general)
+impl Overrides {
+    /// The settings that all alerts of the rule start from: those of the rule, then the first general change in the files, then
+    /// that of the dashboard. A change that does not fit is passed over, and the text says why.
+    pub fn general<'a>(&self, rule: &'a Rule) -> (Cow<'a, Settings>, Option<String>) {
+        let mut result = (Cow::Borrowed(&rule.settings), None);
+        for source in [&self.files, &self.dashboard] {
+            let general = source
+                .iter()
+                .filter(|change| change.is_general() && change.alert == rule.name);
+            let (settings, problem) = with_first(rule, result.0, general);
+            result = (settings, result.1.or(problem));
+        }
+        result
+    }
+
+    /// The settings of one alert: the general ones, then the first change that is for its labels.
+    pub fn effective<'a>(
+        &self,
+        rule: &'a Rule,
+        labels: &Labels,
+    ) -> (Cow<'a, Settings>, Option<String>) {
+        let (settings, problem) = self.general(rule);
+        let own = self.dashboard.iter().chain(&self.files);
+        let own = own.filter(|change| !change.is_general() && change.is_for(&rule.name, labels));
+        let (settings, other) = with_first(rule, settings, own);
+        (settings, problem.or(other))
+    }
+
+    /// What is wrong with them. That is no reason to stop the alerts: an update can change or rename one. A change must make
+    /// sense for all rules with its name, or for one of them when it is only for some labels: the others may have none of these
+    /// alerts.
+    pub fn problems<'a>(&self, rules: impl Iterator<Item = &'a Rule> + Clone) -> Vec<String> {
+        let problem = |change: &Override, is_in_file: bool| {
+            // On top of what comes before it. There it does no harm that a change of the dashboard is in that already.
+            let before = |rule: &'a Rule| match is_in_file && change.is_general() {
+                true => Cow::Borrowed(&rule.settings),
+                false => self.general(rule).0,
+            };
+            let named = rules.clone().filter(|rule| rule.name == change.alert);
+            let results: Vec<_> = named
+                .map(|rule| change.apply(rule, &before(rule)))
+                .collect();
+            let fits_one = results.iter().any(Result::is_ok) && !change.is_general();
+            let is_unknown = results.is_empty();
+            let problem = match results.into_iter().find_map(Result::err) {
+                Some(error) if !fits_one => error,
+                _ if is_unknown => "there is no such alert".into(),
+                _ => return None,
+            };
+            Some(format!("the override of {}: {problem}", change.alert))
+        };
+        let files = self.files.iter().map(|change| problem(change, true));
+        let dashboard = self.dashboard.iter().map(|change| problem(change, false));
+        files.chain(dashboard).flatten().collect()
+    }
 }
 
 /// With the first change that fits.

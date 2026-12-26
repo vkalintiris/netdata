@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one engine of the Agent, and what the Agent gives it.
 use crate::{
+    config::{self, Answer, BUSY, Changes, Command, DEFAULT_INTERVAL_MS, Listed, REFUSED},
     definition::{Definition, text_of},
     files::Files,
     interface as c,
@@ -9,7 +10,7 @@ use crate::{
     place::{self, Chart, LOOK_BACK, Place},
     published::{Published, refusal},
     readers,
-    store::{News, State, Store},
+    store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
 use netdata_agent::Agent;
@@ -30,18 +31,18 @@ use std::{
     path::Path,
     rc::Rc,
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Mutex, MutexGuard, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
-/// As in Prometheus, for a group without an interval.
-const DEFAULT_INTERVAL_MS: i64 = 60_000;
 /// The longest time of one query. All rules wait for it.
 const QUERY_TIME: Duration = Duration::from_secs(30);
 /// How long the end of the Agent waits for messages on their way. Those that need longer are sent again after the start.
 const LAST_MESSAGES: Duration = Duration::from_secs(1);
+/// How long the trial of a change may take. Meanwhile, other requests on the same thread of the web server wait.
+const TRIAL_TIME: Duration = Duration::from_secs(5);
 /// The exit code of a script that could not be started, as for the alerts of `health.d`.
 const NOT_STARTED: i32 = 128;
 
@@ -63,6 +64,8 @@ struct Alerts {
     problems: BTreeSet<String>,
     /// The rules are other ones than at the last run.
     has_new_rules: bool,
+    /// The changes of the dashboard that are in use, without their rules, which are in `files`.
+    changes: Changes,
 }
 
 fn lock() -> MutexGuard<'static, Option<Alerts>> {
@@ -107,7 +110,12 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
                 let alerts = Alerts {
                     settings,
                     files: Files::restore(past.files, engine_options),
-                    engine: Engine::new(Vec::new(), DEFAULT_INTERVAL_MS, Saved::default()),
+                    engine: Engine::new(
+                        Vec::new(),
+                        Vec::new(),
+                        DEFAULT_INTERVAL_MS,
+                        Saved::default(),
+                    ),
                     store,
                     mails: Mails::new(past.mails),
                     refused: BTreeSet::new(),
@@ -115,6 +123,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
                     shown: past.shown,
                     problems: BTreeSet::new(),
                     has_new_rules: true,
+                    changes: Changes::default(),
                 };
                 let new = Saved::starting_at(options.first_number);
                 (alerts, past.saved.unwrap_or(new))
@@ -127,6 +136,8 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
         for problem in alerts.files.load(Path::new(&user), stock, engine_options) {
             tell_problem(&problem);
         }
+        list_all(&alerts.files, engine_options);
+        alerts.take_changes();
         let taken = alerts.taken();
         alerts.refused.clear();
         alerts.start(taken, saved);
@@ -138,6 +149,90 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
     });
 }
 
+/// Tells the dynamic configuration of the alerts in the files. It calls back with what the user changed, now and in an earlier
+/// Agent, and `configure` takes that.
+fn list_all(files: &Files, options: EngineOptions) {
+    let gone = config::lock().set_files(files, options);
+    for name in gone {
+        // SAFETY: the text is valid.
+        unsafe { c::nd_alerts_unlist(c::Bytes::of(&config::to_id(&name))) };
+    }
+    // SAFETY: the texts are valid.
+    unsafe { c::nd_alerts_list(c::Bytes::of(""), c::Bytes::of(""), c::Listing::All) };
+    let listed = config::lock().listed();
+    for one in &listed {
+        list(one);
+    }
+}
+
+fn list(one: &Listed) {
+    let id = config::to_id(&one.name);
+    let listing = match one.origin {
+        config::Origin::Stock => c::Listing::Stock,
+        config::Origin::User => c::Listing::User,
+        config::Origin::Dashboard => c::Listing::Dashboard,
+    };
+    // SAFETY: the texts are valid.
+    unsafe { c::nd_alerts_list(c::Bytes::of(&id), c::Bytes::of(&one.source), listing) };
+}
+
+/// Never waits for a run. `id` is the last part of the one of the dynamic configuration.
+pub(crate) fn configure(id: &str, command: &Command<'_>) -> Answer {
+    let name = config::from_id(id);
+    if matches!(command, Command::Change { is_new: true, .. }) {
+        // SAFETY: the name is valid.
+        let taken = unsafe { c::nd_alerts_is_taken(c::Bytes::of(&name)) };
+        if matches!(taken, c::Taken::Yes) {
+            return (REFUSED, refusal(&name));
+        }
+    }
+    let answer = catch_unwind(AssertUnwindSafe(|| config::lock().answer(&name, command)));
+    answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()))
+}
+
+/// What a change would have done, without the lock of the alerts: they go on meanwhile.
+///
+/// # Safety
+/// The caller must follow the rules of `netdata_alerts_run`.
+pub(crate) unsafe fn try_out(
+    id: &str,
+    json: &str,
+    time_ms: i64,
+    nodes: &[c::Node],
+    stop: *const bool,
+    settings: Settings,
+) -> Answer {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = match ONE.try_lock() {
+        Ok(one) => one,
+        Err(TryLockError::Poisoned(one)) => one.into_inner(),
+        Err(TryLockError::WouldBlock) => return (BUSY, "another test runs, try again".into()),
+    };
+    let trial = config::lock().trial(&config::from_id(id), json);
+    let trial = match trial {
+        Ok(trial) => trial,
+        Err(problem) => return (REFUSED, problem),
+    };
+    // SAFETY: as in `run`.
+    let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
+    // SAFETY: the texts are valid for the call.
+    let nodes = unsafe { read_nodes(nodes) };
+    // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
+    let agent = unsafe { Agent::attach() };
+    let start = Instant::now();
+    let spent = || match stop.load(Ordering::Relaxed) {
+        true => 1.0,
+        false => start.elapsed().as_secs_f64() / TRIAL_TIME.as_secs_f64(),
+    };
+    let reads = |guid: &[u8]| nodes.runs(guid);
+    let world = World::new(agent, &reads, &nodes, stop, settings);
+    let told = catch_unwind(AssertUnwindSafe(|| trial.run(&world, time_ms, spent)));
+    match told {
+        Ok(text) => (config::DONE, text),
+        Err(_) => (REFUSED, "a defect ended the test".into()),
+    }
+}
+
 /// # Safety
 /// The caller must follow the rules of `netdata_alerts_run`.
 pub(crate) unsafe fn run(time_ms: i64, nodes: &[c::Node], stop: *const bool) -> i64 {
@@ -147,12 +242,7 @@ pub(crate) unsafe fn run(time_ms: i64, nodes: &[c::Node], stop: *const bool) -> 
         // borrows it, and MUST NOT keep a clone of the control.
         let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
         // SAFETY: the texts are valid for the call.
-        let nodes = Nodes::new(
-            nodes
-                .iter()
-                .map(|node| unsafe { read_node(node) })
-                .collect(),
-        );
+        let nodes = unsafe { read_nodes(nodes) };
         // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
         let agent = unsafe { Agent::attach() };
         let next = alerts.run(time_ms, &nodes, agent, stop);
@@ -188,10 +278,19 @@ pub(crate) fn stop(time_ms: i64) {
             std::thread::sleep(Duration::from_millis(20));
         }
         readers::clear();
+        end_readers();
         if alerts.store.is_open() || alerts.engine.next_run_ms(time_ms).is_some() {
             alerts.save(time_ms, &mut News::default(), true);
         }
     });
+}
+
+/// # Safety
+/// The texts must be valid.
+unsafe fn read_nodes(nodes: &[c::Node]) -> Nodes {
+    // SAFETY: the caller promises it.
+    let nodes = nodes.iter().map(|node| unsafe { read_node(node) });
+    Nodes::new(nodes.collect())
 }
 
 /// # Safety
@@ -209,6 +308,29 @@ unsafe fn read_node(node: &c::Node) -> Node {
 }
 
 impl Alerts {
+    /// Takes what the user changed on the dashboard.
+    fn take_changes(&mut self) {
+        self.changes = config::lock().changes();
+        self.files.set_dashboard(self.changes.rules.take());
+    }
+
+    /// Tells the dynamic configuration again of alerts that a person set back to their file. Whether that is done for all.
+    fn list_again() -> bool {
+        let unlisted = config::lock().unlisted();
+        let mut is_done = true;
+        for one in &unlisted {
+            let id = config::to_id(&one.name);
+            // SAFETY: the text is valid.
+            if unsafe { c::nd_alerts_is_listed(c::Bytes::of(&id)) } {
+                is_done = false;
+                continue;
+            }
+            list(one);
+            config::lock().set_listed(&one.name);
+        }
+        is_done
+    }
+
     /// The names of rules that alerts of `health.d` have too.
     fn taken(&self) -> BTreeSet<String> {
         let names: BTreeSet<_> = self.files.alerts().map(|(name, _)| name).collect();
@@ -235,8 +357,9 @@ impl Alerts {
                 tell_problem(&format!("{path}: {}", refusal(name)));
             }
         }
-        let files = self.files.rules(|name| refused.contains(name));
-        self.engine = Engine::new(files, DEFAULT_INTERVAL_MS, saved);
+        let files = self.files.rules(&refused, &self.changes.off);
+        let overrides = self.changes.overrides.clone();
+        self.engine = Engine::new(files, overrides, DEFAULT_INTERVAL_MS, saved);
         self.refused = refused;
         self.has_new_rules = true;
     }
@@ -269,8 +392,13 @@ impl Alerts {
         agent: Agent,
         stop: &'static AtomicBool,
     ) -> Option<i64> {
+        let is_listed = Self::list_again();
+        let is_changed = config::lock().version() != self.changes.version;
+        if is_changed {
+            self.take_changes();
+        }
         let taken = self.taken();
-        if taken != self.refused {
+        if is_changed || taken != self.refused {
             let saved = self.engine.save();
             self.start(taken, saved);
             self.publish();
@@ -291,7 +419,7 @@ impl Alerts {
                 self.mails.add(transition);
             }
         }
-        if next.is_none() && !self.mails.is_busy() {
+        if next.is_none() && !self.mails.is_busy() && is_listed {
             return None;
         }
         self.save(time_ms, &mut news, false);
@@ -310,7 +438,7 @@ impl Alerts {
             });
         }
         // Messages on their way, and silenced ones, are looked at each second.
-        let soon = self.mails.is_busy().then_some(time_ms + 1000);
+        let soon = (self.mails.is_busy() || !is_listed).then_some(time_ms + 1000);
         soon.into_iter()
             .chain(self.engine.next_run_ms(time_ms))
             .min()
@@ -325,13 +453,7 @@ impl Alerts {
         stop: &'static AtomicBool,
     ) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
-        let world = World {
-            data: netdata_promql::Data::new(agent, &reads, self.settings.pin_window_pages),
-            nodes,
-            stop,
-            options: EngineOptions::from(self.settings),
-            answers: RefCell::default(),
-        };
+        let world = World::new(agent, &reads, nodes, stop, self.settings);
         let mut messages = self.engine.run(time_ms, &world);
         if stop.load(Ordering::Relaxed) {
             return None;
@@ -652,7 +774,23 @@ struct World<'a> {
     answers: RefCell<HashMap<String, Rc<Vec<Row>>>>,
 }
 
-impl World<'_> {
+impl<'a> World<'a> {
+    fn new(
+        agent: Agent,
+        reads: &'a dyn Fn(&[u8]) -> bool,
+        nodes: &'a Nodes,
+        stop: &'static AtomicBool,
+        settings: Settings,
+    ) -> Self {
+        Self {
+            data: netdata_promql::Data::new(agent, reads, settings.pin_window_pages),
+            nodes,
+            stop,
+            options: EngineOptions::from(settings),
+            answers: RefCell::default(),
+        }
+    }
+
     /// Whom a selector finds. Nobody when that fails: the query of the rule then says why.
     fn series(&self, text: &str, time_ms: i64) -> Rc<Vec<Row>> {
         if let Some(rows) = self.answers.borrow().get(text) {

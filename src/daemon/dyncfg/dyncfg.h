@@ -90,6 +90,9 @@ void dyncfg_status(RRDHOST *host, const char *id, DYNCFG_STATUS status);
 // (at startup or when a node registers again), false for a request sent by a user
 bool dyncfg_transaction_is_echo(const char *transaction);
 
+// a removed configuration goes away only after the callback of the removal has returned
+bool dyncfg_exists(const char *id);
+
 void dyncfg_init(bool load_saved);
 void dyncfg_shutdown(void);
 

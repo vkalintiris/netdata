@@ -24,6 +24,9 @@ typedef enum cmd {
     CMD_REMOVE_NODE,
     CMD_MARK_NODE,
     CMD_UPDATE_NODE_INFO,
+#ifdef ENABLE_HEALTH_RUST
+    CMD_RELOAD_ALERTS,
+#endif
     CMD_TOTAL_COMMANDS
 } cmd_t;
 

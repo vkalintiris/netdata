@@ -16,6 +16,7 @@ netdata-agent = { workspace = true }
 netdata-alert-rules = { workspace = true }
 netdata-promql = { workspace = true }
 netdata-promql-engine = { workspace = true }
+percent-encoding = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 twox-hash = { workspace = true, features = ["xxhash3_128", "xxhash64"] }

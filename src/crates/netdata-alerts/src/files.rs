@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rule files of the user and of the package.
-use netdata_alert_rules::file::{self, File, Group};
+use netdata_alert_rules::{
+    file::{self, File, Group, Rule},
+    settings::Override,
+};
 use netdata_promql_engine::EngineOptions;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
+
+/// Stands for a file, for the rules that a person made on the dashboard. Rule files have other names.
+pub(crate) const DASHBOARD: &str = "dashboard";
 
 /// The rules in use, by the path of their file in the directory.
 #[derive(Default)]
@@ -14,6 +20,7 @@ pub(crate) struct Files(BTreeMap<String, Loaded>);
 
 struct Loaded {
     path: PathBuf,
+    is_stock: bool,
     /// The last text without a problem.
     text: String,
     content: File,
@@ -33,6 +40,7 @@ impl Files {
                 name,
                 Loaded {
                     path,
+                    is_stock: false,
                     text,
                     content,
                 },
@@ -42,7 +50,39 @@ impl Files {
     }
 
     pub(crate) fn texts(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0.iter().map(|(name, loaded)| (&**name, &*loaded.text))
+        self.of_files()
+            .map(|(name, loaded)| (&**name, &*loaded.text))
+    }
+
+    fn of_files(&self) -> impl Iterator<Item = (&String, &Loaded)> {
+        self.0.iter().filter(|(name, _)| *name != DASHBOARD)
+    }
+
+    /// The rules of the files, each with its file, whether that is of the package, and its group.
+    pub(crate) fn all_rules(&self) -> impl Iterator<Item = (&Path, bool, &Group, &Rule)> {
+        self.of_files().flat_map(|(_, loaded)| {
+            let groups = loaded.content.groups.iter();
+            let rules = groups.flat_map(|group| group.rules.iter().map(move |rule| (group, rule)));
+            rules.map(|(group, rule)| (&*loaded.path, loaded.is_stock, group, rule))
+        })
+    }
+
+    pub(crate) fn overrides(&self) -> impl Iterator<Item = &Override> {
+        self.of_files()
+            .flat_map(|(_, loaded)| &loaded.content.overrides)
+    }
+
+    pub(crate) fn set_dashboard(&mut self, content: Option<File>) {
+        self.0.remove(DASHBOARD);
+        self.0.extend(content.map(|content| {
+            let loaded = Loaded {
+                path: PathBuf::from(DASHBOARD),
+                is_stock: false,
+                text: String::new(),
+                content,
+            };
+            (DASHBOARD.to_owned(), loaded)
+        }));
     }
 
     /// Reads all files again. A file of the user hides that of the package with the same path in the directory. One that
@@ -78,10 +118,12 @@ impl Files {
                     Ok((text, content))
                 });
             let last = before.remove(&name);
+            let is_stock = !path.starts_with(user);
             match content {
                 Ok((text, content)) => {
                     let loaded = Loaded {
                         path,
+                        is_stock,
                         text,
                         content,
                     };
@@ -93,7 +135,12 @@ impl Files {
                     if let Some(last) = last {
                         let shown = path.display();
                         problems.push(format!("{shown}: its last correct version is still in use"));
-                        self.0.insert(name, Loaded { path, ..last });
+                        let loaded = Loaded {
+                            path,
+                            is_stock,
+                            ..last
+                        };
+                        self.0.insert(name, loaded);
                     }
                 }
             }
@@ -104,13 +151,23 @@ impl Files {
         problems
     }
 
-    /// The content without the rules that `is_refused` names, for the engine.
-    pub(crate) fn rules(&self, is_refused: impl Fn(&str) -> bool) -> Vec<(String, File)> {
+    /// The content for the engine: without the rules with a name in `refused`, and those in `off` are switched off, whatever an
+    /// override says.
+    pub(crate) fn rules(
+        &self,
+        refused: &BTreeSet<String>,
+        off: &BTreeSet<String>,
+    ) -> Vec<(String, File)> {
         let content = |(name, loaded): (&String, &Loaded)| {
             let mut content = loaded.content.clone();
             for group in &mut content.groups {
-                group.rules.retain(|rule| !is_refused(&rule.name));
+                group.rules.retain(|rule| !refused.contains(&rule.name));
+                for rule in &mut group.rules {
+                    rule.settings.enabled &= !off.contains(&rule.name);
+                }
             }
+            let overrides = &mut content.overrides;
+            overrides.retain(|change| !off.contains(&change.alert));
             (name.clone(), content)
         };
         self.0.iter().map(content).collect()
@@ -214,8 +271,9 @@ mod tests {
         assert_eq!(names(&files), ["first", "stock_a", "user_b"]);
         files.load(&user.0, None, Default::default());
         assert_eq!(names(&files), ["first", "user_b"]);
-        let kept = files.rules(|name| name == "first");
+        let kept = files.rules(&["first".into()].into(), &["user_b".into()].into());
         assert_eq!(kept[0].1.groups[0].rules.len(), 0);
+        assert!(!kept[1].1.groups[0].rules[0].settings.enabled);
     }
 
     #[test]

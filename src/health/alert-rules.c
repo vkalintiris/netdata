@@ -102,9 +102,14 @@ netdata_alerts_chart_t nd_alerts_chart(netdata_alerts_bytes_t node, netdata_aler
 // ----------------------------------------------------------------------------
 // what Rust tells
 
+// Gets the problems of the files too, while a person waits for them.
+static __thread BUFFER *problems = NULL;
+
 void nd_alerts_problem(netdata_alerts_bytes_t text) {
     CLEAN_CHAR_P *line = text_of(text);
     HEALTH_TRACE(rule_problem(line));
+    if(problems)
+        buffer_sprintf(problems, "%s%s", buffer_strlen(problems) ? "\n" : "", line);
     nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %s", line);
 }
 
@@ -800,6 +805,173 @@ static void free_nodes(struct nodes *nodes) {
         freez((void *)nodes->node[i].name.data);
     }
     freez(nodes->node);
+}
+
+// ----------------------------------------------------------------------------
+// dynamic configuration
+
+#define DYNCFG_ALERT_RULES "health:alert:rule"
+
+// free with freez()
+static char *dyncfg_id_of(const char *alert) {
+    size_t size = strlen(DYNCFG_ALERT_RULES ":") + strlen(alert) + 1;
+    char *id = mallocz(size);
+    snprintfz(id, size, DYNCFG_ALERT_RULES ":%s", alert);
+    return id;
+}
+
+static void write_text(void *data, netdata_alerts_bytes_t text) {
+    buffer_fast_strcat(data, (const char *)text.data, text.len);
+}
+
+// what a change would have done
+static uint16_t try_change(netdata_alerts_bytes_t id, netdata_alerts_bytes_t json, BUFFER *answer) {
+    PROMQL_OPERATION operation;
+    if(!promql_operation_begin(&operation, -1))
+        return HTTP_RESP_SERVICE_UNAVAILABLE;
+
+    usec_t now_ut = now_realtime_usec();
+    struct nodes nodes = read_nodes((time_t)(now_ut / USEC_PER_SEC));
+    uint16_t status = netdata_alerts_try(id, json, (int64_t)(now_ut / USEC_PER_MS), nodes.node, nodes.used,
+                                         &operation.stop, promql_settings(), write_text, answer);
+    free_nodes(&nodes);
+    promql_operation_end(&operation);
+    return status;
+}
+
+static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, const char *add_name,
+                                 BUFFER *payload, usec_t *stop_monotonic_ut, bool *cancelled, BUFFER *result,
+                                 HTTP_ACCESS access, const char *source, void *data);
+
+static void list_alert(const char *alert, const char *source, DYNCFG_SOURCE_TYPE source_type) {
+    CLEAN_CHAR_P *id = dyncfg_id_of(alert);
+    dyncfg_add(&(struct dyncfg_add_inline_spec) {
+        .host = localhost,
+        .id = id,
+        .path = "/alerts/rules",
+        // not `disabled`, which DynCfg takes for the user's wish at the next start
+        .status = DYNCFG_STATUS_ACCEPTED,
+        .type = DYNCFG_TYPE_JOB,
+        .source_type = source_type,
+        .source = source,
+        .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_GET | DYNCFG_CMD_UPDATE | DYNCFG_CMD_TEST | DYNCFG_CMD_ENABLE |
+                DYNCFG_CMD_DISABLE | DYNCFG_CMD_USERCONFIG |
+                (source_type == DYNCFG_SOURCE_TYPE_DYNCFG ? DYNCFG_CMD_REMOVE : 0),
+        .view_access = HTTP_ACCESS_NONE,
+        .edit_access = HTTP_ACCESS_NONE,
+        .cb = alert_rules_dyncfg_cb,
+    });
+}
+
+static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, const char *add_name,
+                                 BUFFER *payload, usec_t *stop_monotonic_ut __maybe_unused, bool *cancelled __maybe_unused,
+                                 BUFFER *result, HTTP_ACCESS access __maybe_unused, const char *source, void *data __maybe_unused) {
+    // the alert is the end of the id, or the added name when the id is that of the place for all
+    const char *alert = id + strlen(DYNCFG_ALERT_RULES);
+    alert = *alert == ':' ? alert + 1 : add_name;
+    netdata_alerts_bytes_t name = bytes_of(alert), json = { 0 };
+    if(payload)
+        json = (netdata_alerts_bytes_t){ .data = (const uint8_t *)buffer_tostring(payload), .len = buffer_strlen(payload) };
+
+    netdata_alerts_command_t command = NETDATA_ALERTS_COMMAND_SCHEMA;
+    bool is_change = true;
+    switch(cmd) {
+        case DYNCFG_CMD_ADD:
+        case DYNCFG_CMD_UPDATE:
+            command = dyncfg_transaction_is_echo(transaction) ? NETDATA_ALERTS_COMMAND_RESTORE : NETDATA_ALERTS_COMMAND_CHANGE;
+            break;
+        case DYNCFG_CMD_REMOVE:
+            command = NETDATA_ALERTS_COMMAND_REMOVE;
+            break;
+        case DYNCFG_CMD_ENABLE:
+            command = NETDATA_ALERTS_COMMAND_ENABLE;
+            break;
+        case DYNCFG_CMD_DISABLE:
+            command = NETDATA_ALERTS_COMMAND_DISABLE;
+            break;
+        case DYNCFG_CMD_SCHEMA:
+            is_change = false;
+            break;
+        case DYNCFG_CMD_GET:
+            command = NETDATA_ALERTS_COMMAND_GET;
+            is_change = false;
+            break;
+        case DYNCFG_CMD_USERCONFIG:
+            command = NETDATA_ALERTS_COMMAND_TO_FILE;
+            is_change = false;
+            break;
+        case DYNCFG_CMD_TEST:
+            break;
+        default:
+            return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "alerts do not have this command");
+    }
+
+    CLEAN_BUFFER *answer = buffer_create(0, NULL);
+    int status = cmd == DYNCFG_CMD_TEST ? try_change(name, json, answer)
+                                        : netdata_alerts_configure(command, name, json, write_text, answer);
+    if(is_change || !DYNCFG_RESP_SUCCESS(status)) {
+        // the next run takes it into use
+        if(cmd != DYNCFG_CMD_TEST && DYNCFG_RESP_SUCCESS(status))
+            __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
+        if(cmd == DYNCFG_CMD_ADD && DYNCFG_RESP_SUCCESS(status))
+            list_alert(alert, source, DYNCFG_SOURCE_TYPE_DYNCFG);
+        if((cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE) && DYNCFG_RESP_SUCCESS(status))
+            dyncfg_status(localhost, id, status == DYNCFG_RESP_ACCEPTED_DISABLED ? DYNCFG_STATUS_DISABLED : DYNCFG_STATUS_RUNNING);
+        return dyncfg_default_response(result, status, buffer_tostring(answer));
+    }
+
+    buffer_flush(result);
+    buffer_fast_strcat(result, buffer_tostring(answer), buffer_strlen(answer));
+    result->content_type = cmd == DYNCFG_CMD_USERCONFIG ? CT_APPLICATION_YAML : CT_APPLICATION_JSON;
+    result->expires = now_realtime_sec();
+    return status;
+}
+
+bool nd_alerts_is_listed(netdata_alerts_bytes_t name) {
+    CLEAN_CHAR_P *alert = text_of(name), *id = dyncfg_id_of(alert);
+    return dyncfg_exists(id);
+}
+
+void nd_alerts_list(netdata_alerts_bytes_t name, netdata_alerts_bytes_t place, netdata_alerts_listing_t listing) {
+    if(listing == NETDATA_ALERTS_LISTING_ALL) {
+        dyncfg_add(&(struct dyncfg_add_inline_spec) {
+            .host = localhost,
+            .id = DYNCFG_ALERT_RULES,
+            .path = "/alerts/rules",
+            .status = DYNCFG_STATUS_ACCEPTED,
+            .type = DYNCFG_TYPE_TEMPLATE,
+            .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
+            .source = "internal",
+            .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_ADD | DYNCFG_CMD_TEST | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE |
+                    DYNCFG_CMD_USERCONFIG,
+            .view_access = HTTP_ACCESS_NONE,
+            .edit_access = HTTP_ACCESS_NONE,
+            .cb = alert_rules_dyncfg_cb,
+        });
+        return;
+    }
+
+    CLEAN_CHAR_P *alert = text_of(name), *source = text_of(place);
+    DYNCFG_SOURCE_TYPE source_type = listing == NETDATA_ALERTS_LISTING_STOCK ? DYNCFG_SOURCE_TYPE_STOCK :
+                                     listing == NETDATA_ALERTS_LISTING_USER  ? DYNCFG_SOURCE_TYPE_USER :
+                                                                               DYNCFG_SOURCE_TYPE_DYNCFG;
+    list_alert(alert, source, source_type);
+}
+
+void nd_alerts_unlist(netdata_alerts_bytes_t name) {
+    CLEAN_CHAR_P *alert = text_of(name), *id = dyncfg_id_of(alert);
+    dyncfg_del(localhost, id);
+}
+
+// ----------------------------------------------------------------------------
+// files
+
+char *alert_rules_load_and_tell(void) {
+    CLEAN_BUFFER *text = buffer_create(0, NULL);
+    problems = text;
+    alert_rules_load();
+    problems = NULL;
+    return buffer_strlen(text) ? strdupz(buffer_tostring(text)) : NULL;
 }
 
 void alert_rules_load(void) {

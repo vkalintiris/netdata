@@ -1166,14 +1166,26 @@ static void play_silence(struct json_object *step) {
 }
 
 // what the API answers now
+// there is no connection, which would make the configuration drop the request
+static bool is_client_gone(struct web_client *w __maybe_unused, void *data __maybe_unused) {
+    return false;
+}
+
 static void play_get(struct json_object *step) {
     CLEAN_CHAR_P *path = strdupz(member_text(step, "path", ""));
     size_t memory = 0;
     struct web_client *w = web_client_create(&memory);
+    w->interrupt.callback = is_client_gone;
     w->mode = HTTP_REQUEST_MODE_GET;
     w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
     web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-    const char *query = member_text(step, "query", "");
+    const char *query = member_text(step, "query", ""), *payload = member_text(step, "payload", NULL);
+    if(payload) {
+        w->mode = HTTP_REQUEST_MODE_POST;
+        w->payload = buffer_create(0, NULL);
+        buffer_strcat(w->payload, payload);
+        w->payload->content_type = CT_APPLICATION_JSON;
+    }
     buffer_sprintf(w->url_as_received, "%s?%s", path, query);
     buffer_strcat(w->url_query_string_decoded, query);
     now_realtime_timeval(&w->timings.tv_in);
@@ -1581,7 +1593,8 @@ int health_trace_run(void) {
     // what the Agent sets up before health starts
     nd_web_api_init();
     nrpc_inflight_calls_create();
-    dyncfg_init(false);
+    // what an earlier run of the scenario in this directory changed
+    dyncfg_init(true);
     health_set_silencers_filename();
     health_initialize_global_silencers();
 

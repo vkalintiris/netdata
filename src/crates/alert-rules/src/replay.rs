@@ -109,7 +109,7 @@ fn read(files: &[(String, String)], saved: Saved) -> Result<Engine, String> {
             file::parse(text, EngineOptions::default()).map_err(problems)?,
         ));
     }
-    Ok(Engine::new(read, DEFAULT_INTERVAL_MS, saved))
+    Ok(Engine::new(read, Vec::new(), DEFAULT_INTERVAL_MS, saved))
 }
 
 impl Replay {
