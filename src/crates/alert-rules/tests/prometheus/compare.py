@@ -108,6 +108,8 @@ def random_script(seed):
                 while at < START + 60 * MINUTE:
                     silent = silent - 1 if silent else (draw.randint(1, 30) if draw.random() < 0.03 else 0)
                     value = min(10, max(0, value + draw.uniform(-2, 2)))
+                    if silent and samples and samples[-1][1] != "stale" and draw.random() < 0.5:
+                        samples.append([at, "stale"])
                     if not silent:
                         samples.append([at, "NaN" if draw.random() < 0.01 else repr(round(value, 2))])
                     at += 30_000

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/prometheus/common/promslog"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/rulefmt"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/rules"
@@ -66,9 +68,12 @@ func must(err error) {
 }
 
 func number(text string) float64 {
-	value, err := strconv.ParseFloat(text, 64)
+	if text == "stale" {
+		return math.Float64frombits(value.StaleNaN)
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
 	must(err)
-	return value
+	return parsed
 }
 
 func (r *runner) query(ctx context.Context, text string, at time.Time) (promql.Vector, error) {

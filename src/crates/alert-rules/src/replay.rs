@@ -26,7 +26,7 @@ pub enum Step {
     Rules {
         files: Vec<(String, String)>,
     },
-    /// Adds series. A sample is a time in milliseconds and a value, as text because JSON has no NaN.
+    /// Adds series. A sample is a time in milliseconds and a value, as text because JSON has no NaN; `stale` ends the series.
     Samples {
         series: Vec<Series>,
     },
@@ -68,7 +68,14 @@ pub struct Series {
     samples: Vec<(i64, String)>,
 }
 
+/// The bits of the sample that says that the series has ended, as Prometheus defines them.
+const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
+
+/// `stale` is that sample.
 fn number(text: &str) -> f64 {
+    if text == "stale" {
+        return f64::from_bits(STALE_NAN_BITS);
+    }
     text.parse().expect("a number in a script")
 }
 
@@ -289,7 +296,8 @@ impl Data for World {
             return Err("the query failed".into());
         }
         match self.tables.get(&query.text) {
-            None => query.rows(self, time_ms),
+            None if self.tables.is_empty() => query.rows(self, time_ms),
+            None => Err("the script has no answer for this query".into()),
             Some(table) => table
                 .get(&time_ms)
                 .cloned()
