@@ -192,6 +192,8 @@ pub enum Expr {
     },
     Binary {
         operator: TokenKind,
+        /// The place in the source right after the operator.
+        after_operator: usize,
         left: NodeId,
         right: NodeId,
         matching: Option<VectorMatching>,

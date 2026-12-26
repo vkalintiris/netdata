@@ -12,7 +12,7 @@ pub use crate::{
         accounting::QueryObservations,
         statistics::{Samples, Statistics, Timings},
     },
-    eval::execution::{CompiledQuery, EngineOptions},
+    eval::execution::{Comparison, CompiledQuery, EngineOptions},
     frontend::ast::{ParserOptions, ValueType},
     histogram::iterator::Bucket,
     plan::time::{QueryTime, Timestamp},

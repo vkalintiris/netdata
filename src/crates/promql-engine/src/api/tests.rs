@@ -192,6 +192,50 @@ fn a_query_gives_the_selectors_of_its_text() {
 }
 
 #[test]
+fn a_query_knows_its_outermost_comparison() {
+    // A `~` marks the place right after the operator.
+    for marked in [
+        "x >~ 5",
+        "x>=~5",
+        "(a / b) >=~ on (h) c",
+        "((x ==~ 1))",
+        "a > b !=~ c",
+        "x # 1 > 0\n <~ 5",
+        r#"x{a="1 > 0"} <=~ 5"#,
+        r#"x{a="λ > 日本"} >~ 5"#,
+        "(a > 1) >~ (b > 2)",
+        "x >~ bool 5",
+        "1 <~ bool on () x",
+    ] {
+        let place = marked.find('~').unwrap();
+        let expected = Comparison {
+            after_operator: place,
+            returns_bool: marked.contains("bool"),
+        };
+        let text = marked.replace('~', "");
+        assert_eq!(
+            compile(&text).outermost_comparison(),
+            Some(expected),
+            "{text}"
+        );
+        if !expected.returns_bool {
+            let changed = compile(&marked.replace('~', " bool ")).outermost_comparison();
+            assert!(changed.unwrap().returns_bool, "{text}");
+        }
+    }
+    for other in [
+        "rate(x[5m])",
+        "a > 1 and b > 2",
+        "sum(x > 5)",
+        "-(x > 5)",
+        "x",
+        "1",
+    ] {
+        assert_eq!(compile(other).outermost_comparison(), None, "{other}");
+    }
+}
+
+#[test]
 fn a_selector_visits_the_series_that_it_matches() {
     let selector = |text| Selector::new(text, ParserOptions::default()).unwrap();
     let bounds = TimeBounds {
