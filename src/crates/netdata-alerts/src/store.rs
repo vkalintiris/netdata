@@ -55,6 +55,8 @@ pub(crate) struct News {
 #[derive(Default)]
 pub(crate) struct Store {
     is_open: bool,
+    /// The database could not be read at the start. What it has is older than the alerts of now, and MUST NOT mix with them.
+    is_unread: bool,
     /// A number for each alert in the database, that tells whether it changed.
     alerts: HashMap<u32, u64>,
     /// The alerts with a mail in the database.
@@ -210,6 +212,9 @@ impl Store {
             Ok(past) => past,
             Err(DbResult::Missing) => Past::default(),
             Err(trouble) => {
+                self.is_unread = true;
+                self.alerts.clear();
+                self.mails.clear();
                 self.trouble(trouble, tell_problem);
                 Past::default()
             }
@@ -267,6 +272,7 @@ impl Store {
             self.alerts.clear();
             self.mails.clear();
             self.has_files = false;
+            self.is_unread = false;
             tell_problem(
                 "alerts.db is damaged. It is now alerts.db.bad, and a new one begins without its history",
             );
@@ -344,6 +350,10 @@ impl Store {
                 self.open(true)?;
             }
             run("BEGIN IMMEDIATE", &[])?;
+            if self.is_unread {
+                run("DELETE FROM alert", &[])?;
+                run("DELETE FROM mail", &[])?;
+            }
             run_each(
                 "INSERT OR REPLACE INTO alert (id, rule, transition_id, state) VALUES (?, ?, ?, ?)",
                 changed,
@@ -410,6 +420,7 @@ impl Store {
                 self.sent.clear();
                 self.mails = state.mails.keys().copied().collect();
                 self.has_files = true;
+                self.is_unread = false;
                 self.stored_ms = time_ms;
                 self.is_failing = false;
             }

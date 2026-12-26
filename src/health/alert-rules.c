@@ -17,10 +17,11 @@
 // A computer slept when its clock went on by so much more than its uptime.
 #define SLEPT_UT (10 * USEC_PER_SEC)
 
-// In milliseconds. Another thread that loads the files sets it to 0.
+// In milliseconds. Another thread that loads the files sets it to 0. RUNS_NOW during a run, so that this is seen after it.
 static int64_t next_run_ms = 0;
+#define RUNS_NOW (-1)
 
-// Only the thread of the rules uses it. 0: they run.
+// Of the monotonic clock, because the other one can go back. 0: the rules run. The thread HEALTH sets it too.
 static usec_t paused_until_ut = 0;
 
 static netdata_alerts_bytes_t bytes_of(const char *text) {
@@ -50,8 +51,7 @@ static RRDHOST *pin_node(netdata_alerts_bytes_t guid) {
     return host;
 }
 
-bool nd_alerts_is_taken(netdata_alerts_bytes_t name) {
-    CLEAN_CHAR_P *text = text_of(name);
+static bool is_name_taken(const char *text) {
     if(health_globals.config.enabled_alerts && !simple_pattern_matches(health_globals.config.enabled_alerts, text))
         return false;
 
@@ -65,6 +65,16 @@ bool nd_alerts_is_taken(netdata_alerts_bytes_t name) {
     rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
     dictionary_acquired_item_release(health_globals.prototypes.dict, item);
     return taken;
+}
+
+netdata_alerts_taken_t nd_alerts_is_taken(netdata_alerts_bytes_t name) {
+    CLEAN_CHAR_P *text = text_of(name);
+    uint32_t before = __atomic_load_n(&health_globals.prototypes.reloads, __ATOMIC_SEQ_CST);
+    bool taken = is_name_taken(text);
+    uint32_t after = __atomic_load_n(&health_globals.prototypes.reloads, __ATOMIC_SEQ_CST);
+    if(before != after || before % 2)
+        return NETDATA_ALERTS_TAKEN_UNKNOWN;
+    return taken ? NETDATA_ALERTS_TAKEN_YES : NETDATA_ALERTS_TAKEN_NO;
 }
 
 netdata_alerts_chart_t nd_alerts_chart(netdata_alerts_bytes_t node, netdata_alerts_bytes_t chart) {
@@ -256,14 +266,13 @@ void *nd_alerts_send(const netdata_alerts_letter_t *l) {
     snprintfz(source, sizeof(source) - 1, "line=%zu,file=%s", l->line, path);
     snprintfz(edit, sizeof(edit) - 1, "sudo %s/edit-config alerts.d/%s=%zu=%s",
               netdata_configured_user_config_dir, file, l->line, rrdhost_registry_hostname(localhost));
-    const char *to_whom = *recipient ? recipient : string2str(health_globals.config.default_recipient);
     nd_uuid_t transition_id;
     memcpy(&transition_id, t->uuid, sizeof(transition_id));
 
     CLEAN_BUFFER *wb = buffer_create(8192, &netdata_buffers_statistics.buffers_health);
     bool ok = health_notification_command(wb,
                                           string2str(health_globals.config.default_exec),
-                                          to_whom,
+                                          recipient,
                                           rrdhost_registry_hostname(host),
                                           // one incident for the receivers that group by it
                                           t->alert,
@@ -520,6 +529,7 @@ void alert_rules_load(void) {
         .retention_ms = (int64_t)health_globals.config.health_log_retention_s * MSEC_PER_SEC,
         // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
         .first_number = (1U << 31) | (os_random32() >> 2),
+        .default_recipient = bytes_of(string2str(health_globals.config.default_recipient)),
     };
     const char *stock_directory =
         inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock alerts config", stock);
@@ -531,8 +541,9 @@ void alert_rules_load(void) {
 }
 
 void alert_rules_pause(void) {
-    paused_until_ut = now_realtime_usec() +
+    usec_t until_ut = now_monotonic_usec() +
                       health_globals.config.postpone_alarms_during_hibernation_for_seconds * USEC_PER_SEC;
+    __atomic_store_n(&paused_until_ut, until_ut, __ATOMIC_SEQ_CST);
 }
 
 void alert_rules_tick(void) {
@@ -546,22 +557,25 @@ void alert_rules_tick(void) {
     last_ut = now_ut;
     last_monotonic_ut = monotonic_ut;
 
+    usec_t until_ut = __atomic_load_n(&paused_until_ut, __ATOMIC_SEQ_CST);
     if(health_silencers_all_alarms_disabled()) {
         // the time until they are allowed again does not count
-        paused_until_ut = now_ut;
+        if(until_ut < monotonic_ut)
+            __atomic_compare_exchange_n(
+                &paused_until_ut, &until_ut, monotonic_ut, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
         return;
     }
-    if(now_ut < paused_until_ut)
+    if(monotonic_ut < until_ut)
         return;
 
     int64_t now_ms = (int64_t)(now_ut / USEC_PER_MS);
-    if(paused_until_ut) {
-        paused_until_ut = 0;
+    if(until_ut) {
+        if(!__atomic_compare_exchange_n(&paused_until_ut, &until_ut, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            return;
         netdata_alerts_after_outage(now_ms);
     }
 
-    int64_t due_ms = __atomic_load_n(&next_run_ms, __ATOMIC_ACQUIRE);
-    if(now_ms < due_ms)
+    if(now_ms < __atomic_load_n(&next_run_ms, __ATOMIC_ACQUIRE))
         return;
 
     PROMQL_OPERATION operation;
@@ -570,13 +584,21 @@ void alert_rules_tick(void) {
 
     worker_is_busy(WORKER_ALERT_RULES_RUN);
     struct nodes nodes = read_nodes((time_t)(now_ut / USEC_PER_SEC));
-    int64_t next_ms = netdata_alerts_run(now_ms, nodes.node, nodes.used, &operation.stop);
+    // When HEALTH is the first to see that the computer slept, it pauses the rules and then its nodes. These are not away.
+    bool runs = !__atomic_load_n(&paused_until_ut, __ATOMIC_SEQ_CST);
+    int64_t next_ms = 0;
+    if(runs) {
+        __atomic_store_n(&next_run_ms, RUNS_NOW, __ATOMIC_RELEASE);
+        next_ms = netdata_alerts_run(now_ms, nodes.node, nodes.used, &operation.stop);
+    }
     free_nodes(&nodes);
     promql_operation_end(&operation);
     worker_is_idle();
 
     // not when the files were loaded meanwhile
-    __atomic_compare_exchange_n(&next_run_ms, &due_ms, next_ms, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    int64_t expected = RUNS_NOW;
+    if(runs)
+        __atomic_compare_exchange_n(&next_run_ms, &expected, next_ms, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 void alert_rules_stop(void) {

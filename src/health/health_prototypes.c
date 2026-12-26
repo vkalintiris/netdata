@@ -511,6 +511,8 @@ void health_reload_prototypes(void) {
     // remove all dyncfg related to prototypes
     health_dyncfg_unregister_all_prototypes();
 
+    __atomic_add_fetch(&health_globals.prototypes.reloads, 1, __ATOMIC_SEQ_CST);
+
     // clear old prototypes from memory
     dictionary_flush(health_globals.prototypes.dict);
 
@@ -526,6 +528,8 @@ void health_reload_prototypes(void) {
     __atomic_store_n(&health_globals.prototypes.registering, true, __ATOMIC_RELAXED);
     health_dyncfg_register_all_prototypes();
     __atomic_store_n(&health_globals.prototypes.registering, false, __ATOMIC_RELAXED);
+    // the registration can switch alerts off
+    __atomic_add_fetch(&health_globals.prototypes.reloads, 1, __ATOMIC_SEQ_CST);
 
     health_rust_rules_changed();
 }

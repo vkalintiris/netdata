@@ -181,6 +181,48 @@ def test_sleep_and_a_clock_that_goes_back(rules):
     assert [change[4] for change in changes(trace)] == ["critical", "clear"]  # nothing is stored for these times again
 
 
+ORDINARY = """groups: [{name: g, interval: 10s, rules: [{alert: ordinary, expr: 'context_disk > 50'}, {alert: gone, expr: 'absent(context_disk)'}]}]"""
+
+
+def write(name, text=None):
+    return {"do": "file", "in": "alerts.d", "name": name, **({"text": text} if text else {})}
+
+
+@pytest.mark.parametrize("files", [[write("a.yaml", ORDINARY.replace("name: g", "name: h"))], [write("a.yaml"), write("b.yaml", ORDINARY)]],
+                         ids=["group", "file"])
+def test_a_new_name_of_a_group_or_file(rules, tmp_path, files):
+    high, low = {"disk.root": 95}, {"disk.root": 10}
+    trace = rules([chart("disk.root", "/"), run(60, high), *files, {"do": "reload"}, run(60, high), run(60, low)], ORDINARY,
+                  root=tmp_path, pause=10, start={"pause": 1})
+    assert steps_told(trace) == [("ordinary", "disk.root:used", "CLEAR", "WARNING"), ("ordinary", "disk.root:used", "WARNING", "CLEAR")]
+    assert len({m["alarm_id"] for m in messages(trace)}) == 1
+    assert int(messages(trace)[1]["raised_for"]) in range(110, 121)
+    assert database(tmp_path, "SELECT * FROM mail") == []
+
+
+@pytest.mark.parametrize("seconds", [3, 8, 9, 15, 7200])
+def test_a_clock_that_jumps_clears_nothing(rules, seconds):
+    """HEALTH and the rules do not see a sleep at the same lengths, and HEALTH then holds back its nodes."""
+    high = {"disk.root": 95}
+    trace = rules([chart("disk.root", "/"), run(117, high), {"do": "suspend", "seconds": seconds}, run(200, high)], ORDINARY,
+                  pause=60, start={"pause": 1})
+    assert [change[0] for change in changes(trace)] == ["ordinary"]
+
+
+def test_the_pause_after_the_start(rules):
+    def raised(*steps):
+        trace = rules([run(20, {}), *steps, chart("disk.root", "/"), run(100, {"disk.root": 95})], pause=60, start={"pause": 1})
+        change, = scenario.records(trace, "alert_rule")
+        return change["now"]
+
+    start = raised(run(10, {}))
+    # a clock that goes back does not make it longer
+    assert start - raised(run(10, {}), {"do": "suspend", "seconds": -7200}) == 7200
+    # and silences do not make it shorter
+    off, on = ({"do": "silence", "query": f"cmd={command}"} for command in ("DISABLE ALL", "RESET"))
+    assert raised(off, run(10, {}), on) == start
+
+
 def random_run(rng):
     """Rules over charts whose values walk and stop, on two nodes."""
     ids = [f"{node}disk.{name}" for node in ("", "web:") for name in ("root", "data", "home")]
@@ -366,6 +408,20 @@ def test_a_disk_that_works_again(rules, tmp_path):
     assert [r["message"]["to"] for r in rows] == ["Critical", "Clear"]
 
 
+def test_a_disk_that_works_again_has_an_old_database(rules, tmp_path):
+    high, low = run(60, {"disk.root": 95}), run(60, {"disk.root": 10})
+    rules([chart("disk.root", "/"), high], root=tmp_path)
+    blocked = tmp_path / "cache/alerts.db-shm"  # SQLite cannot even read then
+    blocked.mkdir()
+    works = {"do": "file", "in": "cache", "name": blocked.name}
+    trace = rules([chart("disk.root", "/"), high, low, works, low], root=tmp_path, start={"at": 1_700_001_000})
+    assert [change[4] for change in changes(trace)] == ["critical", "clear"]
+    levels = [json.loads(state)["alert"]["level"] for state, in database(tmp_path, "SELECT state FROM alert")]
+    assert levels == ["Clear"] and database(tmp_path, "SELECT * FROM mail") == []
+    trace = rules([chart("disk.root", "/"), low], root=tmp_path, start={"at": 1_700_002_000})
+    assert changes(trace) == [] and messages(trace) == []
+
+
 def test_old_transitions_are_deleted(rules, tmp_path):
     day = 86400
     steps = [chart("disk.root", "/"), chart("disk.data", "/data"), run(60, {"disk.root": 95, "disk.data": 95}),
@@ -421,6 +477,13 @@ groups:
     assert last["summary"] == "Disk / is 10% full" and last["info"] == "it's _5 'now'"
     assert last["src"].startswith("line=6,file=/") and last["src"].endswith("/alerts.d/a.yaml")
     assert "/edit-config alerts.d/a.yaml=6=" in last["edit"] and "mount_point = /" in last["labels"]
+
+
+def test_all_who_were_told_hear_of_the_end(rules):
+    without = USAGE.replace("        notify: sysadmin\n", "")
+    steps = [chart("disk.root", "/"), run(30, {"disk.root": 85}), write("a.yaml", without), {"do": "reload"},
+             run(30, {"disk.root": 95}), run(30, {"disk.root": 10})]
+    assert [m["roles"] for m in messages(rules(steps))] == ["sysadmin", "root", "sysadmin root"]
 
 
 def test_messages_that_say_why(rules):

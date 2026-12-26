@@ -52,6 +52,8 @@ struct Alerts {
     mails: Mails<Script>,
     /// The rules that do not run, because an alert of `health.d` has their name.
     refused: BTreeSet<String>,
+    /// Who gets the messages of a rule without `notify`.
+    default_recipient: String,
     /// What is known of each alert besides its state, by its number.
     shown: HashMap<u32, Shown>,
     /// The problems of the rules, as they were told.
@@ -84,6 +86,8 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
 pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
     // SAFETY: the caller promises it.
     let (user, stock) = unsafe { (options.user.text(), options.stock.text()) };
+    // SAFETY: as above.
+    let default_recipient = unsafe { options.default_recipient.text() };
     contain(|current| {
         let engine_options = EngineOptions::from(settings);
         let (mut alerts, saved) = match current.take() {
@@ -101,6 +105,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
                     store,
                     mails: Mails::new(past.mails),
                     refused: BTreeSet::new(),
+                    default_recipient: String::new(),
                     shown: past.shown,
                     problems: BTreeSet::new(),
                 };
@@ -109,13 +114,15 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
             }
         };
         alerts.store.retention_ms = options.retention_ms;
+        alerts.default_recipient = default_recipient;
         alerts.store.has_files = false;
         let stock = (!stock.is_empty()).then(|| Path::new(&stock));
         for problem in alerts.files.load(Path::new(&user), stock, engine_options) {
             tell_problem(&problem);
         }
+        let taken = alerts.taken();
         alerts.refused.clear();
-        alerts.start(alerts.taken(), saved);
+        alerts.start(taken, saved);
         for problem in alerts.engine.override_problems() {
             tell_problem(&problem);
         }
@@ -198,7 +205,11 @@ impl Alerts {
         let names: BTreeSet<_> = self.files.alerts().map(|(name, _)| name).collect();
         let is_taken = |name: &&str| {
             // SAFETY: the name is valid.
-            unsafe { c::nd_alerts_is_taken(c::Bytes::of(name)) }
+            match unsafe { c::nd_alerts_is_taken(c::Bytes::of(name)) } {
+                c::Taken::No => false,
+                c::Taken::Yes => true,
+                c::Taken::Unknown => self.refused.contains(*name),
+            }
         };
         names
             .into_iter()
@@ -258,7 +269,11 @@ impl Alerts {
         self.tell_problems();
         if self.mails.is_busy() {
             let raised = self.raised();
-            self.mails.send(&Script { raised });
+            let default_recipient = self.default_recipient.clone();
+            self.mails.send(&Script {
+                raised,
+                default_recipient,
+            });
         }
         // Messages on their way, and silenced ones, are looked at each second.
         let soon = self.mails.is_busy().then_some(time_ms + 1000);
@@ -455,6 +470,7 @@ struct Raised {
 struct Script {
     /// All raised alerts, which each message lists.
     raised: Vec<Raised>,
+    default_recipient: String,
 }
 
 /// A running script.
@@ -480,7 +496,7 @@ impl Post for Script {
         unsafe { c::nd_alerts_is_silenced(&for_c(transition)) }
     }
 
-    fn send(&self, transition: &Transition, before: &Told, told: &Told) -> Letter {
+    fn send(&self, transition: &Transition, before: &Told, to: &[Option<String>]) -> Letter {
         let (place, origin) = (&transition.place, &transition.origin);
         let others = |level: Level| {
             let others = self.raised.iter().filter(move |one| {
@@ -499,11 +515,16 @@ impl Post for Script {
             .map(|(name, value)| format!("{name} = {value}"))
             .collect();
         let labels = labels.join(", ");
+        let to = to.iter().map(|one| one.as_ref());
+        let to: Vec<_> = to
+            .map(|one| &**one.unwrap_or(&self.default_recipient))
+            .collect();
+        let to = to.join(" ");
         let letter = c::Letter {
             transition: c::Transition {
                 from: level(before.level),
                 old_value: before.value.unwrap_or(f64::NAN),
-                recipient: c::Bytes::of(told.to.as_deref().unwrap_or_default()),
+                recipient: c::Bytes::of(&to),
                 ..for_c(transition)
             },
             file: c::Bytes::of(&origin.name),

@@ -170,6 +170,7 @@ struct health_plugin_globals {
     struct {
         DICTIONARY *dict;
         bool registering;
+        uint32_t reloads; // odd while the files are being read again, and names can be missing
     } prototypes;
 };
 

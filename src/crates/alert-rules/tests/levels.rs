@@ -445,7 +445,7 @@ fn a_guard_that_is_not_a_number_is_missing_data() {
 }
 
 #[test]
-fn an_alert_that_another_rule_still_has_raised_does_not_end() {
+fn each_alert_that_was_told_has_its_end() {
     let rule = "
       - alert: disk
         expr: used > 5
@@ -461,9 +461,17 @@ fn an_alert_that_another_rule_still_has_raised_does_not_end() {
     world.rows.insert("used > 5", vec![("/", 9.0)]);
     for files in [["a"], ["c"]] {
         let mut engine = start(&["a", "b"], Saved::default());
-        assert_eq!(engine.run(0, &world).len(), 2);
+        let raised = engine.run(0, &world);
         let mut engine = start(&files, engine.save());
-        assert_eq!(engine.run(30_000, &world), []);
+        let ended = engine.run(30_000, &world);
+        // In "a" it goes on, and "c" takes the first one over. People know of the second one too.
+        assert_eq!([raised.len(), ended.len()], [2, 1]);
+        assert_eq!((ended[0].alert, ended[0].to), (raised[1].alert, Clear));
+        let ids = engine.alerts().flat_map(|(_, alerts, _)| alerts.values());
+        assert_eq!(
+            ids.map(|alert| alert.id).collect::<Vec<_>>(),
+            [raised[0].alert]
+        );
     }
 }
 

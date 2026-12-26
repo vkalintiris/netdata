@@ -504,30 +504,34 @@ impl Engine {
         })
     }
 
-    /// Tells the end of an alert whose rule is gone. When another rule has the same alert raised, as after a new name of the group,
-    /// only a new level is worth telling.
-    fn replace(&self, end: Message, messages: &mut Vec<Message>) {
-        let mut alerts = self.rules().flat_map(|running| running.alerts.values());
-        let goes_on = alerts.any(|alert| {
-            alert.told > Level::Clear && alert.labels == end.labels && alert.told_to == end.notify
-        });
-        if !goes_on {
-            messages.push(end);
-            return;
-        }
+    /// Tells the end of an alert whose rule is gone. When another rule raised the same alert in this run, as after a new name of
+    /// the group, that one goes on in its place, and only a new level is worth telling.
+    fn replace(&mut self, end: Message, messages: &mut Vec<Message>) {
         let raised = |message: &Message| {
             message.from == Level::Clear
                 && message.labels == end.labels
                 && message.notify == end.notify
         };
         let Some(at) = messages.iter().position(raised) else {
+            messages.push(end);
             return;
         };
+        let rules = self.groups.iter_mut().flat_map(|group| &mut group.rules);
+        let mut alerts = rules.filter_map(|running| running.alerts.get_mut(&end.labels));
+        if let Some(alert) = alerts.find(|alert| alert.id == messages[at].alert) {
+            alert.id = end.alert;
+            alert.raised_ms = end.raised_ms;
+        }
         if messages[at].to == end.from {
             messages.remove(at);
         } else {
-            messages[at].from = end.from;
-            messages[at].reason = end.reason;
+            messages[at] = Message {
+                alert: end.alert,
+                from: end.from,
+                raised_ms: end.raised_ms,
+                reason: end.reason,
+                ..messages[at].clone()
+            };
         }
     }
 

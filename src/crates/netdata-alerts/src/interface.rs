@@ -52,6 +52,8 @@ pub struct Options {
     pub retention_ms: i64,
     /// The number of the first alert, when there was none before.
     pub first_number: u32,
+    /// Who gets the messages of a rule without `notify`.
+    pub default_recipient: Bytes,
 }
 
 /// A node, when the rules run.
@@ -65,6 +67,17 @@ pub struct Node {
     pub runs: bool,
     pub is_online: bool,
     pub online_since_ms: i64,
+}
+
+/// What `nd_alerts_is_taken` found.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[expect(dead_code, reason = "C makes these values")]
+pub enum Taken {
+    No,
+    Yes,
+    /// The files of `health.d` are being read again.
+    Unknown,
 }
 
 /// What `nd_alerts_chart` found.
@@ -142,7 +155,7 @@ pub struct Transition {
 /// A message for people.
 #[repr(C)]
 pub struct Letter {
-    /// `from`, `old_value` and `recipient` are those of the message before, not of the change before.
+    /// `from` and `old_value` are those of the message before, not of the change before. `recipient` is never empty.
     pub transition: Transition,
     /// The file of the rule, below `alerts.d`.
     pub file: Bytes,
@@ -186,7 +199,7 @@ pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cel
 
 unsafe extern "C" {
     /// Whether an alert of `health.d` with this name is switched on. Both would be one alert on the dashboard and in Cloud.
-    pub fn nd_alerts_is_taken(name: Bytes) -> bool;
+    pub fn nd_alerts_is_taken(name: Bytes) -> Taken;
 
     pub fn nd_alerts_chart(node: Bytes, chart: Bytes) -> Chart;
 

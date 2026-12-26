@@ -14,7 +14,8 @@ const MOST_AT_ONCE: usize = 8;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Told {
     pub(crate) level: Level,
-    pub(crate) to: Option<String>,
+    /// All who were told that the alert is raised. None is the default.
+    pub(crate) to: Vec<Option<String>>,
     #[serde(with = "value_as_text")]
     pub(crate) value: Option<f64>,
 }
@@ -43,8 +44,8 @@ pub(crate) trait Post {
 
     fn is_silenced(&self, transition: &Transition) -> bool;
 
-    /// `before` is what people know, `told` what they know when it arrived.
-    fn send(&self, transition: &Transition, before: &Told, told: &Told) -> Self::Letter;
+    /// `before` is what people know.
+    fn send(&self, transition: &Transition, before: &Told, to: &[Option<String>]) -> Self::Letter;
 
     /// The exit code of the script, once it ended.
     fn result(letter: &mut Self::Letter) -> Option<i32>;
@@ -144,17 +145,25 @@ impl<P: Post> Mails<P> {
                 continue;
             }
             let message = &transition.message;
-            // An end is for those who know of the alert.
-            let to = match message.to {
-                Level::Clear => mail.told.to.clone(),
-                _ => message.notify.clone(),
+            // An end is for all who know of the alert, also when somebody else was told last.
+            let before = match mail.told.level {
+                Level::Clear => &[][..],
+                _ => &mail.told.to,
             };
-            let told = Told {
+            let mut told = Told {
                 level: message.to,
-                to,
+                to: before.to_vec(),
                 value: message.value,
             };
-            let letter = post.send(transition, &mail.told, &told);
+            let letter = if message.to == Level::Clear {
+                post.send(transition, &mail.told, &told.to)
+            } else {
+                if !told.to.contains(&message.notify) {
+                    told.to.push(message.notify.clone());
+                }
+                let to = std::slice::from_ref(&message.notify);
+                post.send(transition, &mail.told, to)
+            };
             self.on_way.insert(alert, (told, id, letter));
         }
     }
@@ -173,7 +182,7 @@ mod tests {
     use std::cell::RefCell;
 
     /// The alert, the level that people knew, the new one, and who gets it.
-    type Note = (u32, Level, Level, Option<String>);
+    type Note = (u32, Level, Level, Vec<Option<String>>);
 
     /// Notes each message; a letter arrives when it is asked for the second time.
     #[derive(Default)]
@@ -189,13 +198,9 @@ mod tests {
             self.silenced.borrow().contains(&transition.message.alert)
         }
 
-        fn send(&self, transition: &Transition, before: &Told, told: &Told) -> u32 {
-            let note = (
-                transition.message.alert,
-                before.level,
-                told.level,
-                told.to.clone(),
-            );
+        fn send(&self, transition: &Transition, before: &Told, to: &[Option<String>]) -> u32 {
+            let message = &transition.message;
+            let note = (message.alert, before.level, message.to, to.to_vec());
             self.sent.borrow_mut().push(note);
             0
         }
@@ -282,6 +287,28 @@ mod tests {
         // The next one is news again.
         mails.add(&change(3, 7, Warning));
         assert_eq!(settle(&mut mails, &post), [(7, Clear, Warning)]);
+    }
+
+    #[test]
+    fn all_who_were_told_hear_of_the_end() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        let (me, you) = (Some("me".to_owned()), None);
+        let steps = [
+            (Warning, &me, vec![me.clone()]),
+            (Critical, &you, vec![you.clone()]),
+            (Clear, &you, vec![me.clone(), you.clone()]),
+            // Those of an earlier time do not count.
+            (Warning, &you, vec![you.clone()]),
+            (Clear, &you, vec![you.clone()]),
+        ];
+        for (id, (level, notify, told)) in (1..).zip(steps) {
+            let mut transition = change(id, 7, level);
+            transition.message.notify.clone_from(notify);
+            mails.add(&transition);
+            mails.send(&post);
+            assert_eq!(post.sent.take()[0].3, told, "step {id}");
+            settle(&mut mails, &post);
+        }
     }
 
     #[test]

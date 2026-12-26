@@ -1061,6 +1061,8 @@ static void health_event_loop(void) {
 
         if (unlikely(check_if_resumed_from_suspension())) {
             apply_hibernation_delay = true;
+            // before the nodes, see alert_rules_tick()
+            alert_rules_pause();
 
             nd_log(NDLS_DAEMON, NDLP_NOTICE,
                    "Postponing alarm checks for %"PRId32" seconds, "
