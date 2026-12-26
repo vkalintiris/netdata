@@ -60,6 +60,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `file` | `name`, `text`: writes an alert file, for the next `reload` |
 | `reload` | reads the alert files again |
 | `expression` | `text`; `values`: name to number; `constants`: a list of name and number, put in place of the names first, one after the other, as for `$green`. No alert is involved |
+| `promql` | `queries`; `every` seconds, 1 by default: from now on asks these PromQL queries after the samples of each such second, on the data that the alerts see. Replaces the last such step |
 
 The run ends at the first pass that the steps do not reach. Samples after the last pass are in the trace as `data`.
 
@@ -86,6 +87,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `begin`, `loaded` | the first pass that looks at the host; an entry of the log that a restart begins with |
 | `entry` | a transition, or a repetition |
 | `expression` | the step, and what C made of it: `at`, the place of an error, or the text as printed, the result and the log |
+| `promql` | the time, the number of the query, and the answer as the API gives it |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
 | `counts`, `alerts` | how many alerts of a node have each status; the names of the alerts of a chart |

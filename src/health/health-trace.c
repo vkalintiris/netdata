@@ -11,6 +11,9 @@
 #include "web/api/web_api.h"
 #include "web/api/web_api_v1.h"
 #include "web/server/web_client.h"
+#ifdef ENABLE_PROMQL
+#include "netdata-promql.h"
+#endif
 
 void *health_main(void *ptr);
 
@@ -81,6 +84,8 @@ static struct {
     struct json_object *run;
     int64_t seconds_left;
     int64_t second;
+
+    struct json_object *promql;     // the last such step, or NULL
 
     size_t charts;
     struct trace_chart *chart;
@@ -1166,6 +1171,42 @@ static void play_expression(struct json_object *step) {
     out_end();
 }
 
+#ifdef ENABLE_PROMQL
+static bool write_promql_answer(void *context __maybe_unused, netdata_promql_bytes_t text, const nd_agent_poll_t *poll __maybe_unused) {
+    out_key("answer");
+    buffer_memcat(trace.wb, text.data, text.len);
+    return true;
+}
+
+// the queries of the last promql step, at this second and with the data that an alert sees now
+static void ask_promql(void) {
+    time_t now = now_realtime_sec();
+    if(!trace.promql || now % member_int(trace.promql, "every", 1) != 0)
+        return;
+
+    struct json_object *queries = member(trace.promql, "queries");
+    for(size_t i = 0; queries && i < json_object_array_length(queries); i++) {
+        CLEAN_CHAR_P *query = url_encode(json_object_get_string(json_object_array_get_idx(queries, i)));
+        CLEAN_BUFFER *url = buffer_create(1024, NULL);
+        buffer_sprintf(url, "/api/v1/query?time=%lld&query=%s", (long long)now, query);
+
+        const bool stop = false;
+        const netdata_promql_request_t request = {
+            .endpoint = NETDATA_PROMQL_ENDPOINT_QUERY, .method = NETDATA_PROMQL_METHOD_GET,
+            .url = {(const uint8_t *)buffer_tostring(url), buffer_strlen(url)},
+            .settings = {.lookback_ms = 5 * 60 * MSEC_PER_SEC, .subquery_step_ms = 60 * MSEC_PER_SEC},
+            .tiers = nd_profile.storage_tiers, .timeout_us = UINT64_MAX, .stop = &stop,
+        };
+        const netdata_promql_response_t response = {.write = write_promql_answer};
+        out_begin("promql");
+        out_int("now", now);
+        out_int("query", (int64_t)i);
+        netdata_promql_respond(&request, &response);
+        out_end();
+    }
+}
+#endif
+
 static void play_step(struct json_object *step) {
     const char *what = member_text(step, "do", "");
 
@@ -1210,6 +1251,12 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "expression") == 0)
         play_expression(step);
 
+#ifdef ENABLE_PROMQL
+    else if(strcmp(what, "promql") == 0) {
+        json_object_put(trace.promql);
+        trace.promql = json_object_get(step);
+    }
+#endif
     else if(strcmp(what, "reload") == 0) {
         out_begin("reload");
         out_int("now", now_realtime_sec());
@@ -1266,6 +1313,10 @@ static void play_second(void) {
     // a thread of the Agent does this every second; without it the host never counts as online, and health skips it
     for(size_t i = 0; i < trace.nodes; i++)
         rrdcontext_post_process_queued_contexts(trace.node[i].host);
+
+#ifdef ENABLE_PROMQL
+    ask_promql();
+#endif
 
     trace.second++;
     if(--trace.seconds_left <= 0) {
