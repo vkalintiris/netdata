@@ -165,6 +165,7 @@ pub fn result(id: &str, parsed: ParseOutput) -> Value {
                 right,
                 matching,
                 return_bool,
+                ..
             } => {
                 let matching = matching.as_ref().map_or(Value::Null, |matching| json!({
                     "Card": matching.cardinality as u8, "MatchingLabels": labels(&matching.labels),

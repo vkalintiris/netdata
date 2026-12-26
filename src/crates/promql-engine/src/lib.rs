@@ -69,9 +69,9 @@ mod support;
 pub mod testing;
 
 pub use api::{
-    Answer, AnswerSeries, CompiledQuery, EngineOptions, Error, ErrorKind, Labels, ParserOptions,
-    Point, Position, QueryObservations, QueryTime, Report, Samples, Selector, Statistics,
-    Timestamp, Timings, Value, ValueType, parse_duration, visit_series,
+    Answer, AnswerSeries, Comparison, CompiledQuery, EngineOptions, Error, ErrorKind, Labels,
+    ParserOptions, Point, Position, QueryObservations, QueryTime, Report, Samples, Selector,
+    Statistics, Timestamp, Timings, Value, ValueType, parse_duration, visit_series,
 };
 #[doc(hidden)]
 pub use api::{Bucket, Histogram};

@@ -1477,6 +1477,7 @@ impl<'a, 'w> Parser<'a, 'w> {
                         self.arena.push(
                             Expr::Binary {
                                 operator: operator.kind,
+                                after_operator: operator.span.end,
                                 left,
                                 right,
                                 matching: Some(matching),

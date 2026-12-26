@@ -683,6 +683,7 @@ impl Map {
             right,
             matching: None,
             return_bool,
+            ..
         } = arena[node].expression
         else {
             return Ok(None);

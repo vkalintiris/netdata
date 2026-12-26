@@ -181,6 +181,15 @@ pub enum QueryRequest {
     },
 }
 
+/// The comparison that is the outermost operation of an expression.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Comparison {
+    /// The place in the text right after the operator, in bytes. `bool` belongs there.
+    pub after_operator: usize,
+    /// It has `bool`: it gives 1 or 0, and does not drop the rows for which it is false.
+    pub returns_bool: bool,
+}
+
 /// An expression that is ready for evaluation. Several threads can evaluate it at a time.
 pub struct CompiledQuery {
     expression: ParsedExpression,
@@ -252,6 +261,24 @@ impl CompiledQuery {
             Expr::Selector(selector) => Some(selector.matchers.iter().flatten()),
             _ => None,
         })
+    }
+
+    /// None when the outermost operation is not a comparison. Parentheses around it do not matter.
+    pub fn outermost_comparison(&self) -> Option<Comparison> {
+        let arena = &self.expression.arena;
+        let root = arena.unparenthesized(self.expression.root, &QueryAccounting::default());
+        match arena[root].expression {
+            Expr::Binary {
+                operator,
+                after_operator,
+                return_bool,
+                ..
+            } if operator.is_comparison() => Some(Comparison {
+                after_operator,
+                returns_bool: return_bool,
+            }),
+            _ => None,
+        }
     }
 
     /// Test-only projection of preprocessing, including matrix roots in range contexts.

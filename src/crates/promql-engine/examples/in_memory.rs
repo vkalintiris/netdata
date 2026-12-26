@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The engine over series in memory: a data source, one expression at one time and over a range, a wrong expression, and
-//! a stop from another thread. Run it with `cargo run -p netdata-promql-engine --example in_memory`.
+//! The engine over series in memory: a data source, one expression at one time and over a range, what the expression asks
+//! for, a wrong expression, and a stop from another thread. Run it with `cargo run -p netdata-promql-engine --example in_memory`.
 use netdata_promql_engine::{
     Answer, CompiledQuery, EngineOptions, Error, ErrorKind, QueryTime, Timestamp, Value,
     storage::{
@@ -164,7 +164,7 @@ fn main() -> Result<(), Error> {
     let memory = Memory(vec![disk("sda", 20.0), disk("sdb", 5.0)]);
 
     // Compiled once.
-    let source = "rate(disk_reads[1m]) > 0.1";
+    let source = "rate(disk_reads[1m]) > 1";
     let query = CompiledQuery::new(source, EngineOptions::default())?;
     let time = |seconds: i64| Timestamp::from_unix_milliseconds(seconds * 1000);
 
@@ -176,6 +176,22 @@ fn main() -> Result<(), Error> {
         for disk in busy.iter().filter_map(|series| series.labels.get("disk")) {
             println!("  busy: {}", String::from_utf8_lossy(disk));
         }
+    }
+
+    // The disks that are not busy have no row above. With `bool` they have the value 0.
+    if let Some(comparison) = query.outermost_comparison()
+        && !comparison.returns_bool
+    {
+        let (left, right) = source.split_at(comparison.after_operator);
+        let source = format!("{left} bool{right}");
+        println!("{source} at the same time:");
+        let query = CompiledQuery::new(&source, EngineOptions::default())?;
+        print(&query.evaluate(&memory, instant, &Control::default())?);
+    }
+    for matcher in query.selectors().flatten() {
+        let (name, value) = (matcher.name(), matcher.value());
+        let [name, value] = [name, value].map(String::from_utf8_lossy);
+        println!("it asks for {name} {:?} {value}", matcher.kind());
     }
 
     println!("{source} over a range:");
