@@ -108,6 +108,8 @@ pub struct Transition {
     pub uuid: [u8; 16],
     /// The number of the alert, which no other one of this kind has.
     pub alert: u32,
+    /// 1 for the first transition of the alert.
+    pub number: u32,
     pub time_ms: i64,
     pub name: Bytes,
     /// The GUID of the node.
@@ -125,6 +127,8 @@ pub struct Transition {
     pub old_value: f64,
     /// For how long the alert had the old level, 0 when it is new.
     pub duration_ms: i64,
+    /// For how long it has been raised, or was.
+    pub raised_for_ms: i64,
     pub unit: Bytes,
     pub summary: Bytes,
     pub info: Bytes,
@@ -133,6 +137,25 @@ pub struct Transition {
     pub class: Bytes,
     pub component: Bytes,
     pub r#type: Bytes,
+}
+
+/// A message for people.
+#[repr(C)]
+pub struct Letter {
+    /// `from`, `old_value` and `recipient` are those of the message before, not of the change before.
+    pub transition: Transition,
+    /// The file of the rule, below `alerts.d`.
+    pub file: Bytes,
+    pub path: Bytes,
+    pub line: usize,
+    /// The query of the rule.
+    pub expression: Bytes,
+    pub labels: Bytes,
+    /// The other raised alerts of the node: how many, and `name=time` of each.
+    pub warnings: usize,
+    pub criticals: usize,
+    pub other_warnings: Bytes,
+    pub other_criticals: Bytes,
 }
 
 /// How something with the database `alerts.db` ended.
@@ -171,6 +194,15 @@ unsafe extern "C" {
     pub fn nd_alerts_problem(text: Bytes);
 
     pub fn nd_alerts_changed(transition: *const Transition);
+
+    /// Whether people do not want to hear of it now.
+    pub fn nd_alerts_is_silenced(transition: *const Transition) -> bool;
+
+    /// Starts the script that sends the message. Null when that fails.
+    pub fn nd_alerts_send(letter: *const Letter) -> *mut c_void;
+
+    /// The exit code of the script, or -1 while it runs. After an exit code, `sent` is gone. With `give_up` it ends now.
+    pub fn nd_alerts_letter_result(sent: *mut c_void, give_up: bool) -> i32;
 
     /// Opens `alerts.db`. The other functions on it need this first.
     pub fn nd_alerts_db_open(create: bool) -> DbResult;

@@ -7,6 +7,8 @@ What a rule means is tested in src/crates/alert-rules.
 import itertools
 import json
 import random
+import re
+import shlex
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -63,6 +65,25 @@ def rules(request, tmp_path):
 def changes(trace):
     """(name, node, chart, from, to, because) of each change."""
     return [(r["name"], r.get("node"), r["chart"], r["from"], r["to"], r["because"]) for r in scenario.records(trace, "alert_rule")]
+
+
+ARGUMENTS = """roles host unique_id alarm_id event_id when name chart status old_status value old_value src duration raised_for units
+    info value_string old_value_string expression labels warnings criticals other_warnings other_criticals class edit guid
+    transition_id summary context component type""".split()
+
+
+def messages(trace):
+    """The arguments of each run of the notification script, by name."""
+    found = []
+    for record in scenario.records(trace, "alert_rule_message"):
+        word, script, *arguments = shlex.split(record["command"])
+        assert (word, script, len(arguments)) == ("exec", "/bin/true", len(ARGUMENTS))
+        found.append(dict(zip(ARGUMENTS, arguments), sent=record["now"]))
+    return found
+
+
+def steps_told(trace):
+    return [(m["name"], m["chart"], m["old_status"], m["status"]) for m in messages(trace)]
 
 
 def problems(trace):
@@ -220,7 +241,7 @@ BEGIN = 1_700_000_000
 
 def restart(rules, root, charts, steps, cuts, text, end):
     """Plays the steps in several runs of the Agent. Each run ends at one of the cuts, in seconds after the begin: with `crash`
-    at once, else as usual. Returns all changes of level."""
+    at once, else as usual. Returns all changes of level, and the messages."""
     parts, second = [[]], 0
     for step in steps:
         left = step["n"]
@@ -233,13 +254,14 @@ def restart(rules, root, charts, steps, cuts, text, end):
         parts[-1].append({**step, "n": left})
         second += left
 
-    found, at = [], BEGIN
+    found, told, at = [], [], BEGIN
     for number, part in enumerate(parts):
         last = [{"do": end}] if end == "crash" and number < len(parts) - 1 else []
         trace = rules([*charts, *part, *last], text, start={"at": at, "pause": int(number > 0)}, root=root, pause=2)
         found += list(scenario.records(trace, "alert_rule"))
+        told += steps_told(trace)
         at += sum(step["n"] for step in part)
-    return [{key: value for key, value in record.items() if key != "a"} for record in found]
+    return [{key: value for key, value in record.items() if key != "a"} for record in found], told
 
 
 def database(root, query):
@@ -269,8 +291,18 @@ def test_a_restart_changes_nothing(request, rules, tmp_path, number, end):
     # a chart has its first value after two seconds, and the rules run at each tenth
     cuts = sorted({second // 10 * 10 + rng.randint(0, 6) for second in rng.sample(range(20, length - 20), 4)})
     charts = [chart(id, "/" + id) for id in ids]
-    whole = restart(rules, tmp_path / "whole", charts, steps, [], text, end)
-    parts = restart(rules, tmp_path / "parts", charts, steps, cuts, text, end)
+    whole, whole_told = restart(rules, tmp_path / "whole", charts, steps, [], text, end)
+    parts, parts_told = restart(rules, tmp_path / "parts", charts, steps, cuts, text, end)
+
+    def by_alert(told):
+        """The messages about each alert. After a crash, the last one before it can come again."""
+        found = {}
+        for name, chart_id, *levels in told:
+            one = found.setdefault((name, chart_id), [])
+            if end != "crash" or not one or one[-1] != levels:
+                one.append(levels)
+        return found
+    assert whole_told and by_alert(parts_told) == by_alert(whole_told)
     if end == "crash":
         # The time of the last run and the last values were not stored, so the first run comes a few seconds early.
         def coarse(records):
@@ -348,3 +380,155 @@ def test_old_transitions_are_deleted(rules, tmp_path):
 def test_no_rules_no_database(rules, tmp_path):
     rules(FULL, "groups: []", root=tmp_path)
     assert not (tmp_path / "cache/alerts.db").exists()
+
+
+def test_what_a_message_says(rules):
+    text = f"""
+groups:
+- name: disks
+  interval: 10s
+  rules:
+  - alert: disk_usage
+    expr: max by ({BY_NODE}, mount_point) (context_disk)
+    warning: {{above: 80, clear: 70}}
+    critical: {{above: 95}}
+    unit: "%"
+    notify: ops
+    labels: {{class: Utilization, component: Disk, type: System}}
+    annotations: {{summary: "Disk {{{{ $labels.mount_point }}}} is {{{{ $value }}}}% full", description: "it's $5 `now`"}}
+  - {{alert: whole, expr: sum(context_disk), warning: {{above: 150}}}}
+"""
+    steps = [chart("disk.root", "/"), chart("disk.data", "/data"), run(30, {"disk.root": 85, "disk.data": 90}),
+             run(30, {"disk.root": 97, "disk.data": 10}), run(30, {"disk.root": 10, "disk.data": 10})]
+    told = messages(rules(steps, text))
+    assert sorted((m["when"], m["name"], m["chart"], m["old_status"], m["status"], m["roles"]) for m in told) == [
+        ("1700000010", "disk_usage", "disk.data", "CLEAR", "WARNING", "ops"),
+        ("1700000010", "disk_usage", "disk.root", "CLEAR", "WARNING", "ops"),
+        ("1700000010", "whole", "context.disk", "CLEAR", "WARNING", "root"),
+        ("1700000040", "disk_usage", "disk.data", "WARNING", "CLEAR", "ops"),
+        ("1700000040", "disk_usage", "disk.root", "WARNING", "CRITICAL", "ops"),
+        ("1700000040", "whole", "context.disk", "WARNING", "CLEAR", "root"),
+        ("1700000070", "disk_usage", "disk.root", "CRITICAL", "CLEAR", "ops")]
+    last = told[-1]
+    root = [m for m in told if m["chart"] == "disk.root"]
+    assert {m["alarm_id"] for m in root} == {m["unique_id"] for m in root} == {last["alarm_id"]}
+    assert [m["event_id"] for m in root] == ["1", "2", "3"]
+    assert [(m["duration"], m["raised_for"]) for m in root] == [("0", "0"), ("30", "30"), ("30", "60")]
+    assert (last["value"], last["old_value"], last["value_string"], last["old_value_string"]) == ("10", "97", "10%", "97%")
+    assert (root[0]["old_value"], root[0]["warnings"], root[0]["criticals"]) == ("nan", "2", "0")
+    assert root[0]["other_warnings"] == "disk_usage=1700000010,whole=1700000010"
+    assert (last["class"], last["component"], last["type"], last["context"]) == ("Utilization", "Disk", "System", "context.disk")
+    assert last["summary"] == "Disk / is 10% full" and last["info"] == "it's _5 'now'"
+    assert last["src"].startswith("line=6,file=/") and last["src"].endswith("/alerts.d/a.yaml")
+    assert "/edit-config alerts.d/a.yaml=6=" in last["edit"] and "mount_point = /" in last["labels"]
+
+
+def test_messages_that_say_why(rules):
+    before = [chart("disk.root", "/"), chart("disk.data", "/data"), run(60, {"disk.root": 10, "disk.data": 95})]
+    trace = rules([*before, {"do": "obsolete", "chart": "disk.data"}, run(330, {"disk.root": 10})])
+    assert [m["info"] for m in messages(trace)] == ["", "The alert ended, because what it watched is gone. "]
+    trace = rules([*before, run(400, {"disk.root": 10})], USAGE.replace("        unit:", "        no_data: {critical: 2m}\n        unit:")
+                  .replace("above: 90", "above: 99"))
+    assert [(m["old_status"], m["status"], m["value"], m["value_string"]) for m in messages(trace)] == [
+        ("CLEAR", "WARNING", "95", "95%"), ("WARNING", "CRITICAL", "nan", "no data")]
+
+
+def test_a_long_text_stops_no_message(rules):
+    text = USAGE + "          description: \"" + "\u00e4'" * 5000 + "\"\n"
+    told, = messages(rules([chart("disk.root", "/"), run(30, {"disk.root": 95})], text))
+    assert 2500 < len(told["info"]) < 5000 and told["info"] == ("\u00e4'" * 5000)[:len(told["info"])]
+
+
+def silence(query):
+    return {"do": "silence", "query": query}
+
+
+def test_silences(rules):
+    charts = [chart("disk.root", "/"), chart("disk.data", "/data")]
+    high, low = {"disk.root": 95, "disk.data": 95}, {"disk.root": 10, "disk.data": 10}
+    only_high, only_low = {"disk.root": 95}, {"disk.root": 10}
+    # only the selected chart is silent, and is told when the silence ends
+    trace = rules([silence("cmd=SILENCE&chart=disk.root"), *charts, run(60, high), silence("cmd=RESET"), run(20, high)])
+    assert [(m["chart"], m["sent"] // 10 * 10 - BEGIN) for m in messages(trace)] == [("disk.data", 10), ("disk.root", 60)]
+    # nobody hears of what came and went meanwhile
+    trace = rules([silence("cmd=SILENCE ALL"), *charts, run(60, high), run(60, low), silence("cmd=RESET"), run(20, low)])
+    assert messages(trace) == [] and len(changes(trace)) == 4
+    # an end waits for the end of the silence
+    trace = rules([charts[0], run(60, only_high), silence("cmd=SILENCE&alarm=disk_usage"), run(60, only_low), silence("cmd=RESET"), run(20, only_low)])
+    assert [(m["status"], m["sent"] // 10 * 10 - BEGIN) for m in messages(trace)] == [("CRITICAL", 10), ("CLEAR", 120)]
+    # without any run nothing changes
+    trace = rules([charts[0], run(60, only_high), silence("cmd=DISABLE ALL"), run(60, only_low), silence("cmd=RESET"), run(20, only_low)])
+    assert [(change[4], now) for change, now in zip(changes(trace), (r["now"] // 10 * 10 - BEGIN for r in scenario.records(trace, "alert_rule")))] == [
+        ("critical", 10), ("clear", 120)]
+
+
+NOTIFY = Path(__file__).resolve().parents[2] / "src/health/notifications/alarm-notify.sh.in"
+
+RECEIVERS = """
+SEND_EMAIL="YES"
+EMAIL_SENDER="netdata@example.com"
+DEFAULT_RECIPIENT_EMAIL="someone@example.com"
+SEND_SLACK="YES"
+SLACK_WEBHOOK_URL="http://slack.invalid/"
+DEFAULT_RECIPIENT_SLACK="alarms"
+SEND_DISCORD="YES"
+DISCORD_WEBHOOK_URL="http://discord.invalid/"
+DEFAULT_RECIPIENT_DISCORD="alarms"
+SEND_PD="YES"
+USE_PD_VERSION="2"
+DEFAULT_RECIPIENT_PD="key"
+SEND_OPSGENIE="YES"
+OPSGENIE_API_KEY="key"
+"""
+
+FAKE = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_LOG"], "a") as log:
+    text = sys.stdin.read() if "sendmail" in sys.argv[0] else ""
+    log.write(json.dumps([os.path.basename(sys.argv[0]), sys.argv[1:], text]) + "\\n")
+print("200", end="")
+"""
+
+
+def test_the_real_script(rules, tmp_path):
+    """alarm-notify.sh gets what the Agent would give it, and what would leave the machine is noted instead."""
+    texts = [chart("disk.root", "/"), run(30, {"disk.root": 85}), run(30, {"disk.root": 95}), run(30, {"disk.root": 10})]
+    text = USAGE + "          description: \"a \\\"quoted\\\" text, <b>, \\\\, 50% \u00e4 $x\"\n      - {alert: whole, expr: sum(context_disk), warning: {above: 80}}\n"
+    trace = rules(texts, text)
+    script = tmp_path / "alarm-notify.sh"
+    script.write_text(re.sub(r"@\w+_POST@", str(tmp_path), NOTIFY.read_text()))
+    (tmp_path / "health_alarm_notify.conf").write_text(RECEIVERS)
+    (tmp_path / "bin").mkdir()
+    for name in ("curl", "sendmail"):
+        (tmp_path / "bin" / name).write_text(FAKE)
+        (tmp_path / "bin" / name).chmod(0o755)
+    log = tmp_path / "sent.jsonl"
+    environment = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "FAKE_LOG": str(log), "TZ": "UTC", "NETDATA_USER_CONFIG_DIR": str(tmp_path),
+                   "NETDATA_STOCK_CONFIG_DIR": str(tmp_path), "NETDATA_CACHE_DIR": str(tmp_path), "LC_ALL": "C.UTF-8"}
+    seen = {}
+    for record in scenario.records(trace, "alert_rule_message"):
+        arguments = shlex.split(record["command"])[2:]
+        log.unlink(missing_ok=True)
+        done = subprocess.run(["bash", script, *arguments], env=environment, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr[-2000:]
+        told = dict(zip(ARGUMENTS, arguments))
+        for program, sent, mail in map(json.loads, log.read_text().splitlines()):
+            if program == "sendmail":
+                assert "example.com" in mail and told["name"] in mail
+                seen.setdefault((told["name"], "email"), []).append(told["status"])
+                continue
+            bodies = [sent[i + 1] for i, word in enumerate(sent) if word in ("-d", "--data", "--data-binary", "--data-urlencode")]
+            address, = [word for word in sent if word.startswith("http")]
+            for body in bodies:
+                body = body.removeprefix("payload=")
+                content = json.loads(body)
+                key = content.get("dedup_key") or content.get("alias") or ""
+                seen.setdefault((told["name"], address.split("/")[2]), []).append((told["status"], key))
+    whole = [name for alert, name in seen if alert == "whole"]
+    usage = [name for alert, name in seen if alert == "disk_usage"]
+    assert sorted(whole) == sorted(usage) and len(usage) == 5
+    for (alert, name), sent in seen.items():
+        states = [one if name == "email" else one[0] for one in sent]
+        assert states == (["WARNING", "CRITICAL", "CLEAR"] if alert == "disk_usage" else ["WARNING", "CLEAR"]), (alert, name)
+        if name != "email":
+            assert len({key for _, key in sent}) == 1, (alert, name)  # one incident, that the end closes

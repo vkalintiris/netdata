@@ -494,6 +494,16 @@ impl Engine {
             .map(|running| (&running.rule, &running.alerts, running.error.as_deref()))
     }
 
+    /// Each alert with its rule and the file of it.
+    pub fn alerts_with_files(&self) -> impl Iterator<Item = (&str, &Rule, &Alert)> {
+        self.groups.iter().flat_map(|group| {
+            group.rules.iter().flat_map(|running| {
+                let alerts = running.alerts.values();
+                alerts.map(|alert| (&*group.file, &running.rule, alert))
+            })
+        })
+    }
+
     /// Tells the end of an alert whose rule is gone. When another rule has the same alert raised, as after a new name of the group,
     /// only a new level is worth telling.
     fn replace(&self, end: Message, messages: &mut Vec<Message>) {

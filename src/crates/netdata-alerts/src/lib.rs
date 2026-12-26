@@ -28,7 +28,9 @@ mod entry;
 mod files;
 #[cfg(not(test))]
 mod interface;
+mod mail;
 mod nodes;
 mod place;
 #[cfg(not(test))]
 mod store;
+mod transition;

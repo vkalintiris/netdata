@@ -34,6 +34,7 @@ pub struct Group {
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub name: String,
+    pub line: usize,
     pub query: Query,
     /// The levels count only while this gives a row for the alert.
     pub when: Option<Query>,
@@ -345,6 +346,7 @@ impl Reader {
         mut fields: Fields<'_>,
         shared: &[(String, String, Position)],
     ) -> Option<Rule> {
+        let line = fields.position.line;
         let expr = fields.left.iter().find(|entry| entry.key == "expr");
         let expr_at = expr.map_or(fields.position, |entry| entry.value.position);
         let query = self.expression(&mut fields);
@@ -417,6 +419,7 @@ impl Reader {
         let every_ms = self.positive(every_ms);
         let rule = Rule {
             name,
+            line,
             when: self.guard(fields.take("when")),
             unit: self.text(fields.take("unit")).unwrap_or_default(),
             every_ms,

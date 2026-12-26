@@ -412,20 +412,31 @@ void health_silencers_init(void) {
         netdata_log_error("Cannot parse health silencers file %s", filename);
 }
 
-static SILENCE_TYPE health_silencers_check_silenced_unsafe(RRDCALC *rc, const char *host) {
-    SILENCER *s;
-
-    for (s = silencers->silencers; s!=NULL; s=s->next){
-        if (
-            (!s->alarms_pattern || (rc->config.name && s->alarms_pattern && simple_pattern_matches_string(s->alarms_pattern, rc->config.name))) &&
-            (!s->contexts_pattern || (rc->rrdset && rc->rrdset->context && s->contexts_pattern && simple_pattern_matches_string(s->contexts_pattern, rc->rrdset->context))) &&
-            (!s->hosts_pattern || (host && s->hosts_pattern && simple_pattern_matches(s->hosts_pattern, host))) &&
-            (!s->charts_pattern || (rc->chart && s->charts_pattern && simple_pattern_matches_string(s->charts_pattern, rc->chart)))
-        ) {
+// NULL for what the alert does not have; only a selector that does not ask for it can match then
+static SILENCE_TYPE silencers_check_unsafe(const char *alert, const char *context, const char *host, const char *chart) {
+    for(SILENCER *s = silencers->silencers; s ; s = s->next) {
+        if((!s->alarms_pattern || (alert && simple_pattern_matches(s->alarms_pattern, alert))) &&
+           (!s->contexts_pattern || (context && simple_pattern_matches(s->contexts_pattern, context))) &&
+           (!s->hosts_pattern || (host && simple_pattern_matches(s->hosts_pattern, host))) &&
+           (!s->charts_pattern || (chart && simple_pattern_matches(s->charts_pattern, chart))))
             return silencers->stype;
-        }
     }
     return STYPE_NONE;
+}
+
+SILENCE_TYPE health_silencers_check(const char *alert, const char *context, const char *host, const char *chart) {
+    rw_spinlock_read_lock(&silencers_rw_spinlock);
+    SILENCE_TYPE st =
+        silencers->all_alarms ? silencers->stype : silencers_check_unsafe(alert, context, host, chart);
+    rw_spinlock_read_unlock(&silencers_rw_spinlock);
+    return st;
+}
+
+static SILENCE_TYPE health_silencers_check_silenced_unsafe(RRDCALC *rc, const char *host) {
+    return silencers_check_unsafe(rc->config.name ? string2str(rc->config.name) : NULL,
+                                  rc->rrdset && rc->rrdset->context ? string2str(rc->rrdset->context) : NULL,
+                                  host,
+                                  rc->chart ? string2str(rc->chart) : NULL);
 }
 
 SILENCE_TYPE health_silencers_check_silenced(RRDCALC *rc, const char *host) {

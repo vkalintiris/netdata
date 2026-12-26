@@ -3,9 +3,11 @@
 use crate::{
     files::Files,
     interface as c,
+    mail::{Mails, Post, Told},
     nodes::{Node, Nodes},
     place::{self, Chart, LOOK_BACK},
-    store::{Shown, State, Store, Transition},
+    store::{News, State, Store},
+    transition::{Origin, Shown, Transition},
 };
 use netdata_agent::Agent;
 use netdata_alert_rules::{
@@ -18,7 +20,9 @@ use netdata_promql::Settings;
 use netdata_promql_engine::{EngineOptions, storage::Control};
 use std::{
     cell::RefCell,
+    cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
+    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     rc::Rc,
@@ -28,12 +32,15 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use uuid::Uuid;
 
 /// As in Prometheus, for a group without an interval.
 const DEFAULT_INTERVAL_MS: i64 = 60_000;
 /// The longest time of one query. All rules wait for it.
 const QUERY_TIME: Duration = Duration::from_secs(30);
+/// How long the end of the Agent waits for messages on their way. Those that need longer are sent again after the start.
+const LAST_MESSAGES: Duration = Duration::from_secs(1);
+/// The exit code of a script that could not be started, as for the alerts of `health.d`.
+const NOT_STARTED: i32 = 128;
 
 static ALERTS: Mutex<Option<Alerts>> = Mutex::new(None);
 
@@ -42,6 +49,7 @@ struct Alerts {
     files: Files,
     engine: Engine,
     store: Store,
+    mails: Mails<Script>,
     /// The rules that do not run, because an alert of `health.d` has their name.
     refused: BTreeSet<String>,
     /// What is known of each alert besides its state, by its number.
@@ -91,6 +99,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
                     files: Files::restore(past.files, engine_options),
                     engine: Engine::new(Vec::new(), DEFAULT_INTERVAL_MS, Saved::default()),
                     store,
+                    mails: Mails::new(past.mails),
                     refused: BTreeSet::new(),
                     shown: past.shown,
                     problems: BTreeSet::new(),
@@ -151,10 +160,20 @@ pub(crate) fn after_outage(time_ms: i64) {
 
 pub(crate) fn stop(time_ms: i64) {
     contain(|current| {
-        if let Some(mut alerts) = current.take()
-            && alerts.engine.next_run_ms(time_ms).is_some()
-        {
-            alerts.save(time_ms, &[], true);
+        let Some(mut alerts) = current.take() else {
+            return;
+        };
+        let start = Instant::now();
+        while alerts.mails.is_any_on_way() && start.elapsed() < LAST_MESSAGES {
+            let mut news = News {
+                sent: alerts.mails.collect(),
+                ..News::default()
+            };
+            alerts.save(time_ms, &mut news, false);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if alerts.store.is_open() || alerts.engine.next_run_ms(time_ms).is_some() {
+            alerts.save(time_ms, &mut News::default(), true);
         }
     });
 }
@@ -216,9 +235,46 @@ impl Alerts {
             let saved = self.engine.save();
             self.start(taken, saved);
         }
-        if self.engine.next_run_ms(time_ms)? > time_ms {
-            return self.engine.next_run_ms(time_ms);
+        let mut news = News {
+            sent: self.mails.collect(),
+            ..News::default()
+        };
+        // Before the rules, which the end of the Agent can stop.
+        if !news.sent.is_empty() {
+            self.save(time_ms, &mut news, false);
         }
+        let next = self.engine.next_run_ms(time_ms);
+        if next.is_some_and(|next| next <= time_ms) {
+            news.transitions = self.evaluate(time_ms, nodes, agent, stop)?;
+            for transition in &news.transitions {
+                self.mails.add(transition);
+            }
+        }
+        if next.is_none() && !self.mails.is_busy() {
+            return None;
+        }
+        self.save(time_ms, &mut news, false);
+        news.transitions.iter().for_each(tell);
+        self.tell_problems();
+        if self.mails.is_busy() {
+            let raised = self.raised();
+            self.mails.send(&Script { raised });
+        }
+        // Messages on their way, and silenced ones, are looked at each second.
+        let soon = self.mails.is_busy().then_some(time_ms + 1000);
+        soon.into_iter()
+            .chain(self.engine.next_run_ms(time_ms))
+            .min()
+    }
+
+    /// Runs the rules that are due. None when the Agent stops.
+    fn evaluate(
+        &mut self,
+        time_ms: i64,
+        nodes: &Nodes,
+        agent: Agent,
+        stop: &'static AtomicBool,
+    ) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
         let world = World {
             data: netdata_promql::Data::new(agent, &reads, self.settings.pin_window_pages),
@@ -232,26 +288,29 @@ impl Alerts {
             return None;
         }
         self.find_places(time_ms, &world);
+        let origins = self.origins(&messages);
         let transitions: Vec<_> = messages
             .into_iter()
-            .filter_map(|message| self.transition(message))
+            .filter_map(|message| self.transition(message, &origins))
             .collect();
         let alive: HashSet<u32> = alerts(&self.engine).map(|(_, alert)| alert.id).collect();
         self.shown.retain(|number, _| alive.contains(number));
-        self.save(time_ms, &transitions, false);
-        transitions.iter().for_each(tell);
-        self.tell_problems();
-        self.engine.next_run_ms(time_ms)
+        Some(transitions)
     }
 
-    fn save(&mut self, time_ms: i64, transitions: &[Transition], is_last: bool) {
+    fn save(&mut self, time_ms: i64, news: &mut News, is_last: bool) {
         let state = State {
             engine: &self.engine,
             shown: &self.shown,
+            mails: self.mails.all(),
             files: &self.files,
         };
-        self.store
-            .save(time_ms, &state, transitions, is_last, tell_problem);
+        if self
+            .store
+            .save(time_ms, &state, news, is_last, tell_problem)
+        {
+            self.mails.set_stored();
+        }
     }
 
     /// Gives each new alert its place.
@@ -274,35 +333,56 @@ impl Alerts {
             let rows = rows.as_deref().map_or(&[][..], Vec::as_slice);
             let place = place::place(rule, &alert.labels, rows, world.nodes, is_used);
             used.insert((&rule.name, place.node.clone(), place.chart.clone()));
-            let shown = Shown {
-                place,
-                transition: None,
-                changed_ms: None,
-                value: None,
-            };
-            self.shown.insert(alert.id, shown);
+            self.shown.insert(alert.id, Shown::new(place));
         }
     }
 
+    /// Where the rules of these alerts are. That of a rule which is gone was the last one known.
+    fn origins(&self, messages: &[Message]) -> HashMap<u32, Origin> {
+        if messages.is_empty() {
+            return HashMap::new();
+        }
+        let changed: HashSet<u32> = messages.iter().map(|message| message.alert).collect();
+        let origin = |(name, rule, alert): (&str, &Rule, &Alert)| {
+            let path = self.files.path(name).unwrap_or(Path::new(name));
+            let origin = Origin {
+                name: name.into(),
+                path: path.display().to_string(),
+                line: rule.line,
+                expr: rule.query.text.clone(),
+            };
+            changed.contains(&alert.id).then_some((alert.id, origin))
+        };
+        self.engine.alerts_with_files().filter_map(origin).collect()
+    }
+
     /// None for an alert that never ran here.
-    fn transition(&mut self, message: Message) -> Option<Transition> {
+    fn transition(
+        &mut self,
+        message: Message,
+        origins: &HashMap<u32, Origin>,
+    ) -> Option<Transition> {
         let shown = self.shown.get_mut(&message.alert)?;
         let id = self.store.next_transition(message.time_ms);
-        let duration_ms = shown
-            .changed_ms
-            .map_or(0, |changed| message.time_ms - changed);
-        let transition = Transition {
-            id,
-            uuid: Uuid::new_v4(),
-            place: shown.place.clone(),
-            old_value: shown.value,
-            duration_ms: duration_ms.max(0),
-            message,
-        };
-        shown.transition = Some(id);
-        shown.changed_ms = Some(transition.message.time_ms);
-        shown.value = transition.message.value;
-        Some(transition)
+        let origin = origins.get(&message.alert).cloned();
+        Some(shown.change(id, message, origin))
+    }
+
+    /// The raised alerts, the newest first.
+    fn raised(&self) -> Vec<Raised> {
+        let raised = alerts(&self.engine).filter_map(|(rule, alert)| {
+            let shown = self.shown.get(&alert.id)?;
+            (alert.told > Level::Clear).then(|| Raised {
+                alert: alert.id,
+                name: rule.name.clone(),
+                node: shown.place.node.clone(),
+                level: alert.told,
+                since_ms: shown.changed_ms.unwrap_or_default(),
+            })
+        });
+        let mut raised: Vec<_> = raised.collect();
+        raised.sort_by_key(|one| (Reverse(one.since_ms), one.alert));
+        raised
     }
 
     /// Tells each problem of a rule once, as long as it lasts.
@@ -319,14 +399,21 @@ impl Alerts {
 }
 
 fn tell(transition: &Transition) {
+    // SAFETY: all texts live until the call returns.
+    unsafe { c::nd_alerts_changed(&for_c(transition)) };
+}
+
+/// The texts in it are those of `transition`.
+fn for_c(transition: &Transition) -> c::Transition {
     let Transition { place, message, .. } = transition;
     let label = |name: &str| c::Bytes::of(text_of(&message.labels, name));
     let annotation = |name: &str| text_of(&message.annotations, name);
     let name = text_of(&message.labels, "alertname");
     let summary = Some(annotation("summary")).filter(|text| !text.is_empty());
-    let transition = c::Transition {
+    c::Transition {
         uuid: transition.uuid.into_bytes(),
         alert: message.alert,
+        number: transition.number,
         time_ms: message.time_ms,
         name: c::Bytes::of(name),
         node: c::Bytes::of(&place.node),
@@ -345,6 +432,7 @@ fn tell(transition: &Transition) {
         value: message.value.unwrap_or(f64::NAN),
         old_value: transition.old_value.unwrap_or(f64::NAN),
         duration_ms: transition.duration_ms,
+        raised_for_ms: transition.raised_for_ms,
         unit: c::Bytes::of(&message.unit),
         summary: c::Bytes::of(summary.unwrap_or(name)),
         info: c::Bytes::of(annotation("description")),
@@ -352,9 +440,97 @@ fn tell(transition: &Transition) {
         class: label("class"),
         component: label("component"),
         r#type: label("type"),
-    };
-    // SAFETY: all texts live until the call returns.
-    unsafe { c::nd_alerts_changed(&transition) };
+    }
+}
+
+struct Raised {
+    alert: u32,
+    name: String,
+    node: String,
+    level: Level,
+    since_ms: i64,
+}
+
+/// Sends messages with `alarm-notify.sh`.
+struct Script {
+    /// All raised alerts, which each message lists.
+    raised: Vec<Raised>,
+}
+
+/// A running script.
+struct Letter(*mut c_void);
+
+// SAFETY: C does not care which thread uses it, and one at a time does.
+unsafe impl Send for Letter {}
+
+impl Drop for Letter {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: it is not used again.
+            unsafe { c::nd_alerts_letter_result(self.0, true) };
+        }
+    }
+}
+
+impl Post for Script {
+    type Letter = Letter;
+
+    fn is_silenced(&self, transition: &Transition) -> bool {
+        // SAFETY: all texts live until the call returns.
+        unsafe { c::nd_alerts_is_silenced(&for_c(transition)) }
+    }
+
+    fn send(&self, transition: &Transition, before: &Told, told: &Told) -> Letter {
+        let (place, origin) = (&transition.place, &transition.origin);
+        let others = |level: Level| {
+            let others = self.raised.iter().filter(move |one| {
+                one.level == level
+                    && one.node == place.node
+                    && one.alert != transition.message.alert
+            });
+            let texts = others.map(|one| format!("{}={}", one.name, one.since_ms / 1000));
+            texts.collect::<Vec<_>>()
+        };
+        let (warnings, criticals) = (others(Level::Warning), others(Level::Critical));
+        let texts = (warnings.join(","), criticals.join(","));
+        let labels = transition.message.labels.iter();
+        let labels = labels.filter(|label| label.0 != "alertname");
+        let labels: Vec<_> = labels
+            .map(|(name, value)| format!("{name} = {value}"))
+            .collect();
+        let labels = labels.join(", ");
+        let letter = c::Letter {
+            transition: c::Transition {
+                from: level(before.level),
+                old_value: before.value.unwrap_or(f64::NAN),
+                recipient: c::Bytes::of(told.to.as_deref().unwrap_or_default()),
+                ..for_c(transition)
+            },
+            file: c::Bytes::of(&origin.name),
+            path: c::Bytes::of(&origin.path),
+            line: origin.line,
+            expression: c::Bytes::of(&origin.expr),
+            labels: c::Bytes::of(&labels),
+            warnings: warnings.len(),
+            criticals: criticals.len(),
+            other_warnings: c::Bytes::of(&texts.0),
+            other_criticals: c::Bytes::of(&texts.1),
+        };
+        // SAFETY: all texts live until the call returns.
+        Letter(unsafe { c::nd_alerts_send(&letter) })
+    }
+
+    fn result(letter: &mut Letter) -> Option<i32> {
+        if letter.0.is_null() {
+            return Some(NOT_STARTED);
+        }
+        // SAFETY: it is not used again after a result.
+        let code = unsafe { c::nd_alerts_letter_result(letter.0, false) };
+        (code >= 0).then(|| {
+            letter.0 = std::ptr::null_mut();
+            code
+        })
+    }
 }
 
 fn alerts(engine: &Engine) -> impl Iterator<Item = (&Rule, &Alert)> {

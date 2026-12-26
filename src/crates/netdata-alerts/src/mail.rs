@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What people were told, and what they still have to be told. A message goes out when the level of an alert is another one than in
+//! the last message, and nobody silenced it. So a silence that ends while the alert is raised sends it then, and an alert that
+//! went up and down meanwhile sends nothing.
+use crate::transition::Transition;
+use netdata_alert_rules::{engine::value_as_text, settings::Level};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The script can take long, and starts programs of its own.
+const MOST_AT_ONCE: usize = 8;
+
+/// The last message about an alert.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Told {
+    pub(crate) level: Level,
+    pub(crate) to: Option<String>,
+    #[serde(with = "value_as_text")]
+    pub(crate) value: Option<f64>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Mail {
+    pub(crate) told: Told,
+    /// The last change of level, until people know it. Those before it do not matter any more.
+    pub(crate) waiting: Option<Transition>,
+    /// The database has it as it is.
+    #[serde(skip)]
+    pub(crate) is_stored: bool,
+}
+
+/// How a script ended, for the log.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Sent {
+    pub(crate) transition: i64,
+    pub(crate) code: i32,
+}
+
+/// Who brings the messages.
+pub(crate) trait Post {
+    /// A message on its way. When it is dropped, it does not arrive.
+    type Letter;
+
+    fn is_silenced(&self, transition: &Transition) -> bool;
+
+    /// `before` is what people know, `told` what they know when it arrived.
+    fn send(&self, transition: &Transition, before: &Told, told: &Told) -> Self::Letter;
+
+    /// The exit code of the script, once it ended.
+    fn result(letter: &mut Self::Letter) -> Option<i32>;
+}
+
+pub(crate) struct Mails<P: Post> {
+    /// By the number of the alert.
+    all: BTreeMap<u32, Mail>,
+    /// What people know when the message arrived, and of which transition it is.
+    on_way: BTreeMap<u32, (Told, i64, P::Letter)>,
+}
+
+impl<P: Post> Mails<P> {
+    pub(crate) fn new(all: BTreeMap<u32, Mail>) -> Self {
+        Self {
+            all,
+            on_way: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn all(&self) -> &BTreeMap<u32, Mail> {
+        &self.all
+    }
+
+    /// The database has all of them as they are.
+    pub(crate) fn set_stored(&mut self) {
+        for mail in self.all.values_mut() {
+            mail.is_stored = true;
+        }
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        !self.on_way.is_empty() || self.all.values().any(|mail| mail.waiting.is_some())
+    }
+
+    pub(crate) fn is_any_on_way(&self) -> bool {
+        !self.on_way.is_empty()
+    }
+
+    pub(crate) fn add(&mut self, transition: &Transition) {
+        let mail = self.all.entry(transition.message.alert).or_default();
+        mail.waiting = Some(transition.clone());
+        mail.is_stored = false;
+    }
+
+    /// Takes note of the messages that arrived. One that failed is not sent again: some of the recipients may have it.
+    pub(crate) fn collect(&mut self) -> Vec<Sent> {
+        let (mut sent, all) = (Vec::new(), &mut self.all);
+        self.on_way.retain(|alert, (told, transition, letter)| {
+            let Some(code) = P::result(letter) else {
+                return true;
+            };
+            let mail = all.entry(*alert).or_default();
+            mail.told = std::mem::take(told);
+            mail.waiting = mail.waiting.take().filter(|new| new.id != *transition);
+            mail.is_stored = false;
+            sent.push(Sent {
+                transition: *transition,
+                code,
+            });
+            false
+        });
+        self.forget_ended();
+        sent
+    }
+
+    /// Sends what can go now, the oldest first. The state MUST be stored before.
+    pub(crate) fn send(&mut self, post: &P) {
+        let mut waiting = Vec::new();
+        for (&alert, mail) in &mut self.all {
+            let Some(transition) = &mail.waiting else {
+                continue;
+            };
+            if self.on_way.contains_key(&alert) {
+                continue;
+            }
+            let message = &transition.message;
+            if message.to == mail.told.level || !message.is_sent {
+                mail.told.level = message.to;
+                mail.waiting = None;
+                mail.is_stored = false;
+            } else {
+                waiting.push((transition.id, alert));
+            }
+        }
+        self.forget_ended();
+        waiting.sort_unstable();
+        for (id, alert) in waiting {
+            if self.on_way.len() >= MOST_AT_ONCE {
+                break;
+            }
+            let mail = &self.all[&alert];
+            let Some(transition) = &mail.waiting else {
+                continue;
+            };
+            if post.is_silenced(transition) {
+                continue;
+            }
+            let message = &transition.message;
+            // An end is for those who know of the alert.
+            let to = match message.to {
+                Level::Clear => mail.told.to.clone(),
+                _ => message.notify.clone(),
+            };
+            let told = Told {
+                level: message.to,
+                to,
+                value: message.value,
+            };
+            let letter = post.send(transition, &mail.told, &told);
+            self.on_way.insert(alert, (told, id, letter));
+        }
+    }
+
+    fn forget_ended(&mut self) {
+        let on_way = &self.on_way;
+        self.all.retain(|alert, mail| {
+            mail.told.level > Level::Clear || mail.waiting.is_some() || on_way.contains_key(alert)
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// The alert, the level that people knew, the new one, and who gets it.
+    type Note = (u32, Level, Level, Option<String>);
+
+    /// Notes each message; a letter arrives when it is asked for the second time.
+    #[derive(Default)]
+    struct Notes {
+        sent: RefCell<Vec<Note>>,
+        silenced: RefCell<Vec<u32>>,
+    }
+
+    impl Post for Notes {
+        type Letter = u32;
+
+        fn is_silenced(&self, transition: &Transition) -> bool {
+            self.silenced.borrow().contains(&transition.message.alert)
+        }
+
+        fn send(&self, transition: &Transition, before: &Told, told: &Told) -> u32 {
+            let note = (
+                transition.message.alert,
+                before.level,
+                told.level,
+                told.to.clone(),
+            );
+            self.sent.borrow_mut().push(note);
+            0
+        }
+
+        fn result(letter: &mut u32) -> Option<i32> {
+            *letter += 1;
+            (*letter > 1).then_some(0)
+        }
+    }
+
+    fn change(id: i64, alert: u32, to: Level) -> Transition {
+        let mut transition = Transition::example();
+        transition.id = id;
+        transition.message.alert = alert;
+        transition.message.to = to;
+        transition.message.notify = Some("me".into());
+        transition
+    }
+
+    /// Lets everything arrive that can.
+    fn settle(mails: &mut Mails<Notes>, post: &Notes) -> Vec<(u32, Level, Level)> {
+        for _ in 0..20 {
+            mails.send(post);
+            mails.collect();
+        }
+        let sent = post.sent.take().into_iter();
+        sent.map(|(alert, from, to, _)| (alert, from, to)).collect()
+    }
+
+    use Level::{Clear, Critical, Warning};
+
+    #[test]
+    fn only_news_are_sent() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        mails.add(&change(1, 7, Warning));
+        assert_eq!(settle(&mut mails, &post), [(7, Clear, Warning)]);
+        // Up and down before anybody could be told.
+        mails.add(&change(2, 7, Critical));
+        mails.add(&change(3, 7, Warning));
+        mails.add(&change(4, 8, Warning));
+        mails.add(&change(5, 8, Clear));
+        assert_eq!(settle(&mut mails, &post), []);
+        mails.add(&change(6, 7, Clear));
+        assert_eq!(settle(&mut mails, &post), [(7, Warning, Clear)]);
+        assert!(mails.all().is_empty() && !mails.is_busy());
+    }
+
+    #[test]
+    fn a_change_waits_for_the_message_before_it() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        mails.add(&change(1, 7, Warning));
+        mails.send(&post);
+        mails.add(&change(2, 7, Clear));
+        mails.send(&post);
+        assert_eq!(post.sent.borrow().len(), 1);
+        assert_eq!(
+            settle(&mut mails, &post),
+            [(7, Clear, Warning), (7, Warning, Clear)]
+        );
+        assert!(mails.all().is_empty());
+    }
+
+    #[test]
+    fn a_silence_that_ends_sends_what_is_still_so() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        post.silenced.borrow_mut().extend([7, 8]);
+        mails.add(&change(1, 7, Warning));
+        mails.add(&change(2, 8, Warning));
+        assert_eq!(settle(&mut mails, &post), []);
+        mails.add(&change(3, 8, Clear));
+        post.silenced.borrow_mut().clear();
+        assert_eq!(settle(&mut mails, &post), [(7, Clear, Warning)]);
+    }
+
+    #[test]
+    fn an_end_that_nobody_wants() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        mails.add(&change(1, 7, Warning));
+        settle(&mut mails, &post);
+        let mut end = change(2, 7, Clear);
+        end.message.is_sent = false;
+        mails.add(&end);
+        assert_eq!(settle(&mut mails, &post), []);
+        // The next one is news again.
+        mails.add(&change(3, 7, Warning));
+        assert_eq!(settle(&mut mails, &post), [(7, Clear, Warning)]);
+    }
+
+    #[test]
+    fn a_few_at_once_and_the_oldest_first() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        for number in 0..20 {
+            mails.add(&change(100 - i64::from(number), number, Warning));
+        }
+        mails.send(&post);
+        let first: Vec<_> = post.sent.borrow().iter().map(|note| note.0).collect();
+        assert_eq!(first, (12..20).rev().collect::<Vec<_>>());
+        assert_eq!(settle(&mut mails, &post).len(), 20);
+    }
+
+    #[test]
+    fn a_restart_sends_again_what_did_not_arrive() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        mails.add(&change(1, 7, Warning));
+        mails.send(&post);
+        let text = serde_json::to_string(mails.all()).expect("JSON");
+        let mut mails = Mails::new(serde_json::from_str(&text).expect("the same"));
+        assert_eq!(
+            settle(&mut mails, &post),
+            [(7, Clear, Warning), (7, Clear, Warning)]
+        );
+    }
+}

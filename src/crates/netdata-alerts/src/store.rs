@@ -4,43 +4,15 @@
 use crate::{
     files::Files,
     interface::{self as c, DbResult},
-    place::Place,
+    mail::{Mail, Sent},
+    transition::{Shown, Transition},
 };
-use netdata_alert_rules::engine::{Alert, Engine, Message, Saved, value_as_text};
+use netdata_alert_rules::engine::{Alert, Engine, Saved};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::c_void,
 };
-use uuid::Uuid;
-
-/// How an alert is shown, and its last change.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Shown {
-    pub(crate) place: Place,
-    /// The number of its last transition.
-    pub(crate) transition: Option<i64>,
-    pub(crate) changed_ms: Option<i64>,
-    #[serde(with = "value_as_text")]
-    pub(crate) value: Option<f64>,
-}
-
-/// The level of an alert changed. All of it is in the log.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Transition {
-    /// Grows, also when the clock goes back: the time in microseconds, if that is not taken.
-    #[serde(skip)]
-    pub(crate) id: i64,
-    #[serde(skip)]
-    pub(crate) uuid: Uuid,
-    pub(crate) place: Place,
-    pub(crate) message: Message,
-    /// The value at the change before.
-    #[serde(with = "value_as_text")]
-    pub(crate) old_value: Option<f64>,
-    /// For how long the alert had the old level.
-    pub(crate) duration_ms: i64,
-}
 
 #[derive(Deserialize)]
 struct StoredAlert {
@@ -60,15 +32,24 @@ pub(crate) struct Past {
     /// None when there is nothing.
     pub(crate) saved: Option<Saved>,
     pub(crate) shown: HashMap<u32, Shown>,
+    pub(crate) mails: BTreeMap<u32, Mail>,
     /// Names and texts of the rule files.
     pub(crate) files: Vec<(String, String)>,
 }
 
-/// What a commit stores, besides the transitions.
+/// What a commit stores, besides the news.
 pub(crate) struct State<'a> {
     pub(crate) engine: &'a Engine,
     pub(crate) shown: &'a HashMap<u32, Shown>,
+    pub(crate) mails: &'a BTreeMap<u32, Mail>,
     pub(crate) files: &'a Files,
+}
+
+/// What happened since the last commit.
+#[derive(Default)]
+pub(crate) struct News {
+    pub(crate) transitions: Vec<Transition>,
+    pub(crate) sent: Vec<Sent>,
 }
 
 #[derive(Default)]
@@ -76,10 +57,14 @@ pub(crate) struct Store {
     is_open: bool,
     /// A number for each alert in the database, that tells whether it changed.
     alerts: HashMap<u32, u64>,
+    /// The alerts with a mail in the database.
+    mails: HashSet<u32>,
     /// The rule files in the database are those in use.
     pub(crate) has_files: bool,
     /// Transitions that are not in the database yet.
     waiting: VecDeque<Transition>,
+    /// The same for messages, with the time.
+    sent: VecDeque<(i64, Sent)>,
     last_transition: i64,
     stored_ms: i64,
     cleaned_ms: i64,
@@ -94,13 +79,15 @@ const CLEAN_MS: i64 = 60 * 60_000;
 /// How many transitions wait for a disk that does not work.
 const MOST_WAITING: usize = 100_000;
 
-const TABLES: [&str; 4] = [
+const TABLES: [&str; 5] = [
     "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
     // `rule`: see `Engine::keyed_alerts`.
     "CREATE TABLE IF NOT EXISTS alert (id INTEGER PRIMARY KEY, rule INTEGER NOT NULL, transition_id INTEGER NOT NULL, state TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS transition (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, alert INTEGER NOT NULL, node TEXT NOT NULL, \
-     record TEXT NOT NULL)",
+     record TEXT NOT NULL, sent_ms INTEGER, exit_code INTEGER)",
+    // See `mail.rs`; `alert` is not always in the table of this name, because the end of one can wait too.
+    "CREATE TABLE IF NOT EXISTS mail (alert INTEGER PRIMARY KEY, state TEXT NOT NULL)",
 ];
 
 #[derive(Clone, Debug)]
@@ -195,6 +182,10 @@ impl Drop for Store {
 }
 
 impl Store {
+    pub(crate) fn is_open(&self) -> bool {
+        self.is_open
+    }
+
     fn open(&mut self, create: bool) -> Result<(), DbResult> {
         // SAFETY: has no arguments that could be wrong.
         let result = unsafe { c::nd_alerts_db_open(create) };
@@ -249,6 +240,15 @@ impl Store {
             past.shown.insert(alert.id, shown);
             alerts.push((rule, alert));
         }
+        for [alert, state] in read("SELECT alert, state FROM mail")? {
+            let (Value::Number(alert), Value::Text(state)) = (alert, state) else {
+                continue;
+            };
+            let mail = serde_json::from_str(&state).map_err(|_| DbResult::Damaged)?;
+            let alert = u32::try_from(alert).map_err(|_| DbResult::Damaged)?;
+            past.mails.insert(alert, mail);
+            self.mails.insert(alert);
+        }
         for [value] in read("SELECT value FROM state WHERE name = 'rules'")? {
             if let Value::Text(value) = value {
                 let mut saved: Saved =
@@ -265,6 +265,7 @@ impl Store {
         self.close(is_damaged);
         if is_damaged {
             self.alerts.clear();
+            self.mails.clear();
             self.has_files = false;
             tell_problem(
                 "alerts.db is damaged. It is now alerts.db.bad, and a new one begins without its history",
@@ -282,18 +283,22 @@ impl Store {
         self.last_transition
     }
 
-    /// Stores what changed since the last time. When that fails, it is tried again at the next call.
+    /// Stores what changed since the last time. When that fails, it says false, and the next call tries again.
     pub(crate) fn save(
         &mut self,
         time_ms: i64,
         state: &State<'_>,
-        transitions: &[Transition],
+        news: &mut News,
         is_last: bool,
         tell_problem: impl Fn(&str),
-    ) {
-        self.waiting.extend(transitions.iter().cloned());
+    ) -> bool {
+        self.waiting.extend(news.transitions.iter().cloned());
         let excess = self.waiting.len().saturating_sub(MOST_WAITING);
         self.waiting.drain(..excess);
+        self.sent
+            .extend(news.sent.drain(..).map(|sent| (time_ms, sent)));
+        let excess = self.sent.len().saturating_sub(MOST_WAITING);
+        self.sent.drain(..excess);
 
         let rules = state.engine.save_rules();
         let (mut now, mut changed) = (HashMap::new(), Vec::new());
@@ -316,10 +321,22 @@ impl Store {
         }
         let gone = self.alerts.keys().filter(|id| !now.contains_key(id));
         let gone: Rows = gone.map(|&id| vec![Value::Number(id.into())]).collect();
+        let mails: Rows = state
+            .mails
+            .iter()
+            .filter(|(alert, mail)| !mail.is_stored || !self.mails.contains(*alert))
+            .map(|(alert, mail)| vec![Value::Number((*alert).into()), json(mail)])
+            .collect();
+        let ended = self.mails.iter();
+        let ended = ended.filter(|alert| !state.mails.contains_key(alert));
+        let ended: Rows = ended
+            .map(|&alert| vec![Value::Number(alert.into())])
+            .collect();
         let is_due = is_last || (time_ms - self.stored_ms).abs() >= LONGEST_MS;
-        let has_news = !changed.is_empty() || !gone.is_empty() || !self.waiting.is_empty();
+        let is_same = changed.is_empty() && gone.is_empty() && mails.is_empty() && ended.is_empty();
+        let has_news = !is_same || !self.waiting.is_empty() || !self.sent.is_empty();
         if !is_due && !has_news && self.has_files {
-            return;
+            return true;
         }
 
         let result = (|| {
@@ -346,6 +363,20 @@ impl Store {
                 "INSERT OR REPLACE INTO transition (id, uuid, alert, node, record) VALUES (?, ?, ?, ?, ?)",
                 self.waiting.iter().map(row).collect(),
             )?;
+            let row = |(time_ms, sent): &(i64, Sent)| {
+                [*time_ms, sent.code.into(), sent.transition]
+                    .map(Value::Number)
+                    .into()
+            };
+            run_each(
+                "UPDATE transition SET sent_ms = ?, exit_code = ? WHERE id = ?",
+                self.sent.iter().map(row).collect(),
+            )?;
+            run_each(
+                "INSERT OR REPLACE INTO mail (alert, state) VALUES (?, ?)",
+                mails,
+            )?;
+            run_each("DELETE FROM mail WHERE alert = ?", ended)?;
             if !self.has_files {
                 run("DELETE FROM file", &[])?;
                 let row = |(name, text): (&str, &str)| {
@@ -371,16 +402,20 @@ impl Store {
             }
             run("COMMIT", &[])
         })();
+        let is_stored = result.is_ok();
         match result {
             Ok(()) => {
                 self.alerts = now;
                 self.waiting.clear();
+                self.sent.clear();
+                self.mails = state.mails.keys().copied().collect();
                 self.has_files = true;
                 self.stored_ms = time_ms;
                 self.is_failing = false;
             }
             Err(trouble) => self.trouble(trouble, tell_problem),
         }
+        is_stored
     }
 }
 

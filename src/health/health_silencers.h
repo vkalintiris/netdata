@@ -52,6 +52,8 @@ const char *health_silencers_filename(void);
 void health_set_silencers_filename(void);
 void health_silencers_init(void);
 SILENCE_TYPE health_silencers_check_silenced(RRDCALC *rc, const char *host);
+// for an alert of any kind; also looks at "all alerts"
+SILENCE_TYPE health_silencers_check(const char *alert, const char *context, const char *host, const char *chart);
 int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc);
 void health_silencers_log_change(RRDHOST *host, RRDCALC *rc, uint32_t old_flags);
 bool health_silencers_all_alarms_disabled(void);

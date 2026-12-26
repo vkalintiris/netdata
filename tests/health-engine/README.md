@@ -39,7 +39,7 @@ program. `cargo test -p netdata-health-engine` does the same with the stored tra
 
 `netdata -c <netdata.conf> -W health-trace=DIR` (`src/health/health-trace.c`) reads `DIR/scenario.jsonl` and the alerts in
 `DIR/health.d`, runs the real `health_event_loop()`, and writes `DIR/trace.jsonl`. Where the loop would sleep, the driver
-plays the scenario until the time of the next pass. Notifications run `/bin/true`.
+plays the scenario until the time of the next pass. Notifications run `/bin/true`, unless `netdata.conf` names a script.
 
 ## Scenario
 
@@ -92,6 +92,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `entry` | a transition, or a repetition |
 | `expression` | the step, and what C made of it: `at`, the place of an error, or the text as printed, the result and the log |
 | `alert_rule` | an alert of `alerts.d` (`a`) has another level: `because` says why when it was not the value |
+| `alert_rule_message` | the shell command that sends a message about such an alert |
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |

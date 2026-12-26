@@ -116,6 +116,10 @@ impl Files {
         self.0.iter().map(content).collect()
     }
 
+    pub(crate) fn path(&self, name: &str) -> Option<&Path> {
+        self.0.get(name).map(|loaded| &*loaded.path)
+    }
+
     /// The names of all alerts, each with its file.
     pub(crate) fn alerts(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.0.values().flat_map(|loaded| {

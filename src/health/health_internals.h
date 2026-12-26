@@ -216,6 +216,47 @@ struct health_notification {
 };
 
 void health_notification_send(RRDHOST *host, ALARM_ENTRY *ae, const struct health_notification *n);
+
+// the size of an argument of the notification command, with its terminating zero
+#define NOTIFICATION_ARGUMENT_SIZE 8191
+
+// Writes the command that sends a notification. False when an argument is too long.
+bool health_notification_command(BUFFER *wb,
+                                 const char *exec,
+                                 const char *recipient,
+                                 const char *registry_hostname,
+                                 uint32_t unique_id,
+                                 uint32_t alarm_id,
+                                 uint32_t alarm_event_id,
+                                 uint32_t when,
+                                 const char *alert_name,
+                                 const char *alert_chart_name,
+                                 const char *new_status,
+                                 const char *old_status,
+                                 NETDATA_DOUBLE new_value,
+                                 NETDATA_DOUBLE old_value,
+                                 const char *alert_source,
+                                 uint32_t duration,
+                                 uint32_t non_clear_duration,
+                                 const char *alert_units,
+                                 const char *alert_info,
+                                 const char *new_value_string,
+                                 const char *old_value_string,
+                                 const char *source,
+                                 const char *error_msg,
+                                 int n_warn,
+                                 int n_crit,
+                                 const char *warn_alarms,
+                                 const char *crit_alarms,
+                                 const char *classification,
+                                 const char *edit_command,
+                                 const char *machine_guid,
+                                 nd_uuid_t *transition_id,
+                                 const char *summary,
+                                 const char *context,
+                                 const char *component,
+                                 const char *type
+);
 void health_notification_not_sent(RRDHOST *host, ALARM_ENTRY *ae, const char *reason);
 int health_notification_last_sent(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *status);
 void health_alarm_log_free_finished(RRDHOST *host);

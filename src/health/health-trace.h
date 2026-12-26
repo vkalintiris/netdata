@@ -44,6 +44,7 @@ void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipie
                           const struct health_notification *n);
 #ifdef ENABLE_HEALTH_RUST
 void health_trace_rule_problem(const char *text);
+void health_trace_rule_message(const char *command);
 void health_trace_rule_transition(const netdata_alerts_transition_t *t, const char *because);
 #endif
 #else

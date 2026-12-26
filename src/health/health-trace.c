@@ -234,6 +234,14 @@ void health_trace_rule_problem(const char *text) {
     out_end();
 }
 
+// the shell command that runs the notification script
+void health_trace_rule_message(const char *command) {
+    out_begin("alert_rule_message");
+    out_int("now", now_realtime_sec());
+    out_text("command", command);
+    out_end();
+}
+
 void health_trace_rule_transition(const netdata_alerts_transition_t *t, const char *because) {
     if(!trace.has_first_rule_alert) {
         trace.has_first_rule_alert = true;
@@ -1541,7 +1549,8 @@ int health_trace_run(void) {
     snprintfz(filename, FILENAME_MAX, "%s/alerts.d", trace.directory);
     inicfg_set(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", filename);
     inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "enable stock health configuration", "no");
-    inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", "/bin/true");
+    if(!inicfg_exists(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm"))
+        inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", "/bin/true");
 
     // what the Agent sets up before health starts
     nd_web_api_init();

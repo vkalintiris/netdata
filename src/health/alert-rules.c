@@ -173,6 +173,180 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
 }
 
 // ----------------------------------------------------------------------------
+// messages
+
+bool nd_alerts_is_silenced(const netdata_alerts_transition_t *t) {
+    CLEAN_CHAR_P *name = text_of(t->name), *context = text_of(t->context), *chart = text_of(t->chart);
+    RRDHOST *pinned = pin_node(t->node), *host = pinned ? pinned : localhost;
+    // To disable an alert of health.d stops it. A rule cannot leave out one of its alerts, so it is only silent.
+    SILENCE_TYPE silence = health_silencers_check(name, context, rrdhost_hostname(host), chart);
+    if(pinned)
+        rrdhost_pin_release(pinned);
+    return silence != STYPE_NONE;
+}
+
+// As much of the text as fits into an argument of the command: a long text must not stop the message. The script writes the
+// texts into JSON as they are, so a quote, which most queries have, would break the message; PromQL takes both kinds.
+static char *argument_of(netdata_alerts_bytes_t bytes) {
+    char *text = text_of(bytes);
+    size_t used = 0, end = 0;
+    for(size_t i = 0; text[i]; i++) {
+        if(text[i] == '"')
+            text[i] = '\'';
+        else if(text[i] == '\\')
+            text[i] = '/';
+        used += text[i] == '\'' || text[i] == '`' ? 4 : 1;
+        if(used >= NOTIFICATION_ARGUMENT_SIZE) {
+            text[end] = '\0';
+            break;
+        }
+        // the next character may start with this byte
+        if(((uint8_t)text[i + 1] & 0xC0) != 0x80)
+            end = i + 1;
+    }
+    return text;
+}
+
+static const char *value_text(char *buffer, size_t size, NETDATA_DOUBLE value, const char *unit) {
+    if(isinf(value))
+        return value < 0 ? "-infinite" : "infinite";
+    return format_value_and_unit(buffer, size, value, unit, -1);
+}
+
+// the numbers of the script have no infinity
+static NETDATA_DOUBLE value_number(NETDATA_DOUBLE value) {
+    return isfinite(value) ? value : NAN;
+}
+
+struct letter {
+    POPEN_INSTANCE *instance;
+    usec_t deadline_ut; // monotonic, 0 for none
+    char *name;
+};
+
+void *nd_alerts_send(const netdata_alerts_letter_t *l) {
+    const netdata_alerts_transition_t *t = &l->transition;
+    // the Agent's own node when that of the alert is not known any more
+    RRDHOST *pinned = pin_node(t->node), *host = pinned ? pinned : localhost;
+    RRDCALC_STATUS from = status_of(t->from), to = status_of(t->to);
+
+    CLEAN_CHAR_P *name = argument_of(t->name), *context = argument_of(t->context), *chart = argument_of(t->chart),
+                 *chart_name = argument_of(t->chart_name), *unit = argument_of(t->unit), *info = argument_of(t->info),
+                 *summary = argument_of(health_globals.config.use_summary_for_notifications ? t->summary : t->name),
+                 *recipient = argument_of(t->recipient), *classification = argument_of(t->class_),
+                 *component = argument_of(t->component), *type = argument_of(t->type),
+                 *expression = argument_of(l->expression), *labels = argument_of(l->labels),
+                 *warnings = argument_of(l->other_warnings), *criticals = argument_of(l->other_criticals),
+                 *file = text_of(l->file), *path = text_of(l->path);
+
+    // the settings are not read from the node: HEALTH may not have seen it yet
+    const char *why = because(t->reason);
+    if(to == RRDCALC_STATUS_CLEAR && *why) {
+        // the script would say that it recovered
+        CLEAN_BUFFER *text = buffer_create(0, &netdata_buffers_statistics.buffers_health);
+        buffer_sprintf(text, "The alert ended%s. %s", why, info);
+        freez(info);
+        info = argument_of(bytes_of(buffer_tostring(text)));
+    }
+
+    // a missing value is why it was raised, so the last one would mislead
+    NETDATA_DOUBLE value = t->reason == NETDATA_ALERTS_REASON_NO_DATA ? NAN : t->value;
+    char value_buffer[100], old_value_buffer[100];
+    char source[FILENAME_MAX + 1], edit[FILENAME_MAX + 1];
+    snprintfz(source, sizeof(source) - 1, "line=%zu,file=%s", l->line, path);
+    snprintfz(edit, sizeof(edit) - 1, "sudo %s/edit-config alerts.d/%s=%zu=%s",
+              netdata_configured_user_config_dir, file, l->line, rrdhost_registry_hostname(localhost));
+    const char *to_whom = *recipient ? recipient : string2str(health_globals.config.default_recipient);
+    nd_uuid_t transition_id;
+    memcpy(&transition_id, t->uuid, sizeof(transition_id));
+
+    CLEAN_BUFFER *wb = buffer_create(8192, &netdata_buffers_statistics.buffers_health);
+    bool ok = health_notification_command(wb,
+                                          string2str(health_globals.config.default_exec),
+                                          to_whom,
+                                          rrdhost_registry_hostname(host),
+                                          // one incident for the receivers that group by it
+                                          t->alert,
+                                          t->alert,
+                                          t->number,
+                                          (uint32_t)(t->time_ms / MSEC_PER_SEC),
+                                          name,
+                                          *chart ? chart : chart_name,
+                                          rrdcalc_status2string(to),
+                                          rrdcalc_status2string(from),
+                                          value_number(value),
+                                          value_number(t->old_value),
+                                          source,
+                                          nd_duration_to_uint32_saturating(t->duration_ms / MSEC_PER_SEC),
+                                          nd_duration_to_uint32_saturating(t->raised_for_ms / MSEC_PER_SEC),
+                                          unit,
+                                          info,
+                                          isnan(value) ? "no data" : value_text(value_buffer, sizeof(value_buffer), value, unit),
+                                          value_text(old_value_buffer, sizeof(old_value_buffer), t->old_value, unit),
+                                          expression,
+                                          labels,
+                                          (int)l->warnings,
+                                          (int)l->criticals,
+                                          warnings,
+                                          criticals,
+                                          *classification ? classification : "Unknown",
+                                          edit,
+                                          host->machine_guid,
+                                          &transition_id,
+                                          summary,
+                                          context,
+                                          component,
+                                          type);
+    if(pinned)
+        rrdhost_pin_release(pinned);
+    HEALTH_TRACE(rule_message(buffer_tostring(wb)));
+
+    POPEN_INSTANCE *instance = ok ? spawn_popen_run(buffer_tostring(wb)) : NULL;
+    if(!instance) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: cannot run the notification script for the alert '%s'", name);
+        return NULL;
+    }
+
+    struct letter *letter = callocz(1, sizeof(*letter));
+    letter->instance = instance;
+    letter->name = strdupz(name);
+    int32_t timeout = health_globals.config.notification_execution_timeout_seconds;
+    letter->deadline_ut = timeout > 0 ? now_monotonic_usec() + (usec_t)timeout * USEC_PER_SEC : 0;
+    return letter;
+}
+
+int32_t nd_alerts_letter_result(void *sent, bool give_up) {
+    struct letter *letter = sent;
+    int code = 128;
+
+    if(!give_up) {
+        // the test clock stands still while a script runs
+        int wait_ms = 0;
+#ifdef NETDATA_HEALTH_TRACE
+        if(health_trace_enabled)
+            wait_ms = 60 * MSEC_PER_SEC;
+#endif
+        SPAWN_TIMEDWAIT_RESULT result = spawn_popen_timedwait(letter->instance, wait_ms, &code);
+        if(result == SPAWN_TIMEDWAIT_EXITED)
+            letter->instance = NULL;
+        else if(result == SPAWN_TIMEDWAIT_RUNNING &&
+                (!letter->deadline_ut || now_monotonic_usec() < letter->deadline_ut))
+            return -1;
+    }
+
+    if(letter->instance) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: the notification script of the alert '%s' is stopped, because %s",
+               letter->name, give_up ? "the Agent ends" : "it takes too long");
+        spawn_popen_kill(letter->instance, 0);
+        code = 128;
+    }
+    freez(letter->name);
+    freez(letter);
+    // a script that a signal ended has a negative code
+    return code < 0 ? 128 : code;
+}
+
+// ----------------------------------------------------------------------------
 // the database
 
 // Rust calls these functions with its lock, so one thread at a time uses it.
@@ -372,6 +546,11 @@ void alert_rules_tick(void) {
     last_ut = now_ut;
     last_monotonic_ut = monotonic_ut;
 
+    if(health_silencers_all_alarms_disabled()) {
+        // the time until they are allowed again does not count
+        paused_until_ut = now_ut;
+        return;
+    }
     if(now_ut < paused_until_ut)
         return;
 
