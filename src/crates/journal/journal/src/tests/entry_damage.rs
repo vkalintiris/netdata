@@ -444,4 +444,21 @@ fn a_time_search_reads_the_entries_before_a_missing_item() {
         cursor.set_location(Location::Realtime(start + count - 1));
         assert!(cursor.step(&file, Direction::Forward).is_err());
     }
+
+    // A damaged first entry of the value is far from the wanted ones.
+    let first = u64::from_le_bytes(healthy[items[0]..items[0] + 8].try_into().unwrap()) as usize;
+    let mut damaged = healthy.clone();
+    damaged[first..first + 64].fill(0);
+    std::fs::write(&path, damaged).unwrap();
+    for direction in [Direction::Forward, Direction::Backward] {
+        let file = JournalFile::<Mmap>::open_path(&path, 1 << 20).unwrap();
+        let mut reader = JournalReader::default();
+        reader.add_match(b"KEY=a");
+        let mut cursor = JournalCursor::new();
+        cursor.set_filter(reader.build_filter(&file).unwrap().unwrap());
+        cursor.set_location(Location::Realtime(start + 1200));
+        assert!(cursor.step(&file, direction).unwrap(), "{direction:?}");
+        let entry = file.entry_ref(cursor.position().unwrap()).unwrap();
+        assert_eq!(entry.header.realtime, start + 1200, "{direction:?}");
+    }
 }

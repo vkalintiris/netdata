@@ -17,9 +17,9 @@ use crate::tiering::{
 use anyhow::{Context, Result, anyhow};
 use journal_host::LocalJournalProvider;
 use journal_index::Seconds;
-use journal_log_writer::{
-    Compression, Config, EntryTimestamps, Log, RetentionPolicy, RotationPolicy,
-};
+#[cfg(test)]
+use journal_log_writer::Log;
+use journal_log_writer::{Compression, Config, EntryTimestamps, RetentionPolicy, RotationPolicy};
 use journal_registry::{Monitor, Origin, Registry, Source};
 use std::collections::{HashMap, HashSet};
 use std::fs;

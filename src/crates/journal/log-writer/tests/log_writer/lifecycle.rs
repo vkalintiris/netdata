@@ -248,21 +248,67 @@ fn startup_reports_a_crashed_file_before_it_closes_it() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_crashed_file_gives_back_the_space_it_took_ahead() {
+fn retention_counts_the_space_that_crashed_files_took_ahead() {
     use std::os::unix::fs::MetadataExt;
 
     let dir = tempfile::tempdir().unwrap();
-    let mut log = Log::new(dir.path(), test_config()).unwrap();
-    write_test_entry(&mut log, &[b"MESSAGE=before"]).unwrap();
-    let crashed = log.active_path().unwrap().to_path_buf();
-    std::mem::forget(log);
-    let used = || fs::metadata(&crashed).unwrap().blocks() * 512;
-    let before = (used(), fs::read(&crashed).unwrap());
-    Log::new(dir.path(), test_config()).unwrap();
-    let mut closed = fs::read(&crashed).unwrap();
-    closed[16] = JournalState::Online as u8;
-    assert!(closed == before.1, "only the state changes");
-    assert!(used() + (1 << 20) < before.0, "{} {}", used(), before.0);
+    let used = |path: &Path| fs::metadata(path).unwrap().blocks() * 512;
+    let mut last = 0;
+    for _ in 0..4 {
+        let mut log = Log::new(dir.path(), test_config()).unwrap();
+        write_test_entry(&mut log, &[b"MESSAGE=before"]).unwrap();
+        last = used(log.active_path().unwrap());
+        std::mem::forget(log);
+    }
+    let limit = last * 5 / 2;
+    let retention = RetentionPolicy::default().with_size_of_journal_files(limit);
+    let mut config = test_config();
+    config.retention_policy = retention;
+    let mut log = Log::new(dir.path(), config).unwrap();
+    write_test_entry(&mut log, &[b"MESSAGE=after"]).unwrap();
+    log.close().unwrap();
+    let total: u64 = journal_file_paths(&dir).iter().map(|path| used(path)).sum();
+    assert!(total <= limit, "{total} {limit}");
+    assert!(journal_file_paths(&dir).len() > 1);
+}
+
+/// An open file does not prove that its writer is gone: two processes can overlap at a restart.
+#[test]
+fn a_new_writer_does_not_destroy_entries_that_another_one_writes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for _ in 0..12 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Log::new(dir.path(), test_config()).unwrap();
+        write_test_entry(&mut first, &[b"MESSAGE=first"]).unwrap();
+        #[cfg(target_os = "linux")]
+        let used = |path: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(path).unwrap().blocks()
+        };
+        #[cfg(target_os = "linux")]
+        let before = used(first.active_path().unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    write_test_entry(&mut first, &[b"MESSAGE=first"]).unwrap();
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let second = Log::new(dir.path(), test_config());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            stop.store(true, Ordering::Relaxed);
+            writer.join().unwrap();
+            second.unwrap();
+        });
+        #[cfg(target_os = "linux")]
+        assert!(used(first.active_path().unwrap()) >= before);
+        first.close().unwrap();
+        for path in journal_file_paths(&dir) {
+            verify_journalctl_file(&path);
+        }
+    }
 }
 
 #[cfg(unix)]

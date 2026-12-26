@@ -93,6 +93,8 @@ struct PersistedFacetState {
 #[derive(Debug, Clone, allocative::Allocative)]
 struct FacetState {
     indexed_archived_paths: BTreeSet<String>,
+    /// Files whose values are in `archived_fields`, but which need a new scan.
+    outdated_archived_paths: BTreeSet<String>,
     archived_fields: BTreeMap<String, FacetStore>,
     active_contributions: BTreeMap<String, FacetFileContribution>,
     published: FacetPublishedSnapshot,
@@ -377,10 +379,12 @@ impl FacetRuntime {
             if plan.rebuild_archived {
                 state.archived_fields = empty_field_stores();
                 state.indexed_archived_paths.clear();
+                state.outdated_archived_paths.clear();
                 mark_dirty(&mut state);
             }
 
             for (path, contribution) in archived_scans {
+                state.outdated_archived_paths.remove(&path);
                 merge_global_contribution(&mut state.archived_fields, &contribution);
                 if self.persistence.writes_enabled() {
                     sidecar_writes.push((PathBuf::from(&path), contribution.clone()));
@@ -533,11 +537,34 @@ impl FacetRuntime {
             if !state.indexed_archived_paths.remove(path.as_ref()) {
                 return Ok(());
             }
+            state.outdated_archived_paths.insert(path.to_string());
             mark_topology_changed(&mut state);
             mark_dirty(&mut state);
-            self.prepare_persist_snapshot_locked(&mut state)?
+            self.prepare_persist_snapshot_locked(&mut state)
         };
-        self.persist_snapshot(persist_snapshot)
+        let stored = persist_snapshot.and_then(|snapshot| self.write_snapshot(snapshot));
+        if matches!(stored, Ok(true)) {
+            return Ok(());
+        }
+        // The stored state still says that the file needs no scan.
+        self.remove_stored_state()
+    }
+
+    /// Without a stored state, the next start scans all the files.
+    fn remove_stored_state(&self) -> Result<()> {
+        if !self.persistence.writes_enabled() {
+            return Ok(());
+        }
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("facet persistence lock poisoned"))?;
+        match fs::remove_file(&self.state_path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("failed to remove {}", self.state_path.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn observe_finished_file(
@@ -587,12 +614,13 @@ impl FacetRuntime {
     }
 
     pub(crate) fn observe_deleted_paths(&self, deleted_paths: &[PathBuf]) -> Result<()> {
-        let (sidecar_deletes, persist_snapshot) = {
+        let (sidecar_deletes, persist_snapshot, stored_values_are_wrong) = {
             let mut state = self
                 .state
                 .lock()
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
             let mut changed = false;
+            let mut stored_values_are_wrong = false;
             let mut sidecar_deletes = Vec::new();
             if !deleted_paths.is_empty() {
                 mark_topology_changed(&mut state);
@@ -605,7 +633,11 @@ impl FacetRuntime {
                 if state.active_contributions.remove(path_str).is_some() {
                     changed = true;
                 }
-                if state.indexed_archived_paths.remove(path_str) {
+                // The stored state has the values of an outdated file, but not its path, so the
+                // next start would not notice that the file is gone.
+                let was_outdated = state.outdated_archived_paths.remove(path_str);
+                stored_values_are_wrong |= was_outdated;
+                if state.indexed_archived_paths.remove(path_str) || was_outdated {
                     state.rebuild_archived = true;
                     changed = true;
                 }
@@ -624,9 +656,12 @@ impl FacetRuntime {
             } else {
                 None
             };
-            (sidecar_deletes, persist_snapshot)
+            (sidecar_deletes, persist_snapshot, stored_values_are_wrong)
         };
 
+        if stored_values_are_wrong {
+            self.remove_stored_state()?;
+        }
         for path in sidecar_deletes {
             before_facet_disk_write_for_test(&path);
             delete_sidecar_files(&path);
@@ -864,8 +899,13 @@ impl FacetRuntime {
     }
 
     fn persist_snapshot(&self, snapshot: Option<FacetPersistSnapshot>) -> Result<()> {
+        self.write_snapshot(snapshot).map(|_| ())
+    }
+
+    /// Returns whether it stored the snapshot.
+    fn write_snapshot(&self, snapshot: Option<FacetPersistSnapshot>) -> Result<bool> {
         let Some(snapshot) = snapshot else {
-            return Ok(());
+            return Ok(false);
         };
 
         let _persist_guard = self
@@ -878,7 +918,7 @@ impl FacetRuntime {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
             if !state.dirty || state.dirty_generation != snapshot.generation {
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -890,7 +930,7 @@ impl FacetRuntime {
         if state.dirty && state.dirty_generation == snapshot.generation {
             state.dirty = false;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -899,6 +939,7 @@ impl FacetState {
         let archived_fields = empty_field_stores();
         Self {
             indexed_archived_paths: BTreeSet::new(),
+            outdated_archived_paths: BTreeSet::new(),
             published: published_snapshot_from_archived_and_active_contributions(
                 &archived_fields,
                 &BTreeMap::new(),
@@ -989,6 +1030,7 @@ impl FacetState {
 
         Self {
             indexed_archived_paths,
+            outdated_archived_paths: BTreeSet::new(),
             published,
             archived_fields,
             active_contributions: BTreeMap::new(),
@@ -2887,6 +2929,56 @@ mod tests {
             persisted.indexed_archived_paths.contains(&fresh_path),
             "older persistence snapshots must not overwrite newer state"
         );
+    }
+
+    /// A runtime whose stored state says that this file needs no scan.
+    fn runtime_with_indexed_archive(base_dir: &Path) -> (FacetRuntime, FileInfo) {
+        let file_info = write_archived_direction_journal(base_dir, &[FlowDirection::Ingress]);
+        let runtime = FacetRuntime::new(base_dir);
+        let files = std::slice::from_ref(&file_info);
+        let scans = BTreeMap::from([(
+            file_info.file.path().to_string(),
+            FacetFileContribution::default(),
+        )]);
+        let applied = runtime
+            .apply_reconcile_plan(runtime.build_reconcile_plan(files), scans, BTreeMap::new())
+            .expect("apply plan");
+        assert_eq!(applied, FacetReconcileOutcome::Applied);
+        let plan = FacetRuntime::new(base_dir).build_reconcile_plan(files);
+        assert!(plan.archived_files_to_scan.is_empty());
+        (runtime, file_info)
+    }
+
+    #[test]
+    fn a_file_left_open_is_scanned_even_if_the_state_cannot_be_stored() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let (runtime, file_info) = runtime_with_indexed_archive(tmp.path());
+        // The temporary file of the state cannot be written.
+        let blocker = tmp
+            .path()
+            .join(FACET_STATE_FILE_NAME)
+            .with_extension("bin.tmp");
+        fs::create_dir(&blocker).expect("block the state file");
+        runtime
+            .observe_archived(Path::new(file_info.file.path()))
+            .expect("observe the file");
+        drop(runtime);
+        let plan = FacetRuntime::new(tmp.path()).build_reconcile_plan(&[file_info]);
+        assert_eq!(plan.archived_files_to_scan.len(), 1);
+    }
+
+    #[test]
+    fn values_of_a_file_deleted_before_its_new_scan_are_removed() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let (runtime, file_info) = runtime_with_indexed_archive(tmp.path());
+        let path = PathBuf::from(file_info.file.path());
+        runtime.observe_archived(&path).expect("observe the file");
+        assert!(!runtime.build_reconcile_plan(&[]).rebuild_archived);
+        runtime
+            .observe_deleted_paths(&[path])
+            .expect("observe the deletion");
+        assert!(runtime.build_reconcile_plan(&[]).rebuild_archived);
+        assert!(load_persisted_state(&runtime.state_path).is_none());
     }
 
     #[test]

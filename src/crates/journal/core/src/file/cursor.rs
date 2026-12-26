@@ -431,10 +431,23 @@ impl JournalCursor {
         realtime: u64,
         direction: Direction,
     ) -> Result<Option<Location>> {
-        Ok(self
-            .filter_expr_mut()?
-            .seek_realtime(journal_file, realtime, direction)?
-            .map(Location::ResolvedEntry))
+        let filter_expr = self.filter_expr_mut()?;
+        let found = match filter_expr.seek_realtime(journal_file, realtime, direction) {
+            // The search reads entries of each value that can be far from the wanted one. The
+            // list of all the entries can still answer.
+            Err(err) if err.is_damaged_array() => {
+                let Some(cursor) = Self::realtime_array_cursor(journal_file, realtime, direction)?
+                else {
+                    return Ok(None);
+                };
+                let Some(offset) = cursor.value(journal_file)? else {
+                    return Ok(None);
+                };
+                filter_expr.seek_offset(journal_file, offset, direction)?
+            }
+            result => result?,
+        };
+        Ok(found.map(Location::ResolvedEntry))
     }
 
     fn filter_after_resolved<M: MemoryMap>(

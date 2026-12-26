@@ -192,7 +192,7 @@ impl OwnedChain {
                 continue;
             }
 
-            let Some(size) = committed_journal_size(&file)
+            let Some(size) = retained_journal_size(&file)
                 .or_else(|| std::fs::metadata(file.path()).map(|m| m.len()).ok())
             else {
                 continue;
@@ -236,20 +236,20 @@ impl OwnedChain {
 
     /// Closes a file that has its archive name. This writes only the state: a crash can leave a
     /// header that the checks of a full open refuse, but the committed entries are still good.
-    pub(super) fn mark_file_archived(&self, file: &repository::File, sync: bool) -> Result<()> {
+    ///
+    /// The space that the writer took ahead stays: a writer that still runs can use it.
+    pub(super) fn mark_file_archived(&mut self, file: &repository::File, sync: bool) -> Result<()> {
         const STATE_OFFSET: u64 = 16;
-        let mut handle = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(file.path())?;
-        // Retention does not count the space that the writer took ahead.
-        journal_core::file::release_trailing_zeros(&handle)?;
+        let mut handle = std::fs::OpenOptions::new().write(true).open(file.path())?;
         handle.seek(SeekFrom::Start(STATE_OFFSET))?;
         handle.write_all(&[JournalState::Archived as u8])?;
         if sync {
             #[cfg(test)]
             super::ARCHIVE_SYNC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             handle.sync_all()?;
+        }
+        if let Some(size) = retained_journal_size(file) {
+            self.update_file_size(file, size);
         }
         Ok(())
     }
@@ -555,7 +555,7 @@ impl OwnedChain {
         let files: Vec<_> = self.file_sizes.keys().cloned().collect();
         let mut total_size = 0u64;
         for file in files {
-            let journal_size = committed_journal_size(&file)
+            let journal_size = retained_journal_size(&file)
                 .or_else(|| std::fs::metadata(file.path()).map(|m| m.len()).ok())
                 .unwrap_or(0);
             let size = journal_size.saturating_add(artifact_size(&file)?);
@@ -771,15 +771,30 @@ impl OwnedChain {
     }
 }
 
-fn committed_journal_size(file: &repository::File) -> Option<u64> {
+/// The size that retention counts. A file that a crash left open keeps the space that its writer
+/// took ahead, so for a closed file this is at least the space that it uses.
+fn retained_journal_size(file: &repository::File) -> Option<u64> {
     let window_size = 4096;
     let jf = JournalFile::<Mmap>::open(file, window_size).ok()?;
     let header = jf.journal_header_ref();
     let tail_object_offset = header.tail_object_offset?;
     let tail_object = jf.object_header_ref(tail_object_offset).ok()?;
-    Some(align8(
-        tail_object_offset.get().saturating_add(tail_object.size),
-    ))
+    let committed = align8(tail_object_offset.get().saturating_add(tail_object.size));
+    if header.state == JournalState::Online as u8 {
+        return Some(committed);
+    }
+    Some(committed.max(used_space(file.path())))
+}
+
+#[cfg(unix)]
+fn used_space(path: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or(0, |metadata| metadata.blocks().saturating_mul(512))
+}
+
+#[cfg(not(unix))]
+fn used_space(_path: &str) -> u64 {
+    0
 }
 
 fn align8(value: u64) -> u64 {
