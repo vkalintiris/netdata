@@ -486,6 +486,18 @@ impl Running {
             }
             settings.push(own);
         }
+        let rows = || {
+            judged
+                .iter()
+                .filter_map(|(_, subject)| Some(&subject.as_ref()?.row))
+        };
+        let limits = settings.iter().flat_map(|own| own.limits.iter().flatten());
+        for guard in limits
+            .filter_map(|limit| limit.when.as_ref())
+            .chain(&rule.when)
+        {
+            guards.check(guard, rows())?;
+        }
         let leveled = rule.settings.has_levels();
         let first_message = messages.len();
         let before = (limit > 0).then(|| self.alerts.clone());
@@ -608,42 +620,81 @@ impl Guards {
         Ok(())
     }
 
-    /// Whether the guard has a row for the subject: one whose labels the subject all has. So a guard can speak of a node, and
-    /// the rule of its disks. A dimension that the guard names is not compared: it is about another value of the same chart.
-    fn allows(&self, query: Option<&Query>, subject: &Row) -> bool {
+    /// Whether the guard is true for the subject, or None when its data is missing. Its rows are those whose labels the subject all
+    /// has. So a guard can speak of a node, and the rule of its disks. A dimension that the guard names is not compared: it is
+    /// about another value of the same chart.
+    fn allows(&self, query: Option<&Query>, subject: &Row) -> Option<bool> {
         let Some(query) = query else {
-            return true;
+            return Some(true);
         };
         let names_dimension = query.names_dimension();
-        let about = |row: &Row| {
-            let mut labels = row.labels.iter().filter(|label| {
-                !is_reserved(&label.0) && !(names_dimension && DIMENSION.contains(&&*label.0))
-            });
-            labels.all(|label| subject.labels.contains(label))
+        let about = |row: &&Row| {
+            guard_labels(row, names_dimension).all(|label| subject.labels.contains(label))
         };
-        self.0[&query.text].iter().any(about)
+        let mut rows = self.0[&query.text].iter().filter(about).peekable();
+        if !query.is_condition {
+            return Some(rows.peek().is_some());
+        }
+        rows.peek()?;
+        Some(rows.any(|row| row.value != 0.0))
+    }
+
+    /// A guard with a label that no alert has would never be true, and nobody would see why.
+    fn check<'a>(
+        &self,
+        query: &Query,
+        subjects: impl Iterator<Item = &'a Row>,
+    ) -> Result<(), String> {
+        let names_dimension = query.names_dimension();
+        let (rows, mut unknown) = (&self.0[&query.text], None);
+        for subject in subjects {
+            let has = |name: &str| subject.labels.iter().any(|label| label.0 == name);
+            for row in rows {
+                let mut labels = guard_labels(row, names_dimension);
+                match labels.find(|label| !has(&label.0)) {
+                    None => return Ok(()),
+                    Some(label) => unknown = Some(&*label.0),
+                }
+            }
+        }
+        match unknown {
+            None => Ok(()),
+            Some(name) => Err(format!(
+                "when: its rows have the label {name}, which those of expr do not have, so it is about none of them"
+            )),
+        }
     }
 
     fn judge(&self, rule: &Rule, settings: &Settings, row: &Row) -> Seen {
-        if !self.allows(rule.when.as_ref(), row) {
+        let missing_is_well = settings.no_data == NoData::Clear;
+        let or_well = |allowed: Option<bool>| allowed.or(missing_is_well.then_some(false));
+        let allowed = or_well(self.allows(rule.when.as_ref(), row));
+        if allowed == Some(false) || row.value.is_nan() && missing_is_well {
             return CALM;
         }
         if row.value.is_nan() {
-            return match settings.no_data {
-                NoData::Clear => CALM,
-                _ => Seen::Nothing,
-            };
+            return Seen::Nothing;
         }
-        let test = |holds: fn(&Limit, f64) -> bool| {
-            let holds =
-                |limit: &Limit| self.allows(limit.when.as_ref(), row) && holds(limit, row.value);
+        // Without the data of its guard a level is not raised, and one that is raised stays.
+        let test = |holds: fn(&Limit, f64) -> bool, without_data: bool| {
+            let holds = |limit: &Limit| {
+                holds(limit, row.value)
+                    && or_well(self.allows(limit.when.as_ref(), row)).unwrap_or(without_data)
+            };
             [0, 1].map(|index: usize| settings.limits[index].as_ref().is_some_and(holds))
         };
-        Seen::Judged {
-            raises: test(Limit::raises),
-            stays: test(Limit::stays),
+        let (raises, stays) = (test(Limit::raises, false), test(Limit::stays, true));
+        match allowed {
+            None if raises != [false; 2] || stays != [false; 2] => Seen::Nothing,
+            _ => Seen::Judged { raises, stays },
         }
     }
+}
+
+fn guard_labels(row: &Row, names_dimension: bool) -> impl Iterator<Item = &(String, String)> {
+    row.labels.iter().filter(move |label| {
+        !is_reserved(&label.0) && !(names_dimension && DIMENSION.contains(&&*label.0))
+    })
 }
 
 impl Alert {

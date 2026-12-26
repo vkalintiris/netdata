@@ -57,6 +57,10 @@ pub enum Step {
     Check {
         text: String,
     },
+    /// What the alerts of a file ask: for each its expression, its guard, and the guards of its levels, as far as it has them.
+    Queries {
+        text: String,
+    },
     Expand {
         text: String,
         labels: BTreeMap<String, String>,
@@ -215,6 +219,24 @@ impl Replay {
                 }),
                 Err(problems) => {
                     json!({ "problems": problems.iter().map(ToString::to_string).collect::<Vec<_>>() })
+                }
+            },
+            Step::Queries { text } => match file::parse(&text, EngineOptions::default()) {
+                Ok(file) => {
+                    let queries = |rule: &Rule| {
+                        let limits = rule.settings.limits.iter().flatten();
+                        let guards = rule
+                            .when
+                            .iter()
+                            .chain(limits.filter_map(|limit| limit.when.as_ref()));
+                        let all = std::iter::once(&rule.query).chain(guards);
+                        all.map(|query| query.text.clone()).collect::<Vec<_>>()
+                    };
+                    let rules = file.groups.iter().flat_map(|group| &group.rules);
+                    json!({ "queries": rules.map(queries).collect::<Vec<_>>() })
+                }
+                Err(problems) => {
+                    json!({ "error": problems.iter().map(ToString::to_string).collect::<Vec<_>>() })
                 }
             },
             Step::Expand {

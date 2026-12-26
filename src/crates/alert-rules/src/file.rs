@@ -168,9 +168,9 @@ impl Reader {
         })
     }
 
-    fn query(&mut self, node: Option<&Node>) -> Option<Query> {
+    fn guard(&mut self, node: Option<&Node>) -> Option<Query> {
         let options = self.options;
-        self.read(node, |text| Query::new(text, options))
+        self.read(node, |text| Query::condition(text, options))
     }
 
     /// In the order of the names.
@@ -294,7 +294,8 @@ impl Reader {
     fn expression(&mut self, fields: &mut Fields<'_>) -> Option<Query> {
         match fields.take("expr") {
             Some(node) if !matches!(&node.value, Value::Text(text) if text.is_empty()) => {
-                self.query(Some(node))
+                let options = self.options;
+                self.read(Some(node), |text| Query::new(text, options))
             }
             _ => {
                 self.problem(fields.position, "the rule needs an expr");
@@ -343,6 +344,8 @@ impl Reader {
         mut fields: Fields<'_>,
         shared: &[(String, String, Position)],
     ) -> Option<Rule> {
+        let expr = fields.left.iter().find(|entry| entry.key == "expr");
+        let expr_at = expr.map_or(fields.position, |entry| entry.value.position);
         let query = self.expression(&mut fields);
         let mut labels = self.texts(fields.take("labels"), "label");
         for label in shared {
@@ -387,11 +390,20 @@ impl Reader {
             .iter()
             .find(|entry| entry.key == "no_data")
             .map(|entry| entry.position);
-        let no_data = self.no_data(fields.take("no_data")).unwrap_or_default();
+        let no_data = self.no_data(fields.take("no_data"));
+        let no_data_at = no_data_at.filter(|_| no_data.is_some());
+        let no_data = no_data.unwrap_or_default();
         let levels = limited || matches!(no_data, NoData::Raise(_));
         if !levels && let Some(position) = no_data_at {
             let message = "without warning and critical, no_data needs a level with a time such as {critical: 10m}";
             self.problem(position, message);
+        }
+        if levels && query.as_ref().is_some_and(Query::drops_rows) {
+            self.problem(
+                expr_at,
+                "expr has no row while its comparison is false, which here means that the data is missing: the limit belongs into \
+                 warning or critical",
+            );
         }
         if !limited && let Some(entry) = fields.left.iter().find(|entry| entry.key == "when") {
             self.problem(
@@ -411,7 +423,7 @@ impl Reader {
         let every_ms = self.positive(every_ms);
         let rule = Rule {
             name,
-            when: self.query(fields.take("when")),
+            when: self.guard(fields.take("when")),
             unit: self.text(fields.take("unit")).unwrap_or_default(),
             every_ms,
             labels,
@@ -464,7 +476,7 @@ impl Reader {
                 .or(change.comparison);
         }
         change.clear = self.number(fields.take("clear"));
-        change.when = self.query(fields.take("when"));
+        change.when = self.guard(fields.take("when"));
         self.rest(fields);
         change
     }
@@ -492,6 +504,7 @@ impl Reader {
                 node.position,
                 "no_data needs a level with a time such as {critical: 10m}",
             );
+            return None;
         }
         Some(NoData::Raise(times))
     }

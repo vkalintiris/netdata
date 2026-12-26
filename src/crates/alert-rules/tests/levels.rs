@@ -318,17 +318,40 @@ fn case_16_the_guard_comes_before_the_value() {
     let rule = RULE.to_owned() + "        when: busy > 5\n";
     for value in [99.0, f64::NAN] {
         let mut story = Story::new(&rule);
-        story.world.rows.insert("busy > 5", vec![("/", 9.0)]);
+        story.world.rows.insert("busy > bool 5", vec![("/", 1.0)]);
         assert_eq!(
             story.for_seconds(2 * MINUTE, 91.0),
             [(60, Clear, Warning, Reason::Value)]
         );
-        story.world.rows.insert("busy > 5", vec![("/other", 9.0)]);
+        story.world.rows.insert("busy > bool 5", vec![("/", 0.0)]);
         assert_eq!(
             story.for_seconds(20 * MINUTE, value),
             [(1020, Warning, Clear, Reason::Value)]
         );
     }
+}
+
+#[test]
+fn a_guard_without_data_ends_nothing_and_raises_nothing() {
+    let rule = RULE.to_owned() + "        when: busy > 5\n";
+    let mut story = Story::new(&rule);
+    assert_eq!(story.for_seconds(10 * MINUTE, 99.0), []);
+    assert_eq!(story.alert().no_data_since_ms, Some(0));
+    story.world.rows.insert("busy > bool 5", vec![("/", 1.0)]);
+    let raised = story.seconds + MINUTE;
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 91.0),
+        [(raised, Clear, Warning, Reason::Value)]
+    );
+    story.world.rows.clear();
+    assert_eq!(story.for_seconds(60 * MINUTE, 91.0), []);
+    assert_eq!(story.level(), Warning);
+    // But a value that is well is well with any guard.
+    let well = story.seconds + 15 * MINUTE;
+    assert_eq!(
+        story.for_seconds(20 * MINUTE, 50.0),
+        [(well, Warning, Clear, Reason::Value)]
+    );
 }
 
 #[test]
@@ -339,16 +362,46 @@ fn the_guard_of_a_level_is_only_for_that_level() {
         story.for_seconds(2 * MINUTE, 99.0),
         [(60, Clear, Warning, Reason::Value)]
     );
-    story.world.rows.insert("free < 5", vec![("/", 4.0)]);
+    story.world.rows.insert("free < bool 5", vec![("/", 1.0)]);
     assert_eq!(
         story.for_seconds(2 * MINUTE, 99.0),
         [(180, Warning, Critical, Reason::Value)]
     );
     story.world.rows.clear();
+    assert_eq!(story.for_seconds(MINUTE, 99.0), []);
+    story.world.rows.insert("free < bool 5", vec![("/", 0.0)]);
     assert_eq!(
         story.for_seconds(MINUTE, 99.0),
-        [(240, Critical, Warning, Reason::Value)]
+        [(300, Critical, Warning, Reason::Value)]
     );
+}
+
+#[test]
+fn a_guard_that_can_be_about_no_alert_is_an_error() {
+    struct Nodes;
+
+    impl Data for Nodes {
+        fn rows(&self, query: &Query, _: i64) -> Result<Vec<Row>, String> {
+            let of = |name: &str| Row {
+                labels: vec![(name.into(), "a".into())],
+                value: 99.0,
+            };
+            Ok(vec![of(if query.text == "used" { "disk" } else { "node" })])
+        }
+
+        fn removed(&self, _: &Rule, _: &Labels, _: i64) -> bool {
+            false
+        }
+    }
+
+    let mut engine = engine(
+        &(RULE.to_owned() + "        when: busy > 5\n"),
+        Saved::default(),
+    )
+    .expect("correct rules");
+    engine.run(0, &Nodes);
+    let (_, _, error) = engine.alerts().next().expect("a rule");
+    assert!(error.expect("an error").contains("the label node"));
 }
 
 #[test]
@@ -662,6 +715,21 @@ fn problems_of_a_file_have_their_place() {
             "8:18: no_data needs a level with a time such as {critical: 10m}"
         ]
     );
+    for (rule, wrong) in [
+        ("expr: used > 5\n        warning: {above: 9}", true),
+        ("expr: (used > 5)\n        no_data: {critical: 10m}", true),
+        ("expr: used > bool 5\n        warning: {above: 0}", false),
+        ("expr: sum(used > 5)\n        warning: {above: 9}", false),
+    ] {
+        let rule = format!("\n      - alert: disk\n        {rule}\n");
+        let problems = file::parse(&text(&rule), Default::default())
+            .err()
+            .unwrap_or_default();
+        assert_eq!(problems.len(), usize::from(wrong), "{rule}");
+        let about =
+            |problem: &netdata_alert_rules::Problem| problem.message.starts_with("expr has no row");
+        assert!(problems.iter().all(about), "{rule}");
+    }
     let overrides = "
 overrides:
   - {alert: disk, notify: me}
