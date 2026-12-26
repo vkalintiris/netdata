@@ -83,6 +83,39 @@ fn a_query_reads_the_samples_of_the_agent() {
     assert_eq!(ask(&fake, url), result(r#"{"metric":{},"value":[10,"4"]}"#));
 }
 
+/// The samples are those of the seconds 1 to 20.
+#[test]
+fn a_value_ends_when_its_chart_has_ended() {
+    let fake = agent();
+    let count = |url: &str| {
+        let (code, text) = ask(&fake, url);
+        assert_eq!(code, 200, "{text}");
+        text.matches(r#""core""#).count()
+    };
+    let chart = fake.host("guid").context("system.cpu").instance("cpu0");
+    let last_minutes = "/api/v1/query?query=count_over_time(system_cpu[5m])&time=60";
+    // Its next sample can still come.
+    chart.set_settled(18);
+    for (time, series) in [(20, 4), (21, 2), (60, 2)] {
+        let url = format!("/api/v1/query?query=system_cpu&time={time}");
+        assert_eq!(count(&url), series, "at {time}");
+    }
+    assert_eq!(count(last_minutes), 4);
+
+    // The chart goes on, but not these dimensions.
+    chart.set_settled(21);
+    assert_eq!(count("/api/v1/query?query=system_cpu&time=60"), 0);
+    assert_eq!(count(last_minutes), 4, "the samples stay");
+    let (_, text) = ask(
+        &fake,
+        "/api/v1/query_range?query=max(system_cpu)&start=18&end=24&step=1",
+    );
+    assert!(
+        text.contains(r#""values":[[18,"18"],[19,"19"],[20,"20"]]"#),
+        "{text}"
+    );
+}
+
 /// The value of a sample is its second. The extended selectors ask a cursor first up to the end of the query, and then only
 /// up to each step.
 #[test]

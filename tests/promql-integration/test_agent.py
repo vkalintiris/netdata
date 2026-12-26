@@ -6,12 +6,14 @@ codec run in their order and each runs once: a test that selects a later phase a
 When a phase fails, the later phases of its codec that need it fail too, with a message that names it.
 test_live starts the HTTP fixture (-W promql-http-fixture) once per codec, and once in each database mode without
 pages, and sends it real HTTP requests.
+test_streaming starts two Agents without a test entry, a parent and its child.
 """
 import pytest
 
 from conftest import together
 import live
 import storage
+import streaming
 
 PROMQL_NEEDS = ("agent",)
 # The storage phases of each codec in this process, by codec.
@@ -42,3 +44,9 @@ def test_live(toolbox, request, codec):
     binary = toolbox.find("agent")["binary"]
     directory, runtime = toolbox.scratch("live"), toolbox.agent_runtime()
     toolbox.check(request.node, lambda: live.check(binary, codec, directory, runtime), evidence=directory)
+
+
+def test_streaming(toolbox, request):
+    binary = toolbox.find("agent")["binary"]
+    directory, runtimes = toolbox.scratch("streaming"), [toolbox.agent_runtime() for _ in range(2)]
+    toolbox.check(request.node, lambda: streaming.check(binary, directory, runtimes), evidence=directory)

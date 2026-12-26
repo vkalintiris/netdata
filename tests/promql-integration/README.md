@@ -48,13 +48,14 @@ path as the tests to run, and then stops at the unknown option.
 |---|---|---|
 | `test_agent.py::test_storage[CODEC-PHASE]` | `agent` | DBengine storage, its reading, the API and delivery, in five phases per codec |
 | `test_agent.py::test_live[CODEC]` | `agent` | The ordinary HTTP server over collected data: in DBengine with each codec, and in the modes `ram` and `alloc` |
+| `test_agent.py::test_streaming` | `agent` | A parent and its child: the values of the charts of both go on while samples arrive |
 | `test_c_probes.py::test_journal_lookup` | `cc` | The [journal metric lookup](#journal-metric-lookup) in `src/database/engine/demand.c` |
 | `test_c_probes.py::test_journal_pages` | `cc` | The [journal page search](#journal-page-search) in `src/database/engine/demand.c` |
 | `grafana/test_workloads.py` | `helpers` for two tests | [The Grafana dashboards](grafana/README.md), their catalogue and generator |
 | `test_live.py`, `test_live_lifecycle.py`, `test_performance.py` | nothing | The Python code that starts an Agent |
 | `test_driver_rules.py`, `test_python_files.py` | nothing | The rules of the driver and of the Python files |
 
-`storage.py`, `live.py`, the two C probe files and their shared helpers in `c_probes.py` are modules. They do not
+`storage.py`, `live.py`, `streaming.py`, the two C probe files and their shared helpers in `c_probes.py` are modules. They do not
 have a command line.
 
 To select tests, use `-k` or a test ID. Examples:

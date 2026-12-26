@@ -1222,6 +1222,7 @@ static ALWAYS_INLINE PARSER_RC pluginsd_begin_v2(char **words, size_t num_words,
     st->last_collected_time.tv_usec = 0;
     st->last_updated.tv_sec = end_time;
     st->last_updated.tv_usec = 0;
+    rrdset_touch_last_arrival_s(st);
     st->counter++;
     st->counter_done++;
 

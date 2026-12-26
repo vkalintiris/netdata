@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A request to a fake Agent.
-use crate::agent::store::Store;
+use crate::agent::store::{Scope, Store};
 use netdata_agent::fake::Fake;
 use netdata_promql_engine::storage::Control;
 use std::{
@@ -18,8 +18,12 @@ pub(super) struct TestRequest<'a> {
 /// `host` is the only host to read, empty for all.
 pub(super) fn request<R>(fake: &Fake, host: &str, work: impl FnOnce(&TestRequest<'_>) -> R) -> R {
     let stop: &'static AtomicBool = Box::leak(Box::default());
+    let scope = match host {
+        "" => Scope::Where(&|_| true),
+        guid => Scope::One(guid.as_bytes()),
+    };
     let request = TestRequest {
-        store: Store::new(fake.agent(), host.as_bytes(), false),
+        store: Store::new(fake.agent(), scope, false),
         stop,
     };
     work(&request)

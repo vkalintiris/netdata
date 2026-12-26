@@ -147,6 +147,15 @@ does not add native histogram storage to Netdata.
 
 A stored empty slot or a missing collection interval supplies a PromQL stale marker. At that point an instant selector stops carrying the prior value forward. Consecutive samples may lie on different storage pages. The interval between consecutive samples follows the ordinary lookback rule. After an outage between pages, the preceding value expires at the first missing tick on the resumed cadence, just as it does for an empty slot. This is also so when the query ends inside the outage, if a later sample is stored in the same tier. Range functions skip stale slots and omit a series when the window has no usable samples.
 
+When a chart stops, its values also end. This occurs when a node disconnects, when a collector stops, or when a disk
+is removed. The Agent waits for two collection intervals plus 30 seconds after the last sample arrives. Then the value
+ends one collection interval after the last sample, and `absent()` finds that the series is missing. During the wait,
+an instant selector continues to give the last value, because a node whose connection breaks usually connects again in
+a few seconds. If only one dimension of a chart stops, its value ends after three collection intervals. The Agent uses
+its own clock to measure the wait, so an incorrect clock on a Child has no effect. After a restart of the Agent, a
+chart has no current value until its first new sample arrives, or until a Child completes the replication of the
+chart. The stored samples stay available to range functions such as `max_over_time()`.
+
 For eligible range queries, Netdata automatically uses the coarsest available tier that satisfies the
 requested step and the selector lookback or function window. This can include hourly data. Netdata uses
 the available retained data across tier boundaries. A coarser tier can change the values because it supplies

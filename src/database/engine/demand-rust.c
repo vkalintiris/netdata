@@ -144,7 +144,7 @@ nd_agent_series_open_t nd_agent_series_open(RRDHOST *host, const uint8_t *uuid, 
         const RRDENG_READ_TIER_SPAN *span = &series->spans[i];
         spans[i] = (nd_agent_series_span_t){
             .first = span->first, .last = span->last, .tier = span->tier, .boundary = span->counter_boundary_s,
-            .cadence = series->promises[span->tier].cadence,
+            .cadence = series->promises[span->tier].cadence, .stored_to = series->promises[span->tier].last,
         };
     }
     *count = series->span_count;

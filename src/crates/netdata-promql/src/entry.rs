@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One request of the Agent: C calls `interface` once for each, and the answer goes back through its callback.
 use crate::{
-    agent::{Description, Provider, Reading, Store, usage::Usage},
+    agent::{Description, Provider, Reading, Scope, Store, usage::Usage},
     http, interface as c,
 };
 use netdata_agent::{Agent, Interrupted, Stop};
@@ -68,7 +68,11 @@ pub(crate) unsafe fn respond(request: &c::Request, response: &c::Response) -> u3
         // SAFETY: the caller follows the rules of `netdata_promql_respond`, which are those of `attach`. The store, which
         // has all that is reached from the agent, does not outlive the call.
         let agent = unsafe { Agent::attach() };
-        let store = Store::new(agent, host, request.settings.pin_window_pages);
+        let scope = match host {
+            b"" => Scope::Where(&|_| true),
+            guid => Scope::One(guid),
+        };
+        let store = Store::new(agent, scope, request.settings.pin_window_pages);
         let answer = http::respond(&http_request, &store, &control);
 
         // The body has its own stop: the one of a read remembers its interruption, and an error must still be delivered.

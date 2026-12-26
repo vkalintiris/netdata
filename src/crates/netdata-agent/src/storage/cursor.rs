@@ -159,6 +159,8 @@ struct Position {
     span: Option<u8>,
     /// The span before which the last coarse slot was looked at. 0 is none: nothing lies before the first span.
     checked_seam: u8,
+    /// The hole after all that is stored was given.
+    end_given: bool,
 }
 
 /// One of the two ways along the series. Samples before `wanted` are read and not returned.
@@ -248,6 +250,7 @@ impl Cursor {
             },
             span: None,
             checked_seam: 0,
+            end_given: false,
         };
         let way = Way { at, wanted };
         let only_ends = !options.pin_window;
@@ -373,12 +376,18 @@ impl Cursor {
         } else if self.is_on_page(first) {
             Position {
                 next: first,
+                end_given: false,
                 ..self.forward.at
             }
         } else {
             self.start_replay();
+            // The kept part of a hole is a hole, if the window had it.
+            let end_given = self.replay.at.end_given;
             self.pass(Which::Replay, from_ms, stop)?;
-            self.replay.at
+            Position {
+                end_given,
+                ..self.replay.at
+            }
         };
         // A coarse slot can end before the release. What is given up is never opened again.
         from.next = from.next.max(first);
@@ -925,7 +934,7 @@ impl Cursor {
                 return Ok(Next::End);
             }
             let Some(span) = self.next_span(which) else {
-                return Ok(Next::End);
+                return Ok(self.end_hole(which, until));
             };
             let found = match (self.seam_before(which, span), which) {
                 (Some(time), _) => self.seam(which, span, time, until, stop)?,
@@ -940,6 +949,25 @@ impl Cursor {
             }
         }
         Ok(Next::End)
+    }
+
+    /// Behind the last span: one sample without a value when nothing will come there, as for a hole between two pages.
+    fn end_hole(&mut self, which: Which, until: i64) -> Next {
+        let Way { at, wanted } = *self.way(which);
+        let hole = self.readers.series().end_hole();
+        let Some(hole) = hole.filter(|_| !at.end_given) else {
+            return Next::End;
+        };
+        let time = hole.max(at.next).max(wanted);
+        if time > self.last {
+            return Next::End;
+        }
+        if time > until {
+            return Next::Later;
+        }
+        self.advance(which, time);
+        self.at(which).end_given = true;
+        sample(time, None)
     }
 
     /// Reads all samples before `ms`.

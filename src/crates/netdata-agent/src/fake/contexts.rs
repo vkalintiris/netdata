@@ -46,7 +46,7 @@ pub enum LabelState {
 
 impl FakeContext {
     /// The instance with this id. It is added when the context does not have it: named like its id, with no other text,
-    /// no label and no metric.
+    /// no label and no metric. It has ended.
     pub fn instance(self, id: &str) -> FakeInstance {
         FakeInstance(Place::find_or_add(Some(self.0), id, |state| {
             Data::Instance {
@@ -55,6 +55,7 @@ impl FakeContext {
                 units: None,
                 labels: Vec::new(),
                 label_state: LabelState::Loaded,
+                settled: i64::MAX,
             }
         }))
     }
@@ -114,6 +115,17 @@ impl FakeInstance {
     /// Changes where the labels are.
     pub fn set_label_state(self, new: LabelState) -> Self {
         self.0.change(|object| *labels_of(object).1 = new);
+        self
+    }
+
+    /// Changes the second up to which nothing is on its way any more. [`i64::MAX`] is a chart that has ended.
+    pub fn set_settled(self, second: i64) -> Self {
+        self.0.change(|object| {
+            let Data::Instance { settled, .. } = &mut object.data else {
+                unreachable!("this is an instance");
+            };
+            *settled = second;
+        });
         self
     }
 
@@ -431,8 +443,9 @@ agent_functions! { contexts:
             };
             let (uuid, counter, name) = (*uuid, *counter, name.clone());
             let name = state.give(&name);
+            let settled = state.settled_of(metric.addr());
             // SAFETY: the caller gives a place to write to.
-            unsafe { out.write(MetricInfo { uuid, name, counter }) };
+            unsafe { out.write(MetricInfo { uuid, name, counter, settled }) };
             true
         })
     }

@@ -747,6 +747,7 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     }
 
     st->counter_done++;
+    rrdset_touch_last_arrival_s(st);
 
     // after a reset, a v1 parent gets no duration with this sample (BEGIN ... 0), so it measures the gap itself
     if(stream_buffer.wb && !stream_buffer.v2)

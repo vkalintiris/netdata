@@ -132,6 +132,23 @@ bool nd_agent_metric_is_counter(const RRDMETRIC_ACQUIRED *metric, bool *counter)
     return true;
 }
 
+// A chart that is silent for longer has ended. This bridges a busy parent, and a child whose connection breaks: it connects
+// again at once and replicates, which took 6 seconds under load. A child that cannot connect waits for 30 seconds or more.
+#define CHART_SILENCE_GRACE_S 30
+
+// call with the metadata lock of the instance held: it keeps the chart
+static int64_t rrdinstance_settled_unsafe(RRDINSTANCE *ri) {
+    RRDSET *st = rrdinstance_rrdset_atomic_load(ri);
+    if(!st) return INT64_MAX;
+
+    int64_t two_intervals = 2 * (int64_t)st->update_every;
+    int64_t arrival = __atomic_load_n(&st->last_arrival_s, __ATOMIC_RELAXED);
+    if(!arrival || now_boottime_sec() - arrival > two_intervals + CHART_SILENCE_GRACE_S) return INT64_MAX;
+
+    // The chart has its new time shortly before its dimensions have their samples.
+    return (int64_t)__atomic_load_n(&st->last_updated.tv_sec, __ATOMIC_RELAXED) - two_intervals;
+}
+
 bool nd_agent_metric_read(RRDMETRIC_ACQUIRED *metric, nd_agent_metric_info_t *info) {
     RRDMETRIC *rm = rrdmetric_acquired_value(metric);
     nd_uuid_t uuid;
@@ -142,6 +159,7 @@ bool nd_agent_metric_read(RRDMETRIC_ACQUIRED *metric, nd_agent_metric_info_t *in
         memcpy(info->uuid, uuid, sizeof(info->uuid));
         info->name = string_dup(rm->name);
         info->counter = rrdmetric_algorithm_atomic_load(rm) == RRD_ALGORITHM_INCREMENTAL;
+        info->settled = rrdinstance_settled_unsafe(rm->ri);
     }
     rrdinstance_metadata_unlock(rm->ri);
 

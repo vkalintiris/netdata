@@ -38,21 +38,29 @@ pub(crate) struct Description<'a> {
     pub(crate) unit: &'a [u8],
 }
 
+/// The hosts that a request reads.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// The one with this GUID.
+    One(&'a [u8]),
+    /// Each one for whose GUID this is true. The others are not opened.
+    Where(&'a dyn Fn(&[u8]) -> bool),
+}
+
 /// The Agent's data for one request.
 pub(crate) struct Store<'a> {
     pub(crate) agent: Agent,
-    /// The GUID of the only host to read, empty for all hosts.
-    pub(crate) host: &'a [u8],
+    pub(crate) scope: Scope<'a>,
     /// Cursors keep every page in memory that can be read again.
     pub(crate) pin_window: bool,
     pub(super) usage: Counters,
 }
 
 impl<'a> Store<'a> {
-    pub(crate) fn new(agent: Agent, host: &'a [u8], pin_window: bool) -> Self {
+    pub(crate) fn new(agent: Agent, scope: Scope<'a>, pin_window: bool) -> Self {
         Self {
             agent,
-            host,
+            scope,
             pin_window,
             usage: Counters::default(),
         }
@@ -78,11 +86,31 @@ impl Store<'_> {
         control: &Control,
         visit: &mut dyn FnMut(Description<'_>),
     ) -> Result<(), StorageError> {
-        describe(self.agent, self.host, metric, &stop(control), visit)
+        describe(self.agent, self.scope, metric, &stop(control), visit)
     }
 
     pub(crate) fn usage(&self) -> Usage {
         self.usage.get()
+    }
+
+    fn open<'a>(
+        &'a self,
+        reading: Reading,
+        bounds: TimeBounds,
+        control: &'a Control,
+    ) -> Result<Query<'a>, StorageError> {
+        let stop = stop(control);
+        errors::check(&stop)?;
+        Ok(Query {
+            store: self,
+            reading,
+            stop,
+            bounds,
+            has_seconds: has_seconds(bounds),
+            plan: Cell::new(None),
+            known: Rc::default(),
+            group: ReadGroup::new(self.agent),
+        })
     }
 }
 
@@ -102,22 +130,41 @@ impl storage::Provider for Provider<'_> {
         bounds: TimeBounds,
         control: &'a Control,
     ) -> Result<Query<'a>, StorageError> {
-        let stop = stop(control);
-        errors::check(&stop)?;
-        Ok(Query {
-            store: self.store,
-            reading: self.reading,
-            stop,
-            bounds,
-            has_seconds: has_seconds(bounds),
-            plan: Cell::new(None),
-            known: Rc::default(),
-            group: ReadGroup::new(self.store.agent),
-        })
+        self.store.open(self.reading, bounds, control)
     }
 }
 
-pub(crate) struct Query<'a> {
+/// The data of the Agent for the instant queries of another crate, such as those of alerts. They get what
+/// `/api/v1/query` answers without a `tier`. Make one for each query, or for a few that belong together, and never store
+/// it.
+pub struct Data<'a>(Store<'a>);
+
+impl<'a> Data<'a> {
+    /// `reads_host` gets the machine GUID of each host and says whether the queries read it. The others are not opened, so a
+    /// query does not wait for them and does not fail because of them. For one query, the answer for a host must not change.
+    ///
+    /// `pin_window` is [`Settings::pin_window_pages`](crate::Settings::pin_window_pages).
+    pub fn new(agent: Agent, reads_host: &'a dyn Fn(&[u8]) -> bool, pin_window: bool) -> Self {
+        Self(Store::new(agent, Scope::Where(reads_host), pin_window))
+    }
+}
+
+impl storage::Provider for Data<'_> {
+    type Query<'a>
+        = Query<'a>
+    where
+        Self: 'a;
+
+    fn open<'a>(
+        &'a self,
+        bounds: TimeBounds,
+        control: &'a Control,
+    ) -> Result<Query<'a>, StorageError> {
+        self.0.open(Reading::default(), bounds, control)
+    }
+}
+
+pub struct Query<'a> {
     pub(crate) store: &'a Store<'a>,
     pub(crate) reading: Reading,
     pub(crate) stop: Stop<'a>,

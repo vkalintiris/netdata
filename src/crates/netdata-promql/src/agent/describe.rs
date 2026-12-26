@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The type, the title and the unit of the metrics.
-use super::store::Description;
+use super::store::{Description, Scope};
 use super::{
     errors,
     labels::{Names, can_be_alias},
@@ -14,14 +14,14 @@ use std::rc::Rc;
 /// last looked at it has none.
 pub(super) fn describe(
     agent: Agent,
-    host: &[u8],
+    scope: Scope<'_>,
     wanted: &[u8],
     stop: &Stop<'_>,
     visit: &mut dyn FnMut(Description<'_>),
 ) -> Result<(), StorageError> {
     // An alias has no dot.
     let only = wanted.contains(&b'.').then_some(wanted);
-    let mut hosts = HostWalk::new(agent, host, Rc::<KnownHosts>::default());
+    let mut hosts = HostWalk::new(agent, scope, Rc::<KnownHosts>::default());
     while let Some(host) = hosts.next(stop)? {
         for context in host.contexts(only) {
             errors::check(stop)?;

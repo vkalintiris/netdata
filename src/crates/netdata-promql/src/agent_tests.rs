@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the C tests run inside the Agent: the shared cases of the crate `netdata-agent`, and a search during which C
 //! changes the data. No request can show the second one, because nothing calls C in the middle of it.
-use crate::{
-    agent::{Reading, Store},
-    entry::contain,
-    interface::Bytes,
-};
+use crate::{agent::Data, entry::contain, interface::Bytes};
 use netdata_agent::{
     Agent,
     cases::{Outcome, names, run},
@@ -72,9 +68,8 @@ fn search(
     bounds: TimeBounds,
     found: impl FnMut(&[u8]),
 ) -> Result<usize, Error> {
-    let store = Store::new(agent, b"", true);
     let source = Watched {
-        inner: store.provider(Reading::default()),
+        inner: Data::new(agent, &|_| true, true),
         found: &RefCell::new(found),
     };
     // A window does not have its first millisecond.

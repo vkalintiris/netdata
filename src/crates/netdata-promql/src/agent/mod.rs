@@ -9,4 +9,5 @@ pub(crate) mod series;
 pub(crate) mod store;
 pub(crate) mod usage;
 
-pub(crate) use store::{Description, Provider, Reading, Store};
+pub use store::Data;
+pub(crate) use store::{Description, Provider, Reading, Scope, Store};

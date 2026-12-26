@@ -28,6 +28,7 @@ fn request(start: i64, end: i64, counter: bool) -> SeriesRequest {
         counter,
         tier: None,
         resolution: None,
+        settled_s: i64::MIN,
         only_presence: false,
     }
 }
@@ -1426,6 +1427,17 @@ fn entries(
             covered = covered.max(page.first + (page.slots.len() as i64 - 1) * cadence + 1);
         }
     }
+    if let Some(span) = spans.last() {
+        let cadence = i64::from(span.cadence);
+        let stored_to = tiers[span.tier as usize].last().expect("a page").last();
+        // A coarse slot can come one cadence late.
+        let late = if span.tier == 0 { 0 } else { cadence };
+        let time = (stored_to + cadence).max(first);
+        if stored_to + cadence <= request.settled_s.saturating_sub(late) && time <= last {
+            let what = What::Hole(last);
+            entries.push(Entry { time, what });
+        }
+    }
     entries.sort_by_key(|entry| entry.time);
     entries.retain(|entry| {
         let failed_before = request.counter && matches!(entry.what, What::Bad);
@@ -1589,10 +1601,15 @@ fn random_case(seed: u64) {
     if random.one_in(3) {
         request.resolution = Some(Resolution {
             max_cadence_s: random.within(1, 100) as u32,
-            last_ms: request.end_ms,
+            last_ms: random.within(request.start_ms, request.end_ms),
             fine_tail: random.one_in(2),
         });
     }
+    request.settled_s = match random.below(3) {
+        0 => i64::MIN,
+        1 => random.within(1, 1000),
+        _ => i64::MAX,
+    };
     let Some(series) = try_open(&fake, &request).unwrap() else {
         return;
     };
