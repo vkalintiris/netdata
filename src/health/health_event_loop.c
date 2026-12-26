@@ -116,7 +116,9 @@ static void health_initialize_rrdhost(RRDHOST *host) {
         return;
 
     host->health_log.max = health_globals.config.health_log_entries_max;
-    host->health_log.health_log_retention_s = health_globals.config.health_log_retention_s;
+    // a child has that of stream.conf since it connected
+    if(!host->health_log.health_log_retention_s)
+        host->health_log.health_log_retention_s = health_globals.config.health_log_retention_s;
     host->health.default_exec = string_dup(health_globals.config.default_exec);
     host->health.default_recipient = string_dup(health_globals.config.default_recipient);
     host->health.use_summary_for_notifications = health_globals.config.use_summary_for_notifications;
@@ -124,7 +126,6 @@ static void health_initialize_rrdhost(RRDHOST *host) {
     host->health_log.next_log_id = get_uint32_id();
     host->health_log.next_alarm_id = 0;
 
-    rw_spinlock_init(&host->health_log.spinlock);
     sql_health_alarm_log_load(host);
     HEALTH_TRACE(loaded(host));
     health_rust_restore(host);
@@ -289,7 +290,10 @@ static bool health_prepare_host(RRDHOST *host, bool apply_hibernation_delay, tim
     worker_is_busy(WORKER_HEALTH_JOB_HOST_LOCK);
     {
         struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-        if (aclk_host_config && aclk_alert_snapshot_state_get(aclk_host_config) == ACLK_ALERT_SNAPSHOT_READY)
+        // the push sends the snapshot, within a second. When it cannot run, nobody else ends this state: alerts go on
+        // then, and the snapshot has what is in the log when it is sent
+        if (aclk_host_config && aclk_alert_snapshot_state_get(aclk_host_config) == ACLK_ALERT_SNAPSHOT_READY &&
+            aclk_online_for_alerts() && aclk_alert_streaming_enabled(aclk_host_config))
             return false;
     }
 

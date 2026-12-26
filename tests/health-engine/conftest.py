@@ -35,11 +35,11 @@ def play(request, tmp_path):
     if not agent:
         pytest.skip("no --agent given")
 
-    def run(steps, alerts, conf="", replay=True, place=""):
-        """Runs of the same place find what the last one left there."""
+    def run(steps, alerts, conf="", replay=True, place="", compare=True):
+        """Runs of the same place find what the last one left there. Not to compare: Cloud's steps, for which each Agent makes its own ids."""
         steps, root = list(steps), tmp_path / place
         trace = scenario.play(Path(agent).resolve(), root / "rust", steps, alerts, conf)
-        if reference:
+        if reference and compare:
             c = scenario.play(Path(reference).resolve(), root / "c", steps, alerts, conf, engine="c")
             scenario.assert_same(c, trace)
         health_check = request.config.getoption("--health-check")

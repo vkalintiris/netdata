@@ -486,10 +486,11 @@ void stream_conf_receiver_config(struct receiver_state *rpt, struct stream_recei
     config->update_every = (int)inicfg_get_duration_seconds(&stream_config, machine_guid, "update every", config->update_every);
     if(config->update_every < 0) config->update_every = 1;
 
-    config->health.history =
+    time_t history =
         inicfg_get_duration_seconds(&stream_config, machine_guid, "health log retention",
         inicfg_get_duration_seconds(&stream_config, api_key, "health log retention",
-        HEALTH_LOG_RETENTION_DEFAULT));
+        health_log_retention()));
+    config->health.history = MAX(history, HEALTH_LOG_MINIMUM_HISTORY);
 
     config->send.enabled =
         inicfg_get_boolean(&stream_config, machine_guid, "proxy enabled",

@@ -1553,6 +1553,25 @@ static void aq_test_ae_free(ALARM_ENTRY *ae)
 }
 
 // the unique_id of the transition health_log names as the alert's latest, or 0
+static int aq_test_details(nd_uuid_t *host_id, int alarm_id)
+{
+    int rows = -1;
+    sqlite3_stmt *res = NULL;
+    if (!PREPARE_STATEMENT(
+            db_meta,
+            "SELECT COUNT(*) FROM health_log_detail WHERE alarm_id = @alarm_id"
+            " AND health_log_id IN (SELECT health_log_id FROM health_log WHERE host_id = @host_id)",
+            &res))
+        return rows;
+
+    if (sqlite3_bind_int(res, 1, alarm_id) == SQLITE_OK &&
+        sqlite3_bind_blob(res, 2, host_id, sizeof(*host_id), SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_step_monitored(res) == SQLITE_ROW)
+        rows = sqlite3_column_int(res, 0);
+    SQLITE_FINALIZE(res);
+    return rows;
+}
+
 static int64_t aq_test_latest_transition(nd_uuid_t *host_id, uint32_t alarm_id, char *chart_name, size_t size)
 {
     sqlite3_stmt *res = NULL;
@@ -2059,6 +2078,12 @@ int alert_queue_unittest(void)
         ALARM_ENTRY *current = aq_test_ae(6, 602, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "e");
         expired->when = current->when = now_realtime_sec() - 7200;
         expired->updated_by_id = 602;
+        // two reminders of a raised alert: nothing updates them, and the later one is the latest of its alert
+        ALARM_ENTRY *raised_first = aq_test_ae(8, 801, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "r");
+        ALARM_ENTRY *reminder = aq_test_ae(8, 802, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "r");
+        ALARM_ENTRY *last_reminder = aq_test_ae(8, 803, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "r");
+        raised_first->when = reminder->when = last_reminder->when = now_realtime_sec() - 7200;
+        reminder->last_repeat = last_reminder->last_repeat = reminder->when;
         AQ_SQL(
             db_execute(
                 db_meta,
@@ -2070,20 +2095,22 @@ int alert_queue_unittest(void)
         (void)db_execute(db_meta, "DROP TRIGGER aq_detail_fail", NULL);
         sql_health_alarm_log_save(h, expired);
         sql_health_alarm_log_save(h, current);
+        sql_health_alarm_log_save(h, raised_first);
+        sql_health_alarm_log_save(h, reminder);
+        sql_health_alarm_log_save(h, last_reminder);
+
+        // the retention of a node that did not connect yet is not known
+        sql_health_alarm_log_cleanup(h);
+        int unknown_retention = aq_test_details(hid, 6);
         h->health_log.health_log_retention_s = 3600;
         sql_health_alarm_log_cleanup(h);
-        int remaining = 0;
-        sqlite3_stmt *cnt = NULL;
-        if (PREPARE_STATEMENT(
-                db_meta,
-                "SELECT COUNT(*) FROM health_log_detail WHERE alarm_id = 6"
-                " AND health_log_id IN (SELECT health_log_id FROM health_log WHERE host_id = @host_id)",
-                &cnt)) {
-            if (sqlite3_bind_blob(cnt, 1, hid, sizeof(*hid), SQLITE_STATIC) == SQLITE_OK &&
-                sqlite3_step_monitored(cnt) == SQLITE_ROW)
-                remaining = sqlite3_column_int(cnt, 0);
-            SQLITE_FINALIZE(cnt);
-        }
+        int remaining = aq_test_details(hid, 6), reminders = aq_test_details(hid, 8);
+        AQ_CHECK(
+            unknown_retention == 2,
+            "cleanup: nothing of a node with an unknown retention is deleted (rows=%d, expected 2)", unknown_retention);
+        AQ_CHECK(
+            reminders == 2,
+            "cleanup: an old reminder is deleted, the raise and the last reminder stay (rows=%d, expected 2)", reminders);
         latest = aq_test_latest_transition(hid, 6, NULL, 0);
         AQ_CHECK(
             remaining == 1 && latest == 602,
@@ -2091,7 +2118,8 @@ int alert_queue_unittest(void)
             "(alarm 6 detail rows=%d latest=%" PRId64 ", expected 1 602)", remaining, latest);
 
         ALARM_ENTRY *all[] = {
-            raised, removed, attached, reraised, older, newer, first, second, saved, lost, unsaved, expired, current};
+            raised, removed, attached, reraised, older, newer, first, second, saved, lost, unsaved, expired, current,
+            raised_first, reminder, last_reminder};
         for (size_t i = 0; i < _countof(all); i++)
             aq_test_ae_free(all[i]);
 

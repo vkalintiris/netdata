@@ -255,7 +255,7 @@ Here you can define settings for authentication and access control between Paren
 | [`db`](#db)                  | `dbengine` | Specifies the database type for this API key.               |
 | `health enabled`             | `auto`     | Controls alerts and notifications (`auto`, `yes`, or `no`). |
 | `postpone alerts on connect` | `1m`       | Delay alerts for a period after the Child connects.         |
-| `health log retention`       | `5d`       | Duration (in seconds) to keep health log events.            |
+| `health log retention`       | (from `netdata.conf`) | How long to keep health log events. The default is the value of `[health].health log retention` in `netdata.conf`. |
 | `tcp keepalive idle`         | `auto`     | Parent TCP keepalive idle: `auto`, `off`, or a duration from 30 seconds through 1 hour. |
 | `proxy enabled`              | (empty)    | Enables routing metrics through a proxy.                    |
 | `proxy destination`          | (empty)    | IP and port of the proxy server.                            |
@@ -280,7 +280,7 @@ This area lets you customize settings for specific Child nodes by their unique I
 | [`db`](#db)                  | `dbengine` | Database type for this node.                             |
 | `health enabled`             | `auto`     | Controls alerts (`auto`, `yes`, `no`).                   |
 | `postpone alerts on connect` | `1m`       | Delay alerts for a period after connection.              |
-| `health log retention`       | `5d`       | Duration to keep health log events.                      |
+| `health log retention`       | (from the API key) | How long to keep health log events.                      |
 | `tcp keepalive idle`         | API-key value | Overrides the API-key Parent TCP keepalive idle for this Child. |
 | `proxy enabled`              | (empty)    | Routes metrics through a proxy if enabled.               |
 | `proxy destination`          | (empty)    | Proxy server IP and port.                                |

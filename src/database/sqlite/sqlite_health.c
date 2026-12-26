@@ -419,14 +419,19 @@ void sql_health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae)
 
 // An alert whose first transition is not saved yet has no latest transition (NULL), and a NULL in a NOT IN list
 // would make it match nothing, stopping the cleanup of the whole host.
+// No later transition updates a reminder (last_repeat): only the latest one is kept.
 #define SQL_CLEANUP_HEALTH_LOG_DETAIL                                                                                  \
     "DELETE FROM health_log_detail WHERE health_log_id IN "                                                            \
     " (SELECT health_log_id FROM health_log WHERE host_id = @host_id) AND when_key < UNIXEPOCH() - @history "          \
-    " AND updated_by_id <> 0 AND transition_id NOT IN "                                                                \
+    " AND (updated_by_id <> 0 OR last_repeat <> 0) AND transition_id NOT IN "                                                                \
     " (SELECT last_transition_id FROM health_log hl WHERE hl.host_id = @host_id AND hl.last_transition_id IS NOT NULL)"
 
 void sql_health_alarm_log_cleanup(RRDHOST *host)
 {
+    // a child that did not connect yet since the start: stream.conf may keep its history for longer than netdata.conf says
+    if (!host->health_log.health_log_retention_s)
+        return;
+
     sqlite3_stmt *res = NULL;
     int rc;
 

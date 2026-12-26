@@ -120,6 +120,7 @@ void rrd_alert_config_cleanup(struct rrd_alert_config *ac);
 void health_init_prototypes(void);
 
 bool health_plugin_enabled(void);
+time_t health_log_retention(void);
 void health_plugin_disable(void);
 
 void health_reload_prototypes(void);

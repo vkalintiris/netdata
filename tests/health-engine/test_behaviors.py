@@ -29,9 +29,9 @@ def run(seconds, value=None, dim="value", id="test.a"):
 
 @pytest.fixture
 def history(play):
-    def go(alerts, *steps, start=None, charts=None):
+    def go(alerts, *steps, start=None, charts=None, **more):
         files = alerts if isinstance(alerts, dict) else {"a.conf": alerts}
-        return History(play([{"do": "start", "at": START, **(start or {})}, *(charts or [chart()]), *steps], files))
+        return History(play([{"do": "start", "at": START, **(start or {})}, *(charts or [chart()]), *steps], files, **more))
 
     return go
 
@@ -347,3 +347,16 @@ def test_what_a_name_stands_for(play):
         (last, "current wall-time clock timestamp", *here, 1), (0, "current alert value", *here, 1), (0, "current alert status", *here, 1),
         (3, "warning status constant", *here, 1), (last, "current instance last_collected_t", *here, 1), None, None,
         (4, "alarm value", "disk.b", "disk.space", 3)]
+
+
+@pytest.mark.parametrize("before", [
+    # Cloud asks for all alerts, then the connection is lost before they are sent
+    [{"do": "cloud", "what": "online"}, {"do": "cloud", "what": "stream"}, run(35, 0), {"do": "cloud", "what": "check", "versions": [1234]},
+     {"do": "cloud", "what": "offline"}],
+    # Cloud asks for them before it wants to hear of alerts at all
+    [{"do": "cloud", "what": "online"}, {"do": "cloud", "what": "check", "versions": [1234]}, run(35, 0)],
+], ids=["offline", "not streaming"])
+def test_alerts_do_not_wait_for_cloud(history, before):
+    text = alert("a", "calc: $value", "warn: $this > 10", "every: 5s")
+    h = history(text, {"do": "cloud", "what": "know"}, *before, run(15, 0), run(60, 15), compare=False)
+    assert h.statuses["a"][-2:] == ["CLEAR", "WARNING"] and h.sent["a"][-1] == "WARNING"

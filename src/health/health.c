@@ -34,6 +34,10 @@ bool health_plugin_enabled(void) {
     return health_globals.config.enabled;
 }
 
+time_t health_log_retention(void) {
+    return health_globals.config.health_log_retention_s;
+}
+
 void health_plugin_disable(void) {
     health_globals.config.enabled = false;
 }
