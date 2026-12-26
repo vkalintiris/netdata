@@ -2,7 +2,7 @@
 //! What a change of the settings would have done in the last days, told to the person who makes it.
 use crate::prometheus::time;
 use netdata_alert_rules::{
-    engine::{Data, Engine, Message},
+    engine::{Data, Engine, Message, Reason},
     file::Rule,
     query::{Labels, Query, Row},
     settings::Level,
@@ -54,20 +54,23 @@ struct Raised {
     alert: u32,
     from_ms: i64,
     to_ms: Option<i64>,
+    /// The worst, and the value that raised it, if it was not missing data.
     level: Level,
-    labels: Labels,
     value: Option<f64>,
+    labels: Labels,
 }
 
 fn note(raised: &mut Vec<Raised>, messages: Vec<Message>) {
     for message in messages {
+        let value = message.value.filter(|_| message.reason != Reason::NoData);
         let open = raised
             .iter_mut()
             .rev()
             .find(|one| one.alert == message.alert && one.to_ms.is_none());
         match (open, message.to) {
             (Some(one), Level::Clear) => one.to_ms = Some(message.time_ms),
-            (Some(one), level) => one.level = one.level.max(level),
+            (Some(one), level) if level > one.level => (one.level, one.value) = (level, value),
+            (Some(_), _) => {}
             (None, Level::Clear) => {}
             (None, level) => raised.push(Raised {
                 alert: message.alert,
@@ -75,7 +78,7 @@ fn note(raised: &mut Vec<Raised>, messages: Vec<Message>) {
                 to_ms: None,
                 level,
                 labels: message.labels,
-                value: message.value,
+                value,
             }),
         }
     }
@@ -260,6 +263,36 @@ mod tests {
         );
         let text = trial(10).run(&Disk, NOW_MS, || 0.0);
         assert!(text.contains("change: raised 1 time."), "{text}");
+    }
+
+    #[test]
+    fn the_value_is_that_of_the_level() {
+        let message = |time_ms, value, to, reason| Message {
+            alert: 1,
+            time_ms,
+            labels: Vec::new(),
+            annotations: Vec::new(),
+            unit: String::new(),
+            value: Some(value),
+            from: Level::Clear,
+            to,
+            raised_ms: None,
+            reason,
+            notify: None,
+            is_sent: true,
+        };
+        for (reason, value) in [(Reason::Value, Some(97.0)), (Reason::NoData, None)] {
+            let mut raised = Vec::new();
+            note(
+                &mut raised,
+                vec![
+                    message(1, 85.0, Level::Warning, Reason::Value),
+                    message(2, 97.0, Level::Critical, reason),
+                    message(3, 86.0, Level::Warning, Reason::Value),
+                ],
+            );
+            assert_eq!((raised[0].level, raised[0].value), (Level::Critical, value));
+        }
     }
 
     #[test]
