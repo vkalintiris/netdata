@@ -12,6 +12,7 @@ struct rrdeng_series {
     uint32_t span_count, tiers;
     bool counter;
     METRIC *metrics[RRD_STORAGE_TIERS];
+    RRDENG_RING *ring;
     RRDENG_READ_TIER_SPAN spans[RRDENG_READ_MAX_SPANS];
     // One for each tier. Published promises are linked by address until the series is closed.
     RRDENG_READ_PROMISE promises[];
@@ -58,7 +59,7 @@ static void series_read_ahead(void *context, struct rrdeng_read_ahead *ahead) {
     for(size_t n = 0; n < MAX_PAGES_PER_EXTENT; n++) {
         const RRDENG_SERIES *series = peer->series;
         uint32_t i = peer->ahead;
-        if(i < series->span_count) {
+        if(i < series->span_count && series->metrics[series->spans[i].tier]) {
             const RRDENG_READ_TIER_SPAN *span = &series->spans[i];
             RRDENG_PEER_RANGE range = {
                 .metric = series->metrics[span->tier], .promise = &series->promises[span->tier],
@@ -110,6 +111,8 @@ nd_agent_series_open_t nd_agent_series_open(RRDHOST *host, const uint8_t *uuid, 
                                             uint32_t *count, nd_agent_read_error_t *error) {
     uint32_t tiers = RRD_STORAGE_TIERS;
     while(tiers && (host->db[tiers - 1].mode != RRD_DB_MODE_DBENGINE || !host->db[tiers - 1].si)) tiers--;
+    bool has_ring = host->db[0].mode == RRD_DB_MODE_RAM || host->db[0].mode == RRD_DB_MODE_ALLOC;
+    if(has_ring && !tiers) tiers = 1;
     RRDENG_SERIES *series = callocz(1, sizeof(*series) + tiers * sizeof(*series->promises));
     series->tiers = tiers;
     series->counter = request->counter;
@@ -120,15 +123,17 @@ nd_agent_series_open_t nd_agent_series_open(RRDHOST *host, const uint8_t *uuid, 
         if(request->tier < 0 || tier == (uint32_t)request->tier)
             series->metrics[tier] = (METRIC *)rrdeng_metric_get_by_uuid(host->db[tier].si, &key);
     }
+    if(has_ring && request->tier <= 0)
+        series->ring = rrdeng_ring_create(&key, to_time(request->first), to_time(request->last), !request->only_presence);
     const RRDENG_READ_RESOLUTION resolution = {
         .max_cadence = request->max_cadence, .last_evaluation = to_time(request->last_evaluation), .fine_tail = request->fine_tail,
     };
     SERIES_READ read = {.poll = poll};
     const RRDENG_READ_OPERATION operation = series_operation(&read);
     RRDENG_READ_ERROR failure;
-    bool ok = rrdeng_read_freeze_tiers(series->metrics, tiers, series->promises, to_time(request->first), to_time(request->last),
-                                       series->counter, request->max_cadence ? &resolution : NULL, series->spans, &series->span_count,
-                                       &operation, &failure);
+    bool ok = rrdeng_read_freeze_tiers(series->metrics, series->ring, tiers, series->promises, to_time(request->first),
+                                       to_time(request->last), series->counter, request->max_cadence ? &resolution : NULL,
+                                       series->spans, &series->span_count, &operation, &failure);
     if(!ok || !series->span_count) {
         nd_agent_series_close(series);
         if(ok) return ND_AGENT_SERIES_OPEN_NO_DATA;
@@ -152,6 +157,7 @@ void nd_agent_series_close(RRDENG_SERIES *series) {
         rrdeng_read_unfreeze_metric(&series->promises[tier]);
         if(series->metrics[tier]) rrdeng_metric_release((STORAGE_METRIC_HANDLE *)series->metrics[tier]);
     }
+    rrdeng_ring_free(series->ring);
     freez(series);
 }
 

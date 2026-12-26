@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "demand.h"
+#include "database/ram/rrddim_mem.h"
 
 // A published page keeps its own pin and decoder identity after the disk workers finish.
 typedef struct reader_page {
@@ -72,6 +73,65 @@ static void check_page_cadence(CADENCE_CHECK *check, time_t first, time_t last, 
         check->mismatch = (check->endpoint - first) % cadence != 0;
         if(first <= check->endpoint && check->endpoint <= last) check->covers_endpoint = true;
     }
+}
+
+// A counter is added up from the start of its page to the first slot that is read, so a page is as short as those of tier 0.
+#define RING_PAGE_SLOTS 1024
+
+struct rrdeng_ring {
+    time_t first, last;
+    uint32_t cadence, page_count;
+    storage_number *samples;
+    RRDENG_DEMAND_PAGE pages[];
+};
+
+RRDENG_RING *rrdeng_ring_create(nd_uuid_t *uuid, time_t first, time_t last, bool with_samples) {
+    UUIDMAP_ID id = uuidmap_peek_id(*uuid);
+    STORAGE_METRIC_HANDLE *metric = id ? rrddim_metric_get_by_id(NULL, id) : NULL;
+    if(!metric) return NULL;
+    RRDDIM_METRIC_COPY copy;
+    bool found = rrddim_metric_copy(metric, first, last, with_samples, &copy);
+    rrddim_metric_release(metric);
+    if(!found) return NULL;
+
+    uint32_t page_count = (uint32_t)((copy.entries + RING_PAGE_SLOTS - 1) / RING_PAGE_SLOTS);
+    RRDENG_RING *ring = callocz(1, sizeof(*ring) + page_count * sizeof(*ring->pages));
+    ring->first = copy.retention_first_s;
+    ring->last = copy.retention_last_s;
+    ring->cadence = copy.update_every_s;
+    ring->page_count = page_count;
+    ring->samples = copy.data;
+
+    double counter = copy.total;
+    PGDC decoder = {0};
+    for(uint32_t i = 0; i < page_count; i++) {
+        size_t start = (size_t)i * RING_PAGE_SLOTS;
+        RRDENG_DEMAND_PAGE *page = &ring->pages[i];
+        page->entries = (uint32_t)MIN(copy.entries - start, RING_PAGE_SLOTS);
+        page->cadence = ring->cadence;
+        page->first = copy.first_s + (time_t)start * page->cadence;
+        page->last = page->first + (time_t)(page->entries - 1) * page->cadence;
+        page->data = pgd_create_over_samples(&ring->samples[start], (uint16_t)page->entries, copy.is_counter, counter);
+        if(!copy.is_counter || i + 1 == page_count) continue;
+
+        // The next page starts with the counter at the end of this one.
+        STORAGE_POINT point = {.end_time_s = page->cadence};
+        pgdc_reset(&decoder, page->data, 0);
+        for(uint32_t slot = 0; slot < page->entries; slot++) pgdc_get_next_point(&decoder, slot, &point);
+        counter = decoder.counter_value;
+    }
+    return ring;
+}
+
+void rrdeng_ring_free(RRDENG_RING *ring) {
+    if(!ring) return;
+    for(uint32_t i = 0; i < ring->page_count; i++) freez(ring->pages[i].data);
+    freez(ring->samples);
+    freez(ring);
+}
+
+void rrdeng_ring_promise(const RRDENG_RING *ring, RRDENG_READ_PROMISE *promise) {
+    *promise = (RRDENG_READ_PROMISE){.ring = ring, .first = ring->first, .last = ring->last, .cadence = ring->cadence};
 }
 
 bool rrdeng_read_promise_valid(const RRDENG_READ_PROMISE *promise) {
@@ -607,8 +667,9 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
     *error = (RRDENG_READ_ERROR){0};
     if(!rrdeng_read_operation_poll(operation)) { error->code = RRDENG_READ_CANCELLED; return false; }
     RRDENG_READER *reader = callocz(1, sizeof(*reader) + (promise ? 0 : sizeof(RRDENG_READ_PROMISE)));
-    reader->metric = pdc_query_metric_acquire(metric);
-    if(!reader->metric) {
+    bool in_ring = promise && promise->ring;
+    if(!in_ring) reader->metric = pdc_query_metric_acquire(metric);
+    if(!in_ring && !reader->metric) {
         error->code = RRDENG_READ_EXPIRED;
         freez(reader);
         return false;
@@ -631,6 +692,28 @@ static uint32_t singleton_cadence(const RRDENG_READER *reader) {
     return cadence ? cadence : (uint32_t)nd_profile.update_every;
 }
 
+static RRDENG_DEMAND_STATUS publish_ring_page(RRDENG_READER *reader, time_t minimum, RRDENG_DEMAND_PAGE *out) {
+    const RRDENG_RING *ring = reader->promise->ring;
+    uint32_t i = 0;
+    while(i < ring->page_count && ring->pages[i].last < minimum) i++;
+    if(i == ring->page_count || ring->pages[i].first > reader->last) return RRDENG_DEMAND_END;
+
+    const RRDENG_DEMAND_PAGE *page = &ring->pages[i];
+    if(page->first > minimum) {
+        *out = (RRDENG_DEMAND_PAGE){.first = minimum, .last = page->first - 1, .cadence = page->cadence};
+        return RRDENG_DEMAND_GAP;
+    }
+    READER_PAGE *pin = callocz(1, sizeof(*pin));
+    pin->geometry = *page;
+    pin->floor = minimum;
+    pin->page_type = pgd_type(page->data);
+    reader->front = pin;
+    reader->work.pages++;
+    pgdc_reset(&reader->cursor, page->data, 0);
+    *out = *page;
+    return RRDENG_DEMAND_READY;
+}
+
 static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *out,
                        RRDENG_READ_ERROR *error) {
@@ -649,6 +732,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
     }
     drain_reader(reader, operation);
     release_front(reader);
+    if(reader->promise->ring) return publish_ring_page(reader, minimum, out);
     DEMAND_CANDIDATE candidate = {0};
     if(!select_candidate(reader, minimum, &candidate, NULL, operation, error)) {
         candidate_release(&candidate);
@@ -915,6 +999,11 @@ RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum
 bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
                                const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error) {
     RRDENG_READER *reader;
+    if(promise->ring) {
+        // The ring has one cadence and no holes, so what the planner compared is right for all of it.
+        *matches = true;
+        return true;
+    }
     if(!rrdeng_reader_open(promise->metric, promise, first, last, operation, &reader, error)) return false;
     CADENCE_CHECK check = {.expected = promise->cadence, .endpoint = need_endpoint ? last : 0};
     DEMAND_CANDIDATE candidate = {0};
@@ -1621,7 +1710,7 @@ void rrdeng_reader_close(RRDENG_READER *reader, const RRDENG_READ_OPERATION *ope
     }
     release_front(reader);
     if(reader->owns_promise) rrdeng_read_unfreeze_metric(reader->own_promise);
-    pdc_query_metric_release(reader->metric);
+    if(reader->metric) pdc_query_metric_release(reader->metric);
     freez(reader->replay);
     freez(reader);
 }

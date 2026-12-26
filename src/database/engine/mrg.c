@@ -433,12 +433,13 @@ static void reserve_counter_boundaries(RRDENG_READ_PROMISE *promises, RRDENG_REA
     }
 }
 
-bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, const RRDENG_RING *ring, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                             time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
     *count = 0;
     if(tiers > RRD_STORAGE_TIERS || first > last) return false;
     memset(promises, 0, tiers * sizeof(*promises));
+    if(ring) rrdeng_ring_promise(ring, &promises[0]);
     struct rrdengine_instance *contexts[RRD_STORAGE_TIERS];
     uint32_t context_count = 0;
     for(uint32_t tier = 0; tier < tiers; tier++) {
@@ -479,13 +480,13 @@ bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDEN
     return true;
 }
 
-bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+bool rrdeng_read_freeze_tiers(METRIC *const *metrics, const RRDENG_RING *ring, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                              time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                              RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
                              const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = (RRDENG_READ_ERROR){0};
     for(;;) {
-        if(!rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, counter, resolution, spans, count)) {
+        if(!rrdeng_read_freeze_tier_spans(metrics, ring, tiers, promises, first, last, counter, resolution, spans, count)) {
             error->code = RRDENG_READ_DESCRIPTOR;
             return false;
         }

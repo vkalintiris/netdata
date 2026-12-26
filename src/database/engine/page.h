@@ -31,6 +31,8 @@ void pgd_init_arals(void);
 PGD *pgd_create(uint8_t type, uint32_t slots);
 PGD *pgd_create_from_disk_data(uint8_t type, void *base, uint32_t size);
 void pgd_free(PGD *pg);
+// A page over samples of the caller, only to read them with pgdc_*. It works without dbengine. The caller frees it with freez().
+PGD *pgd_create_over_samples(storage_number *samples, uint16_t slots, bool is_counter, double counter);
 void pgd_set_counter_anchor(PGD *pg, double counter);
 double pgd_counter_anchor(PGD *pg);
 

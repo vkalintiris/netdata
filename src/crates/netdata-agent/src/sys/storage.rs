@@ -6,6 +6,8 @@
 //!   `nd_agent_series_open`, and the caller never names one outside of that list.
 //! - A *page* is a block of samples with a fixed distance, the *cadence*. A *slot* is one place on it. The sample of a
 //!   slot stands for the interval that ends at the time of the slot.
+//! - A host in the database mode `ram` or `alloc` keeps its finest samples in memory. `nd_agent_series_open` copies those of
+//!   the interval, and gives the copy as pages of tier 0.
 //! - A cursor has at most one *reader* for each span. Below, "needs the reader" means that the caller has opened it.
 //! - The data of a series and its cursors stays on one thread. No function returns while a lock is held, and none may be
 //!   called from the `Poll`.
@@ -14,7 +16,8 @@
 use super::{hosts::RRDHOST, *};
 
 agent_types! {
-    /// A metric with the pages that a query may read. The storage engine marks it when it deletes one of them.
+    /// A metric with the pages that a query may read. The storage engine marks it when it deletes one of them. A copy from
+    /// memory stays as it is.
     RRDENG_SERIES = struct rrdeng_series;
     /// The open cursors that read ahead for each other: when one reads from the disk, it also takes the pages of the
     /// others that lie in the same block.
@@ -92,6 +95,8 @@ pub struct SeriesRequest {
     pub fine_tail: bool,
     /// The metric is a counter.
     pub counter: bool,
+    /// The caller makes no cursor. It only wants to know whether there is data.
+    pub only_presence: bool,
 }
 
 /// A part of a series that one tier serves.

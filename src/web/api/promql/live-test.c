@@ -28,7 +28,7 @@ static int seed_description_values(RRDSET *chart) {
         rrdset_timed_done(chart, (struct timeval){.tv_sec = LIVE_BASE + i}, false);
     }
     rrddim_finalize_collection_and_check_retention(dimension);
-    return rrddim_first_entry_s(dimension) != LIVE_BASE + 1 || rrddim_last_entry_s(dimension) != LIVE_BASE + 1;
+    return !rrddim_first_entry_s(dimension) || rrddim_last_entry_s(dimension) != LIVE_BASE + 1;
 }
 
 static int seed_descriptions(RRDHOST *host, bool local) {
@@ -50,7 +50,7 @@ static int seed_descriptions(RRDHOST *host, bool local) {
 }
 
 static int seed_host(RRDHOST *host, collected_number gauge_value, collected_number increment) {
-    if(!host || host->rrd_memory_mode != RRD_DB_MODE_DBENGINE || !host->db[0].si) return 1;
+    if(!host || host->rrd_memory_mode != default_rrd_memory_mode) return 1;
     RRDSET *chart = rrdset_create(host, "promql_fixture", "http", NULL, "fixture", "fixture.http",
         "HTTP collection fixture", "KiB", "fixture", "fixture", 1, 1, RRDSET_TYPE_LINE);
     if(!chart) return 1;
@@ -62,6 +62,8 @@ static int seed_host(RRDHOST *host, collected_number gauge_value, collected_numb
         gauge->collector.last_collected_time = (struct timeval){.tv_sec = LIVE_BASE - 1};
     for(unsigned i = 0; i <= 10; i++) {
         if(i == 9) continue;
+        // The modes ram and alloc give up all samples when the interval changes.
+        if(i == 10 && host->rrd_memory_mode != RRD_DB_MODE_DBENGINE) break;
         if(i == 10) rrdset_set_update_every_s(chart, 2);
         collected_number value = i < 6 ? 100 + increment * i : 10 + increment * (i - 6);
         RRDDIM *dimensions[] = {counter, gauge};
@@ -83,9 +85,10 @@ static int seed_host(RRDHOST *host, collected_number gauge_value, collected_numb
 }
 
 int promql_http_fixture_seed(void) {
-    if(promql_host_readiness_fixture()) return 1;
+    // Only hosts in the mode dbengine load their contexts from the database.
+    if(default_rrd_memory_mode == RRD_DB_MODE_DBENGINE && promql_host_readiness_fixture()) return 1;
     RRDHOST *child = rrdhost_find_or_create("promql-fixture-child", "promql-fixture-child", LIVE_CHILD_GUID,
-        "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
+        "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, default_rrd_memory_mode,
         false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(!child) return 1;
     int errors = seed_host(localhost, 5, 2) + seed_host(child, 7, 4);

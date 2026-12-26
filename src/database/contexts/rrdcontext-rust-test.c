@@ -249,6 +249,7 @@ bool nd_agent_cases_step(nd_agent_cases_step_t step, uint32_t page) {
         }
 
         case ND_AGENT_CASES_STEP_ADD_SAMPLES:
+        case ND_AGENT_CASES_STEP_ADD_RING:
         case ND_AGENT_CASES_STEP_EVICT_PAGE:
             return nd_agent_cases_samples_step(host, step, page);
     }

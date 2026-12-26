@@ -4,7 +4,8 @@
 test_storage runs the storage fixture (-W promql-dbengine-storage) one phase and codec at a time. The phases of a
 codec run in their order and each runs once: a test that selects a later phase alone runs the earlier ones first.
 When a phase fails, the later phases of its codec that need it fail too, with a message that names it.
-test_live starts the HTTP fixture (-W promql-http-fixture) once per codec and sends it real HTTP requests.
+test_live starts the HTTP fixture (-W promql-http-fixture) once per codec, and once in each database mode without
+pages, and sends it real HTTP requests.
 """
 import pytest
 
@@ -24,7 +25,7 @@ def pytest_generate_tests(metafunc):
             pytest.param(codec, phase, id=f"{codec}-{phase}", marks=together(f"storage-{codec}"))
             for codec in codecs for phase in storage.PHASES])
     elif "codec" in metafunc.fixturenames:
-        metafunc.parametrize("codec", codecs)
+        metafunc.parametrize("codec", [*codecs, *live.MODES])
 
 
 def test_storage(toolbox, request, codec, phase):

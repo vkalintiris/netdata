@@ -90,6 +90,24 @@ pub enum CasesStep {
     /// - `holes_gauge` is in tier 0. Each second `n` from 1 to 200 has the value `n`, but 41 to 49, 91 to 99, 141 to 149 and
     ///   191 to 199 are missing.
     AddSamples,
+    /// Adds metrics to the context `cases.samples` as `AddSamples` does, which may follow, but to a host that keeps its
+    /// finest samples in the ring of the database modes `ram` and `alloc`. The ring has room for some of the last slots, at
+    /// least 1200 and at most 4400. The metrics are in the chart `cases.ring`, but `ring_slow` and `ring_slower` have
+    /// their own ones.
+    ///
+    /// - `ring_native` counts 2 in each of the seconds 1 to 5000.
+    /// - `ring_restarts` has the same seconds. Second `n` counts `1 + n % 5`, the multiples of 37 have no value, and the
+    ///   counter starts again at the multiples of 1000.
+    /// - `ring_gauge` has the value `n` in each second `n` up to 5000, but 4941 to 4949 were never stored.
+    /// - `ring_late_gauge` has the value 42 in the seconds 4901 to 5000. Its chart was collected before that.
+    /// - `ring_turned` counts 2 in each of the seconds 1 to 5 and 11 to 20. Between them it is a gauge with the value 7.
+    /// - `ring_wrapped` is the same up to second 20. Then it goes on to count 2 in each second up to 5000.
+    /// - `ring_slow` counts 5 in each of the seconds 1 to 10. Then its interval is 2 seconds, and a slot counts 3 for each of
+    ///   them: from 22 to 1000, and from 12000 to 12200. From 12 to 20 it is a gauge with the value 7.
+    /// - `ring_slower` has the same seconds 1 to 10. Then its slots from 12 to 12000 count 3 for each of their 2 seconds.
+    /// - `ring_boundary` has in tier 1, on pages, the seconds 10, 20 and so on to 60, each with 10 samples of the value 2,
+    ///   in the new format. The ring has the seconds 52 to 90 with the value 3.
+    AddRing,
     /// Takes one page of `native` out of the page cache. Returns false when a cursor holds it.
     EvictPage,
 }

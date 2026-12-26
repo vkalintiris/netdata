@@ -28,6 +28,7 @@ fn request(start: i64, end: i64, counter: bool) -> SeriesRequest {
         counter,
         tier: None,
         resolution: None,
+        only_presence: false,
     }
 }
 

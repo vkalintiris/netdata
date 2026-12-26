@@ -112,6 +112,7 @@ impl Query<'_> {
             counter,
             tier: self.reading.tier,
             resolution: self.plan.get().and_then(|plan| resolution(&plan, counter)),
+            only_presence: self.reading.only_labels,
         };
         netdata_agent::Series::open(host, uuid, &request, &self.stop)
             .map_err(|error| errors::read(error, &self.stop))

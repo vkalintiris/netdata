@@ -107,6 +107,7 @@ pub(super) fn labels(
     let reading = Reading {
         absolute: absolute(form)?,
         names_only: wanted == b"__name__",
+        only_labels: true,
         may_repeat: endpoint != Endpoint::Series,
         ..Reading::default()
     };

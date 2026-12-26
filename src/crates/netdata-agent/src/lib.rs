@@ -60,6 +60,7 @@
 //!         counter: info.counter,
 //!         tier: None,
 //!         resolution: None,
+//!         only_presence: false,
 //!     };
 //!     let Some(series) = Series::open(host, info.uuid, &request, stop)? else { return Ok(None) };
 //!     let options = CursorOptions { start_ms, end_ms, pin_window: false, absolute: false };

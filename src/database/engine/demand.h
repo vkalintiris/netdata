@@ -26,9 +26,13 @@ typedef struct {
     bool fine_tail;
 } RRDENG_READ_RESOLUTION;
 
+typedef struct rrdeng_ring RRDENG_RING;
+
 typedef struct rrdeng_read_promise {
     struct rrdeng_read_promise *prev, *next;
     METRIC *metric;
+    // The samples of a tier that is not in DBengine. It then has no metric, is not linked, and never expires.
+    const RRDENG_RING *ring;
     nd_uuid_t uuid;
     time_t first, last;
     RRDENG_READ_INTERVAL required[RRDENG_READ_MAX_SPANS];
@@ -55,7 +59,15 @@ typedef struct {
 RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
-bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+// A copy of what the modes ram and alloc keep of a metric in an interval. The readers take it for pages of the finest tier.
+// Without samples, the ring is only for the planner. Returns NULL when they have no samples of it. The caller frees it after
+// the readers and the promises.
+RRDENG_RING *rrdeng_ring_create(nd_uuid_t *uuid, time_t first, time_t last, bool with_samples);
+void rrdeng_ring_free(RRDENG_RING *ring);
+void rrdeng_ring_promise(const RRDENG_RING *ring, RRDENG_READ_PROMISE *promise);
+
+// ring is NULL, or stands for tier 0, which then has no metric.
+bool rrdeng_read_freeze_tiers(METRIC *const *metrics, const RRDENG_RING *ring, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                             time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
@@ -63,7 +75,7 @@ bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
 bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
                                const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error);
 // Register the proposed spans under the registry locks. Descriptor checks run after those locks are released.
-bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, const RRDENG_RING *ring, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                                   time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                                   RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
 bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_t first, time_t last,

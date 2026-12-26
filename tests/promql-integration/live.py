@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise real HTTP queries over collected DBengine data in an isolated internal-check Agent.
+"""Exercise real HTTP queries over collected data in an isolated internal-check Agent.
 
-The tests in test_agent.py call check() once per codec; performance.py and calibrate.py reuse qualify().
+The tests in test_agent.py call check() once per DBengine page codec and once per mode of MODES; performance.py and
+calibrate.py reuse qualify().
 """
 
 import gzip
@@ -30,15 +31,17 @@ EXIT_SECONDS = 90
 EXIT_REQUEST_SECONDS = 2
 # After a failure or an interrupt: how long the Agent may take to follow /exit before it is killed.
 STOP_SECONDS = 5
+# The database modes without pages. Their names stand where a codec does.
+MODES = ("ram", "alloc")
 
 
-def configuration(root, codec):
+def configuration(root, codec, mode="dbengine"):
     names = [("config", "config"), ("stock config", "stock"), ("stock data", "stock"),
              ("cache", "cache"), ("lib", "lib"), ("home", "lib"), ("log", "log"),
              ("web", "web"), ("plugins", "plugins")]
     text = "[directories]\n" + "".join(f"    {key} = {safe_parent(root / value)}\n" for key, value in names)
     text += "[global]\n    hostname = promql-fixture-main\n    libuv worker threads = 16\n"
-    text += f"[db]\n    db = dbengine\n    update every = 1\n    storage tiers = 1\n    dbengine page type = {codec}\n"
+    text += f"[db]\n    db = {mode}\n    update every = 1\n    storage tiers = 1\n    dbengine page type = {codec}\n"
     text += (
         "    dbengine page cache size = 16MiB\n    dbengine extent cache size = 16MiB\n"
         "    dbengine tier 0 retention time = 0\n"
@@ -133,7 +136,7 @@ def qualify(binary, codec, run, observe=None, runtime=None):
     keeps short (a local socket path must stay under PIPE_BYTES); by default a new `run` directory in the fixture.
     """
     root = make_fixture(run, codec)
-    configuration(root, "raw" if codec == "array" else "gorilla")
+    configuration(root, "raw" if codec == "array" else "gorilla", codec if codec in MODES else "dbengine")
     if runtime is None:
         runtime = root / "run"
         runtime.mkdir(mode=0o700)
@@ -540,7 +543,8 @@ def qualify(binary, codec, run, observe=None, runtime=None):
                 if line.startswith("{")
             ]
             item["host_readiness"] = rows
-            if {row.get("host_readiness_case") for row in rows} != HOST_CASES or any(
+            # The other modes do not load the metadata of a host from the database.
+            if {row.get("host_readiness_case") for row in rows} != (set() if codec in MODES else HOST_CASES) or any(
                 row.get("errors") for row in rows
             ):
                 item["passed"] = False

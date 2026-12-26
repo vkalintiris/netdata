@@ -2979,7 +2979,7 @@ static int mrg_read_promises_unittest(void) {
         READ_CHECK(metrics[tier] && added, "acquired tier metric");
     }
     if(!metrics[0] || !metrics[1] || !metrics[2]) goto cleanup;
-    bool frozen = rrdeng_read_freeze_tier_spans(metrics, RRD_STORAGE_TIERS, promises, 85, 135, false, NULL, spans, &count);
+    bool frozen = rrdeng_read_freeze_tier_spans(metrics, NULL, RRD_STORAGE_TIERS, promises, 85, 135, false, NULL, spans, &count);
     READ_CHECK(frozen, "all-tier freeze");
     if(!frozen) goto cleanup;
     READ_CHECK(count == 5, "coarse-fine-coarse spans");
@@ -3006,7 +3006,7 @@ static int mrg_read_promises_unittest(void) {
     READ_CHECK(!rrdeng_read_promise_valid(&promises[0]), "required fine endpoint shrink expires");
     for(uint32_t tier = 0; tier < RRD_STORAGE_TIERS; tier++) rrdeng_read_unfreeze_metric(&promises[tier]);
     for(uint32_t tier = 0; tier < 3; tier++) READ_CHECK(!contexts[tier].read_promises.head, "promises drained");
-    READ_CHECK(rrdeng_read_freeze_tier_spans(metrics, RRD_STORAGE_TIERS, promises, 300, 400, false, NULL, spans, &count) && !count,
+    READ_CHECK(rrdeng_read_freeze_tier_spans(metrics, NULL, RRD_STORAGE_TIERS, promises, 300, 400, false, NULL, spans, &count) && !count,
                "initially absent coverage is empty");
     for(uint32_t tier = 0; tier < 3; tier++)
         READ_CHECK(!promises[tier].required_count && !contexts[tier].read_promises.head,
@@ -3036,7 +3036,7 @@ static int mrg_read_promises_unittest(void) {
     for(size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         RRDENG_READ_RESOLUTION rule = { .max_cadence = cases[c].ceiling, .last_evaluation = cases[c].last,
                                         .fine_tail = cases[c].fine_tail };
-        bool ok = rrdeng_read_freeze_tier_spans(metrics, 3, promises, cases[c].first, cases[c].last, false, &rule, spans, &count);
+        bool ok = rrdeng_read_freeze_tier_spans(metrics, NULL, 3, promises, cases[c].first, cases[c].last, false, &rule, spans, &count);
         READ_CHECK(ok && count == cases[c].span_count, cases[c].description);
         for(uint32_t i = 0; i < count && i < cases[c].span_count; i++) {
             const RRDENG_READ_TIER_SPAN expected_span = cases[c].spans[i];
@@ -3051,7 +3051,7 @@ static int mrg_read_promises_unittest(void) {
 
     for(time_t first_fine = 900; first_fine <= 901; first_fine++) {
         mrg_metric_set_first_time_s(mrg, metrics[0], first_fine);
-        bool ok = rrdeng_read_freeze_tier_spans(metrics, 3, promises, 300, 1200, true, NULL, spans, &count);
+        bool ok = rrdeng_read_freeze_tier_spans(metrics, NULL, 3, promises, 300, 1200, true, NULL, spans, &count);
         READ_CHECK(ok && count == 3 && spans[0].counter_boundary_s == 0 && spans[1].last == first_fine - 1 &&
                    spans[1].counter_boundary_s == (first_fine == 900) && spans[2].first == first_fine &&
                    promises[1].required[0].last == 900,
@@ -3060,7 +3060,7 @@ static int mrg_read_promises_unittest(void) {
     }
     mrg_metric_set_first_time_s(mrg, metrics[0], 300);
     RRDENG_READ_RESOLUTION recent = {.max_cadence = 60, .last_evaluation = 1200};
-    bool ok = rrdeng_read_freeze_tier_spans(metrics, 3, promises, 300, 1200, false, &recent, spans, &count);
+    bool ok = rrdeng_read_freeze_tier_spans(metrics, NULL, 3, promises, 300, 1200, false, &recent, spans, &count);
     READ_CHECK(ok && count == 2 &&
                spans[0].tier == 0 && spans[0].first == 300 && spans[0].last == 600 &&
                spans[1].tier == 1 && spans[1].first == 660 && spans[1].last == 1080,

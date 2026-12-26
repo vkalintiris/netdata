@@ -36,6 +36,7 @@ pub(super) const COUNTING: Reading = Reading {
     plans_tiers: false,
     absolute: false,
     names_only: false,
+    only_labels: false,
     may_repeat: false,
     count_selection: true,
 };
