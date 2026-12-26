@@ -126,7 +126,7 @@ pub enum SeriesOpen {
 
 given_by_c!(SeriesOpen: Ready, NoData, Failed);
 
-/// A page, or a hole between two pages.
+/// A page, or a hole between two pages. The second one can be after the end of the span, and so is then the end of the hole.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SeriesPage {
