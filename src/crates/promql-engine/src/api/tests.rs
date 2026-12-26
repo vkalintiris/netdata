@@ -236,6 +236,41 @@ fn a_query_knows_its_outermost_comparison() {
 }
 
 #[test]
+fn a_query_knows_whether_it_has_a_filter() {
+    for (expected, texts) in [
+        (
+            true,
+            [
+                "x > 90",
+                "x > 90 and p",
+                "count(up == 0)",
+                "x / (y > 0)",
+                "avg_over_time((x > 5)[10m:1m])",
+                "a unless b",
+                "sum(a and b)",
+                "(x > 5) > bool 1",
+            ]
+            .as_slice(),
+        ),
+        (
+            false,
+            &[
+                "x > bool 5",
+                "sum(up == bool 0)",
+                "a or b",
+                r#"x{a!="b"}"#,
+                "1 > bool 2",
+                "rate(x[5m]) / y",
+            ],
+        ),
+    ] {
+        for text in texts {
+            assert_eq!(compile(text).has_filter(), expected, "{text}");
+        }
+    }
+}
+
+#[test]
 fn a_selector_visits_the_series_that_it_matches() {
     let selector = |text| Selector::new(text, ParserOptions::default()).unwrap();
     let bounds = TimeBounds {

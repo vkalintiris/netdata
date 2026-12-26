@@ -281,6 +281,23 @@ impl CompiledQuery {
         }
     }
 
+    /// Whether the text has an operator anywhere that leaves rows out by their values or by the other side: a comparison
+    /// without `bool`, `and` or `unless`.
+    pub fn has_filter(&self) -> bool {
+        let mut nodes = self.expression.arena.nodes.iter();
+        nodes.any(|node| match node.expression {
+            Expr::Binary {
+                operator,
+                return_bool,
+                ..
+            } => {
+                operator.is_comparison() && !return_bool
+                    || matches!(operator, TokenKind::LAND | TokenKind::LUNLESS)
+            }
+            _ => false,
+        })
+    }
+
     /// Test-only projection of preprocessing, including matrix roots in range contexts.
     #[cfg(feature = "fixtures")]
     pub fn preparation_fixture(
