@@ -562,7 +562,7 @@ impl Guards {
         let names_dimension = query.names_dimension();
         let about = |row: &Row| {
             let mut labels = row.labels.iter().filter(|label| {
-                !is_reserved(&label.0) && !(names_dimension && label.0 == DIMENSION)
+                !is_reserved(&label.0) && !(names_dimension && DIMENSION.contains(&&*label.0))
             });
             labels.all(|label| subject.labels.contains(label))
         };

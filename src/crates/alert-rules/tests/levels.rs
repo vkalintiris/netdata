@@ -354,10 +354,13 @@ fn the_guard_of_a_level_is_only_for_that_level() {
 #[test]
 fn a_guard_can_name_another_dimension() {
     let label = |disk: &str, dimension: &str| -> Labels {
-        vec![
-            ("disk".into(), disk.into()),
-            ("netdata_dimension_id".into(), dimension.into()),
-        ]
+        let names = ["disk", "netdata_dimension_id", "netdata_dimension_name"];
+        let values = [disk, dimension, dimension];
+        names
+            .into_iter()
+            .zip(values)
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect()
     };
     struct Dimensions(Vec<Row>, Vec<Row>);
 
@@ -392,6 +395,7 @@ fn a_guard_can_name_another_dimension() {
     };
     // Both dimensions of the disk that the guard is about.
     assert_eq!(raised(r#"used{netdata_dimension_id="total"} > 5"#), 2);
+    assert_eq!(raised(r#"used{netdata_dimension_name="total"} > 5"#), 2);
     // These give a row for each dimension, so only the same dimension counts.
     assert_eq!(raised("used > 5"), 0);
     assert_eq!(raised(r#"used{netdata_dimension_id=~"total|x"} > 5"#), 0);

@@ -29,8 +29,8 @@ impl PartialEq for Query {
     }
 }
 
-/// The label that tells the dimensions of a chart from each other.
-pub const DIMENSION: &str = "netdata_dimension_id";
+/// The labels that tell the dimensions of a chart from each other.
+pub const DIMENSION: [&str; 2] = ["netdata_dimension_id", "netdata_dimension_name"];
 
 impl Query {
     pub fn new(text: &str, options: EngineOptions) -> Result<Self, String> {
@@ -48,14 +48,16 @@ impl Query {
         })
     }
 
-    /// Whether the text names the dimension of each series that it reads. The label of the dimension is then the same in all rows,
-    /// and says nothing about whom a row is about.
+    /// Whether the text names the dimension of each series that it reads. The labels of the dimension are then the same in all
+    /// rows, and say nothing about whom a row is about.
     pub fn names_dimension(&self) -> bool {
         let mut selectors = self.compiled.selectors().peekable();
         selectors.peek().is_some()
             && selectors.all(|mut selector| {
                 selector.any(|matcher| {
-                    matcher.name() == DIMENSION.as_bytes()
+                    DIMENSION
+                        .iter()
+                        .any(|name| name.as_bytes() == matcher.name())
                         && matcher.kind() == MatchType::Equal
                         && !matcher.value().is_empty()
                 })
