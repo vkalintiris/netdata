@@ -25,7 +25,7 @@ fn agent() -> Fake {
     fake
 }
 
-fn get(request: &TestRequest<'_>, url: &str) -> (u32, String) {
+pub(super) fn get(request: &TestRequest<'_>, url: &str) -> (u32, String) {
     let paths = [
         ("/api/v1/query_range?", Endpoint::QueryRange),
         ("/api/v1/query?", Endpoint::Query),

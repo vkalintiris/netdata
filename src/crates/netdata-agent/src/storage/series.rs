@@ -60,7 +60,7 @@ struct SeriesRef {
     spans: Box<[sys::SeriesSpan]>,
     first: i64,
     last: i64,
-    /// The first missing second after all that is stored, when nothing will come there.
+    /// The first missing second after all that is stored or can still be in memory, when nothing will come there.
     end_hole: Option<i64>,
     counter: bool,
     only_presence: bool,
@@ -175,7 +175,8 @@ impl Series {
         self.0.last
     }
 
-    /// The first missing second after all that is stored, when nothing will come there. It can be after `last`.
+    /// The first missing second after all that is stored or can still be in memory, when nothing will come there. It can be
+    /// after `last`.
     pub(super) fn end_hole(&self) -> Option<i64> {
         self.0.end_hole
     }
@@ -188,10 +189,10 @@ impl Series {
 fn end_hole(spans: &[sys::SeriesSpan], settled: i64) -> Option<i64> {
     let span = spans.last()?;
     let cadence = i64::from(span.cadence).max(1);
-    let hole = span.stored_to + cadence;
     // The Agent keeps a slot of a coarse tier for up to one more cadence before it stores it.
-    let stored_by = if span.tier == 0 { hole } else { hole + cadence };
-    (stored_by <= settled).then_some(hole)
+    let slots = if span.tier == 0 { 1 } else { 2 };
+    let hole = span.stored_to + slots * cadence;
+    (hole <= settled).then_some(hole)
 }
 
 /// Cursors that read ahead for each other.

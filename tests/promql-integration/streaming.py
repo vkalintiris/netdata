@@ -17,6 +17,7 @@ import live
 SLOW = 5                                  # the interval of the slow chart
 CONNECT_AFTER = 20                        # the child connects 10 to 25 seconds after its start
 READY_SECONDS = 90
+SILENCE_SECONDS = 35                      # the fast chart ends in this time when it gets no sample
 PLUGIN = f"""#!/bin/sh
 echo "CHART lives.fast '' fast x x lives.fast line 1 1
 DIMENSION d
@@ -104,6 +105,9 @@ def check(binary, directory, runtimes):
             goes_on(ports[name], name, "fast", 1, processes[name])
         for chart, interval in [("slow", SLOW), ("fast", 1)]:
             goes_on(ports["parent"], "child", chart, interval, processes["child"])
+        # Until now, the end of the replication can be what keeps the chart.
+        time.sleep(SILENCE_SECONDS)
+        goes_on(ports["parent"], "child", "fast", 1, processes["child"])
     finally:
         for name, process in processes.items():
             live.end(process, ports[name], {}, live.EXIT_SECONDS)

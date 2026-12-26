@@ -116,8 +116,8 @@ Alertmanager remains outside this work.
   query reads a metric, `rrdinstance_settled_unsafe()` (`rrdcontext-rust.c`) says up to which time nothing more will
   come: for a chart that is silent for two intervals and 30 seconds, that has no arrival since the start, or that is
   not in memory, this is forever. For a live chart it is two intervals before its last sample, so a dimension that
-  stops ends too. The cursor then gives one gap after the last stored sample. Tiers above 0 can hold back a finished
-  slot for one more interval, so there the gap comes one interval later. Pinned by
+  stops ends too. The cursor then gives one gap, one interval after the last stored sample. Tiers above 0 can hold
+  back a finished slot for one more interval, so there the gap is two intervals after the last stored slot. Pinned by
   `a_chart_ends_when_no_sample_arrives` and the cases with `silence` in their names.
 - The cursor of the crate `netdata-agent` (`src/storage/cursor.rs`) owns the read position, page retention, counters,
   gaps and replay; the engine pulls one point at a time. Each cursor carries the reconstructed counter value in its read

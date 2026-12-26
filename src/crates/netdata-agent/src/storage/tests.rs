@@ -1432,8 +1432,9 @@ fn entries(
         let stored_to = tiers[span.tier as usize].last().expect("a page").last();
         // A coarse slot can come one cadence late.
         let late = if span.tier == 0 { 0 } else { cadence };
-        let time = (stored_to + cadence).max(first);
-        if stored_to + cadence <= request.settled_s.saturating_sub(late) && time <= last {
+        let hole = stored_to + cadence + late;
+        let time = hole.max(first);
+        if hole <= request.settled_s && time <= last {
             let what = What::Hole(last);
             entries.push(Entry { time, what });
         }

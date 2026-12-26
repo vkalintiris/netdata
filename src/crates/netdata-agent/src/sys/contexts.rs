@@ -48,7 +48,7 @@ pub struct MetricInfo {
     pub counter: bool,
     /// The second up to which nothing is on its way any more: what is missing there comes only by replication, if at all.
     ///
-    /// `INT64_MAX` when the chart has ended: it is not in memory, it had no live sample since the Agent started, or its last
+    /// `INT64_MAX` when the chart has ended: it is not in memory, it had no arrival since the Agent started, or its last
     /// one arrived longer ago than two intervals and 30 seconds. Else the time of the last sample of the chart, less two
     /// intervals.
     pub settled: i64,
