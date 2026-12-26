@@ -18,6 +18,7 @@ pub use node::{
 };
 pub use notifications::Pass;
 pub use rules::{Rules, Shared};
+pub use variables::Explained;
 
 use crate::expression::{Error, Workspace};
 use crate::silencers::{Silence, Silencers};

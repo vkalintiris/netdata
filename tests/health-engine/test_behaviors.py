@@ -317,3 +317,33 @@ def test_two_charts_and_a_name_that_is_too_long(play, length, seen):
     rule = alert("x" * length, "calc: $value", "every: 1s", "warn: $this > 5", on="test.context", kind="template")
     trace = play(steps, {"a.conf": rule}, replay=length == 10)
     assert len({r["chart"] for r in scenario.records(trace, "entry") if "chart" in r}) == seen
+
+
+def test_what_a_name_stands_for(play):
+    """/api/v1/variable tells what a name would be in an alert of a chart, where it comes from, and among how many."""
+    def ask(name, of="disk.a"):
+        return {"do": "get", "path": "/api/v1/variable", "query": f"chart={of}&variable={name}"}
+
+    disks = [{**chart(f"disk.{name}", dims=("used", "size"), device=name, kind="disk"), "context": "disk.space"} for name in "abc"]
+    limits = [{**chart(f"limit.{name}", dims=("most",), device=name, kind="disk"), "context": "disk.limit"} for name in "cba"]
+    values = {f"disk.{name}": {"used": number, "size": 100} for number, name in enumerate("abc", 1)}
+    values |= {f"limit.{name}": {"most": number * 10} for number, name in enumerate("abc", 1)}
+    trace = play([{"do": "start", "at": START}, *disks, *limits, {"do": "variable", "chart": "disk.a", "name": "speed", "value": 7},
+                  {"do": "variable", "name": "cores", "value": 8}, {"do": "run", "n": 15, "set": values},
+                  *map(ask, ("used", "size_raw", "used_last_collected_t", "speed", "cores", "double", "disk.limit.most", "limit.b.most", "now", "this", "status",
+                             "WARNING", "last_collected_t", "nothing", "nothing.at.all")), ask("double", "limit.b"), ask("double", "none")],
+                 {"a.conf": alert("double", "calc: $used * 2", "every: 1s", on="disk.space", kind="template")})
+    answers = [r["answer"] for r in scenario.records(trace, "get")]
+    assert "not found" in answers.pop()
+    answers = [json.loads(answer) for answer in answers]
+    assert [(a["variable"], a["instance"], a["context"]) for a in answers[:2]] == [("used", "disk.a", "disk.space"), ("size_raw", "disk.a", "disk.space")]
+    found = [(a["value"], *a["source"].values()) if a["found"] else None for a in answers]
+    here = "disk.a", "disk.space"
+    last = START + 15
+    assert found == [
+        (1, "last stored value of dimension", *here, 1), (100, "last collected value of dimension", *here, 1), (last, "last collected time of dimension", *here, 1),
+        (7, "chart variable", *here, 1), (8, "host variable", *here, 1), (2, "alarm value", *here, 3),
+        (10, "last stored value of dimension", "limit.a", "disk.limit", 3), (20, "last stored value of dimension", "limit.b", "disk.limit", 1),
+        (last, "current wall-time clock timestamp", *here, 1), (0, "current alert value", *here, 1), (0, "current alert status", *here, 1),
+        (3, "warning status constant", *here, 1), (last, "current instance last_collected_t", *here, 1), None, None,
+        (4, "alarm value", "disk.b", "disk.space", 3)]

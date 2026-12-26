@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v1_calls.h"
+#include "health/health-rust.h"
 
 static int web_client_api_request_v1_alarms_select(char *url) {
     int all = 0;
@@ -119,7 +120,10 @@ int api_v1_variable(RRDHOST *host, struct web_client *w, char *url) {
 
     w->response.data->content_type = CT_APPLICATION_JSON;
     rrdset_touch_last_accessed_time_s(st);
-    alert_variable_lookup_trace(host, st, variable, w->response.data);
+    if(health_rust_is_used())
+        health_rust_explain(st, variable, w->response.data);
+    else
+        alert_variable_lookup_trace(host, st, variable, w->response.data);
 
     ret = HTTP_RESP_OK;
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use netdata_health_engine::engine::{Engine, Pass, Reminder, Rules, Status};
+use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
 use netdata_health_engine::expression::Expression;
 use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::{Delay, Repeat, Rule};
@@ -247,6 +247,19 @@ impl Host {
             // its log goes too, with the events that wait; a host that does not come back would keep their memory
             *state = State::default();
         }
+    }
+
+    pub(crate) unsafe fn explain(
+        &self,
+        host: *mut c::RRDHOST,
+        chart: *mut c::RRDSET,
+        name: &[u8],
+    ) -> Option<Explained> {
+        // SAFETY: the caller promises that the host is valid.
+        let mut agent = unsafe { Agent::new(host) };
+        let now = agent.clock();
+        let state = lock(&self.0);
+        state.engine.explain(chart_id(chart), name, now, &agent)
     }
 
     pub(crate) unsafe fn pass(

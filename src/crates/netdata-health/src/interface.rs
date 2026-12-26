@@ -284,6 +284,19 @@ pub struct Message {
     pub criticals: *const c_char,
 }
 
+/// What a name in an expression stands for. The texts are valid as long as the value.
+#[repr(C)]
+pub struct Meaning {
+    pub value: f64,
+    /// In words, for users.
+    pub source: Bytes,
+    /// The id and the context of the chart that has the value.
+    pub chart: Bytes,
+    pub context: Bytes,
+    /// How many values there were to choose from.
+    pub candidates: usize,
+}
+
 /// Takes the name and the value of a label. `context` is what the caller of the function gave with it.
 pub type LabelVisitor = unsafe extern "C" fn(context: *mut c_void, name: Bytes, value: Bytes);
 
@@ -292,6 +305,9 @@ pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
 
 /// Takes the texts of a chart. `context` is what the caller of the function gave with it.
 pub type ChartTextsVisitor = unsafe extern "C" fn(context: *mut c_void, texts: *const ChartTexts);
+
+/// Takes the meaning of a name. `context` is what the caller of the function gave with it.
+pub type MeaningVisitor = unsafe extern "C" fn(context: *mut c_void, meaning: *const Meaning);
 
 /// Takes a chart, which is valid for the call. `context` is what the caller of the function gave with it.
 pub type ChartVisitor = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET);
@@ -611,6 +627,40 @@ pub unsafe extern "C" fn netdata_health_pass(
 ) -> Outcome {
     // SAFETY: the caller follows the rules above.
     unsafe { (*engine).host.pass(host, now, scratch) }
+}
+
+/// Tells what a name would stand for in the expressions of a new alert of a chart: calls the visitor once, or never if the name
+/// stands for nothing. No lock is held during its call. `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The caller holds a reference to the chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_explain(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    chart: *mut RRDSET,
+    name: Bytes,
+    visit: MeaningVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    let explained = unsafe {
+        match engine.as_ref() {
+            Some(engine) => engine.host.explain(host, chart, name.get()),
+            None => entry::Host::default().explain(host, chart, name.get()),
+        }
+    };
+    if let Some(explained) = explained {
+        let meaning = Meaning {
+            value: explained.resolved.value,
+            source: Bytes::of(explained.resolved.source.as_bytes()),
+            chart: Bytes::of(&explained.chart.id),
+            context: Bytes::of(&explained.chart.context),
+            candidates: explained.candidates,
+        };
+        // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
+        unsafe { visit(context, &meaning) }
+    }
 }
 
 /// # Safety

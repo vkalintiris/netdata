@@ -1,8 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a name in an expression stands for.
 
-use super::node::{ChartId, Node, Reading, Resolved, Status};
+use super::node::{Chart, ChartId, Node, Reading, Resolved, Status};
 use super::{Alert, Engine};
+
+/// What a name stands for, for users.
+#[derive(Debug)]
+pub struct Explained {
+    pub resolved: Resolved,
+    /// The texts of the chart that has the value.
+    pub chart: Chart,
+    /// How many values there were to choose from.
+    pub candidates: usize,
+}
+
+/// What an expression knows of the alert that it belongs to.
+struct Asker {
+    chart: ChartId,
+    value: f64,
+    after: i64,
+    before: i64,
+    status: Status,
+}
 
 /// Of several values the one whose chart has most labels in common with the chart of the alert; of these the first.
 struct Best {
@@ -12,13 +31,15 @@ struct Best {
 }
 
 impl Best {
-    fn add(&mut self, node: &impl Node, chart: ChartId, source: &'static str, value: f64) {
+    /// Returns `true` if this is the best one so far.
+    fn add(&mut self, node: &impl Node, chart: ChartId, source: &'static str, value: f64) -> bool {
         let labels = match self.last {
             Some((last, labels)) if last == chart => labels,
             _ => node.common_labels(self.of, chart),
         };
         self.last = Some((chart, labels));
-        if self.found.is_none_or(|(most, _)| labels > most) {
+        let is_best = self.found.is_none_or(|(most, _)| labels > most);
+        if is_best {
             let resolved = Resolved {
                 value,
                 source,
@@ -26,6 +47,7 @@ impl Best {
             };
             self.found = Some((labels, resolved));
         }
+        is_best
     }
 }
 
@@ -37,7 +59,57 @@ impl Engine {
         now: i64,
         node: &impl Node,
     ) -> Option<Resolved> {
-        let chart = alert.chart;
+        let asker = Asker {
+            chart: alert.chart,
+            value: alert.value,
+            after: alert.after,
+            before: alert.before,
+            status: alert.status,
+        };
+        self.look_up(&asker, name, now, node, |_, _| {})
+    }
+
+    /// What a name would stand for in the expressions of a new alert of this chart.
+    pub fn explain(
+        &self,
+        chart: ChartId,
+        name: &[u8],
+        now: i64,
+        node: &impl Node,
+    ) -> Option<Explained> {
+        let asker = Asker {
+            chart,
+            value: 0.0,
+            after: 0,
+            before: 0,
+            status: Status::Uninitialized,
+        };
+        let mut candidates = 0;
+        let mut texts = None;
+        let resolved = self.look_up(&asker, name, now, node, |chart, is_best| {
+            candidates += 1;
+            if is_best {
+                // now: the chart may be gone after its visit
+                texts = Some(node.chart(chart));
+            }
+        })?;
+        Some(Explained {
+            resolved,
+            chart: texts.unwrap_or_else(|| node.chart(chart)),
+            candidates: candidates.max(1),
+        })
+    }
+
+    /// `candidate` gets the chart of each value of several, and whether it is the best one so far.
+    fn look_up(
+        &self,
+        asker: &Asker,
+        name: &[u8],
+        now: i64,
+        node: &impl Node,
+        mut candidate: impl FnMut(ChartId, bool),
+    ) -> Option<Resolved> {
+        let chart = asker.chart;
         let resolved = |source, value| Resolved {
             value,
             source,
@@ -46,11 +118,11 @@ impl Engine {
         let status = |source, status| Some(resolved(source, f64::from(status as i8)));
         let time = |source, time| Some(resolved(source, time as f64));
         match name {
-            b"this" => return Some(resolved("current alert value", alert.value)),
-            b"after" => return time("current alert query start time", alert.after),
-            b"before" => return time("current alert query end time", alert.before),
+            b"this" => return Some(resolved("current alert value", asker.value)),
+            b"after" => return time("current alert query start time", asker.after),
+            b"before" => return time("current alert query end time", asker.before),
             b"now" => return time("current wall-time clock timestamp", now),
-            b"status" => return status("current alert status", alert.status),
+            b"status" => return status("current alert status", asker.status),
             b"REMOVED" => return status("removed status constant", Status::Removed),
             b"UNINITIALIZED" => {
                 return status("uninitialized status constant", Status::Uninitialized);
@@ -100,6 +172,10 @@ impl Engine {
             return Some(resolved("host variable", value));
         }
 
+        let mut add = |best: &mut Best, chart, source, value| {
+            let is_best = best.add(node, chart, source, value);
+            candidate(chart, is_best);
+        };
         let mut best = Best {
             of: chart,
             last: None,
@@ -107,7 +183,7 @@ impl Engine {
         };
         for place in self.of_name.get(name).into_iter().flatten() {
             if let Some(other) = &self.alerts[*place] {
-                best.add(node, other.chart, "alarm value", other.value);
+                add(&mut best, other.chart, "alarm value", other.value);
             }
         }
         if best.found.is_none() {
@@ -118,10 +194,10 @@ impl Engine {
                 let (charts, dimension) = (&dimension[..dot], &dimension[dot + 1..]);
                 node.charts_of(charts, &mut |chart| {
                     if let Some(value) = node.dimension(chart, dimension, reading) {
-                        best.add(node, chart, source, value);
+                        add(&mut best, chart, source, value);
                     }
                     if let Some(value) = node.chart_variable(chart, name) {
-                        best.add(node, chart, "chart variable", value);
+                        add(&mut best, chart, "chart variable", value);
                     }
                 });
             }

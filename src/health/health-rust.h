@@ -44,4 +44,7 @@ void health_rust_detach_all(RRDHOST *host);
 // counts is not written.
 bool health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa, struct health_alert_status_counts *counts);
 
+// Writes as JSON what a name would stand for in the expressions of an alert on this chart, for /api/v1/variable.
+void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb);
+
 #endif // NETDATA_HEALTH_RUST_H

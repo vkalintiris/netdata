@@ -159,7 +159,8 @@ void health_rust_set_silencers(const struct silencers *silencers) {
 
 void health_rust_open(RRDHOST *host) {
     if(!host->health_engine)
-        host->health_engine = netdata_health_new();
+        // the API may read it at the same time
+        __atomic_store_n(&host->health_engine, netdata_health_new(), __ATOMIC_RELEASE);
 
     netdata_health_open(host->health_engine);
 }
@@ -240,6 +241,37 @@ bool health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *
         .uninitialized = outcome.uninitialized,
     };
     return true;
+}
+
+static void add_meaning(void *context, const netdata_health_meaning_t *meaning) {
+    BUFFER *wb = context;
+    CLEAN_STRING *source = string_of(meaning->source), *chart = string_of(meaning->chart), *of = string_of(meaning->context);
+
+    buffer_json_member_add_boolean(wb, "found", true);
+    buffer_json_member_add_double(wb, "value", meaning->value);
+    buffer_json_member_add_object(wb, "source");
+    {
+        buffer_json_member_add_string(wb, "description", string2str(source));
+        buffer_json_member_add_string(wb, "instance", string2str(chart));
+        buffer_json_member_add_string(wb, "context", string2str(of));
+        buffer_json_member_add_uint64(wb, "candidates", meaning->candidates);
+    }
+    buffer_json_object_close(wb); // source
+}
+
+void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
+    buffer_flush(wb);
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
+    buffer_json_member_add_string(wb, "variable", name);
+    buffer_json_member_add_string(wb, "instance", rrdset_id(st));
+    buffer_json_member_add_string(wb, "context", rrdset_context(st));
+
+    size_t before = buffer_strlen(wb);
+    netdata_health_explain(__atomic_load_n(&st->rrdhost->health_engine, __ATOMIC_ACQUIRE), st->rrdhost, st, bytes_of(name), add_meaning, wb);
+    if(buffer_strlen(wb) == before)
+        buffer_json_member_add_boolean(wb, "found", false);
+
+    buffer_json_finalize(wb);
 }
 
 // ----------------------------------------------------------------------------
