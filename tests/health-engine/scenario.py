@@ -27,7 +27,7 @@ def play(agent, root, steps, alerts, conf="", engine="c"):
     for name in ("etc", "lib", "cache", "log", "run", "health.d"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "etc/netdata.conf").write_text(
-        NETDATA_CONF.format(root=root) + conf + f"\n[health]\n    engine = {engine}\n")
+        NETDATA_CONF.format(root=root) + conf + ("\n[health]\n    engine = c\n" if engine == "c" else ""))
     for name, text in alerts.items():
         (root / "health.d" / name).write_text(text, errors="surrogateescape")
     with open(root / "scenario.jsonl", "w") as out:

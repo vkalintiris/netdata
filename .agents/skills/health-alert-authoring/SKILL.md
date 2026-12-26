@@ -24,7 +24,7 @@ names, contexts and equivalent generic alerts. Select the affected references:
 | Identity, scope, variables and expression syntax | `docs/NIDL-Framework.md`, `src/health/REFERENCE.md`; current variable/evaluator code when affected |
 | Template/alarm ownership or overrides | `src/health/alert-configuration-ordering.md` and existing named/generic rules |
 | Lifecycle, gaps or timing | `src/health/README.md`, relevant lookup/delay sections of `src/health/REFERENCE.md`, and runtime owners below |
-| Runtime semantics changed or uncertain | `health_event_loop.c`, `health_variable.c` under `src/health/`; `src/web/api/queries/query-execute.c`, selected grouping implementation and `src/libnetdata/eval/eval-evaluate.c` as applicable |
+| Runtime semantics changed or uncertain | `src/crates/health-engine/src/engine/` (default builds), `health_event_loop.c` and `health_variable.c` under `src/health/` (builds without PromQL); `src/web/api/queries/query-execute.c`, selected grouping implementation and `src/libnetdata/eval/eval-evaluate.c` as applicable |
 | Collector/profile signal or identity changes | Matching collector/profile skill and its affected references; this skill does not replace them |
 
 For review, use the contract and completion sections as questions against the complete assigned change and existing
@@ -316,7 +316,7 @@ delay: down 5m multiplier 1.5 max 1h
 
 - `up` is selected when the new numeric status is greater than the old; `down` otherwise.
   This includes `UNDEFINED (-1)` → `CLEAR (1)` using `up`, not just warning/critical escalation.
-  Owners: `src/health/health_event_loop.c` (delay selection), `src/health/rrdcalc.h` (status values).
+  Owners: `src/crates/health-engine/src/engine/mod.rs` (delay selection; in C `src/health/health_event_loop.c`), `src/health/rrdcalc.h` (status values).
 - `multiplier` grows the delay when the state changes during the delay.
 - `max` caps the accumulated delay.
 
@@ -473,7 +473,8 @@ Before requesting review, confirm all of the following:
 - State model and missing-data summary: `src/health/README.md`
 - NIDL component/instance/dimension/label model: `docs/NIDL-Framework.md`
 - Template/alarm and user/stock precedence: `src/health/alert-configuration-ordering.md`
-- Alert eligibility, lookup execution, and `REMOVED`: `src/health/health_event_loop.c`
+- Alert eligibility, lookup execution, and `REMOVED`: `src/crates/health-engine/src/engine/mod.rs`; the C engine, which
+  behaves the same, in `src/health/health_event_loop.c`
 - `$now`, `$last_collected_t`, `$update_every`, dimension freshness, same-chart variables, cross-chart/context
   variables, alert variables, and label-score selection: `src/health/health_variable.c`
 - Equal-label score implementation: `src/database/rrdlabels.c:rrdlabels_common_count()`

@@ -5,9 +5,10 @@
 
 #include "database/rrd.h"
 
-// The alert engine in Rust (src/crates/netdata-health), which `engine = rust` in the section [health] of netdata.conf uses
-// instead of the C one. It decides which alerts exist, their values and statuses, and what is sent. The RRDCALC of an alert is
-// what everybody else reads. The rules for the locks are in src/crates/netdata-health/src/interface.rs.
+// The alert engine in Rust (src/crates/netdata-health). Every build with Rust uses it instead of the C one; test builds can
+// still choose the C one with `engine = c` in the section [health] of netdata.conf. The engine decides which alerts exist, their
+// values and statuses, and what is sent. The RRDCALC of an alert is what everybody else reads. The rules for the locks are in
+// src/crates/netdata-health/src/interface.rs.
 
 struct silencers;
 struct health_alert_status_counts;

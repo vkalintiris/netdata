@@ -157,7 +157,8 @@ cd netdata
 - `--use-system-protobuf`: Use a system-installed copy of `libprotobuf` instead of the bundled copy. Requires the
   system `protobuf` and `protobuf-compiler` development packages to be installed beforehand.
 - `--disable-exporting-prometheus-remote-write`: Disable the Prometheus remote write exporting connector.
-- `--disable-promql`: Disable the PromQL query and discovery API for a custom build.
+- `--disable-promql`: Disable the PromQL query and discovery API for a custom build. The older alert engine, written in C, then
+  evaluates the alerts.
 
 ### Connect node to Netdata Cloud during installation
 

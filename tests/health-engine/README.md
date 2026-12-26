@@ -23,9 +23,10 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 
 ## The Rust engine
 
-Every test plays its scenario twice through the whole Agent, with `engine = c` and `engine = rust` in the section
-`[health]` of `netdata.conf`. Both have to write the same trace, byte for byte. The binary needs the Rust engine, which is
-in every build with `ENABLE_PROMQL`.
+Every test plays its scenario twice through the whole Agent: with the Rust engine, and with the C engine, which
+`engine = c` in the section `[health]` of `netdata.conf` selects. Both have to write the same trace, byte for byte. The
+binary needs both engines: the Rust engine is in every build with `ENABLE_PROMQL`, and only a build with a test clock
+(internal checks) reads the setting. Every other build with Rust always uses the Rust engine.
 
 With `--health-check src/crates/target/debug/health-check` a test also gives the trace of the C engine to the Rust engine
 alone, without an Agent, and fails at the first pass where it does something else. That tells which pass went wrong and why. `cargo build -p netdata-health-engine --features fixtures` makes the

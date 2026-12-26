@@ -39,6 +39,7 @@ Additionally, the following build time features require additional dependencies:
   - Network access or a populated Cargo cache for those dependencies. The library uses `panic=unwind` to contain
     ordinary Rust panics at the C boundary.
   - Custom builds can opt out with `-DENABLE_PROMQL=Off`; disabling DBengine also disables PromQL.
+    The older alert engine, written in C, then evaluates the alerts.
 - Netdata Cloud support:
   - A working internet connection
   - protobuf (Google Protocol Buffers) and protoc compiler. If protobuf is not available on the system,
