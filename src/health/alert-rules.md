@@ -230,7 +230,12 @@ If more than one place sets the same field, the order is:
 
 ## Notifications
 
-The alerts use [the same notification methods](/src/health/notifications/README.md) and the same roles as the alerts of `health.d`. Netdata sends a notification when the level changes. It does not send again when the Agent restarts.
+The alerts use [the same notification methods](/src/health/notifications/README.md) and the same roles as the alerts of `health.d`. Netdata sends a notification when the level changes. It does not send again when the Agent restarts, with these exceptions:
+
+- If the Agent crashes while it sends a notification, it sends this notification again after the start.
+- If the disk does not work, Netdata continues to send notifications, but cannot store what it sent. If the Agent then stops, it can send a notification again. If the alert ended in the meantime, there is no CLEAR notification.
+
+If the notification script cannot start, Netdata tries again after some seconds, and then at least one time each minute.
 
 You can [silence or disable the alerts](/src/web/api/health/README.md#health-management-api) with the same API. Two effects are different from the alerts of `health.d`:
 

@@ -334,10 +334,12 @@ void *nd_alerts_send(const netdata_alerts_letter_t *l) {
     HEALTH_TRACE(rule_message(buffer_tostring(wb)));
 
     POPEN_INSTANCE *instance = ok ? spawn_popen_run(buffer_tostring(wb)) : NULL;
-    if(!instance) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: cannot run the notification script for the alert '%s'", name);
+    if(!instance)
+        nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: cannot %s the alert '%s'",
+               ok ? "start the notification script, and tries again later, for" : "make the message of", name);
+    // a message that cannot be made will never be: it counts as one whose script failed
+    if(!instance && ok)
         return NULL;
-    }
 
     struct letter *letter = callocz(1, sizeof(*letter));
     letter->instance = instance;
@@ -351,7 +353,7 @@ int32_t nd_alerts_letter_result(void *sent, bool give_up) {
     struct letter *letter = sent;
     int code = 128;
 
-    if(!give_up) {
+    if(!give_up && letter->instance) {
         // the test clock stands still while a script runs
         int wait_ms = 0;
 #ifdef NETDATA_HEALTH_TRACE

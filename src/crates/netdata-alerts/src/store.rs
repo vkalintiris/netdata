@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The database of the alert rules, `alerts.db`: their state and the log of transitions. One commit has both, and comes before
-//! anybody is told. So after a crash nobody is told twice, and nobody waits for an end that was forgotten.
+//! anybody is told. So after a crash no end is forgotten, and only a message that was on its way is sent again. While the disk does
+//! not work, messages go out all the same: a crash then can repeat one, or lose the end of an alert that was raised meanwhile.
 use crate::{
     db::{Db, Mode, Rows, Value},
     definition::Definition,
@@ -9,7 +10,10 @@ use crate::{
     mail::{Mail, Sent},
     transition::{Shown, Transition},
 };
-use netdata_alert_rules::engine::{Alert, Engine, Saved};
+use netdata_alert_rules::{
+    engine::{Alert, Engine, Saved},
+    settings::Level,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -81,6 +85,8 @@ pub(crate) struct Store {
     pub(crate) retention_ms: i64,
     /// The last commit failed, and that was told.
     is_failing: bool,
+    /// How many transitions were dropped meanwhile.
+    lost: usize,
 }
 
 /// After so long the state is stored even if nothing changed: it says when the rules last ran.
@@ -123,6 +129,11 @@ fn json(value: &impl Serialize) -> Value {
 impl Store {
     pub(crate) fn is_open(&self) -> bool {
         self.db.is_some()
+    }
+
+    /// The database has other rule files than those in use, or could have: after a crash they would come back.
+    pub(crate) fn has_old_files(&self) -> bool {
+        !self.has_files && (self.is_open() || self.is_failing)
     }
 
     fn open(&mut self, mode: Mode) -> Result<(), DbResult> {
@@ -243,11 +254,13 @@ impl Store {
         self.waiting.extend(news.transitions.iter().cloned());
         let excess = self.waiting.len().saturating_sub(MOST_WAITING);
         self.waiting.drain(..excess);
+        self.lost += excess;
         self.sent
             .extend(news.sent.drain(..).map(|sent| (time_ms, sent)));
         let excess = self.sent.len().saturating_sub(MOST_WAITING);
         self.sent.drain(..excess);
 
+        let is_due = is_last || (time_ms - self.stored_ms).abs() >= LONGEST_MS;
         let rules = state.engine.save_rules();
         let (mut now, mut changed) = (HashMap::new(), Vec::new());
         for (rule, alert) in state.engine.keyed_alerts(&rules) {
@@ -257,8 +270,9 @@ impl Store {
             };
             let changes = changes(rule, alert, shown);
             now.insert(alert.id, changes);
-            // At the end the values too, for the next message.
-            if is_last || self.alerts.get(&alert.id) != Some(&changes) {
+            // The values too at the end, and of raised alerts each minute: the next message and the dashboard have them.
+            let has_value = is_last || is_due && alert.shown() > Level::Clear;
+            if has_value || self.alerts.get(&alert.id) != Some(&changes) {
                 changed.push(vec![
                     Value::Number(alert.id.into()),
                     Value::Number(rule.cast_signed()),
@@ -281,7 +295,6 @@ impl Store {
         let ended: Rows = ended
             .map(|&alert| vec![Value::Number(alert.into())])
             .collect();
-        let is_due = is_last || (time_ms - self.stored_ms).abs() >= LONGEST_MS;
         let is_same = changed.is_empty() && gone.is_empty() && mails.is_empty() && ended.is_empty();
         let has_news = !is_same || !self.waiting.is_empty() || !self.sent.is_empty();
         if !is_due && !has_news && self.has_files {
@@ -386,7 +399,12 @@ impl Store {
                     self.definitions.retain(|uuid, _| used.contains(uuid));
                 }
                 self.stored_definitions = self.definitions.keys().copied().collect();
-                self.is_failing = false;
+                if std::mem::take(&mut self.is_failing) {
+                    tell_problem(&match std::mem::take(&mut self.lost) {
+                        0 => "alerts.db works again, and has all changes".into(),
+                        lost => format!("alerts.db works again, without {lost} older changes"),
+                    });
+                }
             }
             Err(trouble) => self.trouble(trouble, tell_problem),
         }

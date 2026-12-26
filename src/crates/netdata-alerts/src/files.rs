@@ -18,8 +18,10 @@ pub(crate) const DASHBOARD: &str = "dashboard";
 #[derive(Default)]
 pub(crate) struct Files(BTreeMap<String, Loaded>);
 
+#[derive(Clone)]
 struct Loaded {
     path: PathBuf,
+    /// Unknown for a file of an earlier Agent, and then false.
     is_stock: bool,
     /// The last text without a problem.
     text: String,
@@ -94,13 +96,14 @@ impl Files {
         options: EngineOptions,
     ) -> Vec<String> {
         let (mut found, mut problems) = (BTreeMap::new(), Vec::new());
-        let mut is_complete = true;
+        let (mut is_complete, mut is_user_complete) = (true, true);
         for directory in stock.into_iter().chain([user]) {
             if let Err((path, error)) = find(directory, directory, 1, &mut found)
                 && !(path == directory && error.kind() == io::ErrorKind::NotFound)
             {
                 problems.push(format!("cannot read {}: {error}", path.display()));
                 is_complete = false;
+                is_user_complete = directory != user;
             }
         }
         let mut before = std::mem::take(&mut self.0);
@@ -119,6 +122,14 @@ impl Files {
                 });
             let last = before.remove(&name);
             let is_stock = !path.starts_with(user);
+            // The user can have a file here that hides this one and cannot be seen now.
+            if is_stock
+                && !is_user_complete
+                && let Some(last) = last.as_ref().filter(|last| !last.is_stock)
+            {
+                self.0.insert(name, last.clone());
+                continue;
+            }
             match content {
                 Ok((text, content)) => {
                     let loaded = Loaded {
@@ -323,5 +334,29 @@ mod tests {
         user.write("1/2/3/4/5.yaml", &rule("deep"));
         let problems = files.load(&user.0, None, Default::default());
         assert_eq!((names(&files), problems.len()), (vec!["a"], 1));
+    }
+
+    #[test]
+    fn a_file_of_the_package_does_not_replace_one_that_cannot_be_seen() {
+        let (user, stock) = (Directory::new("unseen"), Directory::new("unseen-stock"));
+        user.write("sub/a.yaml", &rule("user_a"));
+        stock.write("sub/a.yaml", &rule("stock_a"));
+        stock.write("b.yaml", &rule("stock_b"));
+        let mut files = Files::default();
+        files.load(&user.0, Some(&stock.0), Default::default());
+        assert_eq!(names(&files), ["stock_b", "user_a"]);
+        // A file in place of the directory: an error that also root gets.
+        fs::remove_dir_all(&user.0).expect("a directory");
+        fs::write(&user.0, "").expect("a file");
+        stock.write("b.yaml", &rule("stock_new"));
+        let texts = files.texts().map(|(name, text)| (name.into(), text.into()));
+        let mut restored = Files::restore(texts.collect(), Default::default());
+        for (files, b) in [(&mut files, "stock_new"), (&mut restored, "stock_b")] {
+            let problems = files.load(&user.0, Some(&stock.0), Default::default());
+            assert_eq!((names(files), problems.len()), (vec![b, "user_a"], 1));
+        }
+        fs::remove_file(&user.0).expect("a file");
+        files.load(&user.0, Some(&stock.0), Default::default());
+        assert_eq!(names(&files), ["stock_new", "stock_a"]);
     }
 }

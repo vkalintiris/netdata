@@ -8,8 +8,8 @@ This crate runs the alert rules of `alerts.d` in the Agent. They are not the ale
 - What a rule means belongs into [alert-rules](../alert-rules), which MUST NOT know the Agent, a clock or files.
 - `interface.rs` is the border to C; its C side is `src/health/alert-rules.c`. The build makes the C header from it: never
   write or edit the header.
-- `store.rs` keeps the state in `alerts.db`. A change of level MUST be stored before anybody is told. An Agent reads what an
-  older one stored: a new field needs a default.
+- `store.rs` keeps the state in `alerts.db`. A change of level MUST be stored before anybody is told; only when the disk does
+  not work, people are told all the same. An Agent reads what an older one stored: a new field needs a default.
 - `mail.rs` decides what people are told, with `alarm-notify.sh`, the script of the alerts of `health.d`. Users have their own
   copies of it: you MUST NOT change what its arguments mean.
 - Only `entry.rs`, `interface.rs`, `readers.rs`, `log.rs`, `db.rs`, `store.rs` and `cloud.rs` need the Agent. Keep the rest testable

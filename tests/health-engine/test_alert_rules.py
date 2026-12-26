@@ -291,7 +291,7 @@ BEGIN = 1_700_000_000
 
 def restart(rules, root, charts, steps, cuts, text, end):
     """Plays the steps in several runs of the Agent. Each run ends at one of the cuts, in seconds after the begin: with `crash`
-    at once, else as usual. Returns all changes of level, and the messages."""
+    at once, else as usual. Returns all changes of level, and for each run its end and its messages."""
     parts, second = [[]], 0
     for step in steps:
         left = step["n"]
@@ -309,8 +309,8 @@ def restart(rules, root, charts, steps, cuts, text, end):
         last = [{"do": end}] if end == "crash" and number < len(parts) - 1 else []
         trace = rules([*charts, *part, *last], text, start={"at": at, "pause": int(number > 0)}, root=root, pause=2)
         found += list(scenario.records(trace, "alert_rule"))
-        told += steps_told(trace)
         at += sum(step["n"] for step in part)
+        told.append((at, messages(trace)))
     return [{key: value for key, value in record.items() if key != "a"} for record in found], told
 
 
@@ -345,14 +345,19 @@ def test_a_restart_changes_nothing(request, rules, tmp_path, number, end):
     parts, parts_told = restart(rules, tmp_path / "parts", charts, steps, cuts, text, end)
 
     def by_alert(told):
-        """The messages about each alert. After a crash, the last one before it can come again."""
-        found = {}
-        for name, chart_id, *levels in told:
-            one = found.setdefault((name, chart_id), [])
-            if end != "crash" or not one or one[-1] != levels:
-                one.append(levels)
+        """The messages about each alert. Only one that was on its way at a crash comes again, once."""
+        found, before, crashed = {}, {}, 0
+        for ended, part in told:
+            for m in part:
+                id = m["transition_id"]
+                if id in before:
+                    assert end == "crash" and before.pop(id) >= crashed - 2 and m["sent"] <= crashed + 5
+                    continue
+                before[id] = m["sent"]
+                found.setdefault((m["name"], m["chart"]), []).append((m["old_status"], m["status"]))
+            crashed = ended
         return found
-    assert whole_told and by_alert(parts_told) == by_alert(whole_told)
+    assert whole_told[0][1] and by_alert(parts_told) == by_alert(whole_told)
     if end == "crash":
         # The time of the last run and the last values were not stored, so the first run comes a few seconds early.
         def coarse(records):
@@ -401,6 +406,49 @@ def test_a_rule_without_its_file_after_a_restart(rules, tmp_path):
     trace = rules(FULL, "groups: []", start={"at": BEGIN + 120, "pause": 1}, root=tmp_path)
     assert changes(trace) == [("disk_usage", None, "disk.root", "critical", "clear", ", because its rule was changed")]
     assert database(tmp_path, "SELECT COUNT(*) FROM alert") == [(0,)]
+
+
+def test_a_rule_that_was_removed_stays_away(rules, tmp_path):
+    """Also after a crash, and when the files are broken then."""
+    root, high = chart("disk.root", "/"), {"disk.root": 95}
+    rules([root, run(60, {"disk.root": 10})], root=tmp_path)
+    rules([root, run(5, {"disk.root": 10}), {"do": "crash"}], "groups: []", start={"at": BEGIN + 100}, root=tmp_path)
+    assert database(tmp_path, "SELECT name, text FROM file") == [("a.yaml", "groups: []")]
+    trace = rules([root, run(120, high)], "groups: [", start={"at": BEGIN + 200}, root=tmp_path)
+    assert "still in use" in problems(trace)[1] and changes(trace) == []
+
+
+def test_a_rule_that_was_removed_while_the_disk_does_not_work(rules, tmp_path):
+    root, blocked = chart("disk.root", "/"), tmp_path / "cache/alerts.db-shm"
+    rules([root, run(60, {"disk.root": 10})], root=tmp_path)
+    blocked.mkdir()
+    works = {"do": "file", "in": "cache", "name": blocked.name}
+    trace = rules([root, run(60, {"disk.root": 10}), works, run(20, {"disk.root": 10}), {"do": "crash"}], "groups: []",
+                  start={"at": BEGIN + 100}, root=tmp_path)
+    assert len(problems(trace)) == 2 and problems(trace)[1] == "alerts.db works again, and has all changes"
+    assert database(tmp_path, "SELECT name, text FROM file") == [("a.yaml", "groups: []")]
+
+
+@pytest.mark.parametrize("value, told", [(95, [("CLEAR", "CRITICAL")]), (10, [])])
+def test_a_crash_while_the_disk_does_not_work(rules, tmp_path, value, told):
+    """The guide says so: a message can come again, or that of the end is missing. Without it nobody would hear of the alert at all."""
+    root, blocked = chart("disk.root", "/"), tmp_path / "cache/alerts.db-shm"
+    rules([root, run(80, {"disk.root": 10})], root=tmp_path)
+    blocked.mkdir()
+    trace = rules([root, run(80, {"disk.root": 95}), {"do": "crash"}], start={"at": BEGIN + 1000}, root=tmp_path)
+    assert [(m["old_status"], m["status"]) for m in messages(trace)] == [("CLEAR", "CRITICAL")]
+    blocked.rmdir()
+    trace = rules([root, run(80, {"disk.root": value})], start={"at": BEGIN + 2000}, root=tmp_path)
+    assert [(m["old_status"], m["status"]) for m in messages(trace)] == told
+
+
+def test_the_value_of_a_raised_alert_is_stored(rules, tmp_path):
+    rules([chart("disk.root", "/"), chart("disk.data", "/data"), run(80, {"disk.root": 91, "disk.data": 5}),
+           run(130, {"disk.root": 97, "disk.data": 6}), {"do": "crash"}], root=tmp_path)
+    stored = [json.loads(state)["alert"] for state, in database(tmp_path, "SELECT state FROM alert ORDER BY id")]
+    assert sorted((one["level"], one["value"]) for one in stored) == [("Clear", "5"), ("Critical", "97")]
+    raised, = [one for one in stored if one["level"] == "Critical"]
+    assert raised["value_ms"] >= (BEGIN + 210 - 70) * 1000
 
 
 def test_a_damaged_database(rules, tmp_path):

@@ -45,8 +45,8 @@ const LAST_MESSAGES: Duration = Duration::from_secs(1);
 /// How long the trial of a change may take, and twice that when its last query is slow. Meanwhile, other requests on the same
 /// thread of the web server wait.
 const TRIAL_TIME: Duration = Duration::from_secs(5);
-/// The exit code of a script that could not be started, as for the alerts of `health.d`.
-const NOT_STARTED: i32 = 128;
+/// When there are no rules and the disk does not work: how long until the files are stored again.
+const SAVE_AGAIN_MS: i64 = 10_000;
 
 static ALERTS: Mutex<Option<Alerts>> = Mutex::new(None);
 
@@ -291,7 +291,8 @@ pub(crate) fn stop(time_ms: i64) {
         }
         readers::clear();
         end_readers();
-        if alerts.store.is_open() || alerts.engine.next_run_ms(time_ms).is_some() {
+        let has_rules = alerts.engine.next_run_ms(time_ms).is_some();
+        if alerts.store.is_open() || alerts.store.has_old_files() || has_rules {
             alerts.save(time_ms, &mut News::default(), true);
         }
     });
@@ -441,8 +442,15 @@ impl Alerts {
         }
         // Without a rule nothing is stored, but alerts that Cloud knows have to end.
         if next.is_none() && !self.mails.is_busy() && is_listed {
+            if self.store.has_old_files() {
+                self.save(time_ms, &mut news, false);
+            }
             self.update_cloud(time_ms, nodes, Some(&news.transitions));
-            return self.cloud.next_ms(time_ms);
+            let again = self
+                .store
+                .has_old_files()
+                .then_some(time_ms + SAVE_AGAIN_MS);
+            return self.cloud.next_ms(time_ms).into_iter().chain(again).min();
         }
         self.save(time_ms, &mut news, false);
         if is_due {
@@ -458,10 +466,11 @@ impl Alerts {
         if self.mails.is_busy() {
             let raised = self.raised();
             let default_recipient = self.default_recipient.clone();
-            self.mails.send(&Script {
+            let script = Script {
                 raised,
                 default_recipient,
-            });
+            };
+            self.mails.send(time_ms, &script);
         }
         // Messages on their way, and silenced ones, are looked at each second.
         let soon = (self.mails.is_busy() || !is_listed).then_some(time_ms + 1000);
@@ -732,7 +741,12 @@ impl Post for Script {
         unsafe { c::nd_alerts_is_silenced(&for_c(transition)) }
     }
 
-    fn send(&self, transition: &Transition, before: &Told, to: &[Option<String>]) -> Letter {
+    fn send(
+        &self,
+        transition: &Transition,
+        before: &Told,
+        to: &[Option<String>],
+    ) -> Option<Letter> {
         let (place, origin) = (&transition.place, &transition.origin);
         let others = |level: Level| {
             let others = self.raised.iter().filter(move |one| {
@@ -778,13 +792,11 @@ impl Post for Script {
             other_criticals: c::Bytes::of(&texts.1),
         };
         // SAFETY: all texts live until the call returns.
-        Letter(unsafe { c::nd_alerts_send(&letter) })
+        let sent = unsafe { c::nd_alerts_send(&letter) };
+        (!sent.is_null()).then_some(Letter(sent))
     }
 
     fn result(letter: &mut Letter) -> Option<i32> {
-        if letter.0.is_null() {
-            return Some(NOT_STARTED);
-        }
         // SAFETY: it is not used again after a result.
         let code = unsafe { c::nd_alerts_letter_result(letter.0, false) };
         (code >= 0).then(|| {
