@@ -6,7 +6,11 @@ use crate::{
     Agent, Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadCause, ReadGroup, Resolution,
     Sample, Series, SeriesRequest, Stop,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    iter,
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 /// The second 0 of the data.
 pub(crate) const BASE: i64 = 1_700_002_800;
@@ -886,6 +890,54 @@ pub(super) fn a_replay_goes_on_after_a_hole(agent: Agent) {
             );
             let again = seconds.map(|_| one(cursor.replay_next(until, &stop)));
             assert_eq!(again, read, "pin_window {pin_window}");
+        }
+    }
+}
+
+pub(super) fn a_hole_ends_a_value_also_when_the_read_ends_inside(agent: Agent) {
+    step(Step::AddSamples);
+    for (first, hole) in [(1, 41), (60, 91), (101, 141), (151, 191)] {
+        ends_in_a_hole(agent, first..hole, hole - 1, None);
+        for last in [hole, hole + 4, hole + 8] {
+            ends_in_a_hole(agent, first..hole, last, Some(hole));
+        }
+    }
+    // Nothing comes after the second 200, so no hole begins there.
+    ends_in_a_hole(agent, 200..201, 230, None);
+}
+
+/// Reads `holes_gauge` from the start of `values` to `last`, forward and again. After its values comes the hole, if any.
+#[track_caller]
+fn ends_in_a_hole(agent: Agent, values: Range<i64>, last: i64, hole: Option<i64>) {
+    let (first, stop) = (values.start, Stop::never());
+    let values = values.map(|second| (ms(second), true));
+    let hole = hole.map(|second| (ms(second), false));
+    let expected: Vec<_> = values.chain(hole).collect();
+    let series = open(agent, "holes_gauge", first, last);
+    for pin_window in [true, false] {
+        let options = CursorOptions {
+            start_ms: ms(first),
+            end_ms: ms(last),
+            pin_window,
+            absolute: false,
+        };
+        let mut cursor = series.cursor(&ReadGroup::new(agent), options);
+        let next = || one(cursor.next(ms(last), &stop));
+        let found = iter::from_fn(next).map(|(time, value)| (time, value.is_some()));
+        assert_eq!(
+            found.collect::<Vec<_>>(),
+            expected,
+            "from {first} to {last}"
+        );
+        for from in [0, expected.len() - 1] {
+            cursor.replay(expected[from].0, &stop).expect("a replay");
+            let next = || one(cursor.replay_next(ms(last), &stop));
+            let found = iter::from_fn(next).map(|(time, value)| (time, value.is_some()));
+            assert_eq!(
+                found.collect::<Vec<_>>(),
+                expected[from..],
+                "again to {last}"
+            );
         }
     }
 }

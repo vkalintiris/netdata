@@ -340,10 +340,10 @@ impl Reader {
         &stored.tiers[self.tier as usize]
     }
 
+    /// It can start after the end of the reader, which then ends in a hole.
     fn page_from(&self, stored: &Stored, time: i64) -> Option<usize> {
-        let pages = self.pages(stored);
-        let at = pages.iter().position(|page| page.last() >= time)?;
-        (pages[at].first <= self.last).then_some(at)
+        let mut pages = self.pages(stored).iter();
+        pages.position(|page| page.last() >= time)
     }
 
     fn place(&self, stored: &Stored, time: i64) -> Place {

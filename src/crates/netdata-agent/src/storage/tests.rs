@@ -1416,7 +1416,7 @@ fn entries(
             let end = page.first - 1;
             let cadence = i64::from(page.cadence);
             let length = page.first - covered;
-            if page.first <= span.last + i64::from(span.boundary) && length >= cadence {
+            if length >= cadence {
                 let time = (covered + length % cadence).max(first).max(from);
                 if time <= end.min(span.last) {
                     let what = What::Hole(end.min(span.last));

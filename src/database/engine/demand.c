@@ -565,15 +565,16 @@ static bool failed_journal(struct rrdengine_instance *ctx, time_t minimum, time_
     return failed;
 }
 
-// With `checked`, an earlier search has found no error in the journals up to the end of the reader's range.
+// With `checked`, an error in a journal that cannot have a better page does not matter.
 static bool select_stored(RRDENG_READER *reader, time_t minimum, DEMAND_CANDIDATE *candidate, bool checked,
                           CADENCE_CHECK *check, const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     if(!cache_candidate(reader, open_cache, false, minimum, candidate, check, error, operation))
         return false;
     if(check && check->mismatch) return true;
-    if(failed_journal(reader_context(reader), minimum, reader->last, error)) return false;
+    time_t end = checked && candidate->first ? MAX(minimum, candidate->first) : reader->last;
+    if(failed_journal(reader_context(reader), minimum, end, error)) return false;
     NJFV2IDX_FIND_STATE state = {
-        .ctx = reader_context(reader), .wanted_start_time_s = minimum, .wanted_end_time_s = reader->last, .checked = true,
+        .ctx = reader_context(reader), .wanted_start_time_s = minimum, .wanted_end_time_s = end, .checked = true,
     };
     struct rrdengine_datafile *file;
     while((file = njfv2idx_find_and_acquire_j2_header(&state))) {
@@ -588,8 +589,8 @@ static bool select_stored(RRDENG_READER *reader, time_t minimum, DEMAND_CANDIDAT
             return false;
         }
         if(check && check->mismatch) break;
-        // A journal that starts later cannot have a better page than one that covers the position.
-        if(checked && candidate->first && candidate->first <= minimum) state.wanted_end_time_s = minimum;
+        // A journal that starts after the best page cannot have a better one.
+        if(checked && candidate->first) state.wanted_end_time_s = MAX(minimum, candidate->first);
     }
     if(state.failed) {
         *error = state.error;
@@ -714,6 +715,27 @@ static RRDENG_DEMAND_STATUS publish_ring_page(RRDENG_READER *reader, time_t mini
     return RRDENG_DEMAND_READY;
 }
 
+// The range has no more pages. When the metric goes on after it, the range ends in a gap, whose cadence and place are known
+// only from the next page. An error out there does not concern the caller.
+static RRDENG_DEMAND_STATUS gap_at_end(RRDENG_READER *reader, time_t minimum, const RRDENG_READ_OPERATION *operation,
+                                       RRDENG_DEMAND_PAGE *out) {
+    const time_t last = reader->last;
+    if(last >= reader->promise->last) return RRDENG_DEMAND_END;
+    DEMAND_CANDIDATE next = {0};
+    RRDENG_READ_ERROR ignored = {0};
+    reader->last = reader->promise->last;
+    bool found = cache_candidate(reader, main_cache, true, minimum, &next, NULL, &ignored, operation) &&
+                 select_stored(reader, minimum, &next, true, NULL, operation, &ignored) && next.first > last;
+    reader->last = last;
+    if(found)
+        *out = (RRDENG_DEMAND_PAGE){
+            .first = minimum, .last = next.first - 1,
+            .cadence = next.cadence || next.first != next.last ? next.cadence : singleton_cadence(reader),
+        };
+    candidate_release(&next);
+    return found ? RRDENG_DEMAND_GAP : RRDENG_DEMAND_END;
+}
+
 static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *out,
                        RRDENG_READ_ERROR *error) {
@@ -743,7 +765,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum,
         error->code = rrdeng_read_promise_valid(reader->promise) ? RRDENG_READ_CANCELLED : RRDENG_READ_EXPIRED;
         goto failed;
     }
-    if(!candidate.first) return RRDENG_DEMAND_END;
+    if(!candidate.first) return gap_at_end(reader, minimum, operation, out);
     if(reader->promise->check_cadence && candidate.cadence != reader->promise->cadence) {
         candidate_release(&candidate);
         error->code = RRDENG_READ_EXPIRED;

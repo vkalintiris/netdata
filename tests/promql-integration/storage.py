@@ -128,6 +128,7 @@ AGENT_CASES = {
     "a_window_holds_its_pages",
     "a_window_holds_the_pages_of_its_ends",
     "a_replay_goes_on_after_a_hole",
+    "a_hole_ends_a_value_also_when_the_read_ends_inside",
     "an_empty_slot_ends_what_is_read_at_once",
     "a_replay_goes_over_the_end_of_a_coarse_slot",
     "a_counter_goes_over_three_tiers",

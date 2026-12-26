@@ -145,7 +145,7 @@ in use: a metric measured in KiB remains in KiB. This can differ from evaluating
 The live adapter currently supplies floating-point samples; the standalone engine's histogram language support
 does not add native histogram storage to Netdata.
 
-A stored empty slot or a missing collection interval supplies a PromQL stale marker. At that point an instant selector stops carrying the prior value forward. Consecutive samples may lie on different storage pages. The interval between consecutive samples follows the ordinary lookback rule. After an outage between pages, the preceding value expires at the first missing tick on the resumed cadence, just as it does for an empty slot. Range functions skip stale slots and omit a series when the window has no usable samples.
+A stored empty slot or a missing collection interval supplies a PromQL stale marker. At that point an instant selector stops carrying the prior value forward. Consecutive samples may lie on different storage pages. The interval between consecutive samples follows the ordinary lookback rule. After an outage between pages, the preceding value expires at the first missing tick on the resumed cadence, just as it does for an empty slot. This is also so when the query ends inside the outage, if a later sample is stored in the same tier. Range functions skip stale slots and omit a series when the window has no usable samples.
 
 For eligible range queries, Netdata automatically uses the coarsest available tier that satisfies the
 requested step and the selector lookback or function window. This can include hourly data. Netdata uses
