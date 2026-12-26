@@ -659,8 +659,8 @@ impl FacetRuntime {
             (sidecar_deletes, persist_snapshot, stored_values_are_wrong)
         };
 
-        if stored_values_are_wrong {
-            self.remove_stored_state()?;
+        if stored_values_are_wrong && let Err(err) = self.remove_stored_state() {
+            tracing::warn!("{err:#}");
         }
         for path in sidecar_deletes {
             before_facet_disk_write_for_test(&path);
@@ -902,7 +902,7 @@ impl FacetRuntime {
         self.write_snapshot(snapshot).map(|_| ())
     }
 
-    /// Returns whether it stored the snapshot.
+    /// Returns whether the snapshot is stored.
     fn write_snapshot(&self, snapshot: Option<FacetPersistSnapshot>) -> Result<bool> {
         let Some(snapshot) = snapshot else {
             return Ok(false);
@@ -917,7 +917,11 @@ impl FacetRuntime {
                 .state
                 .lock()
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
-            if !state.dirty || state.dirty_generation != snapshot.generation {
+            if !state.dirty {
+                // Another thread stored the same state.
+                return Ok(true);
+            }
+            if state.dirty_generation != snapshot.generation {
                 return Ok(false);
             }
         }
