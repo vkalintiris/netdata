@@ -83,6 +83,14 @@ func (r *runner) query(ctx context.Context, text string, at time.Time) (promql.V
 	return rules.EngineQueryFunc(promql.NewEngine(promql.EngineOpts{MaxSamples: 50000000, Timeout: time.Minute, Parser: r.parser}), r.data)(ctx, text, at)
 }
 
+// level is how Netdata shows an alert that fires.
+func level(alert *rules.Alert) string {
+	if alert.Labels.Get("severity") == "critical" {
+		return "critical"
+	}
+	return "warning"
+}
+
 // notify tells each change once, as Netdata does. Prometheus sends the same state again and again. An alert that was raised at
 // another time is another one.
 func (r *runner) notify(_ context.Context, _ string, alerts ...*rules.Alert) {
@@ -90,7 +98,7 @@ func (r *runner) notify(_ context.Context, _ string, alerts ...*rules.Alert) {
 		key, to := alert.Labels.String(), "clear"
 		told, known := r.told[key]
 		if alert.ResolvedAt.IsZero() {
-			to = "warning"
+			to = level(alert)
 			if known && told.Equal(alert.FiredAt) {
 				continue
 			}
@@ -182,13 +190,13 @@ func (r *runner) run(at int64) any {
 		}
 		for _, rule := range group.AlertingRules() {
 			for _, alert := range rule.ActiveAlerts() {
-				level := "warning"
+				shown := level(alert)
 				if alert.State == rules.StatePending {
-					level = "clear"
+					shown = "clear"
 				}
 				alerts = append(alerts, map[string]any{
 					"labels": alert.Labels.Map(), "annotations": alert.Annotations.Map(),
-					"value": strconv.FormatFloat(alert.Value, 'g', -1, 64), "level": level,
+					"value": strconv.FormatFloat(alert.Value, 'g', -1, 64), "level": shown,
 					"since": milliseconds(alert.ActiveAt), "raised": milliseconds(alert.FiredAt), "calm_since": milliseconds(alert.KeepFiringSince),
 				})
 			}

@@ -203,13 +203,21 @@ impl Override {
         self.alert == alert && self.labels.iter().all(has)
     }
 
-    /// Whether this one is for all alerts that the other is for.
-    pub fn covers(&self, other: &Self) -> bool {
-        self.alert == other.alert && self.labels.iter().all(|label| other.labels.contains(label))
+    /// Whether it is for all alerts with the name.
+    pub fn is_general(&self) -> bool {
+        self.labels.is_empty()
     }
 
-    pub fn apply(&self, rule: &Rule) -> Result<Settings, String> {
-        let settings = &rule.settings;
+    /// Whether the other one, later in a file, is never used because of this one. A general one hides only general ones: that
+    /// for some labels comes on top of it.
+    pub fn hides(&self, other: &Self) -> bool {
+        self.alert == other.alert
+            && self.is_general() == other.is_general()
+            && self.labels.iter().all(|label| other.labels.contains(label))
+    }
+
+    /// The settings of an alert of the rule with this change on top.
+    pub fn apply(&self, rule: &Rule, settings: &Settings) -> Result<Settings, String> {
         let mut changed = settings.clone();
         for (index, level) in self.levels.iter().enumerate() {
             match level {
@@ -260,24 +268,43 @@ fn change_limit(limit: Option<&Limit>, change: &LimitChange) -> Result<Limit, St
     })
 }
 
-/// The settings of one alert: those of the rule with the first override that is for it. One that does not fit is passed over,
-/// and the text says why.
+/// The settings of one alert: those of the rule, then the first general override, then the first one that is for the labels
+/// of the alert. One that does not fit is passed over, and the text says why.
 pub fn effective<'a>(
     rule: &'a Rule,
     overrides: &[Override],
     labels: &Labels,
 ) -> (Cow<'a, Settings>, Option<String>) {
+    let (settings, problem) = general(rule, overrides);
+    let own = overrides
+        .iter()
+        .filter(|change| !change.is_general() && change.is_for(&rule.name, labels));
+    let (settings, other) = with_first(rule, settings, own);
+    (settings, problem.or(other))
+}
+
+/// The settings that all alerts of the rule start from.
+pub fn general<'a>(rule: &'a Rule, overrides: &[Override]) -> (Cow<'a, Settings>, Option<String>) {
+    let general = overrides
+        .iter()
+        .filter(|change| change.is_general() && change.alert == rule.name);
+    with_first(rule, Cow::Borrowed(&rule.settings), general)
+}
+
+/// With the first change that fits.
+fn with_first<'a, 'b>(
+    rule: &Rule,
+    settings: Cow<'a, Settings>,
+    changes: impl Iterator<Item = &'b Override>,
+) -> (Cow<'a, Settings>, Option<String>) {
     let mut problem = None;
-    for change in overrides {
-        if !change.is_for(&rule.name, labels) {
-            continue;
-        }
-        match change.apply(rule) {
-            Ok(settings) => return (Cow::Owned(settings), problem),
+    for change in changes {
+        match change.apply(rule, &settings) {
+            Ok(changed) => return (Cow::Owned(changed), problem),
             Err(error) => {
                 problem.get_or_insert(format!("an override of the alert is not used: {error}"));
             }
         }
     }
-    (Cow::Borrowed(&rule.settings), problem)
+    (settings, problem)
 }

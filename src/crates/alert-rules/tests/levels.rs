@@ -64,7 +64,7 @@ struct Story {
 fn engine(rules: &str, saved: Saved) -> Result<Engine, String> {
     let file = file::parse(&text(rules), Default::default())
         .map_err(|problems| format!("{problems:?}"))?;
-    Engine::new(vec![("f".into(), file)], 60_000, saved)
+    Ok(Engine::new(vec![("f".into(), file)], 60_000, saved))
 }
 
 impl Story {
@@ -455,7 +455,7 @@ fn an_alert_that_another_rule_still_has_raised_does_not_end() {
             let file = file::parse(&text(rule), Default::default()).expect("correct rules");
             (name.to_string(), file)
         };
-        Engine::new(files.iter().map(read).collect(), 60_000, saved).expect("an engine")
+        Engine::new(files.iter().map(read).collect(), 60_000, saved)
     };
     let mut world = World::default();
     world.rows.insert("used > 5", vec![("/", 9.0)]);
@@ -528,7 +528,7 @@ fn an_ordinary_alert_in_a_renamed_group_is_not_told_again() {
     let run = |group: &str, saved: Saved, time_ms: i64| {
         let text = text(rule).replace("name: g", &format!("name: {group}"));
         let file = file::parse(&text, Default::default()).expect("correct rules");
-        let mut engine = Engine::new(vec![("f".into(), file)], 60_000, saved).expect("an engine");
+        let mut engine = Engine::new(vec![("f".into(), file)], 60_000, saved);
         let mut world = World::default();
         world.rows.insert("used > 5", vec![("/", 9.0)]);
         let messages = engine.run(time_ms, &world);
@@ -765,7 +765,40 @@ overrides:
 }
 
 #[test]
-fn an_override_that_makes_no_sense_is_refused() {
+fn an_override_for_labels_comes_on_top_of_the_general_one() {
+    let changes = "
+overrides:
+  - {alert: disk, labels: {disk: /data}, warning: {above: 95, clear: 92}}
+  - {alert: disk, for: 5m, notify: me}
+";
+    let mut story = Story::new(&(RULE.to_owned() + changes));
+    story
+        .world
+        .rows
+        .insert("used", vec![("/", 93.0), ("/data", 96.0)]);
+    let messages = story.go(10 * MINUTE);
+    let told = messages.iter().map(|message| {
+        let disk = &*message.labels[1].1;
+        (message.time_ms / 1000, disk, message.notify.as_deref())
+    });
+    let me = Some("me");
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [(300, "/", me), (300, "/data", me)]
+    );
+    // 94 is well for the other limit only.
+    story.world.rows.insert("used", vec![("/data", 94.0)]);
+    let change = "overrides: [{alert: disk, labels: {disk: /data}, warning: {above: 95, clear: 92}}, {alert: disk, for: 5m}]\n";
+    let mut story = Story::new(&(RULE.to_owned() + change));
+    story
+        .world
+        .rows
+        .insert("used", vec![("/", 94.0), ("/data", 94.0)]);
+    assert_eq!(story.go(10 * MINUTE).len(), 1);
+}
+
+#[test]
+fn an_override_that_makes_no_sense_is_reported() {
     for (change, why) in [
         // The clear value of the rule stays, and 70 is below it.
         (
@@ -782,10 +815,12 @@ fn an_override_that_makes_no_sense_is_refused() {
             "the level would end while it is raised",
         ),
     ] {
-        let error = engine(&format!("{RULE}overrides: [{change}]\n"), Saved::default())
-            .err()
-            .expect("an error");
-        assert!(error.contains(why), "{error}");
+        let mut story = Story::raised(&format!("{RULE}overrides: [{change}]\n"));
+        let problems = story.engine.override_problems();
+        assert!(problems[0].contains(why), "{problems:?}");
+        assert_eq!(story.for_seconds(MINUTE, 91.0), []);
+        let error = story.engine.alerts().next().expect("a rule").2;
+        assert!(error.expect("an error").contains(why));
     }
 }
 
@@ -873,10 +908,13 @@ fn problems_of_a_file_have_their_place() {
 overrides:
   - {alert: disk, notify: me}
   - {alert: disk, labels: {disk: /}, enabled: false}
+  - {alert: disk, for: 1m}
+  - {alert: disk, labels: {disk: /, node: a}, for: 1m}
 ";
+    let never = "this override is never used: one before it is for the same alerts";
     assert_eq!(
         problems(overrides),
-        ["7:5: this override is never used: one before it is for the same alerts"]
+        [format!("8:5: {never}"), format!("9:5: {never}")]
     );
 }
 
@@ -935,16 +973,16 @@ fn a_filter_reads_as_missing_data() {
         no_data: clear
 overrides: [{alert: disk, no_data: keep}]
 ";
-    let error = engine(rule, Saved::default()).err().expect("an error");
-    assert!(error.contains("reads as missing data"));
+    let problems = Story::new(rule).engine.override_problems();
+    assert!(problems[0].contains("reads as missing data"));
 }
 
 #[test]
 fn an_override_of_nothing_stops_nothing() {
     let story = Story::raised(&(RULE.to_owned() + "overrides: [{alert: disc, notify: me}]\n"));
     assert_eq!(
-        story.engine.overrides_of_nothing().collect::<Vec<_>>(),
-        ["disc"]
+        story.engine.override_problems(),
+        ["the override of disc: there is no such alert"]
     );
 }
 
@@ -972,14 +1010,11 @@ fn an_override_can_be_for_one_of_two_rules_with_a_name() {
     let change = |labels: &str| {
         let change =
             format!("overrides: [{{alert: disk, {labels} warning: {{above: 95, clear: 92}}}}]\n");
-        engine(&(RULE.to_owned() + other + &change), Saved::default()).err()
+        let story = Story::new(&(RULE.to_owned() + other + &change));
+        story.engine.override_problems()
     };
-    assert_eq!(change("labels: {disk: /},"), None);
-    assert!(
-        change("")
-            .expect("an error")
-            .contains("its condition is in")
-    );
+    assert_eq!(change("labels: {disk: /},"), [""; 0]);
+    assert!(change("")[0].contains("its condition is in"));
     // The rule that it does not fit goes on without it, and says so.
     let change = "overrides: [{alert: disk, labels: {disk: /}, warning: {above: 95, clear: 92}}]\n";
     let mut story = Story::new(&(RULE.to_owned() + other + change));
@@ -1097,8 +1132,7 @@ fn a_rule_is_found_again_by_its_query() {
         vec![("f2".into(), file.expect("a correct file"))],
         60_000,
         story.engine.save(),
-    )
-    .expect("correct rules");
+    );
     assert_eq!(story.for_seconds(MINUTE, 85.0), []);
     assert_eq!(story.level(), Warning);
 }
@@ -1121,8 +1155,7 @@ fn a_limit_counts_what_is_raised() {
     let text = text(RULE).replace("interval: 30s", "interval: 30s\n    limit: 1");
     let file = file::parse(&text, Default::default()).expect("a correct file");
     let mut story = Story::new(RULE);
-    story.engine =
-        Engine::new(vec![("f".into(), file)], 60_000, Saved::default()).expect("correct rules");
+    story.engine = Engine::new(vec![("f".into(), file)], 60_000, Saved::default());
     let mut go = |disks: &[(&'static str, f64)]| {
         story.world.rows.insert("used", disks.to_vec());
         let told = story.go(2 * MINUTE);
@@ -1152,8 +1185,7 @@ fn too_many_alerts_of_an_ordinary_rule_end() {
     let text = text(rule).replace("interval: 30s", "interval: 30s\n    limit: 1");
     let file = file::parse(&text, Default::default()).expect("a correct file");
     let mut story = Story::new(rule);
-    story.engine =
-        Engine::new(vec![("f".into(), file)], 60_000, Saved::default()).expect("correct rules");
+    story.engine = Engine::new(vec![("f".into(), file)], 60_000, Saved::default());
     story.world.rows.insert("used > 90", vec![("/", 91.0)]);
     assert_eq!(story.go(30).len(), 1);
     let both = vec![("/", 91.0), ("/a", 91.0)];
@@ -1161,4 +1193,61 @@ fn too_many_alerts_of_an_ordinary_rule_end() {
     let messages = story.go(MINUTE);
     assert_eq!(messages.len(), 1);
     assert_eq!((messages[0].to, messages[0].reason), (Clear, Reason::Limit));
+}
+
+#[test]
+fn the_label_severity_says_how_bad_an_ordinary_alert_is() {
+    let rule = "
+      - alert: down
+        expr: used
+        for: 1m
+        labels: {severity: critical}
+";
+    let mut story = Story::new(rule);
+    assert_eq!(
+        story.for_seconds(3 * MINUTE, 1.0),
+        [(60, Clear, Critical, Reason::Value)]
+    );
+    assert_eq!(
+        story.for_seconds(MINUTE, None),
+        [(180, Critical, Clear, Reason::Value)]
+    );
+}
+
+#[test]
+fn each_alert_has_a_number_of_its_own() {
+    let mut story = Story::raised(RULE);
+    let first = story.alert().id;
+    story.change(&RULE.replace("for: 1m", "for: 2m"));
+    assert_eq!(story.alert().id, first);
+    story
+        .world
+        .rows
+        .insert("used", vec![("/", 91.0), ("/a", 91.0)]);
+    let messages = story.go(5 * MINUTE);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].alert, first + 1);
+    // What ended does not give its number to the next one.
+    story.change("\n      - alert: other\n        expr: used\n");
+    story.go(MINUTE);
+    let numbers = story
+        .engine
+        .alerts()
+        .flat_map(|(_, alerts, _)| alerts.values().map(|alert| alert.id));
+    assert_eq!(numbers.collect::<Vec<_>>(), [first + 2, first + 3]);
+}
+
+#[test]
+fn the_engine_knows_when_it_has_something_to_do() {
+    let mut story = Story::new(&(RULE.to_owned() + "        every: 20s\n"));
+    assert_eq!(story.engine.next_run_ms(1_000), Some(1_000));
+    story.engine.run(1_000, &story.world);
+    assert_eq!(story.engine.next_run_ms(1_000), Some(20_000));
+    story.engine.run(20_000, &story.world);
+    assert_eq!(story.engine.next_run_ms(20_000), Some(30_000));
+    assert_eq!(story.engine.next_run_ms(35_000), Some(35_000));
+    // The clock was set back.
+    assert_eq!(story.engine.next_run_ms(5_000), Some(5_000));
+    let nothing = Engine::new(Vec::new(), 60_000, story.engine.save());
+    assert_eq!(nothing.next_run_ms(35_000), None);
 }

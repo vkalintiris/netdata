@@ -82,10 +82,15 @@ impl Query {
             })
     }
 
-    /// A single number is a row without labels, as in Prometheus.
-    pub fn rows(&self, provider: &impl Provider, time_ms: i64) -> Result<Vec<Row>, String> {
+    /// A single number is a row without labels, as in Prometheus. `control` can end it early, with an error.
+    pub fn rows(
+        &self,
+        provider: &impl Provider,
+        time_ms: i64,
+        control: &Control,
+    ) -> Result<Vec<Row>, String> {
         let time = QueryTime::Instant(Timestamp::from_unix_milliseconds(time_ms));
-        let answer = self.compiled.evaluate(provider, time, &Control::default());
+        let answer = self.compiled.evaluate(provider, time, control);
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         Ok(match answer.map_err(|error| error.to_string())?.value {
             Value::Scalar(point) => vec![Row {

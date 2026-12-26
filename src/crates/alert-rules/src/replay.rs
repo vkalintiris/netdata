@@ -109,15 +109,14 @@ fn read(files: &[(String, String)], saved: Saved) -> Result<Engine, String> {
             file::parse(text, EngineOptions::default()).map_err(problems)?,
         ));
     }
-    Engine::new(read, DEFAULT_INTERVAL_MS, saved)
+    Ok(Engine::new(read, DEFAULT_INTERVAL_MS, saved))
 }
 
 impl Replay {
     fn load(&mut self, saved: Saved) -> Value {
         match read(&self.files, saved) {
             Ok(engine) => {
-                let unused: Vec<_> = engine.overrides_of_nothing().collect();
-                let answer = json!({ "overrides_of_nothing": unused });
+                let answer = json!({ "override_problems": engine.override_problems() });
                 self.engine = Some(engine);
                 answer
             }
@@ -328,7 +327,7 @@ impl Data for World {
             return Err("the query failed".into());
         }
         match self.tables.get(&query.text) {
-            None if self.tables.is_empty() => query.rows(self, time_ms),
+            None if self.tables.is_empty() => query.rows(self, time_ms, &Control::default()),
             None => Err("the script has no answer for this query".into()),
             Some(table) => table
                 .get(&time_ms)

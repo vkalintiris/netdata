@@ -6,11 +6,12 @@
 use crate::{
     file::{File, Rule},
     query::{DIMENSION, Labels, Query, Row},
-    settings::{Level, Limit, NoData, Override, RAISED, Settings, effective},
+    settings::{Level, Limit, NoData, Override, RAISED, Settings, effective, general},
     template::{Context, Template},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use twox_hash::XxHash64;
 
 /// Where the rows come from.
 pub trait Data {
@@ -25,13 +26,16 @@ pub trait Data {
 /// as if nothing had happened.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Alert {
+    /// Of all alerts that this engine and those before it had, only this one has it.
+    pub id: u32,
     /// With `alertname`.
     pub labels: Labels,
     pub annotations: Labels,
     /// The last one that there was. None before the first.
     #[serde(with = "value_as_text")]
     pub value: Option<f64>,
-    /// What the values say, without `no_data`. An ordinary rule knows only clear and warning, and calls the second firing.
+    /// What the values say, without `no_data`. An ordinary rule only knows whether it fires; that is critical when the alert
+    /// has the label `severity: critical`, else warning.
     pub level: Level,
     /// The level of `no_data`, while data is missing.
     pub no_data_level: Level,
@@ -64,11 +68,24 @@ mod value_as_text {
     }
 }
 
-/// What the level of an alert was decided with. When it changes, the level is decided again.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+/// What the level of an alert was decided with, as hashes of the texts. When it changes, the level is decided again.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 struct Basis {
-    query: String,
-    limits: Vec<String>,
+    query: u64,
+    limits: u64,
+}
+
+impl Basis {
+    fn new(rule: &Rule, settings: &Settings) -> Self {
+        let text = |limit: &Option<Limit>| limit.as_ref().map(Limit::to_string).unwrap_or_default();
+        let when = rule.when.as_ref().map(|when| &*when.text);
+        let [warning, critical] = settings.limits.each_ref().map(text);
+        let limits = [&*warning, &*critical, when.unwrap_or_default()].join("\0");
+        Self {
+            query: XxHash64::oneshot(0, rule.query.text.as_bytes()),
+            limits: XxHash64::oneshot(0, limits.as_bytes()),
+        }
+    }
 }
 
 impl Alert {
@@ -97,12 +114,16 @@ pub enum Reason {
 /// What a person is told: the level of an alert changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
+    /// The number of the alert.
+    pub alert: u32,
     pub time_ms: i64,
     pub labels: Labels,
     pub annotations: Labels,
     pub value: Option<f64>,
     pub from: Level,
     pub to: Level,
+    /// When the alert was last raised from clear.
+    pub raised_ms: Option<i64>,
     pub reason: Reason,
     pub notify: Option<String>,
     /// False for an end that only the log and the dashboard tell.
@@ -132,6 +153,16 @@ pub struct Engine {
     overrides: Vec<Override>,
     /// Rules that are gone, with their raised alerts. The next run tells that these end.
     gone: Vec<SavedRule>,
+    next_id: u32,
+}
+
+/// One run of the engine.
+struct Pass<'a, D> {
+    time_ms: i64,
+    data: &'a D,
+    overrides: &'a [Override],
+    next_id: &'a mut u32,
+    messages: Vec<Message>,
 }
 
 /// The state of all rules, to go on after a restart or with changed files.
@@ -140,6 +171,18 @@ pub struct Saved {
     /// File, group, and when the group ran.
     groups: Vec<(String, String, Option<i64>)>,
     rules: Vec<SavedRule>,
+    /// The number of the next new alert.
+    next_id: u32,
+}
+
+impl Saved {
+    /// For an engine without a past.
+    pub fn starting_at(next_id: u32) -> Self {
+        Self {
+            next_id,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -186,11 +229,7 @@ const OUTAGE_MS: i64 = 60 * 60_000;
 impl Engine {
     /// `files` are names and contents. An override in an earlier file comes before those in later ones. Rules go on with the
     /// state that is theirs, see [`Engine::resume`].
-    pub fn new(
-        files: Vec<(String, File)>,
-        default_interval_ms: i64,
-        saved: Saved,
-    ) -> Result<Self, String> {
+    pub fn new(files: Vec<(String, File)>, default_interval_ms: i64, saved: Saved) -> Self {
         let (mut groups, mut overrides) = (Vec::new(), Vec::new());
         for (file, content) in files {
             for group in content.groups {
@@ -217,10 +256,10 @@ impl Engine {
             groups,
             overrides,
             gone: Vec::new(),
+            next_id: saved.next_id,
         };
-        engine.check_overrides()?;
         engine.resume(saved.rules);
-        Ok(engine)
+        engine
     }
 
     /// Gives each rule its state: that of the rule with its name and labels in its group, of several the first to the first, as
@@ -284,28 +323,57 @@ impl Engine {
         }
     }
 
-    /// An override must make sense for all rules with its name, or for one of them when it is only for some labels: the others
-    /// may have none of these alerts.
-    fn check_overrides(&self) -> Result<(), String> {
-        for change in &self.overrides {
+    /// What is wrong with the overrides. That is no reason to stop the alerts: an update can change or rename one. An override
+    /// must make sense for all rules with its name, or for one of them when it is only for some labels: the others may have
+    /// none of these alerts.
+    pub fn override_problems(&self) -> Vec<String> {
+        let problem = |change: &Override| {
             let rules = self.rules().map(|running| &running.rule);
             let rules = rules.filter(|rule| rule.name == change.alert);
-            let results: Vec<_> = rules.map(|rule| change.apply(rule)).collect();
-            let good = results.iter().any(Result::is_ok) && !change.labels.is_empty();
+            let results: Vec<_> = rules
+                .map(|rule| match change.is_general() {
+                    true => change.apply(rule, &rule.settings),
+                    false => change.apply(rule, &general(rule, &self.overrides).0),
+                })
+                .collect();
+            let fits_one = results.iter().any(Result::is_ok) && !change.is_general();
             match results.into_iter().find_map(Result::err) {
-                Some(error) if !good => {
-                    return Err(format!("the override of {}: {error}", change.alert));
-                }
-                _ => {}
+                Some(error) if !fits_one => Some(error),
+                _ => self
+                    .rules()
+                    .all(|running| running.rule.name != change.alert)
+                    .then(|| "there is no such alert".into()),
             }
-        }
-        Ok(())
+        };
+        let overrides = self.overrides.iter();
+        overrides
+            .filter_map(|change| {
+                Some(format!(
+                    "the override of {}: {}",
+                    change.alert,
+                    problem(change)?
+                ))
+            })
+            .collect()
     }
 
-    /// The names in overrides for which there is no alert. That is no reason to stop the others: an update can rename an alert.
-    pub fn overrides_of_nothing(&self) -> impl Iterator<Item = &str> {
-        let names = self.overrides.iter().map(|change| &*change.alert);
-        names.filter(|name| self.rules().all(|running| running.rule.name != *name))
+    /// When [`Engine::run`] has something to do. None without rules.
+    pub fn next_run_ms(&self, time_ms: i64) -> Option<i64> {
+        let groups = self.groups.iter().map(|group| {
+            let own = group.rules.iter().filter_map(|running| {
+                Some(next_run_ms(
+                    running.last_run_ms,
+                    running.rule.every_ms?,
+                    time_ms,
+                ))
+            });
+            own.fold(
+                next_run_ms(group.last_run_ms, group.interval_ms, time_ms),
+                i64::min,
+            )
+        });
+        let gone = self.gone.iter().map(|_| time_ms);
+        groups.chain(gone).min()
     }
 
     fn rules(&self) -> impl Iterator<Item = &Running> {
@@ -313,7 +381,7 @@ impl Engine {
     }
 
     pub fn save(&self) -> Saved {
-        let mut saved = Saved::default();
+        let mut saved = Saved::starting_at(self.next_id);
         for group in &self.groups {
             let place = (group.file.clone(), group.name.clone(), group.last_run_ms);
             saved.groups.push(place);
@@ -369,7 +437,13 @@ impl Engine {
 
     /// Evaluates the rules that are due: those for which a multiple of their interval has come since their last run.
     pub fn run(&mut self, time_ms: i64, data: &impl Data) -> Vec<Message> {
-        let mut messages = Vec::new();
+        let mut pass = Pass {
+            time_ms,
+            data,
+            overrides: &self.overrides,
+            next_id: &mut self.next_id,
+            messages: Vec::new(),
+        };
         for group in &mut self.groups {
             let group_is_due = is_due(&mut group.last_run_ms, group.interval_ms, time_ms);
             for running in &mut group.rules {
@@ -381,17 +455,11 @@ impl Engine {
                     continue;
                 }
                 running.last_run_ms = Some(time_ms);
-                let result = running.evaluate(
-                    time_ms,
-                    group.query_offset_ms,
-                    group.limit,
-                    &self.overrides,
-                    data,
-                    &mut messages,
-                );
+                let result = running.evaluate(&mut pass, group.query_offset_ms, group.limit);
                 running.error = result.unwrap_or_else(Some);
             }
         }
+        let mut messages = pass.messages;
         for rule in std::mem::take(&mut self.gone) {
             for alert in &rule.alerts {
                 self.replace(ending(alert, time_ms, Reason::RuleChanged), &mut messages);
@@ -404,23 +472,33 @@ impl Engine {
 /// Whether another multiple of the interval has come since the last run, which is now when it has. After the clock was set back
 /// too: the old time may come again only much later.
 fn is_due(last_run_ms: &mut Option<i64>, interval_ms: i64, time_ms: i64) -> bool {
-    let slot = |time: i64| time.div_euclid(interval_ms);
-    let due = last_run_ms.is_none_or(|last| slot(last) != slot(time_ms));
+    let due = next_run_ms(*last_run_ms, interval_ms, time_ms) == time_ms;
     if due {
         *last_run_ms = Some(time_ms);
     }
     due
 }
 
+/// Now, or when the next multiple of the interval comes.
+fn next_run_ms(last_run_ms: Option<i64>, interval_ms: i64, time_ms: i64) -> i64 {
+    let slot = |time: i64| time.div_euclid(interval_ms);
+    match last_run_ms {
+        Some(last) if slot(last) == slot(time_ms) => (slot(time_ms) + 1) * interval_ms,
+        _ => time_ms,
+    }
+}
+
 /// The end of an alert, to whom the alert was told.
 fn ending(alert: &Alert, time_ms: i64, reason: Reason) -> Message {
     Message {
+        alert: alert.id,
         time_ms,
         labels: alert.labels.clone(),
         annotations: alert.annotations.clone(),
         value: alert.value,
         from: alert.told,
         to: Level::Clear,
+        raised_ms: alert.raised_ms,
         reason,
         notify: alert.told_to.clone(),
         is_sent: alert.notify_clear,
@@ -480,13 +558,17 @@ impl Running {
 
     fn evaluate(
         &mut self,
-        time_ms: i64,
+        pass: &mut Pass<'_, impl Data>,
         offset_ms: i64,
         limit: usize,
-        overrides: &[Override],
-        data: &impl Data,
-        messages: &mut Vec<Message>,
     ) -> Result<Option<String>, String> {
+        let Pass {
+            time_ms,
+            data,
+            overrides,
+            ref mut next_id,
+            ref mut messages,
+        } = *pass;
         let rule = &self.rule;
         let at_ms = time_ms - offset_ms;
         // All that can fail comes before the first change.
@@ -537,23 +619,16 @@ impl Running {
         let before = (limit > 0).then(|| self.alerts.clone());
 
         for ((labels, subject), settings) in judged.into_iter().zip(settings) {
-            let basis = Basis {
-                query: rule.query.text.clone(),
-                limits: settings
-                    .limits
-                    .iter()
-                    .map(|limit| limit.as_ref().map(Limit::to_string).unwrap_or_default())
-                    .chain(rule.when.iter().map(|when| when.text.clone()))
-                    .collect(),
-            };
+            let basis = Basis::new(rule, &settings);
             let is_new = !self.alerts.contains_key(&labels);
             if is_new && !settings.enabled {
                 continue;
             }
-            let alert = self
-                .alerts
-                .entry(labels.clone())
-                .or_insert_with(|| Alert::new(labels.clone(), basis.clone()));
+            let alert = self.alerts.entry(labels.clone()).or_insert_with(|| {
+                let id = **next_id;
+                **next_id = id.wrapping_add(1);
+                Alert::new(id, labels.clone(), basis)
+            });
             alert.not_after(time_ms);
             alert.notify_clear = settings.notify_clear;
             let missing = leveled && subject.is_none();
@@ -574,7 +649,7 @@ impl Running {
             }
 
             let seen = match &subject {
-                _ if !leveled => ordinary(subject.is_some()),
+                _ if !leveled => ordinary(subject.is_some(), is_critical(&labels)),
                 Some(subject) => guards.judge(rule, &settings, &subject.row, alert.level),
                 None if settings.no_data == NoData::Clear => CALM,
                 None => Seen::Nothing,
@@ -634,10 +709,17 @@ impl Running {
     }
 }
 
-fn ordinary(row: bool) -> Seen {
+/// How a rule file of Prometheus says how bad an alert is.
+fn is_critical(labels: &Labels) -> bool {
+    labels
+        .iter()
+        .any(|(name, value)| name == "severity" && value == "critical")
+}
+
+fn ordinary(row: bool, is_critical: bool) -> Seen {
     Seen::Judged {
-        raises: [Some(row), Some(false)],
-        stays: [row, false],
+        raises: [Some(row), Some(row && is_critical)],
+        stays: [row, row && is_critical],
         lacks_data: false,
     }
 }
@@ -742,8 +824,9 @@ fn guard_labels(row: &Row, names_dimension: bool) -> impl Iterator<Item = &(Stri
 }
 
 impl Alert {
-    fn new(labels: Labels, judged_by: Basis) -> Self {
+    fn new(id: u32, labels: Labels, judged_by: Basis) -> Self {
         Self {
+            id,
             labels,
             annotations: Labels::new(),
             value: None,

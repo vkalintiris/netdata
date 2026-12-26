@@ -13,7 +13,7 @@ use netdata_promql_engine::EngineOptions;
 #[derive(Clone, Debug)]
 pub struct File {
     pub groups: Vec<Group>,
-    /// Changes of rules in any file. The first one that is for an alert counts.
+    /// Changes of rules in any file, see [`crate::settings::effective`].
     pub overrides: Vec<Override>,
 }
 
@@ -232,7 +232,7 @@ impl Reader {
             let Some(change) = self.change(node) else {
                 continue;
             };
-            if file.overrides.iter().any(|before| before.covers(&change)) {
+            if file.overrides.iter().any(|before| before.hides(&change)) {
                 self.problem(
                     node.position,
                     "this override is never used: one before it is for the same alerts",
