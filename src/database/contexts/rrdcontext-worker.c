@@ -137,6 +137,20 @@ void rrdcontext_recalculate_host_retention(RRDHOST *host, RRD_FLAGS reason, bool
     rrdhost_update_cached_retention(host, first_time_s, last_time_s, true);
 }
 
+void rrdcontext_process_host_disconnection(RRDHOST *host) {
+    if(!rrdhost_flag_check(host, RRDHOST_FLAG_RRDCONTEXT_GET_RETENTION))
+        return;
+
+    // first, so that a disconnection during the work gets its own round
+    rrdhost_flag_clear(host, RRDHOST_FLAG_RRDCONTEXT_GET_RETENTION);
+    rrdcontext_recalculate_host_retention(host, RRD_FLAG_UPDATE_REASON_DISCONNECTED_CHILD, false);
+
+    // The host may be back already, with samples that came before its metrics were archived here. A metric reports only its
+    // first sample as collected, so without this it stays archived, and a host without collected metrics gets no alerts.
+    if(rrdhost_is_online(host))
+        rrdcontext_host_child_connected(host);
+}
+
 static void rrdcontext_recalculate_retention_all_hosts(void) {
     // Don't pre-clear rrdcontext_next_db_rotation_ut here -- the caller in
     // rrdcontext_main clears it via CAS at the end of the pass, expecting
@@ -1113,10 +1127,7 @@ void rrdcontext_main(void *ptr) {
             if(rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD))
                 continue;
 
-            if(rrdhost_flag_check(host, RRDHOST_FLAG_RRDCONTEXT_GET_RETENTION)) {
-                rrdcontext_recalculate_host_retention(host, RRD_FLAG_UPDATE_REASON_DISCONNECTED_CHILD, false);
-                rrdhost_flag_clear(host, RRDHOST_FLAG_RRDCONTEXT_GET_RETENTION);
-            }
+            rrdcontext_process_host_disconnection(host);
 
             worker_is_busy(WORKER_JOB_HOSTS);
 

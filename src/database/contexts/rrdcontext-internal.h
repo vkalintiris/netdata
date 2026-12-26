@@ -574,6 +574,9 @@ static inline bool rrdinstance_needs_own_labels(RRDINSTANCE *ri) {
 void rrdcontext_recalculate_context_retention(RRDCONTEXT *rc, RRD_FLAGS reason, bool worker_jobs);
 void rrdcontext_recalculate_host_retention(RRDHOST *host, RRD_FLAGS reason, bool worker_jobs);
 
+// the contexts worker calls it for each host; it does something only after rrdcontext_host_child_disconnected()
+void rrdcontext_process_host_disconnection(RRDHOST *host);
+
 #define rrdcontext_lock(rc) spinlock_lock(&((rc)->spinlock))
 #define rrdcontext_unlock(rc) spinlock_unlock(&((rc)->spinlock))
 

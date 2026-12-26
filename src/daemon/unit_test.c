@@ -2710,6 +2710,45 @@ static int test_rrdset_rejects_invalid_update_every(void) {
     return rc;
 }
 
+// A child that reconnects before the contexts worker has handled its disconnection must not stay without collected metrics:
+// it would be `replicating` until its next connection, without alerts.
+static int test_metrics_collected_after_quick_reconnection(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-reconnection", "unittest-reconnection", "netdata", NULL,
+        "Unit Testing", "x", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    RRDDIM *rd = rrddim_add(st, "x", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+
+    RRDHOST *host = st->rrdhost;
+    RRDMETRIC *rm = rrdmetric_acquired_value(rd->rrdcontexts.rrdmetric);
+    int rc = 0;
+
+    uint32_t before = __atomic_load_n(&host->collected.metrics_count, __ATOMIC_RELAXED);
+    rrdcontext_collected_rrddim(rd); // what storing a sample does
+
+    // the order of a quick reconnection: the samples of the new connection come before the worker
+    rrdcontext_host_child_disconnected(host);
+    rrdcontext_host_child_connected(host);
+    rrdcontext_collected_rrddim(rd);
+    rrdcontext_process_host_disconnection(host);
+    rrdcontext_collected_rrddim(rd);
+
+    uint32_t after = __atomic_load_n(&host->collected.metrics_count, __ATOMIC_RELAXED);
+    if(!rrd_flag_is_collected(rm) || !after) {
+        fprintf(stderr, "%s: after a quick reconnection the metric is%s collected, the host has %u collected metrics (%u before)\n",
+                __FUNCTION__, rrd_flag_is_collected(rm) ? "" : " not", after, before);
+        rc = 1;
+    }
+
+    rrdset_free(st);
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 // --------------------------------------------------------------------------------------------------------------------
 // Receiver replication counter ownership.
 //
@@ -3912,6 +3951,9 @@ int run_all_mockup_tests(void)
     if(test_query_target_looks_each_chart_up_once())
         return 1;
     if(test_query_target_pins_its_hosts())
+        return 1;
+
+    if(test_metrics_collected_after_quick_reconnection())
         return 1;
 
     // These cover one invariant between them, so run them all and report every failure rather than
