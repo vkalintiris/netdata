@@ -352,6 +352,53 @@ fn the_guard_of_a_level_is_only_for_that_level() {
 }
 
 #[test]
+fn a_guard_can_name_another_dimension() {
+    let label = |disk: &str, dimension: &str| -> Labels {
+        vec![
+            ("disk".into(), disk.into()),
+            ("netdata_dimension_id".into(), dimension.into()),
+        ]
+    };
+    struct Dimensions(Vec<Row>, Vec<Row>);
+
+    impl Data for Dimensions {
+        fn rows(&self, query: &Query, _: i64) -> Result<Vec<Row>, String> {
+            Ok(if query.text == "used" {
+                self.0.clone()
+            } else {
+                self.1.clone()
+            })
+        }
+
+        fn removed(&self, _: &Rule, _: &Labels, _: i64) -> bool {
+            false
+        }
+    }
+
+    let row = |disk, dimension| Row {
+        labels: label(disk, dimension),
+        value: 99.0,
+    };
+    let data = Dimensions(
+        vec![row("/", "used"), row("/", "reserved"), row("/data", "used")],
+        vec![row("/", "total")],
+    );
+    let raised = |guard: &str| {
+        let rule = format!("{RULE}        when: '{guard}'\n").replace("for: 1m", "for: 0s");
+        engine(&rule, Saved::default())
+            .expect("correct rules")
+            .run(0, &data)
+            .len()
+    };
+    // Both dimensions of the disk that the guard is about.
+    assert_eq!(raised(r#"used{netdata_dimension_id="total"} > 5"#), 2);
+    // These give a row for each dimension, so only the same dimension counts.
+    assert_eq!(raised("used > 5"), 0);
+    assert_eq!(raised(r#"used{netdata_dimension_id=~"total|x"} > 5"#), 0);
+    assert_eq!(raised(r#"used{netdata_dimension_id="total"} > used"#), 0);
+}
+
+#[test]
 fn case_17_a_changed_limit_judges_again() {
     for (value, limits, told) in [
         // 92 is well now, although it is above the value at which a raised alert ends.

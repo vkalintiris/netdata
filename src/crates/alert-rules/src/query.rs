@@ -2,7 +2,7 @@
 //! An expression of a rule, and the rows of its answer.
 use netdata_promql_engine::{
     CompiledQuery, EngineOptions, QueryTime, Timestamp, Value,
-    storage::{Control, Provider},
+    storage::{Control, MatchType, Provider},
 };
 use std::sync::Arc;
 
@@ -29,6 +29,9 @@ impl PartialEq for Query {
     }
 }
 
+/// The label that tells the dimensions of a chart from each other.
+pub const DIMENSION: &str = "netdata_dimension_id";
+
 impl Query {
     pub fn new(text: &str, options: EngineOptions) -> Result<Self, String> {
         let compiled =
@@ -43,6 +46,20 @@ impl Query {
             text: text.into(),
             compiled: Arc::new(compiled),
         })
+    }
+
+    /// Whether the text names the dimension of each series that it reads. The label of the dimension is then the same in all rows,
+    /// and says nothing about whom a row is about.
+    pub fn names_dimension(&self) -> bool {
+        let mut selectors = self.compiled.selectors().peekable();
+        selectors.peek().is_some()
+            && selectors.all(|mut selector| {
+                selector.any(|matcher| {
+                    matcher.name() == DIMENSION.as_bytes()
+                        && matcher.kind() == MatchType::Equal
+                        && !matcher.value().is_empty()
+                })
+            })
     }
 
     /// A single number is a row without labels, as in Prometheus.

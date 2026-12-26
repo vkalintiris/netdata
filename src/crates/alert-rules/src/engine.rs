@@ -5,7 +5,7 @@
 //! for everything that it watches, so no row means that the data is missing. Both go through the same steps.
 use crate::{
     file::{File, Rule},
-    query::{Labels, Query, Row},
+    query::{DIMENSION, Labels, Query, Row},
     settings::{Level, Limit, NoData, Override, RAISED, Settings, effective},
     template::{Context, Template},
 };
@@ -554,13 +554,16 @@ impl Guards {
     }
 
     /// Whether the guard has a row for the subject: one whose labels the subject all has. So a guard can speak of a node, and
-    /// the rule of its disks.
+    /// the rule of its disks. A dimension that the guard names is not compared: it is about another value of the same chart.
     fn allows(&self, query: Option<&Query>, subject: &Row) -> bool {
         let Some(query) = query else {
             return true;
         };
+        let names_dimension = query.names_dimension();
         let about = |row: &Row| {
-            let mut labels = row.labels.iter().filter(|label| !is_reserved(&label.0));
+            let mut labels = row.labels.iter().filter(|label| {
+                !is_reserved(&label.0) && !(names_dimension && label.0 == DIMENSION)
+            });
             labels.all(|label| subject.labels.contains(label))
         };
         self.0[&query.text].iter().any(about)
