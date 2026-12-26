@@ -42,6 +42,16 @@ The following will return an SVG badge of the alert named `NAME`, attached to th
 
 `http://NODE:19999/api/v1/badge.svg?alarm=NAME&chart=CHART`
 
+### PromQL Alert Rules
+
+The requests above are only about the alerts of `health.d`. These two requests, which Prometheus also has, are for the [PromQL alert rules](/src/health/alert-rules.md) of `alerts.d`:
+
+`http://NODE:19999/api/v1/rules` returns the rules with their state, their last error and their alerts.
+
+`http://NODE:19999/api/v1/alerts` returns the pending and raised alerts.
+
+`http://NODE:19999/api/v3/alerts` returns the alerts of both kinds.
+
 ## Health Management API
 
 Netdata v1.12 and beyond provides a command API to control health checks and notifications at runtime. The feature is especially useful for maintenance periods, during which you receive meaningless alerts.

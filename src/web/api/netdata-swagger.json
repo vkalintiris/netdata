@@ -1706,6 +1706,133 @@
         }
       }
     },
+    "/api/v1/rules": {
+      "get": {
+        "operationId": "alertRules",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Get the rules of alerts.d and their alerts",
+        "description": "As in Prometheus, with additional fields. Available when the Agent has PromQL. Base paths return the alerts of all nodes; an existing /host/{id} or /node/{id} prefix selects one node. The alerts of health.d are not included. Uses HTTP_ACL_ALERTS and HTTP_ACCESS_ANONYMOUS_DATA.",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state after the last run of the rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertRules"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter has a value that is not supported, or match[] is used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromQLError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "description": "The kind of rules. The Agent does not run recording rules, so `record` returns none.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "alert",
+                "record"
+              ]
+            }
+          },
+          {
+            "name": "rule_name[]",
+            "in": "query",
+            "required": false,
+            "description": "Return only the rules with one of these names.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "rule_group[]",
+            "in": "query",
+            "required": false,
+            "description": "Return only the groups with one of these names.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "file[]",
+            "in": "query",
+            "required": false,
+            "description": "Return only the groups of one of these files.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "exclude_alerts",
+            "in": "query",
+            "required": false,
+            "description": "Return the rules without their alerts.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "operationId": "alertRulesAlerts",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Get the pending and raised alerts of the rules of alerts.d",
+        "description": "As in Prometheus, with additional fields. Available when the Agent has PromQL. Base paths return the alerts of all nodes; an existing /host/{id} or /node/{id} prefix selects one node. The alerts of health.d are not included; `/api/v3/alerts` has both. Uses HTTP_ACL_ALERTS and HTTP_ACCESS_ANONYMOUS_DATA.",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state after the last run of the rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertRulesAlerts"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/info": {
       "get": {
         "deprecated": true,
@@ -8702,6 +8829,230 @@
       }
     },
     "schemas": {
+      "AlertRulesAlert": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "annotations": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "firing"
+            ]
+          },
+          "activeAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Since when the condition is true."
+          },
+          "keepFiringSince": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Since when the alert is raised only because of `keep_firing_for`."
+          },
+          "value": {
+            "type": "string",
+            "description": "The value as Prometheus writes it, for example `9.5e+01`. `NaN` when there is none."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "critical"
+            ],
+            "description": "Only of a raised alert. Not in Prometheus."
+          },
+          "noDataSince": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Since when the data is missing. Not in Prometheus."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Not in Prometheus."
+          },
+          "node": {
+            "type": "string",
+            "description": "The machine GUID of the node of the alert. Not in Prometheus."
+          },
+          "transitionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The last transition, as in `/api/v3/alert_transitions`. Not in Prometheus."
+          }
+        }
+      },
+      "AlertRulesAlerts": {
+        "type": "object",
+        "required": [
+          "status",
+          "data"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "success"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "alerts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AlertRulesAlert"
+                }
+              }
+            }
+          }
+        }
+      },
+      "AlertRules": {
+        "type": "object",
+        "required": [
+          "status",
+          "data"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "success"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "interval": {
+                      "type": "number",
+                      "description": "Seconds."
+                    },
+                    "limit": {
+                      "type": "integer"
+                    },
+                    "lastEvaluation": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "alerting"
+                            ]
+                          },
+                          "query": {
+                            "type": "string"
+                          },
+                          "duration": {
+                            "type": "number",
+                            "description": "The field `for`, in seconds."
+                          },
+                          "keepFiringFor": {
+                            "type": "number",
+                            "description": "Seconds."
+                          },
+                          "labels": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "annotations": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "alerts": {
+                            "type": "array",
+                            "nullable": true,
+                            "description": "Null with `exclude_alerts`.",
+                            "items": {
+                              "$ref": "#/components/schemas/AlertRulesAlert"
+                            }
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "unknown",
+                              "inactive",
+                              "pending",
+                              "firing"
+                            ]
+                          },
+                          "health": {
+                            "type": "string",
+                            "enum": [
+                              "unknown",
+                              "ok",
+                              "err"
+                            ]
+                          },
+                          "lastError": {
+                            "type": "string",
+                            "description": "Why the rule does not run, or runs only in part."
+                          },
+                          "lastEvaluation": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "warning": {
+                            "type": "string",
+                            "description": "The level as in the file. Not in Prometheus."
+                          },
+                          "critical": {
+                            "type": "string",
+                            "description": "The level as in the file. Not in Prometheus."
+                          },
+                          "unit": {
+                            "type": "string",
+                            "description": "Not in Prometheus."
+                          },
+                          "interval": {
+                            "type": "number",
+                            "description": "The field `every`, in seconds. Not in Prometheus."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "PromQLQuerySuccess": {
         "type": "object",
         "required": [

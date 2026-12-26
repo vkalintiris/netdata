@@ -81,6 +81,8 @@ No need to restart the Netdata Agent after modifying health configuration files 
 sudo netdatacli reload-health
 ```
 
+If you use [PromQL alert rules](/src/health/alert-rules.md), `sudo netdatacli reload-alerts` also shows the problems in the files.
+
 ## Windows
 
 :::note

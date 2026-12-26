@@ -88,6 +88,8 @@ You configure Netdata alerts in 3 layers:
 Config paths vary by install prefix. Run `sudo ./edit-config health.d/<file>` from your Netdata config directory to resolve the correct user path automatically, or check the `[directories]` section of `netdata.conf` (keys `health config` and `stock health config`) for exact locations.
 :::
 
+You can also write alerts in PromQL, and run rule files of Prometheus. See [PromQL Alert Rules](/src/health/alert-rules.md).
+
 ## Managing Notification Configuration
 
 You can configure notifications for any node at 3 levels:
@@ -588,3 +590,4 @@ Tune alerts for your environment by adjusting thresholds, writing custom conditi
 - [All notification methods](/docs/alerts-and-notifications/notifications/README.md)
 - [Supported collectors](/src/collectors/COLLECTORS.md)
 - [Full alert reference](/src/health/REFERENCE.md)
+- [PromQL alert rules](/src/health/alert-rules.md)

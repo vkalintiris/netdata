@@ -157,9 +157,10 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 
 ---
 
-## V1 APIs (29 total with PromQL enabled)
+## V1 APIs (31 total with PromQL enabled)
 
 The six Prometheus-shaped PromQL routes are maintained under `ENABLE_PROMQL`, independently of `ENABLE_API_V1`.
+The routes `rules` and `alerts`, also of Prometheus, are maintained under `ENABLE_HEALTH_RUST`.
 The remaining legacy v1 routes retain their existing compatibility status.
 
 ### V1 anonymous-data APIs
@@ -189,6 +190,8 @@ The remaining legacy v1 routes retain their existing compatibility status.
 
 | API | ACL | Access |
 |-----|-----|--------|
+| `/api/v1/rules` | `HTTP_ACL_ALERTS` | `ANONYMOUS_DATA` |
+| `/api/v1/alerts` | `HTTP_ACL_ALERTS` | `ANONYMOUS_DATA` |
 | `/api/v1/alarms` | `HTTP_ACL_ALERTS` | `ANONYMOUS_DATA` |
 | `/api/v1/alarms_values` | `HTTP_ACL_ALERTS` | `ANONYMOUS_DATA` |
 | `/api/v1/alarm_log` | `HTTP_ACL_ALERTS` | `ANONYMOUS_DATA` |
@@ -223,8 +226,8 @@ access columns. The ACL count is for a production build, where
 |---------|-------:|--------------:|------------------------:|--------------:|-------------------:|
 | v3 | 26 | 6 | 20 | 4 | 2 |
 | v2 | 16 | 3 | 13 | 1 | 2 |
-| v1 | 29 | 0 | 27 | 2 | 0 |
-| **Total** | **71** | **9** | **60** | **7** | **4** |
+| v1 | 31 | 0 | 29 | 2 | 0 |
+| **Total** | **73** | **9** | **62** | **7** | **4** |
 
 The nine `NOCHECK` routes split as follows:
 

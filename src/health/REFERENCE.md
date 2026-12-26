@@ -6,7 +6,7 @@
 
 :::
 
-This page covers **manual alert configuration** — editing config files directly. For a comparison of all configuration methods, see [How alert configuration works in Netdata](/docs/netdata-ai/alerts-automation/alerts-automation.md#how-alert-configuration-works-in-netdata).
+This page covers **manual alert configuration** — editing config files directly. For alerts in PromQL, see [PromQL Alert Rules](/src/health/alert-rules.md). For a comparison of all configuration methods, see [How alert configuration works in Netdata](/docs/netdata-ai/alerts-automation/alerts-automation.md#how-alert-configuration-works-in-netdata).
 
 ## Quick Start Guide
 
