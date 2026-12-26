@@ -120,6 +120,10 @@ def demangled(names):
     return done.stdout.splitlines()
 
 
+# Public functions whose first user is another crate that is not there yet: the one that evaluates alert rules.
+AWAITED = {"<netdata_promql::agent::store::Data>::new"}
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the flags are those of the linkers on Linux")
 def test_every_public_function_has_a_user(toolbox, tmp_path):
     """The compiler reports unused code only inside a crate. Here the linker drops what neither the Agent's C code nor
@@ -150,7 +154,11 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     every, used = functions(archive, crates), functions(linked, crates)
     for crate, names in functions(target / "debug/examples" / EXAMPLE, crates).items():
         used[crate] |= names
-    unused = sorted(name for crate in crates for name in every[crate] - used[crate])
-    assert not unused, "public functions without a user:\n" + "\n".join(unused)
+    # The names have a hash of the crate, which changes.
+    unused = sorted(re.sub(r"\[[0-9a-f]+\]", "", name) for crate in crates for name in every[crate] - used[crate])
+    surplus = sorted(set(unused) - AWAITED)
+    assert not surplus, "public functions without a user:\n" + "\n".join(surplus)
+    arrived = sorted(AWAITED - set(unused))
+    assert not arrived, "these have a user now, take them out of AWAITED:\n" + "\n".join(arrived)
     idle = sorted(crate for crate in crates if not every[crate])
     assert not idle, "crates that the archive depends on, but does not use"

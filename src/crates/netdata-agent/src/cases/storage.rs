@@ -966,20 +966,21 @@ fn ends_in_a_hole(agent: Agent, values: Range<i64>, last: i64, hole: Option<i64>
 
 pub(super) fn silence_at_the_end_is_a_hole_when_it_is_settled(agent: Agent) {
     step(Step::AddSamples);
-    ends_when_settled(agent, "holes_gauge", 200, 201, 201);
+    ends_when_settled(agent, "holes_gauge", 200, 201);
     // The Agent can keep a coarse slot for one more interval.
-    ends_when_settled(agent, "mean_gauge", 400, 410, 420);
+    ends_when_settled(agent, "mean_gauge", 400, 420);
 }
 
 pub(super) fn silence_after_the_ring_is_a_hole_when_it_is_settled(agent: Agent) {
     step(Step::AddRing);
     let end = RING_POINTS;
-    ends_when_settled(agent, "ring_gauge", end, end + 1, end + 1);
+    ends_when_settled(agent, "ring_gauge", end, end + 1);
 }
 
-/// The last sample of a gauge is at `last`, and the read goes on for 25 seconds. The hole is there from `settled` on.
+/// The last sample of a gauge is at `last`, and the read goes on for 25 seconds. The hole is there as soon as
+/// nothing can come at its time.
 #[track_caller]
-fn ends_when_settled(agent: Agent, name: &str, last: i64, hole: i64, settled: i64) {
+fn ends_when_settled(agent: Agent, name: &str, last: i64, hole: i64) {
     let options = CursorOptions {
         start_ms: ms(last),
         end_ms: ms(last + 25),
@@ -988,8 +989,8 @@ fn ends_when_settled(agent: Agent, name: &str, last: i64, hole: i64, settled: i6
     };
     for (settled_s, is_hole) in [
         (i64::MIN, false),
-        (BASE + settled - 1, false),
-        (BASE + settled, true),
+        (BASE + hole - 1, false),
+        (BASE + hole, true),
         (i64::MAX, true),
     ] {
         let series = open_settled(agent, name, last, last + 25, settled_s);

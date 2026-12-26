@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The data of the Agent as another crate uses it.
-use super::{query::StoredMetric, request::request};
-use crate::{Data, agent::Reading};
+use super::{
+    http::get,
+    query::StoredMetric,
+    request::{request, text},
+};
+use crate::Data;
 use netdata_agent::fake::{Fake, HostState};
 use netdata_promql_engine::{
-    CompiledQuery, EngineOptions, ErrorKind, QueryTime, Timestamp,
+    AnswerSeries, CompiledQuery, EngineOptions, ErrorKind, QueryTime, Timestamp, Value,
     storage::{Control, Provider},
 };
 use std::{cell::RefCell, sync::atomic::Ordering, time::Instant};
 
-const QUERY: &str = "sum by (netdata_host_id) (rate(m[3s])) or m";
+const QUERY: &str = "sum by (netdata_host_id) (rate(m[3s])) + sum by (netdata_host_id) (m)";
 
 fn agent() -> Fake {
     let fake = Fake::start();
@@ -20,14 +24,21 @@ fn agent() -> Fake {
     fake
 }
 
-/// The result at second 5, as text.
-fn evaluate(data: &impl Provider, control: &Control) -> Result<String, ErrorKind> {
+/// The GUIDs of the hosts and their values at second 5.
+fn evaluate(data: &impl Provider, control: &Control) -> Result<Vec<String>, ErrorKind> {
     let query = CompiledQuery::new(QUERY, EngineOptions::default()).unwrap();
     let time = QueryTime::Instant(Timestamp::from_unix_milliseconds(5000));
-    let answer = query.evaluate(data, time, control);
-    answer
-        .map(|answer| format!("{:?}", answer.value))
-        .map_err(|error| error.kind())
+    let answer = query
+        .evaluate(data, time, control)
+        .map_err(|error| error.kind())?;
+    let Value::Vector(all) = answer.value else {
+        panic!("no vector");
+    };
+    let row = |series: &AnswerSeries| {
+        let guid = series.labels.get("netdata_host_id").unwrap();
+        format!("{} {}", text(guid), series.floats[0].value)
+    };
+    Ok(all.iter().map(row).collect())
 }
 
 #[test]
@@ -35,14 +46,17 @@ fn a_query_gets_the_answer_of_a_request() {
     let fake = agent();
     let data = Data::new(fake.agent(), &|_| true, false);
     let answer = evaluate(&data, &Control::default()).unwrap();
-    assert!(answer.contains("guid-3"), "{answer}");
-    let of_request = request(&fake, "", |request| {
-        evaluate(
-            &request.store.provider(Reading::default()),
-            &request.control(),
-        )
-    });
-    assert_eq!(answer, of_request.unwrap());
+    assert_eq!(answer, ["guid-1 6", "guid-2 6", "guid-3 6"]);
+    let url = format!("/api/v1/query?query={}&time=5", QUERY.replace('+', "%2B"));
+    let (code, body) = request(&fake, "", |request| get(request, &url));
+    assert_eq!(code, 200, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let rows = body["data"]["result"].as_array().unwrap().iter();
+    let row = |row: &serde_json::Value| {
+        let guid = row["metric"]["netdata_host_id"].as_str().unwrap();
+        format!("{guid} {}", row["value"][1].as_str().unwrap())
+    };
+    assert_eq!(answer, rows.map(row).collect::<Vec<_>>());
 }
 
 /// The first host cannot be read, and the second one is not ready.
@@ -60,9 +74,7 @@ fn a_host_that_is_not_wanted_is_not_opened() {
         &Data::new(fake.agent(), &wanted, false),
         &Control::default(),
     );
-    let answer = answer.unwrap();
-    assert!(answer.contains("guid-3"), "{answer}");
-    assert!(!answer.contains("guid-1") && !answer.contains("guid-2"));
+    assert_eq!(answer.unwrap(), ["guid-3 6"]);
     // Each of the two selectors asks for each host.
     assert_eq!(asked.borrow().len(), 6);
 

@@ -151,10 +151,11 @@ When a chart stops, its values also end. This occurs when a node disconnects, wh
 is removed. The Agent waits for two collection intervals plus 30 seconds after the last sample arrives. Then the value
 ends one collection interval after the last sample, and `absent()` finds that the series is missing. During the wait,
 an instant selector continues to give the last value, because a node whose connection breaks usually connects again in
-a few seconds. If only one dimension of a chart stops, its value ends after three collection intervals. The Agent uses
-its own clock to measure the wait, so an incorrect clock on a Child has no effect. After a restart of the Agent, a
-chart has no current value until its first new sample arrives, or until a Child completes the replication of the
-chart. The stored samples stay available to range functions such as `max_over_time()`.
+a few seconds. If only one dimension of a chart stops, the Agent waits for up to three collection intervals. Then the
+value ends in the same way. The Agent uses its own clock to measure the wait, so an incorrect clock on a Child has no
+effect. After a restart of the Agent, a chart has no current value until its first new sample arrives, or until a
+Child completes the replication of the chart. The stored samples stay available to range functions such as
+`max_over_time()`.
 
 For eligible range queries, Netdata automatically uses the coarsest available tier that satisfies the
 requested step and the selector lookback or function window. This can include hourly data. Netdata uses

@@ -451,9 +451,12 @@ ALWAYS_INLINE PARSER_RC pluginsd_replay_end(char **words, size_t num_words, PARS
             rrdset_set_update_every_s(st, update_every_child);
 
         // The chart is live from here, but its next sample can be an interval away. The child says how old the last one is:
-        // both times are of its clock.
+        // both times are of its clock, unless it is a version that does not send its time. The result is negative when the sample
+        // is older than the boot of this host. 0 stands for no arrival.
         time_t arrival = now_boottime_sec() - MAX(child_world_time - last_entry_child, 0);
-        if(arrival > __atomic_load_n(&st->last_arrival_s, __ATOMIC_RELAXED))
+        if(!arrival) arrival = -1;
+        time_t last_arrival = __atomic_load_n(&st->last_arrival_s, __ATOMIC_RELAXED);
+        if(!last_arrival || arrival > last_arrival)
             __atomic_store_n(&st->last_arrival_s, arrival, __ATOMIC_RELAXED);
 
         RRDSET_FLAGS old = rrdhost_receiver_replication_release(st, RRDSET_FLAG_SYNC_CLOCK);
