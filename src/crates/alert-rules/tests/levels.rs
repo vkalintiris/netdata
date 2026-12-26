@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What an alert with levels does, situation by situation. Ordinary rules are compared with Prometheus instead, in
+//! `tests/prometheus`.
+use netdata_alert_rules::{
+    engine::{Alert, Data, Engine, Message, Reason, Saved},
+    file::{self, Rule},
+    query::{Labels, Query, Row},
+    settings::Level,
+};
+use std::collections::HashMap;
+
+const RULE: &str = "
+      - alert: disk
+        expr: used
+        warning: {above: 90, clear: 80}
+        critical: {above: 98, clear: 90}
+        for: 1m
+        keep_firing_for: 15m
+";
+
+fn text(rules: &str) -> String {
+    format!("groups:\n  - name: g\n    interval: 30s\n    rules:{rules}")
+}
+
+/// The disks and their values, for each query.
+#[derive(Default)]
+struct World {
+    rows: HashMap<&'static str, Vec<(&'static str, f64)>>,
+    removed: Vec<&'static str>,
+    fails: bool,
+}
+
+fn labels(disk: &str) -> Labels {
+    vec![("disk".into(), disk.into())]
+}
+
+impl Data for World {
+    fn rows(&self, query: &Query, _: i64) -> Result<Vec<Row>, String> {
+        if self.fails {
+            return Err("no answer".into());
+        }
+        let rows = self.rows.get(&*query.text).into_iter().flatten();
+        Ok(rows
+            .map(|(disk, value)| Row {
+                labels: labels(disk),
+                value: *value,
+            })
+            .collect())
+    }
+
+    fn removed(&self, _: &Rule, labels: &Labels, _: i64) -> bool {
+        labels
+            .iter()
+            .any(|label| label.0 == "disk" && self.removed.contains(&&*label.1))
+    }
+}
+
+struct Story {
+    world: World,
+    engine: Engine,
+    seconds: i64,
+}
+
+fn engine(rules: &str, saved: Saved) -> Result<Engine, String> {
+    let file = file::parse(&text(rules), Default::default())
+        .map_err(|problems| format!("{problems:?}"))?;
+    Engine::new(vec![("f".into(), file)], 60_000, saved)
+}
+
+impl Story {
+    fn new(rules: &str) -> Self {
+        let engine = engine(rules, Saved::default()).expect("correct rules");
+        Self {
+            world: World::default(),
+            engine,
+            seconds: 0,
+        }
+    }
+
+    /// The value of the disk `/` for so many seconds, or none. The messages, with their time in seconds.
+    fn for_seconds(
+        &mut self,
+        seconds: i64,
+        value: impl Into<Option<f64>>,
+    ) -> Vec<(i64, Level, Level, Reason)> {
+        self.world.rows.insert(
+            "used",
+            value.into().map(|value| ("/", value)).into_iter().collect(),
+        );
+        self.go(seconds)
+            .iter()
+            .map(|message| {
+                (
+                    message.time_ms / 1000,
+                    message.from,
+                    message.to,
+                    message.reason,
+                )
+            })
+            .collect()
+    }
+
+    fn go(&mut self, seconds: i64) -> Vec<Message> {
+        let end = self.seconds + seconds;
+        let mut messages = Vec::new();
+        while self.seconds < end {
+            messages.extend(self.engine.run(self.seconds * 1000, &self.world));
+            self.seconds += 30;
+        }
+        messages
+    }
+
+    fn change(&mut self, rules: &str) {
+        self.engine = engine(rules, self.engine.save()).expect("correct rules");
+    }
+
+    fn alert(&self) -> &Alert {
+        let mut alerts = self
+            .engine
+            .alerts()
+            .flat_map(|(_, alerts, _)| alerts.values());
+        let alert = alerts.next().expect("an alert");
+        assert!(alerts.next().is_none(), "one alert");
+        alert
+    }
+
+    fn level(&self) -> Level {
+        self.alert().shown()
+    }
+
+    /// Raised to warning at 60 seconds. The next evaluation is at 120.
+    fn raised(rules: &str) -> Self {
+        let mut story = Self::new(rules);
+        assert_eq!(
+            story.for_seconds(120, 91.0),
+            [(60, Level::Clear, Level::Warning, Reason::Value)]
+        );
+        story
+    }
+}
+
+use Level::{Clear, Critical, Warning};
+
+const MINUTE: i64 = 60;
+
+#[test]
+fn case_1_a_short_rise_raises_nothing() {
+    let mut story = Story::new(RULE);
+    assert_eq!(story.for_seconds(30, 50.0), []);
+    assert_eq!(story.for_seconds(MINUTE, 91.0), []);
+    assert!(story.alert().is_pending());
+    assert_eq!(story.for_seconds(10 * MINUTE, 90.0), []);
+    assert!(!story.alert().is_pending());
+}
+
+#[test]
+fn case_2_and_3_raised_after_a_minute_and_stays_until_the_clear_value() {
+    let mut story = Story::raised(RULE);
+    assert_eq!(story.for_seconds(60 * MINUTE, 85.0), []);
+    assert_eq!(story.level(), Warning);
+    assert_eq!(story.for_seconds(60 * MINUTE, 80.1), []);
+    assert_eq!(story.level(), Warning);
+}
+
+#[test]
+fn case_4_and_5_one_alert_that_changes_its_level() {
+    let mut story = Story::raised(RULE);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 99.0),
+        [(180, Warning, Critical, Reason::Value)]
+    );
+    assert_eq!(story.for_seconds(MINUTE, 95.0), []);
+    assert_eq!(story.level(), Critical);
+    assert_eq!(
+        story.for_seconds(MINUTE, 85.0),
+        [(300, Critical, Warning, Reason::Value)]
+    );
+}
+
+#[test]
+fn a_jump_from_clear_to_critical_is_one_message() {
+    let mut story = Story::new(RULE);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 99.0),
+        [(60, Clear, Critical, Reason::Value)]
+    );
+}
+
+#[test]
+fn each_level_waits_for_itself() {
+    let mut story = Story::new(RULE);
+    assert_eq!(story.for_seconds(30, 95.0), []);
+    let messages = story.for_seconds(2 * MINUTE, 99.0);
+    assert_eq!(
+        messages,
+        [
+            (60, Clear, Warning, Reason::Value),
+            (90, Warning, Critical, Reason::Value)
+        ]
+    );
+}
+
+#[test]
+fn case_6_clear_after_a_quarter_of_an_hour() {
+    let mut story = Story::raised(RULE);
+    assert_eq!(
+        story.for_seconds(20 * MINUTE, 80.0),
+        [(120 + 900, Warning, Clear, Reason::Value)]
+    );
+}
+
+#[test]
+fn case_7_well_for_a_moment_is_the_same_alert() {
+    let mut story = Story::raised(RULE);
+    assert_eq!(story.for_seconds(5 * MINUTE, 50.0), []);
+    assert_eq!(story.for_seconds(30, 91.0), []);
+    assert_eq!(story.alert().raised_ms, Some(60_000));
+    // The quarter of an hour starts again.
+    assert_eq!(story.for_seconds(14 * MINUTE, 50.0), []);
+    assert_eq!(story.for_seconds(30 * MINUTE, 50.0).len(), 1);
+}
+
+#[test]
+fn case_8_and_9_missing_data_keeps_the_level() {
+    for missing in [None, Some(f64::NAN)] {
+        let mut story = Story::raised(RULE);
+        assert_eq!(story.for_seconds(120 * MINUTE, missing), []);
+        assert_eq!(story.level(), Warning);
+        assert_eq!(story.alert().no_data_since_ms, Some(120_000));
+        assert_eq!(story.for_seconds(MINUTE, 85.0), []);
+        assert_eq!(
+            (story.level(), story.alert().no_data_since_ms),
+            (Warning, None)
+        );
+    }
+}
+
+#[test]
+fn case_10_the_time_to_clear_counts_only_data() {
+    let mut story = Story::raised(RULE);
+    assert_eq!(story.for_seconds(10 * MINUTE, 50.0), []);
+    assert_eq!(story.for_seconds(60 * MINUTE, None), []);
+    let back = story.seconds;
+    assert_eq!(
+        story.for_seconds(20 * MINUTE, 50.0),
+        [(back + 900, Warning, Clear, Reason::Value)]
+    );
+}
+
+#[test]
+fn case_11_missing_data_of_a_clear_alert_is_only_shown() {
+    let mut story = Story::new(RULE);
+    assert_eq!(story.for_seconds(MINUTE, 50.0), []);
+    assert_eq!(story.for_seconds(120 * MINUTE, None), []);
+    assert_eq!(
+        (story.level(), story.alert().no_data_since_ms),
+        (Clear, Some(60_000))
+    );
+}
+
+#[test]
+fn case_12_a_gap_starts_the_minute_again() {
+    let mut story = Story::new(RULE);
+    assert_eq!(story.for_seconds(MINUTE, 91.0), []);
+    assert_eq!(story.for_seconds(30, None), []);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 91.0),
+        [(150, Clear, Warning, Reason::Value)]
+    );
+}
+
+#[test]
+fn case_13_what_was_removed_has_no_alert() {
+    for (value, told) in [
+        (91.0, vec![(120, Warning, Clear, Reason::Removed)]),
+        (50.0, vec![]),
+    ] {
+        let mut story = Story::new(RULE);
+        story.for_seconds(2 * MINUTE, value);
+        story.world.removed.push("/");
+        assert_eq!(story.for_seconds(MINUTE, None), told);
+        assert_eq!(
+            story
+                .engine
+                .alerts()
+                .map(|(_, alerts, _)| alerts.len())
+                .sum::<usize>(),
+            0
+        );
+    }
+}
+
+#[test]
+fn case_14_a_restart_tells_nothing_again() {
+    let mut story = Story::raised(RULE);
+    let before = story.alert().clone();
+    let saved = serde_json::to_string(&story.engine.save()).expect("a state is JSON");
+    story.engine =
+        engine(RULE, serde_json::from_str(&saved).expect("a saved state")).expect("correct rules");
+    assert_eq!(story.alert(), &before);
+    assert_eq!(story.for_seconds(60 * MINUTE, 85.0), []);
+    assert_eq!(story.alert().raised_ms, Some(60_000));
+}
+
+#[test]
+fn case_15_an_error_changes_nothing() {
+    let mut story = Story::raised(RULE);
+    let before = story.alert().clone();
+    story.world.fails = true;
+    assert_eq!(story.for_seconds(60 * MINUTE, 50.0), []);
+    assert_eq!(story.alert(), &before);
+    let (_, _, error) = story.engine.alerts().next().expect("a rule");
+    assert_eq!(error, Some("no answer"));
+}
+
+#[test]
+fn case_16_the_guard_comes_before_the_value() {
+    let rule = RULE.to_owned() + "        when: busy > 5\n";
+    for value in [99.0, f64::NAN] {
+        let mut story = Story::new(&rule);
+        story.world.rows.insert("busy > 5", vec![("/", 9.0)]);
+        assert_eq!(
+            story.for_seconds(2 * MINUTE, 91.0),
+            [(60, Clear, Warning, Reason::Value)]
+        );
+        story.world.rows.insert("busy > 5", vec![("/other", 9.0)]);
+        assert_eq!(
+            story.for_seconds(20 * MINUTE, value),
+            [(1020, Warning, Clear, Reason::Value)]
+        );
+    }
+}
+
+#[test]
+fn the_guard_of_a_level_is_only_for_that_level() {
+    let rule = RULE.replace("clear: 90}", "clear: 90, when: free < 5}");
+    let mut story = Story::new(&rule);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 99.0),
+        [(60, Clear, Warning, Reason::Value)]
+    );
+    story.world.rows.insert("free < 5", vec![("/", 4.0)]);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 99.0),
+        [(180, Warning, Critical, Reason::Value)]
+    );
+    story.world.rows.clear();
+    assert_eq!(
+        story.for_seconds(MINUTE, 99.0),
+        [(240, Critical, Warning, Reason::Value)]
+    );
+}
+
+#[test]
+fn case_17_a_changed_limit_judges_again() {
+    for (value, limits, told) in [
+        // 92 is well now, although it is above the value at which a raised alert ends.
+        (
+            92.0,
+            "above: 95, clear: 90",
+            vec![(120, Warning, Clear, Reason::RuleChanged)],
+        ),
+        (97.0, "above: 95, clear: 90", vec![]),
+    ] {
+        let mut story = Story::new(RULE);
+        assert_eq!(
+            story.for_seconds(2 * MINUTE, value),
+            [(60, Clear, Warning, Reason::Value)]
+        );
+        story.change(&RULE.replace("above: 90, clear: 80", limits));
+        assert_eq!(story.for_seconds(MINUTE, value), told);
+    }
+}
+
+#[test]
+fn a_change_waits_for_the_data() {
+    let mut story = Story::raised(RULE);
+    story.change(&RULE.replace("above: 90, clear: 80", "above: 95, clear: 90"));
+    assert_eq!(story.for_seconds(10 * MINUTE, None), []);
+    assert_eq!(
+        story.for_seconds(MINUTE, 92.0),
+        [(720, Warning, Clear, Reason::RuleChanged)]
+    );
+}
+
+#[test]
+fn a_change_of_another_rule_does_not_touch_the_alert() {
+    let other = "
+      - alert: other
+        expr: used
+        warning: {above: 200}
+";
+    let mut story = Story::raised(&(RULE.to_owned() + other));
+    story.for_seconds(MINUTE, 85.0);
+    story.change(&(other.replace("200", "300") + RULE));
+    assert_eq!(story.for_seconds(60 * MINUTE, 85.0), []);
+    let raised = story
+        .engine
+        .alerts()
+        .flat_map(|(_, alerts, _)| alerts.values())
+        .filter(|alert| alert.shown() == Warning);
+    assert_eq!(raised.count(), 1);
+}
+
+#[test]
+fn a_rule_that_is_gone_ends_its_alerts() {
+    let mut story = Story::raised(RULE);
+    story.change(&RULE.replace("alert: disk", "alert: renamed"));
+    assert_eq!(
+        story.for_seconds(30, 50.0),
+        [(120, Warning, Clear, Reason::RuleChanged)]
+    );
+}
+
+#[test]
+fn no_data_can_raise_and_leaves_the_level_below_it_alone() {
+    let rule = RULE.to_owned() + "        no_data: {warning: 5m, critical: 10m}\n";
+    let mut story = Story::new(&rule);
+    // Between the two limits, where only a raised alert stays raised.
+    assert_eq!(story.for_seconds(MINUTE, 85.0), []);
+    let messages = story.for_seconds(20 * MINUTE, None);
+    assert_eq!(
+        messages,
+        [
+            (360, Clear, Warning, Reason::NoData),
+            (660, Warning, Critical, Reason::NoData)
+        ]
+    );
+    assert_eq!(
+        story.for_seconds(MINUTE, 85.0),
+        [(1260, Critical, Clear, Reason::Value)]
+    );
+}
+
+#[test]
+fn no_data_can_mean_well() {
+    let mut story = Story::raised(&(RULE.to_owned() + "        no_data: clear\n"));
+    assert_eq!(
+        story.for_seconds(20 * MINUTE, None),
+        [(1020, Warning, Clear, Reason::Value)]
+    );
+}
+
+#[test]
+fn an_override_is_for_the_alerts_with_its_labels() {
+    let changes = "
+overrides:
+  - alert: disk
+    labels: {disk: /data}
+    warning: {above: 95, clear: 92}
+    critical: off
+    notify: silent
+  - alert: disk
+    labels: {disk: /tmp}
+    enabled: false
+  - alert: disk
+    notify: everybody
+";
+    let mut story = Story::new(&(RULE.to_owned() + changes));
+    story.world.rows.insert(
+        "used",
+        ["/", "/data", "/tmp"].map(|disk| (disk, 93.0)).into(),
+    );
+    let notified = |messages: Vec<Message>| {
+        let one = |message: Message| (message.labels[1].1.clone(), message.to, message.notify);
+        messages.into_iter().map(one).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notified(story.go(5 * MINUTE)),
+        [("/".into(), Warning, Some("everybody".into()))]
+    );
+    story.world.rows.insert(
+        "used",
+        ["/", "/data", "/tmp"].map(|disk| (disk, 99.0)).into(),
+    );
+    assert_eq!(
+        notified(story.go(5 * MINUTE)),
+        [
+            ("/".into(), Critical, Some("everybody".into())),
+            ("/data".into(), Warning, Some("silent".into()))
+        ]
+    );
+}
+
+#[test]
+fn an_override_that_makes_no_sense_is_refused() {
+    for (change, why) in [
+        ("{alert: disc}", "there is no such alert"),
+        // The clear value of the rule stays, and 70 is below it.
+        (
+            "{alert: disk, warning: {above: 70}}",
+            "the level would end while it is raised",
+        ),
+        (
+            "{alert: disk, warning: off, critical: off}",
+            "no level is left",
+        ),
+    ] {
+        let error = engine(&format!("{RULE}overrides: [{change}]\n"), Saved::default())
+            .err()
+            .expect("an error");
+        assert!(error.contains(why), "{error}");
+    }
+}
+
+#[test]
+fn below_works_like_above() {
+    let rule = "
+      - alert: free
+        expr: used
+        warning: {below: 20, clear: 30}
+        critical: {at_most: 10}
+";
+    let mut story = Story::new(rule);
+    assert_eq!(story.for_seconds(MINUTE, 20.0), []);
+    assert_eq!(
+        story.for_seconds(MINUTE, 19.0),
+        [(60, Clear, Warning, Reason::Value)]
+    );
+    assert_eq!(
+        story.for_seconds(MINUTE, 10.0),
+        [(120, Warning, Critical, Reason::Value)]
+    );
+    assert_eq!(
+        story.for_seconds(MINUTE, 10.1),
+        [(180, Critical, Warning, Reason::Value)]
+    );
+    assert_eq!(story.for_seconds(MINUTE, 29.9), []);
+    assert_eq!(
+        story.for_seconds(MINUTE, 30.0),
+        [(300, Warning, Clear, Reason::Value)]
+    );
+}
+
+#[test]
+fn a_rule_can_have_its_own_interval() {
+    let mut story = Story::new(&(RULE.replace("for: 1m", "for: 0s") + "        every: 5m\n"));
+    assert_eq!(story.for_seconds(30, 50.0), []);
+    assert_eq!(
+        story.for_seconds(10 * MINUTE, 99.0),
+        [(300, Clear, Critical, Reason::Value)]
+    );
+}
+
+#[test]
+fn problems_of_a_file_have_their_place() {
+    let problems = |rule: &str| {
+        let problems = file::parse(&text(rule), Default::default()).expect_err("a wrong file");
+        problems.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let rule = "
+      - alert: disk
+        expr: used +
+        warning: {above: 90, clear: 95}
+        critical: {clear: 90}
+        unti: '%'
+        no_data: maybe
+        labels: {level: '{{ $value }}'}
+        for: soon
+";
+    assert_eq!(
+        problems(rule),
+        [
+            "6:15: line 1, column 7 of the expression: 1:7: parse error: unexpected end of input",
+            "7:18: clear is 95, which is above the limit of 90: the level would end while it is raised",
+            "8:19: the level needs one of above, below, at_least and at_most",
+            "9:9: the field \"unti\" is not known here",
+            "10:18: expected keep, clear, or a level with a time such as {critical: 10m}",
+            "11:25: the label level changes with the value, so each value would be another alert",
+            "12:14: \"soon\" is not a duration such as 5m or 1h30m",
+        ]
+    );
+    let ordinary = "
+      - alert: disk
+        expr: used > 5
+        when: busy
+";
+    assert_eq!(
+        problems(ordinary),
+        ["7:9: when is only for a rule with warning or critical"]
+    );
+}

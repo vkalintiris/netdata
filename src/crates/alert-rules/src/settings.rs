@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! When an alert is raised and when it ends: what a rule says, and what the user changed for some of its alerts.
+use crate::query::{Labels, Query};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum Level {
+    #[default]
+    Clear,
+    Warning,
+    Critical,
+}
+
+/// Both levels that can be raised, and their place in arrays.
+pub const RAISED: [Level; 2] = [Level::Warning, Level::Critical];
+
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Clear => "clear",
+            Level::Warning => "warning",
+            Level::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Comparison {
+    Above,
+    AtLeast,
+    Below,
+    AtMost,
+}
+
+impl Comparison {
+    pub const NAMES: [(&str, Self); 4] = [
+        ("above", Self::Above),
+        ("at_least", Self::AtLeast),
+        ("below", Self::Below),
+        ("at_most", Self::AtMost),
+    ];
+
+    fn upward(self) -> bool {
+        matches!(self, Self::Above | Self::AtLeast)
+    }
+
+    fn holds(self, value: f64, limit: f64) -> bool {
+        match self {
+            Self::Above => value > limit,
+            Self::AtLeast => value >= limit,
+            Self::Below => value < limit,
+            Self::AtMost => value <= limit,
+        }
+    }
+}
+
+/// When one level is raised, and when it ends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub comparison: Comparison,
+    pub limit: f64,
+    /// The value at which the level ends. Without it the level ends as soon as the comparison is false.
+    pub clear: Option<f64>,
+    /// The level counts only while this gives a row for the alert.
+    pub when: Option<Query>,
+}
+
+impl Limit {
+    pub fn raises(&self, value: f64) -> bool {
+        self.comparison.holds(value, self.limit)
+    }
+
+    /// Whether a raised level stays.
+    pub fn stays(&self, value: f64) -> bool {
+        match self.clear {
+            None => self.raises(value),
+            Some(clear) if self.comparison.upward() => value > clear,
+            Some(clear) => value < clear,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        let (Some(clear), limit) = (self.clear, self.limit) else {
+            return Ok(());
+        };
+        let (wrong, side) = match self.comparison.upward() {
+            true => (clear > limit, "above"),
+            false => (clear < limit, "below"),
+        };
+        match wrong {
+            true => Err(format!(
+                "clear is {clear}, which is {side} the limit of {limit}: the level would end while it is raised"
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
+/// What missing data does to an alert with levels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum NoData {
+    /// The level stays.
+    #[default]
+    Keep,
+    /// As if the value were well.
+    Clear,
+    /// The level is at least this one after so many milliseconds; in the order of [`RAISED`].
+    Raise([Option<i64>; 2]),
+}
+
+/// What can differ between the alerts of one rule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub enabled: bool,
+    /// In the order of [`RAISED`]. A rule without any level is an ordinary rule of Prometheus.
+    pub limits: [Option<Limit>; 2],
+    pub no_data: NoData,
+    pub hold_ms: i64,
+    pub keep_firing_ms: i64,
+    pub notify: Option<String>,
+}
+
+/// The fields of a level that an override has.
+#[derive(Clone, Debug, Default)]
+pub struct LimitChange {
+    pub comparison: Option<(Comparison, f64)>,
+    pub clear: Option<f64>,
+    pub when: Option<Query>,
+}
+
+#[derive(Clone, Debug)]
+pub enum LevelChange {
+    Off,
+    Change(LimitChange),
+}
+
+/// What the user changed: for all alerts of the rules with a name, or only for those with some labels.
+#[derive(Clone, Debug)]
+pub struct Override {
+    pub alert: String,
+    pub labels: Labels,
+    pub enabled: Option<bool>,
+    pub levels: [Option<LevelChange>; 2],
+    pub no_data: Option<NoData>,
+    pub hold_ms: Option<i64>,
+    pub keep_firing_ms: Option<i64>,
+    pub notify: Option<String>,
+}
+
+impl Override {
+    fn is_for(&self, alert: &str, labels: &Labels) -> bool {
+        self.alert == alert && self.labels.iter().all(|wanted| labels.contains(wanted))
+    }
+
+    pub fn apply(&self, settings: &Settings) -> Result<Settings, String> {
+        let mut changed = settings.clone();
+        for (index, level) in self.levels.iter().enumerate() {
+            match level {
+                None => {}
+                Some(LevelChange::Off) => changed.limits[index] = None,
+                Some(LevelChange::Change(change)) => {
+                    let limit = change_limit(settings.limits[index].as_ref(), change)
+                        .and_then(|limit| limit.check().map(|()| limit))
+                        .map_err(|error| format!("{}: {error}", RAISED[index].name()))?;
+                    changed.limits[index] = Some(limit);
+                }
+            }
+        }
+        if settings.limits != changed.limits && changed.limits.iter().all(Option::is_none) {
+            return Err("no level is left; use `enabled: false` to switch the alert off".into());
+        }
+        changed.enabled = self.enabled.unwrap_or(changed.enabled);
+        changed.no_data = self.no_data.clone().unwrap_or(changed.no_data);
+        changed.hold_ms = self.hold_ms.unwrap_or(changed.hold_ms);
+        changed.keep_firing_ms = self.keep_firing_ms.unwrap_or(changed.keep_firing_ms);
+        changed.notify = self.notify.clone().or(changed.notify);
+        Ok(changed)
+    }
+}
+
+fn change_limit(limit: Option<&Limit>, change: &LimitChange) -> Result<Limit, String> {
+    let known = limit.map(|limit| (limit.comparison, limit.limit));
+    let Some((comparison, value)) = change.comparison.or(known) else {
+        return Err(
+            "the rule does not have this level, so it needs above, below, at_least or at_most"
+                .into(),
+        );
+    };
+    Ok(Limit {
+        comparison,
+        limit: value,
+        clear: change.clear.or(limit.and_then(|limit| limit.clear)),
+        when: change
+            .when
+            .clone()
+            .or(limit.and_then(|limit| limit.when.clone())),
+    })
+}
+
+/// The settings of one alert: those of the rule with the first override that is for it.
+pub fn effective<'a>(
+    rule: &'a Settings,
+    overrides: &[Override],
+    alert: &str,
+    labels: &Labels,
+) -> Result<Cow<'a, Settings>, String> {
+    match overrides.iter().find(|change| change.is_for(alert, labels)) {
+        None => Ok(Cow::Borrowed(rule)),
+        Some(change) => change.apply(rule).map(Cow::Owned),
+    }
+}

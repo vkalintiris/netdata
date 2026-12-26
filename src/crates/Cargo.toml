@@ -54,6 +54,9 @@ members = [
     "health-engine",
     "netdata-health",
 
+    # The new alerts: Prometheus rules with levels. An experiment, not in the Agent.
+    "alert-rules",
+
     # Rust code in the daemon: the one library that it links, the Agent's data for the crates in it, and their C headers.
     "c-header",
     "netdata-agent",
@@ -150,6 +153,7 @@ regex = "1.10"
 reqwest = { version = "0.13.2", default-features = false }
 roaring = { git = "https://github.com/netdata/roaring-rs.git", branch="allocative" }
 rustc-hash = "2.1"
+saphyr-parser = { version = "0.4", default-features = false }
 serde = { version = "1.0" }
 serde_ignored = "0.1"
 serde_json = "1.0"
