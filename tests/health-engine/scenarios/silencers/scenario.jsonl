@@ -39,3 +39,9 @@
 {"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
 {"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
 {"do": "silence", "query": "cmd=RESET"}
+# two silencers, of which one fits
+{"do": "silence", "query": "cmd=SILENCE&chart=test.a"}
+{"do": "silence", "query": "chart=test.none"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}

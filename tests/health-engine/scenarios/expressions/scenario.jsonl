@@ -245,3 +245,20 @@
 {"do": "expression", "text": "$gg + ${g}", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 123456]]}
 {"do": "expression", "text": "${g} + ${g}", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 1e+300]]}
 {"do": "expression", "text": "$g$g", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 1]]}
+{"do": "expression", "text": "inf"}
+{"do": "expression", "text": "-inf"}
+{"do": "expression", "text": "inf + 1"}
+{"do": "expression", "text": "infinity"}
+{"do": "expression", "text": "nan"}
+{"do": "expression", "text": "null"}
+{"do": "expression", "text": "1844674407370955160"}
+{"do": "expression", "text": "1844674407370955161"}
+{"do": "expression", "text": "1844674407370955162"}
+{"do": "expression", "text": "18446744073709551610"}
+{"do": "expression", "text": "18446744073709551614"}
+{"do": "expression", "text": "18446744073709551615"}
+{"do": "expression", "text": "18446744073709551616"}
+{"do": "expression", "text": "18446744073709551619"}
+{"do": "expression", "text": "1844674407370955161.5"}
+{"do": "expression", "text": "1844674407370955161e1"}
+{"do": "expression", "text": "184467440737095516.1"}

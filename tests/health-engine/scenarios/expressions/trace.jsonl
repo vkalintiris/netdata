@@ -241,4 +241,21 @@
 {"r":"expression","text":"$gg + ${g}","constants":[["g",123456]],"values":{"this":85,"greenish":5,"gg":2},"source":"123456g + ${g}","printed":"(${gg} + ${g})","v":123458,"log":"[ ${gg} = 2 ] "}
 {"r":"expression","text":"${g} + ${g}","constants":[["g",1e+300]],"values":{"this":85,"greenish":5,"gg":2},"source":"1e+300 + 1e+300","printed":"(${g} + ${g})","v":2.0000000000000001e+300,"log":""}
 {"r":"expression","text":"$g$g","constants":[["g",1]],"values":{"this":85,"greenish":5,"gg":2},"source":"$g$g","printed":"${g$g}","log":"[ undefined variable 'g$g' ] ; failed to evaluate expression with error 105 (undefined variable)"}
+{"r":"expression","text":"inf","source":"inf","printed":"inf","log":"failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"-inf","source":"-inf","printed":"-(inf)","log":"failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"inf + 1","source":"inf + 1","printed":"(inf + 1)","log":"failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"infinity","source":"infinity","printed":"inf","log":"failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"nan","source":"nan","printed":"nan","log":"failed to evaluate expression with error 103 (value is unset)"}
+{"r":"expression","text":"null","source":"null","printed":"nan","log":"failed to evaluate expression with error 103 (value is unset)"}
+{"r":"expression","text":"1844674407370955160","source":"1844674407370955160","printed":"1.844674407370955392e+18","v":1.8446744073709553e+18,"log":""}
+{"r":"expression","text":"1844674407370955161","source":"1844674407370955161","printed":"1.844674407370955392e+18","v":1.8446744073709553e+18,"log":""}
+{"r":"expression","text":"1844674407370955162","source":"1844674407370955162","printed":"1.844674407370955392e+18","v":1.8446744073709553e+18,"log":""}
+{"r":"expression","text":"18446744073709551610","source":"18446744073709551610","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
+{"r":"expression","text":"18446744073709551614","source":"18446744073709551614","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
+{"r":"expression","text":"18446744073709551615","source":"18446744073709551615","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
+{"r":"expression","text":"18446744073709551616","source":"18446744073709551616","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
+{"r":"expression","text":"18446744073709551619","source":"18446744073709551619","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
+{"r":"expression","text":"1844674407370955161.5","source":"1844674407370955161.5","printed":"1.844674407370955392e+18","v":1.8446744073709553e+18,"log":""}
+{"r":"expression","text":"1844674407370955161e1","source":"1844674407370955161e1","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
+{"r":"expression","text":"184467440737095516.1","source":"184467440737095516.1","printed":"184467440737095520","v":1.8446744073709552e+17,"log":""}
 {"r":"end"}

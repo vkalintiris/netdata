@@ -213,8 +213,10 @@ impl Engine {
 
     /// Whether the alert was not deleted since the pass, while the messages before its own were sent.
     pub fn has_reminded(&self, reminder: &Reminder) -> bool {
-        let alert = self.alerts.get(reminder.place).and_then(Option::as_ref);
-        alert.is_some_and(|alert| alert.id == reminder.alert)
+        let is_it = |alert: &Alert| alert.id == reminder.alert;
+        let at_its_place = self.alerts.get(reminder.place).and_then(Option::as_ref);
+        // Others that were deleted can have changed its place.
+        at_its_place.is_some_and(is_it) || self.alerts().any(is_it)
     }
 
     /// C looks for the alert among those of collected charts, and takes the expression of the status that it has now.
@@ -407,3 +409,6 @@ fn event<'a>(
         repetition,
     }
 }
+
+#[cfg(test)]
+mod tests;
