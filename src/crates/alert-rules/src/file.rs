@@ -398,13 +398,6 @@ impl Reader {
             let message = "without warning and critical, no_data needs a level with a time such as {critical: 10m}";
             self.problem(position, message);
         }
-        if levels && query.as_ref().is_some_and(Query::drops_rows) {
-            self.problem(
-                expr_at,
-                "expr has no row while its comparison is false, which here means that the data is missing: the limit belongs into \
-                 warning or critical",
-            );
-        }
         if !limited && let Some(entry) = fields.left.iter().find(|entry| entry.key == "when") {
             self.problem(
                 entry.position,
@@ -445,6 +438,7 @@ impl Reader {
                 }
             },
         };
+        self.check(expr_at, rule.settings.check(&rule.query));
         self.rest(fields);
         Some(rule)
     }

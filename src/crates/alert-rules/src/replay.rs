@@ -116,8 +116,10 @@ impl Replay {
     fn load(&mut self, saved: Saved) -> Value {
         match read(&self.files, saved) {
             Ok(engine) => {
+                let unused: Vec<_> = engine.overrides_of_nothing().collect();
+                let answer = json!({ "overrides_of_nothing": unused });
                 self.engine = Some(engine);
-                json!({})
+                answer
             }
             Err(error) => json!({ "error": error }),
         }

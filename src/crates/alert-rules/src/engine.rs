@@ -110,7 +110,7 @@ struct Running {
     rule: Rule,
     alerts: BTreeMap<Labels, Alert>,
     last_run_ms: Option<i64>,
-    /// Why the last evaluation failed. The alerts are then as they were before it.
+    /// Why the last evaluation failed; the alerts are then as they were before it. Or which part of the rule does not work.
     error: Option<String>,
 }
 
@@ -161,14 +161,15 @@ impl SavedRule {
 enum Seen {
     /// Which levels the value raises, and which it lets stay.
     Judged {
-        raises: [bool; 2],
+        /// None: it would, but the data of its guard is missing.
+        raises: [Option<bool>; 2],
         stays: [bool; 2],
     },
     Nothing,
 }
 
 const CALM: Seen = Seen::Judged {
-    raises: [false; 2],
+    raises: [Some(false); 2],
     stays: [false; 2],
 };
 
@@ -266,15 +267,12 @@ impl Engine {
                 let Some(last_ms) = running.last_run_ms else {
                     continue;
                 };
-                if time_ms - last_ms <= interval_ms {
-                    continue;
+                if time_ms.div_euclid(interval_ms) - last_ms.div_euclid(interval_ms) <= 1 {
+                    continue; // no run was missed
                 }
-                let rule = &running.rule;
                 for alert in running.alerts.values_mut() {
-                    let settings =
-                        effective(&rule.settings, &self.overrides, &rule.name, &alert.labels);
-                    let hold_ms = settings.map_or(0, |settings| settings.hold_ms);
-                    alert.after_outage(last_ms, time_ms, hold_ms);
+                    let (settings, _) = effective(&running.rule, &self.overrides, &alert.labels);
+                    alert.after_outage(last_ms, time_ms, settings.hold_ms);
                 }
             }
         }
@@ -286,7 +284,7 @@ impl Engine {
         for change in &self.overrides {
             let rules = self.rules().map(|running| &running.rule);
             let rules = rules.filter(|rule| rule.name == change.alert);
-            let results: Vec<_> = rules.map(|rule| change.apply(&rule.settings)).collect();
+            let results: Vec<_> = rules.map(|rule| change.apply(rule)).collect();
             let good = results.iter().any(Result::is_ok) && !change.labels.is_empty();
             match results.into_iter().find_map(Result::err) {
                 Some(error) if !good => {
@@ -339,10 +337,6 @@ impl Engine {
     /// Evaluates the rules that are due: those for which a multiple of their interval has come since their last run.
     pub fn run(&mut self, time_ms: i64, data: &impl Data) -> Vec<Message> {
         let mut messages = Vec::new();
-        for rule in std::mem::take(&mut self.gone) {
-            let ends = rule.alerts.iter();
-            messages.extend(ends.map(|alert| ending(alert, time_ms, Reason::RuleChanged)));
-        }
         for group in &mut self.groups {
             let group_is_due = is_due(&mut group.last_run_ms, group.interval_ms, time_ms);
             for running in &mut group.rules {
@@ -362,7 +356,12 @@ impl Engine {
                     data,
                     &mut messages,
                 );
-                running.error = result.err();
+                running.error = result.unwrap_or_else(Some);
+            }
+        }
+        for rule in std::mem::take(&mut self.gone) {
+            for alert in &rule.alerts {
+                replace(ending(alert, time_ms, Reason::RuleChanged), &mut messages);
             }
         }
         messages
@@ -378,6 +377,22 @@ fn is_due(last_run_ms: &mut Option<i64>, interval_ms: i64, time_ms: i64) -> bool
         *last_run_ms = Some(time_ms);
     }
     due
+}
+
+/// Tells the end of an alert whose rule is gone. When another rule has raised the same alert now, as after a new name of the
+/// group, only a new level is worth telling.
+fn replace(end: Message, messages: &mut Vec<Message>) {
+    let same = messages.iter().position(|raised| {
+        raised.from == Level::Clear && raised.labels == end.labels && raised.notify == end.notify
+    });
+    match same {
+        None => messages.push(end),
+        Some(at) if messages[at].to == end.from => _ = messages.remove(at),
+        Some(at) => {
+            messages[at].from = end.from;
+            messages[at].reason = end.reason;
+        }
+    }
 }
 
 /// Goes to whom the alert was told.
@@ -453,7 +468,7 @@ impl Running {
         overrides: &[Override],
         data: &impl Data,
         messages: &mut Vec<Message>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let rule = &self.rule;
         let at_ms = time_ms - offset_ms;
         // All that can fail comes before the first change.
@@ -473,9 +488,10 @@ impl Running {
         while let Some((labels, subject)) = subjects.pop_first() {
             judged.push((labels, Some(subject)));
         }
-        let mut settings = Vec::new();
+        let (mut settings, mut problem) = (Vec::new(), None);
         for (labels, _) in &judged {
-            let own = effective(&rule.settings, overrides, &rule.name, labels)?;
+            let (own, unfit) = effective(rule, overrides, labels);
+            problem = problem.or(unfit);
             for guard in own
                 .limits
                 .iter()
@@ -496,7 +512,7 @@ impl Running {
             .filter_map(|limit| limit.when.as_ref())
             .chain(&rule.when)
         {
-            guards.check(guard, rows())?;
+            problem = problem.or_else(|| guards.check(guard, rows()));
         }
         let leveled = rule.settings.has_levels();
         let first_message = messages.len();
@@ -540,7 +556,7 @@ impl Running {
 
             let seen = match &subject {
                 _ if !leveled => ordinary(subject.is_some()),
-                Some(subject) => guards.judge(rule, &settings, &subject.row),
+                Some(subject) => guards.judge(rule, &settings, &subject.row, alert.level),
                 None if settings.no_data == NoData::Clear => CALM,
                 None => Seen::Nothing,
             };
@@ -594,13 +610,13 @@ impl Running {
                 "the rule has {count} alerts, and its group allows {limit}"
             ));
         }
-        Ok(())
+        Ok(problem)
     }
 }
 
 fn ordinary(row: bool) -> Seen {
     Seen::Judged {
-        raises: [row, false],
+        raises: [Some(row), Some(false)],
         stays: [row, false],
     }
 }
@@ -620,7 +636,7 @@ impl Guards {
         Ok(())
     }
 
-    /// Whether the guard is true for the subject, or None when its data is missing. Its rows are those whose labels the subject all
+    /// Whether the guard is true for the subject, that is not 0, or None when its data is missing. Its rows are those whose labels the subject all
     /// has. So a guard can speak of a node, and the rule of its disks. A dimension that the guard names is not compared: it is
     /// about another value of the same chart.
     fn allows(&self, query: Option<&Query>, subject: &Row) -> Option<bool> {
@@ -632,61 +648,55 @@ impl Guards {
             guard_labels(row, names_dimension).all(|label| subject.labels.contains(label))
         };
         let mut rows = self.0[&query.text].iter().filter(about).peekable();
-        if !query.is_condition {
-            return Some(rows.peek().is_some());
-        }
         rows.peek()?;
         Some(rows.any(|row| row.value != 0.0))
     }
 
-    /// A guard with a label that no alert has would never be true, and nobody would see why.
-    fn check<'a>(
-        &self,
-        query: &Query,
-        subjects: impl Iterator<Item = &'a Row>,
-    ) -> Result<(), String> {
+    /// A guard with a label that no alert has is never true or false, and nobody would see why.
+    fn check<'a>(&self, query: &Query, subjects: impl Iterator<Item = &'a Row>) -> Option<String> {
         let names_dimension = query.names_dimension();
         let (rows, mut unknown) = (&self.0[&query.text], None);
         for subject in subjects {
             let has = |name: &str| subject.labels.iter().any(|label| label.0 == name);
             for row in rows {
                 let mut labels = guard_labels(row, names_dimension);
-                match labels.find(|label| !has(&label.0)) {
-                    None => return Ok(()),
-                    Some(label) => unknown = Some(&*label.0),
-                }
+                unknown = Some(&*labels.find(|label| !has(&label.0))?.0);
             }
         }
-        match unknown {
-            None => Ok(()),
-            Some(name) => Err(format!(
-                "when: its rows have the label {name}, which those of expr do not have, so it is about none of them"
-            )),
-        }
+        unknown.map(|name| {
+            format!("when: its rows have the label {name}, which those of expr do not have, so it is about none of them")
+        })
     }
 
-    fn judge(&self, rule: &Rule, settings: &Settings, row: &Row) -> Seen {
+    /// `level`: what the alert has now.
+    fn judge(&self, rule: &Rule, settings: &Settings, row: &Row, level: Level) -> Seen {
         let missing_is_well = settings.no_data == NoData::Clear;
-        let or_well = |allowed: Option<bool>| allowed.or(missing_is_well.then_some(false));
-        let allowed = or_well(self.allows(rule.when.as_ref(), row));
+        let allows =
+            |guard: Option<&Query>| self.allows(guard, row).or(missing_is_well.then_some(false));
+        let allowed = allows(rule.when.as_ref());
         if allowed == Some(false) || row.value.is_nan() && missing_is_well {
             return CALM;
         }
         if row.value.is_nan() {
             return Seen::Nothing;
         }
-        // Without the data of its guard a level is not raised, and one that is raised stays.
-        let test = |holds: fn(&Limit, f64) -> bool, without_data: bool| {
-            let holds = |limit: &Limit| {
-                holds(limit, row.value)
-                    && or_well(self.allows(limit.when.as_ref(), row)).unwrap_or(without_data)
+        let (mut raises, mut stays) = ([Some(false); 2], [false; 2]);
+        for (index, limit) in settings.limits.iter().enumerate() {
+            let Some(limit) = limit else {
+                continue;
             };
-            [0, 1].map(|index: usize| settings.limits[index].as_ref().is_some_and(holds))
-        };
-        let (raises, stays) = (test(Limit::raises, false), test(Limit::stays, true));
-        match allowed {
-            None if raises != [false; 2] || stays != [false; 2] => Seen::Nothing,
-            _ => Seen::Judged { raises, stays },
+            let allowed = allows(limit.when.as_ref());
+            if limit.raises(row.value) {
+                raises[index] = allowed;
+            }
+            stays[index] = limit.stays(row.value) && allowed != Some(false);
+        }
+        // A value that is well is well with any guard.
+        let matters =
+            |index: usize| raises[index] != Some(false) || stays[index] && RAISED[index] <= level;
+        match allowed.is_none() && [0, 1].into_iter().any(matters) {
+            true => Seen::Nothing,
+            false => Seen::Judged { raises, stays },
         }
     }
 }
@@ -744,18 +754,18 @@ impl Alert {
             };
         }
         self.calm_since_ms = None;
-        if self.no_data_level == Level::Clear {
-            self.no_data_since_ms = None;
-        }
+        let missing_ms = self.no_data_since_ms;
+        let raised = self.no_data_level > Level::Clear;
+        self.no_data_since_ms = missing_ms.filter(|_| raised).map(|since| since + off_ms);
     }
 
-    /// The rule is another one now: a level stays only if the value would raise it. True when that lowers the level.
+    /// The rule is another one now: a level stays only if the value would raise it, as far as is known. True when that lowers the level.
     fn judge_again(&mut self, seen: &Seen) -> bool {
         let Seen::Judged { raises, .. } = seen else {
             return false;
         };
         let before = self.level;
-        self.level = highest(|index| raises[index] && RAISED[index] <= before);
+        self.level = highest(|index| raises[index] != Some(false) && RAISED[index] <= before);
         self.calm_since_ms = None;
         for (index, start) in self.since_ms.iter_mut().enumerate() {
             if RAISED[index] > self.level {
@@ -799,6 +809,7 @@ impl Alert {
             };
             return false;
         };
+        let raises = raises.map(|raises| raises == Some(true));
         self.no_data_since_ms = None;
         self.no_data_level = Level::Clear;
         for index in [0, 1] {

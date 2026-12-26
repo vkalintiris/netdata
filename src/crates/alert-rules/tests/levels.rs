@@ -377,7 +377,7 @@ fn the_guard_of_a_level_is_only_for_that_level() {
 }
 
 #[test]
-fn a_guard_that_can_be_about_no_alert_is_an_error() {
+fn a_guard_that_can_be_about_no_alert_is_told_and_stops_only_its_level() {
     struct Nodes;
 
     impl Data for Nodes {
@@ -394,14 +394,99 @@ fn a_guard_that_can_be_about_no_alert_is_an_error() {
         }
     }
 
-    let mut engine = engine(
-        &(RULE.to_owned() + "        when: busy > 5\n"),
-        Saved::default(),
-    )
-    .expect("correct rules");
+    let rule = RULE.replace("clear: 90}", "clear: 90, when: busy > 5}");
+    let mut engine = engine(&rule, Saved::default()).expect("correct rules");
     engine.run(0, &Nodes);
+    let messages = engine.run(60_000, &Nodes);
+    assert_eq!((messages.len(), messages[0].to), (1, Warning));
     let (_, _, error) = engine.alerts().next().expect("a rule");
     assert!(error.expect("an error").contains("the label node"));
+}
+
+#[test]
+fn a_value_that_is_well_needs_no_guard() {
+    let rule = RULE.to_owned() + "        when: busy > 5\n        no_data: {critical: 10m}\n";
+    let mut story = Story::new(&rule);
+    assert_eq!(story.for_seconds(20 * MINUTE, 85.0), []);
+    assert_eq!(story.alert().no_data_since_ms, None);
+    let start = story.seconds;
+    assert_eq!(
+        story.for_seconds(20 * MINUTE, 95.0),
+        [(start + 600, Clear, Critical, Reason::NoData)]
+    );
+    assert_eq!(story.alert().no_data_since_ms, Some(start * 1000));
+}
+
+#[test]
+fn a_changed_rule_keeps_a_level_whose_guard_has_no_data() {
+    let rule = RULE.replace("clear: 90}", "clear: 90, when: free < 5}");
+    let mut story = Story::new(&rule);
+    story.world.rows.insert("free < bool 5", vec![("/", 1.0)]);
+    story.for_seconds(2 * MINUTE, 99.0);
+    story.world.rows.clear();
+    story.change(&rule.replace("above: 90", "above: 91"));
+    assert_eq!(story.for_seconds(20 * MINUTE, 99.0), []);
+    assert_eq!(story.level(), Critical);
+    // The value alone says that the new limit is not reached.
+    story.change(&rule.replace("above: 98", "above: 99"));
+    let now = story.seconds;
+    assert_eq!(
+        story.for_seconds(MINUTE, 99.0),
+        [(now, Critical, Warning, Reason::RuleChanged)]
+    );
+}
+
+#[test]
+fn a_restart_that_misses_no_run_changes_nothing() {
+    let mut story = Story::new(&RULE.replace("for: 1m", "for: 5m"));
+    assert_eq!(story.for_seconds(5 * MINUTE, 91.0), []);
+    story.change(&RULE.replace("for: 1m", "for: 5m"));
+    story.engine.after_outage(329_000);
+    story.seconds = 329;
+    assert_eq!(
+        story.for_seconds(30, 91.0),
+        [(329, Clear, Warning, Reason::Value)]
+    );
+}
+
+#[test]
+fn the_time_that_the_agent_was_off_is_not_missing_data() {
+    let rule = RULE.to_owned() + "        no_data: {warning: 1m, critical: 30m}\n";
+    let mut story = Story::new(&rule);
+    story.for_seconds(30, 50.0);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, None),
+        [(90, Clear, Warning, Reason::NoData)]
+    );
+    // The last run was at 120, after 90 seconds without data; 48 minutes later there are 28.5 minutes left.
+    story.change(&rule);
+    story.seconds = 120 + 48 * MINUTE;
+    story.engine.after_outage(story.seconds * 1000);
+    let start = story.seconds;
+    assert_eq!(
+        story.for_seconds(40 * MINUTE, None),
+        [(start + 1710, Warning, Critical, Reason::NoData)]
+    );
+}
+
+#[test]
+fn an_ordinary_alert_in_a_renamed_group_is_not_told_again() {
+    let rule = "
+      - alert: disk
+        expr: used > 5
+";
+    let run = |group: &str, saved: Saved, time_ms: i64| {
+        let text = text(rule).replace("name: g", &format!("name: {group}"));
+        let file = file::parse(&text, Default::default()).expect("correct rules");
+        let mut engine = Engine::new(vec![("f".into(), file)], 60_000, saved).expect("an engine");
+        let mut world = World::default();
+        world.rows.insert("used > 5", vec![("/", 9.0)]);
+        let messages = engine.run(time_ms, &world);
+        (engine.save(), messages.len())
+    };
+    let (saved, told) = run("g", Saved::default(), 0);
+    assert_eq!(told, 1);
+    assert_eq!(run("h", saved, 30_000).1, 0);
 }
 
 #[test]
@@ -715,21 +800,6 @@ fn problems_of_a_file_have_their_place() {
             "8:18: no_data needs a level with a time such as {critical: 10m}"
         ]
     );
-    for (rule, wrong) in [
-        ("expr: used > 5\n        warning: {above: 9}", true),
-        ("expr: (used > 5)\n        no_data: {critical: 10m}", true),
-        ("expr: used > bool 5\n        warning: {above: 0}", false),
-        ("expr: sum(used > 5)\n        warning: {above: 9}", false),
-    ] {
-        let rule = format!("\n      - alert: disk\n        {rule}\n");
-        let problems = file::parse(&text(&rule), Default::default())
-            .err()
-            .unwrap_or_default();
-        assert_eq!(problems.len(), usize::from(wrong), "{rule}");
-        let about =
-            |problem: &netdata_alert_rules::Problem| problem.message.starts_with("expr has no row");
-        assert!(problems.iter().all(about), "{rule}");
-    }
     let overrides = "
 overrides:
   - {alert: disk, notify: me}
@@ -739,6 +809,65 @@ overrides:
         problems(overrides),
         ["7:5: this override is never used: one before it is for the same alerts"]
     );
+}
+
+#[test]
+fn a_filter_reads_as_missing_data() {
+    let level = "warning: {above: 9}";
+    let wrong = [
+        ("used > 5", level),
+        ("(used > 5)", "no_data: {critical: 10m}"),
+        ("used > 5 and busy", level),
+        ("count(used == 0)", level),
+        ("absent(used)", "warning: {above: 0}"),
+        ("topk(3, used)", level),
+        ("used", "warning: {above: 9, when: busy > 5 and free < 5}"),
+        (
+            "used",
+            "warning: {above: 9}\n        when: busy > bool 5 and free < bool 5",
+        ),
+        (
+            "used",
+            "no_data: clear\n        warning: {above: 9, when: count(busy > 5)}",
+        ),
+    ];
+    let right = [
+        ("used > bool 5", level),
+        ("sum(used == bool 0)", level),
+        (
+            "used > 5 and busy",
+            "warning: {above: 9}\n        no_data: clear",
+        ),
+        (
+            "used",
+            "warning: {above: 9, when: (busy > bool 5) * (free < bool 5)}",
+        ),
+        ("used", "warning: {above: 9, when: busy > 5}"),
+    ];
+    let cases = wrong
+        .map(|rule| (rule, 1))
+        .into_iter()
+        .chain(right.map(|rule| (rule, 0)));
+    for ((expr, rest), count) in cases {
+        let rule = format!("\n      - alert: disk\n        expr: {expr}\n        {rest}\n");
+        let result = file::parse(&text(&rule), Default::default());
+        let problems = result.err().unwrap_or_default();
+        assert_eq!(problems.len(), count, "{rule}");
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem.message.contains("reads as missing data"))
+        );
+    }
+    let rule = "
+      - alert: disk
+        expr: used > 5
+        warning: {above: 9}
+        no_data: clear
+overrides: [{alert: disk, no_data: keep}]
+";
+    let error = engine(rule, Saved::default()).err().expect("an error");
+    assert!(error.contains("reads as missing data"));
 }
 
 #[test]
@@ -782,6 +911,16 @@ fn an_override_can_be_for_one_of_two_rules_with_a_name() {
             .expect("an error")
             .contains("its condition is in")
     );
+    // The rule that it does not fit goes on without it, and says so.
+    let change = "overrides: [{alert: disk, labels: {disk: /}, warning: {above: 95, clear: 92}}]\n";
+    let mut story = Story::new(&(RULE.to_owned() + other + change));
+    story.world.rows.insert("other > 5", vec![("/", 9.0)]);
+    assert_eq!(
+        story.for_seconds(2 * MINUTE, 91.0),
+        [(0, Clear, Warning, Reason::Value)]
+    );
+    let errors = story.engine.alerts().map(|(_, _, error)| error.is_some());
+    assert_eq!(errors.collect::<Vec<_>>(), [false, true]);
 }
 
 #[test]

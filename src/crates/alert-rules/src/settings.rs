@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! When an alert is raised and when it ends: what a rule says, and what the user changed for some of its alerts.
-use crate::query::{Labels, Query};
+use crate::{
+    file::Rule,
+    query::{Labels, Query},
+};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, fmt};
 
@@ -67,7 +70,7 @@ pub struct Limit {
     pub limit: f64,
     /// The value at which the level ends. Without it the level ends as soon as the comparison is false.
     pub clear: Option<f64>,
-    /// The level counts only while this gives a row for the alert.
+    /// The level counts only while this gives a row for the alert that is not 0.
     pub when: Option<Query>,
 }
 
@@ -172,6 +175,19 @@ impl Settings {
     pub fn has_levels(&self) -> bool {
         self.limits.iter().any(Option::is_some) || matches!(self.no_data, NoData::Raise(_))
     }
+
+    /// An alert with levels takes a missing row for missing data. When it is only a comparison that is false, a raised alert
+    /// would never end.
+    pub fn check(&self, query: &Query) -> Result<(), String> {
+        match self.has_levels() && self.no_data != NoData::Clear && query.drops_rows() {
+            false => Ok(()),
+            true => Err(
+                "a part of expr has no row while it is false, which reads as missing data. Put the limit into warning or critical, \
+                 other conditions into when, and count with sum(x == bool 0); or say no_data: clear"
+                    .into(),
+            ),
+        }
+    }
 }
 
 impl Override {
@@ -189,7 +205,8 @@ impl Override {
         self.alert == other.alert && self.labels.iter().all(|label| other.labels.contains(label))
     }
 
-    pub fn apply(&self, settings: &Settings) -> Result<Settings, String> {
+    pub fn apply(&self, rule: &Rule) -> Result<Settings, String> {
+        let settings = &rule.settings;
         let mut changed = settings.clone();
         for (index, level) in self.levels.iter().enumerate() {
             match level {
@@ -213,7 +230,7 @@ impl Override {
                 Err("no level is left; use `enabled: false` to switch the alert off".into())
             }
             (false, true) => Err("the rule has no levels, so its condition is in `expr`".into()),
-            _ => Ok(changed),
+            _ => changed.check(&rule.query).map(|()| changed),
         }
     }
 }
@@ -239,15 +256,22 @@ fn change_limit(limit: Option<&Limit>, change: &LimitChange) -> Result<Limit, St
     })
 }
 
-/// The settings of one alert: those of the rule with the first override that is for it.
+/// The settings of one alert: those of the rule with the first override that is for it. One that does not fit changes nothing,
+/// and the text says why.
 pub fn effective<'a>(
-    rule: &'a Settings,
+    rule: &'a Rule,
     overrides: &[Override],
-    alert: &str,
     labels: &Labels,
-) -> Result<Cow<'a, Settings>, String> {
-    match overrides.iter().find(|change| change.is_for(alert, labels)) {
-        None => Ok(Cow::Borrowed(rule)),
-        Some(change) => change.apply(rule).map(Cow::Owned),
+) -> (Cow<'a, Settings>, Option<String>) {
+    let mut fitting = overrides.iter();
+    let Some(change) = fitting.find(|change| change.is_for(&rule.name, labels)) else {
+        return (Cow::Borrowed(&rule.settings), None);
+    };
+    match change.apply(rule) {
+        Ok(settings) => (Cow::Owned(settings), None),
+        Err(error) => (
+            Cow::Borrowed(&rule.settings),
+            Some(format!("an override of the alert is not used: {error}")),
+        ),
     }
 }

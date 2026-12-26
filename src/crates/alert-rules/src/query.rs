@@ -20,8 +20,6 @@ pub struct Row {
 pub struct Query {
     pub text: String,
     compiled: Arc<CompiledQuery>,
-    /// The rows say by 1 and 0 whether something is so. Else a row says that it is so, by being there.
-    pub is_condition: bool,
 }
 
 /// The labels that tell the dimensions of a chart from each other.
@@ -37,34 +35,35 @@ impl Query {
                 ),
                 None => error.to_string(),
             })?;
-        let comparison = compiled.outermost_comparison();
         Ok(Self {
             text: text.into(),
-            is_condition: comparison.is_some_and(|comparison| comparison.returns_bool),
             compiled: Arc::new(compiled),
         })
     }
 
-    /// For a guard. `x > 5` has no row when x is 3 and when there is no x, and only the first says that the guard is false. So
-    /// this asks for `x > bool 5`, which has a row of 0 for the first.
+    /// For a guard, whose rows say by 0 that it is false. `x > 5` has no row when x is 3 and when there is no x, and only the
+    /// first says that the guard is false. So this asks for `x > bool 5`, which has a row of 0 for the first.
     pub fn condition(text: &str, options: EngineOptions) -> Result<Self, String> {
-        let query = Self::new(text, options)?;
-        if !query.drops_rows() {
-            return Ok(query);
+        let mut query = Self::new(text, options)?;
+        if let Some(comparison) = query.compiled.outermost_comparison()
+            && !comparison.returns_bool
+        {
+            let (left, right) = text.split_at(comparison.after_operator);
+            query = Self::new(&format!("{left} bool {}", right.trim_start()), options)?;
         }
-        let comparison = query.compiled.outermost_comparison();
-        let at = comparison
-            .expect("a comparison drops the rows")
-            .after_operator;
-        Self::new(
-            &format!("{} bool {}", &text[..at], text[at..].trim_start()),
-            options,
-        )
+        match query.drops_rows() {
+            false => Ok(query),
+            true => Err(
+                "a part of when has no row while it is false, which reads as missing data. Write (a > bool 5) * (b > bool 5) when \
+                 both must hold, and + when one is enough"
+                    .into(),
+            ),
+        }
     }
 
-    /// Whether the query is a comparison that has rows only for what is true.
+    /// Whether rows can be missing because of their values, not only because of missing data.
     pub fn drops_rows(&self) -> bool {
-        self.compiled.outermost_comparison().is_some() && !self.is_condition
+        self.compiled.drops_rows()
     }
 
     /// Whether the text names the dimension of each series that it reads. The labels of the dimension are then the same in all

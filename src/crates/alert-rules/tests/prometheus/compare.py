@@ -33,10 +33,11 @@ def state(answer, unique):
     return sorted(alerts, key=str), sorted(error["alert"] for error in answer["errors"]) if unique else None
 
 
-def messages(answer):
-    """Without the ends that only Netdata tells: of an alert whose rule is another one now or is gone, or has too many alerts. In Prometheus the last message says until when it counts."""
+def messages(answer, before=()):
+    """Without the ends that only Netdata tells: of an alert whose rule is another one now or is gone, or has too many alerts. In Prometheus the last message says until when it counts.
+    `before`: the labels of the alerts that were firing. Prometheus tells such an alert again when another rule has it now."""
     return sorted((sorted(message["labels"].items()), message["to"]) for message in answer["messages"]
-                  if message.get("reason") not in ("rule changed", "limit"))
+                  if message.get("reason") not in ("rule changed", "limit") and not (message["to"] == "warning" and sorted(message["labels"].items()) in before))
 
 
 EXPRESSIONS = ["m > 5", "m", "m < 3", 'm{a="1"} > 4', "sum by (a) (m) > 12", "sum(m) > 20", "m > n", "m / n > 1", "absent(m)", "vector(1)", "vector(time()) % 600 < 240", "m > 1 > 2 >",
@@ -88,7 +89,9 @@ def changed(draw, groups):
             group["rules"].pop()
         elif what < 0.8:
             group["rules"].append(random_rule(draw, f"extra{draw.randint(0, 3)}"))
-        elif what < 0.9:
+        elif what < 0.85:
+            group["name"] += "x"
+        elif what < 0.93:
             group["interval"] = draw.choice(["30s", "1m", "2m"])
         elif group["rules"]:
             draw.choice(group["rules"])["labels"] = {"c": draw.choice(TEXTS)}
@@ -139,10 +142,12 @@ def compare_random(replay, oracle, scripts, seed):
         all_places += [(number_, index, unique) for index in range(len(steps))]
     ours, theirs = play(replay, all_steps), play(oracle, all_steps)
     runs = raised = kept = pending = ends = failed = 0
-    bad = {}
+    bad, firing = {}, []
     for step, (script, index, unique), our, their in zip(all_steps, all_places, ours, theirs, strict=True):
         if script in bad:
             continue
+        if step["do"] == "new":
+            firing = []
         if step["do"] != "run":
             if ("error" in our) != ("error" in their):
                 bad[script] = (index, step, our, their)
@@ -153,8 +158,9 @@ def compare_random(replay, oracle, scripts, seed):
         pending += sum(alert["level"] == "clear" for alert in their["alerts"])
         kept += sum(alert["calm_since"] is not None for alert in their["alerts"])
         ends += sum(message["to"] == "clear" for message in their["messages"])
-        if state(our, unique) != state(their, unique) or (unique and messages(our) != messages(their)):
+        if state(our, unique) != state(their, unique) or (unique and messages(our) != messages(their, firing)):
             bad[script] = (index, step, our, their)
+        firing = [sorted(alert["labels"].items()) for alert in their["alerts"] if alert["level"] == "warning"]
     print(f"{scripts} scripts, {runs} runs: {raised} firing, {pending} pending, {kept} kept firing, {ends} ends, {failed} failed evaluations; {len(bad)} scripts differ")
     for script, (index, step, our, their) in list(bad.items())[:3]:
         print(f"\nscript {script}, step {index}: {step}\n  ours   {state(our, True) if 'alerts' in our else our}\n         {messages(our) if 'messages' in our else ''}"
