@@ -22,8 +22,7 @@ printf '%s\\000' "$@" > "$0.$$"
 
 
 def play(agent, root, steps, alerts, conf="", engine="rust"):
-    """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace. Two runs to compare need
-    directories with names of the same length, since messages to Cloud have the length of a path."""
+    """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace."""
     root.mkdir(parents=True, exist_ok=True)
     for told_before in root.glob("tell.*"):
         told_before.unlink()
@@ -54,6 +53,42 @@ def answer(text):
         return text
 
 
+def fields(data):
+    """The fields of a message of Protocol Buffers in their order, as [number, kind, value]. None if it is not one. Without the lengths, since those
+    of paths depend on the directory of the run."""
+    at, found = 0, []
+
+    def varint():
+        nonlocal at
+        value = shift = 0
+        while at < len(data) and shift < 64:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value
+        return None
+
+    while at < len(data):
+        key = varint()
+        number, kind = (key >> 3, key & 7) if key else (0, 0)
+        size = {0: 0, 1: 8, 5: 4}.get(kind)
+        value = varint() if kind in (0, 2) else None
+        if kind == 2:
+            size = value
+        if not number or size is None or (kind == 0 and value is None) or at + size > len(data):
+            return None
+        if kind:
+            value = data[at:at + size]
+            # an id may look like a message by chance, but a message has the small numbers of its fields
+            inner = fields(value) if kind == 2 and value and min(value) < 32 else None
+            value = value.decode("latin-1") if inner is None else inner
+            at += size
+        found.append([number, kind, value])
+    return found
+
+
 def traced(trace, kinds):
     for line in open(trace):
         if kinds and json.loads(line)["r"] not in kinds:
@@ -61,7 +96,7 @@ def traced(trace, kinds):
         if line.startswith(('{"r":"cloud",', '{"r":"get",')):
             record = json.loads(line)
             if record["r"] == "cloud":
-                record["hex"] = bytes.fromhex(record["hex"]).decode("latin-1")
+                record["fields"] = fields(bytes.fromhex(record.pop("hex")))
             else:
                 record["answer"] = answer(record["answer"])
             line = json.dumps(record, sort_keys=True) + "\n"
