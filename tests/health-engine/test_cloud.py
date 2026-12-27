@@ -231,19 +231,31 @@ def offline_in_the_middle(root, seen):
 
 
 def refused_snapshots(root, seen):
-    """A snapshot that breaks off changes nothing in Cloud. The next one is whole."""
-    many = [chart(f"test.c{n}") for n in range(30)]
+    """A snapshot that breaks off changes nothing in Cloud, and the whole of it comes again, without another request. A part that can never be sent does not come again."""
+    many = [chart(f"test.c{n}") for n in range(41)]
     rules = [alert(f"t{n}", "calc: $value", *LEVELS, on="test.context", kind="template") for n in range(50)]
-    run = {"do": "run", "n": 5, "set": {f"test.c{n}": {"value": WARNING} for n in range(30)}}
+    run = {"do": "run", "n": 5, "set": {f"test.c{n}": {"value": WARNING} for n in range(41)}}
     steps = [*many, do("know"), do("online"), {**run, "n": 25}, do("stream", versions=[1]), run]
-    for broken in (do("refuse", times=1), do("refuse", times=9), do("refuse", after=1), do("refuse", times=1, too_big=1), do("offline", after=1)):
-        steps += [broken, do("snapshot"), run, do("online"), do("refuse", times=0), do("snapshot"), run, VERSION]
+    later = {**run, "n": 25}
+    for broken in (do("refuse", times=1), do("refuse", times=9), do("refuse", after=1), do("offline", after=1)):
+        steps += [broken, do("snapshot"), run, do("online"), do("refuse", times=0), later, VERSION, STATE]
+    steps += [do("refuse", times=1, too_big=1), do("snapshot"), later, STATE, do("snapshot"), later, VERSION, STATE]
 
     def expect():
-        whole = [size for size in seen.sizes if size == (2, 2, 500)]
-        assert len(seen.alerts) == 1500 and len(whole) >= 5
+        assert len(seen.alerts) == 2050 and seen.snapshots == 5, seen.sizes
 
     return [steps], rules, expect
+
+
+def unread_snapshot(root, seen):
+    """The alerts cannot be read for the snapshot. It is not taken for a node without alerts, and comes when they can be read."""
+    steps = [chart(), *KNOWN, values(30, a=CRITICAL), sql("ALTER TABLE alert_hash RENAME TO away"), do("snapshot"), values(30, a=CRITICAL), STATE, sql("ALTER TABLE away RENAME TO alert_hash"), values(20, a=CRITICAL), VERSION, STATE]
+
+    def expect():
+        assert [node[1]["alert-snapshot-count"] for node, in seen.states_said] == [0, 1] and seen.snapshots == 1
+        assert seen.states() == [("unittest", "one", "test.a", "CRITICAL")], seen.states()
+
+    return [steps], [ONE], expect
 
 
 # --- the edges of a batch and of a part ---
@@ -303,8 +315,13 @@ def snapshot_of(count):
 
 
 def no_alerts(root, seen):
-    """There is nothing to send, so Cloud is told nothing."""
-    return [[chart(), do("know"), do("online"), do("stream", versions=[2]), values(15, a=WELL), STATE, do("snapshot"), values(5, a=WELL), STATE]], [], lambda: None
+    """Cloud still has alerts of a node that has none now. It gets a snapshot without alerts, and drops them."""
+    steps = [chart(), do("know"), do("online"), do("stream", versions=[2]), values(15, a=WELL), STATE, do("check", versions=[7]), values(15, a=WELL), STATE]
+
+    def expect():
+        assert seen.snapshots == 2 and not seen.alerts
+
+    return [steps], [], expect
 
 
 # --- what waits for what ---
@@ -536,7 +553,7 @@ def crash_after_a_definition(root, seen):
 
 # --- all cases ---
 
-CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
+CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, unread_snapshot, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
          *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
@@ -766,8 +783,8 @@ groups:
 @pytest.mark.parametrize("number", range(2))
 def test_threads(pytestconfig, tmp_path, number):
     """Health, the thread that writes rows, the push and the rules of alerts.d go on side by side, as in the Agent, while Cloud asks for snapshots again and again.
-    No two runs are the same, so only the end is looked at: Cloud has what the Agent has, and no event is left. In every other run the connection breaks too. A snapshot
-    that breaks off counts as sent, so there Cloud asks for one more in the end. Health sleeps 10 seconds while a snapshot is made, so `late` says nothing here."""
+    No two runs are the same, so only the end is looked at: Cloud has what the Agent has, and no event is left. In every other run the connection breaks too.
+    Health sleeps 10 seconds while a snapshot is made, so `late` says nothing here."""
     if not pytestconfig.getoption("--agent"):
         pytest.skip("no --agent given")
     draw = random.Random(f"threads {pytestconfig.getoption('--seed')} {number}")
@@ -783,7 +800,7 @@ def test_threads(pytestconfig, tmp_path, number):
         # the metadata thread goes by the clock of the computer: without `SAVE`, health would wait very long for the rows of the deleted chart
         steps += [walk(draw.choice([1, 2, 11, 15])), SAVE]
         steps += draw.choice([[], [do("snapshot")], [do("snapshot")], [do("snapshot"), {"do": "free", "chart": charts[0]}, chart(charts[0])], *[[do("offline"), walk(3), do("online")], [do("refuse", after=2, times=5)]] * is_breaking])
-    steps += [do("online"), do("refuse", times=0), walk(20, CRITICAL), SAVE, do("threads", on=0), walk(LONG, CRITICAL), *[do("snapshot"), walk(5, CRITICAL)] * is_breaking, STATE, VERSION]
+    steps += [do("online"), do("refuse", times=0), walk(20, CRITICAL), SAVE, do("threads", on=0), walk(LONG, CRITICAL), STATE, VERSION]
     root = tmp_path / "rust"
     trace = scenario.play(pytestconfig.getoption("--agent"), root, steps, {"a.conf": "".join(rules)}, rules={"a.yaml": QUICK})
     seen = Seen().play(trace)

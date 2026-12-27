@@ -99,10 +99,11 @@ class Cloud:
         self.take(entry, now)
 
     def AlarmSnapshot(self, part, now):
-        entries = self.chunks.setdefault(part["snapshot_uuid"], [])
-        entries += part["alarms"]
-        if part["chunk"] < part["chunks"]:
+        parts = self.chunks.setdefault(part["snapshot_uuid"], {})
+        parts[part["chunk"]] = part["alarms"]
+        if len(parts) < part["chunks"]:
             return
+        entries = [entry for alarms in parts.values() for entry in alarms]
         self.snapshots += 1
         for entry in entries:
             self.take(entry, now)

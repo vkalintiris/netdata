@@ -92,33 +92,44 @@ pub(super) fn submitted(node: Pinned<'_>, known: &Known) -> Vec<Submitted> {
     events
 }
 
-/// Gives all alerts that Cloud is to have to `send`, in as many messages as needed. None if there are no alerts.
-pub(super) fn snapshot(node: Pinned<'_>, known: &Known, mut send: impl FnMut(&Snapshot)) {
+/// Gives all alerts that Cloud is to have to `send`, in as many messages as needed, until it says `false`. Returns whether that
+/// was all of them. Without alerts there is one message, which is empty: Cloud drops what it has of the node.
+pub(super) fn snapshot(
+    node: Pinned<'_>,
+    known: &Known,
+    mut send: impl FnMut(&Snapshot) -> bool,
+) -> bool {
     let writer = Writer::new(node, known);
     let mut message = Snapshot {
         node_id: known.id.clone(),
         claim_id: known.claim.clone(),
         snapshot_uuid: Uuid::new_v4().to_string().into(),
         chunk: 1,
+        chunks: 1,
         ..Snapshot::default()
     };
     let mut send = |message: &mut Snapshot| {
         message.chunk_size = message.alarms.len() as u32;
-        send(message);
+        let is_taken = send(message);
         message.alarms.clear();
         message.chunk += 1;
+        is_taken
     };
-    SNAPSHOT.run(&[Value::uuid(node.id())], |row| {
+    let mut is_taken = true;
+    let is_read = SNAPSHOT.run_while(&[Value::uuid(node.id())], |row| {
         let count = row.number(VERSION + 1) as usize;
         message.chunks = count.div_ceil(MOST_ALERTS) as u32;
         message.alarms.push(writer.entry_of(row));
         if message.alarms.len() == MOST_ALERTS {
-            send(&mut message);
+            is_taken = send(&mut message);
         }
+        is_taken
     });
-    if !message.alarms.is_empty() {
-        send(&mut message);
+    let is_empty = message.chunk == 1 && message.alarms.is_empty();
+    if is_read && is_taken && (is_empty || !message.alarms.is_empty()) {
+        is_taken = send(&mut message);
     }
+    is_read && is_taken
 }
 
 /// What the entries of a node have in common.

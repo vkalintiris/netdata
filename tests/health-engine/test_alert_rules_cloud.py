@@ -350,8 +350,6 @@ def test_random_runs(request, rules, tmp_path, number):
     runs = [step for step in steps if step["do"] == "run"]
     seen, at = Cloud(), BEGIN
     parts = rng.randint(1, 4)
-    # a snapshot that breaks off counts as sent, so messages are refused only where none is asked for
-    is_refusing = rng.random() < 0.5
     for part in range(parts):
         last = part == parts - 1
         *begin, stream = known(seen) if part else KNOWN
@@ -363,9 +361,9 @@ def test_random_runs(request, rules, tmp_path, number):
                 played += [file(text), {"do": "reload"}]
             elif chance < 0.3:
                 played.append(cloud(rng.choice(("offline", "online"))))
-            elif chance < 0.4 and not is_refusing:
+            elif chance < 0.4:
                 played.append(cloud("check", versions=[0, 0]))
-            elif chance < 0.7 and is_refusing and number_of_step:
+            elif chance < 0.6 and number_of_step:
                 played.append(rng.choice((cloud("refuse", after=rng.randint(0, 3), times=rng.choice((1, 5, 60))), cloud("offline", after=rng.randint(1, 3)),
                                           *[cloud("crash", after=rng.randint(1, 3))] * (not last))))
             played.append({**step, "set": {id: value for id, value in step["set"].items()}})

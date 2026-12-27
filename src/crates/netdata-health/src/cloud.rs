@@ -364,23 +364,45 @@ fn send_snapshot(node: Pinned<'_>, known: &Known) {
     queues::pass_on(node, queues::Which::All);
     // the snapshot does not depend on what may be left
     queues::take_as_sent(node);
-    let is_rebuilt = queues::rebuild(node);
-    if is_rebuilt && !known.claim.is_empty() {
-        messages::snapshot(node, known, |message| {
-            // one that is lost makes the sums differ again
-            if is_online() {
-                deliver(Outgoing::Snapshot, &message.encode_to_vec());
-            }
-        });
-    }
+    let is_sent = queues::rebuild(node)
+        && (known.claim.is_empty() || messages::snapshot(node, known, send_part));
     let mut state = node.of.cloud.state();
-    if is_rebuilt {
+    if is_sent {
         state.counts.snapshots += 1;
         state.snapshot = Snapshot::None;
     } else {
-        // Nobody would hear of the alerts for as long as the tables cannot be written: they are evaluated before the next try.
+        // The alerts are evaluated before the next try, or nobody would hear of them for as long as the tables cannot be written
+        // or the connection takes nothing.
         state.snapshot = Snapshot::Wanted;
     }
+}
+
+/// `false` if it is to be sent again, with all others: Cloud uses a snapshot only when it has each part.
+fn send_part(message: &netdata_health_engine::cloud::Snapshot) -> bool {
+    let data = message.encode_to_vec();
+    let delivery = if is_online() {
+        deliver(Outgoing::Snapshot, &data)
+    } else {
+        Delivery::Refused
+    };
+    let (is_done, severity, why) = match delivery {
+        Delivery::Taken => return true,
+        Delivery::Refused => (
+            false,
+            c::Severity::Warning,
+            "was not taken; all are sent again",
+        ),
+        // nor would it be taken the next time
+        Delivery::Never => (
+            true,
+            c::Severity::Error,
+            "is too big for the server; dropping it",
+        ),
+    };
+    let (part, parts, size) = (message.chunk, message.chunks, data.len());
+    let text = format!("Part {part} of {parts} of an alert snapshot, {size} bytes, {why}");
+    entry::log(severity, &[text.as_bytes()]);
+    is_done
 }
 
 fn is_online() -> bool {

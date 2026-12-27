@@ -1,3 +1,5 @@
+11 AlarmSnapshot [1, 1] dd47a9f30db1
 {"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 1, "alert-version": 0, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
-{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 1, "alert-version": 0, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+21 AlarmSnapshot [1, 1] 387881598a4e
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 2, "alert-version": 0, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
 rest e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
