@@ -10,12 +10,8 @@
 #include "aclk/aclk_query_queue.h"
 #include "aclk/mqtt_websockets/mqtt_wss_client.h"
 
-static struct aclk_sync_cfg_t *cloud_config_of(RRDHOST *host) {
-    return __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-}
-
 bool nd_health_is_in_cloud(RRDHOST *host) {
-    return cloud_config_of(host) != NULL;
+    return __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE) != NULL;
 }
 
 bool nd_health_is_cloud_online(void) {
@@ -26,23 +22,21 @@ void nd_health_cloud_node(RRDHOST *host, netdata_health_cloud_node_visitor_t vis
     if(!host)
         host = localhost;
 
-    char id[UUID_STR_LEN] = "", id_of_events[UUID_STR_LEN] = "";
-    struct aclk_sync_cfg_t *config = cloud_config_of(host);
-    if(config)
-        aclk_node_id_copy(config, id);
+    // Not the one in aclk_host_config: a node that got another id from its parent still has the old one there, and Cloud asks for
+    // the new one.
+    char id[UUID_STR_LEN] = "";
     if(!UUIDiszero(host->node_id))
-        uuid_unparse_lower(host->node_id.uuid, id_of_events);
+        uuid_unparse_lower(host->node_id.uuid, id);
 
     CLAIM_ID claim_id = claim_id_get();
     RRDHOST_TZ tz = rrdhost_tz_get(host);
     // a child that connects again can change its name meanwhile
     RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
     netdata_health_cloud_node_t node = {
-        .is_in_cloud = config != NULL,
+        .is_in_cloud = nd_health_is_in_cloud(host),
         .is_loading = rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD),
         .is_archived = rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED),
         .id = health_bytes_of(id),
-        .id_of_events = health_bytes_of(id_of_events),
         .claim = health_bytes_of(claim_id_is_set(claim_id) ? claim_id.str : NULL),
         .name = health_bytes_of(string2str(identity.hostname)),
         .timezone = health_bytes_of(tz.abbrev_timezone),

@@ -73,7 +73,7 @@ pub(super) struct Submitted {
 
 /// The first events in the queue to Cloud, the oldest first.
 pub(super) fn submitted(node: Pinned<'_>, known: &Known) -> Vec<Submitted> {
-    let writer = Writer::new(node, known, &known.id_of_events);
+    let writer = Writer::new(node, known);
     let mut events = Vec::new();
     SUBMITTED.run(&[Value::uuid(node.id())], |row| {
         events.push(Submitted {
@@ -94,7 +94,7 @@ pub(super) fn submitted(node: Pinned<'_>, known: &Known) -> Vec<Submitted> {
 
 /// Gives all alerts that Cloud is to have to `send`, in as many messages as needed. None if there are no alerts.
 pub(super) fn snapshot(node: Pinned<'_>, known: &Known, mut send: impl FnMut(&Snapshot)) {
-    let writer = Writer::new(node, known, &known.id);
+    let writer = Writer::new(node, known);
     let mut message = Snapshot {
         node_id: known.id.clone(),
         claim_id: known.claim.clone(),
@@ -124,16 +124,14 @@ pub(super) fn snapshot(node: Pinned<'_>, known: &Known, mut send: impl FnMut(&Sn
 /// What the entries of a node have in common.
 struct Writer<'a> {
     known: &'a Known,
-    node_id: &'a [u8],
     script: &'static [u8],
     sender: Option<Sender>,
 }
 
 impl<'a> Writer<'a> {
-    fn new(node: Pinned<'_>, known: &'a Known, node_id: &'a [u8]) -> Self {
+    fn new(node: Pinned<'_>, known: &'a Known) -> Self {
         Self {
             known,
-            node_id,
             script: settings::script_of(node.of.life.has_settings()),
             sender: Sender::of_host(node),
         }
@@ -144,7 +142,7 @@ impl<'a> Writer<'a> {
         let flags = row.number(5) as u32;
         let status = |column| Status::of(row.number(column) as i32) as i32;
         Entry {
-            node_id: self.node_id.into(),
+            node_id: self.known.id.clone(),
             claim_id: self.known.claim.clone(),
             chart: text(8),
             name: text(7),

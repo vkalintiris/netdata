@@ -49,6 +49,7 @@ pub unsafe extern "C" fn netdata_health_test_cloud(
         Test::row_that_stays,
         Test::event_that_is_refused,
         Test::values_of_tables,
+        Test::id_of_a_node,
     ];
     for case in cases {
         test.clear();
@@ -369,5 +370,12 @@ impl Test {
             });
         self.check("a zero of the tables has no sign", ok && !has_sign);
         self.check("a text of the tables ends at a NUL", ok && text == b"a");
+    }
+
+    fn id_of_a_node(&self) {
+        self.check(
+            "a node has the id that its parent gave it",
+            Uuid::try_parse_ascii(&Known::of(self.node()).id).is_ok(),
+        );
     }
 }

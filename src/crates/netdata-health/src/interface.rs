@@ -583,9 +583,8 @@ pub struct CloudNode {
     /// Its contexts are still being read from the database.
     pub is_loading: bool,
     pub is_archived: bool,
-    /// The id that it has there, empty without one. The Agent keeps it in two places, and its events have the other one.
+    /// The id that it has there, empty without one.
     pub id: Bytes,
-    pub id_of_events: Bytes,
     /// Of the Agent, empty without one.
     pub claim: Bytes,
     pub name: Bytes,

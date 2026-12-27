@@ -29,8 +29,12 @@ static void report(netdata_health_bytes_t name, bool passed) {
 static RRDHOST *host_new(bool is_in_cloud) {
     RRDHOST *host = callocz(1, sizeof(*host));
     uuid_generate(host->host_id.uuid);
-    if(is_in_cloud)
+    if(is_in_cloud) {
+        uuid_generate(host->node_id.uuid);
+        // as when the node got another id from its parent
         host->aclk_host_config = callocz(1, sizeof(*host->aclk_host_config));
+        strncpyz(host->aclk_host_config->node_id, "the old one", sizeof(host->aclk_host_config->node_id) - 1);
+    }
     return host;
 }
 

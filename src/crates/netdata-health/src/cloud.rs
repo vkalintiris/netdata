@@ -233,9 +233,8 @@ struct Known {
     is_in_cloud: bool,
     is_loading: bool,
     is_archived: bool,
-    /// The two ids that the node has there: see `CloudNode`.
+    /// The id that the node has there.
     id: Vec<u8>,
-    id_of_events: Vec<u8>,
     claim: Vec<u8>,
     name: Vec<u8>,
     timezone: Vec<u8>,
@@ -251,7 +250,6 @@ unsafe extern "C" fn take_known(context: *mut c_void, node: *const c::CloudNode)
             is_loading: node.is_loading,
             is_archived: node.is_archived,
             id: node.id.get().into(),
-            id_of_events: node.id_of_events.get().into(),
             claim: node.claim.get().into(),
             name: node.name.get().into(),
             timezone: node.timezone.get().into(),
@@ -270,8 +268,7 @@ impl Known {
     fn of_agent() -> Option<Self> {
         // SAFETY: null is the Agent itself.
         let known = unsafe { Self::read(std::ptr::null_mut()) };
-        let has_id = !known.id.is_empty() && known.id == known.id_of_events;
-        (known.is_in_cloud && has_id).then_some(known)
+        (known.is_in_cloud && !known.id.is_empty()).then_some(known)
     }
 
     /// # Safety
@@ -329,7 +326,7 @@ fn tell(node: Pinned<'_>) {
 }
 
 fn send_events(node: Pinned<'_>, known: &Known) {
-    if known.claim.is_empty() || known.id_of_events.is_empty() {
+    if known.claim.is_empty() || known.id.is_empty() {
         return;
     }
     let mut definitions = Vec::new();
