@@ -118,6 +118,7 @@ static bool test_clock_enabled = false;
 static usec_t test_clock_realtime_ut = 0;
 static usec_t test_clock_monotonic_ut = 0;
 static usec_t test_clock_goes_since_ut = 0; // by the clock of the system, 0 when it stands still
+static usec_t test_clock_step_ut = 1; // of the monotonic clock
 
 static usec_t system_monotonic_usec(void) {
     struct timespec ts = { 0 };
@@ -136,6 +137,10 @@ void test_clock_let_go(bool goes) {
     __atomic_store_n(&test_clock_goes_since_ut, goes ? system_monotonic_usec() : 0, __ATOMIC_RELAXED);
 }
 
+void test_clock_set_step(usec_t step_ut) {
+    __atomic_store_n(&test_clock_step_ut, step_ut, __ATOMIC_RELAXED);
+}
+
 void test_clock_set(usec_t realtime_ut, usec_t monotonic_ut) {
     __atomic_store_n(&test_clock_realtime_ut, realtime_ut, __ATOMIC_RELAXED);
     __atomic_store_n(&test_clock_monotonic_ut, monotonic_ut, __ATOMIC_RELAXED);
@@ -149,7 +154,8 @@ static inline int clock_read(clockid_t clk_id, struct timespec *ts) {
         return clock_gettime(clk_id, ts);
 
     usec_t *clock_ut = (clk_id == CLOCK_REALTIME) ? &test_clock_realtime_ut : &test_clock_monotonic_ut;
-    usec_t now_ut = __atomic_fetch_add(clock_ut, 1, __ATOMIC_RELAXED);
+    usec_t step_ut = (clk_id == CLOCK_REALTIME) ? 1 : __atomic_load_n(&test_clock_step_ut, __ATOMIC_RELAXED);
+    usec_t now_ut = __atomic_fetch_add(clock_ut, step_ut, __ATOMIC_RELAXED);
     if(clk_id != CLOCK_REALTIME)
         now_ut += test_clock_went_usec();
     ts->tv_sec = (time_t)(now_ut / USEC_PER_SEC);

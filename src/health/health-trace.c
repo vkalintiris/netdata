@@ -17,9 +17,11 @@
 #include "nrpc/nrpc.h"
 #include "streaming/stream-control.h"
 #include "streaming/stream-receiver-internals.h"
+#include "web/api/http_auth.h"
 #include "web/api/web_api.h"
 #include "web/api/v1/api_v1_calls.h"
 #include "web/api/web_api_v1.h"
+#include "web/mcp/mcp-tools.h"
 #include "web/server/web_client.h"
 #ifdef ENABLE_PROMQL
 #include "netdata-promql.h"
@@ -1254,10 +1256,27 @@ static void play_archive(struct json_object *step) {
     forget_what_is_gone();
 }
 
-static void run_sql(const char *sql) {
+static void run_sql_in(sqlite3 *db, const char *sql) {
     char *error = NULL;
-    if(sqlite3_exec(db_meta, sql, NULL, NULL, &error) != SQLITE_OK)
+    if(sqlite3_exec(db, sql, NULL, NULL, &error) != SQLITE_OK)
         scenario_fatal("%s: %s", sql, error);
+}
+
+static void run_sql(const char *sql) {
+    run_sql_in(db_meta, sql);
+}
+
+// the database of alerts.d has another connection of its own, as in the Agent
+static void run_sql_in_alerts_d(const char *sql) {
+    char filename[FILENAME_MAX + 1];
+    snprintfz(filename, FILENAME_MAX, "%s/alerts.db", netdata_configured_cache_dir);
+
+    sqlite3 *db = NULL;
+    if(sqlite3_open_v2(filename, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK)
+        scenario_fatal("cannot open %s", filename);
+    sqlite3_busy_timeout(db, 1000);
+    run_sql_in(db, sql);
+    sqlite3_close(db);
 }
 
 static int64_t pages_of_database(void) {
@@ -1273,7 +1292,10 @@ static int64_t pages_of_database(void) {
 static void play_database(struct json_object *step) {
     const char *own = member_text(step, "sql", NULL);
     if(own) {
-        run_sql(own);
+        if(strcmp(member_text(step, "in", ""), "alerts.d") == 0)
+            run_sql_in_alerts_d(own);
+        else
+            run_sql(own);
         return;
     }
 
@@ -1752,8 +1774,16 @@ static void play_cloud(struct json_object *step) {
 
 // what the API answers now
 // there is no connection, which would make the configuration drop the request
-static bool is_client_gone(struct web_client *w __maybe_unused, void *data __maybe_unused) {
-    return false;
+static bool is_client_gone(struct web_client *w __maybe_unused, void *data) {
+    return data != NULL;
+}
+
+// "anonymous": what the Agent gives to who is not signed in; "none": the same when it is protected with tokens
+static void set_rights(struct web_client *w, const char *rights) {
+    if(!rights)
+        web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
+    else
+        web_client_set_permissions(w, HTTP_ACCESS_NONE, HTTP_USER_ROLE_NONE, USER_AUTH_METHOD_NONE);
 }
 
 static struct web_client *ask(struct json_object *step, int *code) {
@@ -1761,9 +1791,10 @@ static struct web_client *ask(struct json_object *step, int *code) {
     static size_t memory = 0;
     struct web_client *w = web_client_create(&memory);
     w->interrupt.callback = is_client_gone;
+    w->interrupt.callback_data = member_int(step, "gone", 0) ? w : NULL;
     w->mode = HTTP_REQUEST_MODE_GET;
     w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
-    web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
+    set_rights(w, member_text(step, "rights", NULL));
     const char *token = member_text(step, "token", NULL);
     if(token) {
         set_api_token();
@@ -1788,8 +1819,18 @@ static struct web_client *ask(struct json_object *step, int *code) {
 }
 
 static void play_get(struct json_object *step) {
+    bool was_protected = netdata_bearer_protection_is_enabled();
+    netdata_bearer_protection_set_enabled(strcmp(member_text(step, "rights", ""), "none") == 0);
+    usec_t begin_ut = now_monotonic_usec();
+    test_clock_set_step(1 + (usec_t)member_int(step, "slow_ms", 0) * USEC_PER_MS);
+
     int code;
     struct web_client *w = ask(step, &code);
+
+    test_clock_set_step(1);
+    if(member(step, "slow_ms"))
+        test_clock_set(now_realtime_usec(), begin_ut);
+    netdata_bearer_protection_set_enabled(was_protected);
 
     out_begin("get");
     out_int("now", now_realtime_sec());
@@ -1806,6 +1847,24 @@ static void play_get(struct json_object *step) {
     out_text("answer", buffer_tostring(w->response.data));
     out_end();
     web_client_free(w);
+}
+
+// what a tool of the MCP server answers; the step has the members `name` and `arguments` of such a request
+static void play_tool(struct json_object *step) {
+    MCP_CLIENT *client = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+    mcp_client_prepare_response(client);
+    MCP_RETURN_CODE code = mcp_tools_route(client, "call", step, 0);
+
+    out_begin("tool");
+    out_int("now", now_realtime_sec());
+    out_text("name", member_text(step, "name", ""));
+    struct json_object *arguments = member(step, "arguments");
+    out_text("arguments", arguments ? json_object_to_json_string_ext(arguments, JSON_C_TO_STRING_PLAIN) : "");
+    out_int("code", code);
+    out_text("error", buffer_tostring(client->error));
+    out_text("answer", client->result ? buffer_tostring(client->result) : "");
+    out_end();
+    mcp_free_client(client);
 }
 
 static void ask_again_and_again(void *first) {
@@ -2114,6 +2173,9 @@ static void play_step(struct json_object *step) {
 
     else if(strcmp(what, "get") == 0)
         play_get(step);
+
+    else if(strcmp(what, "tool") == 0)
+        play_tool(step);
 
     else if(strcmp(what, "ask") == 0)
         play_ask(step);

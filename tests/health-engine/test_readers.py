@@ -38,13 +38,15 @@ COLLECTED = re.compile(rf'("(?:ctx|cls|cp|ty|to|contexts|classifications|compone
 OTHERS = re.compile(r'"(?:labels":\[\{|(?:functions|capabilities|hw|os|agents)":[\[{])')
 MACHINE = re.compile(r'"os_name":.*', re.DOTALL)
 VARIES = [(re.compile(pattern), text) for pattern, text in (
-    # the microseconds say how often the clock was read
-    (r'("(?:gi|global_id|alert_global_id)":\d{10})\d{6}', r"\1"),
+    # the microseconds say how often the clock was read; those of rows that a test made are of one moment, and stay
+    (r'("(?:gi|global_id|alert_global_id)":(?!16000000)1[6-9]\d{8})\d{6}(?!\d)', r"\1"),
     (r'("(?:\w+_)?ms":)[\d.]+', r"\1T"),
     (r'("(?:v|version|agent_version|rrd_memory_bytes|mem-available)":)(?:"v[^"]*"|"?\d{4,}"?)', r"\1V"),
 )]
 # Random too: the versions with alerts of alerts.d, which are sums of hashes of random ids. The number tells when they changed.
-IDS = re.compile(rf'{outside.UUID.pattern}|(?<=_hash":)\d{{7,}}')
+# Rows that a test made have ids that begin with MADE, and keep them.
+MADE = "aaaaaaaa"
+IDS = re.compile(rf'(?!{MADE}-){outside.UUID.pattern}|(?<=_hash":)\d{{7,}}', re.IGNORECASE)
 KEYS = "options=summary,values,instances"
 SILENCE_CHANGED = re.compile(r'msg="(Alarm silencing changed .*)"$')
 
@@ -83,17 +85,39 @@ def about_alerts(topology):
                 yield f"{name} {column['id']} {json.dumps(cells)}"
 
 
+def tool_said(r):
+    """What a tool of the MCP server gave: its code, its error and its text, which has to be the only thing in the result."""
+    text = ""
+    if r["answer"]:
+        result = json.loads(r["answer"])
+        text = result["content"][0].pop("text")
+        assert result == {"content": [{"type": "text"}]}, result
+    return f'{r["code"]} {r["error"]}\n{plain(text)}\n'
+
+
 def answers(trace, root):
     """Each question and its answer, as lines, and what the log says about silenced alerts, sorted: the engines look at the alerts in
     another order. Ids are random: they are numbered as they come."""
     ids = {}
     first = None
-    for r in scenario.records(trace, "get"):
+
+    def number_of(found):
+        number = ids.setdefault(found[0].lower(), f"id{len(ids)}")
+        return number.upper() if found[0].isupper() else number
+
+    def numbered(text):
+        return IDS.sub(number_of, text).replace(str(root), "ROOT")
+
+    for r in scenario.records(trace, "get", "tool"):
         first = first or r["now"]
+        if r["r"] == "tool":
+            lines = f"== {r['now'] - first} tool {r['name']} {r['arguments']} {tool_said(r)}"
+            yield from (numbered(line) for line in lines.splitlines(keepends=True) if line.strip())
+            continue
         more = "".join(f" {name}={r[name]!r}" for name in ("expires_in", "no_cache", "header") if name in r)
         answer = "\n".join(about_alerts(r["answer"])) if "topology" in r["query"] and r["code"] == 200 else plain(r["answer"])
         text = f"== {r['now'] - first} {r['path']}?{r['query']} {r['code']} {r['type']}{more}\n{answer}\n"
-        for line in IDS.sub(lambda m: ids.setdefault(m[0], f"id{len(ids)}"), text).replace(str(root), "ROOT").split("\n")[:-1]:
+        for line in numbered(text).split("\n")[:-1]:
             if line:
                 yield line + "\n"
     yield from sorted(found[1] + "\n" for line in open(root / "agent.log", errors="replace") if (found := SILENCE_CHANGED.search(line)))
@@ -464,15 +488,15 @@ ROUNDS = 500
 OFTEN = "[health]\n    run at least every = 1s\n"
 
 
-def left(program, root, engine, runs, rules, conf="", alert_rules=None):
-    """The answers in the runs of a scenario."""
+def left(program, root, engine, runs, rules, conf="", alert_rules=None, start=None):
+    """The answers in the runs of a scenario. start: more members for the first step of each run."""
     found = []
     for number, steps in enumerate(runs):
         steps = [one for step in steps for one in (step(root) if callable(step) else [step])]
         # the metadata thread runs in steps only for who has such steps: health waits for it after each alert that goes
-        start = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"},
+        first = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"}, **(start or {}),
                  **({"metasync": "steps"} if SAVE in steps else {}), **({"restart": True} if number else {})}
-        trace = outside.play(Path(program).resolve(), root, [start, *steps], {"a.conf": "".join(rules)}, OFTEN + conf, engine=engine,
+        trace = outside.play(Path(program).resolve(), root, [first, *steps], {"a.conf": "".join(rules)}, OFTEN + conf, engine=engine,
                              rules=alert_rules)
         found += answers(trace, root)
     return found

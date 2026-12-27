@@ -156,6 +156,8 @@ usec_t now_boottime_usec(void);
 void test_clock_set(usec_t realtime_ut, usec_t monotonic_ut);
 // true: from now on the monotonic clock goes on by itself. false: it stands still between two settings, as at the start.
 void test_clock_let_go(bool goes);
+// How long each look at the monotonic clock takes, 1 at the start. So a test can let the time of a request run out in the middle of it.
+void test_clock_set_step(usec_t step_ut);
 #endif
 
 usec_t timeval_usec(struct timeval *tv);

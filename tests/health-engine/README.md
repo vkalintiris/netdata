@@ -24,6 +24,9 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 - `test_readers.py` compares what everybody who reads the alerts gets, as the text that it is, so the order counts: all versions of the API, queries with
   the alerts of their charts, nodes, badges, the shell variables, the functions about streaming. In fixed cases charts, nodes, labels, names and files change;
   `outside/readers_*.txt` has the answers. Random runs need a `--reference`. Two more tests ask while alerts come and go, and look at the memory.
+- `test_answers.py` does the same with the answers that come from the databases, the history of alerts, the definitions and the log of a node, and with the
+  tools of the MCP server. Many rows there are made with SQL, since no alert leads to them. `outside/answers_*.txt` has the answers, and of the largest
+  ones only a digest. Random questions about random rows need a `--reference`.
 - `test_configuration.py` is about where the alerts of `health.d` come from: files of the user and of the stock, damaged requests of
   the configuration page, and files that an older Agent saved for that page. Fixed cases are compared with `outside/`, random ones
   with the `--reference`. `outside/damaged.txt` and `left_by_older.txt` have the messages and a digest for each case; run it with
@@ -89,17 +92,18 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `connect` | `node`, `labels`: a child connects, for the first time or again, with what `etc/stream.conf` says about the API key `health-trace`. `takes_over`: it does so while its earlier connection ends. `refused`: 1 when the service thread is busy with the node, so it is not connected |
 | `disconnect` | `node`: this child disconnects. Without it the first node does, and is there again at the next pass |
 | `archive` | `node`: it keeps nothing but its history, as when it is offline for long |
-| `load_nodes` | makes the children that the tables know, archived, as the Agent does at its start |
+| `load_nodes` | makes the children that the tables know, archived, as the Agent does at its start. Their stored charts are not loaded, and the Agent refuses a child until they are, so none of them can come back in that run |
 | `timezone` | `node` or the first one: `name` and `short` name of its time zone, `offset` to UTC in seconds |
 | `remove_node` | `node`: a child that is offline is removed, as by `netdatacli remove-stale-node` |
 | `metasync` | the metadata thread writes what waits, cleans up what is due, and the scenario waits until that is done |
 | `busy` | `on`: other work of the Agent makes health wait, until a second step with `false` |
-| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing`. Or `sql`: runs it, for values that the Agent does not write, and for triggers |
+| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing`. Or `sql`: runs it, for values that the Agent does not write, and for triggers; `in: "alerts.d"`: in the database of `alerts.d` |
 | `log` | writes the log in memory and in the tables as it is now |
 | `when_told` | `alert`, `steps`: they are played while the next message of this alert is sent, right before its script starts. No `run` among them |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
-| `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it |
+| `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it; `rights`: who asks, `anonymous`, or `none` when the Agent wants a token from everybody and gets none; `gone`: the client does not wait for the answer; `slow_ms`: how long each look at the clock takes, for limits of time |
+| `tool` | `name`, `arguments`: calls a tool of the MCP server |
 | `ask` | `questions`, a list of `path` and `query`: four threads ask them again and again while the next steps are played, until a step without them. Nobody looks at the answers |
 | `hold`, `let_go` | `chart`: somebody uses it, as a query does, so it stays in memory when it is freed, until `let_go`. One at a time |
 | `memory` | writes how much memory the process has, for a comparison between two such steps |
@@ -140,6 +144,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `alert_rule_message` | the shell command that sends a message about such an alert |
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
 | `get` | the time, the path and the query, the HTTP code, the type of the content, in how many seconds it expires and whether it may be cached, if the answer says so, other headers, and the answer as text |
+| `tool` | the time, the name and the arguments, the code of the MCP server, its error, and its answer as text |
 | `memory` | the resident memory in bytes, after what is free was given back; how often the texts that are kept once are in use |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |

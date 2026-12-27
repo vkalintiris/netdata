@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "web_api.h"
+#include "health/health-trace.h"
 
 void host_labels2json(RRDHOST *host, BUFFER *wb, const char *key) {
     buffer_json_member_add_object(wb, key);
@@ -131,8 +132,17 @@ void web_client_ensure_proper_authorization(struct web_client *w) {
                    "signed-in permission is set, but it shouldn't");
 
 #ifdef NETDATA_GOD_MODE
-    web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-#else
+    bool has_all_rights = true;
+#ifdef NETDATA_HEALTH_TRACE
+    // a scenario says which rights each request has
+    has_all_rights = !health_trace_enabled;
+#endif
+    if(has_all_rights) {
+        web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
+        return;
+    }
+#endif
+
     if(w->user_auth.method == USER_AUTH_METHOD_NONE) {
         bool bearer_protected = netdata_bearer_protection_is_enabled();
         web_client_set_permissions(
@@ -141,7 +151,6 @@ void web_client_ensure_proper_authorization(struct web_client *w) {
             bearer_protected ? HTTP_USER_ROLE_NONE : HTTP_USER_ROLE_ANY,
             USER_AUTH_METHOD_NONE);
     }
-#endif
 }
 
 void web_api_command_hashes_init(struct web_api_command *api_commands, SPINLOCK *spinlock, bool *initialized) {

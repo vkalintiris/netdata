@@ -1,0 +1,1506 @@
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000008,
+    "status":true,
+    "now":1700100004,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "status":"WARNING",
+            "last_status_change":1700100002,
+            "last_updated":1700100004,
+            "next_update":1700100005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms?all 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000008,
+    "status":true,
+    "now":1700100004,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "status":"WARNING",
+            "last_status_change":1700100002,
+            "last_updated":1700100004,
+            "next_update":1700100005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms? 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700100004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/alarms_values?all 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700100004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/alarms_values? 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # %
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+== 0 /api/v1/allmetrics?format=shell 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id2",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":1,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/info? 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[1]
+== 0 /api/v1/alarm_count? 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarm_log? 200 application/json no_cache=1
+    [{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000008,
+            "alarm_id":1000000000,
+            "alarm_event_id":9,
+            "config_hash_id":"id0",
+            "transition_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":true,
+            "updated":false,
+            "exec_run":1700100002,
+            "exec_failed":true,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":127,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"WARNING",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":0,
+            "updates_id":1000000007,
+            "value_string":"10%",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":10,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000007,
+            "alarm_id":1000000000,
+            "alarm_event_id":8,
+            "config_hash_id":"id0",
+            "transition_id":"id4",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000008,
+            "updates_id":1000000006,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000006,
+            "alarm_id":1000000000,
+            "alarm_event_id":7,
+            "config_hash_id":"id0",
+            "transition_id":"id5",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"REMOVED",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000007,
+            "updates_id":1000000005,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000005,
+            "alarm_id":1000000000,
+            "alarm_event_id":6,
+            "config_hash_id":"id0",
+            "transition_id":"id6",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000006,
+            "updates_id":1000000004,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000004,
+            "alarm_id":1000000000,
+            "alarm_event_id":5,
+            "config_hash_id":"id0",
+            "transition_id":"id7",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":true,
+            "updated":true,
+            "exec_run":1700000002,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"REMOVED",
+            "old_status":"WARNING",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000005,
+            "updates_id":1000000003,
+            "value_string":"-",
+            "old_value_string":"10%",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":10
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000003,
+            "alarm_id":1000000000,
+            "alarm_event_id":4,
+            "config_hash_id":"id0",
+            "transition_id":"id8",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":true,
+            "updated":true,
+            "exec_run":1700000002,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"WARNING",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000004,
+            "updates_id":1000000002,
+            "value_string":"10%",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":10,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000002,
+            "alarm_id":1000000000,
+            "alarm_event_id":3,
+            "config_hash_id":"id0",
+            "transition_id":"id9",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000003,
+            "updates_id":1000000001,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000001,
+            "alarm_id":1000000000,
+            "alarm_event_id":2,
+            "config_hash_id":"id0",
+            "transition_id":"id10",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"REMOVED",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000002,
+            "updates_id":1000000000,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000000,
+            "alarm_id":1000000000,
+            "alarm_event_id":1,
+            "config_hash_id":"id0",
+            "transition_id":"id11",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000001,
+            "updates_id":0,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        }]
+== 0 /api/v1/alarm_log? 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/variable?chart=test.a&variable=value 200 application/json no_cache=1
+{
+    "variable":"value",
+    "instance":"test.a",
+    "context":"test.context",
+    "found":true,
+    "value":10,
+    "source":{
+        "description":"last stored value of dimension",
+        "instance":"test.a",
+        "context":"test.context",
+        "candidates":1
+    }
+}
+== 0 /api/v1/variable?chart=test.a&variable=value 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700100003,
+        "before":1700100004,
+        "now":1700100004,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700100004,
+        "limit_last_collected_t":1700100004
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700100004
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "one":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.context",
+            "score":2
+        }
+    }
+}
+== 0 /api/v1/alarm_variables?chart=test.a 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/badge.svg?chart=test.a&alarm=one&refresh=1 200 image/svg+xml expires_in=1 header='Refresh: 1\r\n'
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64.81" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="64.81" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="29.59" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="29.59" width="35.22" height="20.00" fill="#fe7d37"/><rect class="bdge-ttl-width" width="64.81" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.79" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">one</text><text class="bdge-lbl-lbl" x="14.79" y="14" fill="#fff" clip-path="url(#lbl-rect)">one</text><text class="bdge-lbl-val" x="46.20" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">10%</text><text class="bdge-lbl-val" x="46.20" y="14" fill="#fff" clip-path="url(#val-rect)">10%</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 0 /api/v1/badge.svg?chart=test.a&alarm=one&refresh=1 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/manage/health?cmd=LIST 403 text/plain no_cache=1
+Auth Error
+== 0 /api/v1/manage/health?cmd=LIST 403 text/plain no_cache=1
+Auth Error
+== 0 /api/v2/alerts?options=summary,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v2/alerts?options=summary,minify 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v2/alerts?options=summary,minify&transition=id11 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"one","sum":"S of ${label:device}","cr":0,"wr":1,"cl":0,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]}],"alerts_by_type":[{"name":"System","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"Disk","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"Errors","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v2/alerts?options=summary,minify&transition=id11 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v3/alerts?options=summary,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,minify 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v3/alerts?options=summary,minify&transition=id11 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"one","sum":"S of ${label:device}","cr":0,"wr":1,"cl":0,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]}],"alerts_by_type":[{"name":"System","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"Disk","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"Errors","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,minify&transition=id11 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v2/alert_transitions?after=-864000&last=2&options=minify 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v2/alert_transitions?after=-864000&last=2&options=minify 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v3/alert_transitions?options=minify&transition=id11 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"UNINITIALIZED","name":"UNINITIALIZED","count":1}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":1}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":1}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":1}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":1}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id1","name":"unittest","count":1}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":1}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":1}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":1}]}],"transitions":[{"gi":1700000002,"alert":"one","transition_id":"id11","machine_guid":"id1","config_hash_id":"id0","hostname":"unittest","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700000002,"info":"I of ${label:device}","summary":"S of ${label:device}","units":"%","new":{"status":"UNINITIALIZED","value":0},"old":{"status":"REMOVED","value":0,"duration":0,"raised_duration":0},"notification":{"when":0,"delay":0,"delay_up_to_time":1700000002,"flags":["UPDATED","SAVED"],"exec":"./tell","exec_code":0,"to":"sysadmin"}}],"items":{"evaluated":1,"matched":1,"returned":1,"max_to_return":1,"before":0,"after":0},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?options=minify&transition=id11 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v3/alert_config?config=id0 200 application/json no_cache=1
+{
+    "name":null,
+    "config_hash_id":"id0",
+    "selectors":{
+        "type":"template",
+        "on":"one",
+        "families":null,
+        "host_labels":null,
+        "chart_labels":null
+    },
+    "value":{
+        "units":"%",
+        "update_every":1,
+        "calc":"$value"
+    },
+    "status":{
+        "warn":"$this > 5",
+        "crit":"$this > 50"
+    },
+    "notification":{
+        "type":"agent",
+        "exec":null,
+        "to":"sysadmin",
+        "delay":"multiplier 1.0 ",
+        "repeat":null,
+        "options":null
+    },
+    "class":"Errors",
+    "component":"Disk",
+    "type":"System",
+    "info":"I of ${label:device}",
+    "summary":"S of ${label:device}"
+}
+== 0 /api/v3/alert_config?config=id0 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v2/alert_config?config=id0 200 application/json no_cache=1
+{
+    "name":null,
+    "config_hash_id":"id0",
+    "selectors":{
+        "type":"template",
+        "on":"one",
+        "families":null,
+        "host_labels":null,
+        "chart_labels":null
+    },
+    "value":{
+        "units":"%",
+        "update_every":1,
+        "calc":"$value"
+    },
+    "status":{
+        "warn":"$this > 5",
+        "crit":"$this > 50"
+    },
+    "notification":{
+        "type":"agent",
+        "exec":null,
+        "to":"sysadmin",
+        "delay":"multiplier 1.0 ",
+        "repeat":null,
+        "options":null
+    },
+    "class":"Errors",
+    "component":"Disk",
+    "type":"System",
+    "info":"I of ${label:device}",
+    "summary":"S of ${label:device}"
+}
+== 0 /api/v2/alert_config?config=id0 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/data?chart=test.a&after=-5&points=1 200 application/json no_cache=1
+{
+        "labels":["time","no data"],
+        "data":[
+        ]
+    }
+== 0 /api/v1/data?chart=test.a&after=-5&points=1 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&alerts=one 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":id14,"alerts_soft_hash":id15},"summary":{"nodes":[{"mg":"id1","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":35.483871}},{"mg":"id2","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":64.516129}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":1,"cr":1},"sts":{"min":10,"max":100,"avg":77.5,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":35.483871,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":35.483871}},{"id":"test.a","ni":1,"con":64.516129,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":64.516129}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":35.483871},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":64.516129},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1,"cr":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":3,"qr":3}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700100003,[55,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700100001,"last_entry":1700100004,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[100,100],"avg":[55,100],"arp":[0,0],"con":[35.483871,64.516129]}},"per_tier":[{"tier":0,"queries":4,"points":12,"update_every":1,"first_entry":1700100001,"last_entry":1700100004}]},"view":{"title":"title","update_every":5,"after":1700099999,"before":1700100003,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[55,100],"max":[55,100],"avg":[55,100],"arp":[0,0],"con":[35.483871,64.516129]}},"min":55,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&alerts=one 412 text/plain no_cache=1
+You need to be authorized to access this resource
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000008,
+    "status":true,
+    "now":1700100004,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "status":"WARNING",
+            "last_status_change":1700100002,
+            "last_updated":1700100004,
+            "next_update":1700100005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000008,
+    "status":true,
+    "now":1700100004,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "status":"WARNING",
+            "last_status_change":1700100002,
+            "last_updated":1700100004,
+            "next_update":1700100005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700100004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700100004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # %
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id2",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":1,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[1]
+== 0 /api/v1/alarm_log? 200 application/json no_cache=1
+    [{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000008,
+            "alarm_id":1000000000,
+            "alarm_event_id":9,
+            "config_hash_id":"id0",
+            "transition_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":true,
+            "updated":false,
+            "exec_run":1700100002,
+            "exec_failed":true,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":127,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"WARNING",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":0,
+            "updates_id":1000000007,
+            "value_string":"10%",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":10,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000007,
+            "alarm_id":1000000000,
+            "alarm_event_id":8,
+            "config_hash_id":"id0",
+            "transition_id":"id4",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000008,
+            "updates_id":1000000006,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000006,
+            "alarm_id":1000000000,
+            "alarm_event_id":7,
+            "config_hash_id":"id0",
+            "transition_id":"id5",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"REMOVED",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000007,
+            "updates_id":1000000005,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000005,
+            "alarm_id":1000000000,
+            "alarm_event_id":6,
+            "config_hash_id":"id0",
+            "transition_id":"id6",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000006,
+            "updates_id":1000000004,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000004,
+            "alarm_id":1000000000,
+            "alarm_event_id":5,
+            "config_hash_id":"id0",
+            "transition_id":"id7",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":true,
+            "updated":true,
+            "exec_run":1700000002,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700100002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"REMOVED",
+            "old_status":"WARNING",
+            "delay":0,
+            "delay_up_to_timestamp":1700100002,
+            "updated_by_id":1000000005,
+            "updates_id":1000000003,
+            "value_string":"-",
+            "old_value_string":"10%",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":10
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000003,
+            "alarm_id":1000000000,
+            "alarm_event_id":4,
+            "config_hash_id":"id0",
+            "transition_id":"id8",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":true,
+            "updated":true,
+            "exec_run":1700000002,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"WARNING",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000004,
+            "updates_id":1000000002,
+            "value_string":"10%",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":10,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000002,
+            "alarm_id":1000000000,
+            "alarm_event_id":3,
+            "config_hash_id":"id0",
+            "transition_id":"id9",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000003,
+            "updates_id":1000000001,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000001,
+            "alarm_id":1000000000,
+            "alarm_event_id":2,
+            "config_hash_id":"id0",
+            "transition_id":"id10",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"REMOVED",
+            "old_status":"UNINITIALIZED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000002,
+            "updates_id":1000000000,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        },{
+            "hostname":"unittest",
+            "utc_offset":0,
+            "timezone":"UTC",
+            "unique_id":1000000000,
+            "alarm_id":1000000000,
+            "alarm_event_id":1,
+            "config_hash_id":"id0",
+            "transition_id":"id11",
+            "name":"one",
+            "chart":"test.a",
+            "context":"test.context",
+            "class":"Errors",
+            "component":"Disk",
+            "type":"System",
+            "processed":false,
+            "updated":true,
+            "exec_run":0,
+            "exec_failed":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "exec_code":0,
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "command":"sudo ROOT/etc/edit-config health.d/a.conf=1=parent",
+            "units":"%",
+            "when":1700000002,
+            "duration":0,
+            "non_clear_duration":0,
+            "status":"UNINITIALIZED",
+            "old_status":"REMOVED",
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "updated_by_id":1000000001,
+            "updates_id":0,
+            "value_string":"-",
+            "old_value_string":"-",
+            "last_repeat":0,
+            "silenced":false,
+            "summary":"S of ${label:device}",
+            "info":"I of ${label:device}",
+            "no_clear_notification":false,
+            "value":null,
+            "old_value":null
+        }]
+== 0 /api/v1/variable?chart=test.a&variable=value 200 application/json no_cache=1
+{
+    "variable":"value",
+    "instance":"test.a",
+    "context":"test.context",
+    "found":true,
+    "value":10,
+    "source":{
+        "description":"last stored value of dimension",
+        "instance":"test.a",
+        "context":"test.context",
+        "candidates":1
+    }
+}
+== 0 /api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700100003,
+        "before":1700100004,
+        "now":1700100004,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700100004,
+        "limit_last_collected_t":1700100004
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700100004
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "one":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.context",
+            "score":2
+        }
+    }
+}
+== 0 /api/v1/badge.svg?chart=test.a&alarm=one&refresh=1 200 image/svg+xml expires_in=1 header='Refresh: 1\r\n'
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64.81" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="64.81" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="29.59" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="29.59" width="35.22" height="20.00" fill="#fe7d37"/><rect class="bdge-ttl-width" width="64.81" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.79" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">one</text><text class="bdge-lbl-lbl" x="14.79" y="14" fill="#fff" clip-path="url(#lbl-rect)">one</text><text class="bdge-lbl-val" x="46.20" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">10%</text><text class="bdge-lbl-val" x="46.20" y="14" fill="#fff" clip-path="url(#val-rect)">10%</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 0 /api/v1/manage/health?cmd=LIST 403 text/plain no_cache=1
+Auth Error
+== 0 /api/v2/alerts?options=summary,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v2/alerts?options=summary,minify&transition=id11 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"one","sum":"S of ${label:device}","cr":0,"wr":1,"cl":0,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]}],"alerts_by_type":[{"name":"System","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"Disk","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"Errors","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,minify&transition=id11 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"one","sum":"S of ${label:device}","cr":0,"wr":1,"cl":0,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]}],"alerts_by_type":[{"name":"System","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"Disk","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"Errors","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":1,"cl":0,"er":0,"running":1,"running_silent":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v2/alert_transitions?after=-864000&last=2&options=minify 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?options=minify&transition=id11 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"UNINITIALIZED","name":"UNINITIALIZED","count":1}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":1}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":1}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":1}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":1}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id1","name":"unittest","count":1}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":1}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":1}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":1}]}],"transitions":[{"gi":1700000002,"alert":"one","transition_id":"id11","machine_guid":"id1","config_hash_id":"id0","hostname":"unittest","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700000002,"info":"I of ${label:device}","summary":"S of ${label:device}","units":"%","new":{"status":"UNINITIALIZED","value":0},"old":{"status":"REMOVED","value":0,"duration":0,"raised_duration":0},"notification":{"when":0,"delay":0,"delay_up_to_time":1700000002,"flags":["UPDATED","SAVED"],"exec":"./tell","exec_code":0,"to":"sysadmin"}}],"items":{"evaluated":1,"matched":1,"returned":1,"max_to_return":1,"before":0,"after":0},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_config?config=id0 200 application/json no_cache=1
+{
+    "name":null,
+    "config_hash_id":"id0",
+    "selectors":{
+        "type":"template",
+        "on":"one",
+        "families":null,
+        "host_labels":null,
+        "chart_labels":null
+    },
+    "value":{
+        "units":"%",
+        "update_every":1,
+        "calc":"$value"
+    },
+    "status":{
+        "warn":"$this > 5",
+        "crit":"$this > 50"
+    },
+    "notification":{
+        "type":"agent",
+        "exec":null,
+        "to":"sysadmin",
+        "delay":"multiplier 1.0 ",
+        "repeat":null,
+        "options":null
+    },
+    "class":"Errors",
+    "component":"Disk",
+    "type":"System",
+    "info":"I of ${label:device}",
+    "summary":"S of ${label:device}"
+}
+== 0 /api/v2/alert_config?config=id0 200 application/json no_cache=1
+{
+    "name":null,
+    "config_hash_id":"id0",
+    "selectors":{
+        "type":"template",
+        "on":"one",
+        "families":null,
+        "host_labels":null,
+        "chart_labels":null
+    },
+    "value":{
+        "units":"%",
+        "update_every":1,
+        "calc":"$value"
+    },
+    "status":{
+        "warn":"$this > 5",
+        "crit":"$this > 50"
+    },
+    "notification":{
+        "type":"agent",
+        "exec":null,
+        "to":"sysadmin",
+        "delay":"multiplier 1.0 ",
+        "repeat":null,
+        "options":null
+    },
+    "class":"Errors",
+    "component":"Disk",
+    "type":"System",
+    "info":"I of ${label:device}",
+    "summary":"S of ${label:device}"
+}
+== 0 /api/v1/data?chart=test.a&after=-5&points=1 499 text/plain no_cache=1
+Query interrupted
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&alerts=one 499 text/plain no_cache=1
+Query interrupted
+== 0 /api/v3/alerts?options=summary,instances,minify&timeout=1 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"I of ${label:device}","sum":"S of ${label:device}","units":"%","tr_i":"id3","tr_v":10,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":0,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"","info":"It is 10","sum":"Value of test.a","units":"%","tr_i":"id16","tr_v":10,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"},{"ati":2,"ni":0,"gi":1700000002,"nm":"of_all","ctx":"test.context","ch":"nodes","ch_n":"nodes","st":"CLEAR","fami":"","info":"","sum":"","units":"","tr_i":"id18","tr_v":110,"tr_t":1700000002,"cfg":"id19","src":"line=9,file=ROOT/alerts.d/a.yaml","to":"other","tp":"Other","cm":"Other","cl":"Other"},{"ati":0,"ni":1,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"I of ${label:device}","sum":"S of nvme","units":"%","tr_i":"id12","tr_v":100,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":1,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"","info":"It is 100","sum":"Value of test.a","units":"%","tr_i":"id20","tr_v":100,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,instances,minify&timeout=-1 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alerts?options=summary,instances,minify&timeout=0 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"I of ${label:device}","sum":"S of ${label:device}","units":"%","tr_i":"id3","tr_v":10,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":0,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"","info":"It is 10","sum":"Value of test.a","units":"%","tr_i":"id16","tr_v":10,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"},{"ati":2,"ni":0,"gi":1700000002,"nm":"of_all","ctx":"test.context","ch":"nodes","ch_n":"nodes","st":"CLEAR","fami":"","info":"","sum":"","units":"","tr_i":"id18","tr_v":110,"tr_t":1700000002,"cfg":"id19","src":"line=9,file=ROOT/alerts.d/a.yaml","to":"other","tp":"Other","cm":"Other","cl":"Other"},{"ati":0,"ni":1,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"I of ${label:device}","sum":"S of nvme","units":"%","tr_i":"id12","tr_v":100,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":1,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"","info":"It is 100","sum":"Value of test.a","units":"%","tr_i":"id20","tr_v":100,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,instances,minify&timeout=5 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"I of ${label:device}","sum":"S of ${label:device}","units":"%","tr_i":"id3","tr_v":10,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":0,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"","info":"It is 10","sum":"Value of test.a","units":"%","tr_i":"id16","tr_v":10,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"},{"ati":2,"ni":0,"gi":1700000002,"nm":"of_all","ctx":"test.context","ch":"nodes","ch_n":"nodes","st":"CLEAR","fami":"","info":"","sum":"","units":"","tr_i":"id18","tr_v":110,"tr_t":1700000002,"cfg":"id19","src":"line=9,file=ROOT/alerts.d/a.yaml","to":"other","tp":"Other","cm":"Other","cl":"Other"},{"ati":0,"ni":1,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"I of ${label:device}","sum":"S of nvme","units":"%","tr_i":"id12","tr_v":100,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":1,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"","info":"It is 100","sum":"Value of test.a","units":"%","tr_i":"id20","tr_v":100,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,instances,minify&timeout=5 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alerts?options=summary,instances,minify&timeout=5 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alerts?options=summary,instances,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0},{"mg":"id2","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"one","sum":"S of ${label:device}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["sysadmin"]},{"ati":1,"ni":[0,1],"nm":"rule","sum":"Value of {{ $labels.netdata_chart_id }}","cr":1,"wr":1,"cl":0,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["Errors"],"cp":["Disk"],"ty":["System"],"to":["root"]},{"ati":2,"ni":[0],"nm":"of_all","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":["Other"],"cp":["Other"],"ty":["Other"],"to":["other"]}],"alerts_by_type":[{"name":"System","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_component":[{"name":"Disk","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_classification":[{"name":"Errors","cr":2,"wr":2,"cl":0,"er":0,"running":4,"running_silent":0,"available":1},{"name":"Other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_recipient":[{"name":"sysadmin","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0,"available":1},{"name":"root","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"other","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alerts_by_module":[{"name":"[none]","cr":1,"wr":1,"cl":0,"er":0,"running":2,"running_silent":0},{"name":"[unset]","cr":1,"wr":1,"cl":1,"er":0,"running":3,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"I of ${label:device}","sum":"S of ${label:device}","units":"%","tr_i":"id3","tr_v":10,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":0,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"","info":"It is 10","sum":"Value of test.a","units":"%","tr_i":"id16","tr_v":10,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"},{"ati":2,"ni":0,"gi":1700000002,"nm":"of_all","ctx":"test.context","ch":"nodes","ch_n":"nodes","st":"CLEAR","fami":"","info":"","sum":"","units":"","tr_i":"id18","tr_v":110,"tr_t":1700000002,"cfg":"id19","src":"line=9,file=ROOT/alerts.d/a.yaml","to":"other","tp":"Other","cm":"Other","cl":"Other"},{"ati":0,"ni":1,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"I of ${label:device}","sum":"S of nvme","units":"%","tr_i":"id12","tr_v":100,"tr_t":1700100002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"},{"ati":1,"ni":1,"gi":1700000002,"nm":"rule","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"","info":"It is 100","sum":"Value of test.a","units":"%","tr_i":"id20","tr_v":100,"tr_t":1700000002,"cfg":"id17","src":"line=6,file=ROOT/alerts.d/a.yaml","to":"root","tp":"System","cm":"Disk","cl":"Errors"}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify&transition=id11&timeout=1 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify&transition=id11&timeout=-1 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alerts?options=minify&transition=id11&timeout=0 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify&transition=id11&timeout=5 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify&transition=id11&timeout=5 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify&transition=id11&timeout=5 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alerts?options=minify&transition=id11 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"unittest","ni":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify&timeout=1 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify&timeout=-1 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify&timeout=0 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify&timeout=5 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify&timeout=5 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify&timeout=5 504 application/json no_cache=1
+query timeout
+== 0 /api/v3/alert_transitions?after=-864000&last=2&options=minify 200 application/json no_cache=1
+{"api":2,"facets":[{"id":"f_status","name":"Alert Status","order":1,"options":[{"id":"CRITICAL","name":"CRITICAL","count":3},{"id":"REMOVED","name":"REMOVED","count":2},{"id":"WARNING","name":"WARNING","count":3}]},{"id":"f_class","name":"Alert Class","order":4,"options":[{"id":"Errors","name":"Errors","count":8}]},{"id":"f_type","name":"Alert Type","order":2,"options":[{"id":"System","name":"System","count":8}]},{"id":"f_component","name":"Alert Component","order":5,"options":[{"id":"Disk","name":"Disk","count":8}]},{"id":"f_role","name":"Recipient Role","order":3,"options":[{"id":"sysadmin","name":"sysadmin","count":6},{"id":"root","name":"root","count":2}]},{"id":"f_node","name":"Alert Node","order":6,"options":[{"id":"id2","name":"child","count":4},{"id":"id1","name":"unittest","count":4}]},{"id":"f_alert","name":"Alert Name","order":7,"options":[{"id":"one","name":"one","count":6},{"id":"rule","name":"rule","count":2}]},{"id":"f_instance","name":"Instance Name","order":8,"options":[{"id":"test.a","name":"test.a","count":8}]},{"id":"f_context","name":"Context","order":9,"options":[{"id":"test.context","name":"test.context","count":8}]}],"transitions":[{"gi":1700100002,"alert":"one","transition_id":"id12","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"CRITICAL","value":100},"old":{"status":"UNINITIALIZED","value":0,"duration":0,"raised_duration":0},"notification":{"when":1700100002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":127,"to":"sysadmin"}},{"gi":1700100002,"alert":"one","transition_id":"id13","machine_guid":"id2","config_hash_id":"id0","hostname":"child","instance":"test.a","instance_n":"test.a","context":"test.context","component":"Disk","classification":"Errors","type":"System","when":1700100002,"info":"I of nvme","summary":"S of nvme","units":"%","new":{"status":"REMOVED","value":0},"old":{"status":"CRITICAL","value":100,"duration":0,"raised_duration":0},"notification":{"when":1700000002,"delay":0,"delay_up_to_time":1700100002,"flags":["PROCESSED","UPDATED","EXEC_RUN","EXEC_FAILED","SAVED"],"exec":"./tell","exec_code":3,"to":"sysadmin"}}],"items":{"evaluated":8,"matched":8,"returned":2,"max_to_return":2,"before":0,"after":6},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
