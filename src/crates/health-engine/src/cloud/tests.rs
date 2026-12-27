@@ -86,8 +86,9 @@ fn ids_are_read_as_the_agent_does() {
         "ff000000-0000-4abc-8000-0123456789abcdef and more",
         "ff000000-0000-4abc-8000-0123456789ab-",
     ] {
-        assert_eq!(read_id(text), Some(id), "{text}");
+        assert_eq!(read_id(text.as_bytes()), Some(id), "{text}");
     }
+    assert_eq!(read_id(b"ff00000000004abc80000123456789ab\xff"), Some(id));
     for text in [
         "",
         "ff000000-0000-4abc-8000-0123456789a",
@@ -99,7 +100,7 @@ fn ids_are_read_as_the_agent_does() {
         "gf000000-0000-4abc-8000-0123456789ab",
         " ff000000-0000-4abc-8000-0123456789ab",
     ] {
-        assert_eq!(read_id(text), None, "{text}");
+        assert_eq!(read_id(text.as_bytes()), None, "{text}");
     }
 }
 

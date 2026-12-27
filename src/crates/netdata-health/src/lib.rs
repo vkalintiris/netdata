@@ -30,6 +30,7 @@ mod life;
 mod log;
 pub mod messages;
 mod node;
+pub mod others;
 mod round;
 pub mod scripts;
 mod settings;

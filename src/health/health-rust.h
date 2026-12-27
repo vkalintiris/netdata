@@ -52,6 +52,9 @@ STRING *health_string_of(netdata_health_bytes_t text);
 // A netdata_health_text_visitor_t that appends to a BUFFER.
 void health_write_text(void *wb, netdata_health_bytes_t text);
 
+// Where Rust writes members of the object that is open in a BUFFER, with the visitor above. It has to write at least one.
+netdata_health_place_t health_place_in(BUFFER *wb);
+
 // The alerts of a host or of a chart as they are now, in the order in which they were made:
 //     CLEAN_HEALTH_WALK *walk = health_walk_host(host);
 //     health_foreach_alert(walk, alert) { ... }

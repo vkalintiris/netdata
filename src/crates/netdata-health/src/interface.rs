@@ -26,11 +26,16 @@
 //! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
+use crate::answers::history;
 use crate::life::Changes;
 use crate::log::NodeLog;
+use crate::others::Which;
 use crate::{
     answers, cloud, configuration, entry, log, messages, round, settings, shown, silencers,
 };
+use netdata_health_engine::answers as written;
+use netdata_health_engine::cloud::read_id;
+use netdata_health_engine::definition::uuid;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{CStr, c_char, c_void};
 
@@ -493,7 +498,7 @@ pub struct Entry {
     pub replaced_by: u32,
     /// The time of a repetition, for one.
     pub last_repeat: i64,
-    /// The bits of `HEALTH_ENTRY_FLAGS`.
+    /// See `flags` in `netdata_health_engine::log`.
     pub flags: u32,
     /// When the script was started, and how it ended.
     pub sent_at: i64,
@@ -621,6 +626,86 @@ pub struct Meaning {
     /// How many values there were to choose from.
     pub candidates: usize,
 }
+
+/// Where the members of a JSON object begin that C has begun, and ends.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// How many objects and lists are open there.
+    pub depth: usize,
+    /// The object has members already.
+    pub has_members: bool,
+    /// Each member is in a line of its own.
+    pub has_lines: bool,
+}
+
+/// Something that a user can filter the history by.
+#[repr(C)]
+pub struct Filter {
+    pub id: Bytes,
+    pub name: Bytes,
+    /// Its place on the page of the dashboard.
+    pub order: u32,
+    /// The values that are wanted, between `,` and `|`. All if it is empty.
+    pub pattern: Bytes,
+}
+
+/// What `/api/v3/alert_transitions` is asked. The times are in seconds, and belong to it.
+#[repr(C)]
+pub struct Question {
+    pub after: i64,
+    pub before: i64,
+    /// Of this context and of the alerts with this name. Empty for all.
+    pub context: Bytes,
+    pub alert: Bytes,
+    /// If it is not empty, only the transition with this id is wanted, and nothing above counts, nor the nodes.
+    pub transition: Bytes,
+    /// The ids of the nodes, 16 bytes each. The pointer may be null if there are none.
+    pub nodes: *const [u8; 16],
+    pub node_count: usize,
+    pub status: Filter,
+    pub class: Filter,
+    pub r#type: Filter,
+    pub component: Filter,
+    pub recipient: Filter,
+    pub node: Filter,
+    pub alert_name: Filter,
+    pub chart: Filter,
+    pub chart_context: Filter,
+    /// Transitions with this id and with smaller ones are only counted.
+    pub anchor: u64,
+    /// How many transitions the answer has at most.
+    pub most: u32,
+    /// For the transitions and rules that name none.
+    pub default_script: Bytes,
+    pub default_recipient: Bytes,
+    pub is_mcp: bool,
+    pub is_rfc3339: bool,
+    pub has_long_names: bool,
+    /// The answer has the rules too.
+    pub has_definitions: bool,
+    pub is_debug: bool,
+}
+
+/// What became of the question for a rule.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub enum Found {
+    Yes,
+    No,
+    /// The database does not answer.
+    Failed,
+}
+
+/// Takes the name of a node and the id that Cloud has given it, of 16 bytes, all zeros if there is none. `context` is what the
+/// caller of the function gave with it.
+pub type NodeVisitor =
+    unsafe extern "C" fn(context: *mut c_void, name: Bytes, cloud_id: *const [u8; 16]);
+
+/// Takes the alert of a transition: the GUID of its node, its context and its number. `context` is what the caller of the function
+/// gave with it.
+pub type FoundAlertVisitor =
+    unsafe extern "C" fn(context: *mut c_void, node: Bytes, chart_context: Bytes, alert: i64);
 
 /// Takes the name and the value of a label. `context` is what the caller of the function gave with it.
 pub type LabelVisitor = unsafe extern "C" fn(context: *mut c_void, name: Bytes, value: Bytes);
@@ -838,6 +923,9 @@ unsafe extern "C" {
 
     /// Calls the visitor once.
     pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
+
+    /// Calls the visitor once if there is a node with this GUID.
+    pub fn nd_health_node(guid: Bytes, visit: NodeVisitor, context: *mut c_void);
 
     pub fn nd_health_host_labels(host: *mut RRDHOST, visit: LabelVisitor, context: *mut c_void);
 
@@ -1547,6 +1635,170 @@ pub unsafe extern "C" fn netdata_health_alarm_log(
             answers::alarm_log(node, after, chart.get(), &mut sink);
         });
     }
+}
+
+/// Gives the members of the answer of `/api/v3/alert_transitions` to the visitor, about alerts of both kinds.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_history(
+    question: *const Question,
+    place: Place,
+    visit: TextVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller gave the visitor what it expects.
+    let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
+    // SAFETY: the caller follows the rules above.
+    let question = unsafe { (*question).read() };
+    history::history(question, node_of, place.into(), &mut sink);
+}
+
+/// Gives the members of the answer of `/api/v3/alert_config` to the visitor: what the rule with this id says, of either kind.
+/// Nothing if there is none. `recipient` is for one that names none.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_definition(
+    id: Bytes,
+    recipient: Bytes,
+    place: Place,
+    visit: TextVisitor,
+    context: *mut c_void,
+) -> Found {
+    // SAFETY: the caller gave the visitor what it expects.
+    let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
+    // SAFETY: the caller follows the rules above.
+    let (id, recipient) = unsafe { (id.get(), recipient.get()) };
+    history::definition(id, recipient, place.into(), &mut sink)
+}
+
+/// Gives the alert that the transition with this id is about to the visitor, of either kind. Returns whether there is one.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_alert_of_transition(
+    id: Bytes,
+    visit: FoundAlertVisitor,
+    context: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let Some(id) = read_id(unsafe { id.get() }) else {
+        return false;
+    };
+    history::alert_of_transition(id, |node, chart_context, alert| {
+        let (node, chart_context) = (uuid(node), Bytes::of(chart_context));
+        // SAFETY: the caller gave the visitor what it expects, and the texts are valid for the call.
+        unsafe { visit(context, Bytes::of(node.as_bytes()), chart_context, alert) };
+    })
+}
+
+impl From<Place> for written::Place {
+    fn from(place: Place) -> Self {
+        Self {
+            depth: place.depth,
+            has_members: place.has_members,
+            has_lines: place.has_lines,
+        }
+    }
+}
+
+impl Filter {
+    /// # Safety
+    /// The texts stay valid for `'a`.
+    unsafe fn read<'a>(&self) -> written::history::Filter<'a> {
+        // SAFETY: the caller promises it.
+        unsafe {
+            written::history::Filter {
+                id: self.id.get(),
+                name: self.name.get(),
+                order: self.order,
+                pattern: self.pattern.get(),
+            }
+        }
+    }
+}
+
+impl Question {
+    /// # Safety
+    /// It follows the rules of this file.
+    unsafe fn read(&self) -> history::Question<'_> {
+        // SAFETY: the caller promises it.
+        let transition = unsafe { self.transition.get() };
+        let which = if transition.is_empty() {
+            let nodes = if self.node_count == 0 {
+                &[]
+            } else {
+                // SAFETY: as above.
+                unsafe { std::slice::from_raw_parts(self.nodes, self.node_count) }
+            };
+            Some(Which::Of {
+                nodes: nodes.iter().copied().collect(),
+                after: self.after,
+                before: self.before,
+                // SAFETY: as above.
+                context: unsafe { self.context.get() },
+                // SAFETY: as above.
+                alert: unsafe { self.alert.get() },
+            })
+        } else {
+            read_id(transition).map(Which::One)
+        };
+        if which.is_none() {
+            entry::log(
+                Severity::Error,
+                &[b"HEALTH: Invalid transition given ", transition],
+            );
+        }
+        // SAFETY: as above.
+        unsafe {
+            history::Question {
+                which,
+                filters: written::history::Filters {
+                    status: self.status.read(),
+                    class: self.class.read(),
+                    kind: self.r#type.read(),
+                    component: self.component.read(),
+                    recipient: self.recipient.read(),
+                    node: self.node.read(),
+                    alert: self.alert_name.read(),
+                    chart: self.chart.read(),
+                    context: self.chart_context.read(),
+                },
+                anchor: self.anchor,
+                most: self.most,
+                script: self.default_script.get(),
+                recipient: self.default_recipient.get(),
+                form: written::Form {
+                    is_mcp: self.is_mcp,
+                    is_rfc3339: self.is_rfc3339,
+                    has_long_names: self.has_long_names,
+                    has_definitions: self.has_definitions,
+                    is_debug: self.is_debug,
+                },
+            }
+        }
+    }
+}
+
+/// What C knows of the node with this GUID.
+fn node_of(guid: &[u8]) -> Option<written::history::Node> {
+    unsafe extern "C" fn take(context: *mut c_void, name: Bytes, cloud_id: *const [u8; 16]) {
+        // SAFETY: the context is `node` below, and the rest is valid for the call.
+        unsafe {
+            *context.cast() = Some(written::history::Node {
+                name: name.get().to_vec(),
+                cloud_id: *cloud_id,
+            });
+        }
+    }
+    let mut node = None;
+    // SAFETY: the text is valid for the call, and the visitor gets what it expects.
+    unsafe { nd_health_node(Bytes::of(guid), take, (&raw mut node).cast()) };
+    node
 }
 
 /// Deletes the entries of a host that are older than its retention. None if that is not known yet: `stream.conf` may keep those of

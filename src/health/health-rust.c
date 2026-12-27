@@ -19,6 +19,18 @@ void health_write_text(void *wb, netdata_health_bytes_t text) {
     buffer_memcat(wb, text.data, text.len);
 }
 
+netdata_health_place_t health_place_in(BUFFER *wb) {
+    BUFFER_JSON_NODE *object = &wb->json.stack[wb->json.depth];
+    netdata_health_place_t place = {
+        .depth = (size_t)wb->json.depth + 1,
+        .has_members = object->count,
+        .has_lines = !(wb->json.options & BUFFER_JSON_OPTIONS_MINIFY),
+    };
+    // what C writes after it needs a comma
+    object->count++;
+    return place;
+}
+
 // ----------------------------------------------------------------------------
 // the engine of a host
 
@@ -194,6 +206,28 @@ static int visit_label(STRING *name, STRING *value, RRDLABEL_SRC ls __maybe_unus
     struct label_visit *to = data;
     to->visit(to->context, bytes_of_string(name), bytes_of_string(value));
     return 1;
+}
+
+void nd_health_node(netdata_health_bytes_t guid, netdata_health_node_visitor_t visit, void *context) {
+    char text[UUID_STR_LEN] = "";
+    if(guid.len >= sizeof(text))
+        return;
+    memcpy(text, guid.data, guid.len);
+
+    rrd_rdlock();
+    RRDHOST *host = rrdhost_find_by_guid(text);
+    RRDHOST_IDENTITY identity = { 0 };
+    ND_UUID cloud_id = { 0 };
+    if(host) {
+        identity = rrdhost_identity_acquire(host);
+        cloud_id = host->node_id;
+    }
+    rrd_rdunlock();
+    if(!host)
+        return;
+
+    visit(context, health_bytes_of(string2str(identity.hostname)), &cloud_id.uuid);
+    rrdhost_identity_release(&identity);
 }
 
 void nd_health_host_labels(RRDHOST *host, netdata_health_label_visitor_t visit, void *context) {

@@ -1485,7 +1485,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
     ctl.timings.executed_ut = now_monotonic_usec();
 
     if(mode & CONTEXTS_V2_ALERT_TRANSITIONS) {
-        contexts_v2_alert_transitions_to_json(wb, &ctl, debug);
+        contexts_v2_alert_transitions_to_json(wb, &ctl);
     }
     else {
         if (mode & CONTEXTS_V2_NODES) {

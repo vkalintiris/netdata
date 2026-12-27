@@ -511,7 +511,7 @@ fn ask_later(kind: Kind, message: &[u8]) {
 /// Sends the events of a node from now on. `false` if somebody tries to remove the node. That can take long, and may need this
 /// thread, so nobody waits for it here.
 fn stream(node: &str, version: u64) -> bool {
-    let Some(id) = read_id(node) else {
+    let Some(id) = read_id(node.as_bytes()) else {
         return true;
     };
     let is_known = with_node_of_cloud(&id, |host, known| {
@@ -546,7 +546,7 @@ fn stream(node: &str, version: u64) -> bool {
 /// Has a snapshot sent if Cloud does not have the alerts of the node as they are. `false` as for `stream`.
 fn check(node: &str, claim: &str, version: u64) -> bool {
     let own_claim = own_claim();
-    let Some(id) = read_id(node).filter(|_| !own_claim.is_empty()) else {
+    let Some(id) = read_id(node.as_bytes()).filter(|_| !own_claim.is_empty()) else {
         return true;
     };
     if own_claim != claim.as_bytes() {
@@ -642,7 +642,7 @@ pub(crate) fn tell_of(hash: &[u8; 16]) {
 
 /// Sends a definition. `hash` is as Cloud wrote it, and so it goes back.
 fn provide(hash: &str) {
-    let (Some(agent), Some(id)) = (Known::of_agent(), read_id(hash)) else {
+    let (Some(agent), Some(id)) = (Known::of_agent(), read_id(hash.as_bytes())) else {
         return;
     };
     let config = messages::definition(&id);

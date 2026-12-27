@@ -334,6 +334,20 @@ def same_time(root):
     return [[*WITH_ROWS, *rows, *asked]], [ONE], SETTINGS, {"a.yaml": RULES}
 
 
+def same_id(root):
+    """A transition of each kind with the same id, one of an alert whose number has more bits than C looked at, and one whose rule is not known."""
+    def renamed(alert, number, alarm_id):
+        return sql(f"UPDATE health_log_detail SET transition_id = {in_sql(bytes_of(number))}, alarm_id = {alarm_id} WHERE unique_id = (SELECT max(d.unique_id) "
+                   f"FROM health_log_detail d, health_log h WHERE d.health_log_id = h.health_log_id AND h.name = '{alert}')")
+
+    asked = [one for number in (1, 2, 3) for one in (history(f"transition={id_of(number)}&options=minify"),
+                                                  alerts(f"transition={id_of(number)}&options=minify,summary"))]
+    asked += [history(f"transition=none&{OF_MADE}&options=minify")]
+    return [[*WITH_ROWS, renamed("one", 1, "alarm_id"), renamed("other", 2, "alarm_id + 4294967296"), renamed("gone", 3, "alarm_id"),
+             sql("DELETE FROM alert_hash WHERE alarm = 'gone'"), made_by_rule(1, 1), *asked]], \
+        [ONE, alert("other", "calc: $value", *LEVELS), alert("gone", "calc: $value", *LEVELS)], SETTINGS, {"a.yaml": RULES}
+
+
 def pages(root):
     """How many transitions are given, from where on, and of which time: each number right at an id, one before it and one after it."""
     rows = [made_definition(0xc0)]
@@ -398,11 +412,26 @@ def facets(root):
         ids = [str(uuid.UUID(bytes=id)) for id, in read(root, "state.db", "SELECT DISTINCT host_id FROM health_log ORDER BY alarm_id DESC")]
         return [history(f"{OF_MADE}&options=minify&f_node={node}") for node in ids]
 
-    begin = [*WITH_ROWS, *rows]
+    begin = [*WITH_ROWS, {"do": "cloud", "what": "know"}, *rows]
     return [[*begin, *asked, *gone], [chart(), values(3, a=10), of_node, *gone, {"do": "load_nodes"}, *gone,
              # the child is here, and health did not see it yet
              *CHILD_COMES, *gone, values(3, a=10, child__a=10), of_node, *gone]], \
         [ONE], SETTINGS, {"a.yaml": RULES}
+
+
+def broken(root):
+    """The tables of `health.d` do not answer, all of them or one: what is asked of them fails or is empty, and the rest is there."""
+    def ids(root):
+        (one, *_, other), (config, *_, rule) = transitions_of(root), definitions_of(root)
+        asked = [log(), log("after=1"), *(history(f"{WINDOW}{more}&options=minify,config") for more in ("", "&nodes=none")),
+                 *(history(f"transition={id}&options=minify") for id in (one, other)), *(definition(id) for id in (config, rule, id_of(1))),
+                 *(alerts(f"transition={id}&options=minify,summary") for id in (one, other)), tool("list_alert_transitions"), *alarms()]
+        tables = "alert_hash", "health_log_detail", "health_log"
+        return [*asked, *itertools.chain(*([sql(f"ALTER TABLE {table} RENAME TO away"), *asked, sql(f"ALTER TABLE away RENAME TO {table}")]
+                                            for table in tables)), *asked]
+
+    begin = [chart(), *CHILD_COMES, values(4, a=100, child__a=1000)]
+    return [begin, [*begin, ids]], [ONE], SETTINGS, {"a.yaml": RULES}
 
 
 def node_goes(root):
@@ -623,10 +652,10 @@ def make_old(root):
     return []
 
 
-RULES_NEEDED = forms, kinds, copies, odd_rows_of_rules, same_time, pages, facets, definitions, tools, who_asks
+RULES_NEEDED = forms, kinds, copies, odd_rows_of_rules, same_time, same_id, pages, facets, definitions, tools, who_asks, broken
 CASES = [pytest.param(case, marks=pytest.mark.rules) if case in RULES_NEEDED else case for case in (
-    forms, kinds, gaps, odd_rows, odd_ids, timezones, copies, odd_rows_of_rules, same_time, pages, facets, node_goes, definitions, names, tools, who_asks, health_is_off,
-    many, older)]
+    forms, kinds, gaps, odd_rows, odd_ids, timezones, copies, odd_rows_of_rules, same_time, same_id, pages, facets, node_goes, definitions, names, tools, who_asks, broken,
+    health_is_off, many, older)]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)

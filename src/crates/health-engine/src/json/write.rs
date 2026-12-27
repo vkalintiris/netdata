@@ -5,12 +5,24 @@ use std::io::Write as _;
 
 use crate::definition::uuid;
 use crate::number;
+use crate::time;
 
 /// Takes a text piece by piece, so that a long answer is never in memory twice.
 pub type Sink<'a> = dyn FnMut(&[u8]) + 'a;
 
 /// The size of a piece, or a little more. In a test a piece can end at any place where one may.
 const PIECE: usize = if cfg!(test) { 1 } else { 64 * 1024 };
+
+/// Where in a text of somebody else members of an object are written.
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// How many objects and lists are open there.
+    pub depth: usize,
+    /// The object has members already.
+    pub has_members: bool,
+    /// Each member is in a line of its own.
+    pub has_lines: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct Json<'a> {
@@ -21,6 +33,8 @@ pub(crate) struct Json<'a> {
     has_lines: bool,
     /// How many objects and lists are open.
     depth: usize,
+    /// Something is before `text` that the first member needs a comma after.
+    has_members: bool,
 }
 
 impl<'a> Json<'a> {
@@ -39,9 +53,25 @@ impl<'a> Json<'a> {
         }
     }
 
+    /// Members of an object that somebody else has begun, and ends.
+    pub(crate) fn inside(place: Place, sink: &'a mut Sink<'a>) -> Self {
+        Self {
+            sink: Some(sink),
+            has_lines: place.has_lines,
+            depth: place.depth,
+            has_members: place.has_members,
+            ..Self::default()
+        }
+    }
+
     /// Ends a text that went to a sink.
     pub(crate) fn end(mut self) {
         self.last_line();
+        self.end_members();
+    }
+
+    /// Ends what `inside` began.
+    pub(crate) fn end_members(self) {
         if let Some(sink) = self.sink {
             sink(&self.text);
         }
@@ -99,7 +129,8 @@ impl<'a> Json<'a> {
     }
 
     fn comma(&mut self) {
-        if !matches!(self.text.last(), Some(b'{' | b'[')) {
+        let last = self.text.last();
+        if last.map_or(self.has_members, |last| !b"{[".contains(last)) {
             self.text.push(b',');
         }
         // something always comes after this, so the next comma has a byte to look at
@@ -180,6 +211,32 @@ impl<'a> Json<'a> {
     pub(crate) fn null(&mut self, key: &str) {
         self.key(key);
         self.text.extend_from_slice(b"null");
+    }
+
+    pub(crate) fn text_or_null(&mut self, key: &str, text: Option<impl AsRef<[u8]>>) {
+        match text {
+            Some(text) => self.text(key, text),
+            None => self.null(key),
+        }
+    }
+
+    /// In the form of RFC 3339, 0 is `null`, and a small number stays one: it is seconds from now.
+    pub(crate) fn time(&mut self, key: &str, seconds: i64, is_rfc3339: bool) {
+        /// Three years.
+        const MOST_FROM_NOW: i64 = 3 * 365 * 86_400;
+
+        if is_rfc3339 && seconds == 0 {
+            self.null(key);
+        } else if is_rfc3339 && seconds > MOST_FROM_NOW {
+            self.text(key, time::rfc3339(seconds));
+        } else {
+            self.integer(key, seconds);
+        }
+    }
+
+    /// `null` if it is all zeros.
+    pub(crate) fn uuid_or_null(&mut self, key: &str, id: [u8; 16]) {
+        self.text_or_null(key, (id != [0; 16]).then(|| uuid(id)));
     }
 
     pub(crate) fn uuid(&mut self, key: &str, id: [u8; 16]) {

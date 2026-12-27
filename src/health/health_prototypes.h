@@ -11,7 +11,6 @@ typedef enum __attribute__((packed)) {
     ALERT_LOOKUP_DATA_SOURCE_ANOMALIES,
 } ALERT_LOOKUP_DATA_SOURCE;
 ALERT_LOOKUP_DATA_SOURCE alerts_data_sources2id(const char *source);
-const char *alerts_data_source_id2source(ALERT_LOOKUP_DATA_SOURCE source);
 
 typedef enum __attribute__((packed)) {
     ALERT_LOOKUP_DIMS_SUM = 0,
@@ -21,7 +20,6 @@ typedef enum __attribute__((packed)) {
     ALERT_LOOKUP_DIMS_MIN2MAX,
 } ALERT_LOOKUP_DIMS_GROUPING;
 ALERT_LOOKUP_DIMS_GROUPING alerts_dims_grouping2id(const char *group);
-const char *alerts_dims_grouping_id2group(ALERT_LOOKUP_DIMS_GROUPING grouping);
 
 typedef enum __attribute__((packed)) {
     ALERT_LOOKUP_TIME_GROUP_CONDITION_EQUAL,

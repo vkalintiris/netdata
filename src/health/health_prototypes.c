@@ -31,16 +31,6 @@ ALERT_LOOKUP_DIMS_GROUPING alerts_dims_grouping2id(const char *group) {
     return dims_grouping[0].group;
 }
 
-const char *alerts_dims_grouping_id2group(ALERT_LOOKUP_DIMS_GROUPING grouping) {
-    for(size_t i = 0; dims_grouping[i].name ;i++) {
-        if(grouping == dims_grouping[i].group)
-            return dims_grouping[i].name;
-    }
-
-    nd_log(NDLS_DAEMON, NDLP_WARNING, "Alert lookup dimensions grouping %d is not valid", grouping);
-    return dims_grouping[0].name;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 
 static struct {
@@ -66,16 +56,6 @@ ALERT_LOOKUP_DATA_SOURCE alerts_data_sources2id(const char *source) {
 
     nd_log(NDLS_DAEMON, NDLP_WARNING, "Alert data source '%s' is not valid", source);
     return data_sources[0].source;
-}
-
-const char *alerts_data_source_id2source(ALERT_LOOKUP_DATA_SOURCE source) {
-    for(size_t i = 0; data_sources[i].name ;i++) {
-        if(source == data_sources[i].source)
-            return data_sources[i].name;
-    }
-
-    nd_log(NDLS_DAEMON, NDLP_WARNING, "Alert data source %d is not valid", source);
-    return data_sources[0].name;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

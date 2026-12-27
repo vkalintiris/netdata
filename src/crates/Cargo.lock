@@ -2409,6 +2409,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "prost",
+ "rustc-hash",
  "serde_json",
  "twox-hash",
 ]

@@ -384,9 +384,9 @@ fn until_nul(mut text: String) -> String {
 }
 
 /// Reads an id as the rest of the Agent does: with four hyphens or none, wherever they are, and whatever follows the last digit.
-pub fn read_id(text: &str) -> Option<[u8; 16]> {
+pub fn read_id(text: &[u8]) -> Option<[u8; 16]> {
     let mut id = [0; 16];
-    let (mut rest, mut hyphens) = (text.as_bytes(), 0);
+    let (mut rest, mut hyphens) = (text, 0);
     for byte in &mut id {
         if let Some(after) = rest.strip_prefix(b"-") {
             hyphens += 1;

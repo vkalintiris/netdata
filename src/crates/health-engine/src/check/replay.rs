@@ -16,7 +16,7 @@ use crate::expression::Error;
 use crate::pattern::{Label, Pattern};
 use crate::silencers::Silencers;
 
-/// Flags of an entry, as `HEALTH_ENTRY_FLAGS` in C.
+/// Flags of an entry, as the engine in C wrote them.
 const PROCESSED: u64 = 1;
 const UPDATED: u64 = 1 << 1;
 const EXEC_RUN: u64 = 1 << 2;

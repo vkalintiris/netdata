@@ -5,7 +5,11 @@ use crate::text::is_space;
 
 /// Words, the first that fits decides; one that begins with `!` says no. Without any word there is no condition.
 #[derive(Debug, Clone, Default)]
-pub struct Pattern(Vec<Word>);
+pub struct Pattern {
+    words: Vec<Word>,
+    /// Capital letters are like small ones, which the words have then. Only those of ASCII, as in C.
+    ignores_case: bool,
+}
 
 #[derive(Debug, Clone)]
 struct Word {
@@ -27,35 +31,18 @@ const MOST_PARTS: usize = 1000;
 
 impl Pattern {
     pub fn new(list: &[u8]) -> Self {
-        let mut words = Vec::new();
-        let mut rest = list;
-        loop {
-            rest = &rest[rest.iter().take_while(|c| is_space(**c)).count()..];
-            let negative = rest.first() == Some(&b'!');
-            rest = &rest[usize::from(negative)..];
-            if rest.is_empty() {
-                return Self(words);
-            }
+        Self {
+            words: words(list, is_space),
+            ignores_case: false,
+        }
+    }
 
-            let mut word = Vec::new();
-            let mut escaped = false;
-            while let Some((c, after)) = rest.split_first() {
-                rest = after;
-                if *c == b'\\' && !escaped {
-                    escaped = true;
-                } else if is_space(*c) && !escaped {
-                    break;
-                } else {
-                    word.push(*c);
-                    escaped = false;
-                }
-            }
-            if !word.is_empty() {
-                words.push(Word {
-                    negative,
-                    parts: parts(&word),
-                });
-            }
+    /// A parameter of a request. Names can have a space there.
+    pub fn of_request(list: &[u8]) -> Self {
+        let is_between = |c: u8| matches!(c, b',' | b'|') || is_space(c) && c != b' ';
+        Self {
+            words: words(&list.to_ascii_lowercase(), is_between),
+            ignores_case: true,
         }
     }
 
@@ -64,12 +51,52 @@ impl Pattern {
         if name.is_empty() {
             return None;
         }
-        let word = self.0.iter().find(|word| fits(&word.parts, name))?;
+        let small: Vec<u8>;
+        let name = if self.ignores_case {
+            small = name.to_ascii_lowercase();
+            &small
+        } else {
+            name
+        };
+        let word = self.words.iter().find(|word| fits(&word.parts, name))?;
         Some(!word.negative)
     }
 
     pub fn accepts(&self, name: &[u8]) -> bool {
-        self.0.is_empty() || self.find(name) == Some(true)
+        self.words.is_empty() || self.find(name) == Some(true)
+    }
+}
+
+fn words(list: &[u8], is_between: impl Fn(u8) -> bool) -> Vec<Word> {
+    let mut words = Vec::new();
+    let mut rest = list;
+    loop {
+        rest = &rest[rest.iter().take_while(|c| is_between(**c)).count()..];
+        let negative = rest.first() == Some(&b'!');
+        rest = &rest[usize::from(negative)..];
+        if rest.is_empty() {
+            return words;
+        }
+
+        let mut word = Vec::new();
+        let mut escaped = false;
+        while let Some((c, after)) = rest.split_first() {
+            rest = after;
+            if *c == b'\\' && !escaped {
+                escaped = true;
+            } else if is_between(*c) && !escaped {
+                break;
+            } else {
+                word.push(*c);
+                escaped = false;
+            }
+        }
+        if !word.is_empty() {
+            words.push(Word {
+                negative,
+                parts: parts(&word),
+            });
+        }
     }
 }
 
@@ -155,7 +182,7 @@ impl LabelPattern {
             };
             // the space matters after a `\`: C reads each word with one
             let pattern = Pattern::new(&[not, &name, b"=", value, b" "].concat());
-            if pattern.0.is_empty() {
+            if pattern.words.is_empty() {
                 continue;
             }
             match names.iter_mut().find(|(other, _)| *other == name) {
@@ -209,6 +236,26 @@ fn without_space_around_equal(text: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests() {
+        for (list, name, expected) in [
+            ("", "any", true),
+            (",|", "any", true),
+            ("one,two", "TWO", true),
+            ("O*e|x", "one", true),
+            ("a name", "A Name", true),
+            ("a name", "a", false),
+            (" one", "one", false),
+            ("!one|*", "ONE", false),
+            ("!one|*", "two", true),
+            ("*Ä", "Ä", true),
+            ("ä", "Ä", false),
+        ] {
+            let pattern = Pattern::of_request(list.as_bytes());
+            assert_eq!(pattern.accepts(name.as_bytes()), expected, "{list} {name}");
+        }
+    }
 
     #[test]
     fn labels() {

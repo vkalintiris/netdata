@@ -6,29 +6,9 @@
 #include "database/rrd.h"
 #include "sqlite3.h"
 
-struct sql_alert_transition_data;
-struct sql_alert_config_data;
 struct netdata_health_definition_t;
 void sql_alert_store_config(const struct netdata_health_definition_t *d);
 int health_migrate_old_health_log_table(char *table);
-void sql_alert_transitions(
-    DICTIONARY *nodes,
-    time_t after,
-    time_t before,
-    const char *context,
-    const char *alert_name,
-    const char *transition,
-    void (*cb)(struct sql_alert_transition_data *, void *),
-    void *data,
-    bool debug);
-
-int sql_get_alert_configuration(
-    DICTIONARY *configs,
-    void (*cb)(struct sql_alert_config_data *, void *),
-    void *data,
-    bool debug __maybe_unused);
-
-bool sql_find_alert_transition(const char *transition, void (*cb)(const char *machine_guid, const char *context, time_t alert_id, void *data), void *data);
 void sql_alert_cleanup(bool cli);
 
 int sql_alert_config_unittest(void);

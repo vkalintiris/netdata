@@ -2,7 +2,7 @@
 
 #include "api_v2_contexts.h"
 #include "health/alert-rules.h"
-#include "health/health-rust.h"
+#include "health/health_internals.h"
 #include "libnetdata/json/json-keys.h"
 
 #define NO_MODULE "[unset]"
@@ -726,32 +726,29 @@ bool rrdcontexts_v2_add_alert_rules(struct rrdcontext_to_json_v2_data *ctl, RRDH
     return d.matches;
 }
 
-static void rrdcontext_v2_set_transition_filter(const char *machine_guid, const char *context, time_t alarm_id, void *data) {
+// Shows only the alert that a transition is about.
+static void select_alert(void *data, netdata_health_bytes_t node, netdata_health_bytes_t context, int64_t alert) {
     struct rrdcontext_to_json_v2_data *ctl = data;
 
-    if(machine_guid && *machine_guid) {
-        if(ctl->nodes.scope_pattern)
-            simple_pattern_free(ctl->nodes.scope_pattern);
+    if(ctl->nodes.scope_pattern)
+        simple_pattern_free(ctl->nodes.scope_pattern);
+    if(ctl->nodes.pattern)
+        simple_pattern_free(ctl->nodes.pattern);
+    CLEAN_CHAR_P *guid = strndupz((const char *)node.data, node.len);
+    ctl->nodes.scope_pattern = string_to_simple_pattern(guid);
+    ctl->nodes.pattern = NULL;
 
-        if(ctl->nodes.pattern)
-            simple_pattern_free(ctl->nodes.pattern);
-
-        ctl->nodes.scope_pattern = string_to_simple_pattern(machine_guid);
-        ctl->nodes.pattern = NULL;
-    }
-
-    if(context && *context) {
+    if(context.len) {
         if(ctl->contexts.scope_pattern)
             simple_pattern_free(ctl->contexts.scope_pattern);
-
         if(ctl->contexts.pattern)
             simple_pattern_free(ctl->contexts.pattern);
-
-        ctl->contexts.scope_pattern = string_to_simple_pattern(context);
+        CLEAN_CHAR_P *text = strndupz((const char *)context.data, context.len);
+        ctl->contexts.scope_pattern = string_to_simple_pattern(text);
         ctl->contexts.pattern = NULL;
     }
 
-    ctl->alerts.alarm_id_filter = alarm_id;
+    ctl->alerts.alarm_id_filter = (time_t)alert;
 }
 
 bool rrdcontexts_v2_init_alert_dictionaries(struct rrdcontext_to_json_v2_data *ctl, struct api_v2_contexts_request *req) {
@@ -759,8 +756,7 @@ bool rrdcontexts_v2_init_alert_dictionaries(struct rrdcontext_to_json_v2_data *c
 
     if(req->alerts.transition) {
         ctl->options |= CONTEXTS_OPTION_INSTANCES | CONTEXTS_OPTION_VALUES;
-        if(!sql_find_alert_transition(req->alerts.transition, rrdcontext_v2_set_transition_filter, ctl) &&
-           !alert_rules_find_transition(req->alerts.transition, rrdcontext_v2_set_transition_filter, ctl))
+        if(!netdata_health_alert_of_transition(health_bytes_of(req->alerts.transition), select_alert, ctl))
             return false;
     }
 

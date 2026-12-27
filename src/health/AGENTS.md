@@ -13,8 +13,8 @@ Rust has:
 - everything that tells Netdata Cloud about the alerts of both kinds: the messages
   ([cloud.rs](../crates/health-engine/src/cloud.rs)), the queues, and what Cloud asks for
   ([cloud.rs](../crates/netdata-health/src/cloud.rs));
-- the answers of version 1 of the API that list alerts, count them, or show their log
-  ([answers](../crates/health-engine/src/answers));
+- the answers of the API about the past, with the alerts of `alerts.d`: the history, and what a rule said. And those of version 1
+  that list alerts, count them, or show their log ([answers](../crates/health-engine/src/answers));
 - the alerts as everybody else sees them. A reader in C walks over them with `health_walk_host()` or `health_walk_chart()` of
   `health-rust.h`, and MUST NOT expect that an alert or its chart is still there after the walk.
 
