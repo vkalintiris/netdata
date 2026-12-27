@@ -541,7 +541,6 @@ RRDHOST *rrdhost_create(
     rrdhost_init_hostname(host, hostname);
 
     host->rrd_history_entries = align_entries_to_pagesize(memory_mode, entries);
-    host->health.enabled = ((memory_mode == RRD_DB_MODE_NONE)) ? false : health;
 
     spinlock_init(&host->receiver_lock);
     spinlock_init(&host->rrdhost_update_lock);
@@ -581,6 +580,7 @@ RRDHOST *rrdhost_create(
         error_report("Host machine GUID %s is not valid", host->machine_guid);
 
     health_rust_open(host);
+    netdata_health_switch_host(host->health_engine, memory_mode != RRD_DB_MODE_NONE && health);
 
     if (host->rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
 #ifdef ENABLE_DBENGINE
@@ -713,10 +713,10 @@ RRDHOST *rrdhost_create(
         rrdhost_has_stream_sender_enabled(host)?"enabled":"disabled"
          , string2str(host->stream.snd.destination)
          , string2str(host->stream.snd.api_key)
-         , host->health.enabled ?"enabled":"disabled"
+         , health_is_on(host)?"enabled":"disabled"
          , host->cache_dir
-         , string2str(host->health.default_exec)
-         , string2str(host->health.default_recipient)
+         , health_script_of(host)
+         , health_recipient_of(host)
     );
     rrdhost_tz_free(&host_tz);
 
@@ -766,7 +766,7 @@ static void rrdhost_update(RRDHOST *host
 
     spinlock_lock(&host->rrdhost_update_lock);
 
-    host->health.enabled = (mode == RRD_DB_MODE_NONE) ? 0 : health;
+    netdata_health_switch_host(host->health_engine, mode != RRD_DB_MODE_NONE && health);
 
     rrdhost_system_info_swap(host->system_info, system_info);
     rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_CLAIMID | RRDHOST_FLAG_METADATA_UPDATE);
@@ -1237,7 +1237,7 @@ bool rrdhost_should_be_cleaned_up(RRDHOST *host, RRDHOST *protected_host, time_t
         && rrdhost_sender_replicating_charts(host) == 0
         && rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN)
         && !rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD | RRDHOST_FLAG_COLLECTOR_ONLINE)
-        && health_evloop_current_iteration() - rrdhost_health_evloop_last_iteration(host) > 10
+        && netdata_health_rounds_since(host->health_engine) > 10
         && host->stream.rcv.status.last_disconnected
         && host->stream.rcv.status.last_disconnected + rrdhost_cleanup_orphan_to_archive_time_s < now_s)
         return true;
@@ -1246,7 +1246,7 @@ bool rrdhost_should_be_cleaned_up(RRDHOST *host, RRDHOST *protected_host, time_t
 }
 
 bool rrdhost_should_run_health(RRDHOST *host) {
-    if (!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) ||
+    if (!health_is_on(host) || !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) ||
         rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN) || rrdhost_ingestion_status(host) != RRDHOST_INGEST_STATUS_ONLINE)
         return false;
 
@@ -1354,8 +1354,6 @@ static void rrdhost_free_unlinked(RRDHOST *host) {
     string_freez(host->abbrev_timezone);
     string_freez(host->program_name);
     string_freez(host->program_version);
-    string_freez(host->health.default_exec);
-    string_freez(host->health.default_recipient);
     string_freez(host->registry_hostname);
     string_freez(host->stream.snd.api_key);
     string_freez(host->stream.snd.destination);

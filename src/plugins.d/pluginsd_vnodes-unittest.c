@@ -267,7 +267,7 @@ static bool vnode_test_live_state(RRDHOST *host, bool health_enabled) {
 
     return acquired && vnode_test_online(host) &&
            !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED) &&
-           host->health.enabled == health_enabled && netdata_health_is_open(host->health_engine) && !host->receiver;
+           health_is_on(host) == health_enabled && netdata_health_is_open(host->health_engine) && !host->receiver;
 }
 
 static int vnode_test_recovery(bool redefine, unsigned peer, bool health_enabled, RRD_DB_MODE memory_mode) {
@@ -276,9 +276,9 @@ static int vnode_test_recovery(bool redefine, unsigned peer, bool health_enabled
     struct parser_user_object user = { .host = localhost, .enabled = 1, .cd = &cd };
     PARSER *parser = parser_init(&user, -1, -1, PARSER_INPUT_SPLIT, NULL);
     pluginsd_keywords_init(parser, PARSER_INIT_PLUGINSD);
-    bool saved_health = health_globals.config.enabled;
+    bool saved_health = netdata_health_is_on();
     RRD_DB_MODE saved_memory_mode = default_rrd_memory_mode;
-    health_globals.config.enabled = health_enabled;
+    netdata_health_switch(health_enabled);
     default_rrd_memory_mode = memory_mode;
     bool expected_health = health_enabled && memory_mode != RRD_DB_MODE_NONE;
     struct receiver_state receiver = { .sock.fd = -1, .config.health.enabled = CONFIG_BOOLEAN_YES };
@@ -391,7 +391,7 @@ cleanup:
     if(result)
         netdata_log_error("VNODE unittest: %s recovery failed (peer=%u, health=%d, memory=%d)",
                           redefine ? "HOST_DEFINE_END" : "HOST", peer, health_enabled, (int)memory_mode);
-    health_globals.config.enabled = saved_health;
+    netdata_health_switch(saved_health);
     default_rrd_memory_mode = saved_memory_mode;
     pluginsd_process_cleanup(parser);
     string_freez(cd.filename);

@@ -365,11 +365,11 @@ static void rrdhost_status_ml_internal(RRDHOST_STATUS *s) {
     }
 }
 
-static void rrdhost_status_health_internal(RRDHOST_STATUS *s, RRDHOST_FLAGS flags) {
+static void rrdhost_status_health_internal(RRDHOST_STATUS *s) {
     RRDHOST *host = s->host;
 
-    if(host->health.enabled) {
-        if(flags & RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION)
+    if(health_is_on(host)) {
+        if(netdata_health_has_changed_charts(host->health_engine))
             s->health.status = RRDHOST_HEALTH_STATUS_INITIALIZING;
         else
             s->health.status = RRDHOST_HEALTH_STATUS_RUNNING;
@@ -412,7 +412,7 @@ static void rrdhost_status_health_internal(RRDHOST_STATUS *s, RRDHOST_FLAGS flag
             }
         }
 
-        struct health_alert_status_counts rules = alert_rules_counts(host);
+        netdata_health_counts_t rules = alert_rules_counts(host);
         s->health.alerts.clear += rules.clear;
         s->health.alerts.warning += rules.warning;
         s->health.alerts.critical += rules.critical;
@@ -463,7 +463,7 @@ void rrdhost_status(RRDHOST *host, time_t now, RRDHOST_STATUS *s, RRDHOST_STATUS
     // --- health ---
 
     if(info & RRDHOST_STATUS_HEALTH)
-        rrdhost_status_health_internal(s, flags);
+        rrdhost_status_health_internal(s);
 
 }
 

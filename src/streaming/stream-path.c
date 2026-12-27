@@ -5,6 +5,7 @@
 #include "stream-receiver-internals.h"
 #include "stream-sender-internals.h"
 #include "plugins.d/pluginsd_internals.h"
+#include "health/health-rust.h"
 
 #define STREAM_PATH_MAX_ENTRIES UINT16_MAX
 
@@ -119,7 +120,7 @@ static STREAM_PATH rrdhost_stream_path_self(RRDHOST *host) {
     if(rrdhost_flag_check(host, RRDHOST_FLAG_VIRTUAL_HOST))
         p.flags |= STREAM_PATH_FLAG_VIRTUAL;
 
-    if(host->health.enabled)
+    if(health_is_on(host))
         p.flags |= STREAM_PATH_FLAG_HEALTH;
 
     if(ml_enabled(host))

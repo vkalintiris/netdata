@@ -2,6 +2,7 @@
 
 #define RRDHOST_INTERNALS
 #include "rrd.h"
+#include "health/health-rust.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 // globals
@@ -165,7 +166,7 @@ int rrd_init(const char *hostname, struct rrdhost_system_info *system_info, bool
         , NETDATA_VERSION
         , nd_profile.update_every, default_rrd_history_entries
         , default_rrd_memory_mode
-        , health_plugin_enabled()
+        , netdata_health_is_on()
         , stream_send.enabled
         , stream_send.parents.destination
         , stream_send.api_key

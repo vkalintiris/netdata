@@ -7,10 +7,6 @@
 #include "health_internals.h"
 #include "health-trace.h"
 
-static netdata_health_bytes_t bytes_of(const char *text) {
-    return (netdata_health_bytes_t){ .data = (const uint8_t *)text, .len = text ? strlen(text) : 0 };
-}
-
 static netdata_health_bytes_t bytes_of_string(STRING *string) {
     return (netdata_health_bytes_t){ .data = (const uint8_t *)string2str(string), .len = string_strlen(string) };
 }
@@ -24,8 +20,7 @@ STRING *health_string_of(netdata_health_bytes_t text) {
 
 void health_rust_open(RRDHOST *host) {
     if(!host->health_engine)
-        // the API may read it at the same time
-        __atomic_store_n(&host->health_engine, netdata_health_new((const uint8_t (*)[16])&host->host_id.uuid), __ATOMIC_RELEASE);
+        host->health_engine = netdata_health_new((const uint8_t (*)[16])&host->host_id.uuid);
 
     netdata_health_open(host->health_engine);
 }
@@ -38,14 +33,6 @@ void health_rust_close(RRDHOST *host) {
 void health_rust_free(RRDHOST *host) {
     netdata_health_free(host->health_engine);
     host->health_engine = NULL;
-}
-
-void health_rust_attach(RRDSET *st, STRING *name) {
-    netdata_health_attach(st->rrdhost->health_engine, st->rrdhost, st, bytes_of_string(name));
-}
-
-void health_rust_detach_chart(RRDSET *st) {
-    netdata_health_detach_chart(st->rrdhost->health_engine, st->rrdhost, st);
 }
 
 void health_rust_chart_leaves(RRDSET *st, const DICTIONARY_ITEM *item) {
@@ -64,63 +51,40 @@ void health_rust_chart_goes(RRDSET *st) {
     st->health = NULL;
 }
 
-void health_rust_detach_name(RRDHOST *host, STRING *name) {
-    netdata_health_detach_name(host->health_engine, host, bytes_of_string(name));
-}
-
-void health_rust_detach_all(RRDHOST *host) {
-    netdata_health_detach_all(host->health_engine, host, false);
-}
-
 void health_rust_disconnected(RRDHOST *host) {
-    health_rust_detach_all(host);
+    netdata_health_detach_all(host->health_engine, host, false);
 
-    // We just deleted every alert of this host, so we must also ask health to re-create them when
-    // the child comes back. We cannot rely on chart re-registration to do it: rrdset_conflict_callback()
-    // only raises these flags when a chart definition actually changed, and a reconnecting child
-    // normally re-sends identical definitions. RRDHOST_FLAG_INITIALIZED_HEALTH is never cleared, so
-    // health_initialize_rrdhost() will not re-apply the prototypes either.
-    //
-    // This is the initialization flag rather than the label-recheck one on purpose: the alert lists
-    // are now empty, so the incremental apply path is correct and cheaper than detach-and-reattach.
-    //
-    // The flags stay pending, inert, for as long as the child is away: our caller clears
-    // RRDHOST_FLAG_COLLECTOR_ONLINE before calling us, so rrdhost_should_run_health() is already
-    // false by the time we raise them and nothing consumes them (health.enabled = false, set later
-    // in the same caller, only reinforces this). They are consumed on the first health pass after
-    // the host is online again, whichever path brings it back.
+    // The alerts are gone, so they have to be made again when the child is back. It sends its charts again then, but health hears of
+    // a chart only when something in it changed. Nobody takes these notes while the child is away: the caller has cleared
+    // RRDHOST_FLAG_COLLECTOR_ONLINE.
     RRDSET *st;
     rrdset_foreach_read(st, host) {
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
+        health_chart_changed(st);
     }
     rrdset_foreach_done(st);
-
-    // last: health_execute_delayed_initializations() consumes the host flag before walking the
-    // charts, so raising it first would let a pass slip through with the chart flags still unset
-    rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
 }
 
-void health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
-    time_t next = netdata_health_pass(host->health_engine, host, now, owa);
-    if(next && *next_run > next)
-        *next_run = next;
+// The flag of the chart first: who takes the notes begins with that of the host, so that none is lost.
+static void note_change(RRDSET *st, RRDSET_FLAGS flag) {
+    rrdset_flag_set(st, flag);
+    netdata_health_chart_changed(st->rrdhost->health_engine);
 }
 
-void nd_health_show_counts(RRDHOST *host, const netdata_health_counts_t *counts) {
-    struct health_alert_status_counts *shown = &host->health.alert_status_snapshot.counts;
-    uint64_t *generation = &host->health.alert_status_snapshot.generation;
+void health_chart_changed(RRDSET *st) {
+    note_change(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
+}
 
-    // odd while the counts change, see rrdhost_alert_status_snapshot_read(). Only the health thread writes
-    uint64_t changing = __atomic_add_fetch(generation, 1, __ATOMIC_ACQ_REL);
+void health_chart_relabeled(RRDSET *st) {
+    note_change(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
+}
 
-    __atomic_store_n(&shown->clear, counts->clear, __ATOMIC_RELAXED);
-    __atomic_store_n(&shown->warning, counts->warning, __ATOMIC_RELAXED);
-    __atomic_store_n(&shown->critical, counts->critical, __ATOMIC_RELAXED);
-    __atomic_store_n(&shown->undefined, counts->undefined, __ATOMIC_RELAXED);
-    __atomic_store_n(&shown->uninitialized, counts->uninitialized, __ATOMIC_RELAXED);
-
-    __atomic_store_n(&host->health.alert_status_snapshot.valid, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(generation, changing + 1, __ATOMIC_RELEASE);
+netdata_health_chart_changes_t nd_health_take_changes(RRDSET *chart) {
+    RRDSET_FLAGS flags = rrdset_flag_set_and_clear(
+        chart, 0, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION | RRDSET_FLAG_PENDING_LABEL_RECHECK);
+    return (netdata_health_chart_changes_t){
+        .is_new = flags & RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION,
+        .is_relabeled = flags & RRDSET_FLAG_PENDING_LABEL_RECHECK,
+    };
 }
 
 static void add_meaning(void *context, const netdata_health_meaning_t *meaning) {
@@ -148,7 +112,7 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_json_member_add_string(wb, "context", string2str(chart_context));
 
     size_t before = buffer_strlen(wb);
-    netdata_health_explain(__atomic_load_n(&st->rrdhost->health_engine, __ATOMIC_ACQUIRE), st->rrdhost, st, bytes_of(name), add_meaning, wb);
+    netdata_health_explain(st->rrdhost->health_engine, st->rrdhost, st, health_bytes_of(name), add_meaning, wb);
     if(buffer_strlen(wb) == before)
         buffer_json_member_add_boolean(wb, "found", false);
 
@@ -159,7 +123,7 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
 // who reads the alerts
 
 netdata_health_walk_t *health_walk_host(RRDHOST *host) {
-    return netdata_health_walk_host(__atomic_load_n(&host->health_engine, __ATOMIC_ACQUIRE));
+    return netdata_health_walk_host(host->health_engine);
 }
 
 netdata_health_walk_t *health_walk_chart(RRDSET *st) {
@@ -171,7 +135,7 @@ netdata_health_chart_counts_t health_chart_counts(RRDSET *st) {
 }
 
 netdata_health_versions_t health_versions(RRDHOST *host) {
-    return netdata_health_versions(__atomic_load_n(&host->health_engine, __ATOMIC_ACQUIRE));
+    return netdata_health_versions(host->health_engine);
 }
 
 const netdata_health_chart_t *nd_health_shown_chart(RRDSET *chart) {
@@ -194,8 +158,8 @@ extern __thread bool is_health_thread;
 // A child that went offline while the health thread was looking up the number of an alert has had its alerts deleted already:
 // health_rust_disconnected() takes the lock of the engine after the online flag is cleared. Only the atomic flag: the full
 // eligibility check takes the receiver lock, which can wait on network I/O.
-// This pass may already have consumed the pending flags that were raised for the reconnect: raise them again (chart first, host
-// last, as there), or a child that re-sends identical charts gets no alerts.
+// This pass may already have taken the notes that were made for the time when it is back: make them again, or a child that
+// re-sends identical charts gets no alerts.
 bool nd_health_gets_alerts(RRDHOST *host, RRDSET *chart) {
     if(!rrdset_flag_check(chart, RRDSET_FLAG_INDEXED_ID))
         return false;
@@ -203,8 +167,7 @@ bool nd_health_gets_alerts(RRDHOST *host, RRDSET *chart) {
     if(!is_health_thread || rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE))
         return true;
 
-    rrdset_flag_set(chart, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
-    rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_changed(chart);
     return false;
 }
 
@@ -344,16 +307,69 @@ void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_v
     rrdcontext_foreach_instance_with_rrdset_in_context(host, name, visit_chart, &(struct chart_visit){ visit, context });
 }
 
+// The query of the lookup of a rule. Returns 200 if it worked; what it does not write to answer stays.
+static int query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer) {
+    // the condition as the user wrote it; only the groupings
+    // that take a bare number still need formatting
+    char group_options_buf[100];
+    const char *group_options = rule->time_group_options ? string2str(rule->time_group_options) : NULL;
+    if(!group_options) {
+        switch(rule->time_group) {
+            case RRDR_GROUPING_PERCENTILE:
+            case RRDR_GROUPING_TRIMMED_MEAN:
+            case RRDR_GROUPING_TRIMMED_MEDIAN:
+                snprintfz(group_options_buf, sizeof(group_options_buf),
+                          NETDATA_DOUBLE_FORMAT_AUTO,
+                          rule->time_group_value);
+                group_options = group_options_buf;
+                break;
+
+            case RRDR_GROUPING_COUNTIF:
+            case RRDR_GROUPING_PERCENTAGE_OF_TIME:
+            case RRDR_GROUPING_NUMBER_OF_FLAPS:
+            case RRDR_GROUPING_NUMBER_OF_TIMES:
+                // an alert stored before the expression column
+                // existed carries only the condition/value pair
+                snprintfz(group_options_buf, sizeof(group_options_buf),
+                          "%s" NETDATA_DOUBLE_FORMAT_AUTO,
+                          alerts_group_conditions_id2txt(rule->time_group_condition),
+                          rule->time_group_value);
+                group_options = group_options_buf;
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    int is_empty = 0;
+    time_t after = answer->after, before = answer->before;
+    int code = rrdset2value_api_v1_with_owa(owa,
+                                  st, NULL, &answer->value, string2str(rule->dimensions), 1,
+                                  rule->after, rule->before, rule->time_group, group_options,
+                                  0, rule->options | RRDR_OPTION_SELECTED_TIER,
+                                  &after, &before,
+                                  NULL, NULL, NULL,
+                                  &is_empty, NULL, 0, 0,
+                                  QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
+
+    answer->has_failed = code != HTTP_RESP_OK;
+    answer->is_empty = is_empty;
+    answer->after = after;
+    answer->before = before;
+    return code;
+}
+
 void nd_health_query(uint32_t alert __maybe_unused, const RRD_ALERT_CONFIG *rule, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
-    worker_is_busy(WORKER_HEALTH_JOB_DB_QUERY);
+    worker_is_busy(NETDATA_HEALTH_JOB_QUERY);
 
     // the result of the previous query is not used any more
     onewayalloc_reset(scratch);
 
-    int code = health_query_lookup(rule, chart, scratch, answer);
+    int code = query_lookup(rule, chart, scratch, answer);
     HEALTH_TRACE(lookup(alert, code, answer));
 
-    worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
+    worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
 }
 
 // ----------------------------------------------------------------------------
@@ -365,19 +381,13 @@ void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void
 
     RRDHOST_METADATA_IDENTITY identity = rrdhost_metadata_identity_acquire(host);
     netdata_health_sender_t sender = {
-        .script = bytes_of_string(health_globals.config.default_exec),
-        .is_summary_used = health_globals.config.use_summary_for_notifications,
         .registry_hostname = bytes_of_string(identity.registry_hostname),
-        .machine_guid = bytes_of(host->machine_guid),
-        .own_registry_hostname = bytes_of(rrdhost_registry_hostname(localhost)),
-        .user_directory = bytes_of(netdata_configured_user_config_dir),
+        .machine_guid = health_bytes_of(host->machine_guid),
+        .own_registry_hostname = health_bytes_of(rrdhost_registry_hostname(localhost)),
+        .user_directory = health_bytes_of(netdata_configured_user_config_dir),
     };
     visit(context, &sender);
     rrdhost_metadata_identity_release(&identity);
-}
-
-int32_t nd_health_time_limit(void) {
-    return health_globals.config.notification_execution_timeout_seconds;
 }
 
 static void copy_text(void *context, netdata_health_bytes_t text) {
@@ -386,8 +396,8 @@ static void copy_text(void *context, netdata_health_bytes_t text) {
 
 char *health_edit_command_from_source(const char *source) {
     char *command = NULL;
-    netdata_health_edit_command(bytes_of(source), bytes_of(netdata_configured_user_config_dir),
-                                bytes_of(rrdhost_registry_hostname(localhost)), copy_text, &command);
+    netdata_health_edit_command(health_bytes_of(source), health_bytes_of(netdata_configured_user_config_dir),
+                                health_bytes_of(rrdhost_registry_hostname(localhost)), copy_text, &command);
     return command;
 }
 
@@ -418,5 +428,29 @@ void nd_health_trace_message(const netdata_health_message_t *message __maybe_unu
 void nd_health_trace_last_sent(
     uint32_t entry __maybe_unused, bool has_failed __maybe_unused, bool is_found __maybe_unused, int32_t status __maybe_unused) {
     HEALTH_TRACE(last_sent(entry, has_failed, is_found, status));
+}
+
+void nd_health_trace_pass(time_t now __maybe_unused, bool has_slept __maybe_unused) {
+    HEALTH_TRACE(pass(now, has_slept));
+}
+
+void nd_health_trace_loaded(RRDHOST *host __maybe_unused) {
+    HEALTH_TRACE(loaded(host));
+}
+
+void nd_health_trace_changed(RRDSET *chart __maybe_unused, bool is_relabeled __maybe_unused) {
+    HEALTH_TRACE(changed(chart, is_relabeled));
+}
+
+netdata_health_scenario_t nd_health_play_until(time_t time __maybe_unused) {
+#ifdef NETDATA_HEALTH_TRACE
+    if(health_trace_enabled) {
+        if(!health_trace_is_real())
+            netdata_health_wait_for_scripts();
+
+        return health_trace_wait(time) ? NETDATA_HEALTH_SCENARIO_GOES : NETDATA_HEALTH_SCENARIO_ENDED;
+    }
+#endif
+    return NETDATA_HEALTH_SCENARIO_NONE;
 }
 #endif

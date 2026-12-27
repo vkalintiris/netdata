@@ -2,6 +2,7 @@
 
 #include "windows_plugin.h"
 #include "windows-internals.h"
+#include "health/health-rust.h"
 
 enum netdata_netframework_metrics {
     NETDATA_NETFRAMEWORK_EXCEPTIONS,
@@ -927,8 +928,7 @@ static void netframework_update_process_id_label(RRDSET *st, const char *value)
     rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
     rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_METADATA_UPDATE);
     rrdset_metadata_updated(st);
-    rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_relabeled(st);
 }
 
 static int netframework_copy_label_without_process_id(const char *name, const char *value, RRDLABEL_SRC source, void *data)
@@ -954,8 +954,7 @@ static void netframework_remove_memory_process_id_label(RRDSET *st)
     rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
     rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_METADATA_UPDATE);
     rrdset_metadata_updated(st);
-    rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_relabeled(st);
 }
 
 static void netframework_remove_memory_process_id_labels(struct net_framework_instances *p)

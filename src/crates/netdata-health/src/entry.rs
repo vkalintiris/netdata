@@ -11,6 +11,7 @@ use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rul
 use netdata_health_engine::pattern::Pattern;
 
 use crate::interface as c;
+use crate::life::Life;
 use crate::log::NodeLog;
 use crate::node::{Agent, Letters, chart_id, who};
 use crate::shown::{Alerts, Chart, Picture};
@@ -103,8 +104,7 @@ pub(crate) fn log(severity: c::Severity, parts: &[&[u8]]) {
     unsafe { c::nd_health_log(severity, c::Bytes::of(&text)) }
 }
 
-/// Replaces the rules of all hosts. The alerts that exist stay: the caller then has C detach those of old rules and attach the
-/// new ones, host by host. `allowed` are the names that `netdata.conf` allows.
+/// Replaces the rules of all hosts. The alerts that exist stay: they are made anew after this, see `round`. `allowed` are the names that `netdata.conf` allows.
 pub(crate) fn set_rules(allowed: Pattern, configuration: &Configuration) {
     let mut set = RuleSet {
         rules: Rules::new(allowed),
@@ -145,6 +145,7 @@ pub(crate) struct Host {
     is_open: AtomicBool,
     pub(crate) alerts: Alerts,
     pub(crate) log: Arc<NodeLog>,
+    pub(crate) life: Life,
 }
 
 struct Left {
@@ -372,7 +373,7 @@ impl Host {
         unsafe { self.log.save_refused(host) };
         // SAFETY: the same.
         let evaluated =
-            unsafe { self.with_engine(host, |engine| evaluate(engine, now, &mut agent)) };
+            unsafe { self.with_engine(host, |engine| self.evaluate(engine, now, &mut agent)) };
         agent.save();
 
         let pass = evaluated?;
@@ -384,6 +385,21 @@ impl Host {
             unsafe { self.with_engine(host, |engine| engine.keep(&pass)) };
         }
         pass.next
+    }
+
+    fn evaluate(
+        &self,
+        engine: &mut Engine<Arc<Picture>>,
+        now: i64,
+        agent: &mut Agent,
+    ) -> Option<Pass> {
+        engine.silencers = silencers::in_use();
+        let pass = engine.run(now, agent)?;
+        // Under the lock: otherwise the entry of an alert that goes meanwhile could be gone from the log.
+        agent.keep(&pass.entries().collect::<Vec<u32>>());
+        // before the messages: who gets one and looks has to find the alert
+        self.life.show(count(engine));
+        Some(pass)
     }
 
     /// Whether the alert is still there. As in C, it can go between this answer and the script. Safety: the host is valid.
@@ -399,16 +415,6 @@ unsafe fn give_back(host: *mut c::RRDHOST, left: Vec<Left>) {
         // SAFETY: the caller promises it.
         unsafe { c::nd_health_let_go_of_chart(host, left.reference) };
     }
-}
-
-fn evaluate(engine: &mut Engine<Arc<Picture>>, now: i64, agent: &mut Agent) -> Option<Pass> {
-    engine.silencers = silencers::in_use();
-    let pass = engine.run(now, agent)?;
-    // Under the lock: otherwise the entry of an alert that goes meanwhile could be gone from the log.
-    agent.keep(&pass.entries().collect::<Vec<u32>>());
-    // before the messages: who gets one and looks has to find the alert
-    agent.show_counts(&count(engine));
-    Some(pass)
 }
 
 /// The chart is freed after this.

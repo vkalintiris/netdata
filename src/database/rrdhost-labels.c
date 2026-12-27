@@ -3,6 +3,7 @@
 #include "rrdhost-labels.h"
 #include "rrdhost.h"
 #include "streaming/stream.h"
+#include "health/health-rust.h"
 
 // Gate hot-path events before they touch label storage.
 // The slow path re-reads the receiver count before writing.
@@ -59,7 +60,8 @@ static bool rrdhost_update_is_parent_label(RRDLABELS *labels, uint32_t (*count_r
 // The node info request is immediate: label changes are rare, and a debounced request would postpone
 // an immediate one already pending (e.g. the one queued when a child connects).
 void rrdhost_labels_changed(RRDHOST *host) {
-    rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_UPDATE | RRDHOST_FLAG_PENDING_LABEL_RECHECK);
+    rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_UPDATE);
+    netdata_health_host_relabeled(host->health_engine);
     aclk_queue_node_info(host, true);
     stream_send_host_labels(host);
 }
@@ -554,7 +556,7 @@ static int system_info_publication_unittest(void) {
     REFRESH_CHECK(refresh_test_label(host.rrdlabels, "_net_default_iface", "eth1"));
 
     RRDHOST_FLAGS flags = RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_LABELS |
-        RRDHOST_FLAG_METADATA_UPDATE | RRDHOST_FLAG_PENDING_LABEL_RECHECK;
+        RRDHOST_FLAG_METADATA_UPDATE;
     rrdhost_flag_clear(&host, flags);
     uint32_t version = rrdlabels_version(host.rrdlabels);
     REFRESH_CHECK(!rrdhost_refresh_system_info(&host, candidate));

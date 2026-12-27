@@ -139,8 +139,7 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     rrdset_pluginsd_receive_slots_initialize(st);
 
-    rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
-    rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_changed(st);
 
     ctr->react_action = RRDSET_REACT_NEW;
 
@@ -284,10 +283,9 @@ static bool rrdset_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused,
     // actually changed. This callback runs on every re-registration of an
     // already-known chart, which on a parent is continuous: children re-send
     // chart definitions, and setting the flag unconditionally made health
-    // re-run health_prototype_*_for_rrdset() for essentially every chart,
-    // forever. Measured on an 806-node parent an hour after startup, with the
-    // chart population stable: 2124 charts/s re-initialised, 32% of the health
-    // thread.
+    // look for the rules of essentially every chart, forever. Measured on an
+    // 806-node parent an hour after startup, with the chart population stable:
+    // 2124 charts/s re-initialised, 32% of the health thread.
     //
     // react_action is the right condition: every field this function mutates
     // sets it, and the permanent labels written just above are derived from
@@ -295,8 +293,7 @@ static bool rrdset_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused,
     // function and already raise RRDSET_REACT_PLUGIN_UPDATED / _MODULE_UPDATED
     // when they change. So the labels cannot change while react_action is NONE.
     if(ctr->react_action != RRDSET_REACT_NONE) {
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
-        rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        health_chart_changed(st);
     }
 
     return ctr->react_action != RRDSET_REACT_NONE;

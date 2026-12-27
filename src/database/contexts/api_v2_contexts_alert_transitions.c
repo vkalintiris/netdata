@@ -2,6 +2,7 @@
 
 #include "api_v2_contexts_alerts.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 #include "libnetdata/json/json-keys.h"
 
 struct alert_transitions_facets alert_transition_facets[] = {
@@ -248,7 +249,7 @@ static void contexts_v2_alert_transition_callback(struct sql_alert_transition_da
         [ATF_CLASS] = t->classification,
         [ATF_TYPE] = t->type,
         [ATF_COMPONENT] = t->component,
-        [ATF_ROLE] = t->recipient && *t->recipient ? t->recipient : string2str(localhost->health.default_recipient),
+        [ATF_ROLE] = t->recipient && *t->recipient ? t->recipient : health_recipient_of(localhost),
         [ATF_NODE] = machine_guid,
         [ATF_ALERT_NAME] = t->alert_name,
         [ATF_CHART_NAME] = t->chart_name,
@@ -449,9 +450,9 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
                 buffer_json_member_add_time_t(wb, "delay", t->delay);
                 buffer_json_member_add_time_t_formatted(wb, "delay_up_to_time", t->delay_up_to_timestamp, ctl->options & CONTEXTS_OPTION_RFC3339);
                 health_entry_flags_to_json_array(wb, "flags", t->flags);
-                buffer_json_member_add_string(wb, "exec", *t->exec ? t->exec : string2str(localhost->health.default_exec));
+                buffer_json_member_add_string(wb, "exec", *t->exec ? t->exec : health_script_of(localhost));
                 buffer_json_member_add_uint64(wb, "exec_code", t->exec_code);
-                buffer_json_member_add_string(wb, "to", *t->recipient ? t->recipient : string2str(localhost->health.default_recipient));
+                buffer_json_member_add_string(wb, "to", *t->recipient ? t->recipient : health_recipient_of(localhost));
             }
             buffer_json_object_close(wb); // notification
         }

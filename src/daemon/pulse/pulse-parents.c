@@ -2,6 +2,7 @@
 
 #define PULSE_INTERNALS
 #include "pulse.h"
+#include "health/health-rust.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 // parents
@@ -363,8 +364,7 @@ static void pulse_child_chart_labels(RRDSET *st, RRDHOST *host) {
     // rrdlabels_* primitives directly rather than through rrdset_update_rrdlabels(),
     // which is what normally raises these flags. The caller only invokes us when the
     // labels actually need re-applying, so tell health to re-evaluate this chart.
-    rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_relabeled(st);
 }
 
 // The per-child charts are refreshed on every pulse step, for every streamed host. rrddim_add() is a

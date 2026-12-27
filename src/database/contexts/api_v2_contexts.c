@@ -4,6 +4,7 @@
 #include "../rrdlabels-aggregated.h"
 #include "aclk/aclk_capas.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 #include "web/mcp/mcp.h"
 #include "libnetdata/json/json-keys.h"
 
@@ -603,30 +604,9 @@ static void rrdcontext_to_json_v2_rrdhost(BUFFER *wb, RRDHOST *host, struct rrdc
     rrdhost_identity_release(&identity);
 }
 
-static bool rrdhost_alert_status_snapshot_read(RRDHOST *host, struct health_alert_status_counts *snapshot) {
-    for(size_t retries = 0; retries < 3; retries++) {
-        uint64_t g1 = __atomic_load_n(&host->health.alert_status_snapshot.generation, __ATOMIC_ACQUIRE);
-        if(unlikely(g1 & 1))
-            continue;
-
-        snapshot->clear = __atomic_load_n(&host->health.alert_status_snapshot.counts.clear, __ATOMIC_RELAXED);
-        snapshot->warning = __atomic_load_n(&host->health.alert_status_snapshot.counts.warning, __ATOMIC_RELAXED);
-        snapshot->critical = __atomic_load_n(&host->health.alert_status_snapshot.counts.critical, __ATOMIC_RELAXED);
-        snapshot->undefined = __atomic_load_n(&host->health.alert_status_snapshot.counts.undefined, __ATOMIC_RELAXED);
-        snapshot->uninitialized = __atomic_load_n(&host->health.alert_status_snapshot.counts.uninitialized, __ATOMIC_RELAXED);
-
-        uint8_t valid = __atomic_load_n(&host->health.alert_status_snapshot.valid, __ATOMIC_ACQUIRE);
-        uint64_t g2 = __atomic_load_n(&host->health.alert_status_snapshot.generation, __ATOMIC_ACQUIRE);
-        if(likely(g1 == g2 && !(g2 & 1)))
-            return valid;
-    }
-
-    return false;
-}
-
 static inline bool rrdhost_alert_status_snapshot_matches_filter(
     CONTEXTS_ALERT_STATUS filter,
-    const struct health_alert_status_counts *snapshot) {
+    const netdata_health_counts_t *snapshot) {
 
     if(!(filter & CONTEXTS_ALERT_STATUSES))
         return true;
@@ -675,8 +655,8 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
 
     bool host_may_have_matching_alerts = true;
     if((ctl->mode & CONTEXTS_V2_ALERTS) && (ctl->request->alerts.status & CONTEXTS_ALERT_STATUSES)) {
-        struct health_alert_status_counts snapshot = { 0 };
-        if(rrdhost_alert_status_snapshot_read(host, &snapshot) &&
+        netdata_health_counts_t snapshot = { 0 };
+        if(netdata_health_counts(host->health_engine, &snapshot) &&
            !rrdhost_alert_status_snapshot_matches_filter(ctl->request->alerts.status, &snapshot))
             host_may_have_matching_alerts = false;
     }
@@ -711,7 +691,7 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
     }
 
     if(ctl->mode & CONTEXTS_V2_ALERTS) {
-        struct health_alert_status_counts rules = alert_rules_counts(host);
+        netdata_health_counts_t rules = alert_rules_counts(host);
         if(rrdhost_alert_status_snapshot_matches_filter(ctl->request->alerts.status, &rules) &&
            rrdcontexts_v2_add_alert_rules(ctl, host))
             host_matched = true;

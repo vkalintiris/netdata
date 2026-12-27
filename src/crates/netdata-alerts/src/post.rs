@@ -176,7 +176,7 @@ impl Post for Script {
         let fitted_name = fit(name);
 
         let command = Command {
-            script: &sender.script,
+            script: sender.script,
             recipient: &fit(&to),
             registry_hostname: &sender.registry_hostname,
             // one incident for the receivers that group by it

@@ -77,7 +77,7 @@ struct trace_node {
     RRDHOST *host;                  // NULL after it was freed
     char *name;
     struct receiver_state *receiver; // of a child that is connected
-    struct health_alert_status_counts counts;
+    netdata_health_counts_t counts;
     size_t alerts;
     struct trace_alert *alert;
 };
@@ -487,15 +487,16 @@ static void write_settings(bool restart) {
     netdata_health_test_silencers(add_silencers, silencers);
     struct json_object *json = json_tokener_parse(buffer_tostring(silencers));
 
+    const netdata_health_settings_t *settings = netdata_health_settings();
     out_begin("settings");
-    out_int("run_at_least_every", health_globals.config.run_at_least_every_seconds);
-    out_int("postpone_after_suspend", health_globals.config.postpone_alarms_during_hibernation_for_seconds);
-    out_int("repeat_warning", health_globals.config.default_warn_repeat_every);
-    out_int("repeat_critical", health_globals.config.default_crit_repeat_every);
+    out_int("run_at_least_every", settings->round_every);
+    out_int("postpone_after_suspend", settings->pause_after_sleep);
+    out_int("repeat_warning", settings->repeat_warning);
+    out_int("repeat_critical", settings->repeat_critical);
     out_text("enabled_alarms", inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
-    out_text("exec", string2str(health_globals.config.default_exec));
-    out_text("recipient", string2str(health_globals.config.default_recipient));
-    out_int("use_summary", health_globals.config.use_summary_for_notifications);
+    out_text("exec", health_setting(settings->script));
+    out_text("recipient", health_setting(settings->recipient));
+    out_int("use_summary", settings->is_summary_used);
     if(restart)
         out_int("restart", 1); // the log has entries of the run before
     out_key("silencers");
@@ -920,7 +921,8 @@ static void write_changed_states_of(size_t node) {
         }
     }
 
-    struct health_alert_status_counts counts = tn->host->health.alert_status_snapshot.counts;
+    netdata_health_counts_t counts = { 0 };
+    netdata_health_counts(tn->host->health_engine, &counts);
     if(memcmp(&counts, &tn->counts, sizeof(counts)) != 0) {
         tn->counts = counts;
         out_begin("counts");
@@ -1059,7 +1061,7 @@ static void play_host_labels(struct json_object *step) {
     RRDLABELS *labels = labels_from_json(member(step, "labels"));
     rrdlabels_migrate_to_these(host->rrdlabels, labels);
     rrdlabels_destroy(labels);
-    rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_LABEL_RECHECK);
+    netdata_health_host_relabeled(host->health_engine);
     write_host(host);
 }
 
@@ -2081,8 +2083,8 @@ int health_trace_run(void) {
 
     // the common code of the unit tests turns these off or on; the engine has to run as it does in the Agent
     unittest_running = false;
-    health_globals.config.enabled = true;
-    localhost->health.enabled = true;
+    netdata_health_switch(true);
+    netdata_health_switch_host(localhost->health_engine, true);
 
     // until then the API refuses some questions
     netdata_ready_store(true);

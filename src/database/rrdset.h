@@ -49,7 +49,7 @@ typedef enum __attribute__ ((__packed__)) rrdset_flags {
     RRDSET_FLAG_INDEXED_ID                       = (1 << 16), // the rrdset is indexed by its id
     RRDSET_FLAG_INDEXED_NAME                     = (1 << 17), // the rrdset is indexed by its name
 
-    RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION    = (1 << 18),
+    RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION    = (1 << 18), // the chart is new or changed, see health_chart_changed()
 
     RRDSET_FLAG_SENDER_REPLICATION_IN_PROGRESS   = (1 << 19), // the sending side has replication in progress
     RRDSET_FLAG_SENDER_REPLICATION_FINISHED      = (1 << 20), // the sending side has completed replication
@@ -63,8 +63,8 @@ typedef enum __attribute__ ((__packed__)) rrdset_flags {
     RRDSET_FLAG_COLLECTION_FINISHED              = (1 << 25), // when set, data collection is not available for this chart
 
     RRDSET_FLAG_PENDING_LABEL_RECHECK            = (1 << 27), // chart labels changed since the last health
-                                                              // prototype evaluation; the health thread must
-                                                              // detach + reattach alerts for this chart.
+                                                              // round; it must make the alerts of this
+                                                              // chart anew, see health_chart_relabeled()
 
     RRDSET_FLAG_DELETE_COMMITTED                 = (1 << 28), // the obsolete-chart reaper is freeing this chart: its
                                                               // destroy_lock stays held until the chart is freed

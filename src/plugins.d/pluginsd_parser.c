@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pluginsd_internals.h"
+#include "health/health-rust.h"
 #include "streaming/stream-replication-receiver.h"
 #include "database/rrddim-collection.h"
 #include "database/rrdset-collection.h"
@@ -403,7 +404,8 @@ static bool pluginsd_host_claim_as_local_vnode(RRDHOST *host, const char *keywor
     // only after it has drained; otherwise teardown can disable a newly initialized local host.
     object_state_activate_if_not_activated(&host->state_id);
     spinlock_lock(&host->rrdhost_update_lock);
-    host->health.enabled = host->rrd_memory_mode != RRD_DB_MODE_NONE && health_plugin_enabled();
+    netdata_health_switch_host(
+        host->health_engine, host->rrd_memory_mode != RRD_DB_MODE_NONE && netdata_health_is_on());
     spinlock_unlock(&host->rrdhost_update_lock);
     ml_host_start(host);
     rrdhost_flag_clear(host, RRDHOST_FLAG_ORPHAN);
@@ -446,7 +448,7 @@ static inline PARSER_RC pluginsd_host_define_end(char **words __maybe_unused, si
         nd_profile.update_every,
         default_rrd_history_entries,
         default_rrd_memory_mode,
-        health_plugin_enabled(),
+        netdata_health_is_on(),
         stream_send.enabled,
         stream_send.parents.destination,
         stream_send.api_key,
@@ -1085,8 +1087,7 @@ static inline PARSER_RC pluginsd_clabel_commit(char **words __maybe_unused, size
         rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_METADATA_UPDATE);
         rrdset_metadata_updated(st);
 
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-        rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        health_chart_relabeled(st);
     }
 
     parser->user.clabel_count = 0;
@@ -2033,7 +2034,7 @@ int pluginsd_system_info_unittest(void) {
     STREAM_INFO_CHECK(rrdhost_flag_check(&host, RRDHOST_FLAG_METADATA_INFO));
 
     RRDHOST_FLAGS flags = RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_LABELS |
-        RRDHOST_FLAG_METADATA_UPDATE | RRDHOST_FLAG_PENDING_LABEL_RECHECK;
+        RRDHOST_FLAG_METADATA_UPDATE;
     rrdhost_flag_clear(&host, flags);
     for (size_t i = 0; i < _countof(batch); i++)
         STREAM_INFO_CHECK(!pluginsd_system_info_test_line(parser, batch[i]));
@@ -2045,7 +2046,7 @@ int pluginsd_system_info_unittest(void) {
         STREAM_INFO_CHECK(!pluginsd_system_info_test_line(parser, batch[i]));
     STREAM_INFO_CHECK(pluginsd_system_info_test_value(&host, "_system_ram_total", "2048"));
     STREAM_INFO_CHECK(rrdhost_flag_check(&host, RRDHOST_FLAG_METADATA_INFO));
-    STREAM_INFO_CHECK(!rrdhost_flag_check(&host, RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_PENDING_LABEL_RECHECK));
+    STREAM_INFO_CHECK(!rrdhost_flag_check(&host, RRDHOST_FLAG_METADATA_LABELS));
 
     CLEAN_BUFFER *raw = buffer_create(0, NULL);
     buffer_json_initialize(raw, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);

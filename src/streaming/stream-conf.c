@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "database/rrd.h"
+#include "health/health-rust.h"
 #include "stream-receiver-internals.h"
 #include "stream-sender-internals.h"
 #include "stream-replication-sender.h"
@@ -476,7 +477,7 @@ void stream_conf_receiver_config(struct receiver_state *rpt, struct stream_recei
     config->health.enabled =
         inicfg_get_boolean_ondemand(&stream_config, machine_guid, "health enabled",
         inicfg_get_boolean_ondemand(&stream_config, api_key, "health enabled",
-        health_plugin_enabled()));
+        netdata_health_is_on()));
 
     config->health.delay =
         inicfg_get_duration_seconds(&stream_config, machine_guid, "postpone alerts on connect",
@@ -489,7 +490,7 @@ void stream_conf_receiver_config(struct receiver_state *rpt, struct stream_recei
     time_t history =
         inicfg_get_duration_seconds(&stream_config, machine_guid, "health log retention",
         inicfg_get_duration_seconds(&stream_config, api_key, "health log retention",
-        health_log_retention()));
+        netdata_health_settings()->log_retention));
     config->health.history = MAX(history, HEALTH_LOG_MINIMUM_HISTORY);
 
     config->send.enabled =

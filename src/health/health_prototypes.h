@@ -104,18 +104,4 @@ typedef struct rrd_alert_config RRD_ALERT_CONFIG;
 
 #include "health.h"
 
-bool health_plugin_enabled(void);
-time_t health_log_retention(void);
-void health_plugin_disable(void);
-
-void health_apply_prototypes_to_host(RRDHOST *host);
-void health_apply_prototypes_to_all_hosts(void);
-
-// On all hosts: deletes the alerts with this name, and makes those of the rules in use.
-void health_renew_alerts_of_all_hosts(STRING *name);
-
-void health_prototype_alerts_for_rrdset_incrementally(RRDSET *st);
-
-void health_prototype_reset_alerts_for_rrdset(RRDSET *st);
-
 #endif //NETDATA_HEALTH_PROTOTYPES_H

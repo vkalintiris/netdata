@@ -15,6 +15,7 @@ use crate::entry::{self, lock};
 use crate::interface as c;
 use crate::log::NodeLog;
 use crate::scripts::{self, Progress, STOPPED, Script};
+use crate::settings;
 
 /// So many scripts run at once. More messages wait, the first one first.
 const AT_ONCE: usize = 64;
@@ -35,7 +36,8 @@ static SCRIPTS: Mutex<Scripts> = Mutex::new(Scripts {
 
 /// What each message says of the Agent and of a node.
 pub struct Sender {
-    pub script: Vec<u8>,
+    /// For the alerts that name none.
+    pub script: &'static [u8],
     pub is_summary_used: bool,
     pub registry_hostname: Vec<u8>,
     pub machine_guid: Vec<u8>,
@@ -49,8 +51,8 @@ unsafe extern "C" fn take_sender(context: *mut c_void, sender: *const c::Sender)
     unsafe {
         let sender = &*sender;
         *context.cast::<Option<Sender>>() = Some(Sender {
-            script: sender.script.get().into(),
-            is_summary_used: sender.is_summary_used,
+            script: settings::script(),
+            is_summary_used: settings::get().is_summary_used,
             registry_hostname: sender.registry_hostname.get().into(),
             machine_guid: sender.machine_guid.get().into(),
             own_registry_hostname: sender.own_registry_hostname.get().into(),
@@ -111,9 +113,7 @@ pub fn value_text(value: f64, units: &[u8]) -> Vec<u8> {
 
 /// The time after which a script is stopped, if there is a limit.
 pub fn time_limit() -> Option<Duration> {
-    // SAFETY: it has no conditions.
-    let seconds = unsafe { c::nd_health_time_limit() };
-    u64::try_from(seconds)
+    u64::try_from(settings::get().script_time_limit)
         .ok()
         .filter(|seconds| *seconds > 0)
         .map(Duration::from_secs)

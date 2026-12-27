@@ -305,9 +305,9 @@ void alert_rules_foreach(RRDHOST *host, alert_rules_show_t show, void *data) {
     netdata_alerts_visit(bytes_of(host->machine_guid), show_alert, &node);
 }
 
-struct health_alert_status_counts alert_rules_counts(RRDHOST *host) {
+netdata_health_counts_t alert_rules_counts(RRDHOST *host) {
     netdata_alerts_counts_t counts = netdata_alerts_counts(bytes_of(host->machine_guid));
-    return (struct health_alert_status_counts){
+    return (netdata_health_counts_t){
         .clear = counts.clear, .warning = counts.warning, .critical = counts.critical };
 }
 
@@ -378,7 +378,7 @@ static void show_transition(void *context, const netdata_alerts_logged_t *l) {
         .chart = chart,
         .chart_name = chart_name,
         .chart_context = on,
-        .recipient = *recipient ? recipient : string2str(health_globals.config.default_recipient),
+        .recipient = *recipient ? recipient : health_setting(netdata_health_settings()->recipient),
         .units = unit,
         .info = info,
         .summary = summary,
@@ -692,8 +692,8 @@ static void add_node(struct nodes *nodes, RRDHOST *host, time_t now) {
     nodes->node[nodes->used++] = (netdata_alerts_node_t){
         .guid = bytes_of(strdupz(host->machine_guid)),
         .name = bytes_of(strdupz(rrdhost_hostname(host))),
-        .has_health = host->health.enabled,
-        .runs = online && host->health.enabled && host->health.delay_up_to <= now &&
+        .has_health = health_is_on(host),
+        .runs = online && health_is_on(host) && netdata_health_postponed_until(host->health_engine) <= now &&
                 __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,
         .is_online = online,
         .online_since_ms = (int64_t)(rrdhost_is_local(host) ? netdata_start_time : connected) * MSEC_PER_SEC,
@@ -710,7 +710,7 @@ static struct nodes read_nodes(time_t now) {
         if(host == localhost)
             continue;
 
-        // as in health_event_loop(): the index does not keep the memory of a host
+        // as in nd_health_round(): the index does not keep the memory of a host
         RRDHOST *pinned = pin_node(bytes_of(host_dfe.name));
         if(!pinned)
             continue;
@@ -900,7 +900,7 @@ void nd_alerts_unlist(netdata_alerts_bytes_t name) {
 // files
 
 char *alert_rules_load_and_tell(void) {
-    if(!health_plugin_enabled())
+    if(!netdata_health_is_on())
         return strdupz("The alerts are disabled in netdata.conf.");
 
     CLEAN_BUFFER *text = buffer_create(0, NULL);
@@ -911,22 +911,23 @@ char *alert_rules_load_and_tell(void) {
 }
 
 void alert_rules_load(void) {
-    if(!health_plugin_enabled())
+    if(!netdata_health_is_on())
         return;
 
     char user[FILENAME_MAX + 1], stock[FILENAME_MAX + 1];
     snprintfz(user, FILENAME_MAX, "%s/alerts.d", netdata_configured_user_config_dir);
     snprintfz(stock, FILENAME_MAX, "%s/alerts.d", netdata_configured_stock_config_dir);
+    const netdata_health_settings_t *settings = netdata_health_settings();
     netdata_alerts_options_t options = {
         .user = bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
-        .retention_ms = (int64_t)health_globals.config.health_log_retention_s * MSEC_PER_SEC,
+        .retention_ms = (int64_t)settings->log_retention * MSEC_PER_SEC,
         // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
         .first_number = ALERT_RULES_FIRST_NUMBER | (os_random32() >> 2),
-        .default_recipient = bytes_of(string2str(health_globals.config.default_recipient)),
+        .default_recipient = bytes_of(health_setting(settings->recipient)),
     };
     const char *stock_directory =
         inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock alerts config", stock);
-    if(health_globals.config.stock_enabled)
+    if(settings->is_stock_used)
         options.stock = bytes_of(stock_directory);
 
     netdata_alerts_load(&options, promql_settings());
@@ -934,8 +935,7 @@ void alert_rules_load(void) {
 }
 
 void alert_rules_pause(void) {
-    usec_t until_ut = now_monotonic_usec() +
-                      health_globals.config.postpone_alarms_during_hibernation_for_seconds * USEC_PER_SEC;
+    usec_t until_ut = now_monotonic_usec() + netdata_health_settings()->pause_after_sleep * USEC_PER_SEC;
     __atomic_store_n(&paused_until_ut, until_ut, __ATOMIC_SEQ_CST);
 }
 
@@ -1014,7 +1014,7 @@ void alert_rules_main(void *ptr) {
     worker_register_job_name(WORKER_ALERT_RULES_RUN, "run");
 
     health_plugin_init();
-    if(!health_plugin_enabled())
+    if(!netdata_health_is_on())
         return;
 
     alert_rules_load();

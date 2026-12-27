@@ -2,6 +2,7 @@
 
 #include "api_v2_contexts_alerts.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 
 void contexts_v2_alert_config_to_json_from_sql_alert_config_data(struct sql_alert_config_data *t, void *data) {
     struct alert_transitions_callback_data *d = data;
@@ -89,7 +90,7 @@ void contexts_v2_alert_config_to_json_from_sql_alert_config_data(struct sql_aler
         {
             buffer_json_member_add_string(wb, "type", "agent");
             buffer_json_member_add_string(wb, "exec", t->notification.exec ? t->notification.exec : NULL);
-            buffer_json_member_add_string(wb, "to", t->notification.to_key ? t->notification.to_key : string2str(localhost->health.default_recipient));
+            buffer_json_member_add_string(wb, "to", t->notification.to_key ? t->notification.to_key : health_recipient_of(localhost));
             buffer_json_member_add_string(wb, "delay", t->notification.delay);
             buffer_json_member_add_string(wb, "repeat", t->notification.repeat);
             buffer_json_member_add_string(wb, "options", t->notification.options);

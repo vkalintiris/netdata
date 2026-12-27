@@ -3,6 +3,7 @@
 #include "rrdset-index-name.h"
 #include "rrdset-index-id.h"
 #include "rrdset-slots.h"
+#include "health/health-rust.h"
 
 static RRDSET *rrdset_index_find_name(RRDHOST *host, const char *name);
 
@@ -87,8 +88,7 @@ int rrdset_reset_name(RRDSET *st, const char *name) {
     // Only on a real rename: this function is also called on every re-emission of
     // every chart, and the recheck is a detach-and-reattach of all its alerts.
     if(renamed) {
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        health_chart_relabeled(st);
     }
 
     rrdcontext_updated_rrdset_name(st);

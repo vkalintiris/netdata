@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrd.h"
+#include "health/health-rust.h"
 
 // Key OF HS ARRRAY
 
@@ -877,8 +878,8 @@ static bool rrdlabels_migrate(RRDLABELS *dst, RRDLABELS *src,
     // cleaned counts duplicates dropped by the same-key cleanup loop above.
     // Without it, a stale (key,*) duplicate removed while the desired
     // (key,value) was already present would mutate dst silently -- callers
-    // gating on this return (e.g. rrdset_update_rrdlabels setting
-    // RRDSET_FLAG_PENDING_LABEL_RECHECK) would miss the change.
+    // gating on this return (e.g. rrdset_update_rrdlabels calling
+    // health_chart_relabeled()) would miss the change.
     return changed;
 }
 
@@ -1257,8 +1258,7 @@ void rrdset_update_rrdlabels(RRDSET *st, RRDLABELS *new_rrdlabels) {
     rrdset_metadata_updated(st);
 
     if(labels_changed) {
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-        rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        health_chart_relabeled(st);
     }
 }
 

@@ -9,29 +9,39 @@
 // The alert engine is in Rust (src/crates/netdata-health). It decides which alerts exist, their values and
 // statuses, and what is sent. The rules for the locks are in src/crates/netdata-health/src/interface.rs.
 
-// The engine of a host exists from the first open to the free, Between a close and the next open the
-// host gets no alerts.
+// The engine of a host exists from the first open, before others can see the host, to the free. Between a close and the next open
+// the host gets no alerts.
 void health_rust_open(RRDHOST *host);
 void health_rust_close(RRDHOST *host);
 void health_rust_free(RRDHOST *host);
 
-// Makes the alerts that fit a chart and that it does not have; without a name, of all prototypes.
-void health_rust_attach(RRDSET *st, STRING *name);
-void health_rust_detach_chart(RRDSET *st);
 // Before a chart leaves the index of its host, with RRDSET_FLAG_INDEXED_ID cleared already. Takes over the reference `item`.
 void health_rust_chart_leaves(RRDSET *st, const DICTIONARY_ITEM *item);
 // After it: deletes its alerts, or leaves that to who has the engine. Never waits for an evaluation.
 void health_rust_end_left(RRDHOST *host);
 // Before a chart is freed: waits for those who read its alerts.
 void health_rust_chart_goes(RRDSET *st);
-void health_rust_detach_name(RRDHOST *host, STRING *name);
-void health_rust_detach_all(RRDHOST *host);
 // The host is not collected any more: it gets its alerts again when it is back.
 void health_rust_disconnected(RRDHOST *host);
 
-// Evaluates the alerts of a host and sends the notifications that are due. Makes next_run earlier if one is
-// due before it.
-void health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa);
+// Health looks at a chart again in its next round over the hosts: it is new, or something of it changed that rules look at. After
+// a change of its labels or its name, its alerts are made anew.
+void health_chart_changed(RRDSET *st);
+void health_chart_relabeled(RRDSET *st);
+
+// Whether a host may have alerts. It may not when nobody wants them, without a database, and while it is away.
+static inline bool health_is_on(RRDHOST *host) {
+    return netdata_health_is_host_on(host->health_engine);
+}
+
+// For the alerts of a host that name none. Both are empty until its log is read.
+static inline const char *health_script_of(RRDHOST *host) {
+    return (const char *)netdata_health_settings_of(host->health_engine)->script.data;
+}
+
+static inline const char *health_recipient_of(RRDHOST *host) {
+    return (const char *)netdata_health_settings_of(host->health_engine)->recipient.data;
+}
 
 // Writes as JSON what a name would stand for in the expressions of an alert on this chart, for /api/v1/variable.
 void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb);

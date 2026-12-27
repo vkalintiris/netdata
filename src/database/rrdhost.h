@@ -27,7 +27,6 @@ typedef struct rrdhost_acquired RRDHOST_ACQUIRED;
 #include "storage-engine.h"
 //#include "streaming/stream-traffic-types.h"
 #include "rrdlabels.h"
-#include "health/health-alert-log.h"
 
 struct rrdcontext;
 DEFINE_JUDYL_TYPED_ADVANCED(RRDCONTEXT_QUEUE, struct rrdcontext *, JUDYL_TYPED_NO_CONVERSION, JUDYL_TYPED_NO_CONVERSION, \
@@ -87,10 +86,6 @@ typedef enum __attribute__ ((__packed__)) rrdhost_flags {
     RRDHOST_FLAG_STREAM_SENDER_READY_4_METRICS  = (1 << 15), // when set, rrdset_done() should push metrics to parent
     RRDHOST_FLAG_STREAM_SENDER_LOGGED_STATUS    = (1 << 16), // when set, we have logged the status of metrics streaming
 
-    // Health
-    RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION  = (1 << 17), // contains charts and dims with uninitialized variables
-    RRDHOST_FLAG_INITIALIZED_HEALTH             = (1 << 18), // the host has initialized health structures
-
     // Exporting
     RRDHOST_FLAG_EXPORTING_SEND                 = (1 << 19), // send it to external databases
     RRDHOST_FLAG_EXPORTING_DONT_SEND            = (1 << 20), // don't send it to external databases
@@ -114,12 +109,6 @@ typedef enum __attribute__ ((__packed__)) rrdhost_flags {
                                                              // gates rrdhost_set_receiver() so a reconnect cannot attach
                                                              // mid-pass. Set under receiver_lock; the heavy work runs
                                                              // without holding receiver_lock so readers stay unblocked.
-
-    RRDHOST_FLAG_PENDING_LABEL_RECHECK          = (1U << 31), // host labels changed since the last health prototype
-                                                              // evaluation; on its next pass the health thread treats
-                                                              // every chart of this host as needing a recheck, in
-                                                              // addition to charts that have RRDSET_FLAG_PENDING_LABEL_RECHECK
-                                                              // set individually (no per-chart flag fan-out).
 } RRDHOST_FLAGS;
 
 #define rrdhost_flag_get(host)                         atomic_flags_get(&((host)->flags))
@@ -359,10 +348,14 @@ struct rrdhost {
     // ------------------------------------------------------------------------
     // health monitoring options
 
-    // health variables
-    HEALTH health;
+    // When the events of alerts are due for Netdata Cloud, see sqlite_aclk_alert.c
+    struct {
+        time_t alert_queue_next_due_s;              // earliest time an alert_queue row of this host can be due
+                                                    // (0 = not known yet, check; nd_time_t_max() = nothing queued)
+        time_t alerts_d_queue_next_s;               // while the node is away: when the queue is read again for alerts.d
+    } health;
 
-    // The alerts and their engine in Rust, for as long as the host exists. See src/health/health-rust.h.
+    // The alerts and their engine in Rust, before others can see the host and until it is freed. See src/health/health-rust.h.
     struct netdata_health_engine_t *health_engine;
 
     // ------------------------------------------------------------------------

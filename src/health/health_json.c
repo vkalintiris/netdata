@@ -36,8 +36,8 @@ static void health_alert2json(RRDHOST *host, BUFFER *wb, const netdata_health_al
     buffer_json_member_add_boolean(wb, "active", true);
     buffer_json_member_add_boolean(wb, "disabled", state->flags & RRDCALC_FLAG_DISABLED);
     buffer_json_member_add_boolean(wb, "silenced", state->flags & RRDCALC_FLAG_SILENCED);
-    buffer_json_member_add_string(wb, "exec", string2str(rule->exec ? rule->exec : host->health.default_exec));
-    buffer_json_member_add_string(wb, "recipient", string2str(rule->recipient ? rule->recipient : host->health.default_recipient));
+    buffer_json_member_add_string(wb, "exec", rule->exec ? string2str(rule->exec) : health_script_of(host));
+    buffer_json_member_add_string(wb, "recipient", rule->recipient ? string2str(rule->recipient) : health_recipient_of(host));
     buffer_json_member_add_string(wb, "source", string2str(rule->source));
     buffer_json_member_add_string(wb, "units", string2str(units));
     buffer_json_member_add_string(wb, "summary", string2str(summary));
@@ -179,12 +179,12 @@ static void health_alarms2json_fill_alarms(
 
 void health_alarms2json(RRDHOST *host, BUFFER *wb, int all) {
     uint32_t latest_alarm_log_unique_id =
-        netdata_health_last_entry(__atomic_load_n(&host->health_engine, __ATOMIC_ACQUIRE));
+        netdata_health_last_entry(host->health_engine);
 
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
     buffer_json_member_add_string(wb, "hostname", rrdhost_hostname(host));
     buffer_json_member_add_uint64(wb, "latest_alarm_log_unique_id", latest_alarm_log_unique_id);
-    buffer_json_member_add_boolean(wb, "status", host->health.enabled);
+    buffer_json_member_add_boolean(wb, "status", health_is_on(host));
     buffer_json_member_add_uint64(wb, "now", (uint64_t)now_realtime_sec());
 
     health_alarms2json_fill_alarms(host, wb, all, health_alert2json);

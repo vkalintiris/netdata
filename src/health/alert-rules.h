@@ -4,6 +4,7 @@
 #define NETDATA_ALERT_RULES_H
 
 #include "database/rrd.h"
+#include "netdata-health-engine.h"
 
 struct sql_alert_instance_v2_entry;
 struct sql_alert_transition_data;
@@ -40,7 +41,7 @@ void alert_rules_stop(void);
 
 // The alerts of a node as the last run left them. These never wait for a run.
 void alert_rules_foreach(RRDHOST *host, alert_rules_show_t show, void *data);
-struct health_alert_status_counts alert_rules_counts(RRDHOST *host);
+netdata_health_counts_t alert_rules_counts(RRDHOST *host);
 
 // Adds numbers that change with the alerts of the node and with their transitions.
 void alert_rules_add_versions(RRDHOST *host, uint64_t *alerts, uint64_t *transitions);
@@ -65,8 +66,8 @@ static inline void alert_rules_pause(void) { }
 static inline void alert_rules_stop(void) { }
 static inline void alert_rules_foreach(RRDHOST *host __maybe_unused, alert_rules_show_t show __maybe_unused,
                                        void *data __maybe_unused) { }
-static inline struct health_alert_status_counts alert_rules_counts(RRDHOST *host __maybe_unused) {
-    return (struct health_alert_status_counts){ 0 };
+static inline netdata_health_counts_t alert_rules_counts(RRDHOST *host __maybe_unused) {
+    return (netdata_health_counts_t){ 0 };
 }
 static inline void alert_rules_add_versions(RRDHOST *host __maybe_unused, uint64_t *alerts __maybe_unused,
                                             uint64_t *transitions __maybe_unused) { }

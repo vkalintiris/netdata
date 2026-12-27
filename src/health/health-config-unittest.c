@@ -186,6 +186,7 @@ static int test_expression_mixed_count_previous(int *passed) {
     return failed;
 }
 
+#ifdef NETDATA_RUST_AGENT_TESTS
 // ---------------------------------------------------------------------------------------------------------------------
 // /api/v1/alarms, /api/v1/alarms_values and the silencers list must be valid JSON whatever text an alert, a child's
 // hostname or a silencer carries, and every string must read back as the stored value.
@@ -312,7 +313,7 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     RRDDIM *rd = rrddim_add(st, "d1", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
     rrddim_set_by_pointer(st, rd, 1);
     rrdset_done(st);
-    health_prototype_alerts_for_rrdset_incrementally(st);
+    netdata_health_test_attach(localhost->health_engine, localhost, st);
 
     // what the serializers must reproduce: the stored values
     char key[1024] = "", alert_name[512] = "", summary[512] = "", info[512] = "", units[512] = "";
@@ -416,7 +417,7 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     localhost->hostname = saved_hostname;
 
 cleanup_chart:
-    health_rust_detach_chart(st);
+    netdata_health_test_detach(localhost->health_engine, localhost, st);
     rrdset_is_obsolete___safe_from_collector_thread(st);
 
 cleanup:
@@ -507,7 +508,7 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     memset(&alarm_id_probe, 0, sizeof(alarm_id_probe));
     alarm_id_probe.host = localhost;
     __atomic_store_n(&health_sql_test_hook, alarm_id_probe_hook, __ATOMIC_RELEASE);
-    health_prototype_alerts_for_rrdset_incrementally(st);
+    netdata_health_test_attach(localhost->health_engine, localhost, st);
     __atomic_store_n(&health_sql_test_hook, NULL, __ATOMIC_RELEASE);
 
     // the alert is linked by now, so the walker is no longer blocked either way
@@ -539,7 +540,7 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     else
         (*passed)++;
 
-    health_rust_detach_chart(st);
+    netdata_health_test_detach(localhost->health_engine, localhost, st);
     rrdset_is_obsolete___safe_from_collector_thread(st);
 
     buffer_flush(result);
@@ -553,7 +554,6 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     return failed;
 }
 
-#ifdef NETDATA_RUST_AGENT_TESTS
 // what the service thread does with an obsolete chart
 static void sweep_chart(void *chart) {
     rrdset_free(chart);
@@ -581,7 +581,7 @@ static int test_chart_deleted_during_evaluation(int *passed) {
 
     RRDSET *st = rrdset_create_localhost(type, id, NULL, "family", "unittest.deleted_chart", "title",
                                          "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
-    health_prototype_alerts_for_rrdset_incrementally(st);
+    netdata_health_test_attach(localhost->health_engine, localhost, st);
     netdata_health_chart_counts_t counts = health_chart_counts(st);
     bool had_alert = counts.other == 1;
 
@@ -627,13 +627,13 @@ int health_config_unittest(void) {
     fprintf(stderr, "\nStarting health unit tests\n");
     fprintf(stderr, "===================================================\n\n");
 
-    failed += test_alarms_json_escapes_alert_text(&passed);
-    failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
     failed += test_expression_rejects_leave_the_default(&passed);
     failed += test_expression_omitted_operand_defaults_to_zero(&passed);
     failed += test_expression_mixed_count_previous(&passed);
 
 #ifdef NETDATA_RUST_AGENT_TESTS
+    failed += test_alarms_json_escapes_alert_text(&passed);
+    failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
     failed += test_chart_deleted_during_evaluation(&passed);
 
     if(netdata_health_test_freeing())

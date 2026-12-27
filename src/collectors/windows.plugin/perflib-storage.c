@@ -2,6 +2,7 @@
 
 #include "windows_plugin.h"
 #include "windows-internals.h"
+#include "health/health-rust.h"
 #include "libnetdata/sanitizers/chart_id_and_name.h"
 
 #define _COMMON_PLUGIN_NAME PLUGIN_WINDOWS_NAME
@@ -4005,8 +4006,7 @@ static void physical_disk_chart_set_wmi_labels(RRDSET *st, struct physical_disk 
     rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
     rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_METADATA_UPDATE);
     rrdset_metadata_updated(st);
-    rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_relabeled(st);
 }
 
 static void physical_disk_labels(RRDSET *st, void *data)

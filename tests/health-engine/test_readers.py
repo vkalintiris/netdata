@@ -166,6 +166,7 @@ def statuses(root):
              chart("test.c", "test.net", labels={"device": "eth0"}), chart("test.d", "test.disk"),
              chart("test.never", "test.disk"), connect(), chart(node="child", context="test.disk"),
              values(1, a=100, b=10, c=1000, d=10, child__a=1000), *SHORT, values(2, a=100, b=10, c=1000, d=10, child__a=1000), *SHORT,
+             *(alerts(f"options=instances,minify&nodes=child&status={status}") for status in ("uninitialized", "clear")),
              *COUNTS,
              values(12, a=100, b=10, c=1000, d=10, child__a=1000), *all_of_them, *alarms("child"), *of_chart("test.a", "low", node="child"),
              {"do": "obsolete", "chart": "test.d"}, *SHORT, values(12, a=10, b=1000, c=100, child__a=1000), *SHORT, *COUNTS, *of_context,
@@ -252,6 +253,15 @@ def without_health(root):
     steps = [chart(), connect(), chart(node="child"), values(4, a=100, child__a=100), *SHORT, *NODES, *alarms("child"),
              *of_chart("test.a", "one", node="child"), disconnect(), *SHORT, *NODES]
     return [steps], [ONE, TWO]
+
+
+def all_off(root):
+    """An Agent that is told to have no alerts still archives a child that left."""
+    stream_conf(root)
+    child = [connect(), chart(node="child")]
+    steps = [chart(), *child, values(4, a=100, child__a=100), *SHORT, *NODES, disconnect(), values(3, a=100), *SHORT, *NODES,
+             values(150, a=100), *SHORT, *NODES, *child, values(4, a=100, child__a=100), *SHORT, *NODES]
+    return [steps], [ONE, TWO], "[db]\n    cleanup orphan hosts after = 1m\n[health]\n    enabled = no\n"
 
 
 def rules(root):
@@ -420,7 +430,7 @@ groups:
     return [steps], [ONE, TWO], "    postpone alarms during hibernation for = 0\n", {"a.yaml": text}
 
 
-CASES = [statuses, charts, held, nodes, without_health, rules, names, filters, same_name, same_number, told,
+CASES = [statuses, charts, held, nodes, without_health, all_off, rules, names, filters, same_name, same_number, told,
          pytest.param(beside, marks=pytest.mark.rules)]
 
 

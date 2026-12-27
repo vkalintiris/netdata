@@ -14,10 +14,6 @@
 #define DYNCFG_ALERTS "health:alert:prototype"
 #define DYNCFG_PATH "/health/alerts/prototypes"
 
-static netdata_health_bytes_t bytes_of(const char *text) {
-    return (netdata_health_bytes_t){ .data = (const uint8_t *)text, .len = text ? strlen(text) : 0 };
-}
-
 // free with freez()
 static char *text_of(netdata_health_bytes_t text) {
     return text.len ? strndupz((const char *)text.data, text.len) : strdupz("");
@@ -41,16 +37,8 @@ void nd_health_log(netdata_health_severity_t severity, netdata_health_bytes_t te
 // files
 
 void health_configuration_load(void) {
-    netdata_health_settings_t settings = {
-        .user_directory = bytes_of(health_user_config_dir()),
-        .stock_directory = bytes_of(health_globals.config.stock_enabled ? health_stock_config_dir() : NULL),
-        .program = bytes_of(string2str(health_globals.config.default_exec)),
-        .recipient = bytes_of(string2str(health_globals.config.default_recipient)),
-        .repeat_warning = health_globals.config.default_warn_repeat_every,
-        .repeat_critical = health_globals.config.default_crit_repeat_every,
-        .enabled_alerts = bytes_of(string2str(health_globals.config.enabled_alerts)),
-    };
-    netdata_health_load(&settings);
+    netdata_health_load(health_bytes_of(health_user_config_dir()),
+                        health_bytes_of(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL));
 }
 
 // ----------------------------------------------------------------------------
@@ -138,11 +126,6 @@ void nd_health_tell_cloud(const uint8_t (*hash)[16]) {
     aclk_send_alert_configuration(text);
 }
 
-void nd_health_renew(netdata_health_bytes_t name) {
-    CLEAN_STRING *alert = string_of(name);
-    health_renew_alerts_of_all_hosts(alert);
-}
-
 struct metadata_visit {
     prototype_metadata_cb_t visit;
     void *data;
@@ -223,14 +206,14 @@ int dyncfg_health_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, c
     const char *name = get_word(words, count, _countof(expected));
     if(cmd & (DYNCFG_CMD_ADD | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE) &&
         !dyncfg_transaction_is_echo(transaction)) {
-        CLEAN_CHAR_P *whole_id = dyncfg_id_of(bytes_of(name ? name : add_name));
+        CLEAN_CHAR_P *whole_id = dyncfg_id_of(health_bytes_of(name ? name : add_name));
         if(!health_dyncfg_can_store(whole_id))
             return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "the name of the alert is too long");
     }
 
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
     int status = netdata_health_configure(
-        command_of(cmd), bytes_of(name), bytes_of(add_name), json,
+        command_of(cmd), health_bytes_of(name), health_bytes_of(add_name), json,
         dyncfg_transaction_is_echo(transaction), write_text, answer);
 
     if(status != HTTP_RESP_OK || !(cmd & (DYNCFG_CMD_GET | DYNCFG_CMD_USERCONFIG)))

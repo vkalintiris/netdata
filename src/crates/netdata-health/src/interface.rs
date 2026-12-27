@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the alert engine in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-health-engine.h` from
-//! `src/interface.rs`, with all of its comments. The C side is `src/health/health-rust.c` and
-//! `src/health/health-configuration.c`.
+//! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c`,
+//! `health-rust.c`, `health-configuration.c` and `health_log.c`.
 //!
 //! The rules for both sides:
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
@@ -11,6 +11,8 @@
 //!   that of the charts. The lock of the rules is held during `nd_health_config_*`, and that of the configuration while C visits
 //!   what is in it: neither during another call. One thread at a time saves events: it holds a lock during `nd_health_sql` and
 //!   `nd_health_queue_for_cloud`.
+//! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_counts`, is asked and told under
+//!   any lock: these functions call nobody and wait for nobody.
 //! - Rust has the log, and the scripts of the messages.
 //! - Who reads alerts walks over them (`netdata_health_walk_*`). A walk never waits for an engine, and holds no lock between its
 //!   steps: who reads may take any lock and as much time as it needs. An alert or its chart may be gone meanwhile.
@@ -22,8 +24,9 @@
 //! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
+use crate::life::Changes;
 use crate::log::NodeLog;
-use crate::{configuration, entry, log, messages, shown, silencers};
+use crate::{configuration, entry, log, messages, round, settings, shown, silencers};
 use netdata_health_engine::message::edit_command;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{c_char, c_void};
@@ -48,6 +51,52 @@ agent_types! {
     DICTIONARY_ITEM = struct dictionary_item;
 }
 
+/// What the health thread is busy with.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Job {
+    /// It goes over the hosts,
+    Hosts,
+    /// and prepares one.
+    Host,
+    /// It looks up data.
+    #[expect(dead_code, reason = "C says it")]
+    Query,
+    Evaluation,
+    /// It writes an event to the logs of the Agent.
+    #[expect(dead_code, reason = "C says it")]
+    Entry,
+    /// It cleans the log of a host.
+    Log,
+    /// It passes events on to Cloud.
+    #[expect(dead_code, reason = "C says it")]
+    Queue,
+    NewCharts,
+}
+
+/// Whether the health thread waits, or a test plays its scenario instead.
+#[cfg(feature = "agent-tests")]
+#[repr(C)]
+pub enum Scenario {
+    /// There is none.
+    #[expect(dead_code, reason = "C says it")]
+    None,
+    /// It was played until the time.
+    #[expect(dead_code, reason = "C says it")]
+    Goes,
+    #[expect(dead_code, reason = "C says it")]
+    Ended,
+}
+
+/// Why rules are to look at a chart again.
+#[repr(C)]
+pub struct ChartChanges {
+    /// It is new, or changed in some way.
+    pub is_new: bool,
+    /// Its labels or its name changed: its alerts are made anew.
+    pub is_relabeled: bool,
+}
+
 /// Text without a terminator.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +106,7 @@ pub struct Bytes {
 }
 
 impl Bytes {
-    pub(crate) fn of(value: &[u8]) -> Self {
+    pub(crate) const fn of(value: &[u8]) -> Self {
         Self {
             data: value.as_ptr(),
             len: value.len(),
@@ -75,19 +124,29 @@ impl Bytes {
     }
 }
 
-/// Where the alerts come from, as `netdata.conf` says it.
+/// What `netdata.conf` says about alerts, of both kinds. Whether there are any is not here, see `netdata_health_is_on`.
 #[repr(C)]
 pub struct Settings {
-    /// The `health.d` of the user, and that of the package. The latter is empty if its alerts are not wanted.
-    pub user_directory: Bytes,
-    pub stock_directory: Bytes,
+    /// The rules of the package are used too.
+    pub is_stock_used: bool,
+    /// A pattern for the names of the alerts of `health.d` that are used.
+    pub enabled_alerts: Bytes,
     /// For the rules that name none.
-    pub program: Bytes,
+    pub script: Bytes,
     pub recipient: Bytes,
     pub repeat_warning: u32,
     pub repeat_critical: u32,
-    /// A pattern for the names of the alerts that are used.
-    pub enabled_alerts: Bytes,
+    /// The subject of a message is the summary of its alert, not the name.
+    pub is_summary_used: bool,
+    /// The seconds after which a script is stopped, 0 for no limit.
+    pub script_time_limit: i32,
+    /// The seconds from the start of a round over the nodes to that of the next one, at most.
+    pub round_every: i32,
+    /// The seconds without alerts after the computer has slept.
+    pub pause_after_sleep: i32,
+    /// How long the database keeps an event, in seconds, and how many of them `/api/v1/alarm_log` gives.
+    pub log_retention: u32,
+    pub log_entries: u32,
 }
 
 /// An expression of a rule. Both are empty if the rule has none.
@@ -200,7 +259,7 @@ pub enum Taken {
 
 /// How many alerts of a host have each status.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Counts {
     pub clear: u32,
     pub warning: u32,
@@ -442,9 +501,6 @@ pub struct Versions {
 /// What each message says of the Agent and of a node. The texts are valid for the call of the visitor.
 #[repr(C)]
 pub struct Sender {
-    /// For the alerts that name none.
-    pub script: Bytes,
-    pub is_summary_used: bool,
     pub registry_hostname: Bytes,
     pub machine_guid: Bytes,
     /// Of the Agent itself, and the directory of the user there.
@@ -543,9 +599,22 @@ pub type MeaningVisitor = unsafe extern "C" fn(context: *mut c_void, meaning: *c
 /// Takes a chart, which is valid for the call. `context` is what the caller of the function gave with it.
 pub type ChartVisitor = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET);
 
+/// Takes a chart, which is valid for the call, and says whether it wants more. `context` is what the caller of the function gave
+/// with it.
+pub type ChartStep = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET) -> bool;
+
+/// Takes a host, which is kept for the call, with its engine. `scratch` is for `nd_health_query`, and null outside a round.
+/// `context` is what the caller of the function gave with it.
+pub type HostVisitor = unsafe extern "C" fn(
+    context: *mut c_void,
+    host: *mut RRDHOST,
+    engine: *const Engine,
+    scratch: *mut c_void,
+);
+
 /// The alerts of one host.
 pub struct Engine {
-    host: entry::Host,
+    pub(crate) host: entry::Host,
 }
 
 /// A chart that has, or had, alerts. A pointer to it is one to `shown::Chart`.
@@ -586,9 +655,6 @@ unsafe extern "C" {
     /// Shows an alert as on or off.
     pub fn nd_health_show(name: Bytes, is_on: bool);
 
-    /// On all hosts: deletes the alerts with this name, and makes those of the rules in use.
-    pub fn nd_health_renew(name: Bytes);
-
     /// Writes to the trace of a test which file is read now.
     #[cfg_attr(
         not(feature = "agent-tests"),
@@ -618,11 +684,66 @@ unsafe extern "C" {
 
     pub fn nd_health_clock() -> i64;
 
+    /// A clock in microseconds that nobody sets, and that stands still while the computer sleeps.
+    pub fn nd_health_monotonic_us() -> u64;
+
+    /// Returns false once the health thread has to end.
+    pub fn nd_health_may_run() -> bool;
+
+    /// Whether the health thread has to leave the computer to others, as when many hosts are connecting.
+    pub fn nd_health_must_wait() -> bool;
+
+    /// Waits a moment until it is asked again.
+    pub fn nd_health_wait();
+
+    /// The computer has slept. Before the hosts have their turns: this also tells `alerts.d`, and Cloud.
+    pub fn nd_health_after_sleep();
+
+    pub fn nd_health_busy(job: Job);
+    pub fn nd_health_idle();
+
+    /// Visits all hosts, until the health thread has to end. Looks after the scripts after each one.
+    pub fn nd_health_round(visit: HostVisitor, context: *mut c_void);
+
+    /// Visits the hosts for which `netdata_health_is_in_use` is true.
+    pub fn nd_health_hosts_in_use(visit: HostVisitor, context: *mut c_void);
+
+    /// Visits the charts of a host. No lock is held during the calls.
+    pub fn nd_health_charts(host: *mut RRDHOST, visit: ChartStep, context: *mut c_void);
+
+    /// What changed in a chart since the last call.
+    pub fn nd_health_take_changes(chart: *mut RRDSET) -> ChartChanges;
+
+    /// Whether the host is collected now, and may have alerts.
+    pub fn nd_health_is_online(host: *mut RRDHOST) -> bool;
+
+    /// The host is not evaluated now: passes on to Cloud what is due of the alerts of `alerts.d`, which go on.
+    pub fn nd_health_tell_cloud_of_rules(host: *mut RRDHOST);
+
+    /// All events of the host are in the database. Marks it as ready for the snapshot that Cloud has asked for, or else passes
+    /// on the events that are due.
+    pub fn nd_health_tell_cloud_of_events(host: *mut RRDHOST);
+
+    /// Whether a snapshot is about to be made: until then the alerts stand still.
+    pub fn nd_health_waits_for_snapshot(host: *mut RRDHOST) -> bool;
+
+    /// The metadata thread calls `netdata_health_save_waiting` as soon as it can.
+    pub fn nd_health_save_soon();
+
+    /// Plays the scenario of a test until this time.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_play_until(time: i64) -> Scenario;
+
+    /// Write to the trace of a test that a round begins, that the log of a host was read, and that a chart gets its alerts.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_trace_pass(now: i64, has_slept: bool);
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_trace_loaded(host: *mut RRDHOST);
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_trace_changed(chart: *mut RRDSET, is_relabeled: bool);
+
     /// Returns false once a pass has to end: the Agent stops, or the host is not collected any more.
     pub fn nd_health_goes_on(host: *mut RRDHOST) -> bool;
-
-    /// Shows the numbers of a pass. A reader that looks for a status leaves out a host that has no such alert.
-    pub fn nd_health_show_counts(host: *mut RRDHOST, counts: *const Counts);
 
     /// Calls the visitor once.
     pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
@@ -670,7 +791,7 @@ unsafe extern "C" {
         context: *mut c_void,
     );
 
-    /// Runs the `lookup` of a rule. `scratch` is what `netdata_health_pass` got. `answer` is an empty one. The number of
+    /// Runs the `lookup` of a rule. `scratch` is what the visitor of `nd_health_round` got. `answer` is an empty one. The number of
     /// the alert is for the trace of a test.
     pub fn nd_health_query(
         alert: u32,
@@ -732,9 +853,6 @@ unsafe extern "C" {
     /// What the messages about a host say of it and of the Agent. Without a host it is the Agent itself.
     pub fn nd_health_sender(host: *mut RRDHOST, visit: SenderVisitor, context: *mut c_void);
 
-    /// The seconds after which a script is stopped, 0 for no limit.
-    pub fn nd_health_time_limit() -> i32;
-
     /// Writes to the trace of a test what became of a message. The text ends with a NUL.
     #[cfg_attr(
         not(feature = "agent-tests"),
@@ -780,15 +898,56 @@ unsafe extern "C" {
     );
 }
 
-/// Reads the files, and makes the configuration page anew with the changes of the users. The alerts that exist stay: the caller
-/// then detaches those of old rules and attaches the new ones, host by host.
+/// Keeps a copy of what was read from `netdata.conf`. Only the first call counts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_set_settings(read: *const Settings) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { settings::set(&*read) }
+}
+
+/// The settings, valid as long as the Agent runs: the defaults, without a script and a recipient, until they are read. Each text
+/// ends with a NUL, which its length does not count.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_settings() -> *const Settings {
+    settings::get()
+}
+
+/// Whether the Agent has alerts. It has, unless `netdata.conf` says no.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_is_on() -> bool {
+    settings::is_on()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_switch(is_on: bool) {
+    settings::switch(is_on);
+}
+
+/// Reads the files in the `health.d` of the user and in that of the package, which is empty if its alerts are not wanted. Makes the
+/// configuration page anew with the changes of the users. The alerts that exist stay until `netdata_health_make_anew`.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. Only one thread calls this at a time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_load(settings: *const Settings) {
+pub unsafe extern "C" fn netdata_health_load(user_directory: Bytes, stock_directory: Bytes) {
     // SAFETY: the caller follows the rules above.
-    unsafe { configuration::load(&*settings) }
+    unsafe { configuration::load(user_directory.get(), stock_directory.get()) }
+}
+
+/// Makes the alerts of all hosts anew, from the rules in use.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_make_anew() {
+    round::make_all_anew();
+}
+
+/// Evaluates the alerts of all hosts, again and again until the Agent ends. The health thread calls it, which is registered as a
+/// worker.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_run() {
+    round::run();
 }
 
 /// There are no rules any more. The Agent ends.
@@ -1006,39 +1165,158 @@ pub unsafe extern "C" fn netdata_health_open(engine: *const Engine) {
     unsafe { (*engine).host.open() }
 }
 
-/// Reads the log of the host from the database, once it is known that the host has alerts. Those that it had when the Agent ended
-/// are gone: they get an event that says so. Entries that are older than `retention`, in seconds, do not come to memory.
+/// Says whether the host may have alerts. It may not before the first call. `engine` is null for a host of a test: here and in
+/// the functions that follow, such a host has no alerts and takes no notes.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_load_log(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    retention: u32,
-) {
+pub unsafe extern "C" fn netdata_health_switch_host(engine: *const Engine, is_on: bool) {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.load_log(host, retention) }
+    if let Some(engine) = unsafe { engine.as_ref() } {
+        engine.host.life.switch(is_on);
+    }
 }
 
-/// The alerts of a host are made anew: what the log knows about them is over.
-///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_supersede(engine: *const Engine) {
+pub unsafe extern "C" fn netdata_health_is_host_on(engine: *const Engine) -> bool {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.log.supersede() }
+    let engine = unsafe { engine.as_ref() };
+    engine.is_some_and(|engine| engine.host.life.is_on())
 }
 
-/// Whether events of the host wait for `netdata_health_save_waiting`. Until then the database is behind.
+/// Whether the host is on, and its log was read: then its charts have alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_is_waiting(engine: *const Engine) -> bool {
+pub unsafe extern "C" fn netdata_health_is_in_use(engine: *const Engine) -> bool {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.log.is_waiting() }
+    let engine = unsafe { engine.as_ref() };
+    engine.is_some_and(|engine| engine.host.life.is_in_use())
+}
+
+/// A chart of the host is new or has changed, which `nd_health_take_changes` says already.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_chart_changed(engine: *const Engine) {
+    // SAFETY: the caller follows the rules above.
+    if let Some(engine) = unsafe { engine.as_ref() } {
+        engine.host.life.note(Changes::CHART);
+    }
+}
+
+/// The labels of the host changed: in the next round all its alerts are made anew.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_host_relabeled(engine: *const Engine) {
+    // SAFETY: the caller follows the rules above.
+    if let Some(engine) = unsafe { engine.as_ref() } {
+        engine.host.life.note(Changes::LABELS);
+    }
+}
+
+/// Whether charts of the host wait for their alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_has_changed_charts(engine: *const Engine) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.is_some_and(|engine| engine.host.life.is_changed())
+}
+
+/// A child connects. The database keeps its events for `log_retention` seconds.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_connected(engine: *const Engine, log_retention: u32) {
+    // SAFETY: the caller follows the rules above.
+    if let Some(engine) = unsafe { engine.as_ref() } {
+        engine.host.life.set_log_retention(log_retention);
+    }
+}
+
+/// The host is not evaluated before this time.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_postpone(engine: *const Engine, until: i64) {
+    // SAFETY: the caller follows the rules above.
+    if let Some(engine) = unsafe { engine.as_ref() } {
+        engine.host.life.postpone(until);
+    }
+}
+
+/// When the delay of `netdata_health_postpone` ends, or that after a sleep of the computer. 0 if there is none.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_postponed_until(engine: *const Engine) -> i64 {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.map_or(0, |engine| engine.host.life.postponed_until())
+}
+
+/// Counts the rounds for `netdata_health_rounds_since` from now on. A round does it itself for a host that is online.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_see(engine: *const Engine) {
+    // SAFETY: the caller follows the rules above.
+    if let Some(engine) = unsafe { engine.as_ref() } {
+        engine.host.life.see();
+    }
+}
+
+/// How many rounds the health thread has made since it saw the host online. It makes them also when the Agent has no alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_rounds_since(engine: *const Engine) -> u64 {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.map_or(0, |engine| engine.host.life.rounds_since_seen())
+}
+
+/// The settings as they count for a host: without texts and entries until its log is read.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_settings_of(engine: *const Engine) -> *const Settings {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    settings::of(engine.is_some_and(|engine| engine.host.life.has_settings()))
+}
+
+/// Writes how many alerts of `health.d` have each status since the last pass. Returns false, and writes nothing, before the first
+/// one.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_counts(engine: *const Engine, counts: *mut Counts) -> bool {
+    // SAFETY: the caller follows the rules above.
+    unsafe {
+        let shown = engine.as_ref().and_then(|engine| engine.host.life.counts());
+        shown.is_some_and(|shown| {
+            *counts = shown;
+            true
+        })
+    }
 }
 
 /// Saves the events of all hosts that come from outside a pass, or drops them. Returns how many there were.
@@ -1057,30 +1335,16 @@ pub unsafe extern "C" fn netdata_health_last_entry(engine: *const Engine) -> u32
     unsafe { engine.as_ref() }.map_or(0, |engine| engine.host.log.last_number())
 }
 
-/// Takes the entries from memory that nothing needs any more.
+/// Deletes the entries of a host that are older than its retention. None if that is not known yet: `stream.conf` may keep those of
+/// a child for longer than `netdata.conf` says.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_forget_finished(engine: *const Engine, now: i64) {
+pub unsafe extern "C" fn netdata_health_clean_log(engine: *const Engine, node: *const [u8; 16]) {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.log.forget_finished(now) }
-}
-
-/// Deletes the entries of a host that are older than `retention`, in seconds: none when it is 0. `engine` is null for a host that
-/// never had alerts.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_clean_log(
-    engine: *const Engine,
-    node: *const [u8; 16],
-    retention: u32,
-) {
-    // SAFETY: the caller follows the rules above.
-    let (engine, node) = unsafe { (engine.as_ref(), &*node) };
-    log::clean(node, engine.map(|engine| &*engine.host.log), retention);
+    let (host, node) = unsafe { (&(*engine).host, &*node) };
+    log::clean(node, &host.log, host.life.log_retention());
 }
 
 /// The bytes that the logs of all hosts have in memory.
@@ -1094,12 +1358,6 @@ pub extern "C" fn netdata_health_log_memory() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_tend_scripts() -> u64 {
     messages::tend().as_micros() as u64
-}
-
-/// The Agent ends: waits a second for the scripts that run, and stops the others. Only the health thread may call it.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_stop_scripts() {
-    messages::stop();
 }
 
 /// For a test: whether who frees a chart waits for who uses it.
@@ -1195,27 +1453,28 @@ pub unsafe extern "C" fn netdata_health_test_set_numbers(
     unsafe { (*engine).host.log.set_numbers(first, count) }
 }
 
-/// Makes the alerts that fit a chart and that it does not have. With a `name`, only those of that name.
+/// For a test: gives a chart its alerts, as the health thread does.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The caller holds a reference to the chart.
+#[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_attach(
+pub unsafe extern "C" fn netdata_health_test_attach(
     engine: *const Engine,
     host: *mut RRDHOST,
     chart: *mut RRDSET,
-    name: Bytes,
 ) {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.attach(host, chart, name.get()) }
+    unsafe { (*engine).host.attach(host, chart, b"") }
 }
 
-/// Removes the alerts of a chart. After it, the engine does not use the chart any more.
+/// For a test: deletes the alerts of a chart.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file.
+/// The same.
+#[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_detach_chart(
+pub unsafe extern "C" fn netdata_health_test_detach(
     engine: *const Engine,
     host: *mut RRDHOST,
     chart: *mut RRDSET,
@@ -1260,20 +1519,6 @@ pub unsafe extern "C" fn netdata_health_chart_goes(shown: *const Chart) {
     unsafe { entry::forget_chart(shown.cast()) }
 }
 
-/// Removes the alerts with a name.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_detach_name(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    name: Bytes,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.detach_name(host, name.get()) }
-}
-
 /// Removes all alerts. With `close`, the messages that wait and the log in memory are dropped too, and the host gets no new
 /// alerts until `netdata_health_open`.
 ///
@@ -1287,22 +1532,6 @@ pub unsafe extern "C" fn netdata_health_detach_all(
 ) {
     // SAFETY: the caller follows the rules above.
     unsafe { (*engine).host.detach_all(host, close) }
-}
-
-/// Evaluates the alerts that are due, saves their events and sends the messages that are due. `scratch` is passed on to
-/// `nd_health_query`. Returns when the next alert is due, 0 if none is.
-///
-/// # Safety
-/// The arguments must follow the rules of this file. The host cannot go away during the call. Only one thread runs passes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_pass(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    now: i64,
-    scratch: *mut c_void,
-) -> i64 {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.pass(host, now, scratch) }.unwrap_or(0)
 }
 
 fn begin(walk: Option<shown::Walk>) -> *mut Walk {

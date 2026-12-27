@@ -149,7 +149,7 @@ void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netda
     // the thread that makes or deletes a chart has no such jobs
     bool in_pass = kind != NETDATA_HEALTH_EVENT_KIND_OUTSIDE;
     if(in_pass)
-        worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
+        worker_is_busy(NETDATA_HEALTH_JOB_ENTRY);
 
     HEALTH_TRACE(entry(entry));
     log_transition(host, entry);
@@ -166,7 +166,7 @@ void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netda
     }
 
     if(in_pass)
-        worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
+        worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
 }
 
 // ----------------------------------------------------------------------------

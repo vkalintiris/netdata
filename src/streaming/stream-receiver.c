@@ -1411,7 +1411,7 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
         object_state_activate_if_not_activated(&host->state_id);
 
         rrdhost_flag_clear(host, RRDHOST_FLAG_ORPHAN);
-        rrdhost_set_health_evloop_iteration(host);
+        netdata_health_see(host->health_engine);
 
         // atomic: read lock-free by the pulse traversal (this write is under receiver_lock, but the
         // read side has no lock; the connect path is rare so the atomic RMW cost is irrelevant)
@@ -1429,7 +1429,8 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
 
         if (rpt->config.health.enabled != CONFIG_BOOLEAN_NO) {
             if (rpt->config.health.delay > 0) {
-                host->health.delay_up_to = nd_time_t_add_saturating(now_realtime_sec(), rpt->config.health.delay);
+                netdata_health_postpone(
+                    host->health_engine, nd_time_t_add_saturating(now_realtime_sec(), rpt->config.health.delay));
                 nd_log(NDLS_DAEMON, NDLP_DEBUG,
                        "STREAM RCV '%s' [from [%s]:%s]: "
                        "Postponing health checks for %" PRId64 " seconds, because it was just connected.",
@@ -1438,7 +1439,7 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
             }
         }
 
-        host->health.log_retention_s = rpt->config.health.history;
+        netdata_health_connected(host->health_engine, rpt->config.health.history);
 
 //         this is a test
 //        if(rpt->hops <= host->sender->hops)
@@ -1501,7 +1502,7 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
 
                 // run all these without having the receiver lock
 
-                rrdhost_set_health_evloop_iteration(host);
+                netdata_health_see(host->health_engine);
                 ml_host_stop(host);
                 stream_path_child_disconnected(host);
                 stream_sender_signal_to_stop_and_wait(host, reason, false);
@@ -1528,7 +1529,7 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
             __atomic_store_n(&rpt->exit.shutdown, false, __ATOMIC_RELEASE);
             host->stream.rcv.status.last_connected = 0;
             host->stream.rcv.status.last_disconnected = now_realtime_sec();
-            host->health.enabled = false;
+            netdata_health_switch_host(host->health_engine, false);
 
             rrdhost_flag_set(host, RRDHOST_FLAG_ORPHAN);
             __atomic_store_n(&host->stream.snd.commit.receiver_tid, 0, __ATOMIC_RELAXED);

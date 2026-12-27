@@ -26,6 +26,15 @@ use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
 use crate::shown::{self, Alerts, Picture};
 
+/// The name of a host. Safety: it is valid.
+pub(crate) unsafe fn name_of(host: *mut c::RRDHOST) -> Vec<u8> {
+    let mut name: Vec<u8> = Vec::new();
+    let context = (&raw mut name).cast();
+    // SAFETY: the caller promises it, and the visitor gets what it expects.
+    unsafe { c::nd_health_host_name(host, copy_text, context) };
+    name
+}
+
 /// The engine knows a chart by its address.
 pub(crate) fn chart_id(chart: *mut c::RRDSET) -> ChartId {
     ChartId(chart.expose_provenance() as u64)
@@ -103,11 +112,6 @@ impl<'a> Agent<'a> {
         let found = self.log.with_numbers(entries).into_iter();
         self.kept
             .extend(found.map(|entry| (entry.event.number, entry)));
-    }
-
-    pub(crate) fn show_counts(&self, counts: &c::Counts) {
-        // SAFETY: the host and the counts are valid.
-        unsafe { c::nd_health_show_counts(self.host, counts) }
     }
 
     /// Saves the events of the pass.
@@ -271,11 +275,8 @@ impl Node for Agent<'_> {
     }
 
     fn host(&self) -> Vec<u8> {
-        let mut name: Vec<u8> = Vec::new();
-        let context = (&raw mut name).cast();
-        // SAFETY: the host is valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_host_name(self.host, copy_text, context) };
-        name
+        // SAFETY: the host is valid.
+        unsafe { name_of(self.host) }
     }
 
     fn host_labels(&self) -> Vec<Label> {

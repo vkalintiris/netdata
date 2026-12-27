@@ -12,6 +12,7 @@ use netdata_health_engine::rule::Repeat;
 
 use crate::entry::{lock, log, set_rules, set_rules_of};
 use crate::interface::{self as c, Bytes, Command};
+use crate::{round, settings};
 
 #[derive(Default)]
 struct State {
@@ -41,23 +42,20 @@ fn message(status: u16, text: &str) -> Answer {
     (status, text.into())
 }
 
-/// # Safety
 /// As `netdata_health_load`.
-pub(crate) unsafe fn load(settings: &c::Settings) {
-    // SAFETY: the caller promises that the texts are valid.
-    let text = |text: Bytes| unsafe { text.get() };
+pub(crate) fn load(user_directory: &[u8], stock_directory: &[u8]) {
     let repeat = Repeat {
-        warning: settings.repeat_warning,
-        critical: settings.repeat_critical,
+        warning: settings::get().repeat_warning,
+        critical: settings::get().repeat_critical,
     };
-    let stock = Some(text(settings.stock_directory)).filter(|stock| !stock.is_empty());
+    let stock = Some(stock_directory).filter(|stock| !stock.is_empty());
 
     unlist_all();
     let mut configuration = Configuration::new(Defaults {
-        program: text(settings.program).into(),
-        recipient: text(settings.recipient).into(),
+        program: settings::script().into(),
+        recipient: settings::recipient().into(),
     });
-    for found in files::find(text(settings.user_directory), stock) {
+    for found in files::find(user_directory, stock) {
         match found {
             Found::File { path, is_stock } => {
                 let author = if is_stock {
@@ -73,7 +71,7 @@ pub(crate) unsafe fn load(settings: &c::Settings) {
     {
         let mut state = lock(&STATE);
         state.configuration = configuration;
-        state.allowed = Pattern::new(text(settings.enabled_alerts));
+        state.allowed = Pattern::new(settings::enabled_alerts());
     }
     list_all();
 
@@ -316,8 +314,7 @@ fn change(name: &[u8], change: impl FnOnce(&mut Configuration)) {
         set_rules_of(name, state.configuration.get(name));
     }
     // Without the lock, so another change can come in between. The alerts get the rules of the last one all the same.
-    // SAFETY: the name is valid for the call.
-    unsafe { c::nd_health_renew(Bytes::of(name)) };
+    round::renew(name);
 }
 
 /// Takes the rules of a payload into use. Returns the status of the answer.

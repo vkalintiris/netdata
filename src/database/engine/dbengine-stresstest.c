@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "database/rrd.h"
+#include "health/health-rust.h"
 
 #ifdef ENABLE_DBENGINE
 
@@ -22,7 +23,7 @@ static RRDHOST *dbengine_rrdhost_find_or_create(char *name) {
         nd_profile.update_every,
         default_rrd_history_entries,
         RRD_DB_MODE_DBENGINE,
-        health_plugin_enabled(),
+        netdata_health_is_on(),
         stream_send.enabled,
         stream_send.parents.destination,
         stream_send.api_key,

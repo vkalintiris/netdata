@@ -2,6 +2,7 @@
 
 #include "windows_plugin.h"
 #include "windows-internals.h"
+#include "health/health-rust.h"
 #include "libnetdata/os/windows-wmi/windows-wmi.h"
 #include "libnetdata/sanitizers/chart_id_and_name.h"
 #include "nrpc/nrpc.h"
@@ -120,8 +121,7 @@ static void fsrm_update_template_label(RRDSET *st, const char *template_name)
     rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
     rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_METADATA_UPDATE);
     rrdset_metadata_updated(st);
-    rrdset_flag_set(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
-    rrdhost_flag_set(st->rrdhost, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    health_chart_relabeled(st);
 }
 
 static void fsrm_chart_quota(struct fsrm_quota *q, const char *path, int update_every)

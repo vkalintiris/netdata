@@ -312,7 +312,7 @@ int unittest_prepare_rrd(const char **user) {
     netdata_conf_section_global();
     nd_profile.update_every = 1;
     default_rrd_memory_mode = RRD_DB_MODE_RAM;
-    health_plugin_disable();
+    netdata_health_switch(false);
     nd_profile.storage_tiers = 1;
     registry_init();
     if(rrd_init("unittest", NULL, true)) {

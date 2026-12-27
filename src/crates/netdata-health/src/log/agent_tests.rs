@@ -268,12 +268,12 @@ impl Test {
         self.save(&entry(8, 802, 0, old));
         self.save(&entry(8, 803, 0, old));
         let before = (self.details(6), self.details(8));
-        clean(&self.log.node, Some(&self.log), 0);
+        clean(&self.log.node, &self.log, 0);
         self.check(
             "nothing of a node with an unknown retention is deleted",
             (self.details(6), self.details(8)) == before,
         );
-        clean(&self.log.node, Some(&self.log), RETENTION);
+        clean(&self.log.node, &self.log, RETENTION);
         self.check(
             "an alert without a latest transition does not stop the clean-up",
             self.details(6) == 1 && self.latest(6) == 602,

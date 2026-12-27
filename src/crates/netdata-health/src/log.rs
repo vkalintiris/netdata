@@ -696,16 +696,13 @@ pub(crate) fn save_waiting(is_dropped: bool) -> usize {
     waiting.len()
 }
 
-/// Deletes the entries of a node that are older than the history that the user wants, or none when that is 0, not known yet. `log`
-/// is that of the node, if it has one.
-pub(crate) fn clean(node: &[u8; 16], log: Option<&NodeLog>, retention: u32) {
+/// Deletes the entries of a node that are older than the history that the user wants, or none when that is 0, not known yet.
+pub(crate) fn clean(node: &[u8; 16], log: &NodeLog, retention: u32) {
     if retention == 0 {
         return;
     }
     CLEAN.run_only(&[Value::uuid(node), Value::number(retention)]);
-    if let Some(log) = log {
-        // SAFETY: it has no conditions.
-        let now = unsafe { c::nd_health_clock() };
-        lock(&log.log).forget_old(now, retention.into());
-    }
+    // SAFETY: it has no conditions.
+    let now = unsafe { c::nd_health_clock() };
+    lock(&log.log).forget_old(now, retention.into());
 }

@@ -26,14 +26,7 @@ typedef enum __attribute__((packed)) {
 
 void health_entry_flags_to_json_array(BUFFER *wb, const char *key, HEALTH_ENTRY_FLAGS flags);
 
-#ifndef HEALTH_LOG_RETENTION_DEFAULT
-#define HEALTH_LOG_RETENTION_DEFAULT (5 * 86400)
-#endif
-
-#ifndef HEALTH_LOG_MINIMUM_HISTORY
 #define HEALTH_LOG_MINIMUM_HISTORY 86400
-#endif
-
 
 void health_plugin_init(void);
 void health_plugin_destroy(void);
@@ -55,10 +48,6 @@ char *health_edit_command_from_source(const char *source);
 
 typedef void (*prototype_metadata_cb_t)(void *data, STRING *type, STRING *component, STRING *classification, STRING *recipient);
 void health_prototype_metadata_foreach(void *data, prototype_metadata_cb_t cb);
-
-uint64_t health_evloop_current_iteration(void);
-void rrdhost_set_health_evloop_iteration(RRDHOST *host);
-uint64_t rrdhost_health_evloop_last_iteration(RRDHOST *host);
 
 void health_load_config_defaults(void);
 
