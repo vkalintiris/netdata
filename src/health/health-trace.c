@@ -119,6 +119,7 @@ static struct {
     bool has_metasync;              // the metadata thread runs
     bool decides_scans;             // it saves only when a step says so
     bool cloud_online;
+    bool has_same_numbers;          // the alerts of all nodes
 } trace;
 
 // ----------------------------------------------------------------------------
@@ -204,6 +205,10 @@ static bool same_double(NETDATA_DOUBLE a, NETDATA_DOUBLE b) {
 
 // ----------------------------------------------------------------------------
 // ids
+
+static uint32_t first_number(size_t node) {
+    return trace.has_same_numbers ? 0 : node * NUMBERS_PER_NODE;
+}
 
 static uint32_t alert_number(uint32_t id) {
     // from an Agent that went on with the numbers of the alerts of alerts.d
@@ -722,7 +727,7 @@ static void write_loaded_entry(void *context __maybe_unused, const netdata_healt
 void health_trace_loaded(RRDHOST *host) {
     size_t node = node_number(host);
     // after a restart it goes on where its log ends
-    netdata_health_test_set_numbers(host->health_engine, FIRST_ID + node * NUMBERS_PER_NODE, NUMBERS_PER_NODE);
+    netdata_health_test_set_numbers(host->health_engine, FIRST_ID + first_number(node), NUMBERS_PER_NODE);
 
     out_begin("begin");
     out_node(node);
@@ -812,7 +817,7 @@ static void write_changed_states_of(size_t node) {
 
     RRDCALC *rc;
     foreach_rrdcalc_in_rrdhost_read(tn->host, rc) {
-        size_t n = alert_number(rc->id) - node * NUMBERS_PER_NODE;
+        size_t n = alert_number(rc->id) - first_number(node);
 
         if(n >= tn->alerts) {
             size_t alerts = MAX(n + 1, tn->alerts * 2);
@@ -2005,6 +2010,7 @@ int health_trace_run(void) {
     trace.decides_scans = metasync && strcmp(metasync, "steps") == 0;
     bool restart = member_int(trace.start, "restart", 0);
     bool pause = member_int(trace.start, "pause", 0);
+    trace.has_same_numbers = member_int(trace.start, "same_numbers", 0);
     json_object_put(trace.start);
 
     if(is_file) {

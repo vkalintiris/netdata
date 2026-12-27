@@ -35,8 +35,8 @@ class Case:
     """The runs of an Agent, one after the other in the same directory, and its files. stores: the arguments to store when there are very many messages,
     and then nothing else is stored."""
 
-    def __init__(self, *runs, alerts="", rules=None, conf="", script=RECORDER, files=None, stores=()):
-        self.stores = stores
+    def __init__(self, *runs, alerts="", rules=None, conf="", script=RECORDER, files=None, stores=(), start=None):
+        self.stores, self.start = stores, start or {}
         self.runs, self.alerts, self.conf = runs, {"a.conf": alerts} if alerts else {}, conf
         self.rules = {"a.yaml": json.dumps({"groups": [{"name": "all", "interval": "1s", "rules": rules}]}, ensure_ascii=False).replace("\x7f", "\\x7f")} if rules else {}
         self.files = {"tell": script, **(files or {})}
@@ -62,7 +62,7 @@ def left(program, root, engine, case, kinds=KINDS, first=0):
     for number, steps in enumerate(case.runs, first):
         for told_before in root.glob("tell.*"):
             told_before.unlink()
-        start = {"do": "start", "save": True, "at": START + 100_000 * number, "labels": {"role": "parent"}, **({"restart": True} if number else {})}
+        start = {"do": "start", "save": True, "at": START + 100_000 * number, "labels": {"role": "parent"}, **({"restart": True} if number else {}), **case.start}
         # the path of the script is relative, or it would be another text in each run; but an Agent whose directories exist goes into one of them
         script = f"{root}/tell" if number else "./tell"
         conf = f"\n[registry]\n    registry hostname = parent\n[health]\n    postpone alarms during hibernation for = 0\n    script to execute on alarm = {script}\n{case.conf}\n"
@@ -419,7 +419,7 @@ printf '%s\\000' "$@" "$0" > ./tell.$$
 [ "$9" != CLEAR ] || exit 0
 note() { echo "$1 $(date +%s.%N)" >> "./time.$$"; }
 goes_on() { until=$(($(date +%s%N) + $1 * 1000000)); while [ "$(date +%s%N)" -lt $until ]; do sleep 0.1; note runs; done; }
-echo "is $7" >> "./time.$$"
+printf 'name %s\nnode %s\nstatus %s\n' "$7" "$2" "$9" >> "./time.$$"
 note starts
 case "$7" in
     deaf*) trap '' TERM; goes_on 12000 ;;
@@ -440,7 +440,7 @@ class Script:
         self.name, self.starts, self.runs, self.told, self.ends, self.child = "", 0, 0, None, None, None
         for line in text.splitlines():
             what, value = line.split(" ", 1)
-            setattr(self, {"is": "name"}.get(what, what), value if what == "is" else float(value))
+            setattr(self, what, value if what in ("name", "node", "status") else float(value))
 
 
 def texts(root):
@@ -588,6 +588,44 @@ def test_reminders_go_with_others(timed):
     late = "".join(alert(name, "calc: $value", "every: 1s", "warn: $this > 1000") for name in ("short_other_1", "short_other_2"))
     repeat = "".join(alert(name, "calc: $value", "every: 1s", "warn: $this > 5", "repeat: warning 3s") for name in ("short_reminded_1", "short_reminded_2"))
     timed(Case([chart(), run(10, a=100), run(2, a=100), run(2, a=100000)], alerts=late + repeat, script=TIMED), then, is_new=True)
+
+
+def test_one_after_the_other(timed):
+    """The messages of one alert do not overtake each other. The alert of the same number on another node does not wait for them."""
+    def then(root):
+        s = sorted(map(Script, texts(root)), key=lambda one: one.starts)
+        assert sorted((one.node, one.status) for one in s) == [(node, status) for node in ("child", "parent") for status in ("CRITICAL", "WARNING")]
+        for node in ("child", "parent"):
+            first, second = [one for one in s if one.node == node]  # in the order of their starts
+            assert (first.status, second.status) == ("WARNING", "CRITICAL") and first.ends <= second.starts
+        assert together(s[:2]) == 2 and len({call["alert"] for call in calls(root)}) == 1
+
+    values = [{"a": value, "child__a": value} for value in (1, 100, 1000)]
+    timed(Case([chart(), {"do": "node", "node": "child", "labels": {}}, chart(node="child"), run(9, **values[0]), run(1, real=True, **values[1]), run(8, real=True, **values[2])],
+               alerts=olds("slow"), script=TIMED, start={"same_numbers": True}), then, is_new=True)
+
+
+def test_most_at_once(timed):
+    """64 scripts of health.d run at once. The others wait, the first one first."""
+    def then(root):
+        s = sorted(map(Script, texts(root)), key=lambda one: one.starts)
+        order = [one.name for one in s]
+        assert len(s) == 132 and together(s) == 64
+        assert set(order[:64]) == set(names[68:]) and min(map(order.index, names[:4])) > 100
+        assert killed(root) == []
+
+    names = [f"slow_{number}" for number in range(132)]
+    timed(Case([chart(), run(9, a=1), run(20, real=True, a=100)], alerts=olds(*names), script=TIMED), then, is_new=True)
+
+
+def test_reminders_do_not_pile_up(timed):
+    """No reminder goes while the message before is on its way, so the end of the alert does not wait for old reminders."""
+    def then(root):
+        told = [status for _, _, status in started(root)]
+        assert told in (["WARNING"] * number + ["CLEAR"] for number in (2, 3))
+
+    slow = alert("slow", "calc: $value", "every: 1s", "warn: $this > 5", "repeat: warning 1s")
+    timed(Case([chart(), run(9, a=1), run(6, real=True, a=100), run(5, real=True, a=1)], alerts=slow, script=TIMED), then, is_new=True)
 
 
 @pytest.mark.rules
