@@ -57,22 +57,27 @@ void health_rust_detach_all(RRDHOST *host) {
     netdata_health_detach_all(host->health_engine, host, false);
 }
 
-bool health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa, struct health_alert_status_counts *counts) {
-    netdata_health_outcome_t outcome = netdata_health_pass(host->health_engine, host, now, owa);
-    if(!outcome.is_complete)
-        return false;
+void health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
+    time_t next = netdata_health_pass(host->health_engine, host, now, owa);
+    if(next && *next_run > next)
+        *next_run = next;
+}
 
-    if(outcome.next && *next_run > outcome.next)
-        *next_run = outcome.next;
+void nd_health_show_counts(RRDHOST *host, const netdata_health_counts_t *counts) {
+    struct health_alert_status_counts *shown = &host->health.alert_status_snapshot.counts;
+    uint64_t *generation = &host->health.alert_status_snapshot.generation;
 
-    *counts = (struct health_alert_status_counts){
-        .clear = outcome.clear,
-        .warning = outcome.warning,
-        .critical = outcome.critical,
-        .undefined = outcome.undefined,
-        .uninitialized = outcome.uninitialized,
-    };
-    return true;
+    // odd while the counts change, see rrdhost_alert_status_snapshot_read(). Only the health thread writes
+    uint64_t changing = __atomic_add_fetch(generation, 1, __ATOMIC_ACQ_REL);
+
+    __atomic_store_n(&shown->clear, counts->clear, __ATOMIC_RELAXED);
+    __atomic_store_n(&shown->warning, counts->warning, __ATOMIC_RELAXED);
+    __atomic_store_n(&shown->critical, counts->critical, __ATOMIC_RELAXED);
+    __atomic_store_n(&shown->undefined, counts->undefined, __ATOMIC_RELAXED);
+    __atomic_store_n(&shown->uninitialized, counts->uninitialized, __ATOMIC_RELAXED);
+
+    __atomic_store_n(&host->health.alert_status_snapshot.valid, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(generation, changing + 1, __ATOMIC_RELEASE);
 }
 
 static void add_meaning(void *context, const netdata_health_meaning_t *meaning) {

@@ -244,7 +244,7 @@ impl Host {
         host: *mut c::RRDHOST,
         now: i64,
         scratch: *mut c_void,
-    ) -> c::Outcome {
+    ) -> Option<i64> {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::in_pass(host, &self.log, scratch) };
         // SAFETY: the same.
@@ -252,17 +252,14 @@ impl Host {
         let evaluated = self.evaluate(now, &mut agent);
         agent.save();
 
-        let mut outcome = c::Outcome::default();
-        if let Some((pass, evaluated)) = evaluated {
-            outcome = evaluated;
-            if !pass.notify(&mut Letters {
-                agent: &agent,
-                host: self,
-            }) {
-                lock(&self.state).engine.keep(&pass);
-            }
+        let pass = evaluated?;
+        if !pass.notify(&mut Letters {
+            agent: &agent,
+            host: self,
+        }) {
+            lock(&self.state).engine.keep(&pass);
         }
-        outcome
+        pass.next
     }
 
     /// Whether the alert is still there. As in C, it can go between this answer and the script.
@@ -270,33 +267,30 @@ impl Host {
         lock(&self.state).engine.has_reminded(reminder)
     }
 
-    fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<(Pass, c::Outcome)> {
+    fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<Pass> {
         let silencers = silencers::in_use();
         let mut state = lock(&self.state);
         state.engine.silencers = silencers;
         let pass = state.engine.run(now, agent)?;
         // Under the lock: otherwise the entry of an alert that goes meanwhile could be gone from the log.
         agent.keep(&pass.entries().collect::<Vec<u32>>());
-        let mut outcome = count(&state.engine);
-        outcome.next = pass.next.unwrap_or(0);
-        Some((pass, outcome))
+        // before the messages: who gets one and looks has to find the alert
+        agent.show_counts(&count(&state.engine));
+        Some(pass)
     }
 }
 
-fn count(engine: &Engine) -> c::Outcome {
-    let mut outcome = c::Outcome {
-        is_complete: true,
-        ..c::Outcome::default()
-    };
+fn count(engine: &Engine) -> c::Counts {
+    let mut counts = c::Counts::default();
     for alert in engine.alerts() {
         match alert.status {
             Status::Removed => {}
-            Status::Undefined => outcome.undefined += 1,
-            Status::Uninitialized => outcome.uninitialized += 1,
-            Status::Clear => outcome.clear += 1,
-            Status::Warning => outcome.warning += 1,
-            Status::Critical => outcome.critical += 1,
+            Status::Undefined => counts.undefined += 1,
+            Status::Uninitialized => counts.uninitialized += 1,
+            Status::Clear => counts.clear += 1,
+            Status::Warning => counts.warning += 1,
+            Status::Critical => counts.critical += 1,
         }
     }
-    outcome
+    counts
 }

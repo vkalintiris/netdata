@@ -9,8 +9,6 @@
 // statuses, and what is sent. The RRDCALC of an alert is what everybody else reads. The rules for the locks are in
 // src/crates/netdata-health/src/interface.rs.
 
-struct health_alert_status_counts;
-
 // The engine of a host exists from the first open to the free, Between a close and the next open the
 // host gets no alerts.
 void health_rust_open(RRDHOST *host);
@@ -23,9 +21,9 @@ void health_rust_detach_chart(RRDSET *st);
 void health_rust_detach_name(RRDHOST *host, STRING *name);
 void health_rust_detach_all(RRDHOST *host);
 
-// Evaluates the alerts of a host and sends the notifications that are due. Returns false if it did not look at all alerts; then
-// counts is not written.
-bool health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa, struct health_alert_status_counts *counts);
+// Evaluates the alerts of a host and sends the notifications that are due. Makes next_run earlier if one is
+// due before it.
+void health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa);
 
 // Writes as JSON what a name would stand for in the expressions of an alert on this chart, for /api/v1/variable.
 void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb);

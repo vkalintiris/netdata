@@ -112,6 +112,11 @@ impl<'a> Agent<'a> {
             .extend(found.map(|entry| (entry.event.number, entry)));
     }
 
+    pub(crate) fn show_counts(&self, counts: &c::Counts) {
+        // SAFETY: the host and the counts are valid.
+        unsafe { c::nd_health_show_counts(self.host, counts) }
+    }
+
     /// Saves the events of the pass.
     pub(crate) fn save(&mut self) {
         for added in std::mem::take(&mut self.added) {

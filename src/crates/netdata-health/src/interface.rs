@@ -195,15 +195,10 @@ pub enum Taken {
     Unknown,
 }
 
-/// What came out of a pass.
+/// How many alerts of a host have each status.
 #[repr(C)]
 #[derive(Default)]
-pub struct Outcome {
-    /// When the next alert is due, 0 if none is.
-    pub next: i64,
-    /// All alerts were looked at. Without it, the numbers below say nothing.
-    pub is_complete: bool,
-    /// How many alerts have each status.
+pub struct Counts {
     pub clear: u32,
     pub warning: u32,
     pub critical: u32,
@@ -575,6 +570,9 @@ unsafe extern "C" {
 
     /// Returns false once a pass has to end: the Agent stops, or the host is not collected any more.
     pub fn nd_health_goes_on(host: *mut RRDHOST) -> bool;
+
+    /// Shows the numbers of a pass. A reader that looks for a status leaves out a host that has no such alert.
+    pub fn nd_health_show_counts(host: *mut RRDHOST, counts: *const Counts);
 
     /// Whether the host cannot go away while this thread works on it. If it can, only the lock of its engine keeps it.
     pub fn nd_health_host_stays(host: *mut RRDHOST) -> bool;
@@ -1175,7 +1173,7 @@ pub unsafe extern "C" fn netdata_health_detach_all(
 }
 
 /// Evaluates the alerts that are due, saves their events and sends the messages that are due. `scratch` is passed on to
-/// `nd_health_query`.
+/// `nd_health_query`. Returns when the next alert is due, 0 if none is.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The host cannot go away during the call. Only one thread runs passes.
@@ -1185,9 +1183,9 @@ pub unsafe extern "C" fn netdata_health_pass(
     host: *mut RRDHOST,
     now: i64,
     scratch: *mut c_void,
-) -> Outcome {
+) -> i64 {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.pass(host, now, scratch) }
+    unsafe { (*engine).host.pass(host, now, scratch) }.unwrap_or(0)
 }
 
 /// Tells what a name would stand for in the expressions of a new alert of a chart: calls the visitor once, or never if the name

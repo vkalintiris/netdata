@@ -19,31 +19,6 @@ void rrdhost_set_health_evloop_iteration(RRDHOST *host) {
                      health_evloop_current_iteration(), __ATOMIC_RELAXED);
 }
 
-static inline uint64_t health_alert_status_snapshot_begin_update(RRDHOST *host) {
-    // Make generation odd (writer in progress) so readers can safely retry/fallback.
-    uint64_t generation = __atomic_add_fetch(&host->health.alert_status_snapshot.generation, 1, __ATOMIC_ACQ_REL);
-    if(!(generation & 1))
-        generation = __atomic_add_fetch(&host->health.alert_status_snapshot.generation, 1, __ATOMIC_ACQ_REL);
-
-    __atomic_store_n(&host->health.alert_status_snapshot.valid, 0, __ATOMIC_RELEASE);
-    return generation;
-}
-
-static inline void health_alert_status_snapshot_finish_update(
-    RRDHOST *host,
-    const struct health_alert_status_counts *counts,
-    uint64_t odd_generation) {
-
-    __atomic_store_n(&host->health.alert_status_snapshot.counts.clear, counts->clear, __ATOMIC_RELAXED);
-    __atomic_store_n(&host->health.alert_status_snapshot.counts.warning, counts->warning, __ATOMIC_RELAXED);
-    __atomic_store_n(&host->health.alert_status_snapshot.counts.critical, counts->critical, __ATOMIC_RELAXED);
-    __atomic_store_n(&host->health.alert_status_snapshot.counts.undefined, counts->undefined, __ATOMIC_RELAXED);
-    __atomic_store_n(&host->health.alert_status_snapshot.counts.uninitialized, counts->uninitialized, __ATOMIC_RELAXED);
-
-    __atomic_store_n(&host->health.alert_status_snapshot.valid, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&host->health.alert_status_snapshot.generation, odd_generation + 1, __ATOMIC_RELEASE);
-}
-
 // ----------------------------------------------------------------------------
 // health main thread and friends
 
@@ -265,11 +240,7 @@ static bool health_prepare_host(RRDHOST *host, bool apply_hibernation_delay, tim
 static bool health_evaluate_and_notify(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
     worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
 
-    struct health_alert_status_counts status_counts = { 0 };
-    if(likely(health_rust_pass(host, now, next_run, owa, &status_counts))) {
-        uint64_t snapshot_generation = health_alert_status_snapshot_begin_update(host);
-        health_alert_status_snapshot_finish_update(host, &status_counts, snapshot_generation);
-    }
+    health_rust_pass(host, now, next_run, owa);
 
     if(unlikely(!service_running(SERVICE_HEALTH) || !rrdhost_should_run_health(host)))
         return false;
