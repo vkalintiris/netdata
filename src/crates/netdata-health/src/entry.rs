@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 
+use netdata_health_engine::answers::v1::Printed;
 use netdata_health_engine::configuration::{Alert, Configuration, Identified};
 use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
 use netdata_health_engine::pattern::Pattern;
@@ -55,6 +56,8 @@ impl RuleSet {
 /// A rule, and what C needs of it: the same for all its alerts.
 pub(crate) struct Config {
     pub(crate) rule: Arc<Identified>,
+    /// For the API.
+    pub(crate) printed: Printed,
     of_c: *mut c::RRD_ALERT_CONFIG,
 }
 
@@ -64,6 +67,7 @@ impl Config {
         let new = |definition: &_| unsafe { c::nd_health_config_new(definition) };
         Self {
             rule: rule.clone(),
+            printed: Printed::of(&rule.definition.rule),
             of_c: c::Definition::with(rule, new),
         }
     }

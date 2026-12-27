@@ -34,6 +34,8 @@ macro_rules! not_of_alerts_d {
     };
 }
 
+pub(crate) use not_of_alerts_d;
+
 const UPDATE: Statement = Statement::often(
     "UPDATE health_log_detail SET updated_by_id = @updated_by, flags = @flags, exec_run_timestamp = @exec_time, \
      exec_code = @exec_code WHERE unique_id = @unique_id AND alarm_id = @alarm_id AND transition_id = @transaction",
@@ -186,7 +188,7 @@ static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 /// could insert it. There is one connection, which runs one statement at a time, so this costs nothing.
 static SAVING: Mutex<()> = Mutex::new(());
 
-fn problem(host_name: &[u8], what: &str) {
+pub(crate) fn problem(host_name: &[u8], what: &str) {
     let parts = [
         b"HEALTH [",
         host_name,

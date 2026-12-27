@@ -1,0 +1,472 @@
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000011,
+    "status":true,
+    "now":1700000003,
+    "alarms":{
+        "test.a.good":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"good",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"35 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value * 5",
+            "calc_parsed":"(${value} * 5)",
+            "warn":"$this > 10",
+            "warn_parsed":"(${this} > 10)",
+            "crit":"$this > 10 * 10",
+            "crit_parsed":"(${this} > (10 * 10))",
+            "green":null,
+            "red":null,
+            "value":35
+        },
+        "test.a.bad":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"bad",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=11,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "warn":"$value > 5",
+            "warn_parsed":"(${value} > 5)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.worse":{
+            "id":1000000002,
+            "config_hash_id":"id2",
+            "name":"worse",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=21,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNDEFINED",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"7 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "green":null,
+            "red":null,
+            "value":7
+        }
+    }
+}
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000011,
+    "status":true,
+    "now":1700000003,
+    "alarms":{
+        "test.a.good":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"good",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"35 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value * 5",
+            "calc_parsed":"(${value} * 5)",
+            "warn":"$this > 10",
+            "warn_parsed":"(${this} > 10)",
+            "crit":"$this > 10 * 10",
+            "crit_parsed":"(${this} > (10 * 10))",
+            "green":null,
+            "red":null,
+            "value":35
+        },
+        "test.a.bad":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"bad",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=11,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "warn":"$value > 5",
+            "warn_parsed":"(${value} > 5)",
+            "green":null,
+            "red":null,
+            "value":null
+        }
+    }
+}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.good":{
+            "id":1000000000,
+            "value":35,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.a.bad":{
+            "id":1000000001,
+            "value":null,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.a.worse":{
+            "id":1000000002,
+            "value":7,
+            "last_updated":1700000003,
+            "status":"UNDEFINED"
+        }
+    }
+}
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.good":{
+            "id":1000000000,
+            "value":35,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.a.bad":{
+            "id":1000000001,
+            "value":null,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="7"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="107"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_GOOD_VALUE="35"      # units
+NETDATA_ALARM_TEST_A_GOOD_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_BAD_VALUE=""      # units
+NETDATA_ALARM_TEST_A_BAD_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_WORSE_VALUE="7"      # units
+NETDATA_ALARM_TEST_A_WORSE_STATUS="UNDEFINED"
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id3",
+    "hosts-available":1,
+    "mirrored_hosts":["unittest"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id3",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":1,
+        "warning":2,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[2]
+== 0 /api/v3/alerts?options=summary,values,instances 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id3",
+            "nm":"unittest",
+            "ni":0
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0],
+            "nm":"good",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":1,
+            "ni":[0],
+            "nm":"bad",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":2,
+            "ni":[0],
+            "nm":"worse",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        }],
+    "alerts_by_type":[],
+    "alerts_by_component":[],
+    "alerts_by_classification":[],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":2,
+            "cl":0,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":3
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "cr":0,
+            "wr":2,
+            "cl":0,
+            "er":0,
+            "running":3,
+            "running_silent":0
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"good",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id4",
+            "tr_v":35,
+            "tr_t":1700000002,
+            "cfg":"id0",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":35,
+            "t":1700000003
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"bad",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id5",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id1",
+            "src":"line=11,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000003
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"worse",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNDEFINED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id6",
+            "tr_v":7,
+            "tr_t":1700000002,
+            "cfg":"id2",
+            "src":"line=21,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":7,
+            "t":1700000003
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v1/alarm_count?context= 200 application/json no_cache=1
+[2]
+== 0 /api/v1/alarm_count?context=, 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?context=,|, 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?context=test.contex 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?context=test.context 200 application/json no_cache=1
+[2]
+== 0 /api/v1/alarm_count?context=test.context. 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?context=,test.context 200 application/json no_cache=1
+[2]

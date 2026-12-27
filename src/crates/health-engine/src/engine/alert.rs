@@ -65,7 +65,7 @@ impl Flags {
     /// The last event was a repetition, or a change to CLEAR. Nothing depends on it.
     pub(super) const REPEATED: Self = Self(1 << 9);
 
-    pub(super) fn has(self, flag: Self) -> bool {
+    pub(crate) fn has(self, flag: Self) -> bool {
         self.0 & flag.0 != 0
     }
 

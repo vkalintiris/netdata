@@ -98,8 +98,8 @@ impl Definition {
     fn value(&self, json: &mut Json) {
         json.open("value", b'{');
         json.open("database_lookup", b'{');
-        json.integer("after", self.rule.after.into());
-        json.integer("before", self.rule.before.into());
+        json.integer("after", self.rule.after);
+        json.integer("before", self.rule.before);
         json.text("time_group", self.lookup.group.name());
         json.text("time_group_condition", self.lookup.comparison.name());
         json.number("time_group_value", self.lookup.operand);
@@ -113,7 +113,7 @@ impl Definition {
         json.close(b'}');
         json.text("calculation", source(&self.rule.calculation));
         json.text("units", &self.units);
-        json.integer("update_every", self.rule.every.into());
+        json.integer("update_every", self.rule.every);
         json.close(b'}');
     }
 
@@ -129,19 +129,15 @@ impl Definition {
         json.text("execute", &self.exec);
         json.text("recipient", &self.recipient);
         json.open("delay", b'{');
-        json.integer("up", self.rule.delay.up.into());
-        json.integer("down", self.rule.delay.down.into());
-        json.integer("max", self.rule.delay.max.into());
+        json.integer("up", self.rule.delay.up);
+        json.integer("down", self.rule.delay.down);
+        json.integer("max", self.rule.delay.max);
         json.number("multiplier", self.rule.delay.multiplier.into());
         json.close(b'}');
         json.open("repeat", b'{');
         let repeat = self.rule.repeat;
         let seconds = |seconds: u32| {
-            if self.custom_repeat {
-                seconds.into()
-            } else {
-                0
-            }
+            if self.custom_repeat { seconds } else { 0 }
         };
         json.boolean("enabled", self.custom_repeat);
         json.integer("warning", seconds(repeat.warning));

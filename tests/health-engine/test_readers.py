@@ -466,7 +466,18 @@ groups:
     return [steps], [ONE, TWO], "    postpone alarms during hibernation for = 0\n", {"a.yaml": text}
 
 
-CASES = [statuses, charts, held, nodes, connections, without_health, all_off, rules, names, filters, same_name, same_number, told,
+def texts(root):
+    """`$green` and `$red` are numbers in an expression, also where they begin a longer name: such a text is no expression any more. And
+    contexts that are only a part of one, or none."""
+    lines = "every: 1s", "green: 5", "red: 10"
+    rules = [alert("good", "calc: $value * $green", "warn: $this > ${red}", "crit: $this > $red * 10", *lines),
+             alert("bad", "calc: $value + $green + $greenest", "warn: $value > $green", "crit: $this > $red + $reddest", *lines),
+             alert("worse", "calc: $value", "warn: $greenest > $green", *lines)]
+    counted = [count(None, f"context={context}") for context in ("", ",", ",|,", "test.contex", "test.context", "test.context.", ",test.context")]
+    return [[chart(), values(3, a=70), *alarms(), alerts(), *counted]], rules
+
+
+CASES = [statuses, charts, held, nodes, connections, without_health, all_off, rules, names, texts, filters, same_name, same_number, told,
          pytest.param(beside, marks=pytest.mark.rules)]
 
 
@@ -514,6 +525,7 @@ def question(draw):
     return draw.choice([
         *alarms(node), *NODES, VERSIONS, count(node, f"status={status}"), count(node, f"context={context}"),
         count(node, f"status={status}&context={context},test.net"),
+        count(node, "context=,"), count(node, f"context={context[:-1]}"),
         *(get(f"{host}/api/v1/{path}", f"chart={id}") for path in ("chart", "alarm_variables")),
         get(f"{host}/api/v1/badge.svg", f"chart={id}&alarm={name}&refresh=auto"),
         get(f"{host}/api/v1/charts"), alerts(v3), alerts(f"{v3}&alert={name}"), alerts(f"{v3}&status={status.lower()}"),

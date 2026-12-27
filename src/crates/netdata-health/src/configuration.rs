@@ -419,16 +419,8 @@ impl c::Definition {
             recipient,
             custom_repeat,
         } = &from.definition;
-        let sources = [&rule.calculation, &rule.warning, &rule.critical]
-            .map(|expression| expression.as_ref().map_or(&b""[..], Expression::source));
-        let printed = sources.map(|source| {
-            let parsed = Expression::parse_and_print(source);
-            parsed.map(|(_, printed)| printed).unwrap_or_default()
-        });
-        let formula = |index: usize| c::Formula {
-            source: Bytes::of(sources[index]),
-            printed: Bytes::of(&printed[index]),
-        };
+        let [calculation, warning, critical] = [&rule.calculation, &rule.warning, &rule.critical]
+            .map(|expression| Bytes::of(expression.as_ref().map_or(b"", Expression::source)));
         call(&Self {
             hash: from.hash,
             name: Bytes::of(&rule.name),
@@ -456,9 +448,9 @@ impl c::Definition {
             operand: lookup.operand,
             condition: Bytes::of(&lookup.condition),
             options: lookup.options.0,
-            calculation: formula(0),
-            warning: formula(1),
-            critical: formula(2),
+            calculation,
+            warning,
+            critical,
             no_clear_notification: rule.no_clear_notification,
             delay_up: rule.delay.up,
             delay_down: rule.delay.down,

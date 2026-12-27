@@ -184,9 +184,10 @@ impl Row<'_> {
         }
     }
 
+    /// Bytes are a text too, as SQLite gives them to C.
     pub(crate) fn text(&self, column: usize) -> &[u8] {
         let cell = &self.0[column];
-        if !matches!(cell.kind, CellKind::Text) {
+        if !matches!(cell.kind, CellKind::Text | CellKind::Bytes) {
             return &[];
         }
         // SAFETY: the text is valid as long as the row.

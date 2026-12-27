@@ -6,11 +6,6 @@
 #include "../web/api/queries/rrdr.h"
 
 typedef enum __attribute__((packed)) {
-    ALERT_ACTION_OPTION_NONE = 0,
-    ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION = (1 << 0),
-} ALERT_ACTION_OPTIONS;
-
-typedef enum __attribute__((packed)) {
     ALERT_LOOKUP_DATA_SOURCE_SAMPLES = 0,
     ALERT_LOOKUP_DATA_SOURCE_PERCENTAGES,
     ALERT_LOOKUP_DATA_SOURCE_ANOMALIES,
@@ -39,20 +34,13 @@ typedef enum __attribute__((packed)) {
 ALERT_LOOKUP_TIME_GROUP_CONDITION alerts_group_condition2id(const char *source);
 const char *alerts_group_conditions_id2txt(ALERT_LOOKUP_TIME_GROUP_CONDITION source);
 
-// Both NULL if there is none.
-struct rrd_alert_expression {
-    STRING *source;
-    STRING *printed;                // with all its parentheses
-};
-
 // What C needs of a rule: for the query, and for the API.
 struct rrd_alert_config {
     nd_uuid_t hash_id;
 
     STRING *name;                   // the name of this alarm
 
-    STRING *exec;                   // the command to execute when this alarm switches state
-    STRING *recipient;              // the recipient of the alarm (the first parameter to exec)
+    STRING *recipient;              // the recipient of the alarm
 
     STRING *classification;         // the class that this alarm belongs
     STRING *component;              // the component that this alarm refers to
@@ -63,8 +51,6 @@ struct rrd_alert_config {
     STRING *info;                   // a description of the alarm
 
     int update_every;               // update frequency for the alarm
-
-    ALERT_ACTION_OPTIONS alert_action_options;
 
     // ------------------------------------------------------------------------
     // database lookup settings
@@ -77,28 +63,6 @@ struct rrd_alert_config {
     int before;                     // ending point in time-series
     int after;                      // starting point in time-series
     RRDR_OPTIONS options;           // configuration options
-
-    // ------------------------------------------------------------------------
-    // expressions related to the alarm
-
-    struct rrd_alert_expression calculation;   // expression to calculate the value of the alarm
-    struct rrd_alert_expression warning;       // expression to check the warning condition
-    struct rrd_alert_expression critical;      // expression to check the critical condition
-
-    // ------------------------------------------------------------------------
-    // notification delay settings
-
-    int delay_up_duration;         // duration to delay notifications when alarm raises
-    int delay_down_duration;       // duration to delay notifications when alarm lowers
-    int delay_max_duration;        // the absolute max delay to apply to this alarm
-    float delay_multiplier;        // multiplier for all delays when alarms switch status
-    // while now < delay_up_to
-
-    // ------------------------------------------------------------------------
-    // notification repeat settings
-
-    uint32_t warn_repeat_every;    // interval between repeating warning notifications
-    uint32_t crit_repeat_every;    // interval between repeating critical notifications
 };
 typedef struct rrd_alert_config RRD_ALERT_CONFIG;
 

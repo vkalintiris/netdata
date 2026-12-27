@@ -266,6 +266,29 @@ def odd_rows(root):
     return [[*steps, *asked]], [ONE], "    in memory max health log entries = 1000\n"
 
 
+def odd_ids(root):
+    """Rules whose ids are no ids, and alerts of them. And one with the class that a filter has for a rule without one."""
+    wrong = b"", bytes(15), bytes(17), "x" * 17
+    rows = [step for number, id in enumerate(wrong, 1) for step in (insert("alert_hash", {"hash_id": id, "class": "wrong"}), *made(number, number, config_hash_id=id))]
+    asked = [log(), *(history(f"{OF_MADE}&options={options}") for options in ("minify", "minify,config")), history(f"transition={id_of(1)}&options=minify")]
+    for number, name in ((0xc0, "Errors"), (0xc1, "unknown"), (0xc2, None)):
+        rows += [made_definition(number, **{"class": name}), *made(number, number, config_hash_id=bytes_of(number))]
+    return [[*WITH_ROWS, *rows, *asked]], [ONE]
+
+
+def timezones(root):
+    """The log of a node whose timezone changes."""
+    zones = ("America/St_Johns", "NST", -12600), ("Asia/Kathmandu", "+0545", 20700)
+    asked = [one for name, short, offset in zones for one in ({"do": "timezone", "name": name, "short": short, "offset": offset}, log())]
+    return [[chart(), values(3, a=1000), *asked]], [ONE]
+
+
+def copies(root):
+    """The tables of the alerts of health.d also have alerts of alerts.d, for Netdata Cloud. A build without alerts.d would show them."""
+    asked = [log(), log("chart=test.made"), history(f"{OF_MADE}&options=minify"), history(f"transition={id_of(1)}&options=minify")]
+    return [[*WITH_ROWS, made_definition(0xc0), *made(1, 1, kind=1), *made(2, 2), *asked]], [ONE]
+
+
 def odd_rows_of_rules(root):
     """The same for the log of alerts.d."""
     stream_conf(root)
@@ -600,9 +623,10 @@ def make_old(root):
     return []
 
 
-RULES_NEEDED = forms, kinds, odd_rows_of_rules, same_time, pages, facets, definitions, tools, who_asks
+RULES_NEEDED = forms, kinds, copies, odd_rows_of_rules, same_time, pages, facets, definitions, tools, who_asks
 CASES = [pytest.param(case, marks=pytest.mark.rules) if case in RULES_NEEDED else case for case in (
-    forms, kinds, gaps, odd_rows, odd_rows_of_rules, same_time, pages, facets, node_goes, definitions, names, tools, who_asks, health_is_off, many, older)]
+    forms, kinds, gaps, odd_rows, odd_ids, timezones, copies, odd_rows_of_rules, same_time, pages, facets, node_goes, definitions, names, tools, who_asks, health_is_off,
+    many, older)]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)

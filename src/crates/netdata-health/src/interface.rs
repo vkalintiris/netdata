@@ -28,8 +28,9 @@
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::life::Changes;
 use crate::log::NodeLog;
-use crate::{cloud, configuration, entry, log, messages, round, settings, shown, silencers};
-use netdata_health_engine::message::edit_command;
+use crate::{
+    answers, cloud, configuration, entry, log, messages, round, settings, shown, silencers,
+};
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{CStr, c_char, c_void};
 
@@ -150,14 +151,6 @@ pub struct Settings {
     pub log_entries: u32,
 }
 
-/// An expression of a rule. Both are empty if the rule has none.
-#[repr(C)]
-pub struct Formula {
-    pub source: Bytes,
-    /// With all its parentheses. Empty too if a number of `green` or `red` has broken the expression.
-    pub printed: Bytes,
-}
-
 /// A rule of a file or of the dashboard. A text that is not given is empty.
 #[repr(C)]
 pub struct Definition {
@@ -196,9 +189,9 @@ pub struct Definition {
     pub condition: Bytes,
     /// The bits of `RRDR_OPTIONS`.
     pub options: u64,
-    pub calculation: Formula,
-    pub warning: Formula,
-    pub critical: Formula,
+    pub calculation: Bytes,
+    pub warning: Bytes,
+    pub critical: Bytes,
     /// No message when the alert is clear again.
     pub no_clear_notification: bool,
     pub delay_up: i32,
@@ -337,7 +330,8 @@ pub enum CellKind {
     Bytes,
 }
 
-/// A value of the database. What its kind does not say is 0 or empty.
+/// A value of the database. What its kind does not say is 0 or empty, but a text or bytes from the database have the number that they
+/// begin with, too.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -860,6 +854,9 @@ unsafe extern "C" {
     );
 
     pub fn nd_health_chart_state(chart: *mut RRDSET) -> ChartState;
+
+    /// Whether a chart was collected and is not obsolete, and, with a context, whether it has that one.
+    pub fn nd_health_is_active(chart: *mut RRDSET, context: Bytes) -> bool;
 
     /// Writes the times of the first and of the last sample in the database.
     pub fn nd_health_chart_stored(chart: *mut RRDSET, first: *mut i64, last: *mut i64);
@@ -1467,14 +1464,89 @@ pub extern "C" fn netdata_health_save_waiting(is_dropped: bool) -> usize {
     log::save_waiting(is_dropped)
 }
 
-/// The number of the last entry of the log, 0 if there is none. `engine` is null for a host that never had alerts.
+/// Calls `call` with a host and what Rust has of it: nothing, if it never had alerts.
+///
+/// # Safety
+/// The arguments follow the rules of this file.
+unsafe fn with_host<T>(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    call: impl FnOnce(entry::Pinned<'_>) -> T,
+) -> T {
+    // SAFETY: the caller promises it.
+    unsafe {
+        match engine.as_ref() {
+            Some(engine) => call(entry::Pinned::new(host, &engine.host)),
+            None => call(entry::Pinned::new(host, &entry::Host::default())),
+        }
+    }
+}
+
+/// Gives the parts of `/api/v1/alarms` to the visitor, or those of `/api/v1/alarms_values`: the raised alerts of a host, or all.
+/// `engine` is null for a host that never had alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_last_entry(engine: *const Engine) -> u32 {
+pub unsafe extern "C" fn netdata_health_alarms(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    is_all: bool,
+    has_only_values: bool,
+    visit: TextVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller gave the visitor what it expects.
+    let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
-    unsafe { engine.as_ref() }.map_or(0, |engine| engine.host.log.last_number())
+    unsafe {
+        with_host(engine, host, |node| {
+            answers::alarms(node, is_all, has_only_values, &mut sink);
+        });
+    }
+}
+
+/// The number that `/api/v1/alarm_count` gives: how many alerts of a host have a status, or are raised, with
+/// `RRDCALC_STATUS_RAISED`. With `contexts`, which are words between `,`, `|` and spaces, only those of charts with one of them.
+/// `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_count_alarms(
+    engine: *const Engine,
+    status: i32,
+    contexts: Bytes,
+) -> usize {
+    // SAFETY: the caller follows the rules above.
+    let (engine, contexts) = unsafe { (engine.as_ref(), contexts.get()) };
+    engine.map_or(0, |engine| {
+        answers::count_alarms(&engine.host.alerts, status, contexts)
+    })
+}
+
+/// Gives the parts of `/api/v1/alarm_log` to the visitor: the entries of a host after a number, only those of a chart if there is one.
+/// Nothing if the database does not answer. `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_alarm_log(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    after: i64,
+    chart: Bytes,
+    visit: TextVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller gave the visitor what it expects.
+    let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
+    // SAFETY: the caller follows the rules above.
+    unsafe {
+        with_host(engine, host, |node| {
+            answers::alarm_log(node, after, chart.get(), &mut sink);
+        });
+    }
 }
 
 /// Deletes the entries of a host that are older than its retention. None if that is not known yet: `stream.conf` may keep those of
@@ -1530,25 +1602,6 @@ pub unsafe extern "C" fn netdata_health_test_with_engine(
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_wait_for_scripts() {
     messages::wait_for_all();
-}
-
-/// The command with which a user edits an alert, from its source.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_edit_command(
-    source: Bytes,
-    user_directory: Bytes,
-    registry_hostname: Bytes,
-    visit: TextVisitor,
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe {
-        let command = edit_command(source.get(), user_directory.get(), registry_hostname.get());
-        visit(context, Bytes::of(&command));
-    }
 }
 
 /// Whether the charts of the host can get alerts. `engine` is null for a host that never had alerts.

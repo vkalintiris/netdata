@@ -5,6 +5,7 @@
 //!
 //! With the feature `fixtures` there is also what only the tests use: the comparison with a trace of the engine, in Rust or in C.
 
+pub mod answers;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod check;
 pub mod cloud;

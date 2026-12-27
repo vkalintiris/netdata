@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v1_calls.h"
-#include "health/health-rust.h"
+#include "health/health_internals.h"
 
 static int web_client_api_request_v1_alarms_select(char *url) {
     int all = 0;
@@ -21,7 +21,7 @@ int api_v1_alarms(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
     w->response.data->content_type = CT_APPLICATION_JSON;
-    health_alarms2json(host, w->response.data, all);
+    netdata_health_alarms(host->health_engine, host, all, false, health_write_text, w->response.data);
     buffer_no_cacheable(w->response.data);
     return HTTP_RESP_OK;
 }
@@ -31,7 +31,7 @@ int api_v1_alarms_values(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
     w->response.data->content_type = CT_APPLICATION_JSON;
-    health_alarms_values2json(host, w->response.data, all);
+    netdata_health_alarms(host->health_engine, host, all, true, health_write_text, w->response.data);
     buffer_no_cacheable(w->response.data);
     return HTTP_RESP_OK;
 }
@@ -41,7 +41,6 @@ int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
     BUFFER *contexts = NULL;
 
     buffer_flush(w->response.data);
-    buffer_sprintf(w->response.data, "[");
 
     char *name, *value;
     while(web_api_query_next_param(&url, &name, &value)) {
@@ -62,9 +61,9 @@ int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
         }
     }
 
-    health_aggregate_alarms(host, w->response.data, contexts, status);
-
-    buffer_sprintf(w->response.data, "]\n");
+    size_t count = netdata_health_count_alarms(
+        host->health_engine, status, health_bytes_of(contexts ? buffer_tostring(contexts) : NULL));
+    buffer_sprintf(w->response.data, "[%zu]\n", count);
     w->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(w->response.data);
 
@@ -84,7 +83,8 @@ int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
     w->response.data->content_type = CT_APPLICATION_JSON;
-    sql_health_alarm_log2json(host, w->response.data, after, chart);
+    netdata_health_alarm_log(host->health_engine, host, after, health_bytes_of(chart), health_write_text, w->response.data);
+    buffer_no_cacheable(w->response.data);
     return HTTP_RESP_OK;
 }
 

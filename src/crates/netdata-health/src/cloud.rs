@@ -242,16 +242,16 @@ pub(crate) fn version(of: &Host) -> u64 {
 
 /// What the Agent knows of a node for Cloud, at one moment.
 #[derive(Default)]
-struct Known {
+pub(crate) struct Known {
     is_in_cloud: bool,
     is_loading: bool,
     is_archived: bool,
     /// The id that the node has there.
     id: Vec<u8>,
     claim: Vec<u8>,
-    name: Vec<u8>,
-    timezone: Vec<u8>,
-    utc_offset: i32,
+    pub(crate) name: Vec<u8>,
+    pub(crate) timezone: Vec<u8>,
+    pub(crate) utc_offset: i32,
 }
 
 unsafe extern "C" fn take_known(context: *mut c_void, node: *const c::CloudNode) {
@@ -272,7 +272,7 @@ unsafe extern "C" fn take_known(context: *mut c_void, node: *const c::CloudNode)
 }
 
 impl Known {
-    fn of(node: Pinned<'_>) -> Self {
+    pub(crate) fn of(node: Pinned<'_>) -> Self {
         // SAFETY: the host is valid.
         unsafe { Self::read(node.host()) }
     }

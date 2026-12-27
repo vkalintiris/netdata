@@ -499,13 +499,9 @@ void health_trace_definition(const netdata_health_definition_t *d, size_t line, 
     out_end();
 }
 
-static void add_silencers(void *context, netdata_health_bytes_t text) {
-    buffer_memcat(context, text.data, text.len);
-}
-
 static void write_settings(bool restart) {
     BUFFER *silencers = buffer_create(0, NULL);
-    netdata_health_test_silencers(add_silencers, silencers);
+    netdata_health_test_silencers(health_write_text, silencers);
     struct json_object *json = json_tokener_parse(buffer_tostring(silencers));
 
     const netdata_health_settings_t *settings = netdata_health_settings();

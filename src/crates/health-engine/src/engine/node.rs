@@ -82,13 +82,21 @@ impl Status {
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Removed => "REMOVED",
-            Self::Undefined => "UNDEFINED",
-            Self::Uninitialized => "UNINITIALIZED",
-            Self::Clear => "CLEAR",
-            Self::Warning => "WARNING",
-            Self::Critical => "CRITICAL",
+        Self::name_of(self as i32)
+    }
+
+    /// Of a status in the database, which can be any number.
+    pub fn name_of(number: i32) -> &'static str {
+        match number {
+            -2 => "REMOVED",
+            -1 => "UNDEFINED",
+            0 => "UNINITIALIZED",
+            1 => "CLEAR",
+            // no alert has it: it stands for the two that follow in a question
+            2 => "RAISED",
+            3 => "WARNING",
+            4 => "CRITICAL",
+            _ => "UNKNOWN",
         }
     }
 }

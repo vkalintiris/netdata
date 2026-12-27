@@ -15,6 +15,10 @@ STRING *health_string_of(netdata_health_bytes_t text) {
     return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
 }
 
+void health_write_text(void *wb, netdata_health_bytes_t text) {
+    buffer_memcat(wb, text.data, text.len);
+}
+
 // ----------------------------------------------------------------------------
 // the engine of a host
 
@@ -236,6 +240,17 @@ netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
     };
 }
 
+bool nd_health_is_active(RRDSET *chart, netdata_health_bytes_t context) {
+    if(!chart->last_collected_time.tv_sec || !rrdset_is_available_for_exporting_and_alarms(chart))
+        return false;
+
+    if(!context.len)
+        return true;
+
+    CLEAN_STRING *own = rrdset_text_dup(chart, &chart->context);
+    return string_strlen(own) == context.len && memcmp(string2str(own), context.data, context.len) == 0;
+}
+
 void nd_health_chart_stored(RRDSET *chart, int64_t *first, int64_t *last) {
     *first = rrdset_first_entry_s(chart);
     *last = rrdset_last_entry_s(chart);
@@ -388,17 +403,6 @@ void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void
     };
     visit(context, &sender);
     rrdhost_metadata_identity_release(&identity);
-}
-
-static void copy_text(void *context, netdata_health_bytes_t text) {
-    *(char **)context = strndupz((const char *)text.data, text.len);
-}
-
-char *health_edit_command_from_source(const char *source) {
-    char *command = NULL;
-    netdata_health_edit_command(health_bytes_of(source), health_bytes_of(netdata_configured_user_config_dir),
-                                health_bytes_of(rrdhost_registry_hostname(localhost)), copy_text, &command);
-    return command;
 }
 
 // ----------------------------------------------------------------------------

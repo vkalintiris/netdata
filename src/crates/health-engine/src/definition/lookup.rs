@@ -316,7 +316,7 @@ impl Options {
         self.0 & other.0 != 0
     }
 
-    pub(super) fn names(self) -> impl Iterator<Item = &'static str> {
+    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
         Self::NAMES
             .iter()
             .filter(move |(bit, _)| self.0 >> bit & 1 != 0)

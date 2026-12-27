@@ -49,6 +49,9 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb);
 // NULL for an empty text
 STRING *health_string_of(netdata_health_bytes_t text);
 
+// A netdata_health_text_visitor_t that appends to a BUFFER.
+void health_write_text(void *wb, netdata_health_bytes_t text);
+
 // The alerts of a host or of a chart as they are now, in the order in which they were made:
 //     CLEAN_HEALTH_WALK *walk = health_walk_host(host);
 //     health_foreach_alert(walk, alert) { ... }

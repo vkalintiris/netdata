@@ -51,7 +51,6 @@ RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
     RRD_ALERT_CONFIG *ac = callocz(1, sizeof(*ac));
     memcpy(ac->hash_id, d->hash, sizeof(ac->hash_id));
     ac->name = string_of(d->name);
-    ac->exec = string_of(d->exec);
     ac->recipient = string_of(d->recipient);
     ac->classification = string_of(d->class_);
     ac->component = string_of(d->component);
@@ -60,7 +59,6 @@ RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
     ac->summary = string_of(d->summary);
     ac->info = string_of(d->info);
     ac->update_every = d->every;
-    ac->alert_action_options = d->no_clear_notification ? ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION : ALERT_ACTION_OPTION_NONE;
 
     ac->dimensions = string_of(d->dimensions);
     ac->time_group = time_grouping_txt2id(time_group);
@@ -70,33 +68,11 @@ RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
     ac->after = d->after;
     ac->before = d->before;
     ac->options = d->options;
-
-    const netdata_health_formula_t *from[] = { &d->calculation, &d->warning, &d->critical };
-    struct rrd_alert_expression *to[] = { &ac->calculation, &ac->warning, &ac->critical };
-    for(size_t i = 0; i < _countof(to); i++) {
-        if(from[i]->printed.len) {
-            to[i]->source = string_of(from[i]->source);
-            to[i]->printed = string_of(from[i]->printed);
-        }
-    }
-
-    ac->delay_up_duration = d->delay_up;
-    ac->delay_down_duration = d->delay_down;
-    ac->delay_max_duration = d->delay_max;
-    ac->delay_multiplier = d->delay_multiplier;
-    ac->warn_repeat_every = d->repeat_warning;
-    ac->crit_repeat_every = d->repeat_critical;
     return ac;
-}
-
-static void expression_cleanup(struct rrd_alert_expression *expression) {
-    string_freez(expression->source);
-    string_freez(expression->printed);
 }
 
 void nd_health_config_free(RRD_ALERT_CONFIG *ac) {
     string_freez(ac->name);
-    string_freez(ac->exec);
     string_freez(ac->recipient);
     string_freez(ac->classification);
     string_freez(ac->component);
@@ -106,9 +82,6 @@ void nd_health_config_free(RRD_ALERT_CONFIG *ac) {
     string_freez(ac->info);
     string_freez(ac->dimensions);
     string_freez(ac->time_group_options);
-    expression_cleanup(&ac->calculation);
-    expression_cleanup(&ac->warning);
-    expression_cleanup(&ac->critical);
     freez(ac);
 }
 
@@ -165,10 +138,6 @@ static netdata_health_command_t command_of(DYNCFG_CMDS cmd) {
     return NETDATA_HEALTH_COMMAND_RESTART;
 }
 
-static void write_text(void *data, netdata_health_bytes_t text) {
-    buffer_memcat(data, text.data, text.len);
-}
-
 int dyncfg_health_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, const char *add_name,
                      BUFFER *payload, usec_t *stop_monotonic_ut __maybe_unused, bool *cancelled __maybe_unused,
                      BUFFER *result, HTTP_ACCESS access __maybe_unused, const char *source __maybe_unused,
@@ -204,7 +173,7 @@ int dyncfg_health_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, c
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
     int status = netdata_health_configure(
         command_of(cmd), health_bytes_of(name), health_bytes_of(add_name), json,
-        dyncfg_transaction_is_echo(transaction), write_text, answer);
+        dyncfg_transaction_is_echo(transaction), health_write_text, answer);
 
     if(status != HTTP_RESP_OK || !(cmd & (DYNCFG_CMD_GET | DYNCFG_CMD_USERCONFIG)))
         return dyncfg_default_response(result, status, buffer_tostring(answer));

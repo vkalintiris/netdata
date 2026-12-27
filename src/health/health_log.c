@@ -200,6 +200,15 @@ static int bind_cell(sqlite3_stmt *res, int param, const netdata_health_cell_t *
     return sqlite3_bind_null(res, param);
 }
 
+// A column of numbers can have a text, and SQLite takes the number at its start.
+static void read_number_in_text(sqlite3_stmt *res, int column, netdata_health_cell_t *cell) {
+    // most texts have none: do not have SQLite look at each
+    if(cell->text.len && cell->text.data[0] <= '9') {
+        cell->number = sqlite3_column_int64(res, column);
+        cell->real = sqlite3_column_double(res, column);
+    }
+}
+
 static netdata_health_cell_t column_cell(sqlite3_stmt *res, int column) {
     netdata_health_cell_t cell = { .kind = NETDATA_HEALTH_CELL_KIND_NULL };
     switch(sqlite3_column_type(res, column)) {
@@ -217,12 +226,14 @@ static netdata_health_cell_t column_cell(sqlite3_stmt *res, int column) {
             cell.kind = NETDATA_HEALTH_CELL_KIND_TEXT;
             cell.text.data = sqlite3_column_text(res, column);
             cell.text.len = (size_t)sqlite3_column_bytes(res, column);
+            read_number_in_text(res, column, &cell);
             break;
 
         case SQLITE_BLOB:
             cell.kind = NETDATA_HEALTH_CELL_KIND_BYTES;
             cell.text.data = sqlite3_column_blob(res, column);
             cell.text.len = (size_t)sqlite3_column_bytes(res, column);
+            read_number_in_text(res, column, &cell);
             break;
 
         default:

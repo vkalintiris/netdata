@@ -77,6 +77,16 @@ impl Chart {
         None
     }
 
+    /// Whether it was collected and is not obsolete, and, with a context, whether it has that one.
+    pub(crate) fn is_active(&self, context: &[u8]) -> bool {
+        self.hold().is_some_and(|chart| {
+            // SAFETY: the chart is held.
+            let is_active = unsafe { c::nd_health_is_active(chart, c::Bytes::of(context)) };
+            self.let_go();
+            is_active
+        })
+    }
+
     pub(crate) fn has_alerts(&self) -> bool {
         !lock(&self.alerts).is_empty()
     }
@@ -126,15 +136,16 @@ pub(crate) struct Picture {
     /// Among the alerts of the host: a later one has a higher place.
     place: u64,
     pub(crate) config: Arc<Config>,
-    chart: Arc<Chart>,
+    pub(crate) chart: Arc<Chart>,
     /// Those of the chart, if the rule has none.
     units: Option<Box<[u8]>>,
     now: Mutex<Now>,
 }
 
+/// What changes of an alert.
 #[derive(Clone, Default)]
-struct Now {
-    state: c::AlertState,
+pub(crate) struct Now {
+    pub(crate) state: c::AlertState,
     last: c::Recorded,
     /// Without labels in them, those of the rule are shown.
     summary: Option<Arc<[u8]>>,
@@ -163,6 +174,23 @@ impl Picture {
     pub(crate) fn units(&self) -> &[u8] {
         let rule = &self.config.rule.definition;
         self.units.as_deref().unwrap_or(&rule.units)
+    }
+
+    /// At one moment.
+    pub(crate) fn now(&self) -> Now {
+        lock(&self.now).clone()
+    }
+
+    /// With the labels of its chart in it.
+    pub(crate) fn summary<'a>(&'a self, now: &'a Now) -> &'a [u8] {
+        let of_rule = &self.config.rule.definition.rule.summary;
+        now.summary.as_deref().unwrap_or(of_rule)
+    }
+
+    /// The same.
+    pub(crate) fn info<'a>(&'a self, now: &'a Now) -> &'a [u8] {
+        let of_rule = &self.config.rule.definition.rule.info;
+        now.info.as_deref().unwrap_or(of_rule)
     }
 
     pub(crate) fn state(&self) -> c::AlertState {
@@ -236,6 +264,11 @@ impl Alerts {
         self.set_version.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// In the order in which they were made.
+    pub(crate) fn list(&self) -> Vec<Arc<Picture>> {
+        lock(&self.all).values().cloned().collect()
+    }
+
     pub(crate) fn note_event(&self) {
         self.events.fetch_add(1, Ordering::Relaxed);
     }
@@ -264,8 +297,7 @@ struct At {
     /// Points into the other members.
     alert: c::Alert,
     _picture: Arc<Picture>,
-    _summary: Option<Arc<[u8]>>,
-    _info: Option<Arc<[u8]>>,
+    _now: Now,
 }
 
 impl Walk {
@@ -280,7 +312,7 @@ impl Walk {
 
     /// In the order in which they were made.
     pub(crate) fn of_host(alerts: &Alerts) -> Option<Self> {
-        Self::new(lock(&alerts.all).values().cloned().collect())
+        Self::new(alerts.list())
     }
 
     /// The same.
@@ -291,29 +323,22 @@ impl Walk {
     /// Valid until the next call.
     pub(crate) fn next(&mut self) -> Option<&c::Alert> {
         let picture = self.alerts.next()?;
-        let Now {
-            state,
-            last,
-            summary,
-            info,
-        } = lock(&picture.now).clone();
-        let rule = &picture.config.rule.definition.rule;
+        let now = picture.now();
         let alert = c::Alert {
             number: picture.number,
             rule: picture.config.pointer(),
             chart: Arc::as_ptr(&picture.chart).cast(),
             chart_id: c::Bytes::of(&picture.chart.id),
             units: c::Bytes::of(picture.units()),
-            summary: c::Bytes::of(summary.as_deref().unwrap_or(&rule.summary)),
-            info: c::Bytes::of(info.as_deref().unwrap_or(&rule.info)),
-            state,
-            last,
+            summary: c::Bytes::of(picture.summary(&now)),
+            info: c::Bytes::of(picture.info(&now)),
+            state: now.state,
+            last: now.last,
         };
         let at = self.at.insert(At {
             alert,
             _picture: picture,
-            _summary: summary,
-            _info: info,
+            _now: now,
         });
         Some(&at.alert)
     }

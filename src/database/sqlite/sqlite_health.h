@@ -10,7 +10,6 @@ struct sql_alert_transition_data;
 struct sql_alert_config_data;
 struct netdata_health_definition_t;
 void sql_alert_store_config(const struct netdata_health_definition_t *d);
-void sql_health_alarm_log2json(RRDHOST *host, BUFFER *wb, time_t after, const char *chart);
 int health_migrate_old_health_log_table(char *table);
 void sql_alert_transitions(
     DICTIONARY *nodes,

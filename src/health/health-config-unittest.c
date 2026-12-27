@@ -317,7 +317,7 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
 
     // what the serializers must reproduce: the stored values
     char key[1024] = "", alert_name[512] = "", summary[512] = "", info[512] = "", units[512] = "";
-    char recipient[512] = "", classification[512] = "", component[512] = "", type[512] = "", warn[512] = "";
+    char recipient[512] = "", classification[512] = "", component[512] = "", type[512] = "";
     {
         CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
         health_foreach_alert(walk, alert) {
@@ -333,7 +333,6 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
             strncpyz(classification, string2str(rule->classification), sizeof(classification) - 1);
             strncpyz(component, string2str(rule->component), sizeof(component) - 1);
             strncpyz(type, string2str(rule->type), sizeof(type) - 1);
-            strncpyz(warn, string2str(rule->warning.source), sizeof(warn) - 1);
         }
     }
 
@@ -357,10 +356,7 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     for(size_t v = 0; v < 2; v++) {
         const char *where = v ? "alarms_values json" : "alarms json";
         buffer_flush(wb);
-        if(v)
-            health_alarms_values2json(localhost, wb, 1);
-        else
-            health_alarms2json(localhost, wb, 1);
+        netdata_health_alarms(localhost->health_engine, localhost, true, v, health_write_text, wb);
 
         json_object *root = json_tokener_parse(buffer_tostring(wb));
         if(!root) {
@@ -390,7 +386,6 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
             errors += unittest_json_check_string(alert, where, "class", classification);
             errors += unittest_json_check_string(alert, where, "component", component);
             errors += unittest_json_check_string(alert, where, "type", type);
-            errors += unittest_json_check_string(alert, where, "warn", warn);
             errors += unittest_json_check_string(alert, where, "warn", "$this > 80");
 
             // member types that clients rely on, including the three that have always been strings
