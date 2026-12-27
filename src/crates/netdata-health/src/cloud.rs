@@ -628,6 +628,10 @@ fn provide(hash: &str) {
         config_hash,
         config,
     };
-    deliver(Outgoing::Definition, &message.encode_to_vec());
-    MARK_SENT.run_only(&[Value::uuid(&id)]);
+    if matches!(
+        deliver(Outgoing::Definition, &message.encode_to_vec()),
+        Delivery::Taken
+    ) {
+        MARK_SENT.run_only(&[Value::uuid(&id)]);
+    }
 }

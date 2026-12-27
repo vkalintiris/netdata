@@ -410,6 +410,20 @@ def tables_that_fail(root, seen):
     return [steps], [ONE], expect
 
 
+def refused_definition(root, seen):
+    """The definition of an edited alert that is refused does not count as sent: it comes when the alert is saved like that again."""
+    def edit(info):
+        return [config("update", "new", json.dumps(form("new", info=info))), values(5, a=WARNING)]
+
+    steps = [chart(), *KNOWN, values(30, a=WARNING), config("add", "new", json.dumps(form("new"))), values(5, a=WARNING), do("refuse", times=1), *edit("lost"), *edit("II"), *edit("lost"), *edit("II")]
+
+    def expect():
+        # each once
+        assert [one["info"] for one in seen.configs.values() if one["template"] == "new"][1:] == ["II", "lost"]
+
+    return [steps], [ONE], expect
+
+
 def slow_push(root, seen):
     """A snapshot is due, and the push that sends it does not come: the node waits, so that the snapshot is of one moment. Without Cloud it goes on."""
     steps = [chart(), *KNOWN, values(30, a=WELL),
@@ -554,7 +568,7 @@ def crash_after_a_definition(root, seen):
 # --- all cases ---
 
 CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, unread_snapshot, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
-         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
+         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, refused_definition, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
 
