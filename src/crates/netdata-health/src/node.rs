@@ -88,11 +88,6 @@ impl<'a> Agent<'a> {
         }
     }
 
-    pub(crate) fn host_stays(&self) -> bool {
-        // SAFETY: the host is valid.
-        unsafe { c::nd_health_host_stays(self.host) }
-    }
-
     pub(crate) fn set_next(&mut self, config: Arc<Config>, found: Found) {
         self.next = Some((config, found));
     }
@@ -633,7 +628,8 @@ impl Outbox for Letters<'_> {
     }
 
     fn has(&self, reminder: &Reminder) -> bool {
-        self.host.has(reminder)
+        // SAFETY: the host is valid.
+        unsafe { self.host.has(self.agent.host, reminder) }
     }
 
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {

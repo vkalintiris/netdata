@@ -48,8 +48,19 @@ void health_rust_detach_chart(RRDSET *st) {
     netdata_health_detach_chart(st->rrdhost->health_engine, st->rrdhost, st);
 }
 
-void health_rust_forget_chart(RRDSET *st) {
-    netdata_health_forget_chart(st->rrdhost->health_engine, st->rrdhost, st, st->health);
+void health_rust_chart_leaves(RRDSET *st, const DICTIONARY_ITEM *item) {
+    netdata_health_chart_leaves(st->rrdhost->health_engine, st, item);
+}
+
+void health_rust_end_left(RRDHOST *host) {
+    netdata_health_end_left(host->health_engine, host);
+}
+
+void health_rust_chart_goes(RRDSET *st) {
+    if(!st->health)
+        return;
+
+    netdata_health_chart_goes(st->health);
     st->health = NULL;
 }
 
@@ -180,24 +191,25 @@ bool nd_health_goes_on(RRDHOST *host) {
 
 extern __thread bool is_health_thread;
 
-// The health thread pins the hosts it works on, and localhost lives until shutdown. Others (DynCfg, a reload) rely on the lock
-// of the engine to hold off the host's teardown.
-bool nd_health_host_stays(RRDHOST *host) {
-    return is_health_thread || host == localhost;
-}
-
 // A child that went offline while the health thread was looking up the number of an alert has had its alerts deleted already:
 // health_rust_disconnected() takes the lock of the engine after the online flag is cleared. Only the atomic flag: the full
 // eligibility check takes the receiver lock, which can wait on network I/O.
 // This pass may already have consumed the pending flags that were raised for the reconnect: raise them again (chart first, host
 // last, as there), or a child that re-sends identical charts gets no alerts.
 bool nd_health_gets_alerts(RRDHOST *host, RRDSET *chart) {
+    if(!rrdset_flag_check(chart, RRDSET_FLAG_INDEXED_ID))
+        return false;
+
     if(!is_health_thread || rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE))
         return true;
 
     rrdset_flag_set(chart, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
     rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
     return false;
+}
+
+void nd_health_let_go_of_chart(RRDHOST *host, const DICTIONARY_ITEM *chart) {
+    dictionary_acquired_item_release(host->rrdset_root_index, chart);
 }
 
 void nd_health_host_name(RRDHOST *host, netdata_health_text_visitor_t visit, void *context) {

@@ -64,6 +64,9 @@ void rrdset_index_init(RRDHOST *host);
 void rrdset_index_flush(RRDHOST *host);
 void rrdset_index_destroy(RRDHOST *host);
 
+// Frees the deleted charts that nobody uses any more.
+void rrdset_index_collect_garbage(RRDHOST *host);
+
 void rrdset_free(RRDSET *st);
 
 RRDSET *rrdset_find(RRDHOST *host, const char *id, bool include_obsolete);

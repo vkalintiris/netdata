@@ -18,8 +18,12 @@ void health_rust_free(RRDHOST *host);
 // Makes the alerts that fit a chart and that it does not have; without a name, of all prototypes.
 void health_rust_attach(RRDSET *st, STRING *name);
 void health_rust_detach_chart(RRDSET *st);
-// The same, for a chart that is freed: waits for those who read its alerts.
-void health_rust_forget_chart(RRDSET *st);
+// Before a chart leaves the index of its host, with RRDSET_FLAG_INDEXED_ID cleared already. Takes over the reference `item`.
+void health_rust_chart_leaves(RRDSET *st, const DICTIONARY_ITEM *item);
+// After it: deletes its alerts, or leaves that to who has the engine. Never waits for an evaluation.
+void health_rust_end_left(RRDHOST *host);
+// Before a chart is freed: waits for those who read its alerts.
+void health_rust_chart_goes(RRDSET *st);
 void health_rust_detach_name(RRDHOST *host, STRING *name);
 void health_rust_detach_all(RRDHOST *host);
 // The host is not collected any more: it gets its alerts again when it is back.

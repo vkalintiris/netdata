@@ -110,6 +110,9 @@ static bool svc_rrdset_lock_for_deletion(RRDSET *st, time_t now) {
 }
 
 static inline size_t svc_rrdhost_cleanup_charts_marked_obsolete(RRDHOST *host) {
+    // A chart that was still in use when an earlier sweep deleted it, by health or by a query. Its last user does not free it.
+    rrdset_index_collect_garbage(host);
+
     if(!rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_OBSOLETE_CHARTS|RRDHOST_FLAG_PENDING_OBSOLETE_DIMENSIONS))
         return 0;
 
@@ -202,11 +205,8 @@ static inline size_t svc_rrdhost_cleanup_charts_marked_obsolete(RRDHOST *host) {
     }
     rrdset_foreach_done(st);
 
-    // the name index first: its deleted items share the charts with the id index items, so collecting
-    // it first lets the id index collection free the charts it still holds. Charts whose id items were
-    // already collected during the sweep (a chart created on this host meanwhile) are destroyed here.
-    dictionary_garbage_collect(host->rrdset_root_index_name);
-    dictionary_garbage_collect(host->rrdset_root_index);
+    // charts whose id items were already collected during the sweep (a chart created on this host meanwhile) are destroyed here
+    rrdset_index_collect_garbage(host);
 
     if(partial_archives != partial_candidates)
         rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_OBSOLETE_DIMENSIONS);

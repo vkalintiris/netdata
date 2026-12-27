@@ -553,6 +553,70 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     return failed;
 }
 
+#ifdef NETDATA_RUST_AGENT_TESTS
+// what the service thread does with an obsolete chart
+static void sweep_chart(void *chart) {
+    rrdset_free(chart);
+    rrdset_index_collect_garbage(localhost);
+}
+
+// The evaluation may still use a chart that is deleted meanwhile, so this sweep of the service thread cannot free it. The next one does.
+static int test_chart_deleted_during_evaluation(int *passed) {
+    static const char *name = "unittest_deleted_chart", *type = "unittest_deleted_chart", *id = "chart";
+
+    health_plugin_init();
+
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    CLEAN_BUFFER *result = buffer_create(0, NULL);
+    unittest_alarms_json_payload(payload, "unittest_deleted_chart.chart");
+    int code = dyncfg_health_cb(NULL, "health:alert:prototype", DYNCFG_CMD_ADD, name,
+                                payload, NULL, NULL, result, HTTP_ACCESS_NONE, "unittest", NULL);
+    if(code != DYNCFG_RESP_ACCEPTED) {
+        fprintf(stderr, "FAILED [deleted chart]: DYNCFG ADD code=%d response='%s'\n", code, buffer_tostring(result));
+        return 1;
+    }
+
+    rrdset_index_collect_garbage(localhost);
+    size_t used = dictionary_referenced_items(localhost->rrdset_root_index);
+
+    RRDSET *st = rrdset_create_localhost(type, id, NULL, "family", "unittest.deleted_chart", "title",
+                                         "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    netdata_health_chart_counts_t counts = health_chart_counts(st);
+    bool had_alert = counts.other == 1;
+
+    netdata_health_test_with_engine(localhost->health_engine, localhost, sweep_chart, st);
+    bool is_deleted = !rrdset_find(localhost, "unittest_deleted_chart.chart", true);
+
+    // the memory is there until the next collection
+    counts = health_chart_counts(st);
+    bool has_alert = counts.other || counts.clear || counts.warning || counts.critical;
+
+    rrdset_index_collect_garbage(localhost);
+    bool is_freed = !dictionary_pending_deletes(localhost->rrdset_root_index) &&
+                    dictionary_referenced_items(localhost->rrdset_root_index) == used;
+
+    int failed = 0;
+    if(had_alert && is_deleted && !has_alert && is_freed)
+        (*passed)++;
+    else {
+        fprintf(stderr, "FAILED [deleted chart]: had alert %d, deleted %d, still has alert %d, freed %d\n",
+                had_alert, is_deleted, has_alert, is_freed);
+        failed++;
+    }
+
+    buffer_flush(result);
+    code = dyncfg_health_cb(NULL, "health:alert:prototype:unittest_deleted_chart", DYNCFG_CMD_REMOVE, NULL, NULL, NULL, NULL,
+                            result, HTTP_ACCESS_NONE, "unittest", NULL);
+    if(code != HTTP_RESP_OK) {
+        fprintf(stderr, "FAILED [deleted chart cleanup]: code=%d response='%s'\n", code, buffer_tostring(result));
+        failed++;
+    }
+
+    return failed;
+}
+#endif
+
 int health_config_unittest(void) {
     int passed = 0;
     int failed = 0;
@@ -570,6 +634,8 @@ int health_config_unittest(void) {
     failed += test_expression_mixed_count_previous(&passed);
 
 #ifdef NETDATA_RUST_AGENT_TESTS
+    failed += test_chart_deleted_during_evaluation(&passed);
+
     if(netdata_health_test_freeing())
         passed++;
     else {

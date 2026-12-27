@@ -1262,14 +1262,13 @@ void rrdhost_cleanup_data_collection_and_health(RRDHOST *host) {
     rrdhost_pluginsd_send_chart_slots_free(host);
     rrdhost_pluginsd_receive_chart_slots_free(host);
 
-    health_rust_detach_all(host);
+    // before the flush: a chart that has alerts must be in the index
+    health_rust_close(host);
 
     // flush, not destroy: this runs when the host transitions to archived
     // (service.c) while queries may still hold acquired charts; the indexes
     // must stay allocated until rrdhost_free_unlinked() destroys them
     rrdset_index_flush(host);
-
-    health_rust_close(host);
 
     ml_host_delete(host);
 

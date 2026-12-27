@@ -209,8 +209,8 @@ def charts(root):
 def held(root):
     """A chart is deleted while a query still uses it, and made again after that."""
     rules = [ONE, TWO]
-    steps = [chart(), chart("test.b"), values(4, a=100, b=10), *SHORT, {"do": "hold", "chart": "test.a"}, free("test.a"), *SHORT, *alarms(),
-             values(2, b=10), *SHORT, {"do": "let_go"}, *SHORT, values(2, b=10), *SHORT, chart(units="newer"),
+    steps = [chart(), chart("test.b"), values(4, a=100, b=10), *SHORT, {"do": "hold", "chart": "test.a"}, free("test.a"), {"do": "let_go"},
+             *SHORT, *alarms(), values(2, b=10), *SHORT, chart(units="newer"),
              values(3, a=1000, b=10), *SHORT, *of_chart("test.a", "one")]
     return [steps], rules
 
@@ -525,7 +525,19 @@ def pairs(members):
     return members if any(isinstance(value, dict) for _, value in members) else dict(members)
 
 
-# In these three cases the C engine was wrong, so there is no reference for them.
+# In these cases the C engine did something else, so there is no reference for them.
+
+def test_deleted_while_held(pytestconfig, tmp_path):
+    """A chart that is deleted has no alerts any more, also while a query still uses it. Those of other charts stay."""
+    gone = [get("/api/v1/alarms", "all"), VERSIONS]
+    steps = [chart(), chart("test.b"), values(4, a=100, b=100), {"do": "hold", "chart": "test.a"}, get("/api/v1/alarms", "all"),
+             free("test.a"), *gone, values(2, b=100), {"do": "let_go"}, *gone]
+    before, held, version_held, after, version_after = asked(agent_of(pytestconfig), tmp_path, steps, ONE, TWO)
+    assert set(json.loads(before)["alarms"]) == {"test.a.one", "test.a.two", "test.b.two"}
+    assert set(json.loads(held)["alarms"]) == set(json.loads(after)["alarms"]) == {"test.b.two"}
+    # it counts each alert that is made or deleted
+    assert len({json.loads(answer)["versions"]["alerts_hard_hash"] for answer in (version_held, version_after)}) == 1
+
 
 def test_made_while_held(pytestconfig, tmp_path):
     """A chart is deleted while a query still uses it, and one with the same id is made meanwhile: that one gets its alerts at once, and

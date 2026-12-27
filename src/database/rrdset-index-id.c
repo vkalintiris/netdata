@@ -171,7 +171,7 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     rrdset_stream_send_chart_slot_release(st);
 
-    health_rust_forget_chart(st);
+    health_rust_chart_goes(st);
 
     // ------------------------------------------------------------------------
     // the order of destruction is important here
@@ -363,13 +363,31 @@ void rrdset_index_destroy(RRDHOST *host) {
     host->rrdset_root_index = NULL;
 }
 
+void rrdset_index_collect_garbage(RRDHOST *host) {
+    // The name index first: its deleted items share the charts with those of the id index, so that the collection of the id index
+    // can free the charts that they still hold.
+    dictionary_garbage_collect(host->rrdset_root_index_name);
+    dictionary_garbage_collect(host->rrdset_root_index);
+}
+
 static inline const DICTIONARY_ITEM *rrdset_index_add_and_acquire(RRDHOST *host, const char *id, struct rrdset_constructor *st_ctr) {
     return dictionary_set_and_acquire_item_advanced(host->rrdset_root_index, id, -1, NULL, sizeof(RRDSET), st_ctr);
 }
 
 static inline void rrdset_index_del(RRDHOST *host, RRDSET *st) {
-    if(rrdset_flag_check(st, RRDSET_FLAG_INDEXED_ID))
-        dictionary_del(host->rrdset_root_index, rrdset_id(st));
+    if(!rrdset_flag_check(st, RRDSET_FLAG_INDEXED_ID))
+        return;
+
+    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(host->rrdset_root_index, rrdset_id(st));
+    if(!item || dictionary_acquired_item_value(item) != st)
+        fatal("RRDSET: chart '%s' of host '%s' is deleted, but another one is in the index.", rrdset_id(st), rrdhost_hostname(host));
+
+    // in this order: a chart without the flag gets no alerts, health holds one that has alerts and is not in the index, and nobody
+    // finds the chart while its alerts end
+    rrdset_flag_clear(st, RRDSET_FLAG_INDEXED_ID);
+    health_rust_chart_leaves(st, item);
+    dictionary_del(host->rrdset_root_index, rrdset_id(st));
+    health_rust_end_left(host);
 }
 
 static RRDSET *rrdset_index_find(RRDHOST *host, const char *id) {

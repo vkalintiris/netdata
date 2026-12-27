@@ -16,7 +16,9 @@
 //!   steps: who reads may take any lock and as much time as it needs. An alert or its chart may be gone meanwhile.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text has no NUL
 //!   inside. The pointer of `Bytes` may be null when the length is 0.
-//! - A chart that has alerts stays valid while the engine is locked: before it is freed, its alerts are detached.
+//! - A chart that has alerts stays valid while the engine is locked. Before it leaves the index of its host, C calls
+//!   `netdata_health_chart_leaves`, and after that `netdata_health_end_left`. Neither waits for an evaluation.
+//! - Who calls a function with a host keeps that host until the function is back.
 //! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
@@ -43,6 +45,7 @@ agent_types! {
     RRDHOST = struct rrdhost;
     RRDSET = struct rrdset;
     RRD_ALERT_CONFIG = struct rrd_alert_config;
+    DICTIONARY_ITEM = struct dictionary_item;
 }
 
 /// Text without a terminator.
@@ -621,9 +624,6 @@ unsafe extern "C" {
     /// Shows the numbers of a pass. A reader that looks for a status leaves out a host that has no such alert.
     pub fn nd_health_show_counts(host: *mut RRDHOST, counts: *const Counts);
 
-    /// Whether the host cannot go away while this thread works on it. If it can, only the lock of its engine keeps it.
-    pub fn nd_health_host_stays(host: *mut RRDHOST) -> bool;
-
     /// Calls the visitor once.
     pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
 
@@ -680,8 +680,12 @@ unsafe extern "C" {
         answer: *mut Answer,
     );
 
-    /// Returns false if the host was disconnected meanwhile. Its charts are then looked at again when it is back.
+    /// Returns false if the chart has left the index of the host, or if the host was disconnected meanwhile. Its charts are then
+    /// looked at again when it is back.
     pub fn nd_health_gets_alerts(host: *mut RRDHOST, chart: *mut RRDSET) -> bool;
+
+    /// Gives back the reference that `netdata_health_chart_leaves` got.
+    pub fn nd_health_let_go_of_chart(host: *mut RRDHOST, chart: *const DICTIONARY_ITEM);
 
     /// Calls the visitor once.
     pub fn nd_health_chart_units(chart: *mut RRDSET, visit: TextVisitor, context: *mut c_void);
@@ -691,7 +695,7 @@ unsafe extern "C" {
     pub fn nd_health_shown_chart(chart: *mut RRDSET) -> *const Chart;
 
     /// The chart keeps this for `netdata_health_walk_chart` and `netdata_health_chart_counts`, until
-    /// `netdata_health_forget_chart`.
+    /// `netdata_health_chart_goes`.
     #[expect(improper_ctypes, reason = "C only passes it on")]
     pub fn nd_health_set_shown_chart(chart: *mut RRDSET, shown: *const Chart);
 
@@ -1105,6 +1109,22 @@ pub extern "C" fn netdata_health_test_freeing() -> bool {
     shown::does_who_frees_wait()
 }
 
+/// For a test: calls `run` while the engine is locked, as during an evaluation.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_test_with_engine(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    run: unsafe extern "C" fn(context: *mut c_void),
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*engine).host.with_engine(host, |_| run(context)) }
+}
+
 /// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
@@ -1204,19 +1224,40 @@ pub unsafe extern "C" fn netdata_health_detach_chart(
     unsafe { (*engine).host.detach_chart(host, chart) }
 }
 
-/// The same, and the chart is freed after it. `shown` is what `nd_health_set_shown_chart` got, or null.
+/// The chart is about to leave the index of its host: `nd_health_gets_alerts` says false for it already. `reference` keeps the chart
+/// until its alerts are deleted, and is then given back. Once the chart has left, call `netdata_health_end_left`.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_chart_leaves(
+    engine: *const Engine,
+    chart: *mut RRDSET,
+    reference: *const DICTIONARY_ITEM,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*engine).host.leave(chart, reference) }
+}
+
+/// Deletes the alerts of the charts that have left the index. If somebody has the engine, it is left to them.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_end_left(engine: *const Engine, host: *mut RRDHOST) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*engine).host.end_left(host) }
+}
+
+/// The chart is freed after this, which waits for walks that use it. It has no alerts: it has left the index, or the engine of its
+/// host is closed. `shown` is what `nd_health_set_shown_chart` got.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. Nobody but walks uses the chart any more.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_forget_chart(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    chart: *mut RRDSET,
-    shown: *const Chart,
-) {
+pub unsafe extern "C" fn netdata_health_chart_goes(shown: *const Chart) {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.forget_chart(host, chart, shown.cast()) }
+    unsafe { entry::forget_chart(shown.cast()) }
 }
 
 /// Removes the alerts with a name.

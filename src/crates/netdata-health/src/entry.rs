@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use netdata_health_engine::configuration::{Alert, Configuration, Identified};
 use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
@@ -136,18 +137,32 @@ pub(crate) fn set_rules_of(name: &[u8], alert: Option<&Alert>) {
 /// The engine of a host, its log, and what others see of its alerts.
 #[derive(Default)]
 pub(crate) struct Host {
-    state: Mutex<State>,
+    /// Only for `with_engine` and `end_left`.
+    engine: Mutex<Engine<Arc<Picture>>>,
+    /// Charts that leave the index of the host, or have left it, and may still have alerts.
+    left: Mutex<Vec<Left>>,
+    /// The charts of the host may get alerts. It is set to false under the lock of the engine.
+    is_open: AtomicBool,
     pub(crate) alerts: Alerts,
     pub(crate) log: Arc<NodeLog>,
 }
 
-#[derive(Default)]
-struct State {
-    engine: Engine<Arc<Picture>>,
-    /// The charts of the host may get alerts.
-    is_open: bool,
+struct Left {
+    chart: *mut c::RRDSET,
+    /// It keeps the chart.
+    reference: *const c::DICTIONARY_ITEM,
 }
 
+// SAFETY: a chart may be used, and its reference given back, on any thread.
+unsafe impl Send for Left {}
+
+/// The engine uses each chart that has alerts by its address, at any time: such a chart is in the index of the host, or `left` has a
+/// reference to it. Who takes a chart out of the index notes that before (`leave`), and then deletes the alerts (`end_left`), but
+/// never waits for the engine: if somebody has it, they do that when they let go of it.
+///
+/// A chart is noted while it is still in the index, and whoever gets the engine ends the alerts of the noted ones first. So a new
+/// chart with the same id gets its alerts after those of the old one have ended.
+///
 /// The unsafe functions need what the function of `interface` with the same name needs.
 impl Host {
     pub(crate) fn new(log: NodeLog) -> Self {
@@ -158,105 +173,175 @@ impl Host {
     }
 
     pub(crate) fn open(&self) {
-        lock(&self.state).is_open = true;
+        self.is_open.store(true, Ordering::Release);
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        lock(&self.state).is_open
+        self.is_open.load(Ordering::Acquire)
+    }
+
+    /// Safety: the host is valid.
+    pub(crate) unsafe fn with_engine<T>(
+        &self,
+        host: *mut c::RRDHOST,
+        work: impl FnOnce(&mut Engine<Arc<Picture>>) -> T,
+    ) -> T {
+        // SAFETY: the caller promises it.
+        unsafe {
+            let mut engine = lock(&self.engine);
+            let left = self.end_alerts_of_left(host, &mut engine);
+            let result = work(&mut engine);
+            drop(engine);
+            give_back(host, left);
+            // charts that left meanwhile
+            self.end_left(host);
+            result
+        }
+    }
+
+    /// Ends the alerts of the charts that have left, unless somebody has the engine: they do it then.
+    pub(crate) unsafe fn end_left(&self, host: *mut c::RRDHOST) {
+        while !lock(&self.left).is_empty() {
+            let Some(mut engine) = self.try_engine() else {
+                return;
+            };
+            // SAFETY: the caller promises that the host is valid.
+            unsafe {
+                let left = self.end_alerts_of_left(host, &mut engine);
+                drop(engine);
+                give_back(host, left);
+            }
+        }
+    }
+
+    /// The engine may use the charts as long as it is locked: they are given back after that. Safety: the host is valid.
+    unsafe fn end_alerts_of_left(
+        &self,
+        host: *mut c::RRDHOST,
+        engine: &mut Engine<Arc<Picture>>,
+    ) -> Vec<Left> {
+        let left = std::mem::take(&mut *lock(&self.left));
+        if !left.is_empty() {
+            // SAFETY: the caller promises it.
+            let mut agent = unsafe { Agent::new(host, self) };
+            for left in &left {
+                engine.detach_chart(chart_id(left.chart), &mut agent);
+            }
+        }
+        left
+    }
+
+    /// `None` if somebody has it.
+    fn try_engine(&self) -> Option<MutexGuard<'_, Engine<Arc<Picture>>>> {
+        match self.engine.try_lock() {
+            Ok(engine) => Some(engine),
+            Err(TryLockError::Poisoned(engine)) => Some(engine.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub(crate) fn leave(&self, chart: *mut c::RRDSET, reference: *const c::DICTIONARY_ITEM) {
+        lock(&self.left).push(Left { chart, reference });
     }
 
     pub(crate) unsafe fn load_log(&self, host: *mut c::RRDHOST, retention: u32) {
         // SAFETY: the caller promises that the host is valid.
         let undecided = unsafe { Agent::new(host, self) }.load_log(retention);
-        let mut state = lock(&self.state);
-        for entry in undecided {
-            let event = &entry.event;
-            state.engine.restore(event.alert, event.number, event.due);
-        }
+        let restore = |engine: &mut Engine<_>| {
+            for entry in undecided {
+                let event = &entry.event;
+                engine.restore(event.alert, event.number, event.due);
+            }
+        };
+        // SAFETY: the same.
+        unsafe { self.with_engine(host, restore) }
     }
 
     pub(crate) unsafe fn attach(&self, host: *mut c::RRDHOST, chart: *mut c::RRDSET, name: &[u8]) {
-        // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host, self) };
         let name = (!name.is_empty()).then_some(name);
         // the rules may be replaced at any time: then the alerts of the new ones are missing
-        while !self.attach_from(&mut agent, chart, name) {}
+        // SAFETY: the caller promises that the host and the chart are valid.
+        while !unsafe { self.attach_from(host, chart, name) } {}
     }
 
-    /// `false` if the rules were replaced meanwhile.
-    fn attach_from(&self, agent: &mut Agent, chart: *mut c::RRDSET, name: Option<&[u8]>) -> bool {
+    /// `false` if the rules were replaced meanwhile. Safety: the host and the chart are valid.
+    unsafe fn attach_from(
+        &self,
+        host: *mut c::RRDHOST,
+        chart: *mut c::RRDSET,
+        name: Option<&[u8]>,
+    ) -> bool {
         let id = chart_id(chart);
+        // SAFETY: the caller promises that the host is valid.
+        let mut agent = unsafe { Agent::new(host, self) };
         let set = lock(&RULES).clone();
         // Most rules fit no chart of most hosts: then nobody has to wait for the pass of the host.
-        let matching = set.rules.matching(name, id, agent);
+        let matching = set.rules.matching(name, id, &agent);
         if matching.is_empty() {
             return true;
         }
-        let missing = lock(&self.state).engine.missing(id, matching);
+        // SAFETY: the same.
+        let missing = unsafe { self.with_engine(host, |engine| engine.missing(id, matching)) };
         if missing.is_empty() {
             return true;
         }
         let texts = agent.chart(id);
         for shared in missing {
             let config = set.configs[&shared.number].clone();
-            let who = who(&shared, &texts.id);
-            // not under the lock of the engine if it can be: this may wait for the disk, and who deletes a chart waits for us
-            let found = agent.host_stays().then(|| self.log.find(&who));
-
-            let mut state = lock(&self.state);
-            if !state.is_open {
-                break;
-            }
-            // Under the lock of the engine: who replaces the rules then takes this lock, to detach the alerts of the old ones.
-            if !Arc::ptr_eq(&set, &lock(&RULES)) {
+            // not under the lock of the engine: this may wait for the disk
+            let found = self.log.find(&who(&shared, &texts.id));
+            let attach = |engine: &mut Engine<_>| {
+                // Under the lock of the engine: who replaces the rules then takes this lock, to detach the alerts of the old ones.
+                if !Arc::ptr_eq(&set, &lock(&RULES)) {
+                    return false;
+                }
+                if self.is_open() {
+                    agent.set_next(config, found);
+                    engine.attach(id, &shared, &mut agent);
+                }
+                true
+            };
+            // SAFETY: the same.
+            if !unsafe { self.with_engine(host, attach) } {
                 return false;
             }
-            let found = found.unwrap_or_else(|| self.log.find(&who));
-            agent.set_next(config, found);
-            state.engine.attach(id, &shared, agent);
         }
         true
     }
 
     pub(crate) unsafe fn detach_chart(&self, host: *mut c::RRDHOST, chart: *mut c::RRDSET) {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host, self) };
-        let mut state = lock(&self.state);
-        state.engine.detach_chart(chart_id(chart), &mut agent);
-    }
-
-    /// The chart is freed after this.
-    pub(crate) unsafe fn forget_chart(
-        &self,
-        host: *mut c::RRDHOST,
-        chart: *mut c::RRDSET,
-        shown: *const Chart,
-    ) {
-        // SAFETY: the caller promises that the host is valid.
-        unsafe { self.detach_chart(host, chart) };
-        if !shown.is_null() {
-            // SAFETY: this is the count that `RRDSET.health` owns.
-            unsafe { Arc::from_raw(shown) }.go();
+        unsafe {
+            let mut agent = Agent::new(host, self);
+            self.with_engine(host, |engine| {
+                engine.detach_chart(chart_id(chart), &mut agent);
+            });
         }
     }
 
     pub(crate) unsafe fn detach_name(&self, host: *mut c::RRDHOST, name: &[u8]) {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host, self) };
-        lock(&self.state).engine.detach_name(name, &mut agent);
+        unsafe {
+            let mut agent = Agent::new(host, self);
+            self.with_engine(host, |engine| engine.detach_name(name, &mut agent));
+        }
     }
 
     pub(crate) unsafe fn detach_all(&self, host: *mut c::RRDHOST, close: bool) {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::new(host, self) };
-        let mut state = lock(&self.state);
-        state.engine.detach_all(&mut agent);
-        if close {
-            // with the events that wait; a host that does not come back would keep their memory
-            *state = State::default();
-            self.alerts.restart_version();
-            self.log.clear();
-        }
+        let detach = |engine: &mut Engine<_>| {
+            engine.detach_all(&mut agent);
+            if close {
+                self.is_open.store(false, Ordering::Release);
+                // with the events that wait; a host that does not come back would keep their memory
+                *engine = Engine::default();
+                self.alerts.restart_version();
+                self.log.clear();
+            }
+        };
+        // SAFETY: the same.
+        unsafe { self.with_engine(host, detach) }
     }
 
     pub(crate) unsafe fn explain(
@@ -266,10 +351,13 @@ impl Host {
         name: &[u8],
     ) -> Option<Explained> {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host, self) };
-        let now = agent.clock();
-        let state = lock(&self.state);
-        state.engine.explain(chart_id(chart), name, now, &agent)
+        unsafe {
+            let mut agent = Agent::new(host, self);
+            let now = agent.clock();
+            self.with_engine(host, |engine| {
+                engine.explain(chart_id(chart), name, now, &agent)
+            })
+        }
     }
 
     pub(crate) unsafe fn pass(
@@ -282,7 +370,9 @@ impl Host {
         let mut agent = unsafe { Agent::in_pass(host, self, scratch) };
         // SAFETY: the same.
         unsafe { self.log.save_refused(host) };
-        let evaluated = self.evaluate(now, &mut agent);
+        // SAFETY: the same.
+        let evaluated =
+            unsafe { self.with_engine(host, |engine| evaluate(engine, now, &mut agent)) };
         agent.save();
 
         let pass = evaluated?;
@@ -290,27 +380,49 @@ impl Host {
             agent: &agent,
             host: self,
         }) {
-            lock(&self.state).engine.keep(&pass);
+            // SAFETY: the same.
+            unsafe { self.with_engine(host, |engine| engine.keep(&pass)) };
         }
         pass.next
     }
 
-    /// Whether the alert is still there. As in C, it can go between this answer and the script.
-    pub(crate) fn has(&self, reminder: &Reminder) -> bool {
-        lock(&self.state).engine.has_reminded(reminder)
+    /// Whether the alert is still there. As in C, it can go between this answer and the script. Safety: the host is valid.
+    pub(crate) unsafe fn has(&self, host: *mut c::RRDHOST, reminder: &Reminder) -> bool {
+        // SAFETY: the caller promises it.
+        unsafe { self.with_engine(host, |engine| engine.has_reminded(reminder)) }
     }
+}
 
-    fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<Pass> {
-        let silencers = silencers::in_use();
-        let mut state = lock(&self.state);
-        state.engine.silencers = silencers;
-        let pass = state.engine.run(now, agent)?;
-        // Under the lock: otherwise the entry of an alert that goes meanwhile could be gone from the log.
-        agent.keep(&pass.entries().collect::<Vec<u32>>());
-        // before the messages: who gets one and looks has to find the alert
-        agent.show_counts(&count(&state.engine));
-        Some(pass)
+/// Safety: the host is valid, and nobody uses the charts by their address any more.
+unsafe fn give_back(host: *mut c::RRDHOST, left: Vec<Left>) {
+    for left in left {
+        // SAFETY: the caller promises it.
+        unsafe { c::nd_health_let_go_of_chart(host, left.reference) };
     }
+}
+
+fn evaluate(engine: &mut Engine<Arc<Picture>>, now: i64, agent: &mut Agent) -> Option<Pass> {
+    engine.silencers = silencers::in_use();
+    let pass = engine.run(now, agent)?;
+    // Under the lock: otherwise the entry of an alert that goes meanwhile could be gone from the log.
+    agent.keep(&pass.entries().collect::<Vec<u32>>());
+    // before the messages: who gets one and looks has to find the alert
+    agent.show_counts(&count(engine));
+    Some(pass)
+}
+
+/// The chart is freed after this.
+///
+/// # Safety
+/// `shown` is what `nd_health_set_shown_chart` got.
+pub(crate) unsafe fn forget_chart(shown: *const Chart) {
+    // SAFETY: this is the count that `RRDSET.health` owns.
+    let shown = unsafe { Arc::from_raw(shown) };
+    assert!(
+        !shown.has_alerts(),
+        "a chart with alerts is freed: nobody said that it leaves the index"
+    );
+    shown.go();
 }
 
 fn count(engine: &Engine<Arc<Picture>>) -> c::Counts {

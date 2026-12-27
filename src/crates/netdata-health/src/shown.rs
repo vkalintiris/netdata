@@ -77,6 +77,10 @@ impl Chart {
         None
     }
 
+    pub(crate) fn has_alerts(&self) -> bool {
+        !lock(&self.alerts).is_empty()
+    }
+
     pub(crate) fn let_go(&self) {
         self.users.fetch_sub(1, Ordering::Release);
     }
