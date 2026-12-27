@@ -21,6 +21,9 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   Without a `--reference` it still compares 400 runs with what the C engine gave then: `random_engine.txt` has the digests.
 - `test_reference_readers.py` does the same for everybody else who reads or changes alerts: random runs with requests to the
   API, edits on the configuration page and messages to Netdata Cloud between their steps.
+- `test_readers.py` compares what everybody who reads the alerts gets, as the text that it is, so the order counts: all versions of the API, queries with
+  the alerts of their charts, nodes, badges, the shell variables, the functions about streaming. In fixed cases charts, nodes, labels, names and files change;
+  `outside/readers_*.txt` has the answers. Random runs need a `--reference`. Two more tests ask while alerts come and go, and look at the memory.
 - `test_configuration.py` is about where the alerts of `health.d` come from: files of the user and of the stock, damaged requests of
   the configuration page, and files that an older Agent saved for that page. Fixed cases are compared with `outside/`, random ones
   with the `--reference`. `outside/damaged.txt` and `left_by_older.txt` have the messages and a digest for each case; run it with
@@ -91,6 +94,9 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it |
+| `ask` | `questions`, a list of `path` and `query`: four threads ask them again and again while the next steps are played, until a step without them. Nobody looks at the answers |
+| `hold`, `let_go` | `chart`: somebody uses it, as a query does, so it stays in memory when it is freed, until `let_go`. One at a time |
+| `memory` | writes how much memory the process has, for a comparison between two such steps |
 | `cloud` | what Netdata Cloud does with all nodes, `what`: `know` them, `online` and `offline`, `stream` (asks for the alerts), `check` the sum of the versions, `configs` (asks for all configurations), `version` (writes the sum of the Agent). `versions`: the sums that Cloud has, by node, for `stream` and `check`; without them, those of the Agent |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
 | `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory. With `save`, `DIR/state.db` is as SQLite has it then |
@@ -128,6 +134,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `alert_rule_message` | the shell command that sends a message about such an alert |
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
 | `get` | the time, the path and the query, the HTTP code, the type of the content, in how many seconds it expires and whether it may be cached, if the answer says so, other headers, and the answer as text |
+| `memory` | the resident memory in bytes, after what is free was given back; how often the texts that are kept once are in use |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |

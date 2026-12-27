@@ -12,6 +12,9 @@ import uuid
 
 import scenario
 
+VERSION = re.compile(r"v\d+\.\d+\.\d+-\d+-\w+")
+# The size of a chart in memory, and what only a build with DBengine says.
+OF_THE_BUILD = "rrd_memory_bytes", "multidb-disk-quota", "page-cache-size"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CONFIG = "/api/v1/config"
 SILENCE = "/api/v1/manage/health"
@@ -30,7 +33,7 @@ printf '%s\\000' "$@" > "$0.$$"
 """
 
 
-def play(agent, root, steps, alerts, conf="", engine="rust", script=RECORDER, killed_when=None):
+def play(agent, root, steps, alerts, conf="", engine="rust", script=RECORDER, killed_when=None, rules=None):
     """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace.
     The path of the script is relative: hashes and lengths would depend on the directory of the run."""
     root.mkdir(parents=True, exist_ok=True)
@@ -42,24 +45,26 @@ def play(agent, root, steps, alerts, conf="", engine="rust", script=RECORDER, ki
     steps = list(steps)
     steps[0] = {**steps[0], "save": True}
     return scenario.play(agent, root, steps, alerts, f"{conf}\n[registry]\n    registry hostname = parent\n[health]\n    script to execute on alarm = ./{recorder.name}\n",
-                         engine=engine, killed_when=killed_when)
+                         engine=engine, killed_when=killed_when, rules=rules)
 
 
 def steady(value):
-    """An answer of the API without what changes from run to run: the order of labels in memory and of members, the microseconds of a time, and
-    the version of the Agent. The clock of a scenario can come to a second again. Then the microseconds of two events of it, and their order in
+    """An answer of the API without what changes from run to run: the order of labels in memory and of members, the microseconds of a time,
+    the version of the Agent and what depends on its build. The clock of a scenario can come to a second again. Then the microseconds of two events of it, and their order in
     the history, depend on how often the clock was read; `rows` looks at the order of neighbors."""
     if isinstance(value, dict):
         return {key: one // 1_000_000 if key in ("gi", "global_id", "created_ut", "modified_ut") else
                 sorted(map(steady, one), key=str) if key == "labels" and isinstance(one, list) else steady(one)
-                for key, one in value.items() if key not in ("version", "v") or not str(one).startswith("v")}
+                for key, one in value.items() if key not in OF_THE_BUILD and (key not in ("version", "v") or not str(one).startswith("v"))}
     if isinstance(value, list):
         if value and all(isinstance(one, str) for one in value):
-            return sorted(value)
+            return sorted(map(steady, value))
         value = [steady(one) for one in value]
         for time in "gi", "global_id":
             if value and all(isinstance(one, dict) and time in one for one in value):
                 value.sort(key=lambda event: (-event[time], UUID.sub("", json.dumps(event, sort_keys=True))))
+    if isinstance(value, str) and VERSION.fullmatch(value):
+        return "VERSION"
     return value
 
 

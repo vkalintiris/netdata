@@ -7,6 +7,7 @@
 #ifdef NETDATA_HEALTH_TRACE
 
 #include "claim/claim_id.h"
+#include "daemon/common.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/sqlite/sqlite_aclk.h"
 #include "database/sqlite/sqlite_aclk_alert.h"
@@ -103,6 +104,13 @@ static struct {
     struct json_object *promql;     // the last such step, or NULL
     struct json_object *free_when_told; // the same
     struct json_object *when_told;  // the same
+
+    RRDSET_ACQUIRED *held;          // the chart that a step holds
+    RRDHOST *host_of_held;
+
+    struct json_object *asked;      // what the threads ask again and again, or NULL
+    bool stop_asking;
+    ND_THREAD *asking[4];
 
     size_t charts;
     struct trace_chart *chart;
@@ -1321,6 +1329,26 @@ static void play_free(struct json_object *step) {
     out_end();
 }
 
+// Somebody uses a chart, as a query does: when it is deleted now, it stays in memory until the step let_go.
+static void play_hold(struct json_object *step) {
+    if(trace.held)
+        scenario_fatal("a chart is held already");
+
+    trace.host_of_held = trace.chart[find_chart(member_text(step, "chart", NULL))].st->rrdhost;
+    const char *id = member_text(step, "chart", ""), *colon = strchr(id, ':');
+    trace.held = rrdset_acquire(trace.host_of_held, colon ? colon + 1 : id);
+}
+
+static void play_let_go(void) {
+    if(!trace.held)
+        scenario_fatal("no chart is held");
+
+    rrdset_acquired_release(trace.held);
+    trace.held = NULL;
+    dictionary_garbage_collect(trace.host_of_held->rrdset_root_index_name);
+    dictionary_garbage_collect(trace.host_of_held->rrdset_root_index);
+}
+
 // a user switches an alert off or on in the dashboard
 static void play_switch(struct json_object *step) {
     const char *name = member_text(step, "alert", "");
@@ -1502,9 +1530,9 @@ static bool is_client_gone(struct web_client *w __maybe_unused, void *data __may
     return false;
 }
 
-static void play_get(struct json_object *step) {
+static struct web_client *ask(struct json_object *step, int *code) {
     CLEAN_CHAR_P *path = strdupz(member_text(step, "path", ""));
-    size_t memory = 0;
+    static size_t memory = 0;
     struct web_client *w = web_client_create(&memory);
     w->interrupt.callback = is_client_gone;
     w->mode = HTTP_REQUEST_MODE_GET;
@@ -1529,12 +1557,18 @@ static void play_get(struct json_object *step) {
     buffer_strcat(w->url_path_decoded, path);
     buffer_strcat(w->url_query_string_decoded, query);
     now_realtime_timeval(&w->timings.tv_in);
-    int code = web_client_api_request_with_node_selection(localhost, w, path);
+    *code = web_client_api_request_with_node_selection(localhost, w, path);
+    return w;
+}
+
+static void play_get(struct json_object *step) {
+    int code;
+    struct web_client *w = ask(step, &code);
 
     out_begin("get");
     out_int("now", now_realtime_sec());
     out_text("path", member_text(step, "path", ""));
-    out_text("query", query);
+    out_text("query", member_text(step, "query", ""));
     out_int("code", code);
     out_text("type", content_type_id2string(w->response.data->content_type));
     if(w->response.data->expires) // else the web server decides
@@ -1546,6 +1580,55 @@ static void play_get(struct json_object *step) {
     out_text("answer", buffer_tostring(w->response.data));
     out_end();
     web_client_free(w);
+}
+
+static void ask_again_and_again(void *first) {
+    struct json_object *questions = member(trace.asked, "questions");
+    size_t count = json_object_array_length(questions);
+
+    // each has another place to begin, so that different questions meet
+    for(size_t i = (size_t)first; !__atomic_load_n(&trace.stop_asking, __ATOMIC_ACQUIRE); i++) {
+        int code;
+        web_client_free(ask(json_object_array_get_idx(questions, i % count), &code));
+        // each question moves the test clock a little: not so often that it comes to the next second
+        sleep_usec(USEC_PER_MS / 2);
+    }
+}
+
+// Threads that ask the API while the next steps are played, until a step without questions. Their answers are not looked at.
+static void play_ask(struct json_object *step) {
+    __atomic_store_n(&trace.stop_asking, true, __ATOMIC_RELEASE);
+    for(size_t i = 0; trace.asked && i < _countof(trace.asking); i++)
+        nd_thread_join(trace.asking[i]);
+    json_object_put(trace.asked);
+    trace.asked = NULL;
+
+    if(!member(step, "questions"))
+        return;
+
+    trace.asked = json_object_get(step);
+    __atomic_store_n(&trace.stop_asking, false, __ATOMIC_RELEASE);
+    for(size_t i = 0; i < _countof(trace.asking); i++)
+        trace.asking[i] = nd_thread_create("ASK", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, ask_again_and_again, (void *)(i * 7));
+}
+
+// The memory of the process. Only the difference between two such steps says something: what repeats must not need more each time.
+static void play_memory(void) {
+    unsigned long long size = 0, resident = 0;
+    mallocz_release_as_much_memory_to_the_system();
+    FILE *fp = fopen("/proc/self/statm", "r");
+    if(!fp || fscanf(fp, "%llu %llu", &size, &resident) != 2)
+        scenario_fatal("cannot read the memory of the process");
+    fclose(fp);
+
+    // equal texts are in memory once, so one that is not released may need nothing more
+    size_t users = 0;
+    string_statistics(NULL, NULL, NULL, NULL, &users, NULL, NULL, NULL, NULL);
+
+    out_begin("memory");
+    out_int("bytes", (int64_t)(resident * (unsigned long long)sysconf(_SC_PAGESIZE)));
+    out_int("users_of_texts", (int64_t)users);
+    out_end();
 }
 
 // changes a file, or without a text deletes it; the engine sees that of an alert file at the next reload
@@ -1790,6 +1873,18 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "get") == 0)
         play_get(step);
 
+    else if(strcmp(what, "ask") == 0)
+        play_ask(step);
+
+    else if(strcmp(what, "memory") == 0)
+        play_memory();
+
+    else if(strcmp(what, "hold") == 0)
+        play_hold(step);
+
+    else if(strcmp(what, "let_go") == 0)
+        play_let_go();
+
     else
         scenario_fatal("unknown step '%s'", what);
 }
@@ -1997,6 +2092,9 @@ int health_trace_run(void) {
     unittest_running = false;
     health_globals.config.enabled = true;
     localhost->health.enabled = true;
+
+    // until then the API refuses some questions
+    netdata_ready_store(true);
 
     trace.wb = buffer_create(0, NULL);
     trace.node[trace.nodes++].host = localhost;

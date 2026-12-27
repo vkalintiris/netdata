@@ -1,0 +1,3921 @@
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":0,
+    "status":true,
+    "now":1700000000,
+    "alarms":{
+    }
+}
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":0,
+    "status":true,
+    "now":1700000000,
+    "alarms":{
+    }
+}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+    }
+}
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+    }
+}
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VISIBLETOTAL="0"      # units
+# NETDATA ALARMS RUNNING
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id0",
+    "hosts-available":1,
+    "mirrored_hosts":["unittest"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":0,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[0]
+== 1 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+    }
+}
+== 1 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 1 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":0,"alerts_soft_hash":0},"summary":{"nodes":[],"contexts":[],"instances":[],"dimensions":[],"labels":[],"alerts":[]},"totals":{},"functions":...,"result":{"labels":["time"],"point":{"value":0,"arp":1,"pa":2},"data":[]},"db":{"tiers":1,"update_every":0,"first_entry":0,"last_entry":0,"dimensions":{"ids":[]},"per_tier":[{"tier":0,"queries":0,"points":0,"update_every":0,"first_entry":0,"last_entry":0}]},"view":{"update_every":5,"after":1699999996,"before":1700000000,"dimensions":{"grouped_by":["dimension"],"ids":[],"names":[]},"min":null,"max":null},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 1 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"initializing","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"initializing","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 3 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.missing":{
+            "id":1000000002,
+            "value":null,
+            "last_updated":1700000002,
+            "status":"CLEAR"
+        },
+        "test.a.infinite":{
+            "id":1000000003,
+            "value":null,
+            "last_updated":1700000002,
+            "status":"CLEAR"
+        },
+        "test.a.empty":{
+            "id":1000000004,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.number":{
+            "id":1000000005,
+            "value":25,
+            "last_updated":1700000002,
+            "status":"UNDEFINED"
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "value":10,
+            "last_updated":1700000002,
+            "status":"CRITICAL"
+        },
+        "test.b.low":{
+            "id":1000000007,
+            "value":1,
+            "last_updated":1700000003,
+            "status":"CLEAR"
+        },
+        "test.b.level":{
+            "id":1000000008,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.b.missing":{
+            "id":1000000009,
+            "value":null,
+            "last_updated":1700000002,
+            "status":"CLEAR"
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "value":100,
+            "last_updated":1700000003,
+            "status":"CRITICAL"
+        },
+        "test.d.low":{
+            "id":1000000011,
+            "value":1,
+            "last_updated":1700000003,
+            "status":"CLEAR"
+        },
+        "test.d.level":{
+            "id":1000000012,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.d.missing":{
+            "id":1000000013,
+            "value":null,
+            "last_updated":1700000002,
+            "status":"CLEAR"
+        }
+    }
+}
+== 3 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"disk a","info":"The device ${label:device} of $family is low","sum":"Low on sda","units":"%","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":10,"t":1700000003},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id4","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id6","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id8","tr_v":null,"tr_t":1700000002,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id10","tr_v":null,"tr_t":1700000002,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNDEFINED","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id12","tr_v":25,"tr_t":1700000002,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":25,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id14","tr_v":10,"tr_t":1700000002,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id16","tr_v":1,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":1,"t":1700000003},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id17","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id18","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id19","tr_v":1,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":1,"t":1700000003},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id20","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id21","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id22","tr_v":null,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id23","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id24","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.net","ch":"test.c","ch_n":"test.c","st":"CRITICAL","fami":"family","info":"","sum":"","units":"units","tr_i":"id25","tr_v":100,"tr_t":1700000002,"cfg":"id26","src":"line=61,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":100,"t":1700000003},{"ni":1,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id27","tr_v":null,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id28","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id29","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id30","tr_v":null,"tr_t":1700000002,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id31","tr_v":null,"tr_t":1700000002,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id32","tr_v":null,"tr_t":1700000002,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id33","tr_v":null,"tr_t":1700000002,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 3 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":82},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":6,"wr":1,"cr":2,"ot":5},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":6,"wr":1,"cr":1,"ot":12},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":2,"wr":1,"cr":1,"ot":3},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":2,"ot":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":2,"ot":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","ot":4},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","ot":2},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000002,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000003,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":20,"update_every":1,"first_entry":1700000001,"last_entry":1700000003}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1699999998,"before":1700000002,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 3 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":1,"clear":6,"undefined":1,"uninitialized":4}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 3 /api/v1/alarm_count? 200 application/json no_cache=1
+[3]
+== 3 /api/v1/alarm_count?status=CRITICAL 200 application/json no_cache=1
+[2]
+== 3 /api/v1/alarm_count?status=WARNING 200 application/json no_cache=1
+[1]
+== 3 /api/v1/alarm_count?status=CLEAR 200 application/json no_cache=1
+[6]
+== 3 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
+[1]
+== 3 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
+[4]
+== 3 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
+[0]
+== 15 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000064,
+    "status":true,
+    "now":1700000015,
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "config_hash_id":"id3",
+            "name":"low",
+            "chart":"test.a",
+            "class":"Utilization",
+            "component":"CPU",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"Low on sda",
+            "info":"The device sda of $family is low",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "config_hash_id":"id5",
+            "name":"level",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./other",
+            "recipient":"silent",
+            "source":"line=15,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000012,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":1,
+            "delay_down_duration":120,
+            "delay_max_duration":3600,
+            "delay_multiplier":1.500000,
+            "delay":1,
+            "delay_up_to_timestamp":1700000013,
+            "warn_repeat_every":"3600",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"1700000012",
+            "times_repeat":0,
+            "no_clear_notification":true,
+            "lookup_dimensions":"value,!x",
+            "db_after":1700000003,
+            "db_before":1700000012,
+            "lookup_method":"max",
+            "lookup_after":-10,
+            "lookup_before":-2,
+            "lookup_options":"absolute unaligned",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.missing":{
+            "id":1000000002,
+            "config_hash_id":"id7",
+            "name":"missing",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=27,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000014,
+            "next_update":1700000016,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$none",
+            "calc_parsed":"${none}",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.infinite":{
+            "id":1000000003,
+            "config_hash_id":"id9",
+            "name":"infinite",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=34,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000014,
+            "next_update":1700000016,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value / 0",
+            "calc_parsed":"(${value} / 0)",
+            "crit":"$this > 1",
+            "crit_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.empty":{
+            "id":1000000004,
+            "config_hash_id":"id11",
+            "name":"empty",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=41,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000005,
+            "last_updated":1700000015,
+            "next_update":1700000020,
+            "update_every":5,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000005,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "lookup_dimensions":"none",
+            "db_after":1700000011,
+            "db_before":1700000015,
+            "lookup_method":"average",
+            "lookup_after":-5,
+            "lookup_before":0,
+            "lookup_options":"",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.number":{
+            "id":1000000005,
+            "config_hash_id":"id13",
+            "name":"number",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=48,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNDEFINED",
+            "last_status_change":1700000002,
+            "last_updated":1700000012,
+            "next_update":1700000017,
+            "update_every":5,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"25 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value * 2.5",
+            "calc_parsed":"(${value} * 2.5)",
+            "green":null,
+            "red":null,
+            "value":25
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "config_hash_id":"id15",
+            "name":"rare",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=54,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CRITICAL",
+            "last_status_change":1700000002,
+            "last_updated":1700000002,
+            "next_update":1700003602,
+            "update_every":3600,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "crit":"$this > 1",
+            "crit_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.b.low":{
+            "id":1000000007,
+            "config_hash_id":"id3",
+            "name":"low",
+            "chart":"test.b",
+            "class":"Utilization",
+            "component":"CPU",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"Low on ${label:device}",
+            "info":"The device ${label:device} of $family is low",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"1%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        },
+        "test.b.level":{
+            "id":1000000008,
+            "config_hash_id":"id5",
+            "name":"level",
+            "chart":"test.b",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./other",
+            "recipient":"silent",
+            "source":"line=15,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000012,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":1,
+            "delay_down_duration":120,
+            "delay_max_duration":3600,
+            "delay_multiplier":1.500000,
+            "delay":1,
+            "delay_up_to_timestamp":1700000013,
+            "warn_repeat_every":"3600",
+            "crit_repeat_every":"0",
+            "value_string":"1 units",
+            "last_repeat":"1700000012",
+            "times_repeat":0,
+            "no_clear_notification":true,
+            "lookup_dimensions":"value,!x",
+            "db_after":1700000003,
+            "db_before":1700000012,
+            "lookup_method":"max",
+            "lookup_after":-10,
+            "lookup_before":-2,
+            "lookup_options":"absolute unaligned",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        },
+        "test.b.missing":{
+            "id":1000000009,
+            "config_hash_id":"id7",
+            "name":"missing",
+            "chart":"test.b",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=27,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000014,
+            "next_update":1700000016,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$none",
+            "calc_parsed":"${none}",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "config_hash_id":"id26",
+            "name":"low",
+            "chart":"test.c",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=61,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CRITICAL",
+            "last_status_change":1700000002,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"100 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":100
+        },
+        "test.d.low":{
+            "id":1000000011,
+            "config_hash_id":"id3",
+            "name":"low",
+            "chart":"test.d",
+            "class":"Utilization",
+            "component":"CPU",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"Low on ${label:device}",
+            "info":"The device ${label:device} of $family is low",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"1%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        },
+        "test.d.level":{
+            "id":1000000012,
+            "config_hash_id":"id5",
+            "name":"level",
+            "chart":"test.d",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./other",
+            "recipient":"silent",
+            "source":"line=15,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000012,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":1,
+            "delay_down_duration":120,
+            "delay_max_duration":3600,
+            "delay_multiplier":1.500000,
+            "delay":1,
+            "delay_up_to_timestamp":1700000013,
+            "warn_repeat_every":"3600",
+            "crit_repeat_every":"0",
+            "value_string":"1 units",
+            "last_repeat":"1700000012",
+            "times_repeat":0,
+            "no_clear_notification":true,
+            "lookup_dimensions":"value,!x",
+            "db_after":1700000003,
+            "db_before":1700000012,
+            "lookup_method":"max",
+            "lookup_after":-10,
+            "lookup_before":-2,
+            "lookup_options":"absolute unaligned",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        },
+        "test.d.missing":{
+            "id":1000000013,
+            "config_hash_id":"id7",
+            "name":"missing",
+            "chart":"test.d",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=27,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000014,
+            "next_update":1700000016,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$none",
+            "calc_parsed":"${none}",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        }
+    }
+}
+== 15 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000064,
+    "status":true,
+    "now":1700000015,
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "config_hash_id":"id3",
+            "name":"low",
+            "chart":"test.a",
+            "class":"Utilization",
+            "component":"CPU",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"Low on sda",
+            "info":"The device sda of $family is low",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "config_hash_id":"id5",
+            "name":"level",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./other",
+            "recipient":"silent",
+            "source":"line=15,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000012,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":1,
+            "delay_down_duration":120,
+            "delay_max_duration":3600,
+            "delay_multiplier":1.500000,
+            "delay":1,
+            "delay_up_to_timestamp":1700000013,
+            "warn_repeat_every":"3600",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"1700000012",
+            "times_repeat":0,
+            "no_clear_notification":true,
+            "lookup_dimensions":"value,!x",
+            "db_after":1700000003,
+            "db_before":1700000012,
+            "lookup_method":"max",
+            "lookup_after":-10,
+            "lookup_before":-2,
+            "lookup_options":"absolute unaligned",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "config_hash_id":"id15",
+            "name":"rare",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=54,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CRITICAL",
+            "last_status_change":1700000002,
+            "last_updated":1700000002,
+            "next_update":1700003602,
+            "update_every":3600,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "crit":"$this > 1",
+            "crit_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "config_hash_id":"id26",
+            "name":"low",
+            "chart":"test.c",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=61,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CRITICAL",
+            "last_status_change":1700000002,
+            "last_updated":1700000015,
+            "next_update":1700000016,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"100 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":100
+        }
+    }
+}
+== 15 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000015,
+            "status":"WARNING"
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000015,
+            "status":"WARNING"
+        },
+        "test.a.missing":{
+            "id":1000000002,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.a.infinite":{
+            "id":1000000003,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.a.empty":{
+            "id":1000000004,
+            "value":null,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.a.number":{
+            "id":1000000005,
+            "value":25,
+            "last_updated":1700000012,
+            "status":"UNDEFINED"
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "value":10,
+            "last_updated":1700000002,
+            "status":"CRITICAL"
+        },
+        "test.b.low":{
+            "id":1000000007,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.b.level":{
+            "id":1000000008,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.b.missing":{
+            "id":1000000009,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "value":100,
+            "last_updated":1700000015,
+            "status":"CRITICAL"
+        },
+        "test.d.low":{
+            "id":1000000011,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.d.level":{
+            "id":1000000012,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.d.missing":{
+            "id":1000000013,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        }
+    }
+}
+== 15 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000015,
+            "status":"WARNING"
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000015,
+            "status":"WARNING"
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "value":10,
+            "last_updated":1700000002,
+            "status":"CRITICAL"
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "value":100,
+            "last_updated":1700000015,
+            "status":"CRITICAL"
+        }
+    }
+}
+== 15 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# chart: test.b (name: test.b)
+NETDATA_TEST_B_VALUE="1"      # units
+NETDATA_TEST_B_LIMIT="100"      # units
+NETDATA_TEST_B_VISIBLETOTAL="101"      # units
+# chart: test.c (name: test.c)
+NETDATA_TEST_C_VALUE="100"      # units
+NETDATA_TEST_C_LIMIT="100"      # units
+NETDATA_TEST_C_VISIBLETOTAL="200"      # units
+# chart: test.d (name: test.d)
+NETDATA_TEST_D_VALUE="1"      # units
+NETDATA_TEST_D_LIMIT="100"      # units
+NETDATA_TEST_D_VISIBLETOTAL="101"      # units
+# chart: test.never (name: test.never)
+NETDATA_TEST_NEVER_VISIBLETOTAL="0"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_LOW_VALUE="10"      # %
+NETDATA_ALARM_TEST_A_LOW_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_LEVEL_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_LEVEL_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_A_MISSING_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_INFINITE_VALUE=""      # units
+NETDATA_ALARM_TEST_A_INFINITE_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_EMPTY_VALUE=""      # units
+NETDATA_ALARM_TEST_A_EMPTY_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_NUMBER_VALUE="25"      # units
+NETDATA_ALARM_TEST_A_NUMBER_STATUS="UNDEFINED"
+NETDATA_ALARM_TEST_A_RARE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_RARE_STATUS="CRITICAL"
+NETDATA_ALARM_TEST_B_LOW_VALUE="1"      # %
+NETDATA_ALARM_TEST_B_LOW_STATUS="CLEAR"
+NETDATA_ALARM_TEST_B_LEVEL_VALUE="1"      # units
+NETDATA_ALARM_TEST_B_LEVEL_STATUS="CLEAR"
+NETDATA_ALARM_TEST_B_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_B_MISSING_STATUS="CLEAR"
+NETDATA_ALARM_TEST_C_LOW_VALUE="100"      # units
+NETDATA_ALARM_TEST_C_LOW_STATUS="CRITICAL"
+NETDATA_ALARM_TEST_D_LOW_VALUE="1"      # %
+NETDATA_ALARM_TEST_D_LOW_STATUS="CLEAR"
+NETDATA_ALARM_TEST_D_LEVEL_VALUE="1"      # units
+NETDATA_ALARM_TEST_D_LEVEL_STATUS="CLEAR"
+NETDATA_ALARM_TEST_D_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_D_MISSING_STATUS="CLEAR"
+NETDATA_ALARM_TEST_NEVER_LOW_VALUE=""      # %
+NETDATA_ALARM_TEST_NEVER_LOW_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_NEVER_LEVEL_VALUE=""      # units
+NETDATA_ALARM_TEST_NEVER_LEVEL_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_NEVER_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
+== 15 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id0",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":0,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":10,
+        "warning":2,
+        "critical":2
+    },
+    ...
+== 15 /api/v1/alarm_count? 200 application/json no_cache=1
+[4]
+== 15 /api/v1/alarm_count? 200 application/json no_cache=1
+[4]
+== 15 /api/v1/alarm_count?status=CRITICAL 200 application/json no_cache=1
+[2]
+== 15 /api/v1/alarm_count?status=WARNING 200 application/json no_cache=1
+[2]
+== 15 /api/v1/alarm_count?status=CLEAR 200 application/json no_cache=1
+[9]
+== 15 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
+[1]
+== 15 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
+[0]
+== 15 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
+[0]
+== 15 /api/v1/alarm_count?context=test.disk&status=UNINITIALIZED 200 application/json no_cache=1
+[0]
+== 15 /api/v1/alarm_count?context=test.disk&status=UNDEFINED 200 application/json no_cache=1
+[1]
+== 15 /api/v1/alarm_count?context=test.disk&status=CLEAR 200 application/json no_cache=1
+[9]
+== 15 /api/v1/alarm_count?context=test.disk&status=WARNING 200 application/json no_cache=1
+[2]
+== 15 /api/v1/chart?chart=test.a 200 application/json no_cache=1
+{
+    "id":"test.a",
+    "name":"test.a",
+    "type":"test",
+    "family":"disk a",
+    "context":"test.disk",
+    "title":"title (test.a)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.a",
+    "chart_type":"line",
+    "duration":15,
+    "first_entry":1700000001,
+    "last_entry":1700000015,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "low":{
+            "id":"low",
+            "status":"WARNING",
+            "units":"%",
+            "duration":1
+        },
+        "level":{
+            "id":"level",
+            "status":"WARNING",
+            "units":"units",
+            "duration":1
+        },
+        "missing":{
+            "id":"missing",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":2
+        },
+        "infinite":{
+            "id":"infinite",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":2
+        },
+        "empty":{
+            "id":"empty",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":5
+        },
+        "number":{
+            "id":"number",
+            "status":"UNDEFINED",
+            "units":"units",
+            "duration":5
+        },
+        "rare":{
+            "id":"rare",
+            "status":"CRITICAL",
+            "units":"units",
+            "duration":3600
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace",
+        "device":"sda"
+    },
+    "functions":...
+}
+== 15 /api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.disk",
+    "family":"disk a",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000014,
+        "before":1700000015,
+        "now":1700000015,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000015,
+        "limit_last_collected_t":1700000015
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000015
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "low":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        },
+        "level":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        },
+        "missing":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        },
+        "infinite":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        },
+        "empty":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        },
+        "number":{
+            "value":25,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        },
+        "rare":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":3
+        }
+    }
+}
+== 15 /api/v1/badge.svg?chart=test.a&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="63.32" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="63.32" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="28.10" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="28.10" width="35.22" height="20.00" fill="#fe7d37"/><rect class="bdge-ttl-width" width="63.32" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.05" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-lbl" x="14.05" y="14" fill="#fff" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-val" x="44.71" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">10%</text><text class="bdge-lbl-val" x="44.71" y="14" fill="#fff" clip-path="url(#val-rect)">10%</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v1/badge.svg?chart=test.a&alarm=level 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="90.71" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="90.71" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="35.45" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="35.45" width="55.26" height="20.00" fill="#fe7d37"/><rect class="bdge-ttl-width" width="90.71" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="17.73" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">level</text><text class="bdge-lbl-lbl" x="17.73" y="14" fill="#fff" clip-path="url(#lbl-rect)">level</text><text class="bdge-lbl-val" x="62.08" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">10 units</text><text class="bdge-lbl-val" x="62.08" y="14" fill="#fff" clip-path="url(#val-rect)">10 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v1/badge.svg?chart=test.a&alarm=missing 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="66.21" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="66.21" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="52.21" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="52.21" width="14.00" height="20.00" fill="#4c1"/><rect class="bdge-ttl-width" width="66.21" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="26.11" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">missing</text><text class="bdge-lbl-lbl" x="26.11" y="14" fill="#fff" clip-path="url(#lbl-rect)">missing</text><text class="bdge-lbl-val" x="58.21" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="58.21" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v1/badge.svg?chart=test.a&alarm=infinite 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="62.13" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="62.13" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="48.13" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="48.13" width="14.00" height="20.00" fill="#4c1"/><rect class="bdge-ttl-width" width="62.13" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="24.07" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">infinite</text><text class="bdge-lbl-lbl" x="24.07" y="14" fill="#fff" clip-path="url(#lbl-rect)">infinite</text><text class="bdge-lbl-val" x="54.13" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="54.13" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v1/badge.svg?chart=test.a&alarm=number 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="107.98" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="107.98" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="52.72" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="52.72" width="55.26" height="20.00" fill="#9f9f9f"/><rect class="bdge-ttl-width" width="107.98" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="26.36" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">number</text><text class="bdge-lbl-lbl" x="26.36" y="14" fill="#fff" clip-path="url(#lbl-rect)">number</text><text class="bdge-lbl-val" x="79.35" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">25 units</text><text class="bdge-lbl-val" x="79.35" y="14" fill="#fff" clip-path="url(#val-rect)">25 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v1/badge.svg?chart=test.a&alarm=none 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="114.45" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="114.45" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="100.45" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="100.45" width="14.00" height="20.00" fill="#999"/><rect class="bdge-ttl-width" width="114.45" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="50.22" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">alarm not found</text><text class="bdge-lbl-lbl" x="50.22" y="14" fill="#fff" clip-path="url(#lbl-rect)">alarm not found</text><text class="bdge-lbl-val" x="106.45" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="106.45" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v3/alerts?options=summary,values,instances 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id0",
+            "nm":"unittest",
+            "ni":0
+        },{
+            "mg":"id1",
+            "nm":"child",
+            "ni":1
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0,1],
+            "nm":"low",
+            "sum":"Low on ${label:device}",
+            "cr":1,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "in":6,
+            "nd":2,
+            "cfg":2,
+            "ctx":["test.disk","test.net"],
+            "cls":["Utilization"],
+            "cp":["CPU"],
+            "ty":["System"],
+            "to":["sysadmin"]
+        },{
+            "ati":1,
+            "ni":[0,1],
+            "nm":"level",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "in":5,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.disk"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["silent"]
+        },{
+            "ati":2,
+            "ni":[0,1],
+            "nm":"missing",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":3,
+            "er":0,
+            "in":5,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.disk"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":3,
+            "ni":[0,1],
+            "nm":"infinite",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.disk"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":4,
+            "ni":[0,1],
+            "nm":"empty",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.disk"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":5,
+            "ni":[0,1],
+            "nm":"number",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.disk"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":6,
+            "ni":[0,1],
+            "nm":"rare",
+            "sum":"",
+            "cr":1,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.disk"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        }],
+    "alerts_by_type":[{
+            "name":"System",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":5,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"CPU",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":5,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"Utilization",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":5,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "cr":2,
+            "wr":1,
+            "cl":7,
+            "er":0,
+            "running":19,
+            "running_silent":0,
+            "available":6
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":5,
+            "running_silent":5,
+            "available":1
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "cr":2,
+            "wr":2,
+            "cl":9,
+            "er":0,
+            "running":24,
+            "running_silent":5
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"low",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"disk a",
+            "info":"The device ${label:device} of $family is low",
+            "sum":"Low on sda",
+            "units":"%",
+            "tr_i":"id2",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"System",
+            "cm":"CPU",
+            "cl":"Utilization",
+            "v":10,
+            "t":1700000015
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000012,
+            "nm":"level",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"disk a",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id34",
+            "tr_v":10,
+            "tr_t":1700000012,
+            "cfg":"id5",
+            "src":"line=15,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000015
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"missing",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"disk a",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id6",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id7",
+            "src":"line=27,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000014
+        },{
+            "ati":3,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"infinite",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"disk a",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id8",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id9",
+            "src":"line=34,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000014
+        },{
+            "ati":4,
+            "ni":0,
+            "gi":1700000005,
+            "nm":"empty",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"disk a",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id35",
+            "tr_v":null,
+            "tr_t":1700000005,
+            "cfg":"id11",
+            "src":"line=41,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000015
+        },{
+            "ati":5,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"number",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNDEFINED",
+            "fami":"disk a",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id12",
+            "tr_v":25,
+            "tr_t":1700000002,
+            "cfg":"id13",
+            "src":"line=48,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":25,
+            "t":1700000012
+        },{
+            "ati":6,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"rare",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CRITICAL",
+            "fami":"disk a",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id14",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id15",
+            "src":"line=54,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000002
+        },{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"low",
+            "ctx":"test.disk",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"The device ${label:device} of $family is low",
+            "sum":"Low on ${label:device}",
+            "units":"%",
+            "tr_i":"id16",
+            "tr_v":1,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"System",
+            "cm":"CPU",
+            "cl":"Utilization",
+            "v":1,
+            "t":1700000015
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000012,
+            "nm":"level",
+            "ctx":"test.disk",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id36",
+            "tr_v":1,
+            "tr_t":1700000012,
+            "cfg":"id5",
+            "src":"line=15,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":1,
+            "t":1700000015
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"missing",
+            "ctx":"test.disk",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id18",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id7",
+            "src":"line=27,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000014
+        },{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"low",
+            "ctx":"test.disk",
+            "ch":"test.d",
+            "ch_n":"test.d",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"The device ${label:device} of $family is low",
+            "sum":"Low on ${label:device}",
+            "units":"%",
+            "tr_i":"id19",
+            "tr_v":1,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"System",
+            "cm":"CPU",
+            "cl":"Utilization",
+            "v":1,
+            "t":1700000015
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000012,
+            "nm":"level",
+            "ctx":"test.disk",
+            "ch":"test.d",
+            "ch_n":"test.d",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id37",
+            "tr_v":1,
+            "tr_t":1700000012,
+            "cfg":"id5",
+            "src":"line=15,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":1,
+            "t":1700000015
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"missing",
+            "ctx":"test.disk",
+            "ch":"test.d",
+            "ch_n":"test.d",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id21",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id7",
+            "src":"line=27,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000014
+        },{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"low",
+            "ctx":"test.disk",
+            "ch":"test.never",
+            "ch_n":"test.never",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"The device ${label:device} of $family is low",
+            "sum":"Low on ${label:device}",
+            "units":"%",
+            "tr_i":"id22",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"System",
+            "cm":"CPU",
+            "cl":"Utilization",
+            "v":null,
+            "t":0
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"level",
+            "ctx":"test.disk",
+            "ch":"test.never",
+            "ch_n":"test.never",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id23",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id5",
+            "src":"line=15,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"missing",
+            "ctx":"test.disk",
+            "ch":"test.never",
+            "ch_n":"test.never",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id24",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id7",
+            "src":"line=27,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"low",
+            "ctx":"test.net",
+            "ch":"test.c",
+            "ch_n":"test.c",
+            "st":"CRITICAL",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id25",
+            "tr_v":100,
+            "tr_t":1700000002,
+            "cfg":"id26",
+            "src":"line=61,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":100,
+            "t":1700000015
+        },{
+            "ati":0,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"low",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"The device ${label:device} of $family is low",
+            "sum":"Low on ${label:device}",
+            "units":"%",
+            "tr_i":"id27",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"System",
+            "cm":"CPU",
+            "cl":"Utilization",
+            "v":null,
+            "t":0
+        },{
+            "ati":1,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"level",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id28",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id5",
+            "src":"line=15,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":2,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"missing",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id29",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id7",
+            "src":"line=27,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":3,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"infinite",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id30",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id9",
+            "src":"line=34,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":4,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"empty",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id31",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id11",
+            "src":"line=41,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":5,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"number",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id32",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id13",
+            "src":"line=48,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        },{
+            "ati":6,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"rare",
+            "ctx":"test.disk",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"UNINITIALIZED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id33",
+            "tr_v":null,
+            "tr_t":1700000002,
+            "cfg":"id15",
+            "src":"line=54,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":0
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 15 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&options=details 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"detailed":{"nodes":{"id0":{"ni":0,"nm":"unittest","contexts":{"test.disk":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda"},"alerts":{"low":{"st":"WARNING","vl":10,"un":"%"},"level":{"st":"WARNING","vl":10,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"},"infinite":{"st":"CLEAR","vl":null,"un":"units"},"empty":{"st":"CLEAR","vl":null,"un":"units"},"rare":{"st":"CRITICAL","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":1.4044944}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}},"test.b":{"nm":"test.b","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"CLEAR","vl":1,"un":"%"},"level":{"st":"CLEAR","vl":1,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.1404494}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}},"test.d":{"nm":"test.d","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"CLEAR","vl":1,"un":"%"},"level":{"st":"CLEAR","vl":1,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.1404494}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}},"test.net":{"instances":{"test.c":{"nm":"test.c","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"eth0"},"alerts":{"low":{"st":"CRITICAL","vl":100,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}}}},"id1":{"ni":1,"nm":"child","contexts":{"test.disk":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}}}}}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v3/node_instances?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":10,"instances":5,"contexts":2},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":15,"metrics":8,"instances":4,"contexts":2},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":0,"type":"child","status":"online","since":1700000000,"age":15,"metrics":2,"instances":1,"contexts":1,"source":{"local":"[not connected]:0","remote":"[not connected]:0","capabilities":...}},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
+actors hostname {"codec": "values", "values": ["unittest", "child"]}
+actors health_status {"codec": "values", "values": ["online", "online"]}
+actors health_critical {"codec": "values", "values": [2, 0]}
+actors health_warning {"codec": "values", "values": [2, 0]}
+actors health_clear {"codec": "values", "values": [9, 0]}
+inbound alerts_critical {"codec": "values", "values": [0]}
+inbound alerts_warning {"codec": "values", "values": [0]}
+== 15 /api/v3/versions?options=minify 200 application/json no_cache=1
+{"api":2,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v1/charts? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "version":V,
+    "release_channel":"nightly",
+    "os":"linux",
+    "timezone":"unknown",
+    "update_every":1,
+    "history":4096,
+    "memory_mode":"ram",
+    "custom_info":"",
+    "charts":{
+        "test.a":{
+            "id":"test.a",
+            "name":"test.a",
+            "type":"test",
+            "family":"disk a",
+            "context":"test.disk",
+            "title":"title (test.a)",
+            "priority":1,
+            "plugin":"health-trace",
+            "module":"",
+            "units":"units",
+            "data_url":"/api/v1/data?chart=test.a",
+            "chart_type":"line",
+            "duration":15,
+            "first_entry":1700000001,
+            "last_entry":1700000015,
+            "update_every":1,
+            "dimensions":{
+                "value":{
+                    "name":"value"
+                },
+                "limit":{
+                    "name":"limit"
+                }
+            },
+            "chart_variables":{
+            },
+            "green":null,
+            "red":null,
+            "alarms":{
+                "low":{
+                    "id":"low",
+                    "status":"WARNING",
+                    "units":"%",
+                    "duration":1
+                },
+                "level":{
+                    "id":"level",
+                    "status":"WARNING",
+                    "units":"units",
+                    "duration":1
+                },
+                "missing":{
+                    "id":"missing",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":2
+                },
+                "infinite":{
+                    "id":"infinite",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":2
+                },
+                "empty":{
+                    "id":"empty",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":5
+                },
+                "number":{
+                    "id":"number",
+                    "status":"UNDEFINED",
+                    "units":"units",
+                    "duration":5
+                },
+                "rare":{
+                    "id":"rare",
+                    "status":"CRITICAL",
+                    "units":"units",
+                    "duration":3600
+                }
+            },
+            "chart_labels":{
+                "_collect_module":"[none]",
+                "_collect_plugin":"health-trace",
+                "device":"sda"
+            },
+            "functions":...
+        },
+        "test.b":{
+            "id":"test.b",
+            "name":"test.b",
+            "type":"test",
+            "family":"family",
+            "context":"test.disk",
+            "title":"title (test.b)",
+            "priority":1,
+            "plugin":"health-trace",
+            "module":"",
+            "units":"units",
+            "data_url":"/api/v1/data?chart=test.b",
+            "chart_type":"line",
+            "duration":15,
+            "first_entry":1700000001,
+            "last_entry":1700000015,
+            "update_every":1,
+            "dimensions":{
+                "value":{
+                    "name":"value"
+                },
+                "limit":{
+                    "name":"limit"
+                }
+            },
+            "chart_variables":{
+            },
+            "green":null,
+            "red":null,
+            "alarms":{
+                "low":{
+                    "id":"low",
+                    "status":"CLEAR",
+                    "units":"%",
+                    "duration":1
+                },
+                "level":{
+                    "id":"level",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":1
+                },
+                "missing":{
+                    "id":"missing",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":2
+                }
+            },
+            "chart_labels":{
+                "_collect_module":"[none]",
+                "_collect_plugin":"health-trace"
+            },
+            "functions":...
+        },
+        "test.c":{
+            "id":"test.c",
+            "name":"test.c",
+            "type":"test",
+            "family":"family",
+            "context":"test.net",
+            "title":"title (test.c)",
+            "priority":1,
+            "plugin":"health-trace",
+            "module":"",
+            "units":"units",
+            "data_url":"/api/v1/data?chart=test.c",
+            "chart_type":"line",
+            "duration":15,
+            "first_entry":1700000001,
+            "last_entry":1700000015,
+            "update_every":1,
+            "dimensions":{
+                "value":{
+                    "name":"value"
+                },
+                "limit":{
+                    "name":"limit"
+                }
+            },
+            "chart_variables":{
+            },
+            "green":null,
+            "red":null,
+            "alarms":{
+                "low":{
+                    "id":"low",
+                    "status":"CRITICAL",
+                    "units":"units",
+                    "duration":1
+                }
+            },
+            "chart_labels":{
+                "_collect_module":"[none]",
+                "_collect_plugin":"health-trace",
+                "device":"eth0"
+            },
+            "functions":...
+        },
+        "test.d":{
+            "id":"test.d",
+            "name":"test.d",
+            "type":"test",
+            "family":"family",
+            "context":"test.disk",
+            "title":"title (test.d)",
+            "priority":1,
+            "plugin":"health-trace",
+            "module":"",
+            "units":"units",
+            "data_url":"/api/v1/data?chart=test.d",
+            "chart_type":"line",
+            "duration":15,
+            "first_entry":1700000001,
+            "last_entry":1700000015,
+            "update_every":1,
+            "dimensions":{
+                "value":{
+                    "name":"value"
+                },
+                "limit":{
+                    "name":"limit"
+                }
+            },
+            "chart_variables":{
+            },
+            "green":null,
+            "red":null,
+            "alarms":{
+                "low":{
+                    "id":"low",
+                    "status":"CLEAR",
+                    "units":"%",
+                    "duration":1
+                },
+                "level":{
+                    "id":"level",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":1
+                },
+                "missing":{
+                    "id":"missing",
+                    "status":"CLEAR",
+                    "units":"units",
+                    "duration":2
+                }
+            },
+            "chart_labels":{
+                "_collect_module":"[none]",
+                "_collect_plugin":"health-trace"
+            },
+            "functions":...
+        },
+        "test.never":{
+            "id":"test.never",
+            "name":"test.never",
+            "type":"test",
+            "family":"family",
+            "context":"test.disk",
+            "title":"title (test.never)",
+            "priority":1,
+            "plugin":"health-trace",
+            "module":"",
+            "units":"units",
+            "data_url":"/api/v1/data?chart=test.never",
+            "chart_type":"line",
+            "duration":1,
+            "first_entry":0,
+            "last_entry":0,
+            "update_every":1,
+            "dimensions":{
+                "value":{
+                    "name":"value"
+                },
+                "limit":{
+                    "name":"limit"
+                }
+            },
+            "chart_variables":{
+            },
+            "green":null,
+            "red":null,
+            "alarms":{
+                "low":{
+                    "id":"low",
+                    "status":"UNINITIALIZED",
+                    "units":"%",
+                    "duration":1
+                },
+                "level":{
+                    "id":"level",
+                    "status":"UNINITIALIZED",
+                    "units":"units",
+                    "duration":1
+                },
+                "missing":{
+                    "id":"missing",
+                    "status":"UNINITIALIZED",
+                    "units":"units",
+                    "duration":2
+                }
+            },
+            "chart_labels":{
+                "_collect_module":"[none]",
+                "_collect_plugin":"health-trace"
+            },
+            "functions":...
+        }
+    },
+    "charts_count":5,
+    "dimensions_count":10,
+    "alarms_count":17,
+    "rrd_memory_bytes":V,
+    "hosts_count":2,
+    "hosts":[{
+            "hostname":"unittest"
+        },{
+            "hostname":"child"
+        }]
+}
+== 15 /host/child/api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000020,
+    "status":true,
+    "now":1700000015,
+    "alarms":{
+        "test.a.low":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"low",
+            "chart":"test.a",
+            "class":"Utilization",
+            "component":"CPU",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"Low on ${label:device}",
+            "info":"The device ${label:device} of $family is low",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.level":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"level",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./other",
+            "recipient":"silent",
+            "source":"line=15,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":1,
+            "delay_up_duration":1,
+            "delay_down_duration":120,
+            "delay_max_duration":3600,
+            "delay_multiplier":1.500000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"3600",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "no_clear_notification":true,
+            "lookup_dimensions":"value,!x",
+            "db_after":0,
+            "db_before":0,
+            "lookup_method":"max",
+            "lookup_after":-10,
+            "lookup_before":-2,
+            "lookup_options":"absolute unaligned",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.missing":{
+            "id":1001000002,
+            "config_hash_id":"id7",
+            "name":"missing",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=27,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$none",
+            "calc_parsed":"${none}",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.infinite":{
+            "id":1001000003,
+            "config_hash_id":"id9",
+            "name":"infinite",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=34,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value / 0",
+            "calc_parsed":"(${value} / 0)",
+            "crit":"$this > 1",
+            "crit_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.empty":{
+            "id":1001000004,
+            "config_hash_id":"id11",
+            "name":"empty",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=41,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":5,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "lookup_dimensions":"none",
+            "db_after":0,
+            "db_before":0,
+            "lookup_method":"average",
+            "lookup_after":-5,
+            "lookup_before":0,
+            "lookup_options":"",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.number":{
+            "id":1001000005,
+            "config_hash_id":"id13",
+            "name":"number",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=48,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":5,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value * 2.5",
+            "calc_parsed":"(${value} * 2.5)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.a.rare":{
+            "id":1001000006,
+            "config_hash_id":"id15",
+            "name":"rare",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=54,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":3600,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "crit":"$this > 1",
+            "crit_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
+        }
+    }
+}
+== 15 /host/child/api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000020,
+    "status":true,
+    "now":1700000015,
+    "alarms":{
+    }
+}
+== 15 /host/child/api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.low":{
+            "id":1001000000,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.level":{
+            "id":1001000001,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.missing":{
+            "id":1001000002,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.infinite":{
+            "id":1001000003,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.empty":{
+            "id":1001000004,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.number":{
+            "id":1001000005,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.a.rare":{
+            "id":1001000006,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        }
+    }
+}
+== 15 /host/child/api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+    }
+}
+== 15 /host/child/api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="100"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="200"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_LOW_VALUE=""      # %
+NETDATA_ALARM_TEST_A_LOW_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_A_LEVEL_VALUE=""      # units
+NETDATA_ALARM_TEST_A_LEVEL_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_A_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_A_MISSING_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_A_INFINITE_VALUE=""      # units
+NETDATA_ALARM_TEST_A_INFINITE_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_A_EMPTY_VALUE=""      # units
+NETDATA_ALARM_TEST_A_EMPTY_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_A_NUMBER_VALUE=""      # units
+NETDATA_ALARM_TEST_A_NUMBER_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_A_RARE_VALUE=""      # units
+NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
+== 15 /host/child/api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":0,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":7,
+        "warning":0,
+        "critical":0
+    },
+    ...
+== 15 /host/child/api/v1/alarm_count? 200 application/json no_cache=1
+[0]
+== 15 /host/child/api/v1/chart?chart=test.a 200 application/json no_cache=1
+{
+    "id":"test.a",
+    "name":"test.a",
+    "type":"test",
+    "family":"family",
+    "context":"test.disk",
+    "title":"title (test.a)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.a",
+    "chart_type":"line",
+    "duration":15,
+    "first_entry":1700000001,
+    "last_entry":1700000015,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "low":{
+            "id":"low",
+            "status":"UNINITIALIZED",
+            "units":"%",
+            "duration":1
+        },
+        "level":{
+            "id":"level",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":1
+        },
+        "missing":{
+            "id":"missing",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":2
+        },
+        "infinite":{
+            "id":"infinite",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":2
+        },
+        "empty":{
+            "id":"empty",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":5
+        },
+        "number":{
+            "id":"number",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":5
+        },
+        "rare":{
+            "id":"rare",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":3600
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 15 /host/child/api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.disk",
+    "family":"family",
+    "host":"child",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000014,
+        "before":1700000015,
+        "now":1700000015,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":100,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":1000,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000015,
+        "limit_last_collected_t":1700000015
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000015
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "low":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "level":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "missing":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "infinite":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "empty":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "number":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "rare":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 15 /host/child/api/v1/badge.svg?chart=test.a&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="42.09" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="42.09" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="28.10" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="28.10" width="14.00" height="20.00" fill="#555"/><rect class="bdge-ttl-width" width="42.09" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.05" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-lbl" x="14.05" y="14" fill="#fff" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-val" x="34.09" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="34.09" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 15 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000015,
+            "status":"WARNING"
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000015,
+            "status":"WARNING"
+        },
+        "test.a.missing":{
+            "id":1000000002,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.a.infinite":{
+            "id":1000000003,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.a.empty":{
+            "id":1000000004,
+            "value":null,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.a.number":{
+            "id":1000000005,
+            "value":25,
+            "last_updated":1700000012,
+            "status":"UNDEFINED"
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "value":10,
+            "last_updated":1700000002,
+            "status":"CRITICAL"
+        },
+        "test.b.low":{
+            "id":1000000007,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.b.level":{
+            "id":1000000008,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.b.missing":{
+            "id":1000000009,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "value":100,
+            "last_updated":1700000015,
+            "status":"CRITICAL"
+        }
+    }
+}
+== 15 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"disk a","info":"The device ${label:device} of $family is low","sum":"Low on sda","units":"%","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":10,"t":1700000015},{"ni":0,"gi":1700000012,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id34","tr_v":10,"tr_t":1700000012,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":10,"t":1700000015},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id6","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000014},{"ni":0,"gi":1700000002,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id8","tr_v":null,"tr_t":1700000002,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000014},{"ni":0,"gi":1700000005,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id35","tr_v":null,"tr_t":1700000005,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000015},{"ni":0,"gi":1700000002,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNDEFINED","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id12","tr_v":25,"tr_t":1700000002,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":25,"t":1700000012},{"ni":0,"gi":1700000002,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id14","tr_v":10,"tr_t":1700000002,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000002},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id16","tr_v":1,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":1,"t":1700000015},{"ni":0,"gi":1700000012,"nm":"level","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id36","tr_v":1,"tr_t":1700000012,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":1,"t":1700000015},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id18","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000014},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id19","tr_v":1,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":1,"t":1700000015},{"ni":0,"gi":1700000012,"nm":"level","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id37","tr_v":1,"tr_t":1700000012,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":1,"t":1700000015},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id21","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000014},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id22","tr_v":null,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id23","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id24","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.net","ch":"test.c","ch_n":"test.c","st":"CRITICAL","fami":"family","info":"","sum":"","units":"units","tr_i":"id25","tr_v":100,"tr_t":1700000002,"cfg":"id26","src":"line=61,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":100,"t":1700000015},{"ni":1,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id27","tr_v":null,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id28","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id29","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id30","tr_v":null,"tr_t":1700000002,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id31","tr_v":null,"tr_t":1700000002,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id32","tr_v":null,"tr_t":1700000002,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":1,"gi":1700000002,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id33","tr_v":null,"tr_t":1700000002,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":31,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 15 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 27 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.low":{
+            "id":1000000000,
+            "value":1,
+            "last_updated":1700000027,
+            "status":"CLEAR"
+        },
+        "test.a.level":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000027,
+            "status":"WARNING"
+        },
+        "test.a.missing":{
+            "id":1000000002,
+            "value":null,
+            "last_updated":1700000026,
+            "status":"CLEAR"
+        },
+        "test.a.infinite":{
+            "id":1000000003,
+            "value":null,
+            "last_updated":1700000026,
+            "status":"CLEAR"
+        },
+        "test.a.empty":{
+            "id":1000000004,
+            "value":null,
+            "last_updated":1700000025,
+            "status":"CLEAR"
+        },
+        "test.a.number":{
+            "id":1000000005,
+            "value":2.5,
+            "last_updated":1700000027,
+            "status":"UNDEFINED"
+        },
+        "test.a.rare":{
+            "id":1000000006,
+            "value":10,
+            "last_updated":1700000002,
+            "status":"CRITICAL"
+        },
+        "test.b.low":{
+            "id":1000000007,
+            "value":100,
+            "last_updated":1700000027,
+            "status":"CRITICAL"
+        },
+        "test.b.level":{
+            "id":1000000008,
+            "value":100,
+            "last_updated":1700000027,
+            "status":"CRITICAL"
+        },
+        "test.b.missing":{
+            "id":1000000009,
+            "value":null,
+            "last_updated":1700000026,
+            "status":"CLEAR"
+        },
+        "test.c.low":{
+            "id":1000000010,
+            "value":10,
+            "last_updated":1700000027,
+            "status":"WARNING"
+        }
+    }
+}
+== 27 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000016,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"The device ${label:device} of $family is low","sum":"Low on sda","units":"%","tr_i":"id38","tr_v":1,"tr_t":1700000016,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":1,"t":1700000027},{"ni":0,"gi":1700000012,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id34","tr_v":10,"tr_t":1700000012,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":10,"t":1700000027},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id6","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000026},{"ni":0,"gi":1700000002,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id8","tr_v":null,"tr_t":1700000002,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000026},{"ni":0,"gi":1700000005,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id35","tr_v":null,"tr_t":1700000005,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000025},{"ni":0,"gi":1700000002,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNDEFINED","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id12","tr_v":25,"tr_t":1700000002,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":2.5,"t":1700000027},{"ni":0,"gi":1700000002,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"disk a","info":"","sum":"","units":"units","tr_i":"id14","tr_v":10,"tr_t":1700000002,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000002},{"ni":0,"gi":1700000016,"nm":"low","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CRITICAL","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id39","tr_v":100,"tr_t":1700000016,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":100,"t":1700000027},{"ni":0,"gi":1700000019,"nm":"level","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CRITICAL","fami":"family","info":"","sum":"","units":"units","tr_i":"id40","tr_v":100,"tr_t":1700000019,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":100,"t":1700000027},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id18","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000026},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id19","tr_v":1,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":1,"t":1700000015},{"ni":0,"gi":1700000012,"nm":"level","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id37","tr_v":1,"tr_t":1700000012,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":1,"t":1700000015},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.d","ch_n":"test.d","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id21","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000014},{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id22","tr_v":null,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id23","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.never","ch_n":"test.never","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id24","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":0},{"ni":0,"gi":1700000016,"nm":"low","ctx":"test.net","ch":"test.c","ch_n":"test.c","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id41","tr_v":10,"tr_t":1700000016,"cfg":"id26","src":"line=61,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000027},{"ni":1,"gi":1700000025,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id42","tr_v":100,"tr_t":1700000025,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization","v":100,"t":1700000027},{"ni":1,"gi":1700000025,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"","sum":"","units":"units","tr_i":"id43","tr_v":100,"tr_t":1700000025,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":"","v":100,"t":1700000027},{"ni":1,"gi":1700000025,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id44","tr_v":null,"tr_t":1700000025,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000027},{"ni":1,"gi":1700000025,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id45","tr_v":null,"tr_t":1700000025,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000027},{"ni":1,"gi":1700000025,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id46","tr_v":null,"tr_t":1700000025,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000025},{"ni":1,"gi":1700000025,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNDEFINED","fami":"family","info":"","sum":"","units":"units","tr_i":"id47","tr_v":250,"tr_t":1700000025,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":250,"t":1700000025},{"ni":1,"gi":1700000025,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"","sum":"","units":"units","tr_i":"id48","tr_v":100,"tr_t":1700000025,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":100,"t":1700000025}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 27 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":31,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":97},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"cl":8,"wr":2,"cr":3,"ot":1},"sts":{"min":1,"max":100,"avg":68.5,"arp":0,"con":67.2667758}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cl":3,"cr":3,"ot":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":32.7332242}}],"contexts":[{"id":"test.disk","is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"cl":11,"wr":1,"cr":6,"ot":2},"sts":{"min":1,"max":100,"avg":83.5,"arp":0,"con":81.9967267}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":18.0032733}}],"instances":[{"id":"test.a","ni":0,"con":16.5302782,"ds":{"sl":2,"qr":2},"al":{"cl":4,"wr":1,"cr":1,"ot":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":16.5302782}},{"id":"test.b","ni":0,"con":32.7332242,"ds":{"sl":2,"qr":2},"al":{"cl":1,"cr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":32.7332242}},{"id":"test.c","ni":0,"con":18.0032733,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":18.0032733}},{"id":"test.a","ni":1,"con":32.7332242,"ds":{"sl":2,"qr":2},"al":{"cl":3,"cr":3,"ot":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":32.7332242}}],"dimensions":[{"id":"value","ds":{"sl":4,"qr":4},"sts":{"min":1,"max":100,"avg":52.75,"arp":0,"con":34.5335516},"pri":0},{"id":"limit","ds":{"sl":4,"qr":4},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":65.4664484},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":1,"wr":1,"cr":2},{"nm":"level","wr":1,"cr":2},{"nm":"missing","cl":3},{"nm":"infinite","cl":2},{"nm":"empty","cl":2},{"nm":"number","ot":2},{"nm":"rare","cr":2}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":4,"qr":4},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000026,[52.75,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000027,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[52.75,100],"arp":[0,0],"con":[34.5335516,65.4664484]}},"per_tier":[{"tier":0,"queries":8,"points":40,"update_every":1,"first_entry":1700000001,"last_entry":1700000027}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000022,"before":1700000026,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[4,4],"sts":{"min":[52.75,100],"max":[52.75,100],"avg":[52.75,100],"arp":[0,0],"con":[34.5335516,65.4664484]}},"min":52.75,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 27 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":3,"warning":2,"clear":8,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":3,"warning":0,"clear":3,"undefined":1,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 27 /api/v1/alarm_count? 200 application/json no_cache=1
+[5]
+== 27 /api/v1/alarm_count?status=CRITICAL 200 application/json no_cache=1
+[3]
+== 27 /api/v1/alarm_count?status=WARNING 200 application/json no_cache=1
+[2]
+== 27 /api/v1/alarm_count?status=CLEAR 200 application/json no_cache=1
+[5]
+== 27 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
+[1]
+== 27 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
+[0]
+== 27 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
+[0]
+== 27 /api/v1/alarm_count?context=test.disk&status=UNINITIALIZED 200 application/json no_cache=1
+[0]
+== 27 /api/v1/alarm_count?context=test.disk&status=UNDEFINED 200 application/json no_cache=1
+[1]
+== 27 /api/v1/alarm_count?context=test.disk&status=CLEAR 200 application/json no_cache=1
+[5]
+== 27 /api/v1/alarm_count?context=test.disk&status=WARNING 200 application/json no_cache=1
+[1]
+== 27 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="1"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="101"      # units
+# chart: test.b (name: test.b)
+NETDATA_TEST_B_VALUE="100"      # units
+NETDATA_TEST_B_LIMIT="100"      # units
+NETDATA_TEST_B_VISIBLETOTAL="200"      # units
+# chart: test.c (name: test.c)
+NETDATA_TEST_C_VALUE="10"      # units
+NETDATA_TEST_C_LIMIT="100"      # units
+NETDATA_TEST_C_VISIBLETOTAL="110"      # units
+# chart: test.never (name: test.never)
+NETDATA_TEST_NEVER_VISIBLETOTAL="0"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_LOW_VALUE="1"      # %
+NETDATA_ALARM_TEST_A_LOW_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_LEVEL_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_LEVEL_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_A_MISSING_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_INFINITE_VALUE=""      # units
+NETDATA_ALARM_TEST_A_INFINITE_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_EMPTY_VALUE=""      # units
+NETDATA_ALARM_TEST_A_EMPTY_STATUS="CLEAR"
+NETDATA_ALARM_TEST_A_NUMBER_VALUE="3"      # units
+NETDATA_ALARM_TEST_A_NUMBER_STATUS="UNDEFINED"
+NETDATA_ALARM_TEST_A_RARE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_RARE_STATUS="CRITICAL"
+NETDATA_ALARM_TEST_B_LOW_VALUE="100"      # %
+NETDATA_ALARM_TEST_B_LOW_STATUS="CRITICAL"
+NETDATA_ALARM_TEST_B_LEVEL_VALUE="100"      # units
+NETDATA_ALARM_TEST_B_LEVEL_STATUS="CRITICAL"
+NETDATA_ALARM_TEST_B_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_B_MISSING_STATUS="CLEAR"
+NETDATA_ALARM_TEST_C_LOW_VALUE="10"      # units
+NETDATA_ALARM_TEST_C_LOW_STATUS="WARNING"
+NETDATA_ALARM_TEST_D_LOW_VALUE="1"      # %
+NETDATA_ALARM_TEST_D_LOW_STATUS="CLEAR"
+NETDATA_ALARM_TEST_D_LEVEL_VALUE="1"      # units
+NETDATA_ALARM_TEST_D_LEVEL_STATUS="CLEAR"
+NETDATA_ALARM_TEST_D_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_D_MISSING_STATUS="CLEAR"
+NETDATA_ALARM_TEST_NEVER_LOW_VALUE=""      # %
+NETDATA_ALARM_TEST_NEVER_LOW_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_NEVER_LEVEL_VALUE=""      # units
+NETDATA_ALARM_TEST_NEVER_LEVEL_STATUS="UNINITIALIZED"
+NETDATA_ALARM_TEST_NEVER_MISSING_VALUE=""      # units
+NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
+== 27 /api/v1/chart?chart=test.b 200 application/json no_cache=1
+{
+    "id":"test.b",
+    "name":"test.b",
+    "type":"test",
+    "family":"family",
+    "context":"test.disk",
+    "title":"title (test.b)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.b",
+    "chart_type":"line",
+    "duration":27,
+    "first_entry":1700000001,
+    "last_entry":1700000027,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "low":{
+            "id":"low",
+            "status":"CRITICAL",
+            "units":"%",
+            "duration":1
+        },
+        "level":{
+            "id":"level",
+            "status":"CRITICAL",
+            "units":"units",
+            "duration":1
+        },
+        "missing":{
+            "id":"missing",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":2
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 27 /api/v1/alarm_variables?chart=test.b 200 application/json no_cache=1
+{
+    "chart":"test.b",
+    "chart_name":"test.b",
+    "chart_context":"test.disk",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000026,
+        "before":1700000027,
+        "now":1700000027,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":100,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":1000,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000027,
+        "limit_last_collected_t":1700000027
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000027
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "low":{
+            "value":1,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "level":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "missing":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "infinite":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "empty":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "number":{
+            "value":2.5,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "rare":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 27 /api/v1/badge.svg?chart=test.b&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="70.51" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="70.51" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="28.10" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="28.10" width="42.42" height="20.00" fill="#e05d44"/><rect class="bdge-ttl-width" width="70.51" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.05" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-lbl" x="14.05" y="14" fill="#fff" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-val" x="48.31" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">100%</text><text class="bdge-lbl-val" x="48.31" y="14" fill="#fff" clip-path="url(#val-rect)">100%</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 27 /api/v1/chart?chart=test.c 200 application/json no_cache=1
+{
+    "id":"test.c",
+    "name":"test.c",
+    "type":"test",
+    "family":"family",
+    "context":"test.net",
+    "title":"title (test.c)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.c",
+    "chart_type":"line",
+    "duration":27,
+    "first_entry":1700000001,
+    "last_entry":1700000027,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "low":{
+            "id":"low",
+            "status":"WARNING",
+            "units":"units",
+            "duration":1
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace",
+        "device":"eth0"
+    },
+    "functions":...
+}
+== 27 /api/v1/alarm_variables?chart=test.c 200 application/json no_cache=1
+{
+    "chart":"test.c",
+    "chart_name":"test.c",
+    "chart_context":"test.net",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000026,
+        "before":1700000027,
+        "now":1700000027,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000027,
+        "limit_last_collected_t":1700000027
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000027
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "low":{
+            "value":10,
+            "instance":"test.c",
+            "context":"test.net",
+            "score":3
+        },
+        "level":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "missing":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "infinite":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "empty":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "number":{
+            "value":2.5,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "rare":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 27 /api/v1/badge.svg?chart=test.c&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="83.36" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="83.36" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="28.10" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="28.10" width="55.26" height="20.00" fill="#fe7d37"/><rect class="bdge-ttl-width" width="83.36" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.05" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-lbl" x="14.05" y="14" fill="#fff" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-val" x="54.73" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">10 units</text><text class="bdge-lbl-val" x="54.73" y="14" fill="#fff" clip-path="url(#val-rect)">10 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 27 /api/v1/chart?chart=test.d 404 text/plain no_cache=1
+Chart is not found: test.d
+== 27 /api/v1/alarm_variables?chart=test.d 404 text/plain no_cache=1
+Chart is not found: test.d
+== 27 /api/v1/badge.svg?chart=test.d&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="111.15" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="111.15" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="97.15" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="97.15" width="14.00" height="20.00" fill="#999"/><rect class="bdge-ttl-width" width="111.15" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="48.58" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">chart not found</text><text class="bdge-lbl-lbl" x="48.58" y="14" fill="#fff" clip-path="url(#lbl-rect)">chart not found</text><text class="bdge-lbl-val" x="103.15" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="103.15" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 27 /api/v1/chart?chart=test.never 200 application/json no_cache=1
+{
+    "id":"test.never",
+    "name":"test.never",
+    "type":"test",
+    "family":"family",
+    "context":"test.disk",
+    "title":"title (test.never)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.never",
+    "chart_type":"line",
+    "duration":1,
+    "first_entry":0,
+    "last_entry":0,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "low":{
+            "id":"low",
+            "status":"UNINITIALIZED",
+            "units":"%",
+            "duration":1
+        },
+        "level":{
+            "id":"level",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":1
+        },
+        "missing":{
+            "id":"missing",
+            "status":"UNINITIALIZED",
+            "units":"units",
+            "duration":2
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 27 /api/v1/alarm_variables?chart=test.never 200 application/json no_cache=1
+{
+    "chart":"test.never",
+    "chart_name":"test.never",
+    "chart_context":"test.disk",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000026,
+        "before":1700000027,
+        "now":1700000027,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":0,
+        "limit":0
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":0,
+        "limit_raw":0
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":0,
+        "limit_last_collected_t":0
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":0
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "low":{
+            "value":1,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "level":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "missing":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "infinite":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "empty":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "number":{
+            "value":2.5,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "rare":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 27 /api/v1/badge.svg?chart=test.never&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="42.09" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="42.09" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="28.10" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="28.10" width="14.00" height="20.00" fill="#555"/><rect class="bdge-ttl-width" width="42.09" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.05" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-lbl" x="14.05" y="14" fill="#fff" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-val" x="34.09" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="34.09" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 27 /host/child/api/v1/chart?chart=test.a 200 application/json no_cache=1
+{
+    "id":"test.a",
+    "name":"test.a",
+    "type":"test",
+    "family":"family",
+    "context":"test.disk",
+    "title":"title (test.a)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.a",
+    "chart_type":"line",
+    "duration":27,
+    "first_entry":1700000001,
+    "last_entry":1700000027,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "low":{
+            "id":"low",
+            "status":"CRITICAL",
+            "units":"%",
+            "duration":1
+        },
+        "level":{
+            "id":"level",
+            "status":"CRITICAL",
+            "units":"units",
+            "duration":1
+        },
+        "missing":{
+            "id":"missing",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":2
+        },
+        "infinite":{
+            "id":"infinite",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":2
+        },
+        "empty":{
+            "id":"empty",
+            "status":"CLEAR",
+            "units":"units",
+            "duration":5
+        },
+        "number":{
+            "id":"number",
+            "status":"UNDEFINED",
+            "units":"units",
+            "duration":5
+        },
+        "rare":{
+            "id":"rare",
+            "status":"CRITICAL",
+            "units":"units",
+            "duration":3600
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 27 /host/child/api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.disk",
+    "family":"family",
+    "host":"child",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000026,
+        "before":1700000027,
+        "now":1700000027,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":100,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":1000,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000027,
+        "limit_last_collected_t":1700000027
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000027
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "low":{
+            "value":100,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "level":{
+            "value":100,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "missing":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "infinite":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "empty":{
+            "value":null,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "number":{
+            "value":250,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        },
+        "rare":{
+            "value":100,
+            "instance":"test.a",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 27 /host/child/api/v1/badge.svg?chart=test.a&alarm=low 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="70.51" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="70.51" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="28.10" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="28.10" width="42.42" height="20.00" fill="#e05d44"/><rect class="bdge-ttl-width" width="70.51" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.05" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-lbl" x="14.05" y="14" fill="#fff" clip-path="url(#lbl-rect)">low</text><text class="bdge-lbl-val" x="48.31" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">100%</text><text class="bdge-lbl-val" x="48.31" y="14" fill="#fff" clip-path="url(#val-rect)">100%</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 27 /api/v3/alerts?options=summary,mcp 200 application/json no_cache=1
+{
+    "nodes":[{
+            "machine_guid":"id0",
+            "hostname":"unittest",
+            "relationship":"localhost",
+            "connected":true
+        },{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "relationship":"child",
+            "connected":true
+        }],
+    "all_alerts_header":["Alert Name","Alert Summary","Metrics Contexts","Alert Classifications","Alert Components","Alert Types","Notification Recipients","# of Critical Instances","# of Warning Instances","# of Clear Instances","# of Error Instances","# of Instances Watched","# of Nodes Watched","# of Alert Configurations"],
+    "all_alerts":[
+        ["low","Low on ${label:device}",
+            ["test.disk","test.net"],"Utilization","CPU","System","sysadmin",2,1,2,0,6,2,2],
+        ["level","","test.disk",null,null,null,"silent",2,1,1,0,5,2,1],
+        ["missing","","test.disk",null,null,null,"sysadmin",0,0,4,0,5,2,1],
+        ["infinite","","test.disk",null,null,null,"sysadmin",0,0,2,0,2,2,1],
+        ["empty","","test.disk",null,null,null,"sysadmin",0,0,2,0,2,2,1],
+        ["number","","test.disk",null,null,null,"sysadmin",0,0,0,0,2,2,1],
+        ["rare","","test.disk",null,null,null,"sysadmin",2,0,0,0,2,2,1]]
+}
+== 27 /api/v1/badge.svg?chart=test.a&alarm=number&refresh=auto 200 image/svg+xml expires_in=5 header='Refresh: 5\r\n'
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="112.18" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="112.18" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="52.72" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="52.72" width="59.46" height="20.00" fill="#9f9f9f"/><rect class="bdge-ttl-width" width="112.18" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="26.36" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">number</text><text class="bdge-lbl-lbl" x="26.36" y="14" fill="#fff" clip-path="url(#lbl-rect)">number</text><text class="bdge-lbl-val" x="81.45" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">2.5 units</text><text class="bdge-lbl-val" x="81.45" y="14" fill="#fff" clip-path="url(#val-rect)">2.5 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
