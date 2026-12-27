@@ -133,7 +133,8 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
     buffer_json_member_add_string(wb, "variable", name);
     buffer_json_member_add_string(wb, "instance", rrdset_id(st));
-    buffer_json_member_add_string(wb, "context", rrdset_context(st));
+    CLEAN_STRING *chart_context = rrdset_text_dup(st, &st->context);
+    buffer_json_member_add_string(wb, "context", string2str(chart_context));
 
     size_t before = buffer_strlen(wb);
     netdata_health_explain(__atomic_load_n(&st->rrdhost->health_engine, __ATOMIC_ACQUIRE), st->rrdhost, st, bytes_of(name), add_meaning, wb);
@@ -246,7 +247,8 @@ void nd_health_chart_texts(RRDSET *chart, netdata_health_chart_texts_visitor_t v
 }
 
 void nd_health_chart_units(RRDSET *chart, netdata_health_text_visitor_t visit, void *context) {
-    visit(context, bytes_of_string(chart->units));
+    CLEAN_STRING *units = rrdset_text_dup(chart, &chart->units);
+    visit(context, bytes_of_string(units));
 }
 
 netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
@@ -349,15 +351,17 @@ void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void
     if(!host)
         host = localhost;
 
+    RRDHOST_METADATA_IDENTITY identity = rrdhost_metadata_identity_acquire(host);
     netdata_health_sender_t sender = {
         .script = bytes_of_string(health_globals.config.default_exec),
         .is_summary_used = health_globals.config.use_summary_for_notifications,
-        .registry_hostname = bytes_of(rrdhost_registry_hostname(host)),
+        .registry_hostname = bytes_of_string(identity.registry_hostname),
         .machine_guid = bytes_of(host->machine_guid),
         .own_registry_hostname = bytes_of(rrdhost_registry_hostname(localhost)),
         .user_directory = bytes_of(netdata_configured_user_config_dir),
     };
     visit(context, &sender);
+    rrdhost_metadata_identity_release(&identity);
 }
 
 int32_t nd_health_time_limit(void) {

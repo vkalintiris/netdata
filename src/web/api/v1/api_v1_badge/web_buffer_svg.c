@@ -904,7 +904,8 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
 
     CLEAN_HEALTH_WALK *walk = NULL;
     const netdata_health_alert_t *rc = NULL;
-    CLEAN_STRING *alarm_units = NULL;
+    // own references: a collector can replace the texts of its chart at any time
+    CLEAN_STRING *chart_name = NULL, *own_units = NULL;
     RRDSET_ACQUIRED *rsa = NULL;
     RRDSET *st = NULL;
 
@@ -1033,13 +1034,15 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
             if(*dim == '|') dim++;
             label = dim;
         }
-        else
-            label = rrdset_name(st);
+        else {
+            chart_name = rrdset_text_dup(st, &st->name);
+            label = string2str(chart_name);
+        }
     }
     if(!units) {
         if(alarm) {
-            alarm_units = health_string_of(rc->units);
-            units = string2str(alarm_units);
+            own_units = health_string_of(rc->units);
+            units = string2str(own_units);
         }
         else if((options & RRDR_OPTION_PERCENTAGE) && !(options & RRDR_OPTION_RETURN_RAW))
             units = "%";
@@ -1062,7 +1065,8 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
                     break;
 
                 default:
-                    units = rrdset_units(st);
+                    own_units = rrdset_text_dup(st, &st->units);
+                    units = string2str(own_units);
 
                     // summing a rate integrates it into a volume, so the
                     // trailing "/s" no longer describes the number shown.

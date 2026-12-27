@@ -166,10 +166,13 @@ void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb) {
 
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
 
+    CLEAN_STRING *chart_name = rrdset_text_dup(st, &st->name);
+    CLEAN_STRING *context = rrdset_text_dup(st, &st->context);
+    CLEAN_STRING *family = rrdset_text_dup(st, &st->family);
     buffer_json_member_add_string(wb, "chart", rrdset_id(st));
-    buffer_json_member_add_string(wb, "chart_name", rrdset_name(st));
-    buffer_json_member_add_string(wb, "chart_context", rrdset_context(st));
-    buffer_json_member_add_string(wb, "family", rrdset_family(st));
+    buffer_json_member_add_string(wb, "chart_name", string2str(chart_name));
+    buffer_json_member_add_string(wb, "chart_context", string2str(context));
+    buffer_json_member_add_string(wb, "family", string2str(family));
     buffer_json_member_add_string(wb, "host", rrdhost_hostname(host));
 
     time_t now = now_realtime_sec();
@@ -277,7 +280,7 @@ void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb) {
             tmp = (struct scored) {
                 .existing = false,
                 .chart = string_dup(alert_st->id),
-                .context = string_dup(alert_st->context),
+                .context = rrdset_text_dup(alert_st, &alert_st->context),
                 .value = alert->state.value,
                 .score = rrdlabels_common_count(alert_st->rrdlabels, st->rrdlabels),
             };
