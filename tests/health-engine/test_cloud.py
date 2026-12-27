@@ -435,6 +435,17 @@ def refused_definition(root, seen):
     return [steps], [ONE], expect
 
 
+def rows_of_no_node(root, seen):
+    """What waits for a node that is not there any more is deleted."""
+    waits = "INSERT INTO alert_queue (host_id, health_log_id, unique_id, alarm_id, status, date_scheduled) VALUES (zeroblob(16), 1, 1, 1, 3, 1)"
+    steps = [STEPS, chart(), sql(waits), values(30, a=WELL), SAVE, pause(2000), SAVE]
+
+    def expect():
+        assert not [line for line in outside.rows(root) if line.startswith("alert_queue")]
+
+    return [steps], [ONE], expect
+
+
 def slow_push(root, seen):
     """A snapshot is due, and the push that sends it does not come: the node waits, so that the snapshot is of one moment. Without Cloud it goes on."""
     steps = [chart(), *KNOWN, values(30, a=WELL),
@@ -579,7 +590,7 @@ def crash_after_a_definition(root, seen):
 # --- all cases ---
 
 CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, unread_snapshot, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
-         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, not_noted, refused_definition, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
+         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, not_noted, refused_definition, rows_of_no_node, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
 

@@ -165,6 +165,8 @@ sqlite3 *db_meta = NULL;
 #define SQL_DELETE_ORPHAN_ALERT_VERSION                                                                                \
     "DELETE FROM alert_version WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)"
 
+#define SQL_DELETE_ORPHAN_ALERT_QUEUE "DELETE FROM alert_queue WHERE host_id NOT IN (SELECT host_id FROM host)"
+
 #define SQL_STORE_CLAIM_ID                                                                                             \
     "INSERT INTO node_instance "                                                                                       \
     "(host_id, claim_id, date_created) VALUES (@host_id, @claim_id, UNIXEPOCH()) "                                     \
@@ -1748,6 +1750,7 @@ static void cleanup_health_log(struct meta_config_s *config)
     (void) db_execute(db_meta, SQL_DELETE_ORPHAN_HEALTH_LOG, NULL);
     (void) db_execute(db_meta, SQL_DELETE_ORPHAN_HEALTH_LOG_DETAIL, NULL);
     (void) db_execute(db_meta, SQL_DELETE_ORPHAN_ALERT_VERSION, NULL);
+    (void) db_execute(db_meta, SQL_DELETE_ORPHAN_ALERT_QUEUE, NULL);
     worker_is_idle();
 }
 
