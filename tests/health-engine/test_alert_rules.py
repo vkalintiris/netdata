@@ -345,15 +345,15 @@ def test_a_restart_changes_nothing(request, rules, tmp_path, number, end):
     parts, parts_told = restart(rules, tmp_path / "parts", charts, steps, cuts, text, end)
 
     def by_alert(told):
-        """The messages about each alert. Only one that was on its way at a crash comes again, once."""
+        """The messages about each alert. Only one that was on its way at a crash comes again, once after each crash."""
         found, before, crashed = {}, {}, 0
-        for ended, part in told:
+        for number, (ended, part) in enumerate(told):
             for m in part:
                 id = m["transition_id"]
-                if id in before:
-                    assert end == "crash" and before.pop(id) >= crashed - 2 and m["sent"] <= crashed + 5
+                last, before[id] = before.get(id), (number, m["sent"])
+                if last:
+                    assert end == "crash" and last[0] == number - 1 and last[1] >= crashed - 2 and m["sent"] <= crashed + 5
                     continue
-                before[id] = m["sent"]
                 found.setdefault((m["name"], m["chart"]), []).append((m["old_status"], m["status"]))
             crashed = ended
         return found
