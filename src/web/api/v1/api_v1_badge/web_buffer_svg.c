@@ -3,6 +3,7 @@
 #include "libnetdata/libnetdata.h"
 #include "../../../server/web_client.h"
 #include "../../queries/tg-expression.h"
+#include "health/health-rust.h"
 
 #define BADGE_HORIZONTAL_PADDING 4
 #define VERDANA_KERNING 0.2
@@ -901,8 +902,9 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     int group = RRDR_GROUPING_AVERAGE;
     uint32_t options = 0x00000000;
 
-    const RRDCALC_ACQUIRED *rca = NULL;
-    RRDCALC *rc = NULL;
+    CLEAN_HEALTH_WALK *walk = NULL;
+    const netdata_health_alert_t *rc = NULL;
+    CLEAN_STRING *alarm_units = NULL;
     RRDSET_ACQUIRED *rsa = NULL;
     RRDSET *st = NULL;
 
@@ -978,8 +980,9 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     rrdset_touch_last_accessed_time_s(st);
 
     if(alarm) {
-        rca = rrdcalc_from_rrdset_get(st, alarm);
-        rc = rrdcalc_acquired_to_rrdcalc(rca);
+        walk = health_walk_chart(st);
+        while((rc = netdata_health_walk_next(walk)) && strcmp(string2str(rc->rule->name), alarm) != 0)
+            ;
 
         if (!rc) {
             buffer_no_cacheable(w->response.data);
@@ -1002,7 +1005,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     int refresh = 0;
     if(refresh_str && *refresh_str) {
         if(!strcmp(refresh_str, "auto")) {
-            if(rc) refresh = rc->config.update_every;
+            if(rc) refresh = rc->rule->update_every;
             else if(options & RRDR_OPTION_NOT_ALIGNED)
                 refresh = st->update_every;
             else {
@@ -1035,10 +1038,8 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     }
     if(!units) {
         if(alarm) {
-            if(rc->config.units)
-                units = rrdcalc_units(rc);
-            else
-                units = "";
+            alarm_units = health_string_of(rc->units);
+            units = string2str(alarm_units);
         }
         else if((options & RRDR_OPTION_PERCENTAGE) && !(options & RRDR_OPTION_RETURN_RAW))
             units = "%";
@@ -1116,11 +1117,10 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
         else
             buffer_no_cacheable(w->response.data);
 
-        RRDCALC_RUNTIME_SNAPSHOT snapshot;
-        rrdcalc_runtime_snapshot_get(rc, &snapshot);
+        NETDATA_DOUBLE value = rc->state.value;
 
         if(!value_color) {
-            switch(snapshot.status) {
+            switch(rc->state.status) {
                 case RRDCALC_STATUS_CRITICAL:
                     value_color = "red";
                     break;
@@ -1149,8 +1149,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
 
         buffer_svg(w->response.data,
                 label,
-                (isnan(snapshot.value)||isinf(snapshot.value)) ?
-                    snapshot.value : snapshot.value * multiply / divide,
+                (isnan(value)||isinf(value)) ? value : value * multiply / divide,
                 units,
                 label_color,
                 value_color,
@@ -1211,7 +1210,6 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     }
 
 cleanup:
-    rrdcalc_from_rrdset_release(st, rca);
     rrdset_acquired_release(rsa);
     buffer_free(dimensions);
     return ret;

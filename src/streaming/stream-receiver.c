@@ -3,6 +3,7 @@
 #include "stream.h"
 #include "stream-thread.h"
 #include "stream-receiver-internals.h"
+#include "health/health-rust.h"
 
 #if defined(__APPLE__) && !defined(TCP_KEEPIDLE)
 #define TCP_KEEPIDLE TCP_KEEPALIVE
@@ -1507,7 +1508,7 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
                 rrdcontext_host_child_disconnected(host);
 
                 if (rpt->config.health.enabled)
-                    rrdcalc_child_disconnected(host);
+                    health_rust_disconnected(host);
 
                 stream_parents_host_reset(host, reason);
 

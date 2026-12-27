@@ -309,14 +309,12 @@ def test_a_line_as_long_as_the_buffer(play, length):
     assert rules == (["a"] if length == 4094 else ["a", "b"])
 
 
-@pytest.mark.parametrize("length, seen", [(10, 2), (1018, 1)])
-def test_two_charts_and_a_name_that_is_too_long(play, length, seen):
-    """The Agent cuts the key of an alert, so the second one is not made. The replay has no such keys."""
+def test_a_template_is_an_alert_on_each_chart(play):
+    """A template is an alert on each chart. With a very long name too: see `test_long_names` in test_readers.py."""
     steps = [{"do": "start"}, chart("test.a"), chart("test.b"),
              {"do": "run", "n": 10, "set": {"test.a": {"value": 1}, "test.b": {"value": 10}}}]
-    rule = alert("x" * length, "calc: $value", "every: 1s", "warn: $this > 5", on="test.context", kind="template")
-    trace = play(steps, {"a.conf": rule}, replay=length == 10)
-    assert len({r["chart"] for r in scenario.records(trace, "entry") if "chart" in r}) == seen
+    trace = play(steps, {"a.conf": alert("x" * 10, "calc: $value", "every: 1s", "warn: $this > 5", on="test.context", kind="template")})
+    assert {r["chart"] for r in scenario.records(trace, "entry") if "chart" in r} == {"test.a", "test.b"}
 
 
 def test_what_a_name_stands_for(play):

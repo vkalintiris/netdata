@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use netdata_health_engine::engine::{
-    Alert, Answer, Chart, ChartId, Collection, Event, Handle, Made, Message, Node, Outbox, Reading,
+    Alert, Answer, Chart, ChartId, Collection, Event, Flags, Made, Message, Node, Outbox, Reading,
     Reminder, Shared, Status, Unsent,
 };
 use netdata_health_engine::log::{self, Added, Entry, State, Texts, Who, flags};
@@ -20,10 +20,11 @@ use netdata_health_engine::{
 
 use uuid::Uuid;
 
-use crate::entry::{self, Host};
+use crate::entry::{self, Config, Host};
 use crate::interface as c;
 use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
+use crate::shown::{self, Alerts, Picture};
 
 /// The engine knows a chart by its address.
 pub(crate) fn chart_id(chart: *mut c::RRDSET) -> ChartId {
@@ -34,24 +35,21 @@ fn chart_of(id: ChartId) -> *mut c::RRDSET {
     ptr::with_exposed_provenance_mut(id.0 as usize)
 }
 
-fn alert_of(handle: Handle) -> *mut c::RRDCALC {
-    ptr::with_exposed_provenance_mut(handle.0 as usize)
-}
-
 /// A host during one call of C.
 ///
-/// Invariant: the host is valid, and so is each chart and each alert that the engine names: it only has charts and alerts that
-/// it got from C, and C tells it, under its lock, before a chart goes away.
+/// Invariant: the host is valid, and so is each chart that the engine names: it only has charts that it got from C, and C tells
+/// it, under its lock, before a chart goes away.
 pub(crate) struct Agent<'a> {
     host: *mut c::RRDHOST,
     log: &'a Arc<NodeLog>,
+    alerts: &'a Alerts,
     /// For the queries of a pass.
     scratch: *mut c_void,
     is_in_pass: bool,
     /// What the next alert is made from.
-    next: Option<(*mut c::RRD_ALERT_CONFIG, Found)>,
-    /// The last event, until its alert is published.
-    recorded: Option<(Handle, c::Recorded)>,
+    next: Option<(Arc<Config>, Found)>,
+    /// The last event, until its alert is published, which comes next. That of an alert that goes is not shown.
+    recorded: Option<c::Recorded>,
     /// The events of a pass, until they are saved.
     added: Vec<Added>,
     /// What the messages of a pass are about, by number.
@@ -60,11 +58,12 @@ pub(crate) struct Agent<'a> {
 
 impl<'a> Agent<'a> {
     /// # Safety
-    /// The host is valid as long as the value, and `log` is its log.
-    pub(crate) unsafe fn new(host: *mut c::RRDHOST, log: &'a Arc<NodeLog>) -> Self {
+    /// The host is valid as long as the value, and `of` is what Rust has of it.
+    pub(crate) unsafe fn new(host: *mut c::RRDHOST, of: &'a Host) -> Self {
         Self {
             host,
-            log,
+            log: &of.log,
+            alerts: &of.alerts,
             scratch: ptr::null_mut(),
             is_in_pass: false,
             next: None,
@@ -78,14 +77,14 @@ impl<'a> Agent<'a> {
     /// The same, and `scratch` is what `nd_health_query` needs.
     pub(crate) unsafe fn in_pass(
         host: *mut c::RRDHOST,
-        log: &'a Arc<NodeLog>,
+        of: &'a Host,
         scratch: *mut c_void,
     ) -> Self {
         Self {
             scratch,
             is_in_pass: true,
             // SAFETY: the caller promises it.
-            ..unsafe { Self::new(host, log) }
+            ..unsafe { Self::new(host, of) }
         }
     }
 
@@ -94,8 +93,7 @@ impl<'a> Agent<'a> {
         unsafe { c::nd_health_host_stays(self.host) }
     }
 
-    /// The configuration lives until the alert is made.
-    pub(crate) fn set_next(&mut self, config: *mut c::RRD_ALERT_CONFIG, found: Found) {
+    pub(crate) fn set_next(&mut self, config: Arc<Config>, found: Found) {
         self.next = Some((config, found));
     }
 
@@ -126,20 +124,13 @@ impl<'a> Agent<'a> {
     }
 
     /// The entry of an event, without its number.
-    fn entry_of(&self, event: &Event<'_>) -> (log::Event, State) {
+    fn entry_of(&self, event: &Event<'_, Arc<Picture>>) -> (log::Event, State) {
         let chart = self.chart(event.chart);
-        let mut units = event.source.definition.units.clone();
-        if units.is_empty() {
-            // SAFETY: the alert is valid, and the visitor gets what it expects.
-            unsafe {
-                c::nd_health_units(alert_of(event.handle), copy_text, (&raw mut units).cast())
-            };
-        }
         let texts = Texts {
             rule: event.source.clone(),
             chart_name: chart.name,
             context: chart.context,
-            units: units.into(),
+            units: event.shown.units().into(),
             summary: event.summary.into(),
             info: event.info.into(),
         };
@@ -178,6 +169,9 @@ impl<'a> Agent<'a> {
     }
 
     fn tell(&self, kind: c::EventKind, entry: &Entry) {
+        if !matches!(kind, c::EventKind::Repetition) {
+            self.alerts.note_event();
+        }
         // SAFETY: the host and the entry are valid.
         c::Entry::with(entry, |entry| unsafe {
             c::nd_health_tell(self.host, kind, entry)
@@ -187,6 +181,27 @@ impl<'a> Agent<'a> {
     fn goes_on(&self) -> bool {
         // SAFETY: the host is valid.
         unsafe { c::nd_health_goes_on(self.host) }
+    }
+
+    fn log_change_of_silence(&self, name: &[u8], old: u32, new: u32) {
+        let is = |flags: u32, flag: Flags| if flags & flag.0 == 0 { "false" } else { "true" };
+        let of = |flag| (is(old, flag), is(new, flag));
+        let (disabled, silenced) = (of(Flags::DISABLED), of(Flags::SILENCED));
+        if disabled.0 == disabled.1 && silenced.0 == silenced.1 {
+            return;
+        }
+        let end = format!(
+            "': Disabled {}->{} Silenced {}->{}",
+            disabled.0, disabled.1, silenced.0, silenced.1
+        );
+        let parts: [&[u8]; 5] = [
+            b"Alarm silencing changed for host '",
+            &self.host(),
+            b"' alarm '",
+            name,
+            end.as_bytes(),
+        ];
+        entry::log(c::Severity::Info, &parts);
     }
 }
 
@@ -233,6 +248,8 @@ fn written(read: impl FnOnce(*mut f64) -> bool) -> Option<f64> {
 }
 
 impl Node for Agent<'_> {
+    type Shown = Arc<Picture>;
+
     fn clock(&mut self) -> i64 {
         // SAFETY: it has no conditions.
         unsafe { c::nd_health_clock() }
@@ -328,9 +345,17 @@ impl Node for Agent<'_> {
         unsafe { c::nd_health_charts_of(self.host, name.as_ptr().cast(), visit_chart, context) }
     }
 
-    fn query(&mut self, alert: Handle, chart: ChartId) -> Answer {
-        // SAFETY: the alert and its chart are valid, and there are queries only in a pass, which has the scratch.
-        let answer = unsafe { c::nd_health_query(alert_of(alert), chart_of(chart), self.scratch) };
+    fn query(&mut self, alert: &Arc<Picture>, chart: ChartId) -> Answer {
+        let mut answer = c::Answer {
+            has_failed: false,
+            is_empty: false,
+            value: f64::NAN,
+            after: 0,
+            before: 0,
+        };
+        let (rule, chart) = (alert.config.pointer(), chart_of(chart));
+        // SAFETY: the rule and the chart are valid, and there are queries only in a pass, which has the scratch.
+        unsafe { c::nd_health_query(alert.number, rule, chart, self.scratch, &mut answer) };
         Answer {
             value: (!answer.has_failed).then_some(answer.value),
             empty: answer.is_empty,
@@ -339,34 +364,138 @@ impl Node for Agent<'_> {
         }
     }
 
-    fn make(&mut self, chart: ChartId, rule: &Shared) -> Option<Made> {
+    fn make(&mut self, chart: ChartId, rule: &Shared) -> Option<Made<Arc<Picture>>> {
         let (config, found) = self.next.take()?;
         let id = self.chart(chart).id;
         let (numbers, is_new) = self.log.identify(&who(rule, &id), found);
-        // SAFETY: the host and the chart are valid, and the caller of `set_next` holds the configuration.
-        let made = unsafe { c::nd_health_make(self.host, chart_of(chart), config, numbers.alert) };
-        if made.is_null() {
+        // SAFETY: the host and the chart are valid.
+        if !unsafe { c::nd_health_gets_alerts(self.host, chart_of(chart)) } {
             return None;
         }
         // Nobody else can have it: alerts of a host are made under the lock of its engine.
         if is_new {
             self.log.take_number();
         }
+        let own_units = config.rule.definition.units.is_empty().then(|| {
+            let mut units = Vec::new();
+            // SAFETY: the chart is valid, and the visitor gets what it expects.
+            unsafe {
+                c::nd_health_chart_units(chart_of(chart), copy_text, (&raw mut units).cast())
+            };
+            units.into()
+        });
+        let shown = shown_chart(chart_of(chart), &id);
+        let place = self.alerts.next_place();
         Some(Made {
-            handle: Handle(made.expose_provenance() as u64),
+            shown: Arc::new(Picture::new(numbers.alert, place, config, shown, own_units)),
             alert: numbers.alert,
             next_event: numbers.next_event,
         })
     }
 
-    fn texts(&mut self, alert: Handle, summary: &[u8], info: &[u8]) {
-        let (summary, info) = (c::Bytes::of(summary), c::Bytes::of(info));
-        // SAFETY: the alert and the texts are valid.
-        unsafe { c::nd_health_set_texts(alert_of(alert), summary, info) }
+    fn texts(
+        &mut self,
+        alert: &Arc<Picture>,
+        summary: Option<&Arc<[u8]>>,
+        info: Option<&Arc<[u8]>>,
+    ) {
+        alert.set_texts(summary, info);
     }
 
-    fn publish(&mut self, alert: &Alert) {
-        let state = c::AlertState {
+    fn appear(&mut self, alert: &Alert<Arc<Picture>>) {
+        let event = self.recorded.take();
+        self.alerts
+            .add(&alert.shown, &c::AlertState::of(alert), event);
+    }
+
+    fn publish(&mut self, alert: &Alert<Arc<Picture>>) {
+        let event = self.recorded.take();
+        let state = c::AlertState::of(alert);
+        let before = Alerts::change(&alert.shown, &state, event);
+        if before.flags != state.flags {
+            self.log_change_of_silence(&alert.rule().name, before.flags, state.flags);
+        }
+    }
+
+    fn unmake(&mut self, alert: &Arc<Picture>) {
+        self.alerts.remove(alert);
+    }
+
+    fn record(&mut self, event: &Event<'_, Arc<Picture>>) -> u32 {
+        let is_outside = !self.is_in_pass && !event.repetition;
+        // SAFETY: it has no conditions.
+        if is_outside && event.status == Status::Removed && unsafe { c::nd_health_agent_ends() } {
+            return 0;
+        }
+        let (entry, state) = self.entry_of(event);
+        if event.repetition {
+            let entry = self.log.repeat(entry, state);
+            self.tell(c::EventKind::Repetition, &entry);
+            let number = entry.event.number;
+            self.kept.insert(number, entry);
+            return number;
+        }
+        let recorded = c::Recorded {
+            global_id: entry.global_id,
+            transition: entry.transition,
+        };
+        self.recorded = Some(recorded);
+        let added = self.log.add(entry, state);
+        let number = added.entry.event.number;
+        if self.is_in_pass {
+            self.tell(c::EventKind::InPass, &added.entry);
+            self.added.push(added);
+        } else {
+            self.tell(c::EventKind::Outside, &added.entry);
+            // SAFETY: the host is valid.
+            unsafe { self.log.save_later(self.host, added) };
+        }
+        number
+    }
+
+    #[cfg(feature = "agent-tests")]
+    fn resolved(&mut self, alert: &Arc<Picture>, name: &[u8], value: Option<Resolved>) {
+        let name = terminated(name);
+        let source = value.map(|resolved| terminated(resolved.source.as_bytes()));
+        let source = source.as_ref().map_or(ptr::null(), Vec::as_ptr);
+        let number = value.map_or(f64::NAN, |resolved| resolved.value);
+        let chart = value.map_or(ptr::null_mut(), |resolved| chart_of(resolved.chart));
+        // SAFETY: the texts are valid, and so is the chart: in a test nobody deletes it meanwhile.
+        unsafe {
+            c::nd_health_trace_variable(
+                alert.number,
+                name.as_ptr().cast(),
+                number,
+                source.cast(),
+                chart,
+            );
+        }
+    }
+
+    #[cfg(feature = "agent-tests")]
+    fn evaluated(
+        &mut self,
+        alert: &Arc<Picture>,
+        part: Part,
+        result: Result<f64, expression::Error>,
+        log: &[u8],
+    ) {
+        let part = match part {
+            Part::Calculation => c"calc",
+            Part::Warning => c"warn",
+            Part::Critical => c"crit",
+        };
+        let log = terminated(log);
+        let error = result.map_or(log.as_ptr().cast(), |_| ptr::null());
+        let value = result.unwrap_or(f64::NAN);
+        // SAFETY: the texts are valid.
+        unsafe { c::nd_health_trace_expression(alert.number, part.as_ptr(), value, error) }
+    }
+}
+
+impl c::AlertState {
+    fn of<S>(alert: &Alert<S>) -> Self {
+        Self {
             status: alert.status as i32,
             old_status: alert.old_status as i32,
             flags: alert.flags.0,
@@ -384,96 +513,24 @@ impl Node for Agent<'_> {
             last_delay: alert.last_delay,
             last_repeat: alert.last_repeat,
             repeats: alert.repeats,
-        };
-        let recorded = self.recorded.take();
-        let event = recorded.filter(|(of, _)| *of == alert.handle);
-        let event = event
-            .as_ref()
-            .map_or(ptr::null(), |(_, event)| ptr::from_ref(event));
-        // SAFETY: the host, the alert, its state and the event are valid.
-        unsafe { c::nd_health_publish(self.host, alert_of(alert.handle), &state, event) }
-    }
-
-    fn unmake(&mut self, alert: Handle) {
-        self.recorded = None;
-        // SAFETY: the host and the alert are valid, and the engine does not use the alert any more.
-        unsafe { c::nd_health_unmake(self.host, alert_of(alert)) }
-    }
-
-    fn record(&mut self, event: &Event<'_>) -> u32 {
-        let is_outside = !self.is_in_pass && !event.repetition;
-        // SAFETY: it has no conditions.
-        if is_outside && event.status == Status::Removed && unsafe { c::nd_health_agent_ends() } {
-            let nothing = c::Recorded {
-                global_id: 0,
-                transition: [0; 16],
-            };
-            self.recorded = Some((event.handle, nothing));
-            return 0;
-        }
-        let (entry, state) = self.entry_of(event);
-        if event.repetition {
-            let entry = self.log.repeat(entry, state);
-            self.tell(c::EventKind::Repetition, &entry);
-            let number = entry.event.number;
-            self.kept.insert(number, entry);
-            return number;
-        }
-        let recorded = c::Recorded {
-            global_id: entry.global_id,
-            transition: entry.transition,
-        };
-        self.recorded = Some((event.handle, recorded));
-        let added = self.log.add(entry, state);
-        let number = added.entry.event.number;
-        if self.is_in_pass {
-            self.tell(c::EventKind::InPass, &added.entry);
-            self.added.push(added);
-        } else {
-            self.tell(c::EventKind::Outside, &added.entry);
-            // SAFETY: the host is valid.
-            unsafe { self.log.save_later(self.host, added) };
-        }
-        number
-    }
-
-    #[cfg(feature = "agent-tests")]
-    fn resolved(&mut self, alert: Handle, name: &[u8], value: Option<Resolved>) {
-        let name = terminated(name);
-        let source = value.map(|resolved| terminated(resolved.source.as_bytes()));
-        let source = source.as_ref().map_or(ptr::null(), Vec::as_ptr);
-        let number = value.map_or(f64::NAN, |resolved| resolved.value);
-        let chart = value.map_or(ptr::null_mut(), |resolved| chart_of(resolved.chart));
-        // SAFETY: the alert and the texts are valid, and so is the chart: in a test nobody deletes it meanwhile.
-        unsafe {
-            c::nd_health_trace_variable(
-                alert_of(alert),
-                name.as_ptr().cast(),
-                number,
-                source.cast(),
-                chart,
-            );
         }
     }
+}
 
-    #[cfg(feature = "agent-tests")]
-    fn evaluated(
-        &mut self,
-        alert: Handle,
-        part: Part,
-        result: Result<f64, expression::Error>,
-        log: &[u8],
-    ) {
-        let part = match part {
-            Part::Calculation => c"calc",
-            Part::Warning => c"warn",
-            Part::Critical => c"crit",
-        };
-        let log = terminated(log);
-        let error = result.map_or(log.as_ptr().cast(), |_| ptr::null());
-        let value = result.unwrap_or(f64::NAN);
-        // SAFETY: the alert and the texts are valid.
-        unsafe { c::nd_health_trace_expression(alert_of(alert), part.as_ptr(), value, error) }
+/// What others see of a chart: made with its first alert. Only who has the lock of the engine calls it.
+fn shown_chart(chart: *mut c::RRDSET, id: &[u8]) -> Arc<shown::Chart> {
+    // SAFETY: the chart is valid.
+    let known: *const shown::Chart = unsafe { c::nd_health_shown_chart(chart) }.cast();
+    if known.is_null() {
+        let new = Arc::new(shown::Chart::new(id, chart));
+        // SAFETY: the chart is valid, and gets a count of its own, which `Host::forget_chart` takes back.
+        unsafe { c::nd_health_set_shown_chart(chart, Arc::into_raw(new.clone()).cast()) };
+        return new;
+    }
+    // SAFETY: the chart owns a count as long as it exists.
+    unsafe {
+        Arc::increment_strong_count(known);
+        Arc::from_raw(known)
     }
 }
 

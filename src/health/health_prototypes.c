@@ -158,7 +158,7 @@ void health_renew_alerts_of_all_hosts(STRING *name) {
         if(!health_host_pin(host_dfe.item, host))
             continue;
 
-        rrdcalc_delete_all_of_name(host, name);
+        health_rust_detach_name(host, name);
 
         if(host->health.enabled && rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)) {
             RRDSET *st;
@@ -180,7 +180,7 @@ void health_apply_prototypes_to_host(RRDHOST *host) {
         return;
 
     // free all running alarms
-    rrdcalc_delete_all(host);
+    health_rust_detach_all(host);
 
     // invalidate all previous entries in the alarm log
     netdata_health_supersede(host->health_engine);
@@ -193,7 +193,6 @@ void health_apply_prototypes_to_host(RRDHOST *host) {
         health_prototype_reset_alerts_for_rrdset(st);
     }
     rrdset_foreach_done(st);
-    dictionary_garbage_collect(host->rrdcalc_root_index);
 }
 
 void health_apply_prototypes_to_all_hosts(void) {

@@ -7,12 +7,13 @@
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
 //!   way round.
 //! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
-//! - Each host has an engine with its own lock. The order of the locks: charts, engine, index of the alerts, alerts of a chart.
-//!   So who calls `netdata_health_*` MUST NOT hold any of them but that of the charts. The lock of the rules is held during
-//!   `nd_health_config_*`, and that of the configuration while C visits what is in it: neither during another call. One thread at a time saves events: it holds a lock during `nd_health_sql` and
+//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes, but
+//!   that of the charts. The lock of the rules is held during `nd_health_config_*`, and that of the configuration while C visits
+//!   what is in it: neither during another call. One thread at a time saves events: it holds a lock during `nd_health_sql` and
 //!   `nd_health_queue_for_cloud`.
 //! - Rust has the log, and the scripts of the messages.
-//! - C keeps an `RRDCALC` for each alert, for everybody who reads alerts. Rust decides what is in it.
+//! - Who reads alerts walks over them (`netdata_health_walk_*`). A walk never waits for an engine, and holds no lock between its
+//!   steps: who reads may take any lock and as much time as it needs. An alert or its chart may be gone meanwhile.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text has no NUL
 //!   inside. The pointer of `Bytes` may be null when the length is 0.
 //! - A chart that has alerts stays valid while the engine is locked: before it is freed, its alerts are detached.
@@ -20,7 +21,7 @@
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::log::NodeLog;
-use crate::{configuration, entry, log, messages, silencers};
+use crate::{configuration, entry, log, messages, shown, silencers};
 use netdata_health_engine::message::edit_command;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{c_char, c_void};
@@ -41,7 +42,6 @@ macro_rules! agent_types {
 agent_types! {
     RRDHOST = struct rrdhost;
     RRDSET = struct rrdset;
-    RRDCALC = struct rrdcalc;
     RRD_ALERT_CONFIG = struct rrd_alert_config;
 }
 
@@ -241,7 +241,7 @@ pub enum Reading {
     CollectedAt,
 }
 
-/// The answer to the `lookup` of a rule.
+/// The answer to the `lookup` of a rule. A query that fails may leave the last answer in it.
 #[repr(C)]
 pub struct Answer {
     pub has_failed: bool,
@@ -306,6 +306,7 @@ pub struct Queued {
 
 /// All that others see of an alert, but its texts.
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct AlertState {
     pub status: i32,
     pub old_status: i32,
@@ -393,10 +394,46 @@ pub struct Entry {
 
 /// What others know an event by.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Recorded {
     pub global_id: u64,
     pub transition: [u8; 16],
+}
+
+/// What there is to see of an alert. Valid until the next step of the walk.
+#[repr(C)]
+pub struct Alert {
+    pub number: u32,
+    pub rule: *const RRD_ALERT_CONFIG,
+    pub chart: *const Chart,
+    pub chart_id: Bytes,
+    pub units: Bytes,
+    /// With the labels of the chart in them.
+    pub summary: Bytes,
+    pub info: Bytes,
+    pub state: AlertState,
+    /// Its last event.
+    pub last: Recorded,
+}
+
+/// How many alerts of a chart have each status.
+#[repr(C)]
+#[derive(Default)]
+pub struct ChartCounts {
+    pub clear: u16,
+    pub warning: u16,
+    pub critical: u16,
+    pub other: u16,
+}
+
+/// They grow when the alerts of a host change.
+#[repr(C)]
+#[derive(Default)]
+pub struct Versions {
+    /// An alert is made or deleted. It starts again when the host is archived.
+    pub alerts: u64,
+    /// An alert is made, is deleted, or changes its status.
+    pub events: u64,
 }
 
 /// What each message says of the Agent and of a node. The texts are valid for the call of the visitor.
@@ -508,10 +545,20 @@ pub struct Engine {
     host: entry::Host,
 }
 
+/// A chart that has, or had, alerts. A pointer to it is one to `shown::Chart`.
+pub struct Chart {
+    _opaque: [u8; 0],
+}
+
+/// Goes over the alerts that there were when it began, in the order in which they were made.
+pub struct Walk {
+    walk: shown::Walk,
+}
+
 unsafe extern "C" {
     pub fn nd_health_log(severity: Severity, text: Bytes);
 
-    /// Makes what the alerts of a rule are made from.
+    /// Makes what C needs of a rule.
     pub fn nd_health_config_new(definition: *const Definition) -> *mut RRD_ALERT_CONFIG;
 
     /// May be called on any thread, and under the lock of an engine.
@@ -623,34 +670,30 @@ unsafe extern "C" {
         context: *mut c_void,
     );
 
-    /// Runs the `lookup` of an alert. `scratch` is what `netdata_health_pass` got.
-    pub fn nd_health_query(alert: *mut RRDCALC, chart: *mut RRDSET, scratch: *mut c_void)
-    -> Answer;
-
-    /// Makes the `RRDCALC` of an alert and links it to its chart. Returns null if the chart gets none.
-    pub fn nd_health_make(
-        host: *mut RRDHOST,
+    /// Runs the `lookup` of a rule. `scratch` is what `netdata_health_pass` got. `answer` is an empty one. The number of
+    /// the alert is for the trace of a test.
+    pub fn nd_health_query(
+        alert: u32,
+        rule: *const RRD_ALERT_CONFIG,
         chart: *mut RRDSET,
-        config: *mut RRD_ALERT_CONFIG,
-        number: u32,
-    ) -> *mut RRDCALC;
-
-    /// Calls the visitor once with the units of an alert.
-    pub fn nd_health_units(alert: *mut RRDCALC, visit: TextVisitor, context: *mut c_void);
-
-    /// Unlinks an alert and frees it, as soon as nobody reads it any more.
-    pub fn nd_health_unmake(host: *mut RRDHOST, alert: *mut RRDCALC);
-
-    /// Sets the summary and the info of an alert.
-    pub fn nd_health_set_texts(alert: *mut RRDCALC, summary: Bytes, info: Bytes);
-
-    /// Shows the alert as it is now. `event` is its event since the last call, or null.
-    pub fn nd_health_publish(
-        host: *mut RRDHOST,
-        alert: *mut RRDCALC,
-        state: *const AlertState,
-        event: *const Recorded,
+        scratch: *mut c_void,
+        answer: *mut Answer,
     );
+
+    /// Returns false if the host was disconnected meanwhile. Its charts are then looked at again when it is back.
+    pub fn nd_health_gets_alerts(host: *mut RRDHOST, chart: *mut RRDSET) -> bool;
+
+    /// Calls the visitor once.
+    pub fn nd_health_chart_units(chart: *mut RRDSET, visit: TextVisitor, context: *mut c_void);
+
+    /// What `nd_health_set_shown_chart` got, null before.
+    #[expect(improper_ctypes, reason = "C only passes it on")]
+    pub fn nd_health_shown_chart(chart: *mut RRDSET) -> *const Chart;
+
+    /// The chart keeps this for `netdata_health_walk_chart` and `netdata_health_chart_counts`, until
+    /// `netdata_health_forget_chart`.
+    #[expect(improper_ctypes, reason = "C only passes it on")]
+    pub fn nd_health_set_shown_chart(chart: *mut RRDSET, shown: *const Chart);
 
     /// The clock in microseconds.
     pub fn nd_health_clock_us() -> u64;
@@ -712,7 +755,7 @@ unsafe extern "C" {
         expect(dead_code, reason = "only a test has a trace")
     )]
     pub fn nd_health_trace_variable(
-        alert: *mut RRDCALC,
+        alert: u32,
         name: *const c_char,
         value: f64,
         source: *const c_char,
@@ -726,7 +769,7 @@ unsafe extern "C" {
         expect(dead_code, reason = "only a test has a trace")
     )]
     pub fn nd_health_trace_expression(
-        alert: *mut RRDCALC,
+        alert: u32,
         part: *const c_char,
         value: f64,
         error: *const c_char,
@@ -1055,6 +1098,13 @@ pub extern "C" fn netdata_health_stop_scripts() {
     messages::stop();
 }
 
+/// For a test: whether who frees a chart waits for who uses it.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_test_freeing() -> bool {
+    shown::does_who_frees_wait()
+}
+
 /// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
@@ -1079,6 +1129,17 @@ pub unsafe extern "C" fn netdata_health_edit_command(
         let command = edit_command(source.get(), user_directory.get(), registry_hostname.get());
         visit(context, Bytes::of(&command));
     }
+}
+
+/// Whether the charts of the host can get alerts. `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_is_open(engine: *const Engine) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.is_some_and(|engine| engine.host.is_open())
 }
 
 /// For a test: visits the entries that are in memory, the newest first.
@@ -1143,6 +1204,21 @@ pub unsafe extern "C" fn netdata_health_detach_chart(
     unsafe { (*engine).host.detach_chart(host, chart) }
 }
 
+/// The same, and the chart is freed after it. `shown` is what `nd_health_set_shown_chart` got, or null.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. Nobody but walks uses the chart any more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_forget_chart(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    chart: *mut RRDSET,
+    shown: *const Chart,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*engine).host.forget_chart(host, chart, shown.cast()) }
+}
+
 /// Removes the alerts with a name.
 ///
 /// # Safety
@@ -1186,6 +1262,106 @@ pub unsafe extern "C" fn netdata_health_pass(
 ) -> i64 {
     // SAFETY: the caller follows the rules above.
     unsafe { (*engine).host.pass(host, now, scratch) }.unwrap_or(0)
+}
+
+fn begin(walk: Option<shown::Walk>) -> *mut Walk {
+    walk.map_or(std::ptr::null_mut(), |walk| {
+        Box::into_raw(Box::new(Walk { walk }))
+    })
+}
+
+/// Begins a walk over the alerts of a host, null if there are none. `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_walk_host(engine: *const Engine) -> *mut Walk {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    begin(engine.and_then(|engine| shown::Walk::of_host(&engine.host.alerts)))
+}
+
+/// Begins a walk over the alerts of a chart, null if there are none. `chart` is null for one that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The caller holds a reference to the chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_walk_chart(chart: *const Chart) -> *mut Walk {
+    // SAFETY: the caller follows the rules above.
+    let chart = unsafe { chart.cast::<shown::Chart>().as_ref() };
+    begin(chart.and_then(shown::Walk::of_chart))
+}
+
+/// The next alert, null at the end. `walk` may be null.
+///
+/// # Safety
+/// The walk is from `netdata_health_walk_host` or `netdata_health_walk_chart`, and only one thread uses it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_walk_next(walk: *mut Walk) -> *const Alert {
+    // SAFETY: the caller follows the rules above.
+    let alert = unsafe { walk.as_mut() }.and_then(|walk| walk.walk.next());
+    alert.map_or(std::ptr::null(), std::ptr::from_ref)
+}
+
+/// Ends a walk, at any alert. It may be null.
+///
+/// # Safety
+/// The same, and nobody uses the walk any more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_walk_end(walk: *mut Walk) {
+    if !walk.is_null() {
+        // SAFETY: the caller follows the rules above.
+        drop(unsafe { Box::from_raw(walk) });
+    }
+}
+
+/// The chart of an alert, null if it is gone. Who frees it waits until `netdata_health_let_go_chart`, which is not called for
+/// null.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_hold_chart(chart: *const Chart) -> *mut RRDSET {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*chart.cast::<shown::Chart>()).hold() }.unwrap_or(std::ptr::null_mut())
+}
+
+/// Must come soon after `netdata_health_hold_chart`.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_let_go_chart(chart: *const Chart) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*chart.cast::<shown::Chart>()).let_go() }
+}
+
+/// `chart` is null for one that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The caller holds a reference to the chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_chart_counts(chart: *const Chart) -> ChartCounts {
+    // SAFETY: the caller follows the rules above.
+    let chart = unsafe { chart.cast::<shown::Chart>().as_ref() };
+    chart.map_or_else(ChartCounts::default, shown::Chart::counts)
+}
+
+/// `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_versions(engine: *const Engine) -> Versions {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.map_or_else(Versions::default, |engine| engine.host.alerts.versions())
+}
+
+/// The bytes that the alerts of all hosts have in memory, for those who read them.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_alert_memory() -> usize {
+    shown::memory()
 }
 
 /// Tells what a name would stand for in the expressions of a new alert of a chart: calls the visitor once, or never if the name

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdset2json.h"
+#include "health/health-rust.h"
 
 static int process_label_callback(const char *name, const char *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
     BUFFER *wb = data;
@@ -79,22 +80,17 @@ void rrdset2json(RRDSET *st, BUFFER *wb, size_t *dimensions_count, size_t *memor
 
     {
         buffer_json_member_add_object(wb, "alarms");
-        RRDCALC *rc;
-        rw_spinlock_read_lock(&st->alerts.spinlock);
-        DOUBLE_LINKED_LIST_FOREACH_FORWARD(st->alerts.base, rc, prev, next)
-        {
-            {
-                RRDCALC_RUNTIME_SNAPSHOT snapshot;
-                rrdcalc_runtime_snapshot_get(rc, &snapshot);
-                buffer_json_member_add_object(wb, rrdcalc_name(rc));
-                buffer_json_member_add_string_or_empty(wb, "id", rrdcalc_name(rc));
-                buffer_json_member_add_string_or_empty(wb, "status", rrdcalc_status2string(snapshot.status));
-                buffer_json_member_add_string_or_empty(wb, "units", rrdcalc_units(rc));
-                buffer_json_member_add_int64(wb, "duration", (int64_t)rc->config.update_every);
-                buffer_json_object_close(wb);
-            }
+        CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
+        health_foreach_alert(walk, alert) {
+            const char *name = string2str(alert->rule->name);
+            CLEAN_STRING *units = health_string_of(alert->units);
+            buffer_json_member_add_object(wb, name);
+            buffer_json_member_add_string_or_empty(wb, "id", name);
+            buffer_json_member_add_string_or_empty(wb, "status", rrdcalc_status2string(alert->state.status));
+            buffer_json_member_add_string_or_empty(wb, "units", string2str(units));
+            buffer_json_member_add_int64(wb, "duration", (int64_t)alert->rule->update_every);
+            buffer_json_object_close(wb);
         }
-        rw_spinlock_read_unlock(&st->alerts.spinlock);
         buffer_json_object_close(wb);
     }
 

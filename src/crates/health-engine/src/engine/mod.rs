@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 pub use alert::{Alert, Flags};
 pub use node::{
-    Answer, Chart, ChartId, Collection, Event, Handle, Made, Message, Node, Others, Outbox, Part,
-    Reading, Reminder, Resolved, Status, Unsent,
+    Answer, Chart, ChartId, Collection, Event, Made, Message, Node, Others, Outbox, Part, Reading,
+    Reminder, Resolved, Status, Unsent,
 };
 pub use notifications::Pass;
 pub use rules::{Rules, Shared};
@@ -30,13 +30,13 @@ const OBSOLETE_AFTER: i64 = 60;
 ///
 /// Each method is one step: between two of them the node is free to do what takes long, such as to save the log, to look for
 /// the number of an alert, or to run scripts.
-#[derive(Debug, Default)]
-pub struct Engine {
+#[derive(Debug)]
+pub struct Engine<S> {
     pub silencers: Arc<Silencers>,
 
     /// In the order in which they were made: an alert that uses another one sees its value of this pass if the other
     /// one is older. A deleted alert leaves a hole.
-    alerts: Vec<Option<Alert>>,
+    alerts: Vec<Option<Alert<S>>>,
     holes: usize,
     of_chart: HashMap<ChartId, Vec<usize>>,
     of_name: HashMap<Arc<[u8]>, BTreeSet<usize>>,
@@ -47,8 +47,23 @@ pub struct Engine {
     workspace: Workspace,
 }
 
-impl Engine {
-    pub fn alerts(&self) -> impl Iterator<Item = &Alert> {
+impl<S> Default for Engine<S> {
+    fn default() -> Self {
+        Self {
+            silencers: Arc::default(),
+            alerts: Vec::new(),
+            holes: 0,
+            of_chart: HashMap::new(),
+            of_name: HashMap::new(),
+            waiting: HashMap::new(),
+            events: 0,
+            workspace: Workspace::default(),
+        }
+    }
+}
+
+impl<S> Engine<S> {
+    pub fn alerts(&self) -> impl Iterator<Item = &Alert<S>> {
         self.alerts.iter().flatten()
     }
 
@@ -70,7 +85,12 @@ impl Engine {
     }
 
     /// A chart has one alert of a name: the first of several rules wins.
-    pub fn attach(&mut self, chart: ChartId, shared: &Arc<Shared>, node: &mut impl Node) {
+    pub fn attach(
+        &mut self,
+        chart: ChartId,
+        shared: &Arc<Shared>,
+        node: &mut impl Node<Shown = S>,
+    ) {
         if self.has(chart, &shared.name) {
             return;
         }
@@ -79,7 +99,7 @@ impl Engine {
         };
 
         let now = node.clock();
-        let mut alert = Alert::new(shared.clone(), chart, &made, now);
+        let mut alert = Alert::new(shared.clone(), chart, made, now);
         alert.fill_texts(node.collection(chart).labels_version, node);
 
         let place = self.alerts.len();
@@ -96,17 +116,19 @@ impl Engine {
             delay: 0,
         };
         self.change(place, &made, node);
-        self.publish(place, node);
+        if let Some(alert) = &self.alerts[place] {
+            node.appear(alert);
+        }
     }
 
-    fn publish(&self, place: usize, node: &mut impl Node) {
+    fn publish(&self, place: usize, node: &mut impl Node<Shown = S>) {
         if let Some(alert) = &self.alerts[place] {
             node.publish(alert);
         }
     }
 
     /// The rules of a name changed.
-    pub fn detach_name(&mut self, name: &[u8], node: &mut impl Node) {
+    pub fn detach_name(&mut self, name: &[u8], node: &mut impl Node<Shown = S>) {
         for place in self.of_name.remove(name).unwrap_or_default() {
             if let Some(alert) = self.delete(place, node)
                 && let Some(places) = self.of_chart.get_mut(&alert.chart)
@@ -118,7 +140,7 @@ impl Engine {
     }
 
     /// The node is not collected any more, or all rules changed.
-    pub fn detach_all(&mut self, node: &mut impl Node) {
+    pub fn detach_all(&mut self, node: &mut impl Node<Shown = S>) {
         for place in 0..self.alerts.len() {
             self.delete(place, node);
         }
@@ -131,7 +153,7 @@ impl Engine {
     }
 
     /// The labels or the name of the chart changed, or it does not exist any more: the node is not asked for it again.
-    pub fn detach_chart(&mut self, chart: ChartId, node: &mut impl Node) {
+    pub fn detach_chart(&mut self, chart: ChartId, node: &mut impl Node<Shown = S>) {
         for place in self.of_chart.remove(&chart).unwrap_or_default() {
             if let Some(alert) = self.delete(place, node)
                 && let Some(places) = self.of_name.get_mut(&alert.shared.name)
@@ -143,7 +165,7 @@ impl Engine {
     }
 
     /// Evaluates the alerts that are due. `None` if the node ended the pass.
-    pub fn run(&mut self, now: i64, node: &mut impl Node) -> Option<Pass> {
+    pub fn run(&mut self, now: i64, node: &mut impl Node<Shown = S>) -> Option<Pass> {
         let mut next = None;
         let mut any = false;
         for place in 0..self.alerts.len() {
@@ -164,7 +186,7 @@ impl Engine {
     }
 
     /// The indexes are left to the caller.
-    fn delete(&mut self, place: usize, node: &mut impl Node) -> Option<Alert> {
+    fn delete(&mut self, place: usize, node: &mut impl Node<Shown = S>) -> Option<Alert<S>> {
         let alert = self.alerts[place].as_ref()?;
         if alert.status != Status::Removed {
             let deleted = Transition {
@@ -178,7 +200,7 @@ impl Engine {
             self.change(place, &deleted, node);
         }
         let alert = self.alerts[place].take()?;
-        node.unmake(alert.handle);
+        node.unmake(&alert.shown);
         self.holes += 1;
         Some(alert)
     }
@@ -208,9 +230,10 @@ impl Engine {
         place: usize,
         now: i64,
         next: &mut Option<i64>,
-        node: &mut impl Node,
+        node: &mut impl Node<Shown = S>,
     ) -> bool {
-        let shown = |alert: &Option<Alert>| alert.as_ref().map(|alert| (alert.flags, alert.status));
+        let shown =
+            |alert: &Option<Alert<S>>| alert.as_ref().map(|alert| (alert.flags, alert.status));
         let before = shown(&self.alerts[place]);
         let is_due = self.compute_value_if_due(place, now, next, node);
         // the others are shown after the second half
@@ -225,7 +248,7 @@ impl Engine {
         place: usize,
         now: i64,
         next: &mut Option<i64>,
-        node: &mut impl Node,
+        node: &mut impl Node<Shown = S>,
     ) -> bool {
         let Some(alert) = &mut self.alerts[place] else {
             return false;
@@ -271,7 +294,7 @@ impl Engine {
 
         alert.old_value = alert.value;
         if alert.rule().after != 0 {
-            let answer = node.query(alert.handle, alert.chart);
+            let answer = node.query(&alert.shown, alert.chart);
             alert.flags.set(Flags::QUERY_FAILED, answer.value.is_none());
             alert.flags.set(Flags::QUERY_EMPTY, answer.empty);
             alert.value = answer.value.filter(|_| !answer.empty).unwrap_or(f64::NAN);
@@ -286,7 +309,7 @@ impl Engine {
     }
 
     /// The chart is not collected any more.
-    fn remove(&mut self, place: usize, node: &mut impl Node) {
+    fn remove(&mut self, place: usize, node: &mut impl Node<Shown = S>) {
         let alert = self.alerts[place].as_ref().expect("it is there");
         let removed = Transition {
             old: alert.status,
@@ -313,7 +336,7 @@ impl Engine {
         place: usize,
         now: i64,
         next: &mut Option<i64>,
-        node: &mut impl Node,
+        node: &mut impl Node<Shown = S>,
     ) {
         let Some(alert) = &self.alerts[place] else {
             return;
@@ -387,7 +410,7 @@ impl Engine {
         &mut self,
         place: usize,
         part: Part,
-        node: &mut impl Node,
+        node: &mut impl Node<Shown = S>,
     ) -> Option<Result<f64, Error>> {
         let mut workspace = std::mem::take(&mut self.workspace);
         let alert = self.alerts[place].as_ref().expect("it is there");
@@ -402,10 +425,10 @@ impl Engine {
             let now = node.clock();
             let result = expression.evaluate(&mut workspace, |name| {
                 let resolved = self.resolve(alert, name, now, node);
-                node.resolved(alert.handle, name, resolved);
+                node.resolved(&alert.shown, name, resolved);
                 resolved.map(|resolved| resolved.value)
             });
-            node.evaluated(alert.handle, part, result, workspace.log());
+            node.evaluated(&alert.shown, part, result, workspace.log());
             result
         });
 
@@ -427,8 +450,8 @@ fn earliest(next: &mut Option<i64>, time: i64) {
     *next = Some(next.map_or(time, |next| next.min(time)));
 }
 
-fn is_due(
-    alert: &Alert,
+fn is_due<S>(
+    alert: &Alert<S>,
     collection: &Collection,
     now: i64,
     next: &mut Option<i64>,

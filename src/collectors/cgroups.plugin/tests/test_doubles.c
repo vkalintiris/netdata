@@ -147,10 +147,6 @@ void netdev_rename_device_del(const char *host_device)
     UNUSED(host_device);
 }
 
-void rrdcalc_update_rrdlabels(RRDSET *st) {
-    (void)st;
-}
-
 void db_execute(const char *cmd)
 {
     UNUSED(cmd);

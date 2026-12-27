@@ -198,7 +198,8 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
                               (collected_number)dictionary_stats_memory_total(dictionary_stats_category_rrdcontext));
 
         rrddim_set_by_pointer(st_memory, rd_health,
-                              (collected_number)dictionary_stats_memory_total(dictionary_stats_category_rrdhealth));
+                              (collected_number)dictionary_stats_memory_total(dictionary_stats_category_rrdhealth) +
+                              (collected_number)netdata_health_alert_memory());
 
         rrddim_set_by_pointer(st_memory, rd_functions,
                               (collected_number)dictionary_stats_memory_total(dictionary_stats_category_functions) +
@@ -214,6 +215,7 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
             dictionary_stats_category_rrddim.memory.dict + dictionary_stats_category_rrddim.memory.index +
             dictionary_stats_category_rrdcontext.memory.dict + dictionary_stats_category_rrdcontext.memory.index +
             dictionary_stats_category_rrdhealth.memory.dict + dictionary_stats_category_rrdhealth.memory.index +
+            netdata_health_alert_memory() +
             dictionary_stats_category_functions.memory.dict + dictionary_stats_category_functions.memory.index +
             nrpc_methods_functions +
             dictionary_stats_category_replication.memory.dict + dictionary_stats_category_replication.memory.index +

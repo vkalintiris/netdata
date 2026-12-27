@@ -2,6 +2,7 @@
 
 #include "api_v2_contexts.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 #include "libnetdata/json/json-keys.h"
 
 #define NO_MODULE "[unset]"
@@ -231,7 +232,6 @@ static int contexts_v2_alert_instance_to_json_callback(const DICTIONARY_ITEM *it
             buffer_json_member_add_string(wb, JSKEY(component), string2str(t->component));
             buffer_json_member_add_string(wb, JSKEY(classification), string2str(t->classification));
 
-            // rrdcalc_flags_to_json_array  (wb, "flags", t->flags);
         }
 
         if(ctl->request->options & CONTEXTS_OPTION_VALUES) {
@@ -645,14 +645,14 @@ bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT
         RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire((RRDINSTANCE_ACQUIRED *)ri_dfe.item);
         if(rsa) {
             RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-            rw_spinlock_read_lock(&st->alerts.spinlock);
-            for (RRDCALC *rcl = st->alerts.base; rcl; rcl = rcl->next) {
-                if(!is_alert_selected(ctl, rcl->config.name, rcl->id))
+            CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
+            health_foreach_alert(walk, alert) {
+                const RRD_ALERT_CONFIG *rule = alert->rule;
+                const netdata_health_alert_state_t *state = &alert->state;
+                if(!is_alert_selected(ctl, rule->name, alert->number))
                     continue;
 
-                RRDCALC_RUNTIME_SNAPSHOT state;
-                rrdcalc_runtime_snapshot_get(rcl, &state);
-                if(!is_status_selected(ctl->request->alerts.status, state.status))
+                if(!is_status_selected(ctl->request->alerts.status, state->status))
                     continue;
 
                 char module[128];
@@ -663,35 +663,34 @@ bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT
                         .context = rrdset_text_dup(st, &st->context),
                         .chart_id = string_dup(st->id),
                         .chart_name = rrdset_text_dup(st, &st->name),
-                        .name = string_dup(rcl->config.name),
+                        .name = string_dup(rule->name),
                         .family = rrdset_text_dup(st, &st->family),
-                        .units = string_dup(rcl->config.units),
-                        .source = string_dup(rcl->config.source),
-                        .classification = string_dup(rcl->config.classification),
-                        .type = string_dup(rcl->config.type),
-                        .component = string_dup(rcl->config.component),
-                        .recipient = string_dup(rcl->config.recipient),
-                        .status = state.status,
-                        .flags = state.run_flags,
-                        .info = string_dup(rcl->config.info),
-                        .value = state.value,
-                        .last_updated = state.last_updated,
-                        .last_status_change = state.last_status_change,
-                        .last_status_change_value = state.last_status_change_value,
-                        .global_id = state.global_id,
-                        .alarm_id = rcl->id,
+                        .units = health_string_of(alert->units),
+                        .source = string_dup(rule->source),
+                        .classification = string_dup(rule->classification),
+                        .type = string_dup(rule->type),
+                        .component = string_dup(rule->component),
+                        .recipient = string_dup(rule->recipient),
+                        .status = state->status,
+                        .flags = state->flags,
+                        .info = string_dup(rule->info),
+                        .summary = health_string_of(alert->summary),
+                        .value = state->value,
+                        .last_updated = state->updated,
+                        .last_status_change = state->changed,
+                        .last_status_change_value = state->changed_value,
+                        .global_id = alert->last.global_id,
+                        .alarm_id = alert->number,
                         .host = st->rrdhost,
                     },
-                    .summary = rcl->config.summary,
+                    .summary = rule->summary,
                     .module = *module ? module : NO_MODULE,
                 };
-                rrdcalc_runtime_strings_acquire(rcl, &item.instance.summary, NULL);
-                uuid_copy(item.instance.config_hash_id, rcl->config.hash_id);
-                uuid_copy(item.instance.last_transition_id, state.last_transition_id);
+                uuid_copy(item.instance.config_hash_id, rule->hash_id);
+                memcpy(item.instance.last_transition_id, alert->last.transition, sizeof(item.instance.last_transition_id));
                 add_alert(ctl, &item);
                 matches = true;
             }
-            rw_spinlock_read_unlock(&st->alerts.spinlock);
             rrdset_acquired_release(rsa);
         }
     }

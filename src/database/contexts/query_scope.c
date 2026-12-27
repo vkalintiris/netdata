@@ -2,6 +2,7 @@
 
 #include "rrdcontext-internal.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 
 typedef enum {
     QUERY_SCOPE_HOST_OUT_OF_SCOPE = 0,
@@ -127,8 +128,9 @@ static QUERY_SCOPE_HOST_MATCH query_scope_host_match(RRDHOST *host, QUERY_SCOPE_
 static void query_scope_versions_add(struct query_versions *versions, RRDHOST *host) {
     versions->contexts_hard_hash += dictionary_version(host->rrdctx.contexts);
     versions->contexts_soft_hash += rrdcontext_queue_version(&host->rrdctx.hub_queue);
-    versions->alerts_hard_hash += dictionary_version(host->rrdcalc_root_index);
-    versions->alerts_soft_hash += __atomic_load_n(&host->health_transitions, __ATOMIC_RELAXED);
+    netdata_health_versions_t alerts = health_versions(host);
+    versions->alerts_hard_hash += alerts.alerts;
+    versions->alerts_soft_hash += alerts.events;
     alert_rules_add_versions(host, &versions->alerts_hard_hash, &versions->alerts_soft_hash);
 }
 

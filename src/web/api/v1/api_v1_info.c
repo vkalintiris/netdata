@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v1_calls.h"
+#include "health/health-rust.h"
 
 static void host_collectors(RRDHOST *host, BUFFER *wb) {
     buffer_json_member_add_array(wb, "collectors");
@@ -79,19 +80,18 @@ static void web_client_api_request_v1_info_summary_alarm_statuses(RRDHOST *host,
     buffer_json_member_add_object(wb, key);
 
     size_t normal = 0, warning = 0, critical = 0;
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(host, rc) {
-        RRDSET *st = rrdcalc_rrdset_read_lock(rc);
+    CLEAN_HEALTH_WALK *walk = health_walk_host(host);
+    health_foreach_alert(walk, alert) {
+        RRDSET *st = netdata_health_hold_chart(alert->chart);
         if(unlikely(!st))
             continue;
-        if(unlikely(!st->last_collected_time.tv_sec)) {
-            rrdcalc_rrdset_read_unlock(st);
-            continue;
-        }
 
-        RRDCALC_RUNTIME_SNAPSHOT snapshot;
-        rrdcalc_runtime_snapshot_get(rc, &snapshot);
-        switch(snapshot.status) {
+        bool is_collected = st->last_collected_time.tv_sec != 0;
+        netdata_health_let_go_chart(alert->chart);
+        if(unlikely(!is_collected))
+            continue;
+
+        switch(alert->state.status) {
             case RRDCALC_STATUS_WARNING:
                 warning++;
                 break;
@@ -101,9 +101,7 @@ static void web_client_api_request_v1_info_summary_alarm_statuses(RRDHOST *host,
             default:
                 normal++;
         }
-        rrdcalc_rrdset_read_unlock(st);
     }
-    foreach_rrdcalc_in_rrdhost_done(rc);
 
     buffer_json_member_add_uint64(wb, "normal", normal);
     buffer_json_member_add_uint64(wb, "warning", warning);

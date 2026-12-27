@@ -362,13 +362,8 @@ struct rrdhost {
     // health variables
     HEALTH health;
 
-    // all RRDCALCs are primarily allocated and linked here
-    DICTIONARY *rrdcalc_root_index;
-
-    // The alert engine in Rust, for as long as the host exists. See src/health/health-rust.h.
+    // The alerts and their engine in Rust, for as long as the host exists. See src/health/health-rust.h.
     struct netdata_health_engine_t *health_engine;
-
-    size_t health_transitions;                      // the number of times an alert changed state
 
     // ------------------------------------------------------------------------
     // locks

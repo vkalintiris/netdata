@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use super::{Report, bytes, double, number, same, text, uuid};
 use crate::definition::{Definition, Item, alert_name};
 use crate::engine::{
-    Alert, Answer, Chart, ChartId, Collection, Engine, Event, Handle, Made, Message, Node, Outbox,
-    Part, Reading, Reminder, Resolved, Rules, Shared, Status, Unsent,
+    Alert, Answer, Chart, ChartId, Collection, Engine, Event, Made, Message, Node, Outbox, Part,
+    Reading, Reminder, Resolved, Rules, Shared, Status, Unsent,
 };
 use crate::expression::Error;
 use crate::pattern::{Label, Pattern};
@@ -57,7 +57,7 @@ const KINDS: [&str; 9] = [
 ];
 
 pub(super) struct Replay {
-    engine: Engine,
+    engine: Engine<u32>,
     node: Recorded,
     /// Read from the files since they were last used.
     definitions: Vec<Definition>,
@@ -584,6 +584,9 @@ impl Recorded {
 }
 
 impl Node for Recorded {
+    /// The number of the alert.
+    type Shown = u32;
+
     fn clock(&mut self) -> i64 {
         self.now
     }
@@ -671,8 +674,8 @@ impl Node for Recorded {
         same_id.map(|(id, _)| id).chain(of_context).for_each(visit);
     }
 
-    fn query(&mut self, alert: Handle, _chart: ChartId) -> Answer {
-        let Some(c) = self.next("lookup", &json!({"a": alert.0})) else {
+    fn query(&mut self, alert: &u32, _chart: ChartId) -> Answer {
+        let Some(c) = self.next("lookup", &json!({"a": alert})) else {
             return Answer {
                 value: None,
                 empty: true,
@@ -689,18 +692,18 @@ impl Node for Recorded {
     }
 
     /// The transition of the new alert is the next one that C recorded.
-    fn make(&mut self, _chart: ChartId, _rule: &Shared) -> Option<Made> {
+    fn make(&mut self, _chart: ChartId, _rule: &Shared) -> Option<Made<u32>> {
         let entry = self.records.get("entry").and_then(VecDeque::front);
         let number = |key| entry.map_or(0, |(_, entry)| integer(entry, key) as u32);
         let alert = number("a");
         Some(Made {
-            handle: Handle(alert.into()),
+            shown: alert,
             alert,
             next_event: number("event"),
         })
     }
 
-    fn record(&mut self, event: &Event<'_>) -> u32 {
+    fn record(&mut self, event: &Event<'_, u32>) -> u32 {
         let flags = [
             (event.silenced, SILENCED),
             (event.repeating, REPEATING),
@@ -775,11 +778,11 @@ impl Node for Recorded {
         entry
     }
 
-    fn resolved(&mut self, alert: Handle, name: &[u8], value: Option<Resolved>) {
+    fn resolved(&mut self, alert: &u32, name: &[u8], value: Option<Resolved>) {
         self.next(
             "var",
             &json!({
-                "a": alert.0,
+                "a": alert,
                 "name": text(name),
                 "v": value.map(|resolved| double(resolved.value)),
                 "from": value.map(|resolved| resolved.source),
@@ -788,7 +791,7 @@ impl Node for Recorded {
         );
     }
 
-    fn evaluated(&mut self, alert: Handle, part: Part, result: Result<f64, Error>, log: &[u8]) {
+    fn evaluated(&mut self, alert: &u32, part: Part, result: Result<f64, Error>, log: &[u8]) {
         let part = match part {
             Part::Calculation => "calc",
             Part::Warning => "warn",
@@ -797,7 +800,7 @@ impl Node for Recorded {
         self.next(
             "eval",
             &json!({
-                "a": alert.0,
+                "a": alert,
                 "x": part,
                 "v": result.ok().map(double),
                 "error": result.is_err().then(|| text(log)),
@@ -869,7 +872,7 @@ impl Outbox for Recorded {
 }
 
 /// As in the record `state`.
-fn state(alert: &Alert) -> Value {
+fn state(alert: &Alert<u32>) -> Value {
     json!({
         "status": alert.status.name(),
         "old_status": alert.old_status.name(),

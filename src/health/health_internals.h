@@ -5,7 +5,6 @@
 
 #include "health.h"
 #include "health-rust.h"
-#include "netdata-health-engine.h"
 #include "alert-rules.h"
 
 // what the health thread is busy with
@@ -57,9 +56,6 @@ struct health_plugin_globals {
 
 extern struct health_plugin_globals health_globals;
 
-// NULL for an empty text
-STRING *health_string_of(netdata_health_bytes_t text);
-
 // a value with its unit, as text
 #define HEALTH_VALUE_SIZE 101
 
@@ -67,18 +63,11 @@ STRING *health_string_of(netdata_health_bytes_t text);
 extern void (*health_sql_test_hook)(const char *sql);
 #endif
 
-// The query of the lookup of an alert. Writes the value and the times of the result to rc; returns 200 if the
-// query worked.
-int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null);
+// The query of the lookup of a rule. Returns 200 if it worked; what it does not write to answer stays.
+int health_query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer);
 
 // For a walk over all hosts that changes their alerts: keeps the host from being freed. False if it is gone or has no alerts.
 // The caller holds no lock and releases the host with rrdhost_pin_release().
 bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host);
-
-// the lookup condition exactly as configured, or NULL when the alert did
-// not carry one
-static inline const char *rrdcalc_time_group_options(RRDCALC *rc) {
-    return rc->config.time_group_options ? string2str(rc->config.time_group_options) : NULL;
-}
 
 #endif //NETDATA_HEALTH_INTERNALS_H

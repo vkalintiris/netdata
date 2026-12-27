@@ -28,5 +28,6 @@ mod log;
 pub mod messages;
 mod node;
 pub mod scripts;
+mod shown;
 mod silencers;
 mod sql;

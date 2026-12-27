@@ -111,7 +111,6 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
                 | RRDSET_FLAG_SENDER_REPLICATION_FINISHED
         ;
 
-    rw_spinlock_init(&st->alerts.spinlock);
 
     // Initialize replication stuck detection counter
     st->replication_empty_response_count = 0;
@@ -172,7 +171,7 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     rrdset_stream_send_chart_slot_release(st);
 
-    health_rust_detach_chart(st);
+    health_rust_forget_chart(st);
 
     // ------------------------------------------------------------------------
     // the order of destruction is important here

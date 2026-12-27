@@ -13,10 +13,6 @@ use crate::rule::Rule;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChartId(pub u64);
 
-/// What the node knows an alert by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Handle(pub u64);
-
 /// The texts of a chart at one moment: the node may change them at any time.
 #[derive(Debug, Clone, Default)]
 pub struct Chart {
@@ -59,9 +55,10 @@ pub struct Answer {
 }
 
 /// An alert that the node has made. The log may know it from before a restart.
-#[derive(Debug, Clone, Copy)]
-pub struct Made {
-    pub handle: Handle,
+#[derive(Debug)]
+pub struct Made<S> {
+    /// See [`Node::Shown`].
+    pub shown: S,
     /// The number of the alert, a new one if the log does not know it.
     pub alert: u32,
     pub next_event: u32,
@@ -97,9 +94,9 @@ impl Status {
 }
 
 /// A change of the status of an alert, or one more notification of a raised alert.
-#[derive(Debug, Clone, Copy)]
-pub struct Event<'a> {
-    pub handle: Handle,
+#[derive(Debug)]
+pub struct Event<'a, S> {
+    pub shown: &'a S,
     pub alert: u32,
     /// Counts the events of the alert.
     pub number: u32,
@@ -187,6 +184,9 @@ pub struct Resolved {
 
 /// What the engine asks while it is locked: nothing here may walk all charts or wait for a script.
 pub trait Node {
+    /// What others see of an alert. The engine keeps it with the alert, and gives it back with each question about that.
+    type Shown;
+
     fn clock(&mut self) -> i64;
 
     /// `false` once the pass has to end: the Agent stops, or the node is not collected any more.
@@ -221,28 +221,40 @@ pub trait Node {
     fn charts_of(&self, name: &[u8], visit: &mut dyn FnMut(ChartId));
 
     /// Runs the `lookup` of the rule.
-    fn query(&mut self, alert: Handle, chart: ChartId) -> Answer;
+    fn query(&mut self, alert: &Self::Shown, chart: ChartId) -> Answer;
 
-    /// Makes an alert for others to see. `None` if the chart gets none.
-    fn make(&mut self, chart: ChartId, rule: &Shared) -> Option<Made>;
+    /// Makes what others will see of a new alert, but does not show it yet. `None` if the chart gets none.
+    fn make(&mut self, chart: ChartId, rule: &Shared) -> Option<Made<Self::Shown>>;
 
-    /// The summary and the info of the alert, when it is made and when labels have changed them.
-    fn texts(&mut self, _alert: Handle, _summary: &[u8], _info: &[u8]) {}
+    /// The summary and the info of the alert with labels in them, when it is made and when labels have changed them. `None`
+    /// stands for the text of the rule.
+    fn texts(
+        &mut self,
+        _alert: &Self::Shown,
+        _summary: Option<&Arc<[u8]>>,
+        _info: Option<&Arc<[u8]>>,
+    ) {
+    }
+
+    /// Shows a new alert to others. It is complete now.
+    fn appear(&mut self, alert: &Alert<Self::Shown>) {
+        self.publish(alert);
+    }
 
     /// Shows the alert to others as it is now.
-    fn publish(&mut self, _alert: &Alert) {}
+    fn publish(&mut self, _alert: &Alert<Self::Shown>) {}
 
-    /// Removes the alert that others see.
-    fn unmake(&mut self, _alert: Handle) {}
+    /// Nobody sees the alert any more.
+    fn unmake(&mut self, _alert: &Self::Shown) {}
 
     /// Writes the event to the log and gives the number of the entry.
-    fn record(&mut self, event: &Event<'_>) -> u32;
+    fn record(&mut self, event: &Event<'_, Self::Shown>) -> u32;
 
-    fn resolved(&mut self, _alert: Handle, _name: &[u8], _value: Option<Resolved>) {}
+    fn resolved(&mut self, _alert: &Self::Shown, _name: &[u8], _value: Option<Resolved>) {}
 
     fn evaluated(
         &mut self,
-        _alert: Handle,
+        _alert: &Self::Shown,
         _part: Part,
         _result: Result<f64, expression::Error>,
         _log: &[u8],

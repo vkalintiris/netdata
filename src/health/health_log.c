@@ -151,9 +151,6 @@ void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netda
     if(in_pass)
         worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
 
-    if(kind != NETDATA_HEALTH_EVENT_KIND_REPETITION)
-        __atomic_add_fetch(&host->health_transitions, 1, __ATOMIC_RELAXED);
-
     HEALTH_TRACE(entry(entry));
     log_transition(host, entry);
 

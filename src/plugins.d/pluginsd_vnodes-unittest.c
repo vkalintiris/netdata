@@ -267,7 +267,7 @@ static bool vnode_test_live_state(RRDHOST *host, bool health_enabled) {
 
     return acquired && vnode_test_online(host) &&
            !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED) &&
-           host->health.enabled == health_enabled && host->rrdcalc_root_index && !host->receiver;
+           host->health.enabled == health_enabled && netdata_health_is_open(host->health_engine) && !host->receiver;
 }
 
 static int vnode_test_recovery(bool redefine, unsigned peer, bool health_enabled, RRD_DB_MODE memory_mode) {
@@ -333,7 +333,7 @@ static int vnode_test_recovery(bool redefine, unsigned peer, bool health_enabled
         rrdhost_cleanup_data_collection_and_health(host);
         rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
         rrd_wrunlock();
-        if(!rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED) || host->rrdcalc_root_index)
+        if(!rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED) || netdata_health_is_open(host->health_engine))
             goto cleanup;
 
         if(!redefine) {
@@ -449,7 +449,7 @@ static int vnode_test_chart_released_after_archive(bool sweep) {
 
     rrdset_acquired_release(rsa);
     rsa = NULL;
-    if(host->rrdcalc_root_index || dictionary_pending_deletes(host->rrdset_root_index) != 1)
+    if(netdata_health_is_open(host->health_engine) || dictionary_pending_deletes(host->rrdset_root_index) != 1)
         goto cleanup;
 
     if(sweep) {

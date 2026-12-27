@@ -2,22 +2,23 @@
 
 use std::sync::Arc;
 
-use super::node::{ChartId, Handle, Made, Node, Part, Status};
+use super::node::{ChartId, Made, Node, Part, Status};
 use super::rules::Shared;
 use crate::pattern::Label;
 use crate::rule::Rule;
 
 /// A rule on a chart. Times are in seconds since 1970, 0 for never.
 #[derive(Debug)]
-pub struct Alert {
-    pub handle: Handle,
+pub struct Alert<S> {
+    /// See [`Node::Shown`].
+    pub shown: S,
     pub id: u32,
     pub chart: ChartId,
     pub(super) shared: Arc<Shared>,
     pub(super) next_event: u32,
     /// The texts of the rule with the labels of the chart in them, if it asks for some.
-    summary: Option<Box<[u8]>>,
-    info: Option<Box<[u8]>>,
+    summary: Option<Arc<[u8]>>,
+    info: Option<Arc<[u8]>>,
     /// Of the labels that are in the texts.
     pub(super) labels_version: u32,
 
@@ -59,8 +60,8 @@ impl Flags {
     pub(super) const WARNING_ERROR: Self = Self(1 << 4);
     pub(super) const CRITICAL_ERROR: Self = Self(1 << 5);
     pub(super) const RUNNABLE: Self = Self(1 << 6);
-    pub(super) const DISABLED: Self = Self(1 << 7);
-    pub(super) const SILENCED: Self = Self(1 << 8);
+    pub const DISABLED: Self = Self(1 << 7);
+    pub const SILENCED: Self = Self(1 << 8);
     /// The last event was a repetition, or a change to CLEAR. Nothing depends on it.
     pub(super) const REPEATED: Self = Self(1 << 9);
 
@@ -77,10 +78,10 @@ impl Flags {
     }
 }
 
-impl Alert {
-    pub(super) fn new(shared: Arc<Shared>, chart: ChartId, made: &Made, now: i64) -> Self {
+impl<S> Alert<S> {
+    pub(super) fn new(shared: Arc<Shared>, chart: ChartId, made: Made<S>, now: i64) -> Self {
         Self {
-            handle: made.handle,
+            shown: made.shown,
             id: made.alert,
             chart,
             next_event: made.next_event,
@@ -112,9 +113,9 @@ impl Alert {
     }
 
     /// Puts the labels of the chart into the texts.
-    pub(super) fn fill_texts(&mut self, labels_version: u32, node: &mut impl Node) {
+    pub(super) fn fill_texts(&mut self, labels_version: u32, node: &mut impl Node<Shown = S>) {
         let chart = node.chart(self.chart);
-        let filled = |text: &[u8]| -> Option<Box<[u8]>> {
+        let filled = |text: &[u8]| -> Option<Arc<[u8]>> {
             if !text.windows(2).any(|pair| pair == b"${") {
                 return None;
             }
@@ -125,7 +126,7 @@ impl Alert {
         self.summary = filled(&self.shared.rule.summary);
         self.info = filled(&self.shared.rule.info);
         self.labels_version = labels_version;
-        node.texts(self.handle, self.summary(), self.info());
+        node.texts(&self.shown, self.summary.as_ref(), self.info.as_ref());
     }
 
     pub fn rule(&self) -> &Rule {

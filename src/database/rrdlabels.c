@@ -313,8 +313,8 @@ static bool labels_add_already_sanitized(RRDLABELS *labels, const char *key, con
     // SRC flags - nothing an observer of the label set can see.
     //
     // Consumers read this counter as "the labels changed", never as "the
-    // labels were touched": rrdcalc_update_info_using_rrdset_labels() re-derives
-    // every alert's info/summary text on a bump, check_and_update_chart_labels()
+    // labels were touched": the health engine re-derives every alert's
+    // info/summary text on a bump, check_and_update_chart_labels()
     // re-persists the chart's labels to SQLite, and pulse_child_chart_labels()
     // re-applies child labels. Bumping unconditionally made all three re-run
     // forever on a parent, where rrdset_update_permanent_labels() re-adds the

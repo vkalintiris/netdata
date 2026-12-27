@@ -315,25 +315,24 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     // what the serializers must reproduce: the stored values
     char key[1024] = "", alert_name[512] = "", summary[512] = "", info[512] = "", units[512] = "";
     char recipient[512] = "", classification[512] = "", component[512] = "", type[512] = "", warn[512] = "";
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(localhost, rc) {
-        if(rc->rrdset != st)
-            continue;
-
-        CLEAN_STRING *s = NULL, *i = NULL;
-        rrdcalc_runtime_strings_acquire(rc, &s, &i);
-        snprintfz(key, sizeof(key), "%s.%s", rrdcalc_chart_name(rc), rrdcalc_name(rc));
-        strncpyz(alert_name, rrdcalc_name(rc), sizeof(alert_name) - 1);
-        strncpyz(summary, string2str(s), sizeof(summary) - 1);
-        strncpyz(info, string2str(i), sizeof(info) - 1);
-        strncpyz(units, rrdcalc_units(rc), sizeof(units) - 1);
-        strncpyz(recipient, rrdcalc_recipient(rc), sizeof(recipient) - 1);
-        strncpyz(classification, rrdcalc_classification(rc), sizeof(classification) - 1);
-        strncpyz(component, rrdcalc_component(rc), sizeof(component) - 1);
-        strncpyz(type, rrdcalc_type(rc), sizeof(type) - 1);
-        strncpyz(warn, string2str(rc->config.warning.source), sizeof(warn) - 1);
+    {
+        CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
+        health_foreach_alert(walk, alert) {
+            const RRD_ALERT_CONFIG *rule = alert->rule;
+            CLEAN_STRING *s = health_string_of(alert->summary), *i = health_string_of(alert->info);
+            CLEAN_STRING *u = health_string_of(alert->units);
+            snprintfz(key, sizeof(key), "%s.%s", rrdset_id(st), string2str(rule->name));
+            strncpyz(alert_name, string2str(rule->name), sizeof(alert_name) - 1);
+            strncpyz(summary, string2str(s), sizeof(summary) - 1);
+            strncpyz(info, string2str(i), sizeof(info) - 1);
+            strncpyz(units, string2str(u), sizeof(units) - 1);
+            strncpyz(recipient, string2str(rule->recipient), sizeof(recipient) - 1);
+            strncpyz(classification, string2str(rule->classification), sizeof(classification) - 1);
+            strncpyz(component, string2str(rule->component), sizeof(component) - 1);
+            strncpyz(type, string2str(rule->type), sizeof(type) - 1);
+            strncpyz(warn, string2str(rule->warning.source), sizeof(warn) - 1);
+        }
     }
-    foreach_rrdcalc_in_rrdhost_done(rc);
 
     if(!*key) {
         fprintf(stderr, "FAILED [alarms json]: the alert was not linked to %s\n", chart);
@@ -443,13 +442,8 @@ static struct {
     bool walk_done_during_lookup;
 } alarm_id_probe;
 
-static int alarm_id_probe_walk_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value __maybe_unused,
-                                  void *data __maybe_unused) {
-    return 0;
-}
-
 static void alarm_id_probe_walker(void *arg __maybe_unused) {
-    dictionary_walkthrough_read(alarm_id_probe.host->rrdcalc_root_index, alarm_id_probe_walk_cb, NULL);
+    netdata_health_walk_end(health_walk_host(alarm_id_probe.host));
     __atomic_store_n(&alarm_id_probe.walk_done, true, __ATOMIC_RELEASE);
 }
 
@@ -519,12 +513,9 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
         nd_thread_join(alarm_id_probe.walker);
 
     uint32_t alarm_id = 0;
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(localhost, rc) {
-        if(rc->rrdset == st)
-            alarm_id = rc->id;
-    }
-    foreach_rrdcalc_in_rrdhost_done(rc);
+    CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
+    health_foreach_alert(walk, alert)
+        alarm_id = alert->number;
 
     if(alarm_id_probe.lookups != 1) {
         fprintf(stderr, "FAILED [alarm id lookup]: the alert looked up its id in the database %zu times, expected 1\n",
@@ -575,6 +566,15 @@ int health_config_unittest(void) {
     failed += test_expression_rejects_leave_the_default(&passed);
     failed += test_expression_omitted_operand_defaults_to_zero(&passed);
     failed += test_expression_mixed_count_previous(&passed);
+
+#ifdef NETDATA_RUST_AGENT_TESTS
+    if(netdata_health_test_freeing())
+        passed++;
+    else {
+        fprintf(stderr, "FAILED [freeing]: a chart was freed while somebody used it, given out after that, or its memory was kept\n");
+        failed++;
+    }
+#endif
 
     // counted BEFORE the summary, or a failure here
     // is printed above a line claiming nothing failed

@@ -2,30 +2,31 @@
 
 #include "jsonwrap.h"
 #include "jsonwrap-internal.h"
+#include "health/health-rust.h"
 
-static void rrdset_rrdcalc_entries_v2(BUFFER *wb, QUERY_INSTANCE *qi) {
+static void rrdset_alert_entries_v2(BUFFER *wb, QUERY_INSTANCE *qi) {
     RRDSET *st = query_instance_rrdset(qi);
-    if(st) {
-        rrdset_touch_last_accessed_time_s(st);
-        rw_spinlock_read_lock(&st->alerts.spinlock);
-        if(st->alerts.base) {
-            buffer_json_member_add_object(wb, "alerts");
-            for(RRDCALC *rc = st->alerts.base; rc ;rc = rc->next) {
-                RRDCALC_RUNTIME_SNAPSHOT snapshot;
-                rrdcalc_runtime_snapshot_get(rc, &snapshot);
-                if(snapshot.status < RRDCALC_STATUS_CLEAR)
-                    continue;
+    if(!st)
+        return;
 
-                buffer_json_member_add_object(wb, string2str(rc->config.name));
-                buffer_json_member_add_string(wb, JSKEY(status), rrdcalc_status2string(snapshot.status));
-                buffer_json_member_add_double(wb, JSKEY(value), snapshot.value);
-                buffer_json_member_add_string(wb, JSKEY(units), string2str(rc->config.units));
-                buffer_json_object_close(wb);
-            }
-            buffer_json_object_close(wb);
-        }
-        rw_spinlock_read_unlock(&st->alerts.spinlock);
+    rrdset_touch_last_accessed_time_s(st);
+    CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
+    if(!walk)
+        return;
+
+    buffer_json_member_add_object(wb, "alerts");
+    health_foreach_alert(walk, alert) {
+        if(alert->state.status < RRDCALC_STATUS_CLEAR)
+            continue;
+
+        CLEAN_STRING *units = health_string_of(alert->units);
+        buffer_json_member_add_object(wb, string2str(alert->rule->name));
+        buffer_json_member_add_string(wb, JSKEY(status), rrdcalc_status2string(alert->state.status));
+        buffer_json_member_add_double(wb, JSKEY(value), alert->state.value);
+        buffer_json_member_add_string(wb, JSKEY(units), string2str(units));
+        buffer_json_object_close(wb);
     }
+    buffer_json_object_close(wb);
 }
 
 void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS options) {
@@ -134,7 +135,7 @@ void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS option
                             buffer_json_object_close(wb);
                         }
                         rrdinstance_labels_release(&lref);
-                        rrdset_rrdcalc_entries_v2(wb, qi);
+                        rrdset_alert_entries_v2(wb, qi);
                         buffer_json_member_add_object(wb, "dimensions");
 
                         last_ria = ria;

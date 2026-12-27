@@ -34,9 +34,7 @@ typedef enum __attribute__ ((__packed__)) {
 
 // --------------------------------------------------------------------------------------------------------------------
 
-typedef struct rrdcalc RRDCALC;
 typedef struct rrdvar_acquired RRDVAR_ACQUIRED;
-typedef struct rrdcalc_acquired RRDCALC_ACQUIRED;
 
 #ifdef ENABLE_DBENGINE
 struct rrdengine_instance;

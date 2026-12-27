@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "database/rrd.h"
+#include "health-rust.h"
 
 typedef struct rrdvar {
     NETDATA_DOUBLE value;
@@ -267,23 +268,21 @@ void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb) {
         } tmp, *z;
         DICTIONARY *dict = dictionary_create(DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE);
 
-        RRDCALC *rc;
-        dfe_start_read(st->rrdhost->rrdcalc_root_index, rc) {
-            RRDSET *alert_st = rrdcalc_rrdset_read_lock(rc);
+        CLEAN_HEALTH_WALK *walk = health_walk_host(st->rrdhost);
+        health_foreach_alert(walk, alert) {
+            RRDSET *alert_st = netdata_health_hold_chart(alert->chart);
             if(unlikely(!alert_st))
                 continue;
 
-            RRDCALC_RUNTIME_SNAPSHOT snapshot;
-            rrdcalc_runtime_snapshot_get(rc, &snapshot);
             tmp = (struct scored) {
                 .existing = false,
                 .chart = string_dup(alert_st->id),
                 .context = string_dup(alert_st->context),
-                .value = snapshot.value,
+                .value = alert->state.value,
                 .score = rrdlabels_common_count(alert_st->rrdlabels, st->rrdlabels),
             };
-            rrdcalc_rrdset_read_unlock(alert_st);
-            z = dictionary_set(dict, string2str(rc->config.name), &tmp, sizeof(tmp));
+            netdata_health_let_go_chart(alert->chart);
+            z = dictionary_set(dict, string2str(alert->rule->name), &tmp, sizeof(tmp));
 
             if(z->existing) {
                 if(tmp.score > z->score)
@@ -295,7 +294,6 @@ void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb) {
             else
                 z->existing = true;
         }
-        dfe_done(rc);
 
         dfe_start_read(dict, z) {
             buffer_json_member_add_object(wb, z_dfe.name);

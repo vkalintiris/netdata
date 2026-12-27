@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v1_calls.h"
+#include "health/health-rust.h"
 
 #define ALLMETRICS_FORMAT_SHELL                 "shell"
 #define ALLMETRICS_FORMAT_PROMETHEUS            "prometheus"
@@ -99,26 +100,19 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
 
     buffer_strcat(wb, "\n# NETDATA ALARMS RUNNING\n");
 
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(host, rc) {
-        RRDSET *alert_st = rc->rrdset;
+    CLEAN_HEALTH_WALK *walk = health_walk_host(host);
+    health_foreach_alert(walk, alert) {
+        RRDSET *alert_st = netdata_health_hold_chart(alert->chart);
         if(!alert_st) continue;
-
-        rw_spinlock_read_lock(&alert_st->alerts.spinlock);
-        if(unlikely(rc->rrdset != alert_st)) {
-            rw_spinlock_read_unlock(&alert_st->alerts.spinlock);
-            continue;
-        }
 
         char chart[SHELL_ELEMENT_MAX + 1];
         shell_name_copy(chart, alert_st->name?rrdset_name(alert_st):rrdset_id(alert_st), SHELL_ELEMENT_MAX);
+        netdata_health_let_go_chart(alert->chart);
 
         char alarm[SHELL_ELEMENT_MAX + 1];
-        shell_name_copy(alarm, rrdcalc_name(rc), SHELL_ELEMENT_MAX);
+        shell_name_copy(alarm, string2str(alert->rule->name), SHELL_ELEMENT_MAX);
 
-        RRDCALC_RUNTIME_SNAPSHOT snapshot;
-        rrdcalc_runtime_snapshot_get(rc, &snapshot);
-        NETDATA_DOUBLE n = snapshot.value;
+        NETDATA_DOUBLE n = alert->state.value;
 
         if(isnan(n) || isinf(n))
             buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"\"", chart, alarm);
@@ -126,13 +120,12 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
             n = roundndd(n);
             buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"" NETDATA_DOUBLE_FORMAT_ZERO "\"", chart, alarm, n);
         }
-        shell_comment(wb, rrdcalc_units(rc));
+        CLEAN_STRING *units = health_string_of(alert->units);
+        shell_comment(wb, string2str(units));
 
         buffer_sprintf(
-            wb, "NETDATA_ALARM_%s_%s_STATUS=\"%s\"\n", chart, alarm, rrdcalc_status2string(snapshot.status));
-        rw_spinlock_read_unlock(&alert_st->alerts.spinlock);
+            wb, "NETDATA_ALARM_%s_%s_STATUS=\"%s\"\n", chart, alarm, rrdcalc_status2string(alert->state.status));
     }
-    foreach_rrdcalc_in_rrdhost_done(rc);
 
     simple_pattern_free(filter);
 }

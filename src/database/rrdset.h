@@ -62,8 +62,6 @@ typedef enum __attribute__ ((__packed__)) rrdset_flags {
 
     RRDSET_FLAG_COLLECTION_FINISHED              = (1 << 25), // when set, data collection is not available for this chart
 
-    RRDSET_FLAG_HAS_RRDCALC_LINKED               = (1 << 26), // this chart has at least one rrdcal linked
-
     RRDSET_FLAG_PENDING_LABEL_RECHECK            = (1 << 27), // chart labels changed since the last health
                                                               // prototype evaluation; the health thread must
                                                               // detach + reattach alerts for this chart.
@@ -257,10 +255,8 @@ struct rrdset {
 
     DICTIONARY *rrdvars;                            // RRDVAR index for this chart
 
-    struct {
-        RW_SPINLOCK spinlock;                       // protection for RRDCALC *base
-        struct rrdcalc *base;                       // double linked list of RRDCALC related to this RRDSET
-    } alerts;
+    // the alerts in Rust, NULL until the chart has its first one; see src/health/health-rust.h
+    const struct netdata_health_chart_t *health;
 
     struct {
         SPINLOCK spinlock; // coordinates PRD_ARRAY grow/transfer and unslot/cleanup serialization

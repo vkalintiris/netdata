@@ -207,11 +207,10 @@ def charts(root):
 
 
 def held(root):
-    """A chart is deleted while a query still uses it, and one with the same id is made meanwhile."""
+    """A chart is deleted while a query still uses it, and made again after that."""
     rules = [ONE, TWO]
     steps = [chart(), chart("test.b"), values(4, a=100, b=10), *SHORT, {"do": "hold", "chart": "test.a"}, free("test.a"), *SHORT, *alarms(),
-             values(2, b=10), *SHORT, chart(units="new"), values(3, a=1000, b=10), *SHORT, *of_chart("test.a", "one"),
-             {"do": "let_go"}, *SHORT, values(3, a=1000, b=10), *SHORT, *of_chart("test.a", "one"), chart(units="newer"),
+             values(2, b=10), *SHORT, {"do": "let_go"}, *SHORT, values(2, b=10), *SHORT, chart(units="newer"),
              values(3, a=1000, b=10), *SHORT, *of_chart("test.a", "one")]
     return [steps], rules
 
@@ -282,15 +281,15 @@ def rules(root):
 
 
 def names(root):
-    """Names, units, texts and labels with everything that JSON, SVG and a shell do not like, bytes that are no UTF-8, and names that are
-    longer than a key."""
+    """Names, units, texts and labels with everything that JSON, SVG and a shell do not like, bytes that are no UTF-8, and long
+    names."""
     odd = ['quo"te', "back\\slash", "a b", "<tag>&amp;", "dotted.name", "colon:WARNING", "größe", "bad\udcffbyte", "$dollar`tick'",
-           "per%cent%s", "x" * 300, "y" * 1100, "y" * 1100 + "z"]
+           "per%cent%s", "x" * 300, "y" * 1000]
     rules = [alert(name, "calc: $value", *LEVELS, f"units: {units}", f"info: {name[:40]} \"${{label:device}}\" \\ \udcfe",
                    f"summary: <{name[:40]}> \"q\" ${{label:device}}", "class: A \"class\"", "type: T\\",
                    on="test.context", kind="template") for name, units in zip(odd,
                                                                               ['"', "\\", "<b>", "%", "'", "é", "\udcfd", "a b", "", "$(x)",
-                                                                               "u" * 200, "y", "z"])]
+                                                                               "u" * 200, "y"])]
     rules.append(alert("on.pretty", "calc: $value", *LEVELS, "units: %", on="test.b"))
     steps = [chart(labels={"device": 's"d\\a <1>'}, family='f"a\\m'), chart("test.b", name='pre"tty na/me', units='"\\<'),
              values(4, a=100, b=10), *alarms(), get("/api/v1/chart", "chart=test.a"), get("/api/v1/alarm_variables", "chart=test.a"),
@@ -359,10 +358,10 @@ def filters(root):
 
 
 def same_name(root):
-    """A chart has the name that is the id of another one, and only that one has the alert."""
+    """A chart has the name that is the id of another one, and only that one has the alert. For its badge see `test_badge_of_a_name`."""
     rule = alert("only", "calc: $value", *LEVELS, on="test.disk", kind="template")
     steps = [chart(name="b"), chart("test.b", "test.disk", name="other"), values(4, a=100, b=1000), *SHORT,
-             *of_chart("test.a", "only"), *of_chart("test.b", "only"), *of_chart("test.other", "only")]
+             *of_chart("test.a"), *of_chart("test.b", "only"), *of_chart("test.other", "only")]
     return [steps], [rule]
 
 
@@ -513,6 +512,52 @@ def agent_of(config):
     if not config.getoption("--agent"):
         pytest.skip("no --agent given")
     return Path(config.getoption("--agent")).resolve()
+
+
+def asked(agent, root, steps, *rules):
+    """The answers to the questions among the steps."""
+    trace = outside.play(agent, root, [{"do": "start"}, *steps], {"a.conf": "".join(rules)}, OFTEN)
+    return [r["answer"] for r in scenario.records(trace, "get")]
+
+
+def pairs(members):
+    """For json.loads: what has alerts as members keeps all of them, also two with the same name."""
+    return members if any(isinstance(value, dict) for _, value in members) else dict(members)
+
+
+# In these three cases the C engine was wrong, so there is no reference for them.
+
+def test_made_while_held(pytestconfig, tmp_path):
+    """A chart is deleted while a query still uses it, and one with the same id is made meanwhile: that one gets its alerts at once, and
+    keeps them when the old one goes. Nobody sees those of the old one any more."""
+    steps = [chart(), values(4, a=100), {"do": "hold", "chart": "test.a"}, free("test.a"), chart(units="new"), values(3, a=1000),
+             get("/api/v1/alarms", "all"), get("/api/v1/chart", "chart=test.a"), {"do": "let_go"}, values(3, a=1000),
+             get("/api/v1/alarms", "all"), get("/api/v1/chart", "chart=test.a")]
+    found = asked(agent_of(pytestconfig), tmp_path, steps, ONE, TWO)
+    for all_alerts, its_chart in (found[:2], found[2:]):
+        assert all_alerts.count('"test.a.one":') == all_alerts.count('"test.a.two":') == 1
+        assert json.loads(all_alerts)["alarms"]["test.a.one"]["value"] == 100
+        assert list(json.loads(its_chart)["alarms"]) == ["one", "two"]
+        assert json.loads(its_chart)["alarms"]["one"]["units"] == "new"
+
+
+def test_long_names(pytestconfig, tmp_path):
+    """A name is cut after 1024 bytes. Each chart gets the alert, and names that are the same then are one alert: the first."""
+    rules = [alert("y" * 1100 + end, f"calc: {value}", *LEVELS, on="test.context", kind="template") for end, value in (("a", 7), ("b", 8))]
+    steps = [chart(), chart("test.b"), values(4, a=100, b=100), get("/api/v1/alarms_values", "all")]
+    answer, = asked(agent_of(pytestconfig), tmp_path, steps, *rules)
+    assert [(key, one["value"]) for key, one in dict(json.loads(answer, object_pairs_hook=pairs))["alarms"]] == [
+        (f"{id}." + "y" * 1024, 7) for id in ("test.a", "test.b")]
+
+
+def test_badge_of_a_name(pytestconfig, tmp_path):
+    """The badge of a chart is not about the alert of another one that has the name of this one as its id."""
+    rule = alert("only", "calc: $value", *LEVELS, on="test.disk", kind="template")
+    steps = [chart(name="b"), chart("test.b", "test.disk", name="other"), values(4, a=100, b=1000),
+             *(get("/api/v1/badge.svg", f"chart={id}&alarm=only") for id in ("test.a", "test.b"))]
+    nothing, its_own = asked(agent_of(pytestconfig), tmp_path, steps, rule)
+    assert "chart not found" in nothing or "alarm not found" in nothing
+    assert "not found" not in its_own and "100" in its_own
 
 
 def test_status_while_told(pytestconfig, tmp_path):

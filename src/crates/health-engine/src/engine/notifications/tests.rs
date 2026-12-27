@@ -30,6 +30,8 @@ struct Fake {
 }
 
 impl Node for Fake {
+    type Shown = ();
+
     fn clock(&mut self) -> i64 {
         self.now
     }
@@ -95,24 +97,24 @@ impl Node for Fake {
 
     fn charts_of(&self, _: &[u8], _: &mut dyn FnMut(ChartId)) {}
 
-    fn query(&mut self, _: Handle, _: ChartId) -> Answer {
+    fn query(&mut self, (): &(), _: ChartId) -> Answer {
         self.found.expect("no rule has a lookup")
     }
 
-    fn make(&mut self, _: ChartId, _: &Shared) -> Option<Made> {
+    fn make(&mut self, _: ChartId, _: &Shared) -> Option<Made<()>> {
         self.made += 1;
         Some(Made {
-            handle: Handle(self.made.into()),
+            shown: (),
             alert: self.made,
             next_event: 1,
         })
     }
 
-    fn publish(&mut self, alert: &Alert) {
+    fn publish(&mut self, alert: &Alert<()>) {
         self.shown.push((alert.id, alert.status));
     }
 
-    fn record(&mut self, _: &Event<'_>) -> u32 {
+    fn record(&mut self, _: &Event<'_, ()>) -> u32 {
         self.entries += 1;
         self.entries
     }
@@ -152,7 +154,7 @@ impl Outbox for Letters {
 const ALWAYS: usize = usize::MAX;
 
 /// An alert on each of these charts, evaluated each second, and reminders each `repeat` seconds.
-fn engine(charts: u64, repeat: u32) -> (Engine, Fake) {
+fn engine(charts: u64, repeat: u32) -> (Engine<()>, Fake) {
     let mut rules = Rules::new(Pattern::default());
     for chart in 0..charts {
         let expression = |text: &str| Expression::parse(text.as_bytes()).ok();
@@ -188,12 +190,12 @@ fn engine(charts: u64, repeat: u32) -> (Engine, Fake) {
 }
 
 /// One pass, one second later.
-fn pass(engine: &mut Engine, node: &mut Fake) -> Option<Pass> {
+fn pass(engine: &mut Engine<()>, node: &mut Fake) -> Option<Pass> {
     node.now += 1;
     engine.run(node.now, node)
 }
 
-fn statuses(engine: &Engine) -> Vec<Status> {
+fn statuses(engine: &Engine<()>) -> Vec<Status> {
     engine.alerts().map(|alert| alert.status).collect()
 }
 
@@ -305,7 +307,7 @@ fn messages_that_were_not_decided_are_kept() {
 }
 
 /// A pass with reminders of the first two alerts and the event of the third.
-fn reminders() -> (Engine, Fake, Pass) {
+fn reminders() -> (Engine<()>, Fake, Pass) {
     let (mut engine, mut node) = engine(6, 10);
     pass(&mut engine, &mut node).expect("a pass");
     node.values = vec![9.0, 9.0, 0.0, 0.0, 0.0, 0.0];
@@ -357,7 +359,7 @@ fn an_alert_that_is_gone_has_events_but_no_reminders() {
 #[test]
 fn the_engine_knows_which_alerts_are_gone() {
     let (mut engine, mut node, last) = reminders();
-    let has = |engine: &Engine| -> Vec<bool> {
+    let has = |engine: &Engine<()>| -> Vec<bool> {
         let reminders = last.due.iter().filter_map(|due| due.reminder.as_ref());
         reminders.map(|one| engine.has_reminded(one)).collect()
     };

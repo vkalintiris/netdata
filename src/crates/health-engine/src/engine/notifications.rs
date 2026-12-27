@@ -79,9 +79,14 @@ pub struct Pass {
     raised: Vec<Raised>,
 }
 
-impl Engine {
+impl<S> Engine<S> {
     /// Records a transition. The members of the alert that it changes are left to the caller.
-    pub(super) fn change(&mut self, place: usize, change: &Transition, node: &mut impl Node) {
+    pub(super) fn change(
+        &mut self,
+        place: usize,
+        change: &Transition,
+        node: &mut impl Node<Shown = S>,
+    ) {
         let Transition { old, new, .. } = *change;
         let alert = self.alerts[place].as_mut().expect("it is there");
         let duration = change.time.saturating_sub(alert.changed).max(0);
@@ -129,7 +134,7 @@ impl Engine {
         now: i64,
         repeat: bool,
         next: Option<i64>,
-        node: &mut impl Node,
+        node: &mut impl Node<Shown = S>,
     ) -> Pass {
         let clock = node.clock();
         let mut waiting: Vec<(u32, Waiting)> = self
@@ -155,7 +160,12 @@ impl Engine {
         Pass { next, due, raised }
     }
 
-    fn repeat(&mut self, place: usize, now: i64, node: &mut impl Node) -> Option<(u32, Waiting)> {
+    fn repeat(
+        &mut self,
+        place: usize,
+        now: i64,
+        node: &mut impl Node<Shown = S>,
+    ) -> Option<(u32, Waiting)> {
         let alert = self.alerts[place].as_mut()?;
         let every = match alert.status {
             Status::Warning => alert.rule().repeat.warning,
@@ -211,7 +221,7 @@ impl Engine {
 
     /// Whether the alert was not deleted since the pass, while the messages before its own were sent.
     pub fn has_reminded(&self, reminder: &Reminder) -> bool {
-        let is_it = |alert: &Alert| alert.id == reminder.alert;
+        let is_it = |alert: &Alert<S>| alert.id == reminder.alert;
         let at_its_place = self.alerts.get(reminder.place).and_then(Option::as_ref);
         // Others that were deleted can have changed its place.
         at_its_place.is_some_and(is_it) || self.alerts().any(is_it)
@@ -258,7 +268,7 @@ impl Engine {
 
     fn raised(&self, node: &impl Node) -> Vec<Raised> {
         let is_shown =
-            |alert: &&Alert| alert.status.is_raised() && node.collection(alert.chart).last != 0;
+            |alert: &&Alert<S>| alert.status.is_raised() && node.collection(alert.chart).last != 0;
         let mut raised: Vec<Raised> = self
             .alerts()
             .filter(is_shown)
@@ -378,14 +388,14 @@ impl Pass {
     }
 }
 
-fn event<'a>(
-    alert: &'a Alert,
+fn event<'a, S>(
+    alert: &'a Alert<S>,
     change: &Transition,
     waiting: &Waiting,
     repetition: bool,
-) -> Event<'a> {
+) -> Event<'a, S> {
     Event {
-        handle: alert.handle,
+        shown: &alert.shown,
         alert: alert.id,
         number: alert.next_event,
         rule: alert.rule(),

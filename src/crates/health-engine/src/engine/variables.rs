@@ -51,10 +51,10 @@ impl Best {
     }
 }
 
-impl Engine {
+impl<S> Engine<S> {
     pub(super) fn resolve(
         &self,
-        alert: &Alert,
+        alert: &Alert<S>,
         name: &[u8],
         now: i64,
         node: &impl Node,

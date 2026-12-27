@@ -580,7 +580,7 @@ RRDHOST *rrdhost_create(
     else
         error_report("Host machine GUID %s is not valid", host->machine_guid);
 
-    rrdcalc_rrdhost_index_init(host);
+    health_rust_open(host);
 
     if (host->rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
 #ifdef ENABLE_DBENGINE
@@ -851,7 +851,7 @@ static void rrdhost_update(RRDHOST *host
 
         stream_sender_structures_init(host, stream, parents, api_key, send_charts_matching);
 
-        rrdcalc_rrdhost_index_init(host);
+        health_rust_open(host);
 
         if(replication)
             rrdhost_option_set(host, RRDHOST_OPTION_REPLICATION);
@@ -1262,14 +1262,14 @@ void rrdhost_cleanup_data_collection_and_health(RRDHOST *host) {
     rrdhost_pluginsd_send_chart_slots_free(host);
     rrdhost_pluginsd_receive_chart_slots_free(host);
 
-    rrdcalc_delete_all(host);
+    health_rust_detach_all(host);
 
     // flush, not destroy: this runs when the host transitions to archived
     // (service.c) while queries may still hold acquired charts; the indexes
     // must stay allocated until rrdhost_free_unlinked() destroys them
     rrdset_index_flush(host);
 
-    rrdcalc_rrdhost_index_destroy(host);
+    health_rust_close(host);
 
     ml_host_delete(host);
 

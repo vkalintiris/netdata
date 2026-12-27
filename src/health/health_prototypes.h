@@ -45,6 +45,7 @@ struct rrd_alert_expression {
     STRING *printed;                // with all its parentheses
 };
 
+// What C needs of a rule: for the query, and for the API.
 struct rrd_alert_config {
     nd_uuid_t hash_id;
 
@@ -58,7 +59,6 @@ struct rrd_alert_config {
     STRING *type;                   // type of the alarm
 
     STRING *source;                 // the source of this alarm
-    STRING *units;                  // the units of the alarm
     STRING *summary;                // a short alert summary
     STRING *info;                   // a description of the alarm
 
@@ -74,8 +74,6 @@ struct rrd_alert_config {
     ALERT_LOOKUP_TIME_GROUP_CONDITION time_group_condition;
     NETDATA_DOUBLE time_group_value;
     STRING *time_group_options;     // condition-group expression with outer whitespace trimmed
-    ALERT_LOOKUP_DIMS_GROUPING dims_group; // grouping method for dimensions
-    ALERT_LOOKUP_DATA_SOURCE data_source;
     int before;                     // ending point in time-series
     int after;                      // starting point in time-series
     RRDR_OPTIONS options;           // configuration options
@@ -103,9 +101,6 @@ struct rrd_alert_config {
     uint32_t crit_repeat_every;    // interval between repeating critical notifications
 };
 typedef struct rrd_alert_config RRD_ALERT_CONFIG;
-
-void rrd_alert_config_copy(RRD_ALERT_CONFIG *dst, const RRD_ALERT_CONFIG *src);
-void rrd_alert_config_cleanup(RRD_ALERT_CONFIG *ac);
 
 #include "health.h"
 

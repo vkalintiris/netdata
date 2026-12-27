@@ -633,25 +633,25 @@ void health_trace_changed(RRDSET *st, bool labels) {
     out_end();
 }
 
-void health_trace_lookup(RRDCALC *rc, int code, bool is_null) {
+void health_trace_lookup(uint32_t alert, int code, const netdata_health_answer_t *answer) {
     out_begin("lookup");
-    out_int("a", alert_number(rc->id));
+    out_int("a", alert_number(alert));
     if(code != 200)
         out_int("code", code);
-    if(is_null)
+    if(answer->is_empty)
         out_int("null", 1);
-    out_double("v", rc->value);
-    out_int("after", rc->db_after);
-    out_int("before", rc->db_before);
+    out_double("v", answer->value);
+    out_int("after", answer->after);
+    out_int("before", answer->before);
     out_end();
 }
 
 // ----------------------------------------------------------------------------
 // what the engine decides
 
-void health_trace_variable(RRDCALC *rc, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st) {
+void health_trace_variable(uint32_t alert, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st) {
     out_begin("var");
-    out_int("a", alert_number(rc->id));
+    out_int("a", alert_number(alert));
     out_text("name", name);
     if(source) {
         out_double("v", value);
@@ -661,9 +661,9 @@ void health_trace_variable(RRDCALC *rc, const char *name, NETDATA_DOUBLE value, 
     out_end();
 }
 
-void health_trace_expression(RRDCALC *rc, const char *part, NETDATA_DOUBLE value, const char *error) {
+void health_trace_expression(uint32_t alert, const char *part, NETDATA_DOUBLE value, const char *error) {
     out_begin("eval");
-    out_int("a", alert_number(rc->id));
+    out_int("a", alert_number(alert));
     out_text("x", part);
     if(error)
         out_text("error", error);
@@ -800,19 +800,19 @@ void health_trace_message(const netdata_health_message_t *message) {
 }
 
 struct wanted_transition {
-    const RRDCALC_RUNTIME_SNAPSHOT *seen;
+    const netdata_health_recorded_t *seen;
     int64_t number;
 };
 
 static void find_transition(void *context, const netdata_health_entry_t *entry) {
     struct wanted_transition *wanted = context;
     if(wanted->number < 0 && entry->global_id == wanted->seen->global_id &&
-       memcmp(entry->transition, wanted->seen->last_transition_id, sizeof(entry->transition)) == 0)
+       memcmp(entry->transition, wanted->seen->transition, sizeof(entry->transition)) == 0)
         wanted->number = entry_number(entry->number);
 }
 
 // The entry of the log with the transition that the readers of an alert are told about, -1 for none.
-static int64_t published_transition(RRDHOST *host, const RRDCALC_RUNTIME_SNAPSHOT *seen) {
+static int64_t published_transition(RRDHOST *host, const netdata_health_recorded_t *seen) {
     struct wanted_transition wanted = { .seen = seen, .number = -1 };
     netdata_health_test_log(host->health_engine, find_transition, &wanted);
     return wanted.number;
@@ -823,9 +823,9 @@ static void write_changed_states_of(size_t node) {
     if(!tn->host)
         return;
 
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(tn->host, rc) {
-        size_t n = alert_number(rc->id) - first_number(node);
+    CLEAN_HEALTH_WALK *walk = health_walk_host(tn->host);
+    health_foreach_alert(walk, alert) {
+        size_t n = alert_number(alert->number) - first_number(node);
 
         if(n >= tn->alerts) {
             size_t alerts = MAX(n + 1, tn->alerts * 2);
@@ -834,43 +834,36 @@ static void write_changed_states_of(size_t node) {
             tn->alerts = alerts;
         }
 
-        // the copy that everybody outside health reads
-        RRDCALC_RUNTIME_SNAPSHOT seen;
-        rrdcalc_runtime_snapshot_get(rc, &seen);
-
+        const netdata_health_alert_state_t *seen = &alert->state;
         struct trace_alert *old = &tn->alert[n];
         struct trace_alert now = {
             .written = true,
             .pass = trace.passes,
-            .status = seen.status,
-            .old_status = rc->old_status,
-            .value = seen.value,
-            .old_value = rc->old_value,
-            .change_value = seen.last_status_change_value,
-            .updated = seen.last_updated,
-            .next = seen.next_update,
-            .change = seen.last_status_change,
-            .delay_until = seen.delay_up_to_timestamp,
-            .last_repeat = seen.last_repeat,
-            .after = seen.db_after,
-            .before = seen.db_before,
-            .delay_up = rc->delay_up_current,
-            .delay_down = rc->delay_down_current,
-            .delay_last = seen.delay_last,
-            .repeats = seen.times_repeat,
-            .flags = seen.run_flags,
+            .status = seen->status,
+            .old_status = seen->old_status,
+            .value = seen->value,
+            .old_value = seen->old_value,
+            .change_value = seen->changed_value,
+            .updated = seen->updated,
+            .next = seen->next,
+            .change = seen->changed,
+            .delay_until = seen->delay_until,
+            .last_repeat = seen->last_repeat,
+            .after = seen->after,
+            .before = seen->before,
+            .delay_up = seen->delay_up,
+            .delay_down = seen->delay_down,
+            .delay_last = seen->last_delay,
+            .repeats = seen->repeats,
+            .flags = seen->flags,
             .transition = old->transition,
-            .transition_at = seen.global_id,
-            .summary = string_dup(rc->summary),
-            .info = string_dup(rc->info),
+            .transition_at = alert->last.global_id,
+            .summary = health_string_of(alert->summary),
+            .info = health_string_of(alert->info),
         };
         // later the log may not have it any more
         if(!old->written || now.transition_at != old->transition_at)
-            now.transition = published_transition(tn->host, &seen);
-
-        if(rc->status != seen.status || !same_double(rc->value, seen.value) || rc->run_flags != seen.run_flags ||
-           rc->last_updated != seen.last_updated || rc->next_update != seen.next_update)
-            fatal("HEALTH TRACE: the readers of alert '%s' see something else than it has", string2str(rc->key));
+            now.transition = published_transition(tn->host, &alert->last);
 
         bool all = !old->written, begun = false;
 
@@ -917,7 +910,6 @@ static void write_changed_states_of(size_t node) {
         string_freez(old->info);
         *old = now;
     }
-    foreach_rrdcalc_in_rrdhost_done(rc);
 
     for(size_t n = 0; n < tn->alerts; n++) {
         if(tn->alert[n].written && tn->alert[n].pass != trace.passes) {
@@ -952,11 +944,10 @@ static void write_changed_lists(void) {
             continue;
 
         buffer_flush(names);
-        buffer_strcat(names, rrdset_flag_check(tc->st, RRDSET_FLAG_HAS_RRDCALC_LINKED) ? "linked:" : "");
-        rw_spinlock_read_lock(&tc->st->alerts.spinlock);
-        for(RRDCALC *rc = tc->st->alerts.base; rc; rc = rc->next)
-            buffer_sprintf(names, " %s", string2str(rc->config.name));
-        rw_spinlock_read_unlock(&tc->st->alerts.spinlock);
+        CLEAN_HEALTH_WALK *walk = health_walk_chart(tc->st);
+        buffer_strcat(names, tc->st->health ? "linked:" : "");
+        health_foreach_alert(walk, alert)
+            buffer_sprintf(names, " %s", string2str(alert->rule->name));
 
         if(strcmp(buffer_tostring(names), tc->alerts ? tc->alerts : "") == 0)
             continue;
@@ -1146,7 +1137,7 @@ static void play_disconnect(struct json_object *step) {
         tn->receiver = NULL;
     }
     else
-        rrdcalc_child_disconnected(localhost);
+        health_rust_disconnected(localhost);
 
     out_begin("disconnected");
     if(name)
@@ -2057,11 +2048,11 @@ static void play_exit(void) {
     exit_initiated_set(EXIT_REASON_API_QUIT);
     for(size_t node = 0; node < trace.nodes; node++) {
         RRDHOST *host = trace.node[node].host;
-        if(!host || !host->rrdcalc_root_index)
+        if(!host || !netdata_health_is_open(host->health_engine))
             continue;
 
-        rrdcalc_rrdhost_index_destroy(host);
-        rrdcalc_rrdhost_index_init(host);
+        health_rust_close(host);
+        health_rust_open(host);
     }
 
     // an Agent that is told to end leaves the scripts that still run, with their entries

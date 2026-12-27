@@ -2,6 +2,7 @@
 
 #include "rrdhost-status.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 #include "streaming/stream-receiver-internals.h"
 #include "streaming/stream-sender-internals.h"
 
@@ -373,19 +374,18 @@ static void rrdhost_status_health_internal(RRDHOST_STATUS *s, RRDHOST_FLAGS flag
         else
             s->health.status = RRDHOST_HEALTH_STATUS_RUNNING;
 
-        RRDCALC *rc;
-        foreach_rrdcalc_in_rrdhost_read(host, rc) {
-            RRDSET *st = rrdcalc_rrdset_read_lock(rc);
+        CLEAN_HEALTH_WALK *walk = health_walk_host(host);
+        health_foreach_alert(walk, alert) {
+            RRDSET *st = netdata_health_hold_chart(alert->chart);
             if (unlikely(!st))
                 continue;
-            if (unlikely(!st->last_collected_time.tv_sec)) {
-                rrdcalc_rrdset_read_unlock(st);
-                continue;
-            }
 
-            RRDCALC_RUNTIME_SNAPSHOT snapshot;
-            rrdcalc_runtime_snapshot_get(rc, &snapshot);
-            switch (snapshot.status) {
+            bool is_collected = st->last_collected_time.tv_sec != 0;
+            netdata_health_let_go_chart(alert->chart);
+            if (unlikely(!is_collected))
+                continue;
+
+            switch (alert->state.status) {
                 default:
                 case RRDCALC_STATUS_REMOVED:
                     break;
@@ -410,9 +410,7 @@ static void rrdhost_status_health_internal(RRDHOST_STATUS *s, RRDHOST_FLAGS flag
                     s->health.alerts.uninitialized++;
                     break;
             }
-            rrdcalc_rrdset_read_unlock(st);
         }
-        foreach_rrdcalc_in_rrdhost_done(rc);
 
         struct health_alert_status_counts rules = alert_rules_counts(host);
         s->health.alerts.clear += rules.clear;

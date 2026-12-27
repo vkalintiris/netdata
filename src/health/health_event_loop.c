@@ -131,21 +131,19 @@ static inline int check_if_resumed_from_suspension(void) {
     return ret;
 }
 
-int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null) {
-    worker_is_busy(WORKER_HEALTH_JOB_DB_QUERY);
-
+int health_query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer) {
     // the condition as the user wrote it; only the groupings
     // that take a bare number still need formatting
     char group_options_buf[100];
-    const char *group_options = rrdcalc_time_group_options(rc);
+    const char *group_options = rule->time_group_options ? string2str(rule->time_group_options) : NULL;
     if(!group_options) {
-        switch(rc->config.time_group) {
+        switch(rule->time_group) {
             case RRDR_GROUPING_PERCENTILE:
             case RRDR_GROUPING_TRIMMED_MEAN:
             case RRDR_GROUPING_TRIMMED_MEDIAN:
                 snprintfz(group_options_buf, sizeof(group_options_buf),
                           NETDATA_DOUBLE_FORMAT_AUTO,
-                          rc->config.time_group_value);
+                          rule->time_group_value);
                 group_options = group_options_buf;
                 break;
 
@@ -157,8 +155,8 @@ int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_
                 // existed carries only the condition/value pair
                 snprintfz(group_options_buf, sizeof(group_options_buf),
                           "%s" NETDATA_DOUBLE_FORMAT_AUTO,
-                          alerts_group_conditions_id2txt(rc->config.time_group_condition),
-                          rc->config.time_group_value);
+                          alerts_group_conditions_id2txt(rule->time_group_condition),
+                          rule->time_group_value);
                 group_options = group_options_buf;
                 break;
 
@@ -167,17 +165,22 @@ int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_
         }
     }
 
-    int ret = rrdset2value_api_v1_with_owa(owa,
-                                  st, NULL, &rc->value, rrdcalc_dimensions(rc), 1,
-                                  rc->config.after, rc->config.before, rc->config.time_group, group_options,
-                                  0, rc->config.options | RRDR_OPTION_SELECTED_TIER,
-                                  &rc->db_after,&rc->db_before,
+    int is_empty = 0;
+    time_t after = answer->after, before = answer->before;
+    int code = rrdset2value_api_v1_with_owa(owa,
+                                  st, NULL, &answer->value, string2str(rule->dimensions), 1,
+                                  rule->after, rule->before, rule->time_group, group_options,
+                                  0, rule->options | RRDR_OPTION_SELECTED_TIER,
+                                  &after, &before,
                                   NULL, NULL, NULL,
-                                  value_is_null, NULL, 0, 0,
+                                  &is_empty, NULL, 0, 0,
                                   QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
 
-    HEALTH_TRACE(lookup(rc, ret, *value_is_null));
-    return ret;
+    answer->has_failed = code != HTTP_RESP_OK;
+    answer->is_empty = is_empty;
+    answer->after = after;
+    answer->before = before;
+    return code;
 }
 
 // Everything before the evaluation of the alerts of a host. Returns false if they are not evaluated now.

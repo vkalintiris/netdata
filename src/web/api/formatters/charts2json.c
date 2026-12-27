@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "charts2json.h"
+#include "health/health-rust.h"
 
 // generate JSON for the /api/v1/charts API call
 
@@ -92,12 +93,9 @@ void charts2json(RRDHOST *host, BUFFER *wb) {
     rrdset_foreach_done(st);
     buffer_json_object_close(wb);
 
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(host, rc) {
-        if(rc->rrdset)
-            alarms++;
-    }
-    foreach_rrdcalc_in_rrdhost_done(rc);
+    CLEAN_HEALTH_WALK *walk = health_walk_host(host);
+    health_foreach_alert(walk, alert)
+        alarms++;
 
     buffer_json_member_add_int64(wb, "charts_count", (int64_t) c);
     buffer_json_member_add_int64(wb, "dimensions_count", (int64_t) dimensions);

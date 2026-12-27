@@ -45,11 +45,11 @@ void health_trace_problem(const char *text);
 void health_trace_definition(const netdata_health_definition_t *d, size_t line, const char *hashed_text, const char *why);
 void health_trace_pass(time_t now, bool resumed);
 void health_trace_changed(RRDSET *st, bool labels);
-void health_trace_lookup(RRDCALC *rc, int code, bool is_null);
+void health_trace_lookup(uint32_t alert, int code, const netdata_health_answer_t *answer);
 // without a source the name was not found
-void health_trace_variable(RRDCALC *rc, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st);
+void health_trace_variable(uint32_t alert, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st);
 // without an error there is a value
-void health_trace_expression(RRDCALC *rc, const char *part, NETDATA_DOUBLE value, const char *error);
+void health_trace_expression(uint32_t alert, const char *part, NETDATA_DOUBLE value, const char *error);
 void health_trace_entry(const netdata_health_entry_t *entry);
 void health_trace_loaded(RRDHOST *host);
 void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, RRDCALC_STATUS status);

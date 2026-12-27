@@ -2,6 +2,7 @@
 
 #include "rrdcontext-internal.h"
 #include "health/alert-rules.h"
+#include "health/health-rust.h"
 #include "database/pattern-array.h"
 
 #define QUERY_TARGET_MAX_REALLOC_INCREASE 500
@@ -704,88 +705,48 @@ void rrdinstance_acquired_unref(RRDINSTANCE_ACQUIRED *ria) { rrdinstance_release
 RRDMETRIC_ACQUIRED *rrdmetric_acquired_ref(RRDMETRIC_ACQUIRED *rma) { return rrdmetric_acquired_dup(rma); }
 void rrdmetric_acquired_unref(RRDMETRIC_ACQUIRED *rma) { rrdmetric_release(rma); }
 
-static void query_target_eval_instance_rrdcalc(QUERY_TARGET_LOCALS *qtl __maybe_unused,
-                                               QUERY_NODE *qn, QUERY_CONTEXT *qc, QUERY_INSTANCE *qi) {
+static void query_target_eval_instance_alerts(QUERY_NODE *qn, QUERY_CONTEXT *qc, QUERY_INSTANCE *qi) {
     RRDSET *st = query_instance_rrdset(qi);
-    if (st) {
-        rrdset_touch_last_accessed_time_s(st);
-        rw_spinlock_read_lock(&st->alerts.spinlock);
-        for (RRDCALC *rc = st->alerts.base; rc; rc = rc->next) {
-            RRDCALC_RUNTIME_SNAPSHOT snapshot;
-            rrdcalc_runtime_snapshot_get(rc, &snapshot);
-            switch(snapshot.status) {
-                case RRDCALC_STATUS_CLEAR:
-                    qi->alerts.clear++;
-                    qc->alerts.clear++;
-                    qn->alerts.clear++;
-                    break;
+    if(!st)
+        return;
 
-                case RRDCALC_STATUS_WARNING:
-                    qi->alerts.warning++;
-                    qc->alerts.warning++;
-                    qn->alerts.warning++;
-                    break;
+    rrdset_touch_last_accessed_time_s(st);
 
-                case RRDCALC_STATUS_CRITICAL:
-                    qi->alerts.critical++;
-                    qc->alerts.critical++;
-                    qn->alerts.critical++;
-                    break;
-
-                default:
-                case RRDCALC_STATUS_UNINITIALIZED:
-                case RRDCALC_STATUS_UNDEFINED:
-                case RRDCALC_STATUS_REMOVED:
-                    qi->alerts.other++;
-                    qc->alerts.other++;
-                    qn->alerts.other++;
-                    break;
-            }
-        }
-        rw_spinlock_read_unlock(&st->alerts.spinlock);
+    netdata_health_chart_counts_t counts = health_chart_counts(st);
+    QUERY_ALERTS_COUNTS *to[] = { &qi->alerts, &qc->alerts, &qn->alerts };
+    for(size_t i = 0; i < _countof(to); i++) {
+        to[i]->clear += counts.clear;
+        to[i]->warning += counts.warning;
+        to[i]->critical += counts.critical;
+        to[i]->other += counts.other;
     }
 }
 
 static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN *pattern) {
-    BUFFER *wb = NULL;
-    bool matched = false;
-    rw_spinlock_read_lock(&st->alerts.spinlock);
-    if (st->alerts.base) {
-        for (RRDCALC *rc = st->alerts.base; rc; rc = rc->next) {
-            SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_string_extract(pattern, rc->config.name, NULL, 0);
+    CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
+    CLEAN_BUFFER *wb = NULL;
 
-            if(ret == SP_MATCHED_POSITIVE) {
-                matched = true;
-                break;
-            }
-            else if(ret == SP_MATCHED_NEGATIVE)
-                break;
-
-            if (!wb)
+    health_foreach_alert(walk, alert) {
+        STRING *name = alert->rule->name;
+        SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_string_extract(pattern, name, NULL, 0);
+        if(ret == SP_NOT_MATCHED) {
+            if(!wb)
                 wb = buffer_create(0, NULL);
             else
                 buffer_flush(wb);
 
-            buffer_fast_strcat(wb, string2str(rc->config.name), string_strlen(rc->config.name));
+            buffer_fast_strcat(wb, string2str(name), string_strlen(name));
             buffer_fast_strcat(wb, ":", 1);
-            RRDCALC_RUNTIME_SNAPSHOT snapshot;
-            rrdcalc_runtime_snapshot_get(rc, &snapshot);
-            buffer_strcat(wb, rrdcalc_status2string(snapshot.status));
+            buffer_strcat(wb, rrdcalc_status2string(alert->state.status));
 
             ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
-
-            if(ret == SP_MATCHED_POSITIVE) {
-                matched = true;
-                break;
-            }
-            else if(ret == SP_MATCHED_NEGATIVE)
-                break;
         }
-    }
-    rw_spinlock_read_unlock(&st->alerts.spinlock);
 
-    buffer_free(wb);
-    return matched;
+        if(ret != SP_NOT_MATCHED)
+            return ret == SP_MATCHED_POSITIVE;
+    }
+
+    return false;
 }
 
 static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_PATTERN *pattern) {
@@ -1008,7 +969,7 @@ static bool query_instance_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_C
     }
 
     if(queryable_instance && qt->request.version >= 2)
-        query_target_eval_instance_rrdcalc(qtl, qn, qc, qi);
+        query_target_eval_instance_alerts(qn, qc, qi);
 
     size_t dimensions_added = 0, metrics_added = 0, priority = 0;
 
@@ -1558,8 +1519,9 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
         // single host query
         qt->versions.contexts_hard_hash = dictionary_version(host->rrdctx.contexts);
         qt->versions.contexts_soft_hash = rrdcontext_queue_version(&host->rrdctx.hub_queue);
-        qt->versions.alerts_hard_hash = dictionary_version(host->rrdcalc_root_index);
-        qt->versions.alerts_soft_hash = __atomic_load_n(&host->health_transitions, __ATOMIC_RELAXED);
+        netdata_health_versions_t alerts = health_versions(host);
+        qt->versions.alerts_hard_hash = alerts.alerts;
+        qt->versions.alerts_soft_hash = alerts.events;
         alert_rules_add_versions(host, &qt->versions.alerts_hard_hash, &qt->versions.alerts_soft_hash);
         query_node_add(&qtl, host, true);
     }

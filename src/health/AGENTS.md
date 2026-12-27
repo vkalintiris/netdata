@@ -8,7 +8,9 @@ Rust has:
 - the configuration: alert files, the identity of a rule, and what people do on the configuration page;
 - the silencers, and the commands that change them;
 - the log of the alerts, in memory and in the database;
-- the messages: the command that runs the notification script, and the wait for its end.
+- the messages: the command that runs the notification script, and the wait for its end;
+- the alerts as everybody else sees them. A reader in C walks over them with `health_walk_host()` or `health_walk_chart()` of
+  `health-rust.h`, and MUST NOT expect that an alert or its chart is still there after the walk.
 
 [health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
 it with the Agent. Its C side is `health-rust.c`, `health-configuration.c` and `health_log.c`. The API and Netdata Cloud are in C.

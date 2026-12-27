@@ -57,8 +57,7 @@ void health_configuration_load(void) {
 // rules
 
 RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
-    CLEAN_CHAR_P *time_group = text_of(d->time_group), *comparison = text_of(d->comparison),
-                 *dimension_group = text_of(d->dimension_group), *data_source = text_of(d->data_source);
+    CLEAN_CHAR_P *time_group = text_of(d->time_group), *comparison = text_of(d->comparison);
 
     RRD_ALERT_CONFIG *ac = callocz(1, sizeof(*ac));
     memcpy(ac->hash_id, d->hash, sizeof(ac->hash_id));
@@ -69,7 +68,6 @@ RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
     ac->component = string_of(d->component);
     ac->type = string_of(d->type);
     ac->source = string_of(d->source);
-    ac->units = string_of(d->units);
     ac->summary = string_of(d->summary);
     ac->info = string_of(d->info);
     ac->update_every = d->every;
@@ -80,8 +78,6 @@ RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
     ac->time_group_condition = alerts_group_condition2id(comparison);
     ac->time_group_value = d->operand;
     ac->time_group_options = string_of(d->condition);
-    ac->dims_group = alerts_dims_grouping2id(dimension_group);
-    ac->data_source = alerts_data_sources2id(data_source);
     ac->after = d->after;
     ac->before = d->before;
     ac->options = d->options;
@@ -104,9 +100,27 @@ RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
     return ac;
 }
 
-void nd_health_config_free(RRD_ALERT_CONFIG *config) {
-    rrd_alert_config_cleanup(config);
-    freez(config);
+static void expression_cleanup(struct rrd_alert_expression *expression) {
+    string_freez(expression->source);
+    string_freez(expression->printed);
+}
+
+void nd_health_config_free(RRD_ALERT_CONFIG *ac) {
+    string_freez(ac->name);
+    string_freez(ac->exec);
+    string_freez(ac->recipient);
+    string_freez(ac->classification);
+    string_freez(ac->component);
+    string_freez(ac->type);
+    string_freez(ac->source);
+    string_freez(ac->summary);
+    string_freez(ac->info);
+    string_freez(ac->dimensions);
+    string_freez(ac->time_group_options);
+    expression_cleanup(&ac->calculation);
+    expression_cleanup(&ac->warning);
+    expression_cleanup(&ac->critical);
+    freez(ac);
 }
 
 void nd_health_store(const netdata_health_definition_t *definition) {
