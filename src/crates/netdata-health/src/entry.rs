@@ -184,6 +184,12 @@ impl<'a> Pinned<'a> {
         unsafe { name_of(self.host) }
     }
 
+    /// Whether it is evaluated.
+    pub(crate) fn is_online(self) -> bool {
+        // SAFETY: the host is valid.
+        unsafe { c::nd_health_is_online(self.host) }
+    }
+
     /// Whether Cloud knows it.
     pub(crate) fn is_in_cloud(self) -> bool {
         // SAFETY: the host is valid.
@@ -410,6 +416,7 @@ impl Host {
     }
 
     pub(crate) unsafe fn detach_name(&self, host: *mut c::RRDHOST, name: &[u8]) {
+        self.cloud.call_off_snapshot();
         // SAFETY: the caller promises that the host is valid.
         unsafe {
             let mut agent = Agent::new(host, self);
@@ -418,6 +425,7 @@ impl Host {
     }
 
     pub(crate) unsafe fn detach_all(&self, host: *mut c::RRDHOST, close: bool) {
+        self.cloud.call_off_snapshot();
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::new(host, self) };
         let detach = |engine: &mut Engine<_>| {

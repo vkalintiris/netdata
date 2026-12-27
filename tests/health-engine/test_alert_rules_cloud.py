@@ -368,8 +368,8 @@ def test_random_runs(request, rules, tmp_path, number):
                                           *[cloud("crash", after=rng.randint(1, 3))] * (not last))))
             played.append({**step, "set": {id: value for id, value in step["set"].items()}})
         if last:
-            # what is gone needs two rounds: nobody waits for data, so it is the same for both
-            still = {id: rng.randint(0, 100) for id in runs[-1]["set"]}
+            # what is gone needs two rounds: nobody waits for data, so it is the same for both. A node without any data is not evaluated.
+            still = {id: rng.randint(0, 100) for id in sorted({id for one in runs for id in one["set"]})}
             played += [cloud("online"), cloud("refuse", times=0), run(2 * LONG, still), cloud("version"), cloud("configs"),
                        get("/api/v3/alerts", WHOLE + "&status=raised")]
         elif part and rng.random() < 0.5:
@@ -392,6 +392,17 @@ def test_a_node_that_is_archived(rules, tmp_path):
     seen = Cloud().play(trace)
     assert not [entry["sent"] - BEGIN for entry in seen.entries if 60 < entry["sent"] - BEGIN <= 120 + LONG]
     assert seen.steps_told() == [("disk_usage", "disk.root", "CLEAR", "CRITICAL"), ("disk_usage", "disk.root", "CRITICAL", "CLEAR")]
+
+
+def test_silence_after_a_snapshot_that_broke_off(rules, tmp_path):
+    """The snapshot is to be sent again, and the node goes before that. The alert about its silence does not wait for the node."""
+    stream_conf(tmp_path)
+    web = [connect("web"), chart("disk.root", "/", node="web")]
+    trace = rules([chart("disk.data", "/data"), *web, *KNOWN, run(60, {"web:disk.root": 10}), cloud("refuse", times=5), cloud("snapshot"), run(1, {"web:disk.root": 10}), disconnect("web"), cloud("refuse", times=0),
+                   {"do": "obsolete", "chart": "web:disk.root"}, run(LONG, {}), cloud("version")],
+                  USAGE.replace('unit: "%"', 'unit: "%"\n        no_data: {critical: 5m}'), root=tmp_path)
+    seen = Cloud().play(trace)
+    assert seen.steps_told() == [("disk_usage", "disk.root", "CLEAR", "CRITICAL")], seen.states()
 
 
 def test_an_end_while_no_snapshot_can_be_made(rules):

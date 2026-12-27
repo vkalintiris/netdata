@@ -503,6 +503,45 @@ def archived(root, seen):
     return [steps], [ONE, TWO], expect
 
 
+def leaves_before_the_snapshot(root, seen):
+    """A child goes while a snapshot of it is about to be sent, with and without a connection to Cloud. That does not end its alert, so nobody is told so. Cloud gets the snapshot when the child is back."""
+    stream_conf(root)
+    child, on, off = chart(node="child"), values(30, a=WELL, child__a=CRITICAL), values(20, a=WELL)
+    steps = [chart(), connect(), child, *KNOWN, on, do("hold"), do("snapshot"), values(1, a=WELL, child__a=CRITICAL), disconnect(), do("hold", on=0), off, VERSION, STATE, connect(), child, on, VERSION, STATE,
+             do("snapshot"), do("offline"), values(3, a=WELL, child__a=CRITICAL), disconnect(), off, do("online"), off, VERSION, STATE, connect(), child, on, VERSION, STATE]
+
+    def expect():
+        assert seen.steps_told() == [("one", "test.a", "CLEAR", "CRITICAL")] and seen.states()[0] == ("child", "one", "test.a", "CRITICAL"), (seen.told, seen.states())
+        counts = [node["alert-snapshot-count"] for state in seen.states_said for name, node in state if name == "child"]
+        assert counts == [0, 1, 1, 2], counts
+
+    return [steps], [ONE], expect
+
+
+def reload_before_the_snapshot(root, seen):
+    """The rules are read again while a snapshot is about to be sent: it is of the alerts that were made anew."""
+    steps = [chart(), *KNOWN, values(30, a=CRITICAL), do("hold"), do("snapshot"), values(1, a=CRITICAL), {"do": "reload"}, do("hold", on=0), values(30, a=CRITICAL), VERSION, STATE]
+
+    def expect():
+        assert seen.snapshots == 1 and "CLEAR" not in [status for *_, status in seen.steps_told()], seen.told
+        assert seen.states() == [("unittest", "one", "test.a", "CRITICAL")], seen.states()
+
+    return [steps], [ONE], expect
+
+
+def archived_before_the_snapshot(root, seen):
+    """The same, and the child stays away until it is archived. When it is back its alerts are evaluated, though Cloud asks for nothing."""
+    stream_conf(root)
+    child = chart(node="child")
+    steps = [chart(), connect(), child, *KNOWN, values(30, a=WELL, child__a=WELL), do("hold"), do("snapshot"), values(3, a=WELL, child__a=WELL), disconnect(), {"do": "archive", "node": "child"}, do("hold", on=0),
+             values(30, a=WELL), connect(), child, values(60, a=WELL, child__a=CRITICAL), VERSION, STATE]
+
+    def expect():
+        assert seen.states()[0] == ("child", "one", "test.a", "CRITICAL"), seen.states()
+
+    return [steps], [ONE], expect
+
+
 # --- values that seldom occur ---
 
 def odd_events(root, seen):
@@ -590,7 +629,7 @@ def crash_after_a_definition(root, seen):
 # --- all cases ---
 
 CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, unread_snapshot, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
-         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, not_noted, refused_definition, rows_of_no_node, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
+         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, not_noted, refused_definition, rows_of_no_node, slow_push, leaves_before_the_snapshot, reload_before_the_snapshot, archived_before_the_snapshot, asked_twice, loading, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
 
@@ -862,6 +901,28 @@ def test_the_first_request(pytestconfig, tmp_path, number):
                  do("threads", on=0), values(20, **levels), VERSION]
         trace = scenario.play(pytestconfig.getoption("--agent"), tmp_path / f"rust{run}", steps, {"a.conf": ONE})
         assert [status for *_, status in Seen().play(trace).states()] == ["WARNING"] * 4
+
+
+def test_back_from_the_archive(pytestconfig, tmp_path):
+    """A node was archived while its events waited, and the push takes them as sent. Meanwhile the node is back and Cloud, which remembers it, asks for its events."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+    draw = random.Random(f"back from the archive {pytestconfig.getoption('--seed')}")
+    charts = [chart(f"test.c{n}", node="child") for n in range(40)]
+
+    def all_are(seconds, level):
+        return {"do": "run", "n": seconds, "set": {f"child:test.c{n}": {"value": level, "limit": 1000} for n in range(40)}}
+
+    # each alert is well since the first evaluation
+    remembered = 40 * (START + 10)
+    for run in range(40):
+        steps = [{"do": "start", "at": START, "save": True}, chart(), connect(), *charts, *KNOWN, all_are(30, WELL), do("offline"), all_are(3, CRITICAL), disconnect(), {"do": "archive", "node": "child"},
+                 do("threads"), do("online"), *[do("hold", on=0)] * draw.randint(0, 100), connect(), do("stream", versions=[1, remembered]), do("threads", on=0), *charts, all_are(60, CRITICAL), VERSION]
+        root = tmp_path / f"rust{run}"
+        root.mkdir()
+        stream_conf(root)
+        trace = scenario.play(pytestconfig.getoption("--agent"), root, steps, {"a.conf": alert("one", "calc: $value", *LEVELS, on="test.context", kind="template")})
+        assert {status for *_, status in Seen().play(trace).states()} == {"CRITICAL"}
 
 
 @pytest.mark.rules

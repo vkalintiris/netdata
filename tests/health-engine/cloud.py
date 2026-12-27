@@ -110,7 +110,9 @@ class Cloud:
         there = {self.key(entry) for entry in entries}
         assert len(there) == len(entries), "two alerts of a snapshot are one for Cloud"
         for key in [key for key in self.alerts if key[0] == part["node_id"] and key not in there]:
-            del self.alerts[key]
+            before = self.alerts.pop(key)["status"]
+            if before in RAISED:
+                self.told.append((now, key, before, "CLEAR", "not in the snapshot"))
 
     def ProvideAlarmConfiguration(self, message, now):
         self.configs[message["config_hash"]] = message["config"]

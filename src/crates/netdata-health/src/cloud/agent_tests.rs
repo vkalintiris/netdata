@@ -237,6 +237,21 @@ impl Test {
             "an older event does not take the place of a newer one that another thread submitted",
             self.submitted() == [3003, 3005],
         );
+        // the trigger is not for a row that is replaced
+        change("DELETE FROM aclk_queue");
+        self.wait(self.node(), 8, 3006, Status::Warning, 0);
+        self.wait(self.node(), 9, 3007, Status::Warning, 0);
+        self.node().of.cloud.lower_due(0);
+        change(
+            "CREATE TRIGGER other AFTER INSERT ON aclk_queue WHEN NEW.health_log_id = 8 BEGIN \
+             UPDATE alert_queue SET unique_id = 3008, date_scheduled = UNIXEPOCH() + 1000 WHERE unique_id = 3007; END",
+        );
+        pass_on(self.node(), Which::All);
+        change("DROP TRIGGER other");
+        self.check(
+            "an event is not submitted early because it took the place of one that was due",
+            self.submitted() == [3006],
+        );
     }
 
     fn status_that_cloud_knows(&self) {

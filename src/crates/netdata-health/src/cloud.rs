@@ -199,6 +199,19 @@ impl Node {
         is_wanted
     }
 
+    /// Alerts of the node end, and not because of what they watch. A snapshot of now would have Cloud tell people that they are
+    /// over, so it is made after the next evaluation.
+    pub(crate) fn call_off_snapshot(&self) {
+        let mut state = self.state();
+        if state.snapshot == Snapshot::Ready {
+            state.snapshot = Snapshot::Wanted;
+        }
+    }
+
+    fn is_snapshot_ready(&self) -> bool {
+        self.state().snapshot == Snapshot::Ready
+    }
+
     /// Whether to look at the queue while the node is away. An event of `health.d` can be due for all that time, and would have
     /// the queue read each second.
     fn may_look_while_away(&self, now: i64) -> bool {
@@ -302,29 +315,29 @@ fn tell(node: Pinned<'_>) {
     if known.is_loading {
         return;
     }
-    let (was_streaming, wants_events, snapshot) = {
+    let (wants_events, snapshot) = {
         let mut state = cloud.state();
         // before the queues are read, for what is new from now on
         state.has_news = false;
-        (
-            state.is_streaming,
-            known.wants_events(&state),
-            state.snapshot,
-        )
+        (known.wants_events(&state), state.snapshot)
     };
     if !wants_events {
         queues::pass_on(node, queues::Which::All);
         if queues::take_as_sent(node) {
             cloud.note_news();
         }
-        // Cloud may have asked for the events only now, and the sums were compared before all of them were noted
-        if !was_streaming && cloud.state().is_streaming {
+        // Cloud may want the events only since now, and have compared the sums before all of them were noted
+        let known = Known::of(node);
+        let wants_events = known.wants_events(&cloud.state());
+        if wants_events {
             cloud.want_snapshot();
         }
         return;
     }
     match snapshot {
         Snapshot::None => send_events(node, &known),
+        // Nothing makes it ready while the node is away, which can be for ever. An alert that says so does not wait for it.
+        Snapshot::Wanted if !node.is_online() => send_events(node, &known),
         Snapshot::Wanted => cloud.note_news(),
         Snapshot::Ready => {
             cloud.note_news();
@@ -372,12 +385,18 @@ fn send_snapshot(node: Pinned<'_>, known: &Known) {
     queues::pass_on(node, queues::Which::All);
     // the snapshot does not depend on what may be left
     queues::take_as_sent(node);
+    let cloud = &node.of.cloud;
+    // it was called off if alerts ended before the tables were read
     let is_sent = queues::rebuild(node)
+        && cloud.is_snapshot_ready()
         && (known.claim.is_empty() || messages::snapshot(node, known, send_part));
-    let mut state = node.of.cloud.state();
+    let mut state = cloud.state();
     if is_sent {
         state.counts.snapshots += 1;
-        state.snapshot = Snapshot::None;
+        // else the next one is wanted already
+        if state.snapshot == Snapshot::Ready {
+            state.snapshot = Snapshot::None;
+        }
     } else {
         // The alerts are evaluated before the next try, or nobody would hear of them for as long as the tables cannot be written
         // or the connection takes nothing.
@@ -436,6 +455,10 @@ pub(crate) fn waits_for_snapshot(node: Pinned<'_>) -> bool {
 /// The node is evaluated, and all its events are in the tables. Only the health thread calls it.
 pub(crate) fn after_pass(node: Pinned<'_>) {
     if node.of.cloud.make_snapshot_ready() {
+        // who takes the node away marks that first, and calls the snapshot off then
+        if !node.is_online() {
+            node.of.cloud.call_off_snapshot();
+        }
         return;
     }
     busy(Job::Queue);
@@ -581,6 +604,7 @@ fn compare(host: Pinned<'_>, known: &Known, version: u64) {
         return;
     }
     let own = queues::sum(host.id());
+    pause();
     if own != version {
         let versions = format!(" (version: cloud {version}, local {own})");
         of(b"Scheduling alert snapshot", versions.as_bytes());

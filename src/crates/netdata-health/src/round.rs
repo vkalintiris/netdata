@@ -151,7 +151,7 @@ impl Round {
         // SAFETY: the caller promises that the host is valid.
         unsafe {
             let node = Pinned::new(host, of);
-            if !c::nd_health_is_online(host) {
+            if !node.is_online() {
                 cloud::while_away(node);
                 return;
             }

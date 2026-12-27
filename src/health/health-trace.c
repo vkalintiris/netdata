@@ -1699,18 +1699,29 @@ void health_trace_pause(void) {
 }
 
 // events that should have gone on to Cloud, or to the next queue, some seconds ago
-static void write_late(void) {
+static int64_t count_late(void) {
     sqlite3_stmt *res = NULL;
     const char *sql = "SELECT (SELECT COUNT(*) FROM alert_queue WHERE date_scheduled < unixepoch() - 3) + "
                       "(SELECT COUNT(*) FROM aclk_queue WHERE date_created < unixepoch() - 3)";
     if(sqlite3_prepare_v2(db_meta, sql, -1, &res, NULL) != SQLITE_OK || sqlite3_step(res) != SQLITE_ROW)
         fatal("HEALTH TRACE: cannot read the queues: %s", sqlite3_errmsg(db_meta));
 
+    int64_t count = sqlite3_column_int64(res, 0);
+    sqlite3_finalize(res);
+    return count;
+}
+
+static void write_late(void) {
+    int64_t count = count_late();
+    // the push does not go by the test clock, and is slow while the disk is busy
+    for(size_t tries = 0; count && trace.has_threads && tries < 200; tries++) {
+        sleep_usec(10 * USEC_PER_MS);
+        count = count_late();
+    }
     out_begin("cloud_late");
     out_int("now", now_realtime_sec());
-    out_int("events", sqlite3_column_int64(res, 0));
+    out_int("events", count);
     out_end();
-    sqlite3_finalize(res);
 }
 
 static void push_again_and_again(void *data __maybe_unused) {
