@@ -1,0 +1,7 @@
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 850000005000, "checkpoint-count": 0, "updates": 0}]], "r": "cloud_state"}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 851700005010, "checkpoint-count": 0, "updates": 0}]], "r": "cloud_state"}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 851700005010, "checkpoint-count": 0, "updates": 0}]], "r": "cloud_state"}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 851700005010, "checkpoint-count": 0, "updates": 1}]], "r": "cloud_state"}
+23 AlarmSnapshot [1, 1] 0f6667c41df8
+{"r":"cloud_version","now":1700000024,"id":"id501","version":851700005010}
+rest 4c432dfcdf368f5a855da3752733eeba95add000d379576ae712dcf6c114a01d

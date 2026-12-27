@@ -192,9 +192,9 @@ def machine(root):
     return [steps], [alert("one", "calc: $value", *LEVELS), alert("two", "calc: $value", *LEVELS, on="test.net", kind="template")]
 
 
-def left(program, root, engine, runs, rules, kinds=OUTSIDE, conf=""):
+def left(program, root, engine, runs, rules, kinds=OUTSIDE, conf="", seen=None):
     """What the runs of a scenario leave, one after the other. A step may be a function that makes steps when its run begins.
-    A run may begin with a step `start`, which has only what it wants otherwise."""
+    A run may begin with a step `start`, which has only what it wants otherwise. seen: a model of Netdata Cloud, which gets the messages of each run."""
     found = []
     for number, steps in enumerate(runs):
         asked = [one for step in steps for one in (step(root) if callable(step) else [step])]
@@ -202,6 +202,8 @@ def left(program, root, engine, runs, rules, kinds=OUTSIDE, conf=""):
         start = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"}, **({"restart": True} if number else {}), **more}
         trace = outside.play(Path(program).resolve(), root, [start, *asked], {"a.conf": "".join(rules)} if rules else {}, conf, engine=engine)
         found += outside.everything(trace, root, kinds)
+        if seen:
+            seen.play(trace)
     return found
 
 

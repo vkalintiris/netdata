@@ -1,0 +1,25 @@
+{"r":"cloud_refused","now":1700000032,"name":"AlarmSnapshot","error":-8}
+32 AlarmSnapshot [2, 2] 816f5046eda7
+37 AlarmSnapshot [1, 2] 131e5e4232f7
+37 AlarmSnapshot [2, 2] 9d49cd3b368c
+{"r":"cloud_version","now":1700000040,"id":"id50","version":2550000015000}
+{"r":"cloud_refused","now":1700000042,"name":"AlarmSnapshot","error":-8}
+{"r":"cloud_refused","now":1700000042,"name":"AlarmSnapshot","error":-8}
+47 AlarmSnapshot [1, 2] 5fb1bf3f8769
+47 AlarmSnapshot [2, 2] 5d3c9cfb8cd6
+{"r":"cloud_version","now":1700000050,"id":"id50","version":2550000015000}
+52 AlarmSnapshot [1, 2] 21514c865803
+{"r":"cloud_refused","now":1700000052,"name":"AlarmSnapshot","error":-8}
+57 AlarmSnapshot [1, 2] 388b98276bce
+57 AlarmSnapshot [2, 2] 537064a6d6ed
+{"r":"cloud_version","now":1700000060,"id":"id50","version":2550000015000}
+{"r":"cloud_refused","now":1700000062,"name":"AlarmSnapshot","error":-6}
+62 AlarmSnapshot [2, 2] 702aada5295e
+67 AlarmSnapshot [1, 2] edb01ca641dd
+67 AlarmSnapshot [2, 2] adf996013c4f
+{"r":"cloud_version","now":1700000070,"id":"id50","version":2550000015000}
+72 AlarmSnapshot [1, 2] 97df76b9906d
+77 AlarmSnapshot [1, 2] e689e8164d00
+77 AlarmSnapshot [2, 2] cf29e2c750e0
+{"r":"cloud_version","now":1700000080,"id":"id50","version":2550000015000}
+rest 8dfdd793d87fe4456dc6e47968e1568855d69a3730f6b85215c3641ddfb7004f

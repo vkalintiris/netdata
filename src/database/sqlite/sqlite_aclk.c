@@ -1472,6 +1472,15 @@ void aclk_push_alert_config(const char *node_id, const char *config_hash)
 
     char *node_id_dup = strdupz(node_id);
     char *config_hash_dup = strdupz(config_hash);
+
+#ifdef NETDATA_HEALTH_TRACE
+    if (health_trace_enabled) {
+        // there is no event loop
+        aclk_push_alert_config_event(node_id_dup, config_hash_dup);
+        return;
+    }
+#endif
+
     bool queued = queue_aclk_sync_cmd(ACLK_DATABASE_PUSH_ALERT_CONFIG, node_id_dup, config_hash_dup);
     if (unlikely(!queued)) {
         nd_log_daemon(NDLP_WARNING, "ACLK: Failed to queue alert config push for node %s (config hash %s)", node_id, config_hash);
@@ -1518,6 +1527,13 @@ void aclk_add_job(aclk_query_t *query)
 {
     if (unlikely(!query))
         return;
+
+#ifdef NETDATA_HEALTH_TRACE
+    if (health_trace_enabled) {
+        aclk_run_query(&aclk_sync_config, query);
+        return;
+    }
+#endif
 
     bool queued = queue_aclk_sync_cmd(ACLK_QUERY_BATCH_ADD, query, NULL);
     if (unlikely(!queued)) {

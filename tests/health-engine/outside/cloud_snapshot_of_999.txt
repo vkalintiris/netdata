@@ -1,0 +1,6 @@
+27 AlarmSnapshot [1, 1] bc18205fc824
+27 AlarmSnapshot [1, 1] d65e8c375a84
+{"r":"cloud_version","now":1700000030,"id":"id69","version":1698300009990}
+{"r":"cloud_version","now":1700000030,"id":"id1071","version":1700000010}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 1, "alert-version": 1698300009990, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 0, "alert-snapshot-count": 1, "alert-version": 1700000010, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+rest 12e248bf6a0e59e75a3ac904d03a3827744673844643741e82d33e821c9d4887

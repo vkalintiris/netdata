@@ -29,8 +29,8 @@ def read_schemas():
 MESSAGES = read_schemas()
 
 
-def decode(message, data):
-    """A message of Protocol Buffers as a dictionary. A field that was not sent has its default."""
+def decode(message, data, errors="strict"):
+    """A message of Protocol Buffers as a dictionary. A field that was not sent has its default. errors: for bytes that are no UTF-8, which Cloud does not take."""
     empty = {"string": "", "double": 0.0, "AlarmConfiguration": {}, "AlarmStatus": "NULL"}
     fields = MESSAGES[message]
     found = {name: [] if many else empty.get(type, 0) for name, type, many in fields.values()}
@@ -61,7 +61,7 @@ def decode(message, data):
             size = varint()
             value = data[at:at + size]
             at += size
-            value = value.decode() if type == "string" else decode(type, value)
+            value = value.decode(errors=errors) if type == "string" else decode(type, value, errors)
         if many:
             found[name].append(value)
         else:

@@ -1,0 +1,11 @@
+21 AlarmLogEntry ["one", "test.a", 1, 4] 08efd10b5d10
+21 AlarmLogEntry ["other", "test.b", 1, 4] 7cf7ec8f8605
+41 AlarmLogEntry ["one", "test.a", 4, 5] 002988bf4d87
+42 AlarmLogEntry ["one", "test.a", 5, 6] 6b48511d4344
+{"r":"cloud_version","now":1700000045,"id":"id2","version":3400000046}
+57 AlarmLogEntry ["one", "test.a", 6, 4] 784f4e7af594
+{"r":"cloud_version","now":1700000065,"id":"id2","version":3400000056}
+92 AlarmLogEntry ["one", "test.a", 5, 6] 7283d61f9edb
+92 AlarmLogEntry ["other", "test.b", 4, 5] c768e4f8db69
+{"r":"cloud_version","now":1700000111,"id":"id2","version":3400000141}
+rest 8618e66fabd13551453c1910d87943689378dccdb193bd4d820520957cbebd51

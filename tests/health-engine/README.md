@@ -32,6 +32,9 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   people wrote or damaged.
 - `test_log.py` is about the log of the alerts of `health.d` in memory and in the tables, with the real metadata thread: rows that arise when a
   chart or a node goes, a database that refuses writes, retention, and an Agent that is killed.
+- `test_cloud.py` is about Netdata Cloud when something goes wrong or seldom happens: messages of Cloud that are damaged, messages to it that are refused,
+  that break off or that are too many, a crash between a message and its mark, odd values in the tables, a node that is archived, and threads.
+  `outside/cloud_*.txt` has when each message came, what it was about, and a digest of its bytes; run it with a `--reference` to see what is different.
 - `test_messages.py` is about the messages of both kinds of alerts, from the outside: each argument of the notification script for odd, long and
   missing texts and values, how scripts end, the time limit, which scripts run at the same time, and an Agent that ends meanwhile. Scripts that hang do
   so in real time (`real`). One test runs `alarm-notify.sh` with a custom sender that writes a file; nothing is sent.
@@ -85,10 +88,12 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `free_when_told` | `alert`, `chart`: the chart is freed while the next message of this alert is sent |
 | `connect` | `node`, `labels`: a child connects, for the first time or again, with what `etc/stream.conf` says about the API key `health-trace` |
 | `disconnect` | `node`: this child disconnects. Without it the first node does, and is there again at the next pass |
+| `archive` | `node`: it keeps nothing but its history, as when it is offline for long |
+| `timezone` | `node` or the first one: `name` and `short` name of its time zone, `offset` to UTC in seconds |
 | `remove_node` | `node`: a child that is offline is removed, as by `netdatacli remove-stale-node` |
 | `metasync` | the metadata thread writes what waits, cleans up what is due, and the scenario waits until that is done |
 | `busy` | `on`: other work of the Agent makes health wait, until a second step with `false` |
-| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing` |
+| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing`. Or `sql`: runs it, for values that the Agent does not write, and for triggers |
 | `log` | writes the log in memory and in the tables as it is now |
 | `when_told` | `alert`, `steps`: they are played while the next message of this alert is sent, right before its script starts. No `run` among them |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
@@ -97,7 +102,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `ask` | `questions`, a list of `path` and `query`: four threads ask them again and again while the next steps are played, until a step without them. Nobody looks at the answers |
 | `hold`, `let_go` | `chart`: somebody uses it, as a query does, so it stays in memory when it is freed, until `let_go`. One at a time |
 | `memory` | writes how much memory the process has, for a comparison between two such steps |
-| `cloud` | what Netdata Cloud does with all nodes, `what`: `know` them, `online` and `offline`, `stream` (asks for the alerts), `check` the sum of the versions, `configs` (asks for all configurations), `version` (writes the sum of the Agent). `versions`: the sums that Cloud has, by node, for `stream` and `check`; without them, those of the Agent |
+| `cloud` | what Netdata Cloud does with all nodes, `what`: `know` them, `online` and `offline`, `stream` (asks for the alerts), `check` the sum of the versions, `configs` (asks for all configurations), `version` (writes the sum of the Agent). `versions`: the sums that Cloud has, by node, for `stream` and `check`; without them, those of the Agent. `snapshot`: asks for all alerts. `message`: `name` and `hex`, the bytes of any message of Cloud; the id `ff000000-0000-4000-8000-000000000000` in it stands for that of the first node. `state` writes what `aclk-state` says, `late` how many events are due for some seconds and still in the first queue. `refuse`: after `after` messages the next `times` are refused, with `too_big` for ever. `offline` and `crash` with `after`: right after so many messages, before the Agent notes the last one. `threads`: the push to Cloud and the rules of `alerts.d` run in threads of their own until the same step with `on`: 0 |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
 | `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory. With `save`, `DIR/state.db` is as SQLite has it then |
 | `file` | `name`, `text`: writes an alert file, for the next `reload`, or without `text` deletes the file; `in`: its directory, `health.d` by default |
@@ -137,6 +142,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `memory` | the resident memory in bytes, after what is free was given back; how often the texts that are kept once are in use |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |
+| `cloud_refused`, `cloud_state`, `cloud_late` | a message that a step refused, with the error; the answer to `aclk-state`; the step `late` |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
 | `metasync`, `gone_node` | this step; a node that does not exist any more, since the metadata thread or a step removed it |

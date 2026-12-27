@@ -39,6 +39,9 @@ void metadata_scan_for_scenario(void);
 int health_trace_to_cloud(const char *name, char *message, size_t size);
 bool health_trace_is_cloud_online(void);
 
+// where another thread may come between two steps of this one: in a scenario with threads it gets the time to do so
+void health_trace_pause(void);
+
 void health_trace_file(const char *filename);
 void health_trace_problem(const char *text);
 // without `why` the rule is used

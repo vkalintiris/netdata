@@ -5,6 +5,7 @@
 
 #include "../../aclk/aclk_alarm_api.h"
 #include "health/health_internals.h"
+#include "health/health-trace.h"
 
 extern __thread bool is_health_thread;
 
@@ -780,6 +781,9 @@ static bool alert_queue_get_next_due(RRDHOST *host, time_t *next_due)
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_RELEASE_STATEMENT(is_health_thread, res);
+#ifdef NETDATA_HEALTH_TRACE
+    health_trace_pause();
+#endif
     return ok;
 }
 

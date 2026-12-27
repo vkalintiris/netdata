@@ -12,6 +12,7 @@ from cloud import Cloud, RAISED
 from test_alert_rules import BEGIN, USAGE, chart, random_run, rules, run  # noqa: F401  rules is a fixture
 from test_alert_rules_api import OLD, WHOLE, answers, get
 from test_alert_rules_config import ALL, ask
+from test_log import connect, disconnect, stream_conf
 
 # longer than the time after which Cloud hears that an alert which is well was removed
 LONG = 700
@@ -340,24 +341,29 @@ def test_random_runs(request, rules, tmp_path, number):
     runs = [step for step in steps if step["do"] == "run"]
     seen, at = Cloud(), BEGIN
     parts = rng.randint(1, 4)
+    # a snapshot that breaks off counts as sent, so messages are refused only where none is asked for
+    is_refusing = rng.random() < 0.5
     for part in range(parts):
+        last = part == parts - 1
         *begin, stream = known(seen) if part else KNOWN
         played = [node, *charts, *begin, *([run(rng.randint(1, 60), {})] if rng.random() < 0.4 else []), stream]
-        for step in rng.sample(runs, rng.randint(1, len(runs))):
+        for number_of_step, step in enumerate(rng.sample(runs, rng.randint(1, len(runs)))):
             chance = rng.random()
             if chance < 0.15:
                 text = random_run(rng)[1]
                 played += [file(text), {"do": "reload"}]
             elif chance < 0.3:
                 played.append(cloud(rng.choice(("offline", "online"))))
-            elif chance < 0.4:
+            elif chance < 0.4 and not is_refusing:
                 played.append(cloud("check", versions=[0, 0]))
+            elif chance < 0.7 and is_refusing and number_of_step:
+                played.append(rng.choice((cloud("refuse", after=rng.randint(0, 3), times=rng.choice((1, 5, 60))), cloud("offline", after=rng.randint(1, 3)),
+                                          *[cloud("crash", after=rng.randint(1, 3))] * (not last))))
             played.append({**step, "set": {id: value for id, value in step["set"].items()}})
-        last = part == parts - 1
         if last:
             # what is gone needs two rounds: nobody waits for data, so it is the same for both
             still = {id: rng.randint(0, 100) for id in runs[-1]["set"]}
-            played += [cloud("online"), run(2 * LONG, still), cloud("version"), cloud("configs"),
+            played += [cloud("online"), cloud("refuse", times=0), run(2 * LONG, still), cloud("version"), cloud("configs"),
                        get("/api/v3/alerts", WHOLE + "&status=raised")]
         elif part and rng.random() < 0.5:
             played.append({"do": "crash"})
@@ -368,3 +374,23 @@ def test_random_runs(request, rules, tmp_path, number):
     # those of health.d end without a word when their rules are read again
     told_ends([one for one in seen.told if one[1][1] != "old_usage"])
     assert {entry["config_hash"] for entry in seen.alerts.values()} <= set(seen.configs)
+
+
+def test_a_node_that_is_archived(rules, tmp_path):
+    """The end of its alert waits while the node is archived. Nothing is sent of it then, and Cloud has it when the node is there again."""
+    stream_conf(tmp_path)
+    web, there = [connect("web"), chart("disk.root", "/", node="web")], {"web:disk.root": 95}
+    trace = rules([chart("disk.data", "/data"), *web, *KNOWN, run(60, there), cloud("offline"), run(60, {"web:disk.root": 10}), disconnect("web"), {"do": "archive", "node": "web"}, cloud("online"),
+                   run(LONG, {}), cloud("state"), *web, run(60, {"web:disk.root": 10}), cloud("snapshot"), run(20, {"web:disk.root": 10}), cloud("version")], root=tmp_path)
+    seen = Cloud().play(trace)
+    assert not [entry["sent"] - BEGIN for entry in seen.entries if 60 < entry["sent"] - BEGIN <= 120 + LONG]
+    assert seen.steps_told() == [("disk_usage", "disk.root", "CLEAR", "CRITICAL"), ("disk_usage", "disk.root", "CRITICAL", "CLEAR")]
+
+
+def test_an_end_while_no_snapshot_can_be_made(rules):
+    """The queue is emptied for the snapshot, and nothing of it was sent: the end of the alert stays until Cloud has it."""
+    fails = "CREATE TRIGGER fails BEFORE DELETE ON alert_version BEGIN SELECT RAISE(ABORT, 'a disk that is full'); END"
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), {"do": "database", "sql": fails}, cloud("snapshot"), file(NO_RULES), {"do": "reload"}, run(60, {}),
+                   {"do": "database", "sql": "DROP TRIGGER fails"}, run(5, {}), cloud("version"), run(LONG, {}), cloud("version")])
+    seen = Cloud().play(trace)
+    assert seen.steps_told() == [("disk_usage", "disk.root", "CLEAR", "CRITICAL"), ("disk_usage", "disk.root", "CRITICAL", "CLEAR")] and seen.states() == []

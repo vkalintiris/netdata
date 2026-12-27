@@ -1,0 +1,56 @@
+21 AlarmLogEntry ["a0", "test.a", 1, 4] 2d7befa7f7cb
+21 AlarmLogEntry ["a1", "test.a", 1, 4] 53672f911ee4
+21 AlarmLogEntry ["a2", "test.a", 1, 4] 24166b4cff9e
+21 AlarmLogEntry ["a3", "test.a", 1, 4] 012a6d0edb31
+21 AlarmLogEntry ["a4", "test.a", 1, 4] a839a998d317
+{"r":"cloud_version","now":1700000030,"id":"id5","version":8500000050}
+32 AlarmLogEntry ["a0", "test.a", 4, 6] 38a4b064ea4e
+32 AlarmLogEntry ["a1", "test.a", 4, 6] 3fc21ef9713b
+{"r":"cloud_refused","now":1700000032,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_version","now":1700000032,"id":"id5","version":8500000092}
+{"r":"cloud_refused","now":1700000033,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_version","now":1700000033,"id":"id5","version":8500000092}
+{"r":"cloud_refused","now":1700000034,"name":"AlarmLogEntry","error":-8}
+35 AlarmLogEntry ["a2", "test.a", 4, 6] 61b0db9e26c4
+35 AlarmLogEntry ["a3", "test.a", 4, 6] 7b54588ceb7b
+35 AlarmLogEntry ["a4", "test.a", 4, 6] 94036d7f4478
+{"r":"cloud_version","now":1700000038,"id":"id5","version":8500000155}
+{"r":"cloud_refused","now":1700000040,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000041,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000042,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000043,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000044,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000045,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000046,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000047,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000048,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000049,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000050,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_version","now":1700000050,"id":"id5","version":8500000155}
+{"r":"cloud_refused","now":1700000051,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000052,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000053,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000054,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000055,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000056,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000057,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000058,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000059,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000060,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000061,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000062,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000063,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000064,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000065,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000066,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000067,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000068,"name":"AlarmLogEntry","error":-8}
+{"r":"cloud_refused","now":1700000069,"name":"AlarmLogEntry","error":-8}
+70 AlarmLogEntry ["a0", "test.a", 5, 4] ab2059c99b9f
+70 AlarmLogEntry ["a1", "test.a", 5, 4] cfbd5bbab7eb
+70 AlarmLogEntry ["a2", "test.a", 5, 4] 3fdc3884190c
+70 AlarmLogEntry ["a3", "test.a", 5, 4] b47a3c981199
+70 AlarmLogEntry ["a4", "test.a", 5, 4] 6cf230148da4
+{"r":"cloud_version","now":1700000075,"id":"id5","version":8500000255}
+{"answer": [["unittest", {"alert-count": 15, "alert-snapshot-count": 0, "alert-version": 8500000255, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+rest c4a983dcb6256a531580b127a340c6c31c0ee3cf2764b75c3d02267040289bca

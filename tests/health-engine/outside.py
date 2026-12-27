@@ -20,9 +20,8 @@ CONFIG = "/api/v1/config"
 SILENCE = "/api/v1/manage/health"
 MICROSECONDS = re.compile(r'((?:"(?:created|modified)_ut":|^(?:created|modified)=)\d+)\d{6}\b', re.MULTILINE)
 HASH = re.compile(rf'"hash":"{UUID.pattern}"')
-# The lines of the log about alert files, rules and the configuration page. "Failed to queue" says that a definition should go to Netdata Cloud: the thread
-# that sends it is not there in a driver, and the step `cloud` with `configs` shows what it would send.
-LOGGED = re.compile(r' level=(\w+) .*? msg="((?:Health configuration|HEALTH: alert|HEALTH DYNCFG|DYNCFG|CONFIG cannot open|CONFIG: Max|Ignoring unknown alarm option|ACLK: Failed to queue alert config'
+# The lines of the log about alert files, rules and the configuration page.
+LOGGED = re.compile(r' level=(\w+) .*? msg="((?:Health configuration|HEALTH: alert|HEALTH DYNCFG|DYNCFG|CONFIG cannot open|CONFIG: Max|Ignoring unknown alarm option'
                     r'|Alert (?:lookup|data source)|failed to (?:parse|re-generate) expression).*)"$')
 TABLES = ["health_log", "health_log_detail", "alert_hash", "alert_hash_cloud", "alert_version", "alert_queue", "aclk_queue"]
 
@@ -82,7 +81,7 @@ def raw(text):
 
 def fields(data):
     """The fields of a message of Protocol Buffers in their order, as [number, kind, value]. None if it is not one. Without the lengths, since those
-    of paths depend on the directory of the run."""
+    of paths depend on the directory of the run. `encode` makes the same bytes of them, so messages with the same fields are the same."""
     at, found = 0, []
 
     def varint():
@@ -110,20 +109,54 @@ def fields(data):
             value = data[at:at + size]
             # an id may look like a message by chance, but a message has the small numbers of its fields
             inner = fields(value) if kind == 2 and value and min(value) < 32 else None
-            value = value.decode("latin-1") if inner is None else inner
+            value = value.decode("latin-1") if inner is None or encode(inner) != value else inner
             at += size
         found.append([number, kind, value])
     return found
+
+
+def encode(message):
+    """The bytes of a message whose `fields` these are."""
+    def varint(n):
+        data = bytearray()
+        while n > 127:
+            data.append(n & 127 | 128)
+            n >>= 7
+        return bytes((*data, n))
+
+    data = b""
+    for number, kind, value in message:
+        data += varint(number << 3 | kind)
+        if kind == 0:
+            data += varint(value)
+        else:
+            value = encode(value) if isinstance(value, list) else value.encode("latin-1")
+            data += (varint(len(value)) if kind == 2 else b"") + value
+    return data
+
+
+def message(data):
+    """The fields of a message to Cloud. They say each byte of it."""
+    found = fields(data)
+    assert found is not None and encode(found) == data, f"not as Protocol Buffers are written: {data.hex()}"
+    return found
+
+
+def alert_states(answer):
+    """What `aclk-state` says about the alerts of each node."""
+    return [[node["hostname"], node["alert-sync-status"]] for node in json.loads(answer)["node-instances"]]
 
 
 def traced(trace, kinds):
     for line in open(trace):
         if kinds and json.loads(line)["r"] not in kinds:
             continue
-        if line.startswith(('{"r":"cloud",', '{"r":"get",')):
+        if line.startswith(('{"r":"cloud",', '{"r":"cloud_state",', '{"r":"get",')):
             record = json.loads(line)
             if record["r"] == "cloud":
-                record["fields"] = fields(bytes.fromhex(record.pop("hex")))
+                record["fields"] = message(bytes.fromhex(record.pop("hex")))
+            elif record["r"] == "cloud_state":
+                record["answer"] = alert_states(record["answer"])
             else:
                 record["answer"] = (raw if record["path"].endswith((CONFIG, SILENCE)) else answer)(record["answer"])
             line = json.dumps(record, sort_keys=True) + "\n"
@@ -171,7 +204,7 @@ def rows(root):
                     before = dict(values)
                 for name, value in values.items():
                     if isinstance(value, bytes):
-                        values[name] = value.hex() if "hash" in name else str(uuid.UUID(bytes=value))
+                        values[name] = value.hex() if "hash" in name or len(value) != 16 else str(uuid.UUID(bytes=value))
                     elif name == "global_id":
                         values[name] = value // 1_000_000
                 yield f"{table} {json.dumps(values)}\n"

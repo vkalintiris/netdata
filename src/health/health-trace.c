@@ -6,6 +6,9 @@
 
 #ifdef NETDATA_HEALTH_TRACE
 
+#include "aclk/aclk.h"
+#include "aclk/aclk_rx_msgs.h"
+#include "aclk/mqtt_websockets/mqtt_wss_client.h"
 #include "claim/claim_id.h"
 #include "daemon/common.h"
 #include "database/contexts/rrdcontext-internal.h"
@@ -127,6 +130,16 @@ static struct {
     bool has_metasync;              // the metadata thread runs
     bool decides_scans;             // it saves only when a step says so
     bool cloud_online;
+    struct {
+        const char *what;           // what happens at a message to Cloud: "refuse", "offline" or "crash"; NULL when nothing is to happen
+        int64_t after;              // so many messages are taken before
+        int64_t times;              // how many are refused
+        bool is_too_big;            // they can never be sent
+    } at_message;
+
+    netdata_mutex_t writing;        // from the begin to the end of a record, since threads write some
+    bool has_threads;               // the push to Cloud and the rules of alerts.d run beside health, as in the Agent
+    ND_THREAD *thread[2];
     bool has_same_numbers;          // the alerts of all nodes
 } trace;
 
@@ -140,6 +153,7 @@ static void out_key(const char *key) {
 }
 
 static void out_begin(const char *record) {
+    netdata_mutex_lock(&trace.writing);
     buffer_flush(trace.wb);
     buffer_sprintf(trace.wb, "{\"r\":\"%s\"", record);
 }
@@ -148,6 +162,7 @@ static void out_end(void) {
     buffer_strcat(trace.wb, "}\n");
     if(fputs(buffer_tostring(trace.wb), trace.trace) == EOF)
         fatal("HEALTH TRACE: cannot write the trace");
+    netdata_mutex_unlock(&trace.writing);
 }
 
 // a byte that is no UTF-8, or the start of one of the characters that stand for such bytes (U+F780 to U+F7FF)
@@ -1065,6 +1080,12 @@ static void play_host_labels(struct json_object *step) {
     write_host(host);
 }
 
+// where the node is, as it says when it connects
+static void play_timezone(struct json_object *step) {
+    rrdhost_update_timezone(trace.node[find_node(member_text(step, "node", NULL))].host, member_text(step, "name", "UTC"),
+                            member_text(step, "short", "UTC"), (int32_t)member_int(step, "offset", 0));
+}
+
 // a virtual node, which counts as online without a connection
 static void play_node(struct json_object *step) {
     if(trace.nodes == _countof(trace.node))
@@ -1202,6 +1223,15 @@ static void play_remove_node(struct json_object *step) {
     forget_what_is_gone();
 }
 
+// as the service thread does it with a node that is offline for long: it keeps nothing but its history
+static void play_archive(struct json_object *step) {
+    RRDHOST *host = trace.node[find_node(member_text(step, "node", NULL))].host;
+    rrd_wrlock();
+    rrdhost_cleanup_data_collection_and_health(host);
+    rrd_wrunlock();
+    forget_what_is_gone();
+}
+
 static void run_sql(const char *sql) {
     char *error = NULL;
     if(sqlite3_exec(db_meta, sql, NULL, NULL, &error) != SQLITE_OK)
@@ -1217,8 +1247,14 @@ static int64_t pages_of_database(void) {
     return pages;
 }
 
-// What the database refuses from now on: "writes", "growth" as on a full disk, or nothing.
+// What the database refuses from now on: "writes", "growth" as on a full disk, or nothing. Or SQL to run in it.
 static void play_database(struct json_object *step) {
+    const char *own = member_text(step, "sql", NULL);
+    if(own) {
+        run_sql(own);
+        return;
+    }
+
     const char *refuses = member_text(step, "refuses", "");
     char sql[100];
     snprintfz(sql, sizeof(sql), "PRAGMA max_page_count = %" PRId64,
@@ -1423,35 +1459,100 @@ static void play_silence(struct json_object *step) {
 // Netdata Cloud
 
 bool health_trace_is_cloud_online(void) {
-    return trace.cloud_online;
+    return __atomic_load_n(&trace.cloud_online, __ATOMIC_ACQUIRE);
+}
+
+static void set_cloud_online(bool is_online) {
+    __atomic_store_n(&trace.cloud_online, is_online, __ATOMIC_RELEASE);
+}
+
+static void crash(void);
+
+// what a step wants for the next message: 0 to take it
+static int error_of_message(void) {
+    if(!trace.at_message.what || strcmp(trace.at_message.what, "refuse") != 0 || trace.at_message.after > 0)
+        return 0;
+
+    if(--trace.at_message.times <= 0)
+        trace.at_message.what = NULL;
+    return trace.at_message.is_too_big ? MQTT_WSS_ERR_MSG_TOO_BIG : MQTT_WSS_ERR_CANT_DO;
 }
 
 int health_trace_to_cloud(const char *name, char *message, size_t size) {
-    if(!trace.cloud_online) {
+    if(!health_trace_is_cloud_online()) {
         freez(message);
-        return 1;
+        return MQTT_WSS_ERR_CONN_DROP;
     }
 
-    out_begin("cloud");
+    int error = error_of_message();
+
+    out_begin(error ? "cloud_refused" : "cloud");
     out_int("now", now_realtime_sec());
     out_text("name", name);
-    out_key("hex");
-    buffer_putc(trace.wb, '"');
-    for(size_t i = 0; i < size; i++)
-        buffer_sprintf(trace.wb, "%02x", (unsigned char)message[i]);
-    buffer_putc(trace.wb, '"');
+    if(error)
+        out_int("error", error);
+    else {
+        out_key("hex");
+        buffer_putc(trace.wb, '"');
+        for(size_t i = 0; i < size; i++)
+            buffer_sprintf(trace.wb, "%02x", (unsigned char)message[i]);
+        buffer_putc(trace.wb, '"');
+    }
     out_end();
     freez(message);
-    return 0;
+
+    if(!error && trace.at_message.what && trace.at_message.after > 0 && --trace.at_message.after == 0) {
+        // the message is out, and the Agent has not noted that yet
+        if(strcmp(trace.at_message.what, "crash") == 0)
+            crash();
+        if(strcmp(trace.at_message.what, "offline") == 0) {
+            set_cloud_online(false);
+            trace.at_message.what = NULL;
+        }
+    }
+    return error;
 }
 
 static void push_to_cloud(void) {
-    if(trace.cloud_online)
+    if(health_trace_is_cloud_online() && !trace.has_threads)
         aclk_push_alert_events_for_all_hosts();
 }
 
+// The ids that Cloud gives to the nodes: that of the first one is another in each run, and a scenario writes FIRST_NODE for it.
+#define CLAIM_ID_OF_AGENT "00000000-0000-4000-9000-000000000000"
+#define FIRST_NODE "ff000000-0000-4000-8000-000000000000"
+
+static void node_id_of(RRDHOST *host, nd_uuid_t id) {
+    uuid_copy(id, host->host_id.uuid);
+    id[0] ^= 0xff;
+}
+
+// the parts of a message of Protocol Buffers; what has its default is left out
+static void put_varint(BUFFER *message, uint64_t n) {
+    for(; n > 127; n >>= 7)
+        buffer_putc(message, (char)(n | 128));
+    buffer_putc(message, (char)n);
+}
+
+static void put_number(BUFFER *message, unsigned field, uint64_t n) {
+    if(!n)
+        return;
+    put_varint(message, field << 3);
+    put_varint(message, n);
+}
+
+static void put_text(BUFFER *message, unsigned field, const char *text) {
+    put_varint(message, field << 3 | 2);
+    put_varint(message, strlen(text));
+    buffer_strcat(message, text);
+}
+
+static void take_from_cloud(const char *name, BUFFER *message) {
+    aclk_handle_new_cloud_msg(name, buffer_tostring(message), buffer_strlen(message), "");
+}
+
 // Cloud asks for each configuration when it sees the first alert that has it: here at once for all that there are
-static void send_configs(const char *node_id) {
+static void ask_for_configs(void) {
     sqlite3_stmt *res = NULL;
     if(sqlite3_prepare_v2(db_meta, "SELECT hash_id FROM alert_hash", -1, &res, NULL) != SQLITE_OK)
         fatal("HEALTH TRACE: cannot read the configurations: %s", sqlite3_errmsg(db_meta));
@@ -1459,9 +1560,91 @@ static void send_configs(const char *node_id) {
     while(sqlite3_step(res) == SQLITE_ROW) {
         char hash[UUID_STR_LEN];
         uuid_unparse_lower(*(const nd_uuid_t *)sqlite3_column_blob(res, 0), hash);
-        aclk_push_alert_config_event(strdupz(node_id), strdupz(hash));
+        CLEAN_BUFFER *message = buffer_create(0, NULL);
+        put_text(message, 1, hash);
+        take_from_cloud("SendAlarmConfiguration", message);
     }
     sqlite3_finalize(res);
+}
+
+// a message of Cloud as it is, with the id of the first node put into it
+static void play_message(struct json_object *step) {
+    CLEAN_BUFFER *message = buffer_create(0, NULL);
+    const char *hex = member_text(step, "hex", "");
+    for(unsigned byte; sscanf(hex, "%2x", &byte) == 1; hex += 2)
+        buffer_putc(message, (char)byte);
+
+    nd_uuid_t node;
+    node_id_of(localhost, node);
+    char id[UUID_STR_LEN], *bytes = (char *)buffer_tostring(message);
+    uuid_unparse_lower(node, id);
+    for(size_t i = 0; i + strlen(id) <= buffer_strlen(message); i++)
+        if(memcmp(&bytes[i], FIRST_NODE, strlen(id)) == 0)
+            memcpy(&bytes[i], id, strlen(id));
+
+    take_from_cloud(member_text(step, "name", ""), message);
+}
+
+// what `netdatacli aclk-state json` says
+static void write_state(void) {
+    CLEAN_CHAR_P *state = aclk_state_json();
+    out_begin("cloud_state");
+    out_text("answer", state);
+    out_end();
+}
+
+void health_trace_pause(void) {
+    if(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE))
+        sleep_usec(USEC_PER_MS / 2);
+}
+
+// events that should have gone on to Cloud, or to the next queue, some seconds ago
+static void write_late(void) {
+    sqlite3_stmt *res = NULL;
+    if(sqlite3_prepare_v2(db_meta, "SELECT COUNT(*) FROM alert_queue WHERE date_scheduled < unixepoch() - 3", -1, &res, NULL) != SQLITE_OK || sqlite3_step(res) != SQLITE_ROW)
+        fatal("HEALTH TRACE: cannot read the queue: %s", sqlite3_errmsg(db_meta));
+
+    out_begin("cloud_late");
+    out_int("now", now_realtime_sec());
+    out_int("events", sqlite3_column_int64(res, 0));
+    out_end();
+    sqlite3_finalize(res);
+}
+
+static void push_again_and_again(void *data __maybe_unused) {
+    while(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE)) {
+        if(health_trace_is_cloud_online())
+            aclk_push_alert_events_for_all_hosts();
+        // a reading moves the test clock a little: not so often that it comes to the next second
+        sleep_usec(USEC_PER_MS / 2);
+    }
+}
+
+#ifdef ENABLE_PROMQL
+static void evaluate_again_and_again(void *data __maybe_unused) {
+    while(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE)) {
+        alert_rules_tick();
+        sleep_usec(USEC_PER_MS);
+    }
+}
+#endif
+
+// The push to Cloud, and the rules of alerts.d, in threads of their own. They do not wait for the test clock, so no two runs are the same.
+static void run_threads(bool run) {
+    if(run == trace.has_threads)
+        return;
+
+    __atomic_store_n(&trace.has_threads, run, __ATOMIC_RELEASE);
+    if(!run) {
+        for(size_t i = 0; i < _countof(trace.thread); i++)
+            nd_thread_join(trace.thread[i]);
+        return;
+    }
+
+    trace.thread[0] = nd_thread_create("PUSH", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, push_again_and_again, NULL);
+#ifdef ENABLE_PROMQL
+    trace.thread[1] = nd_thread_create("RULES", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, evaluate_again_and_again, NULL);
+#endif
 }
 
 // What Cloud does with the Agent, for all nodes. `versions` are those that Cloud has, by node: without them, as the Agent.
@@ -1469,12 +1652,30 @@ static void play_cloud(struct json_object *step) {
     const char *what = member_text(step, "what", "");
     struct json_object *versions = member(step, "versions");
 
-    if(strcmp(what, "know") == 0 && !claim_id_set_str("00000000-0000-4000-9000-000000000000"))
+    if(strcmp(what, "know") == 0 && !claim_id_set_str(CLAIM_ID_OF_AGENT))
         scenario_fatal("cannot claim");
     else if(strcmp(what, "online") == 0)
-        trace.cloud_online = true;
-    else if(strcmp(what, "offline") == 0)
-        trace.cloud_online = false;
+        set_cloud_online(true);
+    else if(strcmp(what, "offline") == 0 && !member(step, "after"))
+        set_cloud_online(false);
+    else if(strcmp(what, "offline") == 0 || strcmp(what, "refuse") == 0 || strcmp(what, "crash") == 0) {
+        trace.at_message.what = *what == 'o' ? "offline" : *what == 'r' ? "refuse" : "crash";
+        trace.at_message.after = member_int(step, "after", 0);
+        trace.at_message.times = member_int(step, "times", 1);
+        trace.at_message.is_too_big = member_int(step, "too_big", 0);
+        if(!trace.at_message.after && trace.at_message.times <= 0)
+            trace.at_message.what = NULL;
+    }
+    else if(strcmp(what, "configs") == 0)
+        ask_for_configs();
+    else if(strcmp(what, "message") == 0)
+        play_message(step);
+    else if(strcmp(what, "state") == 0)
+        write_state();
+    else if(strcmp(what, "late") == 0)
+        write_late();
+    else if(strcmp(what, "threads") == 0)
+        run_threads(member_int(step, "on", 1));
 
     for(size_t i = 0; i < trace.nodes; i++) {
         RRDHOST *host = trace.node[i].host;
@@ -1482,13 +1683,13 @@ static void play_cloud(struct json_object *step) {
             continue;
 
         nd_uuid_t node;
-        uuid_copy(node, host->host_id.uuid);
-        node[0] ^= 0xff;
+        node_id_of(host, node);
         char node_id[UUID_STR_LEN];
         uuid_unparse_lower(node, node_id);
-        char *claim_id = "00000000-0000-4000-9000-000000000000";
         uint64_t own = calculate_node_alert_version(host);
         uint64_t asked = versions ? json_object_get_uint64(json_object_array_get_idx(versions, i)) : own;
+        CLEAN_BUFFER *message = buffer_create(0, NULL);
+        put_text(message, 1, node_id);
 
         if(strcmp(what, "know") == 0) {
             create_aclk_config(host, &host->host_id.uuid, &node);
@@ -1498,12 +1699,20 @@ static void play_cloud(struct json_object *step) {
             out_text("id", node_id);
             out_end();
         }
-        else if(strcmp(what, "stream") == 0)
-            aclk_start_alert_streaming(node_id, asked);
-        else if(strcmp(what, "check") == 0)
-            aclk_alert_version_check(node_id, claim_id, asked);
-        else if(strcmp(what, "configs") == 0)
-            send_configs(node_id);
+        else if(strcmp(what, "stream") == 0) {
+            put_number(message, 5, asked);
+            take_from_cloud("StartAlarmStreaming", message);
+        }
+        else if(strcmp(what, "check") == 0) {
+            put_text(message, 2, CLAIM_ID_OF_AGENT);
+            put_number(message, 3, asked);
+            take_from_cloud("SendAlarmCheckpoint", message);
+        }
+        else if(strcmp(what, "snapshot") == 0) {
+            put_text(message, 2, CLAIM_ID_OF_AGENT);
+            put_text(message, 5, CLAIM_ID_OF_AGENT);
+            take_from_cloud("SendAlarmSnapshot", message);
+        }
         else if(strcmp(what, "version") == 0) {
             out_begin("cloud_version");
             out_int("now", now_realtime_sec());
@@ -1731,6 +1940,14 @@ static bool copy_database(bool save) {
     return ok;
 }
 
+// the Agent ends without a word; what follows is for the run after it
+static void crash(void) {
+    if(trace.save)
+        copy_database(true);
+    fclose(trace.trace);
+    _exit(0);
+}
+
 static void set_real(bool is_real) {
     if(is_real == trace.is_real)
         return;
@@ -1803,6 +2020,12 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "remove_node") == 0)
         play_remove_node(step);
 
+    else if(strcmp(what, "archive") == 0)
+        play_archive(step);
+
+    else if(strcmp(what, "timezone") == 0)
+        play_timezone(step);
+
     else if(strcmp(what, "metasync") == 0)
         play_metasync();
 
@@ -1847,13 +2070,8 @@ static void play_step(struct json_object *step) {
         // each reading moves the test clock on, and this one never goes back
         set_clock(trace.realtime_ut + (usec_t)member_int(step, "seconds", 0) * USEC_PER_SEC, now_monotonic_usec());
 
-    else if(strcmp(what, "crash") == 0) {
-        // the Agent ends without a word; what follows is for the run after it
-        if(trace.save)
-            copy_database(true);
-        fclose(trace.trace);
-        _exit(0);
-    }
+    else if(strcmp(what, "crash") == 0)
+        crash();
     else if(strcmp(what, "stop") == 0)
         play_stop(step);
 
@@ -1908,6 +2126,9 @@ static void collect(struct trace_chart *tc, struct json_object *values, time_t n
 static void play_second(void) {
     if(trace.is_real)
         sleep_usec(USEC_PER_SEC);
+    else if(trace.has_threads)
+        // they do some rounds in each second
+        sleep_usec(2 * USEC_PER_MS);
     set_clock(trace.realtime_ut + USEC_PER_SEC, trace.is_real ? now_monotonic_usec() : trace.monotonic_ut + USEC_PER_SEC);
     time_t now = (time_t)(trace.realtime_ut / USEC_PER_SEC);
 
@@ -1927,7 +2148,8 @@ static void play_second(void) {
 
 #ifdef ENABLE_PROMQL
     ask_promql();
-    alert_rules_tick();
+    if(!trace.has_threads)
+        alert_rules_tick();
 #endif
     push_to_cloud();
 
@@ -2090,6 +2312,8 @@ int health_trace_run(void) {
     netdata_ready_store(true);
 
     trace.wb = buffer_create(0, NULL);
+    netdata_mutex_init(&trace.writing);
+    aclk_init_rx_msg_handlers();
     trace.node[trace.nodes++].host = localhost;
     health_trace_enabled = true;
 
@@ -2141,6 +2365,7 @@ int health_trace_run(void) {
         alert_rules_pause();
 
     health_main(NULL);
+    run_threads(false);
     alert_rules_stop();
     nd_thread_join(trace.stop);
     if(trace.has_metasync)

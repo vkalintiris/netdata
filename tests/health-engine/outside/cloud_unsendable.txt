@@ -1,0 +1,4 @@
+11 AlarmLogEntry ["one", "test.a", 1, 5] 95dc640c5308
+3592 AlarmLogEntry ["one", "test.a", 5, 6] e298cdcd299d
+{"r":"cloud_version","now":1700003650,"id":"id1","version":1700003591}
+rest bf4f8d7e7dfca1848667ad4c3953b54e62c7e663a6225bd7942df335497681ff
