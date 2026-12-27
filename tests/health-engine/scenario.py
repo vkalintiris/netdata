@@ -4,7 +4,9 @@
 import itertools
 import json
 import re
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 STOCK_ALERTS = Path(__file__).resolve().parents[2] / "src/health/health.d"
@@ -19,11 +21,27 @@ NETDATA_CONF = """
 """
 
 
-def play(agent, root, steps, alerts, conf="", engine="rust", rules=None):
+def run(command, killed_when, **more):
+    """Runs a program to its end, or until it is to be killed. Returns its status."""
+    with subprocess.Popen(command, **more) as process:
+        try:
+            while killed_when and process.poll() is None:
+                if killed_when():
+                    process.kill()
+                    break
+                time.sleep(0.001)
+            return process.wait(timeout=600)
+        except BaseException:
+            process.kill()
+            raise
+
+
+def play(agent, root, steps, alerts, conf="", engine="rust", rules=None, killed_when=None):
     """Returns the path of the trace. engine: "rust", or "c" for an Agent that has it. steps: the lines of a scenario.
     alerts: file name -> text of an alert file. rules: the same for the files of alerts.d.
 
-    conf is added to the netdata.conf of the run.
+    conf is added to the netdata.conf of the run. killed_when: a function that is asked again and again, and says when to kill the Agent; then the end of
+    the trace is missing.
     """
     for name in ("etc", "lib", "cache", "log", "run", "health.d", "alerts.d"):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -39,11 +57,13 @@ def play(agent, root, steps, alerts, conf="", engine="rust", rules=None):
             out.write((step if isinstance(step, str) else json.dumps(step, ensure_ascii=False)).rstrip("\n") + "\n")
 
     with open(root / "agent.log", "w") as log:
-        done = subprocess.run([agent, "-c", root / "etc/netdata.conf", "-W", f"health-trace={root}"],
-                              stdout=log, stderr=log, timeout=600, cwd=root, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"})
+        status = run([agent, "-c", root / "etc/netdata.conf", "-W", f"health-trace={root}"], killed_when,
+                     stdout=log, stderr=log, cwd=root, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"})
     lines = open(root / "agent.log", errors="replace").readlines()
-    if done.returncode != 0:
-        raise RuntimeError(f"the driver ended with status {done.returncode}\n{''.join(lines[-20:])}")
+    if killed_when and status == -signal.SIGKILL:
+        return root / "trace.jsonl"
+    if status != 0:
+        raise RuntimeError(f"the driver ended with status {status}\n{''.join(lines[-20:])}")
     if f"alert engine: {engine}\n" not in lines:
         raise RuntimeError(f"the driver did not use the {engine} engine; does {agent} have it?")
     trace = root / "trace.jsonl"

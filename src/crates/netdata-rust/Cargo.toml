@@ -13,7 +13,7 @@ workspace = true
 # The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
 agent-tests = ["netdata-health/agent-tests", "netdata-promql?/agent-tests"]
 # The PromQL API, and the alerts of alerts.d, whose rules are PromQL queries. Needs an Agent with DBengine.
-promql = ["dep:netdata-alerts", "dep:netdata-promql"]
+promql = ["dep:netdata-alerts", "dep:netdata-promql", "netdata-health/promql"]
 
 [dependencies]
 netdata-alerts = { workspace = true, optional = true }

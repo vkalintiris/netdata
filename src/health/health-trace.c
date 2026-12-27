@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "health_internals.h"
-#include "health-alert-entry.h"
 #include "health-configuration.h"
 #include "health-trace.h"
 
@@ -12,6 +11,8 @@
 #include "database/sqlite/sqlite_aclk.h"
 #include "database/sqlite/sqlite_aclk_alert.h"
 #include "nrpc/nrpc.h"
+#include "streaming/stream-control.h"
+#include "streaming/stream-receiver-internals.h"
 #include "web/api/web_api.h"
 #include "web/api/v1/api_v1_calls.h"
 #include "web/api/web_api_v1.h"
@@ -33,6 +34,8 @@ struct trace_dimension {
 
 struct trace_chart {
     RRDSET *st;                     // NULL after it was freed
+    char *id;
+    size_t node;
     char *context;                  // the last record of its context, kept at the first chart of it
     bool written;                   // the data below has been written once
 
@@ -70,7 +73,9 @@ struct trace_alert {
 #define FIRST_ID 1000000000U
 
 struct trace_node {
-    RRDHOST *host;
+    RRDHOST *host;                  // NULL after it was freed
+    char *name;
+    struct receiver_state *receiver; // of a child that is connected
     struct health_alert_status_counts counts;
     size_t alerts;
     struct trace_alert *alert;
@@ -95,6 +100,7 @@ static struct {
 
     struct json_object *promql;     // the last such step, or NULL
     struct json_object *free_when_told; // the same
+    struct json_object *when_told;  // the same
 
     size_t charts;
     struct trace_chart *chart;
@@ -108,6 +114,8 @@ static struct {
     struct trace_node node[4];      // the first one is localhost
 
     bool save;                      // the database at the end of the run
+    bool has_metasync;              // the metadata thread runs
+    bool decides_scans;             // it saves only when a step says so
     bool cloud_online;
 } trace;
 
@@ -649,104 +657,127 @@ void health_trace_expression(RRDCALC *rc, const char *part, NETDATA_DOUBLE value
     out_end();
 }
 
-void health_trace_entry(ALARM_ENTRY *ae) {
+static void out_string(const char *key, netdata_health_bytes_t text) {
+    CLEAN_STRING *string = health_string_of(text);
+    out_text(key, string2str(string));
+}
+
+static void out_value(const char *key, NETDATA_DOUBLE value, netdata_health_bytes_t units) {
+    CLEAN_STRING *string = health_string_of(units);
+    char text[HEALTH_VALUE_SIZE];
+    out_text(key, format_value_and_unit(text, sizeof(text) - 1, value, string2str(string), -1));
+}
+
+void health_trace_entry(const netdata_health_entry_t *entry) {
     out_begin("entry");
-    out_int("e", entry_number(ae->unique_id));
-    out_int("a", alert_number(ae->alarm_id));
-    out_int("event", ae->alarm_event_id);
-    if(ae->old_status == RRDCALC_STATUS_REMOVED) {
+    out_int("e", entry_number(entry->number));
+    out_int("a", alert_number(entry->alert));
+    out_int("event", entry->event);
+    if(entry->old_status == RRDCALC_STATUS_REMOVED) {
+        nd_uuid_t uuid;
+        memcpy(uuid, entry->hash, sizeof(uuid));
         char hash[UUID_STR_LEN];
-        uuid_unparse_lower(ae->config_hash_id, hash);
-        out_text("name", ae_name(ae));
-        out_text("chart", ae_chart_id(ae));
+        uuid_unparse_lower(uuid, hash);
+        out_string("name", entry->name);
+        out_string("chart", entry->chart);
         out_text("hash", hash);
     }
-    out_int("when", ae->when);
-    out_text("from", rrdcalc_status2string(ae->old_status));
-    out_text("to", rrdcalc_status2string(ae->new_status));
-    out_double("old", ae->old_value);
-    out_double("new", ae->new_value);
-    out_text("old_text", ae_old_value_string(ae));
-    out_text("new_text", ae_new_value_string(ae));
-    out_int("delay", ae->delay);
-    out_int("delay_until", ae->delay_up_to_timestamp);
-    out_int("duration", ae->duration);
-    out_int("raised_for", ae->non_clear_duration);
-    if(ae->updates_id)
-        out_int("replaces", entry_number(ae->updates_id));
-    out_int("flags", ae->flags);
+    out_int("when", entry->when);
+    out_text("from", rrdcalc_status2string(entry->old_status));
+    out_text("to", rrdcalc_status2string(entry->status));
+    out_double("old", entry->old_value);
+    out_double("new", entry->value);
+    out_value("old_text", entry->old_value, entry->units);
+    out_value("new_text", entry->value, entry->units);
+    out_int("delay", entry->delay);
+    out_int("delay_until", entry->due);
+    out_int("duration", entry->duration);
+    out_int("raised_for", entry->raised_for);
+    if(entry->replaces)
+        out_int("replaces", entry_number(entry->replaces));
+    out_int("flags", entry->flags);
+    out_end();
+}
+
+static void write_loaded_entry(void *context __maybe_unused, const netdata_health_entry_t *entry) {
+    out_begin("loaded");
+    out_int("e", entry_number(entry->number));
+    out_int("a", alert_number(entry->alert));
+    out_int("event", entry->event);
+    out_string("name", entry->name);
+    out_string("chart", entry->chart);
+    out_int("when", entry->when);
+    out_text("from", rrdcalc_status2string(entry->old_status));
+    out_text("to", rrdcalc_status2string(entry->status));
+    out_int("delay_until", entry->due);
+    out_int("sent", entry->sent_at);
+    out_int("last_repeat", entry->last_repeat);
+    out_int("flags", entry->flags);
     out_end();
 }
 
 // the engine begins with the host: the log that it starts with, newest first
 void health_trace_loaded(RRDHOST *host) {
     size_t node = node_number(host);
-    uint32_t first = FIRST_ID + node * NUMBERS_PER_NODE;
     // after a restart it goes on where its log ends
-    if(host->health_log.next_alarm_id - first >= NUMBERS_PER_NODE)
-        host->health_log.next_alarm_id = first;
-    if(host->health_log.next_log_id - first >= NUMBERS_PER_NODE)
-        host->health_log.next_log_id = first;
+    netdata_health_test_set_numbers(host->health_engine, FIRST_ID + node * NUMBERS_PER_NODE, NUMBERS_PER_NODE);
 
     out_begin("begin");
     out_node(node);
     out_end();
-    for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next) {
-        out_begin("loaded");
-        out_int("e", entry_number(ae->unique_id));
-        out_int("a", alert_number(ae->alarm_id));
-        out_int("event", ae->alarm_event_id);
-        out_text("name", ae_name(ae));
-        out_text("chart", ae_chart_id(ae));
-        out_int("when", ae->when);
-        out_text("from", rrdcalc_status2string(ae->old_status));
-        out_text("to", rrdcalc_status2string(ae->new_status));
-        out_int("delay_until", ae->delay_up_to_timestamp);
-        out_int("sent", ae->exec_run_timestamp);
-        out_int("last_repeat", ae->last_repeat);
-        out_int("flags", ae->flags);
-        out_end();
-    }
+    netdata_health_test_log(host->health_engine, write_loaded_entry, NULL);
 }
 
-void health_trace_last_notified(ALARM_ENTRY *ae, int found, RRDCALC_STATUS status) {
+void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, RRDCALC_STATUS status) {
     out_begin("last_notified");
-    out_int("e", entry_number(ae->unique_id));
-    if(found == 1)
+    out_int("e", entry_number(entry));
+    if(is_found)
         out_text("status", rrdcalc_status2string(status));
-    else if(found < 0)
+    else if(has_failed)
         out_int("failed", 1);
     out_end();
 }
 
-void health_trace_notification(ALARM_ENTRY *ae, const char *outcome) {
+void health_trace_notification(uint32_t entry, const char *outcome) {
     out_begin("notify");
-    out_int("e", entry_number(ae->unique_id));
+    out_int("e", entry_number(entry));
     out_text("outcome", outcome);
     out_end();
 }
 
 static const char *member_text(struct json_object *step, const char *key, const char *fallback);
+static struct json_object *member(struct json_object *step, const char *key);
 static void play_free(struct json_object *step);
+static void play_step(struct json_object *step);
+static void write_saved_entries(void);
 
-void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipient, const char *summary,
-                          const struct health_notification *n) {
+void health_trace_message(const netdata_health_entry_t *entry, const char *exec, const char *recipient, const char *summary,
+                          const netdata_health_message_t *message) {
     out_begin("message");
-    out_int("e", entry_number(ae->unique_id));
+    out_int("e", entry_number(entry->number));
     out_text("exec", exec);
     out_text("to", recipient);
     out_text("summary", summary);
-    out_text("info", ae_info(ae));
-    out_text("expression", n->expression);
-    out_text("error", n->error);
-    out_int("raised_for", n->raised_for);
-    out_int("warning_count", (int64_t)n->warnings);
-    out_int("critical_count", (int64_t)n->criticals);
-    out_text("warnings", n->other_warnings);
-    out_text("criticals", n->other_criticals);
+    out_string("info", entry->info);
+    out_text("expression", message->expression);
+    out_text("error", message->log);
+    out_int("raised_for", message->raised_for);
+    out_int("warning_count", (int64_t)message->warning_count);
+    out_int("critical_count", (int64_t)message->critical_count);
+    out_text("warnings", message->warnings);
+    out_text("criticals", message->criticals);
     out_end();
 
-    if(trace.free_when_told && strcmp(ae_name(ae), member_text(trace.free_when_told, "alert", "")) == 0) {
+    CLEAN_STRING *name = health_string_of(entry->name);
+    if(trace.when_told && strcmp(string2str(name), member_text(trace.when_told, "alert", "")) == 0) {
+        struct json_object *told = trace.when_told, *steps = member(told, "steps");
+        trace.when_told = NULL;
+        for(size_t i = 0; steps && i < json_object_array_length(steps); i++)
+            play_step(json_object_array_get_idx(steps, i));
+        json_object_put(told);
+    }
+
+    if(trace.free_when_told && strcmp(string2str(name), member_text(trace.free_when_told, "alert", "")) == 0) {
         struct json_object *step = trace.free_when_told;
         trace.free_when_told = NULL;
         play_free(step);
@@ -754,19 +785,29 @@ void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipie
     }
 }
 
+struct wanted_transition {
+    const RRDCALC_RUNTIME_SNAPSHOT *seen;
+    int64_t number;
+};
+
+static void find_transition(void *context, const netdata_health_entry_t *entry) {
+    struct wanted_transition *wanted = context;
+    if(wanted->number < 0 && entry->global_id == wanted->seen->global_id &&
+       memcmp(entry->transition, wanted->seen->last_transition_id, sizeof(entry->transition)) == 0)
+        wanted->number = entry_number(entry->number);
+}
+
 // The entry of the log with the transition that the readers of an alert are told about, -1 for none.
 static int64_t published_transition(RRDHOST *host, const RRDCALC_RUNTIME_SNAPSHOT *seen) {
-    int64_t number = -1;
-    rw_spinlock_read_lock(&host->health_log.spinlock);
-    for(ALARM_ENTRY *ae = host->health_log.alarms; ae && number < 0; ae = ae->next)
-        if(ae->global_id == seen->global_id && uuid_eq(ae->transition_id, seen->last_transition_id))
-            number = entry_number(ae->unique_id);
-    rw_spinlock_read_unlock(&host->health_log.spinlock);
-    return number;
+    struct wanted_transition wanted = { .seen = seen, .number = -1 };
+    netdata_health_test_log(host->health_engine, find_transition, &wanted);
+    return wanted.number;
 }
 
 static void write_changed_states_of(size_t node) {
     struct trace_node *tn = &trace.node[node];
+    if(!tn->host)
+        return;
 
     RRDCALC *rc;
     foreach_rrdcalc_in_rrdhost_read(tn->host, rc) {
@@ -970,7 +1011,7 @@ static void set_clock(usec_t realtime_ut, usec_t monotonic_ut) {
 
 static size_t find_node(const char *name) {
     for(size_t i = 0; i < trace.nodes; i++)
-        if(!name || strcmp(rrdhost_hostname(trace.node[i].host), name) == 0)
+        if(trace.node[i].host && (!name || strcmp(rrdhost_hostname(trace.node[i].host), name) == 0))
             return i;
 
     scenario_fatal("unknown node '%s'", name);
@@ -1036,9 +1077,178 @@ static void play_node(struct json_object *step) {
     object_state_activate_if_not_activated(&host->state_id);
     rrdhost_flag_set(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
 
-    trace.node[trace.nodes++].host = host;
+    trace.node[trace.nodes++] = (struct trace_node){ .host = host, .name = strdupz(name) };
     rrdhost_pin_release(host);
     play_host_labels(step);
+}
+
+// A child connects, for the first time or again: what its receiver does before the first line, with what stream.conf says about it.
+static void play_connect(struct json_object *step) {
+    const char *name = member_text(step, "node", "");
+    size_t node = 0;
+    while(node < trace.nodes && (!trace.node[node].name || strcmp(trace.node[node].name, name) != 0))
+        node++;
+    if(node == _countof(trace.node))
+        scenario_fatal("too many nodes");
+    if(trace.node[node].receiver)
+        scenario_fatal("'%s' is connected", name);
+
+    char guid[UUID_STR_LEN];
+    snprintfz(guid, sizeof(guid), "00000000-0000-4000-8000-%012zu", node);
+    stream_conf_load();
+    struct receiver_state *rpt = callocz(1, sizeof(*rpt));
+    rpt->sock.fd = -1;
+    rpt->hostname = rpt->machine_guid = rpt->remote_ip = rpt->remote_port = "";
+    rpt->config.update_every = 1;
+    stream_conf_receiver_config(rpt, &rpt->config, "health-trace", guid);
+
+    struct rrdhost_system_info *info = rrdhost_system_info_create();
+    RRDHOST *host = rrdhost_find_or_create(
+        name, name, guid, "linux", "UTC", "UTC", 0, "netdata", "v1", 1, rpt->config.history, RRD_DB_MODE_RAM,
+        rpt->config.health.enabled != CONFIG_BOOLEAN_NO, false, NULL, NULL, NULL, false, 0, 0, info, false);
+    rrdhost_system_info_free(info);
+    if(!host || rrdhost_set_receiver(host, rpt) != RRDHOST_SET_RECEIVER_OK)
+        scenario_fatal("'%s' cannot connect", name);
+    rrdhost_pin_release(host);
+
+    if(node == trace.nodes) {
+        trace.nodes++;
+        trace.node[node].name = strdupz(name);
+    }
+    trace.node[node].host = host;
+    trace.node[node].receiver = rpt;
+    play_host_labels(step);
+}
+
+// the connection ends: that of a child, or as it were that of the first node, which stays online
+static void play_disconnect(struct json_object *step) {
+    const char *name = member_text(step, "node", NULL);
+    if(name) {
+        struct trace_node *tn = &trace.node[find_node(name)];
+        if(!tn->receiver)
+            scenario_fatal("'%s' is not connected", name);
+        rrdhost_clear_receiver(tn->receiver, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP);
+        freez(tn->receiver);
+        tn->receiver = NULL;
+    }
+    else
+        rrdcalc_child_disconnected(localhost);
+
+    out_begin("disconnected");
+    if(name)
+        out_text("node", name);
+    out_int("now", now_realtime_sec());
+    out_end();
+}
+
+static void forget_chart(struct trace_chart *tc) {
+    freez(tc->id);
+    freez(tc->dimension);
+    freez(tc->context);
+    freez(tc->alerts);
+    *tc = (struct trace_chart){ 0 };
+}
+
+// Nodes and charts that others freed meanwhile, as the metadata thread does it with those that are away for long.
+static void forget_what_is_gone(void) {
+    for(size_t node = 0; node < trace.nodes; node++) {
+        char guid[UUID_STR_LEN];
+        snprintfz(guid, sizeof(guid), "00000000-0000-4000-8000-%012zu", node);
+        struct trace_node *tn = &trace.node[node];
+        if(node && tn->host && rrdhost_find_by_guid(guid) != tn->host) {
+            tn->host = NULL;
+            tn->alerts = 0;
+            freez(tn->alert);
+            tn->alert = NULL;
+            out_begin("gone_node");
+            out_text("node", tn->name);
+            out_end();
+        }
+    }
+
+    for(size_t c = 0; c < trace.charts; c++) {
+        struct trace_chart *tc = &trace.chart[c];
+        RRDHOST *host = trace.node[tc->node].host;
+        if(tc->st && (!host || rrdset_find(host, tc->id, true) != tc->st))
+            forget_chart(tc);
+    }
+}
+
+// the metadata thread saves what waits
+static void play_metasync(void) {
+    if(!trace.has_metasync)
+        scenario_fatal("this run has no metadata thread");
+
+    out_begin("metasync");
+    out_int("now", now_realtime_sec());
+    out_end();
+    metadata_scan_for_scenario();
+    forget_what_is_gone();
+}
+
+// as "netdatacli remove-stale-node" does it with a node that is offline
+static void play_remove_node(struct json_object *step) {
+    RRDHOST *host = trace.node[find_node(member_text(step, "node", NULL))].host;
+    if(!rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock))
+        scenario_fatal("the node is in use");
+    rrdhost_free___consume_metadata_lifetime_writelock(host);
+    forget_what_is_gone();
+}
+
+static void run_sql(const char *sql) {
+    char *error = NULL;
+    if(sqlite3_exec(db_meta, sql, NULL, NULL, &error) != SQLITE_OK)
+        scenario_fatal("%s: %s", sql, error);
+}
+
+static int64_t pages_of_database(void) {
+    sqlite3_stmt *res = NULL;
+    if(sqlite3_prepare_v2(db_meta, "PRAGMA page_count", -1, &res, NULL) != SQLITE_OK || sqlite3_step(res) != SQLITE_ROW)
+        fatal("HEALTH TRACE: cannot read the size of the database: %s", sqlite3_errmsg(db_meta));
+    int64_t pages = sqlite3_column_int64(res, 0);
+    sqlite3_finalize(res);
+    return pages;
+}
+
+// What the database refuses from now on: "writes", "growth" as on a full disk, or nothing.
+static void play_database(struct json_object *step) {
+    const char *refuses = member_text(step, "refuses", "");
+    char sql[100];
+    snprintfz(sql, sizeof(sql), "PRAGMA max_page_count = %" PRId64,
+              strcmp(refuses, "growth") == 0 ? pages_of_database() : (int64_t)INT32_MAX - 1);
+    run_sql(sql);
+    run_sql(strcmp(refuses, "writes") == 0 ? "PRAGMA query_only = 1" : "PRAGMA query_only = 0");
+}
+
+static void write_entry_in_memory(void *context __maybe_unused, const netdata_health_entry_t *entry) {
+    out_begin("in_memory");
+    out_int("e", entry_number(entry->number));
+    out_int("a", alert_number(entry->alert));
+    out_text("status", rrdcalc_status2string(entry->status));
+    out_int("when", entry->when);
+    if(entry->replaced_by)
+        out_int("replaced_by", entry_number(entry->replaced_by));
+    out_int("flags", entry->flags);
+    out_end();
+}
+
+// the entries that are in memory, newest first, and the rows of the tables
+static void play_log(void) {
+    out_begin("log");
+    out_int("now", now_realtime_sec());
+    out_end();
+
+    for(size_t node = 0; node < trace.nodes; node++) {
+        RRDHOST *host = trace.node[node].host;
+        if(!host)
+            continue;
+
+        netdata_health_test_log(host->health_engine, write_entry_in_memory, NULL);
+    }
+
+    write_saved_entries();
+    out_begin("log_ends");
+    out_end();
 }
 
 static void play_chart(struct json_object *step) {
@@ -1062,7 +1272,7 @@ static void play_chart(struct json_object *step) {
     if(c < 0) {
         c = (int64_t)trace.charts++;
         trace.chart = reallocz(trace.chart, trace.charts * sizeof(*trace.chart));
-        trace.chart[c] = (struct trace_chart){ .st = st };
+        trace.chart[c] = (struct trace_chart){ .st = st, .id = strdupz(rrdset_id(st)), .node = node_number(st->rrdhost) };
 
         struct json_object *dims = member(step, "dims");
         size_t used = dims ? json_object_array_length(dims) : 0;
@@ -1097,10 +1307,7 @@ static void play_free(struct json_object *step) {
     rrdset_free(tc->st);
     dictionary_garbage_collect(host->rrdset_root_index_name);
     dictionary_garbage_collect(host->rrdset_root_index);
-    freez(tc->dimension);
-    freez(tc->context);
-    freez(tc->alerts);
-    *tc = (struct trace_chart){ 0 };
+    forget_chart(tc);
 
     out_begin("freed");
     out_int("c", (int64_t)c);
@@ -1244,6 +1451,9 @@ static void play_cloud(struct json_object *step) {
 
     for(size_t i = 0; i < trace.nodes; i++) {
         RRDHOST *host = trace.node[i].host;
+        if(!host)
+            continue;
+
         nd_uuid_t node;
         uuid_copy(node, host->host_id.uuid);
         node[0] ^= 0xff;
@@ -1482,12 +1692,36 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "switch") == 0)
         play_switch(step);
 
-    else if(strcmp(what, "disconnect") == 0) {
-        rrdcalc_child_disconnected(localhost);
-        out_begin("disconnected");
-        out_int("now", now_realtime_sec());
-        out_end();
+    else if(strcmp(what, "connect") == 0)
+        play_connect(step);
+
+    else if(strcmp(what, "disconnect") == 0)
+        play_disconnect(step);
+
+    else if(strcmp(what, "remove_node") == 0)
+        play_remove_node(step);
+
+    else if(strcmp(what, "metasync") == 0)
+        play_metasync();
+
+    else if(strcmp(what, "database") == 0)
+        play_database(step);
+
+    else if(strcmp(what, "log") == 0)
+        play_log();
+
+    // other work of the Agent makes health wait
+    else if(strcmp(what, "busy") == 0) {
+        if(json_object_get_boolean(member(step, "on")))
+            stream_control_backfill_query_started();
+        else
+            stream_control_backfill_query_finished();
     }
+
+    // steps while the message of an alert is sent
+    else if(strcmp(what, "when_told") == 0)
+        trace.when_told = json_object_get(step);
+
     else if(strcmp(what, "file") == 0)
         play_file(step);
 
@@ -1569,7 +1803,8 @@ static void play_second(void) {
 
     // a thread of the Agent does this every second; without it the host never counts as online, and health skips it
     for(size_t i = 0; i < trace.nodes; i++)
-        rrdcontext_post_process_queued_contexts(trace.node[i].host);
+        if(trace.node[i].host)
+            rrdcontext_post_process_queued_contexts(trace.node[i].host);
 
 #ifdef ENABLE_PROMQL
     ask_promql();
@@ -1582,6 +1817,14 @@ static void play_second(void) {
         json_object_put(trace.run);
         trace.run = NULL;
     }
+}
+
+bool health_trace_has_metasync(void) {
+    return trace.has_metasync;
+}
+
+bool health_trace_decides_scans(void) {
+    return trace.decides_scans;
 }
 
 bool health_trace_wait(time_t next_run) {
@@ -1684,13 +1927,15 @@ static void play_exit(void) {
     exit_initiated_set(EXIT_REASON_API_QUIT);
     for(size_t node = 0; node < trace.nodes; node++) {
         RRDHOST *host = trace.node[node].host;
-        for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next)
-            if(__atomic_load_n(&ae->pending_save_count, __ATOMIC_RELAXED))
-                fatal("HEALTH TRACE: entry %" PRIu32 " of '%s' is still held", entry_number(ae->unique_id), ae_name(ae));
+        if(!host || !host->rrdcalc_root_index)
+            continue;
 
         rrdcalc_rrdhost_index_destroy(host);
         rrdcalc_rrdhost_index_init(host);
     }
+
+    if(netdata_health_log_memory())
+        fatal("HEALTH TRACE: %zu bytes of the log are still held", netdata_health_log_memory());
 }
 
 int health_trace_run(void) {
@@ -1723,17 +1968,40 @@ int health_trace_run(void) {
 
     play_host_labels(trace.start);
     trace.save = member_int(trace.start, "save", 0);
+    bool is_file = member_int(trace.start, "file", 0);
+    const char *metasync = member_text(trace.start, "metasync", NULL);
+    trace.has_metasync = metasync != NULL;
+    trace.decides_scans = metasync && strcmp(metasync, "steps") == 0;
     bool restart = member_int(trace.start, "restart", 0);
     bool pause = member_int(trace.start, "pause", 0);
     json_object_put(trace.start);
+
+    if(is_file) {
+        // what the Agent opens; it stays from run to run
+        sqlite3_close_v2(db_meta);
+        if(sql_init_meta_database(DB_CHECK_NONE, 0) != 0) {
+            fprintf(stderr, "cannot open the database in %s\n", netdata_configured_cache_dir);
+            return 1;
+        }
+        // it was stored in the database that is closed now
+        store_host_info_and_metadata(localhost);
+    }
 
     if(sqlite3_create_function(db_meta, "unixepoch", 0, SQLITE_UTF8, NULL, sql_unixepoch, NULL, NULL) != SQLITE_OK) {
         fprintf(stderr, "cannot set the clock of SQLite\n");
         return 1;
     }
 
-    if(restart && !copy_database(false))
+    if(restart && !is_file && !copy_database(false))
         return 1;
+
+    if(trace.has_metasync) {
+#ifdef ENABLE_DBENGINE
+        // nobody started it, and the thread would ask it whether a deleted dimension has data
+        dbengine_enabled = false;
+#endif
+        metadata_sync_init();
+    }
 
     health_plugin_init();
     // for the tests; not in the trace, which is the same as that of the C engine
@@ -1746,6 +2014,8 @@ int health_trace_run(void) {
 
     health_main(NULL);
     alert_rules_stop();
+    if(trace.has_metasync)
+        metadata_sync_shutdown();
 
     write_saved_entries();
     play_exit();

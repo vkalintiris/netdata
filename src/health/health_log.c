@@ -1,115 +1,77 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "health.h"
+// What the log of the alert engine in Rust (src/crates/netdata-health/src/log.rs) needs of the Agent: its logs, its database,
+// and the queue for Netdata Cloud. The contract of each function is in src/crates/netdata-health/src/interface.rs.
+
 #include "health_internals.h"
-#include "health-alert-entry.h"
 #include "health-trace.h"
+#include "database/sqlite/sqlite_functions.h"
+#include "database/sqlite/sqlite_health.h"
+#include "database/sqlite/sqlite_metadata.h"
 
-// ----------------------------------------------------------------------------
-// ARAL memory management for ALARM_ENTRY structures
-
-static struct {
-    ARAL *ar;
-} health_alarm_entry_globals = {
-    .ar = NULL,
-};
-
-void health_alarm_entry_aral_init(void) {
-    health_alarm_entry_globals.ar = aral_create(
-            "health-alarm-entry",
-            sizeof(ALARM_ENTRY),
-            0,
-            0,
-            NULL,
-            NULL, NULL, false, false, true
-    );
-
-    pulse_aral_register(health_alarm_entry_globals.ar, "health_log");
-}
-
-struct aral_statistics *health_alarm_entry_aral_stats(void) {
-    return aral_get_statistics(health_alarm_entry_globals.ar);
-}
-
-ALARM_ENTRY *health_alarm_entry_create(void) {
-    ALARM_ENTRY *ae = aral_mallocz(health_alarm_entry_globals.ar);
-    memset(ae, 0, sizeof(ALARM_ENTRY));
-    return ae;
-}
-
-void health_alarm_entry_destroy(ALARM_ENTRY *ae) {
-    aral_freez(health_alarm_entry_globals.ar, ae);
-}
-
-// ----------------------------------------------------------------------------
 extern __thread bool is_health_thread;
 
-static inline void health_alarm_entry_assign_unique_id_unsafe(RRDHOST *host, ALARM_ENTRY *ae) {
-    if(unlikely(!ae->unique_id))
-        ae->unique_id = host->health_log.next_log_id++;
+int64_t nd_health_clock(void) {
+    return now_realtime_sec();
 }
 
-void health_alarm_entry_assign_unique_id(RRDHOST *host, ALARM_ENTRY *ae) {
-    if(!host || !ae)
-        return;
-
-    rw_spinlock_write_lock(&host->health_log.spinlock);
-    health_alarm_entry_assign_unique_id_unsafe(host, ae);
-    rw_spinlock_write_unlock(&host->health_log.spinlock);
+uint64_t nd_health_clock_us(void) {
+    return now_realtime_usec();
 }
 
-static inline void health_alarm_log_insert_entry_unsafe(RRDHOST *host, ALARM_ENTRY *ae) {
-    ALARM_ENTRY *t;
-
-    for(t = host->health_log.alarms ; t && t->unique_id > ae->unique_id ; t = t->next)
-        ;
-
-    DOUBLE_LINKED_LIST_INSERT_ITEM_BEFORE_UNSAFE(host->health_log.alarms, t, ae, prev, next);
+bool nd_health_agent_ends(void) {
+    return exit_initiated_get() || nd_thread_signaled_to_cancel();
 }
 
-inline void health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae, bool async)
-{
-    if (async) {
-        bool queued = metadata_queue_ae_save(host, ae);
-        if (!queued && is_health_thread && service_running(SERVICE_HEALTH))
-            sql_health_alarm_log_save(host, ae);
-    } else
-        sql_health_alarm_log_save(host, ae);
-}
+// ----------------------------------------------------------------------------
+// the logs of the Agent
 
-void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int line, const char *file, const char *function) {
-    if(!host || !ae) return;
+static void log_transition(RRDHOST *host, const netdata_health_entry_t *entry) {
+    CLEAN_STRING *name = health_string_of(entry->name);
+    CLEAN_STRING *chart = health_string_of(entry->chart);
+    CLEAN_STRING *chart_name = health_string_of(entry->chart_name);
+    CLEAN_STRING *context = health_string_of(entry->context);
+    CLEAN_STRING *class = health_string_of(entry->class_);
+    CLEAN_STRING *component = health_string_of(entry->component);
+    CLEAN_STRING *type = health_string_of(entry->type);
+    CLEAN_STRING *exec = health_string_of(entry->exec);
+    CLEAN_STRING *recipient = health_string_of(entry->recipient);
+    CLEAN_STRING *units = health_string_of(entry->units);
+    CLEAN_STRING *summary = health_string_of(entry->summary);
+    CLEAN_STRING *info = health_string_of(entry->info);
 
-    HEALTH_TRACE(entry(ae));
+    nd_uuid_t hash, transition;
+    memcpy(hash, entry->hash, sizeof(hash));
+    memcpy(transition, entry->transition, sizeof(transition));
 
     ND_LOG_STACK lgs[] = {
-            ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &health_alert_transition_msgid),
-            ND_LOG_FIELD_STR(NDF_NIDL_NODE, host->hostname),
-            ND_LOG_FIELD_STR(NDF_NIDL_INSTANCE, ae->chart_name),
-            ND_LOG_FIELD_STR(NDF_NIDL_CONTEXT, ae->chart_context),
-            ND_LOG_FIELD_U64(NDF_ALERT_ID, ae->alarm_id),
-            ND_LOG_FIELD_U64(NDF_ALERT_UNIQUE_ID, ae->unique_id),
-            ND_LOG_FIELD_U64(NDF_ALERT_EVENT_ID, ae->alarm_event_id),
-            ND_LOG_FIELD_UUID(NDF_ALERT_CONFIG_HASH, &ae->config_hash_id),
-            ND_LOG_FIELD_UUID(NDF_ALERT_TRANSITION_ID, &ae->transition_id),
-            ND_LOG_FIELD_STR(NDF_ALERT_NAME, ae->name),
-            ND_LOG_FIELD_STR(NDF_ALERT_CLASS, ae->classification),
-            ND_LOG_FIELD_STR(NDF_ALERT_COMPONENT, ae->component),
-            ND_LOG_FIELD_STR(NDF_ALERT_TYPE, ae->type),
-            ND_LOG_FIELD_STR(NDF_ALERT_EXEC, ae->exec),
-            ND_LOG_FIELD_STR(NDF_ALERT_RECIPIENT, ae->recipient),
-            ND_LOG_FIELD_STR(NDF_ALERT_SOURCE, ae->exec),
-            ND_LOG_FIELD_STR(NDF_ALERT_UNITS, ae->units),
-            ND_LOG_FIELD_STR(NDF_ALERT_SUMMARY, ae->summary),
-            ND_LOG_FIELD_STR(NDF_ALERT_INFO, ae->info),
-            ND_LOG_FIELD_DBL(NDF_ALERT_VALUE, ae->new_value),
-            ND_LOG_FIELD_DBL(NDF_ALERT_VALUE_OLD, ae->old_value),
-            ND_LOG_FIELD_TXT(NDF_ALERT_STATUS, rrdcalc_status2string(ae->new_status)),
-            ND_LOG_FIELD_TXT(NDF_ALERT_STATUS_OLD, rrdcalc_status2string(ae->old_status)),
-            ND_LOG_FIELD_I64(NDF_ALERT_DURATION, ae->duration),
-            ND_LOG_FIELD_I64(NDF_RESPONSE_CODE, ae->exec_code),
-            ND_LOG_FIELD_U64(NDF_ALERT_NOTIFICATION_REALTIME_USEC, ae->delay_up_to_timestamp * USEC_PER_SEC),
-            ND_LOG_FIELD_END(),
+        ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &health_alert_transition_msgid),
+        ND_LOG_FIELD_STR(NDF_NIDL_NODE, host->hostname),
+        ND_LOG_FIELD_STR(NDF_NIDL_INSTANCE, chart_name),
+        ND_LOG_FIELD_STR(NDF_NIDL_CONTEXT, context),
+        ND_LOG_FIELD_U64(NDF_ALERT_ID, entry->alert),
+        ND_LOG_FIELD_U64(NDF_ALERT_UNIQUE_ID, entry->number),
+        ND_LOG_FIELD_U64(NDF_ALERT_EVENT_ID, entry->event),
+        ND_LOG_FIELD_UUID(NDF_ALERT_CONFIG_HASH, &hash),
+        ND_LOG_FIELD_UUID(NDF_ALERT_TRANSITION_ID, &transition),
+        ND_LOG_FIELD_STR(NDF_ALERT_NAME, name),
+        ND_LOG_FIELD_STR(NDF_ALERT_CLASS, class),
+        ND_LOG_FIELD_STR(NDF_ALERT_COMPONENT, component),
+        ND_LOG_FIELD_STR(NDF_ALERT_TYPE, type),
+        ND_LOG_FIELD_STR(NDF_ALERT_EXEC, exec),
+        ND_LOG_FIELD_STR(NDF_ALERT_RECIPIENT, recipient),
+        ND_LOG_FIELD_STR(NDF_ALERT_SOURCE, exec),
+        ND_LOG_FIELD_STR(NDF_ALERT_UNITS, units),
+        ND_LOG_FIELD_STR(NDF_ALERT_SUMMARY, summary),
+        ND_LOG_FIELD_STR(NDF_ALERT_INFO, info),
+        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE, entry->value),
+        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE_OLD, entry->old_value),
+        ND_LOG_FIELD_TXT(NDF_ALERT_STATUS, rrdcalc_status2string(entry->status)),
+        ND_LOG_FIELD_TXT(NDF_ALERT_STATUS_OLD, rrdcalc_status2string(entry->old_status)),
+        ND_LOG_FIELD_I64(NDF_ALERT_DURATION, entry->duration),
+        ND_LOG_FIELD_I64(NDF_RESPONSE_CODE, entry->exit_code),
+        ND_LOG_FIELD_U64(NDF_ALERT_NOTIFICATION_REALTIME_USEC, entry->due * USEC_PER_SEC),
+        ND_LOG_FIELD_END(),
     };
     ND_LOG_STACK_PUSH(lgs);
 
@@ -117,12 +79,12 @@ void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int 
 
     ND_LOG_FIELD_PRIORITY priority = NDLP_INFO;
     const char *emoji = "🌀";
-    const char *transitioned = (ae->old_status < ae->new_status) ? "raised" : "lowered";
+    const char *transitioned = (entry->old_status < entry->status) ? "raised" : "lowered";
 
-    switch(ae->new_status) {
+    switch(entry->status) {
         case RRDCALC_STATUS_UNDEFINED:
             emoji = "❓";
-            if(ae->old_status >= RRDCALC_STATUS_CLEAR)
+            if(entry->old_status >= RRDCALC_STATUS_CLEAR)
                 priority = NDLP_NOTICE;
             else
                 priority = NDLP_DEBUG;
@@ -140,11 +102,11 @@ void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int 
             break;
 
         case RRDCALC_STATUS_CLEAR:
-            if(ae->old_status == RRDCALC_STATUS_UNINITIALIZED) {
+            if(entry->old_status == RRDCALC_STATUS_UNINITIALIZED) {
                 emoji = "💚";
                 priority = NDLP_DEBUG;
             }
-            else if(ae->old_status <= RRDCALC_STATUS_CLEAR) {
+            else if(entry->old_status <= RRDCALC_STATUS_CLEAR) {
                 emoji = "✅";
                 priority = NDLP_INFO;
             }
@@ -155,7 +117,7 @@ void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int 
             break;
 
         case RRDCALC_STATUS_WARNING:
-            if(ae->old_status <= RRDCALC_STATUS_WARNING) {
+            if(entry->old_status <= RRDCALC_STATUS_WARNING) {
                 emoji = "⚠️";
                 priority = NDLP_WARNING;
             }
@@ -171,321 +133,185 @@ void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int 
             break;
     }
 
-    netdata_logger(NDLS_HEALTH, priority, file, function, line,
+    netdata_logger(NDLS_HEALTH, priority, __FILE__, __FUNCTION__, __LINE__,
                    "ALERT '%s' of '%s' on node '%s', %s from %s to %s.\n"
                    "%s %s on %s.\n"
                    "%s:%s:%s value got from %f %s, to %f %s.",
-                   string2str(ae->name), string2str(ae->chart), string2str(host->hostname),
-                   transitioned, rrdcalc_status2string(ae->old_status), rrdcalc_status2string(ae->new_status),
-                   emoji, string2str(ae->info), string2str(host->hostname),
-                   string2str(host->hostname), string2str(ae->chart), string2str(ae->name),
-                   ae->old_value, string2str(ae->units),
-                   ae->new_value, string2str(ae->units));
+                   string2str(name), string2str(chart), string2str(host->hostname),
+                   transitioned, rrdcalc_status2string(entry->old_status), rrdcalc_status2string(entry->status),
+                   emoji, string2str(info), string2str(host->hostname),
+                   string2str(host->hostname), string2str(chart), string2str(name),
+                   entry->old_value, string2str(units),
+                   entry->value, string2str(units));
+}
+
+void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netdata_health_entry_t *entry) {
+    // the thread that makes or deletes a chart has no such jobs
+    bool in_pass = kind != NETDATA_HEALTH_EVENT_KIND_OUTSIDE;
+    if(in_pass)
+        worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
+
+    if(kind != NETDATA_HEALTH_EVENT_KIND_REPETITION)
+        __atomic_add_fetch(&host->health_transitions, 1, __ATOMIC_RELAXED);
+
+    HEALTH_TRACE(entry(entry));
+    log_transition(host, entry);
+
+    if(kind == NETDATA_HEALTH_EVENT_KIND_IN_PASS) {
+        CLEAN_STRING *name = health_string_of(entry->name), *chart = health_string_of(entry->chart);
+        CLEAN_STRING *units = health_string_of(entry->units);
+        char value[HEALTH_VALUE_SIZE];
+        nd_log(NDLS_DAEMON, NDLP_DEBUG,
+               "[%s]: Alert event for [%s.%s], value [%s], status [%s].",
+               rrdhost_hostname(host), string2str(chart), string2str(name),
+               format_value_and_unit(value, sizeof(value) - 1, entry->value, string2str(units), -1),
+               rrdcalc_status2string(entry->status));
+    }
+
+    if(in_pass)
+        worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
 }
 
 // ----------------------------------------------------------------------------
-// health alarm log management
+// the database of the Agent
 
-inline ALARM_ENTRY* health_create_alarm_entry(
-    RRDHOST *host __maybe_unused,
-    RRDCALC *rc,
-    time_t when,
-    time_t duration,
-    NETDATA_DOUBLE old_value,
-    NETDATA_DOUBLE new_value,
-    RRDCALC_STATUS old_status,
-    RRDCALC_STATUS new_status,
-    int delay,
-    HEALTH_ENTRY_FLAGS flags
-) {
-    uint32_t alarm_id = rc->id;
-    uint32_t alarm_event_id = rc->next_event_id++;
-    STRING *name = rc->config.name;
-    STRING *chart = rc->rrdset->id;
-    STRING *class = rc->config.classification;
-    STRING *component = rc->config.component;
-    STRING *type = rc->config.type;
-    STRING *exec = rc->config.exec;
-    STRING *recipient = rc->config.recipient;
-    STRING *source = rc->config.source;
-    STRING *units = rc->config.units;
-    STRING *summary = NULL;
-    STRING *info = NULL;
-    rrdcalc_runtime_strings_acquire(rc, &summary, &info);
+#ifdef ENABLE_UNITTESTS
+// called before each statement
+void (*health_sql_test_hook)(const char *sql) = NULL;
+#endif
 
-    if (duration < 0)
-        duration = 0;
+static int bind_cell(sqlite3_stmt *res, int param, const netdata_health_cell_t *cell) {
+    switch(cell->kind) {
+        case NETDATA_HEALTH_CELL_KIND_NUMBER:
+            return sqlite3_bind_int64(res, param, cell->number);
 
-    ALARM_ENTRY *ae = health_alarm_entry_create();
-    ae->name = string_dup(name);
-    ae->chart = string_dup(chart);
-    ae->chart_context = rrdset_text_dup(rc->rrdset, &rc->rrdset->context);
-    ae->chart_name = rrdset_text_dup(rc->rrdset, &rc->rrdset->name);
+        case NETDATA_HEALTH_CELL_KIND_REAL:
+            return sqlite3_bind_double(res, param, cell->real);
 
-    uuid_copy(ae->config_hash_id, rc->config.hash_id);
+        case NETDATA_HEALTH_CELL_KIND_TEXT:
+            return sqlite3_bind_text(res, param, (const char *)cell->text.data, (int)cell->text.len, SQLITE_STATIC);
 
-    uuid_generate_random(ae->transition_id);
-    ae->global_id = now_realtime_usec();
+        case NETDATA_HEALTH_CELL_KIND_BYTES:
+            return sqlite3_bind_blob(res, param, cell->text.data, (int)cell->text.len, SQLITE_STATIC);
 
-    ae->classification = string_dup(class);
-    ae->component = string_dup(component);
-    ae->type = string_dup(type);
-    ae->exec = string_dup(exec);
-    ae->recipient = string_dup(recipient);
-    ae->source = string_dup(source);
-    ae->units = string_dup(units);
-
-    ae->alarm_id = alarm_id;
-    ae->alarm_event_id = alarm_event_id;
-    ae->when = when;
-    ae->old_value = old_value;
-    ae->new_value = new_value;
-
-    char value_string[100 + 1];
-    ae->old_value_string = string_strdupz(format_value_and_unit(value_string, 100, ae->old_value, ae_units(ae), -1));
-    ae->new_value_string = string_strdupz(format_value_and_unit(value_string, 100, ae->new_value, ae_units(ae), -1));
-
-    ae->summary = summary;
-    ae->info = info;
-    ae->old_status = old_status;
-    ae->new_status = new_status;
-    ae->duration = duration;
-    ae->delay = delay;
-    ae->delay_up_to_timestamp = nd_time_t_add_saturating(when, delay);
-    ae->flags |= flags;
-
-    ae->last_repeat = 0;
-    ae->pending_save_count = 0;
-
-    if(ae->old_status == RRDCALC_STATUS_WARNING || ae->old_status == RRDCALC_STATUS_CRITICAL)
-        ae->non_clear_duration += ae->duration;
-
-    return ae;
-}
-
-// Link ae into the health log and mark the previous transition of the same alert as updated by it. Returns that
-// previous entry, or NULL. Both entries are pinned (pending_save_count) before the lock is released: the previous
-// entry becomes UPDATED here, and retention cleanup frees old UPDATED entries that are not pinned, so without the pin
-// it could be freed before it is saved. health_alarm_log_save_pinned() saves and unpins them.
-static ALARM_ENTRY *health_alarm_log_link_entry(RRDHOST *host, ALARM_ENTRY *ae)
-{
-    __atomic_add_fetch(&host->health_transitions, 1, __ATOMIC_RELAXED);
-
-    ALARM_ENTRY *update_ae = NULL;
-
-    rw_spinlock_write_lock(&host->health_log.spinlock);
-
-    health_alarm_entry_assign_unique_id_unsafe(host, ae);
-    health_alarm_log_insert_entry_unsafe(host, ae);
-
-    // Match the previous older entry for this alert. The list is ordered by
-    // descending unique_id, so entries before ae are newer and must not be
-    // marked as updated by ae.
-    for(ALARM_ENTRY *t = ae->next ; t ; t = t->next) {
-        if(t->alarm_id == ae->alarm_id) {
-            if(!atomic_flags_check(&t->flags, HEALTH_ENTRY_FLAG_UPDATED) && !t->updated_by_id) {
-                // t is published: the notification pass and the savers read its fields without the health-log
-                // lock. updated_by_id is stored before the flag that announces it (release).
-                __atomic_store_n(&t->updated_by_id, ae->unique_id, __ATOMIC_RELAXED);
-                atomic_flags_set(&t->flags, HEALTH_ENTRY_FLAG_UPDATED);
-                ae->updates_id = t->unique_id;
-
-                if((t->new_status == RRDCALC_STATUS_WARNING || t->new_status == RRDCALC_STATUS_CRITICAL) &&
-                   (t->old_status == RRDCALC_STATUS_WARNING || t->old_status == RRDCALC_STATUS_CRITICAL))
-                    ae->non_clear_duration =
-                        nd_time_t_add_saturating(ae->non_clear_duration, t->non_clear_duration);
-
-                update_ae = t;
-            }
-
-            // no need to continue
+        case NETDATA_HEALTH_CELL_KIND_NULL:
             break;
+    }
+    return sqlite3_bind_null(res, param);
+}
+
+static netdata_health_cell_t column_cell(sqlite3_stmt *res, int column) {
+    netdata_health_cell_t cell = { .kind = NETDATA_HEALTH_CELL_KIND_NULL };
+    switch(sqlite3_column_type(res, column)) {
+        case SQLITE_INTEGER:
+            cell.kind = NETDATA_HEALTH_CELL_KIND_NUMBER;
+            cell.number = sqlite3_column_int64(res, column);
+            break;
+
+        case SQLITE_FLOAT:
+            cell.kind = NETDATA_HEALTH_CELL_KIND_REAL;
+            cell.real = sqlite3_column_double(res, column);
+            break;
+
+        case SQLITE_TEXT:
+            cell.kind = NETDATA_HEALTH_CELL_KIND_TEXT;
+            cell.text.data = sqlite3_column_text(res, column);
+            cell.text.len = (size_t)sqlite3_column_bytes(res, column);
+            break;
+
+        case SQLITE_BLOB:
+            cell.kind = NETDATA_HEALTH_CELL_KIND_BYTES;
+            cell.text.data = sqlite3_column_blob(res, column);
+            cell.text.len = (size_t)sqlite3_column_bytes(res, column);
+            break;
+
+        default:
+            break;
+    }
+    return cell;
+}
+
+static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_health_cell_t *values, size_t count,
+                          netdata_health_row_visitor_t visit, void *context) {
+    for(size_t i = 0; i < count; i++) {
+        int rc = bind_cell(res, (int)i + 1, &values[i]);
+        if(rc != SQLITE_OK) {
+            nd_log(NDLS_DAEMON, NDLP_ERR, "HEALTH: Failed to bind parameter %zu, rc = %d, in %s", i + 1, rc, sql);
+            return false;
         }
     }
 
-    __atomic_add_fetch(&ae->pending_save_count, 1, __ATOMIC_RELAXED);
-    if(update_ae)
-        __atomic_add_fetch(&update_ae->pending_save_count, 1, __ATOMIC_RELAXED);
-
-    rw_spinlock_write_unlock(&host->health_log.spinlock);
-
-
-    return update_ae;
-}
-
-// Save a linked transition after the previous one it updated, and drop the pins health_alarm_log_link_entry() took.
-// async queues the saves to the metadata worker, which pins each entry again until it is saved.
-static void health_alarm_log_save_pinned(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae, bool async)
-{
-    if (update_ae) {
-        health_alarm_log_save(host, update_ae, async);
-        // release: the save happens before whoever frees the entry sees the pin drop
-        __atomic_sub_fetch(&update_ae->pending_save_count, 1, __ATOMIC_RELEASE);
+    int rc;
+    bool wants_more = true;
+    while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
+        netdata_health_cell_t cells[32];
+        int columns = sqlite3_column_count(res);
+        fatal_assert(columns <= (int)_countof(cells));
+        for(int c = 0; c < columns; c++)
+            cells[c] = column_cell(res, c);
+        wants_more = visit(context, cells, (size_t)columns);
+        if(!wants_more)
+            break;
     }
 
-    health_alarm_log_save(host, ae, async);
-    __atomic_sub_fetch(&ae->pending_save_count, 1, __ATOMIC_RELEASE);
+    if(wants_more && rc != SQLITE_DONE)
+        error_report("HEALTH: Failed to execute, rc = %d, %s", rc, sql);
+    return !wants_more || rc == SQLITE_DONE;
 }
 
-// Add a transition, log it, and queue its save (and its predecessor's) to the metadata worker. For callers that hold
-// dictionary locks: nothing here waits for SQLite. The entry is logged here, while it is pinned: once the pin drops,
-// the metadata worker can save it and the notification pass can free it, so callers must not use ae afterwards.
-inline void health_alarm_log_add_entry(RRDHOST *host, ALARM_ENTRY *ae)
-{
-    ALARM_ENTRY *update_ae = health_alarm_log_link_entry(host, ae);
-    health_log_alert(host, ae);
-    health_alarm_log_save_pinned(host, update_ae, ae, true);
+bool nd_health_sql(netdata_health_bytes_t statement, size_t number, const netdata_health_cell_t *values, size_t count,
+                   netdata_health_row_visitor_t visit, void *context) {
+    static __thread sqlite3_stmt *kept[NETDATA_HEALTH_MOST_KEPT_STATEMENTS] = { 0 };
+
+    if(!REQUIRE_HEALTH_DB_OPEN() || !db_meta)
+        return false;
+
+    CLEAN_CHAR_P *sql = strndupz((const char *)statement.data, statement.len);
+
+#ifdef ENABLE_UNITTESTS
+    void (*hook)(const char *) = __atomic_load_n(&health_sql_test_hook, __ATOMIC_ACQUIRE);
+    if(unlikely(hook))
+        hook(sql);
+#endif
+
+    bool is_kept = is_health_thread && number;
+    sqlite3_stmt *res = NULL;
+    if(!SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
+        return false;
+
+    bool ok = run_statement(res, sql, values, count, visit, context);
+    SQLITE_RELEASE_STATEMENT(is_kept, res);
+    return ok;
 }
 
-// Add a transition now and save it later, synchronously, with health_alarm_log_save_linked(): for the health loop,
-// which creates transitions while it walks the alert dictionary and must not wait for SQLite under its lock.
-// Returns the previous transition it updated (or NULL); both stay pinned until saved.
-ALARM_ENTRY *health_alarm_log_add_entry_linked(RRDHOST *host, ALARM_ENTRY *ae)
-{
-    return health_alarm_log_link_entry(host, ae);
+netdata_health_saves_t nd_health_saves(void) {
+    if(metadata_is_running())
+        return NETDATA_HEALTH_SAVES_LATER;
+
+    return is_health_thread && service_running(SERVICE_HEALTH) ? NETDATA_HEALTH_SAVES_NOW : NETDATA_HEALTH_SAVES_NEVER;
 }
 
-// Save a transition added with health_alarm_log_add_entry_linked(), after the previous one it updated, and unpin both.
-void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae)
-{
-    health_alarm_log_save_pinned(host, update_ae, ae, false);
-}
+RRDHOST *nd_health_pin(const uint8_t (*node)[16]) {
+    nd_uuid_t uuid;
+    memcpy(uuid, node, sizeof(uuid));
 
-inline void health_alarm_log_free_one_nochecks_nounlink(ALARM_ENTRY *ae) {
-    // acquire: pairs with the release that drops each pin, so the pin holder's last use happens before the free
-    if(__atomic_load_n(&ae->pending_save_count, __ATOMIC_ACQUIRE))
-        metadata_queue_ae_deletion(ae);
-    else {
-        string_freez(ae->name);
-        string_freez(ae->chart);
-        string_freez(ae->chart_name);
-        string_freez(ae->chart_context);
-        string_freez(ae->classification);
-        string_freez(ae->component);
-        string_freez(ae->type);
-        string_freez(ae->exec);
-        string_freez(ae->recipient);
-        string_freez(ae->source);
-        string_freez(ae->units);
-        string_freez(ae->info);
-        string_freez(ae->old_value_string);
-        string_freez(ae->new_value_string);
-        string_freez(ae->summary);
-
-        if(ae->popen_instance) {
-            spawn_popen_kill(ae->popen_instance, 0);
-            ae->popen_instance = NULL;
-        }
-
-        if(ae->next || ae->prev)
-            fatal("HEALTH: alarm entry to delete is still linked!");
-
-//        if(ae->prev_in_progress || ae->next_in_progress)
-//            fatal("HEALTH: alarm entry to be delete is linked in progress!");
-
-        health_alarm_entry_destroy(ae);
+    // by the id, since a child may write its GUID in another way than we do
+    RRDHOST *host;
+    rrd_rdlock();
+    rrdhost_foreach_read(host) {
+        if(uuid_eq(host->host_id.uuid, uuid) && rrdhost_pin_try(host))
+            break;
     }
+    rrd_rdunlock();
+    return host;
 }
 
-inline void health_alarm_log_free(RRDHOST *host) {
-    rw_spinlock_write_lock(&host->health_log.spinlock);
-
-    while(host->health_log.alarms) {
-        ALARM_ENTRY *ae = host->health_log.alarms;
-        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(host->health_log.alarms, ae, prev, next);
-        health_alarm_log_free_one_nochecks_nounlink(ae);
-    }
-
-    rw_spinlock_write_unlock(&host->health_log.spinlock);
+void nd_health_unpin(RRDHOST *host) {
+    rrdhost_pin_release(host);
 }
 
-// Clean up old alarm entries from memory based on retention settings
-void health_alarm_log_cleanup(RRDHOST *host) {
-    if(!host->health_log.alarms)
-        return;
-
-    if (!rw_spinlock_trywrite_lock(&host->health_log.spinlock)) {
-        // If we can't get the lock, just return
-        return;
-    }
-
-    time_t now = now_realtime_sec();
-    time_t retention = host->health_log.health_log_retention_s;
-
-    ALARM_ENTRY *ae = host->health_log.alarms;
-    while(ae) {
-        // Check if entry is old enough to be deleted
-        if(nd_time_t_add_compare(now, -(intmax_t)retention, ae->when) > 0 &&
-           // Only remove entries that are not pinned (pending save or collected for notification). The pin count
-           // is read first: a dispatcher sets EXEC_IN_PROGRESS before the release that drops its pin, so this
-           // acquire makes that flag visible to the read below. Reading the flags first could miss it and free an
-           // entry whose notification is running.
-           __atomic_load_n(&ae->pending_save_count, __ATOMIC_ACQUIRE) == 0 &&
-           // Only remove entries that have been processed/updated, and whose notification is not running: the
-           // in-progress queue keeps the pointer until health_alarm_wait_for_execution()
-           (atomic_flags_get(&ae->flags) & (HEALTH_ENTRY_FLAG_UPDATED | HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS)) == HEALTH_ENTRY_FLAG_UPDATED) {
-            
-            // Remove from linked list
-            ALARM_ENTRY *next = ae->next;
-            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(host->health_log.alarms, ae, prev, next);
-
-            ALARM_ENTRY *to_free = ae;
-            ae = next;
-            
-            // Free memory
-            health_alarm_log_free_one_nochecks_nounlink(to_free);
-        }
-        else
-            ae = ae->next;
-    }
-    
-    rw_spinlock_write_unlock(&host->health_log.spinlock);
-}
-
-char *health_edit_command_from_source(const char *source)
-{
-    char buffer[FILENAME_MAX + 1];
-    char *temp = strdupz(source);
-    char *line_num = strchr(temp, '@');
-    char *line_p = temp;
-    char *file_no_path = strrchr(temp, '/');
-
-    // Check for the 'line=' format if '@' is not found
-    if (!line_num) {
-        line_num = strstr(temp, "line=");
-        file_no_path = strstr(temp, "file=/");
-    }
-
-    if (likely(file_no_path && line_num)) {
-        if (line_num == strchr(temp, '@')) {
-            *line_num = '\0';  // Handle the old format
-        } else {
-            line_num += strlen("line=");
-            file_no_path = strrchr(file_no_path + strlen("file="), '/');
-            char *line_end = strchr(line_num, ',');
-            if (line_end) {
-                line_p = line_num;
-                *line_end = '\0';
-            }
-        }
-
-        // the files of alerts.d can be in directories below it
-        const char *rules = strstr(source, "/alerts.d/");
-        char file[FILENAME_MAX + 1];
-        snprintfz(file, FILENAME_MAX, "%s%s", rules ? "" : "health.d/", (rules ? rules : file_no_path) + 1);
-
-        snprintfz(
-            buffer,
-            FILENAME_MAX,
-            "sudo %s/edit-config %s=%s=%s",
-            netdata_configured_user_config_dir,
-            file,
-            line_p,
-            rrdhost_registry_hostname(localhost));
-    } else {
-        buffer[0] = '\0';
-    }
-
-    freez(temp);
-    return strdupz(buffer);
+void nd_health_queue_for_cloud(RRDHOST *host, const netdata_health_queued_t *event) {
+    nd_uuid_t transition;
+    memcpy(transition, event->transition, sizeof(transition));
+    insert_alert_queue(host, (uint64_t)event->row, event->entry, event->alert, &transition, event->old_status, event->status, event->when);
 }

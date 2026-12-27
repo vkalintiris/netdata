@@ -17,7 +17,7 @@ fixtures = ["dep:serde_json"]
 indexmap = { workspace = true }
 # The traces hold doubles with all their digits: they must be read to the last bit.
 serde_json = { workspace = true, optional = true, features = ["float_roundtrip"] }
-twox-hash = { workspace = true, features = ["xxhash3_128"] }
+twox-hash = { workspace = true, features = ["xxhash3_128", "xxhash64"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip"] }

@@ -3,7 +3,6 @@
 #include "health.h"
 #include "health_internals.h"
 #include "health-trace.h"
-#include "health-alert-entry.h"
 
 static uint64_t health_evloop_iteration = 0;
 
@@ -115,20 +114,16 @@ static void health_initialize_rrdhost(RRDHOST *host) {
         !service_running(SERVICE_HEALTH))
         return;
 
-    host->health_log.max = health_globals.config.health_log_entries_max;
+    host->health.log_entries_max = health_globals.config.health_log_entries_max;
     // a child has that of stream.conf since it connected
-    if(!host->health_log.health_log_retention_s)
-        host->health_log.health_log_retention_s = health_globals.config.health_log_retention_s;
+    if(!host->health.log_retention_s)
+        host->health.log_retention_s = health_globals.config.health_log_retention_s;
     host->health.default_exec = string_dup(health_globals.config.default_exec);
     host->health.default_recipient = string_dup(health_globals.config.default_recipient);
     host->health.use_summary_for_notifications = health_globals.config.use_summary_for_notifications;
 
-    host->health_log.next_log_id = get_uint32_id();
-    host->health_log.next_alarm_id = 0;
-
-    sql_health_alarm_log_load(host);
+    netdata_health_load_log(host->health_engine, host, host->health.log_retention_s);
     HEALTH_TRACE(loaded(host));
-    health_rust_restore(host);
     rrdhost_flag_set(host, RRDHOST_FLAG_INITIALIZED_HEALTH);
 
 
@@ -159,39 +154,6 @@ static inline int check_if_resumed_from_suspension(void) {
     last_monotonic = monotonic;
 
     return ret;
-}
-
-// Transitions created while a loop walks the alert dictionary are linked into the health log there, but saved to SQLite
-// only after the walk: a save can take seconds on slow storage, and chart cleanup waits for this dictionary's write lock
-// while it holds the chart dictionary's, so ML, collectors and the web API would stall behind every save. The saves
-// stay synchronous and in creation order; each loop drains its own before the next loop starts. Only the health thread
-// runs these loops, so one buffer is reused.
-static __thread struct {
-    struct {
-        ALARM_ENTRY *update_ae;
-        ALARM_ENTRY *ae;
-    } *array;
-    size_t used;
-    size_t size;
-} health_pending_saves = { 0 };
-
-void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae) {
-    if(unlikely(health_pending_saves.used == health_pending_saves.size)) {
-        health_pending_saves.size = health_pending_saves.size ? health_pending_saves.size * 2 : 64;
-        health_pending_saves.array = reallocz(
-            health_pending_saves.array, health_pending_saves.size * sizeof(*health_pending_saves.array));
-    }
-
-    health_pending_saves.array[health_pending_saves.used].update_ae = health_alarm_log_add_entry_linked(host, ae);
-    health_pending_saves.array[health_pending_saves.used].ae = ae;
-    health_pending_saves.used++;
-}
-
-void health_pending_saves_drain(RRDHOST *host) {
-    for(size_t i = 0; i < health_pending_saves.used; i++)
-        health_alarm_log_save_linked(host, health_pending_saves.array[i].update_ae, health_pending_saves.array[i].ae);
-
-    health_pending_saves.used = 0;
 }
 
 int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null) {
@@ -252,9 +214,7 @@ static bool health_prepare_host(RRDHOST *host, bool apply_hibernation_delay, tim
 
     rrdhost_set_health_evloop_iteration(host);
 
-    //#define rrdhost_pending_alert_transitions(host) (__atomic_load_n(&((host)->aclk_config.alert_transition.pending), __ATOMIC_RELAXED))
-
-    if (unlikely(__atomic_load_n(&host->health.pending_transitions, __ATOMIC_RELAXED))) {
+    if (unlikely(netdata_health_is_waiting(host->health_engine))) {
         nd_log(NDLS_DAEMON, NDLP_DEBUG,
                "Host \"%s\" has pending alert transitions to save, postponing health checks",
                rrdhost_hostname(host));
@@ -315,7 +275,7 @@ static bool health_evaluate_and_notify(RRDHOST *host, time_t now, time_t *next_r
         return false;
 
     worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_PROCESS);
-    health_alarm_log_free_finished(host);
+    netdata_health_forget_finished(host->health_engine, now_realtime_sec());
     return true;
 }
 
@@ -326,11 +286,10 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
     if(!health_evaluate_and_notify(host, now, next_run, owa))
         return;
 
-    int32_t pending = __atomic_load_n(&host->health.pending_transitions, __ATOMIC_RELAXED);
-    if (pending)
-        commit_alert_transitions(host);
+    if (netdata_health_is_waiting(host->health_engine))
+        commit_alert_transitions();
 
-    if (!__atomic_load_n(&host->health.pending_transitions, __ATOMIC_RELAXED)) {
+    if (!netdata_health_is_waiting(host->health_engine)) {
         struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
         if (aclk_host_config && aclk_alert_snapshot_mark_ready(aclk_host_config)) {
             rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
@@ -350,6 +309,14 @@ static void health_event_loop(void) {
     while(service_running(SERVICE_HEALTH)) {
         if(!stream_control_health_should_be_running()) {
             worker_is_idle();
+#ifdef NETDATA_HEALTH_TRACE
+            if(health_trace_enabled) {
+                if(!health_trace_wait(nd_time_t_add_saturating(now_realtime_sec(), 1)))
+                    break;
+
+                continue;
+            }
+#endif
             stream_control_throttle();
             continue;
         }
@@ -415,7 +382,7 @@ static void health_event_loop(void) {
 
         // wait for all notifications to finish before allowing health to be cleaned up
         worker_is_busy(WORKER_HEALTH_JOB_WAIT_EXEC);
-        wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up();
+        health_wait_for_all_scripts();
         worker_is_idle();
 
 #ifdef NETDATA_HEALTH_TRACE

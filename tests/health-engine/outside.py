@@ -30,30 +30,36 @@ printf '%s\\000' "$@" > "$0.$$"
 """
 
 
-def play(agent, root, steps, alerts, conf="", engine="rust"):
+def play(agent, root, steps, alerts, conf="", engine="rust", script=RECORDER, killed_when=None):
     """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace.
     The path of the script is relative: hashes and lengths would depend on the directory of the run."""
     root.mkdir(parents=True, exist_ok=True)
     for told_before in root.glob("tell.*"):
         told_before.unlink()
     recorder = root / "tell"
-    recorder.write_text(RECORDER)
+    recorder.write_text(script)
     recorder.chmod(0o755)
     steps = list(steps)
     steps[0] = {**steps[0], "save": True}
     return scenario.play(agent, root, steps, alerts, f"{conf}\n[registry]\n    registry hostname = parent\n[health]\n    script to execute on alarm = ./{recorder.name}\n",
-                         engine=engine)
+                         engine=engine, killed_when=killed_when)
 
 
 def steady(value):
     """An answer of the API without what changes from run to run: the order of labels in memory and of members, the microseconds of a time, and
-    the version of the Agent."""
+    the version of the Agent. The clock of a scenario can come to a second again. Then the microseconds of two events of it, and their order in
+    the history, depend on how often the clock was read; `rows` looks at the order of neighbors."""
     if isinstance(value, dict):
         return {key: one // 1_000_000 if key in ("gi", "global_id", "created_ut", "modified_ut") else
                 sorted(map(steady, one), key=str) if key == "labels" and isinstance(one, list) else steady(one)
                 for key, one in value.items() if key not in ("version", "v") or not str(one).startswith("v")}
     if isinstance(value, list):
-        return sorted(value) if value and all(isinstance(one, str) for one in value) else [steady(one) for one in value]
+        if value and all(isinstance(one, str) for one in value):
+            return sorted(value)
+        value = [steady(one) for one in value]
+        for time in "gi", "global_id":
+            if value and all(isinstance(one, dict) and time in one for one in value):
+                value.sort(key=lambda event: (-event[time], UUID.sub("", json.dumps(event, sort_keys=True))))
     return value
 
 
@@ -151,8 +157,13 @@ def rows(root):
         for table in TABLES:
             cursor = db.execute(f"SELECT * FROM {table} ORDER BY rowid")
             names = [column[0] for column in cursor.description]
+            before = {}
             for row in cursor:
                 values = dict(zip(names, row))
+                if "global_id" in values:
+                    if before and before["unique_id"] + 1 == values["unique_id"] and before["when_key"] == values["when_key"]:
+                        values["is_later"] = before["global_id"] < values["global_id"]
+                    before = dict(values)
                 for name, value in values.items():
                     if isinstance(value, bytes):
                         values[name] = value.hex() if "hash" in name else str(uuid.UUID(bytes=value))
@@ -167,6 +178,16 @@ def everything(trace, root, kinds=()):
     for lines in (traced(trace, kinds), told(root), rows(root), saved(root), logged(root)):
         for line in lines:
             yield UUID.sub(lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
+
+
+def health_log(root):
+    """What the Agent writes to its own log about each transition: people search it by these fields."""
+    ids = {}
+    for line in open(root / "agent.log", errors="replace"):
+        if " source=health " in line:
+            # the shell writes its errors into the same file
+            line = re.sub(r" tid=\d+", "", line[line.index("time="):])
+            yield re.sub(r"(?<= alert_transition_id=)\w+", lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
 
 
 def first_difference(want, got):

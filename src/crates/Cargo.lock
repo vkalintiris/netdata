@@ -2397,6 +2397,7 @@ version = "0.1.0"
 dependencies = [
  "c-header",
  "netdata-health-engine",
+ "uuid",
 ]
 
 [[package]]

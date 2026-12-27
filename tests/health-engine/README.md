@@ -27,6 +27,8 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   a `--reference` to see what is different.
 - `test_silencers.py` is about what users silence with `/api/v1/manage/health`: the answers, the file that keeps it, and files that
   people wrote or damaged.
+- `test_log.py` is about the log of the alerts of `health.d` in memory and in the tables, with the real metadata thread: rows that arise when a
+  chart or a node goes, a database that refuses writes, retention, and an Agent that is killed.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
   alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives
@@ -63,7 +65,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 
 | `do` | Members |
 |---|---|
-| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent. `pause`: the rules of `alerts.d` wait at the start, as in a real Agent. Their database, `DIR/cache/alerts.db`, stays from run to run |
+| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent. `pause`: the rules of `alerts.d` wait at the start, as in a real Agent. Their database, `DIR/cache/alerts.db`, stays from run to run `file`: the database is `cache/netdata-meta.db`, which programs can read meanwhile, and which stays when the Agent is killed; `restart` goes on with it. `metasync`: the metadata thread runs too, which writes the rows that arise outside of a pass. With `steps` it does so at the steps `metasync` alone, so each run is the same; with `free` when it wants |
 | `node` | `node`: its name, `labels`. One more node, always online; its charts are `node:chart` in the other steps |
 | `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes all but the dimensions. `node`: not the first one |
 | `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
@@ -73,7 +75,14 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `obsolete` | `chart` |
 | `free` | `chart`: it does not exist any more, as after the cleanup of obsolete charts |
 | `free_when_told` | `alert`, `chart`: the chart is freed while the next message of this alert is sent |
-| `disconnect` | the node disconnects; it is there again at the next pass |
+| `connect` | `node`, `labels`: a child connects, for the first time or again, with what `etc/stream.conf` says about the API key `health-trace` |
+| `disconnect` | `node`: this child disconnects. Without it the first node does, and is there again at the next pass |
+| `remove_node` | `node`: a child that is offline is removed, as by `netdatacli remove-stale-node` |
+| `metasync` | the metadata thread writes what waits, cleans up what is due, and the scenario waits until that is done |
+| `busy` | `on`: other work of the Agent makes health wait, until a second step with `false` |
+| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing` |
+| `log` | writes the log in memory and in the tables as it is now |
+| `when_told` | `alert`, `steps`: they are played while the next message of this alert is sent, right before its script starts. No `run` among them |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it |
@@ -118,6 +127,8 @@ start at 1,000,000. `node` is left out for the first one.
 | `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
+| `metasync`, `gone_node` | this step; a node that does not exist any more, since the metadata thread or a step removed it |
+| `log`, `in_memory`, `log_ends` | the step `log`: the entries in memory, the newest first; then the rows of the tables as `saved` |
 | `counts`, `alerts` | how many alerts of a node have each status; the names of the alerts of a chart |
 | `saved` | the log in the database at the end of the run, which a restart starts from |
 | `end` | the last record: a trace without it was cut off |

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the engine asks from the node it runs for, and what it tells it.
 
+use std::sync::Arc;
+
 use super::{Alert, Shared};
+use crate::configuration::Identified;
 use crate::expression;
 use crate::pattern::Label;
 use crate::rule::Rule;
@@ -90,6 +93,8 @@ pub struct Event<'a> {
     /// Counts the events of the alert.
     pub number: u32,
     pub rule: &'a Rule,
+    /// The rule as it was written.
+    pub source: &'a Arc<Identified>,
     /// The number that [`Rules::add`](super::Rules::add) got for it.
     pub rule_number: usize,
     pub chart: ChartId,

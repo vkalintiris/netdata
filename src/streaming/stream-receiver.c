@@ -1437,7 +1437,7 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
             }
         }
 
-        host->health_log.health_log_retention_s = rpt->config.health.history;
+        host->health.log_retention_s = rpt->config.health.history;
 
 //         this is a test
 //        if(rpt->hops <= host->sender->hops)

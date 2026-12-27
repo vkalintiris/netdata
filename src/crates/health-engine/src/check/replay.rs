@@ -291,9 +291,8 @@ impl Replay {
         let mut rules = Rules::new(Pattern::new(&enabled));
         let first = self.node.sources.len() - self.used.len();
         for (number, definition) in (first..).zip(&self.used) {
-            let mut rule = definition.rule.clone();
-            rule.enabled &= !self.switched_off.contains(&rule.name);
-            rules.add(number, rule);
+            let is_on = !self.switched_off.contains(&definition.rule.name);
+            rules.add(number, &Arc::new(definition.rule.clone().into()), is_on);
         }
         rules
     }

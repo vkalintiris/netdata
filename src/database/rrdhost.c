@@ -1270,7 +1270,6 @@ void rrdhost_cleanup_data_collection_and_health(RRDHOST *host) {
     rrdset_index_flush(host);
 
     rrdcalc_rrdhost_index_destroy(host);
-    health_alarm_log_free(host);
 
     ml_host_delete(host);
 

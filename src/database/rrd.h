@@ -35,7 +35,6 @@ typedef enum __attribute__ ((__packed__)) {
 // --------------------------------------------------------------------------------------------------------------------
 
 typedef struct rrdcalc RRDCALC;
-typedef struct alarm_entry ALARM_ENTRY;
 typedef struct rrdvar_acquired RRDVAR_ACQUIRED;
 typedef struct rrdcalc_acquired RRDCALC_ACQUIRED;
 

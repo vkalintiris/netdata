@@ -342,7 +342,6 @@ set(HEALTH_PLUGIN_FILES
         src/health/rrdcalc.h
         src/health/rrdvar.c
         src/health/rrdvar.h
-        src/health/health-alert-entry.h
         src/health/health-alert-log.h
 )
 

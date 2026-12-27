@@ -391,6 +391,7 @@ fn event<'a>(
         alert: alert.id,
         number: alert.next_event,
         rule: alert.rule(),
+        source: &alert.shared.source,
         rule_number: alert.shared.number,
         chart: alert.chart,
         summary: alert.summary(),

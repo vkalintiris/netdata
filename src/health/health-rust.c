@@ -5,7 +5,6 @@
 
 #include "health.h"
 #include "health_internals.h"
-#include "health-alert-entry.h"
 #include "health-trace.h"
 #include "netdata-health-engine.h"
 
@@ -17,7 +16,7 @@ static netdata_health_bytes_t bytes_of_string(STRING *string) {
     return (netdata_health_bytes_t){ .data = (const uint8_t *)string2str(string), .len = string_strlen(string) };
 }
 
-static STRING *string_of(netdata_health_bytes_t text) {
+STRING *health_string_of(netdata_health_bytes_t text) {
     return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
 }
 
@@ -27,7 +26,7 @@ static STRING *string_of(netdata_health_bytes_t text) {
 void health_rust_open(RRDHOST *host) {
     if(!host->health_engine)
         // the API may read it at the same time
-        __atomic_store_n(&host->health_engine, netdata_health_new(), __ATOMIC_RELEASE);
+        __atomic_store_n(&host->health_engine, netdata_health_new((const uint8_t (*)[16])&host->host_id.uuid), __ATOMIC_RELEASE);
 
     netdata_health_open(host->health_engine);
 }
@@ -40,37 +39,6 @@ void health_rust_close(RRDHOST *host) {
 void health_rust_free(RRDHOST *host) {
     netdata_health_free(host->health_engine);
     host->health_engine = NULL;
-}
-
-void health_rust_restore(RRDHOST *host) {
-    // the lock of the engine is not taken under the lock of the log
-    struct { uint32_t alert, entry; time_t due; } *left = NULL;
-    size_t used = 0, size = 0;
-
-    rw_spinlock_read_lock(&host->health_log.spinlock);
-
-    // the newest is the first, and its prev is the oldest
-    ALARM_ENTRY *newest = host->health_log.alarms;
-    for(ALARM_ENTRY *ae = newest ? newest->prev : NULL; ae; ae = ae == newest ? NULL : ae->prev) {
-        // the others are marked UPDATED before the first pass
-        if(ae->new_status == RRDCALC_STATUS_REMOVED &&
-           !atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_UPDATED)) {
-            if(used == size) {
-                size = size ? size * 2 : 16;
-                left = reallocz(left, size * sizeof(*left));
-            }
-            left[used].alert = ae->alarm_id;
-            left[used].entry = ae->unique_id;
-            left[used++].due = ae->delay_up_to_timestamp;
-        }
-    }
-
-    rw_spinlock_read_unlock(&host->health_log.spinlock);
-
-    for(size_t i = 0; i < used; i++)
-        netdata_health_restore(host->health_engine, left[i].alert, left[i].entry, left[i].due);
-
-    freez(left);
 }
 
 void health_rust_attach(RRDSET *st, STRING *name) {
@@ -109,7 +77,7 @@ bool health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *
 
 static void add_meaning(void *context, const netdata_health_meaning_t *meaning) {
     BUFFER *wb = context;
-    CLEAN_STRING *source = string_of(meaning->source), *chart = string_of(meaning->chart), *of = string_of(meaning->context);
+    CLEAN_STRING *source = health_string_of(meaning->source), *chart = health_string_of(meaning->chart), *of = health_string_of(meaning->context);
 
     buffer_json_member_add_boolean(wb, "found", true);
     buffer_json_member_add_double(wb, "value", meaning->value);
@@ -140,10 +108,6 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
 
 // ----------------------------------------------------------------------------
 // what the engine asks of the host
-
-int64_t nd_health_clock(void) {
-    return now_realtime_sec();
-}
 
 bool nd_health_goes_on(RRDHOST *host) {
     return service_running(SERVICE_HEALTH) && rrdhost_should_run_health(host);
@@ -215,7 +179,7 @@ void nd_health_chart_stored(RRDSET *chart, int64_t *first, int64_t *last) {
 }
 
 bool nd_health_dimension(RRDSET *chart, netdata_health_bytes_t name, netdata_health_reading_t reading, double *value) {
-    STRING *wanted = string_of(name);
+    STRING *wanted = health_string_of(name);
     bool found = false;
 
     RRDDIM *rd;
@@ -246,14 +210,14 @@ bool nd_health_dimension(RRDSET *chart, netdata_health_bytes_t name, netdata_hea
 }
 
 bool nd_health_chart_variable(RRDSET *chart, netdata_health_bytes_t name, double *value) {
-    STRING *variable = string_of(name);
+    STRING *variable = health_string_of(name);
     bool found = rrdvar_get_custom_chart_variable_value(chart, variable, value);
     string_freez(variable);
     return found;
 }
 
 bool nd_health_host_variable(RRDHOST *host, netdata_health_bytes_t name, double *value) {
-    STRING *variable = string_of(name);
+    STRING *variable = health_string_of(name);
     bool found = rrdvar_get_custom_host_variable_value(host, variable, value);
     string_freez(variable);
     return found;
@@ -299,27 +263,12 @@ netdata_health_answer_t nd_health_query(RRDCALC *alert, RRDSET *chart, void *scr
 // ----------------------------------------------------------------------------
 // the picture of an alert
 
-netdata_health_known_t nd_health_find(RRDHOST *host, RRDSET *chart, RRD_ALERT_CONFIG *config) {
-    struct rrdcalc_alarm_id_prep prep;
-    rrdcalc_alarm_id_prepare(host, chart->id, config->name, &config->hash_id, &prep);
-    return (netdata_health_known_t){
-        .is_from_log = prep.from_log,
-        .alert = prep.alarm_id,
-        .next_event = prep.next_event_id,
-    };
+RRDCALC *nd_health_make(RRDHOST *host, RRDSET *chart, RRD_ALERT_CONFIG *config, uint32_t number) {
+    return rrdcalc_make(host, chart, config, number);
 }
 
-netdata_health_made_t
-nd_health_make(RRDHOST *host, RRDSET *chart, RRD_ALERT_CONFIG *config, netdata_health_known_t known) {
-    RRDCALC *rc = rrdcalc_make(host, chart, config, &(struct rrdcalc_alarm_id_prep){
-        .from_log = known.is_from_log,
-        .alarm_id = known.alert,
-        .next_event_id = known.next_event,
-    });
-    if(!rc)
-        return (netdata_health_made_t){ 0 };
-
-    return (netdata_health_made_t){ .alert = rc, .id = rc->id, .next_event = rc->next_event_id };
+void nd_health_units(RRDCALC *alert, netdata_health_text_visitor_t visit, void *context) {
+    visit(context, bytes_of_string(alert->config.units));
 }
 
 void nd_health_unmake(RRDHOST *host, RRDCALC *alert) {
@@ -327,7 +276,7 @@ void nd_health_unmake(RRDHOST *host, RRDCALC *alert) {
 }
 
 void nd_health_set_texts(RRDCALC *alert, netdata_health_bytes_t summary, netdata_health_bytes_t info) {
-    rrdcalc_set_texts(alert, string_of(summary), string_of(info));
+    rrdcalc_set_texts(alert, health_string_of(summary), health_string_of(info));
 }
 
 static void log_change_of_silence(RRDHOST *host, RRDCALC *rc, uint32_t old_flags) {
@@ -379,190 +328,6 @@ void nd_health_publish(
 }
 
 // ----------------------------------------------------------------------------
-// the health log
-
-// The entries that the messages of a pass are about: first the repetitions, which belong to this array, then entries of the
-// health log, which are pinned. Only the health thread runs passes, so one array is reused.
-static __thread struct {
-    ALARM_ENTRY **array;
-    size_t size;
-    size_t used;
-    size_t repetitions;
-    size_t current;         // all before it are done
-} kept = { 0 };
-
-static void kept_add(ALARM_ENTRY *ae) {
-    if(unlikely(kept.used == kept.size)) {
-        kept.size = kept.size ? kept.size * 2 : 64;
-        kept.array = reallocz(kept.array, kept.size * sizeof(*kept.array));
-    }
-    kept.array[kept.used++] = ae;
-}
-
-// The entry with this number, which stays the current one. NULL if the log does not have it any more.
-static ALARM_ENTRY *kept_find(uint32_t entry) {
-    for(size_t i = kept.current; i < kept.used; i++) {
-        if(kept.array[i]->unique_id == entry) {
-            kept.current = i;
-            return kept.array[i];
-        }
-    }
-    return NULL;
-}
-
-netdata_health_recorded_t nd_health_record(RRDHOST *host, RRDCALC *alert, const netdata_health_event_t *event) {
-    RRDCALC *rc = alert;
-
-    // an alert that goes because the Agent ends is not gone
-    if(event->kind == NETDATA_HEALTH_EVENT_KIND_OUTSIDE && event->status == RRDCALC_STATUS_REMOVED && exit_initiated_get())
-        return (netdata_health_recorded_t){ 0 };
-
-    // the thread that makes or deletes a chart has no such jobs
-    bool in_pass = event->kind != NETDATA_HEALTH_EVENT_KIND_OUTSIDE;
-    if(in_pass)
-        worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
-
-    ALARM_ENTRY *ae = health_create_alarm_entry(
-        host, rc, event->time, event->duration, event->old_value, event->value, event->old_status, event->status, event->delay,
-        (event->no_clear_notification ? HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION : 0) |
-            (event->is_silenced ? HEALTH_ENTRY_FLAG_SILENCED : 0) |
-            (event->is_repeating ? HEALTH_ENTRY_FLAG_IS_REPEATING : 0));
-
-    // before the entry is linked: afterwards another thread may free it
-    health_alarm_entry_assign_unique_id(host, ae);
-    netdata_health_recorded_t recorded = { .entry = ae->unique_id, .global_id = ae->global_id };
-    memcpy(recorded.transition, ae->transition_id, sizeof(recorded.transition));
-
-    switch(event->kind) {
-        case NETDATA_HEALTH_EVENT_KIND_OUTSIDE:
-            health_alarm_log_add_entry(host, ae);
-            break;
-
-        case NETDATA_HEALTH_EVENT_KIND_IN_PASS:
-            health_pending_saves_add(host, ae);
-            health_log_alert(host, ae);
-            nd_log(NDLS_DAEMON, NDLP_DEBUG,
-                   "[%s]: Alert event for [%s.%s], value [%s], status [%s].",
-                   rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae),
-                   ae_new_value_string(ae), rrdcalc_status2string(ae->new_status));
-            break;
-
-        case NETDATA_HEALTH_EVENT_KIND_REPETITION:
-            health_log_alert(host, ae);
-            ae->last_repeat = event->time;
-            kept_add(ae);
-            kept.repetitions++;
-            break;
-    }
-
-    if(in_pass)
-        worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
-    return recorded;
-}
-
-struct wanted_entry {
-    uint32_t entry;
-    ALARM_ENTRY *found;
-};
-
-static int compare_wanted_entries(const void *a, const void *b) {
-    uint32_t x = ((const struct wanted_entry *)a)->entry, y = ((const struct wanted_entry *)b)->entry;
-    return (x > y) - (x < y);
-}
-
-void nd_health_keep(RRDHOST *host, const uint32_t *entries, size_t count) {
-    if(!count)
-        return;
-
-    // the log is not in the order of the numbers after a restart
-    struct wanted_entry *wanted = mallocz(count * sizeof(*wanted));
-    for(size_t i = 0; i < count; i++)
-        wanted[i] = (struct wanted_entry){ .entry = entries[i] };
-    qsort(wanted, count, sizeof(*wanted), compare_wanted_entries);
-
-    rw_spinlock_read_lock(&host->health_log.spinlock);
-    size_t left = count;
-    for(ALARM_ENTRY *ae = host->health_log.alarms; ae && left; ae = ae->next) {
-        struct wanted_entry key = { .entry = ae->unique_id };
-        struct wanted_entry *w = bsearch(&key, wanted, count, sizeof(*wanted), compare_wanted_entries);
-        if(w && !w->found) {
-            __atomic_add_fetch(&ae->pending_save_count, 1, __ATOMIC_RELAXED);
-            w->found = ae;
-            left--;
-        }
-    }
-    rw_spinlock_read_unlock(&host->health_log.spinlock);
-
-    // in the order of the messages, so that kept_find() goes through them once
-    for(size_t i = 0; i < count; i++) {
-        struct wanted_entry key = { .entry = entries[i] };
-        struct wanted_entry *w = bsearch(&key, wanted, count, sizeof(*wanted), compare_wanted_entries);
-        if(w->found)
-            kept_add(w->found);
-    }
-    freez(wanted);
-}
-
-void nd_health_save(RRDHOST *host) {
-    health_pending_saves_drain(host);
-}
-
-int32_t nd_health_last_sent(RRDHOST *host, uint32_t entry) {
-    const int32_t none = -3;
-
-    ALARM_ENTRY *ae = kept_find(entry);
-    RRDCALC_STATUS status = none;
-    if(!ae || health_notification_last_sent(host, ae, &status) != 1)
-        return none;
-
-    return status;
-}
-
-void nd_health_not_sent(RRDHOST *host, uint32_t entry, const char *reason) {
-    ALARM_ENTRY *ae = kept_find(entry);
-    if(ae)
-        health_notification_not_sent(host, ae, reason);
-}
-
-void nd_health_send(RRDHOST *host, uint32_t entry, const netdata_health_message_t *message) {
-    ALARM_ENTRY *ae = kept_find(entry);
-    if(!ae)
-        return;
-
-    health_notification_send(host, ae, &(struct health_notification){
-        .expression = message->expression,
-        .error = message->log,
-        .raised_for = message->raised_for,
-        .warnings = message->warning_count,
-        .criticals = message->critical_count,
-        .other_warnings = message->warnings,
-        .other_criticals = message->criticals,
-    });
-
-    // nobody waits for the script of a repetition later
-    if(kept.current < kept.repetitions && atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS))
-        health_alarm_wait_for_execution(ae);
-}
-
-void nd_health_end_pass(RRDHOST *host __maybe_unused) {
-    for(size_t i = 0; i < kept.used; i++) {
-        ALARM_ENTRY *ae = kept.array[i];
-        if(i < kept.repetitions) {
-            internal_fatal(atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS),
-                           "HEALTH: a repetition is freed while its script runs");
-            health_alarm_log_free_one_nochecks_nounlink(ae);
-        }
-        else
-            // release: the last use of this entry above happens before whoever frees it sees the pin drop
-            __atomic_sub_fetch(&ae->pending_save_count, 1, __ATOMIC_RELEASE);
-    }
-
-    kept.used = 0;
-    kept.repetitions = 0;
-    kept.current = 0;
-}
-
-// ----------------------------------------------------------------------------
 // the trace of a test
 
 #ifdef NETDATA_RUST_AGENT_TESTS
@@ -576,5 +341,10 @@ void nd_health_trace_expression(
     RRDCALC *alert __maybe_unused, const char *part __maybe_unused, double value __maybe_unused,
     const char *error __maybe_unused) {
     HEALTH_TRACE(expression(alert, part, value, error));
+}
+
+void nd_health_trace_last_sent(
+    uint32_t entry __maybe_unused, bool has_failed __maybe_unused, bool is_found __maybe_unused, int32_t status __maybe_unused) {
+    HEALTH_TRACE(last_sent(entry, has_failed, is_found, status));
 }
 #endif

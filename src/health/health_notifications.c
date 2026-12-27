@@ -1,32 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "health_internals.h"
-#include "health-alert-entry.h"
 #include "health-trace.h"
 
-// the queue of executed alarm notifications that haven't been waited for yet
-static ALARM_ENTRY *alarm_notifications_in_progress = NULL;
+// ----------------------------------------------------------------------------
+// the scripts that were started and not waited for yet; only the health thread has any
+
+struct health_script {
+    POPEN_INSTANCE *popen;
+    STRING *name;           // of the alert
+    const void *token;      // what Rust knows the message by
+    struct health_script *prev, *next;
+};
+
+static struct health_script *scripts_in_progress = NULL;
 
 // how often the notification wait loop wakes up to re-check shutdown and the deadline
 #define HEALTH_NOTIFICATION_WAIT_SLICE_MS 1000
 
-void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
-    // this has to ALWAYS remove the given alarm entry from the queue
-
+void nd_health_wait_for(struct health_script *script) {
     int code = 0;
-
-    bool in_process = atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS);
-    if (!in_process) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "attempted to wait for the execution of alert that has not an execution in progress");
-        code = 128;
-        goto cleanup;
-    }
-
-    if(!ae->popen_instance) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "attempted to wait for the execution of alert that has not spawn a notification");
-        code = 128;
-        goto cleanup;
-    }
 
     // bound the wait so a hung notification process (seen on Windows, where msys children can
     // wedge during startup) cannot block the single health thread - and with it all health
@@ -37,7 +30,7 @@ void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
     usec_t deadline_ut = now_monotonic_usec() + (usec_t)timeout * USEC_PER_SEC;
 
     while(true) {
-        SPAWN_TIMEDWAIT_RESULT r = spawn_popen_timedwait(ae->popen_instance, HEALTH_NOTIFICATION_WAIT_SLICE_MS, &code);
+        SPAWN_TIMEDWAIT_RESULT r = spawn_popen_timedwait(script->popen, HEALTH_NOTIFICATION_WAIT_SLICE_MS, &code);
         if(r == SPAWN_TIMEDWAIT_EXITED)
             break;
 
@@ -48,51 +41,76 @@ void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
         if(r == SPAWN_TIMEDWAIT_ERROR || unlikely(!service_running(SERVICE_HEALTH)) || deadline_reached) {
             nd_log(NDLS_DAEMON, NDLP_ERR,
                    "HEALTH: alert notification '%s' (pid %d) %s - killing it",
-                   ae_name(ae), (int)spawn_popen_pid(ae->popen_instance),
+                   string2str(script->name), (int)spawn_popen_pid(script->popen),
                    (r == SPAWN_TIMEDWAIT_ERROR) ? "could not be waited for (status channel error)"
                                                 : "is still running past its execution timeout");
 
-            spawn_popen_kill(ae->popen_instance, 0);
+            spawn_popen_kill(script->popen, 0);
             code = 128;
             break;
         }
     }
-    ae->popen_instance = NULL;
 
-cleanup:
-    if (in_process)
-        unlink_alarm_notify_in_progress(ae);
-
-    // Clearing EXEC_IN_PROGRESS is this function's last access to the entry: retention cleanup, on another thread,
-    // may free it as soon as it sees the flag cleared. exec_code is stored before it (release), so a concurrent save
-    // sees both or neither.
-    __atomic_store_n(&ae->exec_code, code, __ATOMIC_RELAXED);
-    if(code != 0)
-        atomic_flags_set_and_clear(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_FAILED, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS);
-    else
-        atomic_flags_clear(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS);
+    DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(scripts_in_progress, script, prev, next);
+    netdata_health_script_ended(script->token, code);
+    string_freez(script->name);
+    freez(script);
 }
 
-void wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up(void) {
-    ALARM_ENTRY *ae;
-    while (NULL != (ae = alarm_notifications_in_progress)) {
-        if(unlikely(!service_running(SERVICE_HEALTH)))
-            break;
+void health_wait_for_all_scripts(void) {
+    while(scripts_in_progress && service_running(SERVICE_HEALTH))
+        nd_health_wait_for(scripts_in_progress);
+}
 
-        health_alarm_wait_for_execution(ae);
+// ----------------------------------------------------------------------------
+// the command
+
+char *health_edit_command_from_source(const char *source)
+{
+    char buffer[FILENAME_MAX + 1];
+    char *temp = strdupz(source);
+    char *line_num = strchr(temp, '@');
+    char *line_p = temp;
+    char *file_no_path = strrchr(temp, '/');
+
+    // Check for the 'line=' format if '@' is not found
+    if (!line_num) {
+        line_num = strstr(temp, "line=");
+        file_no_path = strstr(temp, "file=/");
     }
-}
 
-void unlink_alarm_notify_in_progress(ALARM_ENTRY *ae)
-{
-    fatal_assert(ae->prev_in_progress || ae->next_in_progress);
-    DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(alarm_notifications_in_progress, ae, prev_in_progress, next_in_progress);
-}
+    if (likely(file_no_path && line_num)) {
+        if (line_num == strchr(temp, '@')) {
+            *line_num = '\0';  // Handle the old format
+        } else {
+            line_num += strlen("line=");
+            file_no_path = strrchr(file_no_path + strlen("file="), '/');
+            char *line_end = strchr(line_num, ',');
+            if (line_end) {
+                line_p = line_num;
+                *line_end = '\0';
+            }
+        }
 
-static inline void enqueue_alarm_notify_in_progress(ALARM_ENTRY *ae)
-{
-    fatal_assert(!ae->prev_in_progress && !ae->next_in_progress);
-    DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(alarm_notifications_in_progress, ae, prev_in_progress, next_in_progress);
+        // the files of alerts.d can be in directories below it
+        const char *rules = strstr(source, "/alerts.d/");
+        char file[FILENAME_MAX + 1];
+        snprintfz(file, FILENAME_MAX, "%s%s", rules ? "" : "health.d/", (rules ? rules : file_no_path) + 1);
+
+        snprintfz(
+            buffer,
+            FILENAME_MAX,
+            "sudo %s/edit-config %s=%s=%s",
+            netdata_configured_user_config_dir,
+            file,
+            line_p,
+            rrdhost_registry_hostname(localhost));
+    } else {
+        buffer[0] = '\0';
+    }
+
+    freez(temp);
+    return strdupz(buffer);
 }
 
 bool health_notification_command(BUFFER *wb,
@@ -257,129 +275,107 @@ bool health_notification_command(BUFFER *wb,
     return true;
 }
 
-// Only the health thread decides notifications. The entry is published in the health log and no health-log lock is held
-// here: other threads set UPDATED (a newer transition) and SAVED (the metadata worker) on it concurrently, so every flag
-// change is atomic.
+// ----------------------------------------------------------------------------
+// what the alert engine in Rust decided. The contract is in src/crates/netdata-health/src/interface.rs.
 
-void health_notification_not_sent(RRDHOST *host, ALARM_ENTRY *ae, const char *reason) {
-    atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
-
+void nd_health_not_sent(RRDHOST *host, const netdata_health_entry_t *entry, const char *reason) {
+    CLEAN_STRING *name = health_string_of(entry->name), *chart = health_string_of(entry->chart);
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "[%s]: Health not sending notification for alarm '%s.%s' status %s (%s)",
-           rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status), reason);
+           rrdhost_hostname(host), string2str(chart), string2str(name), rrdcalc_status2string(entry->status), reason);
 
-    HEALTH_TRACE(notification(ae, reason));
-    health_alarm_log_save(host, ae, false);
+    HEALTH_TRACE(notification(entry->number, reason));
 }
 
-// Finds the previous notification of the same alert that ran the script. Returns 1 if there is one.
-int health_notification_last_sent(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *status) {
-    int ret = sql_health_get_last_executed_event(host, ae, status);
-    HEALTH_TRACE(last_notified(ae, ret, *status));
-    return ret;
-}
-
-void health_notification_send(RRDHOST *host, ALARM_ENTRY *ae, const struct health_notification *n) {
-    atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
+netdata_health_sent_t nd_health_send(
+    RRDHOST *host, const netdata_health_entry_t *entry, const netdata_health_message_t *message, const void *token) {
+    CLEAN_STRING *name = health_string_of(entry->name);
+    CLEAN_STRING *chart = health_string_of(entry->chart);
+    CLEAN_STRING *own_exec = health_string_of(entry->exec);
+    CLEAN_STRING *own_recipient = health_string_of(entry->recipient);
+    CLEAN_STRING *source = health_string_of(entry->source);
+    CLEAN_STRING *own_summary = health_string_of(entry->summary);
+    CLEAN_STRING *units = health_string_of(entry->units);
+    CLEAN_STRING *info = health_string_of(entry->info);
+    CLEAN_STRING *class = health_string_of(entry->class_);
+    CLEAN_STRING *context = health_string_of(entry->context);
+    CLEAN_STRING *component = health_string_of(entry->component);
+    CLEAN_STRING *type = health_string_of(entry->type);
 
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "[%s]: Sending notification for alarm '%s.%s' status %s.",
-           rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
+           rrdhost_hostname(host), string2str(chart), string2str(name), rrdcalc_status2string(entry->status));
 
-    const char *exec      = (ae->exec)      ? ae_exec(ae)      : string2str(host->health.default_exec);
-    const char *recipient = (ae->recipient) ? ae_recipient(ae) : string2str(host->health.default_recipient);
+    const char *exec = string2str(own_exec ? own_exec : host->health.default_exec);
+    const char *recipient = string2str(own_recipient ? own_recipient : host->health.default_recipient);
+    const char *summary = string2str(host->health.use_summary_for_notifications && own_summary ? own_summary : name);
+    CLEAN_CHAR_P *edit_command = source ? health_edit_command_from_source(string2str(source)) : strdupz("UNKNOWN=0=UNKNOWN");
 
-    char *edit_command = ae->source ? health_edit_command_from_source(ae_source(ae)) : strdupz("UNKNOWN=0=UNKNOWN");
+    char new_value[HEALTH_VALUE_SIZE], old_value[HEALTH_VALUE_SIZE];
+    format_value_and_unit(new_value, sizeof(new_value) - 1, entry->value, string2str(units), -1);
+    format_value_and_unit(old_value, sizeof(old_value) - 1, entry->old_value, string2str(units), -1);
 
-    const char *summary = host->health.use_summary_for_notifications && ae->summary ? ae_summary(ae) : ae_name(ae);
+    nd_uuid_t transition;
+    memcpy(transition, entry->transition, sizeof(transition));
 
     BUFFER *wb = buffer_create(8192, &netdata_buffers_statistics.buffers_health);
     bool ok = health_notification_command(wb,
                                           exec,
                                           recipient,
                                           rrdhost_registry_hostname(host),
-                                          ae->unique_id,
-                                          ae->alarm_id,
-                                          ae->alarm_event_id,
-                                          (unsigned long)ae->when,
-                                          ae_name(ae),
-                                          ae->chart?ae_chart_id(ae):"NOCHART",
-                                          rrdcalc_status2string(ae->new_status),
-                                          rrdcalc_status2string(ae->old_status),
-                                          ae->new_value,
-                                          ae->old_value,
-                                          ae->source?ae_source(ae):"UNKNOWN",
-                                          nd_duration_to_uint32_saturating(ae->duration),
-                                          n->raised_for,
-                                          ae_units(ae),
-                                          ae_info(ae),
-                                          ae_new_value_string(ae),
-                                          ae_old_value_string(ae),
-                                          n->expression,
-                                          n->error,
-                                          n->warnings,
-                                          n->criticals,
-                                          n->other_warnings,
-                                          n->other_criticals,
-                                          ae->classification?ae_classification(ae):"Unknown",
+                                          entry->number,
+                                          entry->alert,
+                                          entry->event,
+                                          (uint32_t)entry->when,
+                                          string2str(name),
+                                          chart ? string2str(chart) : "NOCHART",
+                                          rrdcalc_status2string(entry->status),
+                                          rrdcalc_status2string(entry->old_status),
+                                          entry->value,
+                                          entry->old_value,
+                                          source ? string2str(source) : "UNKNOWN",
+                                          nd_duration_to_uint32_saturating(entry->duration),
+                                          message->raised_for,
+                                          string2str(units),
+                                          string2str(info),
+                                          new_value,
+                                          old_value,
+                                          message->expression,
+                                          message->log,
+                                          (int)message->warning_count,
+                                          (int)message->critical_count,
+                                          message->warnings,
+                                          message->criticals,
+                                          class ? string2str(class) : "Unknown",
                                           edit_command,
                                           host->machine_guid,
-                                          &ae->transition_id,
+                                          &transition,
                                           summary,
-                                          string2str(ae->chart_context),
-                                          string2str(ae->component),
-                                          string2str(ae->type)
+                                          string2str(context),
+                                          string2str(component),
+                                          string2str(type)
     );
 
-    HEALTH_TRACE(notification(ae, ok ? "sent" : "an argument of the command is too long"));
-    HEALTH_TRACE(message(ae, exec, recipient, summary, n));
+    HEALTH_TRACE(notification(entry->number, ok ? "sent" : "an argument of the command is too long"));
+    HEALTH_TRACE(message(entry, exec, recipient, summary, message));
 
-    const char *command_to_run = buffer_tostring(wb);
-    if (ok) {
-        __atomic_store_n(&ae->exec_run_timestamp, now_realtime_sec(), __ATOMIC_RELAXED);
-        atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_RUN);
-
-        ae->popen_instance = spawn_popen_run(command_to_run);
-        if(ae->popen_instance) {
-            atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS);
-            enqueue_alarm_notify_in_progress(ae);
+    netdata_health_sent_t sent = { .is_too_long = !ok };
+    if(ok) {
+        sent.at = now_realtime_sec();
+        POPEN_INSTANCE *popen = spawn_popen_run(buffer_tostring(wb));
+        if(popen) {
+            sent.script = callocz(1, sizeof(*sent.script));
+            sent.script->popen = popen;
+            sent.script->name = string_dup(name);
+            sent.script->token = token;
+            DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(scripts_in_progress, sent.script, prev, next);
         }
         else
             netdata_log_error("Failed to execute alarm notification");
-
-        health_alarm_log_save(host, ae, false);
     }
     else
         netdata_log_error("Failed to format command arguments");
 
     buffer_free(wb);
-    freez(edit_command);
-}
-
-// Free the log entries that are updated, have no execution in progress, and are not repeating.
-void health_alarm_log_free_finished(RRDHOST *host) {
-    rw_spinlock_write_lock(&host->health_log.spinlock);
-
-    ALARM_ENTRY *ae = host->health_log.alarms;
-    while(ae) {
-        ALARM_ENTRY *next = ae->next; // set it here, for the next iteration
-
-        uint32_t flags = atomic_flags_get(&ae->flags);
-        if((likely(!(flags & HEALTH_ENTRY_FLAG_IS_REPEATING)) &&
-             (flags & HEALTH_ENTRY_FLAG_UPDATED) &&
-             (flags & HEALTH_ENTRY_FLAG_SAVED) &&
-             !(flags & HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS))
-            ||
-            ((ae->new_status == RRDCALC_STATUS_REMOVED) &&
-             (flags & HEALTH_ENTRY_FLAG_SAVED) &&
-             (nd_time_t_add_compare(ae->when, 86400, now_realtime_sec()) < 0)))
-        {
-            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(host->health_log.alarms, ae, prev, next);
-            health_alarm_log_free_one_nochecks_nounlink(ae);
-        }
-
-        ae = next;
-    }
-
-    rw_spinlock_write_unlock(&host->health_log.spinlock);
+    return sent;
 }

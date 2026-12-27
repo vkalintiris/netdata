@@ -17,9 +17,6 @@ void health_rust_open(RRDHOST *host);
 void health_rust_close(RRDHOST *host);
 void health_rust_free(RRDHOST *host);
 
-// Tells the engine which entries of the health log, just loaded, wait for their notification.
-void health_rust_restore(RRDHOST *host);
-
 // Makes the alerts that fit a chart and that it does not have; without a name, of all prototypes.
 void health_rust_attach(RRDSET *st, STRING *name);
 void health_rust_detach_chart(RRDSET *st);

@@ -13,6 +13,7 @@ pub mod engine;
 pub mod expression;
 pub mod files;
 mod json;
+pub mod log;
 mod number;
 pub mod pattern;
 pub mod rule;

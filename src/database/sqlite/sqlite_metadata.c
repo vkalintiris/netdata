@@ -4,7 +4,8 @@
 #ifdef ENABLE_BUNDLED_SQLITE
 #include "sqlite3recover.h"
 #endif
-#include "health/health-alert-entry.h"
+#include "health/health_internals.h"
+#include "health/health-trace.h"
 
 #include "sqlite_db_migration.h"
 #ifdef ENABLE_PROMQL
@@ -236,12 +237,11 @@ enum metadata_opcode {
     METADATA_STORE_CLAIM_ID,
     METADATA_STORE,
     METADATA_LOAD_HOST_CONTEXT,
-    METADATA_ADD_HOST_AE,
-    METADATA_DEL_HOST_AE,
     METADATA_ADD_CTX_CLEANUP,
     METADATA_EXECUTE_STORE_STATEMENT,
     METADATA_SYNC_SHUTDOWN,
     METADATA_UNITTEST,
+    METADATA_STORE_FOR_SCENARIO,
     // leave this last
     // we need it to check for worker utilization
     METADATA_MAX_ENUMERATIONS_DEFINED
@@ -261,7 +261,6 @@ struct meta_config_s {
     uv_timer_t promql_timer;
 #endif
     time_t metadata_check_after __attribute__((aligned(8)));
-    Pvoid_t ae_DelJudyL;
     bool initialized;
     bool ctx_load_running;
     bool metadata_running;
@@ -1726,7 +1725,10 @@ static void cleanup_health_log(struct meta_config_s *config)
 
     dfe_start_reentrant(rrdhost_root_index, host)
     {
-        sql_health_alarm_log_cleanup(host);
+        // the retention is 0 for a child that did not connect yet since the start: stream.conf may keep its history for longer
+        // than netdata.conf says
+        netdata_health_clean_log(
+            __atomic_load_n(&host->health_engine, __ATOMIC_ACQUIRE), &host->host_id.uuid, host->health.log_retention_s);
         if (unlikely(SHUTDOWN_REQUESTED(config)))
             break;
     }
@@ -2331,25 +2333,55 @@ static void ctx_hosts_load(uv_work_t *req)
 }
 
 // Callback after scan of hosts is done
+#ifdef NETDATA_HEALTH_TRACE
+// the scenario that waits for the end of the scan that it asked for, or NULL
+static struct completion *scan_for_scenario = NULL;
+#endif
+
 static void after_metadata_hosts(uv_work_t *req, int status __maybe_unused)
 {
     worker_data_t *worker = req->data;
     struct meta_config_s *config = worker->config;
 
-    bool first = true;
-    Word_t Index = 0;
-    Pvoid_t *Pvalue;
-    while ((Pvalue = JudyLFirstThenNext(config->ae_DelJudyL, &Index, &first))) {
-        ALARM_ENTRY *ae = (ALARM_ENTRY *) Index;
-        if(!__atomic_load_n(&ae->pending_save_count, __ATOMIC_ACQUIRE)) {
-            health_alarm_log_free_one_nochecks_nounlink(ae);
-            (void) JudyLDel(&config->ae_DelJudyL, Index, PJE0);
-        }
-    }
-
     config->metadata_running = false;
     return_worker(&config->worker_pool, worker);
+
+#ifdef NETDATA_HEALTH_TRACE
+    if (scan_for_scenario) {
+        struct completion *ended = scan_for_scenario;
+        scan_for_scenario = NULL;
+        completion_mark_complete(ended);
+    }
+#endif
 }
+
+#ifdef NETDATA_HEALTH_TRACE
+static bool scenario_lets_scan_begin(struct meta_config_s *config, enum metadata_opcode opcode, cmd_data_t *cmd)
+{
+    if (opcode == METADATA_STORE)
+        return !health_trace_decides_scans();
+
+    if (config->metadata_running) {
+        // that scan began before this command, and may lack rows that were waiting
+        (void) metadata_enq_cmd(cmd, true);
+        return false;
+    }
+
+    scan_for_scenario = (struct completion *)cmd->param[0];
+    return true;
+}
+
+// Saves what waits now, and returns when that is done. The command goes behind the rows that wait.
+void metadata_scan_for_scenario(void)
+{
+    struct completion ended;
+    completion_init(&ended);
+    cmd_data_t cmd = { .opcode = METADATA_STORE_FOR_SCENARIO, .param = { &ended } };
+    if (metadata_enq_cmd(&cmd, true))
+        completion_wait_for(&ended);
+    completion_destroy(&ended);
+}
+#endif
 
 #ifdef ENABLE_DBENGINE
 #define GET_UUID_LIST  "SELECT dim_id FROM dimension"
@@ -2609,50 +2641,22 @@ static void store_ctx_cleanup_list(struct meta_config_s *config, struct judy_lis
     worker_is_idle();
 }
 
-static void store_alert_transitions(struct judy_list_t *pending_alert_list, bool is_worker, bool cleanup_only)
+static void store_alert_transitions(void)
 {
-    if (!pending_alert_list)
-        return;
-
-    if (cleanup_only)
-        goto done;
-
-    if (is_worker)
-        worker_is_busy(UV_EVENT_STORE_ALERT_TRANSITIONS);
+    worker_is_busy(UV_EVENT_STORE_ALERT_TRANSITIONS);
 
     usec_t started_ut = now_monotonic_usec(); (void)started_ut;
-
-    size_t entries = pending_alert_list->count;
-    Word_t Index = 0;
-    bool first = true;
-    Pvoid_t *Pvalue;
-    while ((Pvalue = JudyLFirstThenNext(pending_alert_list->JudyL, &Index, &first))) {
-        RRDHOST *host = *Pvalue;
-
-        Pvalue = JudyLGet(pending_alert_list->JudyL, ++Index, PJE0);
-        ALARM_ENTRY *ae = *Pvalue;
-
-        sql_health_alarm_log_save(host, ae);
-
-        // release: the save above happens before whoever frees the entry sees the count drop
-        __atomic_add_fetch(&ae->pending_save_count, -1, __ATOMIC_RELEASE);
-        __atomic_add_fetch(&host->health.pending_transitions, -1, __ATOMIC_RELAXED);
-    }
-
+    size_t entries = netdata_health_save_waiting(false);
     usec_t ended_ut = now_monotonic_usec(); (void)ended_ut;
-    nd_log(
-        NDLS_DAEMON,
-        NDLP_DEBUG,
-        "Stored and processed %zu alert transitions in %0.2f ms",
-        entries,
-        (double)(ended_ut - started_ut) / USEC_PER_MS);
+    if (entries)
+        nd_log(
+            NDLS_DAEMON,
+            NDLP_DEBUG,
+            "Stored and processed %zu alert transitions in %0.2f ms",
+            entries,
+            (double)(ended_ut - started_ut) / USEC_PER_MS);
 
-    if (is_worker)
-        worker_is_idle();
-
-done:
-    (void) JudyLFreeArray(&pending_alert_list->JudyL, PJE0);
-    freez(pending_alert_list);
+    worker_is_idle();
 }
 
 static int execute_statement(sqlite3_stmt *stmt, bool only_finalize)
@@ -2855,6 +2859,9 @@ static void start_metadata_hosts(uv_work_t *req)
     static time_t next_maintenance_check = 0;
     register_libuv_worker_jobs();
 
+    // what waited when the scan began, not the ends of the alerts whose charts it frees
+    store_alert_transitions();
+
     time_t now = now_realtime_sec();
     if (now> next_maintenance_check) {
         run_maintenace();
@@ -2869,8 +2876,6 @@ static void start_metadata_hosts(uv_work_t *req)
     ctx_sql_flush(false);
 
     store_sql_statements((struct judy_list_t *)worker->pending_sql_statement, true, false);
-
-    store_alert_transitions((struct judy_list_t *)worker->pending_alert_list, true, false);
 
     // This helper already skips database scheduling once shutdown starts, but it
     // still has to release the worker-owned Judy list on that path.
@@ -2926,8 +2931,6 @@ static void metadata_event_loop(void *arg)
     worker_register_job_name(METADATA_ADD_CTX_CLEANUP, "host ctx cleanup");
     worker_register_job_name(METADATA_STORE, "host metadata store");
     worker_register_job_name(METADATA_LOAD_HOST_CONTEXT, "host load context");
-    worker_register_job_name(METADATA_ADD_HOST_AE, "add host alert entry");
-    worker_register_job_name(METADATA_DEL_HOST_AE, "delete host alert entry");
     worker_register_job_name(METADATA_EXECUTE_STORE_STATEMENT, "add sql statement");
 
     uv_loop_t *loop = &config->loop;
@@ -2951,7 +2954,6 @@ static void metadata_event_loop(void *arg)
 
     worker_data_t *worker;
     Pvoid_t *Pvalue;
-    struct judy_list_t *pending_alert_list = NULL;
     struct judy_list_t *pending_ctx_cleanup_list = NULL;
     struct judy_list_t *pending_uuid_deletion = NULL;
     struct judy_list_t *pending_sql_statement = NULL;
@@ -2967,8 +2969,6 @@ static void metadata_event_loop(void *arg)
 #endif
     ) {
         nd_uuid_t *uuid;
-        RRDHOST *host = NULL;
-        ALARM_ENTRY *ae = NULL;
         sqlite3_stmt *stmt;
         enum metadata_opcode opcode;
 
@@ -3028,23 +3028,25 @@ static void metadata_event_loop(void *arg)
                     else
                         *Pvalue = ctx_cleanup;
                     break;
+                case METADATA_STORE_FOR_SCENARIO:
                 case METADATA_STORE:
+#ifdef NETDATA_HEALTH_TRACE
+                    if (!scenario_lets_scan_begin(config, opcode, &cmd))
+                        break;
+#endif
                     if (config->metadata_running || unittest_running)
                         break;
 
                     worker = get_worker(&config->worker_pool);
                     worker->config = config;
-                    worker->pending_alert_list = pending_alert_list;
                     worker->pending_ctx_cleanup_list = pending_ctx_cleanup_list;
                     worker->pending_uuid_deletion = pending_uuid_deletion;
                     worker->pending_sql_statement = pending_sql_statement;
-                    pending_alert_list = NULL;
                     pending_ctx_cleanup_list = NULL;
                     pending_uuid_deletion = NULL;
                     pending_sql_statement = NULL;
                     config->metadata_running = true;
                     if (uv_queue_work(loop, &worker->request, start_metadata_hosts, after_metadata_hosts)) {
-                        pending_alert_list = worker->pending_alert_list;
                         pending_ctx_cleanup_list = worker->pending_ctx_cleanup_list;
                         pending_uuid_deletion = worker->pending_uuid_deletion;
                         pending_sql_statement = worker->pending_sql_statement;
@@ -3065,28 +3067,6 @@ static void metadata_event_loop(void *arg)
                         reset_host_context_load_flag();
                         return_worker(&config->worker_pool, worker);
                     }
-                    break;
-                case METADATA_ADD_HOST_AE:
-                    host = (RRDHOST *)cmd.param[0];
-                    ae = (ALARM_ENTRY *)cmd.param[1];
-
-                    if (!pending_alert_list)
-                        pending_alert_list = callocz(1, sizeof(*pending_alert_list));
-
-                    Pvalue = JudyLIns(&pending_alert_list->JudyL, ++pending_alert_list->count, PJE0);
-                    if (unlikely(Pvalue == PJERR))
-                        fatal("METASYNC: Failed to insert into pending_alert_list Judy array");
-                    *Pvalue = (void *)host;
-
-                    Pvalue = JudyLIns(&pending_alert_list->JudyL, ++pending_alert_list->count, PJE0);
-                    if (unlikely(Pvalue == PJERR))
-                        fatal("METASYNC: Failed to insert into pending_alert_list Judy array");
-                    *Pvalue = (void *)ae;
-                    break;
-                case METADATA_DEL_HOST_AE:
-                    Pvalue = JudyLIns(&config->ae_DelJudyL, (Word_t)(void *)cmd.param[0], PJE0);
-                    if (Pvalue == PJERR)
-                        nd_log_daemon(NDLP_ERR, "METADATA: Failed to track alert entry for deletion");
                     break;
                 case METADATA_EXECUTE_STORE_STATEMENT:
                     stmt = (sqlite3_stmt *)cmd.param[0];
@@ -3159,7 +3139,8 @@ static void metadata_event_loop(void *arg)
 
     ctx_sql_flush(true);
 
-    store_alert_transitions(pending_alert_list, false, true);
+    // the next start ends the alerts whose rows are lost
+    netdata_health_save_waiting(true);
     store_sql_statements(pending_sql_statement, false, true);
 
     // hosts that connected after the last scan cycle still have their
@@ -3317,31 +3298,6 @@ void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context)
     }
 }
 
-bool metadata_queue_ae_save(RRDHOST *host, ALARM_ENTRY *ae)
-{
-    if (unlikely(!host || !ae))
-        return true;
-
-    __atomic_add_fetch(&host->health.pending_transitions, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&ae->pending_save_count, 1, __ATOMIC_RELAXED);
-
-    if (unlikely(!queue_metadata_cmd(METADATA_ADD_HOST_AE, host, ae))) {
-        // Failed to queue, reset counters
-        __atomic_sub_fetch(&host->health.pending_transitions, 1, __ATOMIC_RELAXED);
-        __atomic_sub_fetch(&ae->pending_save_count, 1, __ATOMIC_RELAXED);
-        return false;
-    }
-    return true;
-}
-
-void metadata_queue_ae_deletion(ALARM_ENTRY *ae)
-{
-    if (unlikely(!ae))
-        return;
-
-    (void) queue_metadata_cmd(METADATA_DEL_HOST_AE, ae, NULL);
-}
-
 void metadata_execute_store_statement(sqlite3_stmt *stmt)
 {
     if (unlikely(!stmt))
@@ -3355,7 +3311,12 @@ void metadata_execute_store_statement(sqlite3_stmt *stmt)
         SQLITE_FINALIZE(stmt);
 }
 
-void commit_alert_transitions(RRDHOST *host __maybe_unused)
+bool metadata_is_running(void)
+{
+    return __atomic_load_n(&meta_config.initialized, __ATOMIC_RELAXED);
+}
+
+void commit_alert_transitions(void)
 {
     (void) queue_metadata_cmd(METADATA_STORE, NULL, NULL);
 }

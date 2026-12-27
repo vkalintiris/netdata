@@ -47,43 +47,9 @@ void health_alarms_values2json(RRDHOST *host, BUFFER *wb, int all);
 void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb);
 void health_api_v1_chart_custom_variables2json(RRDSET *st, BUFFER *buf);
 
-int health_alarm_log_open(RRDHOST *host);
-void health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae, bool async);
-void health_alarm_log_load(RRDHOST *host);
-
-ALARM_ENTRY* health_create_alarm_entry(
-    RRDHOST *host,
-    RRDCALC *rc,
-    time_t when,
-    time_t duration,
-    NETDATA_DOUBLE old_value,
-    NETDATA_DOUBLE new_value,
-    RRDCALC_STATUS old_status,
-    RRDCALC_STATUS new_status,
-    int delay,
-    HEALTH_ENTRY_FLAGS flags);
-
-void health_alarm_log_add_entry(RRDHOST *host, ALARM_ENTRY *ae);
-
 const char *health_user_config_dir(void);
 const char *health_stock_config_dir(void);
-void health_alarm_log_free(RRDHOST *host);
-
-void health_alarm_log_free_one_nochecks_nounlink(ALARM_ENTRY *ae);
-
-// ARAL management functions for ALARM_ENTRY
-void health_alarm_entry_aral_init(void);
-struct aral_statistics *health_alarm_entry_aral_stats(void);
-ALARM_ENTRY *health_alarm_entry_create(void);
-void health_alarm_entry_destroy(ALARM_ENTRY *ae);
-void health_alarm_entry_assign_unique_id(RRDHOST *host, ALARM_ENTRY *ae);
-
 char *health_edit_command_from_source(const char *source);
-
-
-void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int line, const char *file, const char *function);
-#define health_log_alert(host, ae) health_log_alert_transition_with_trace(host, ae, __LINE__, __FILE__, __FUNCTION__)
-
 
 #include "health_prototypes.h"
 

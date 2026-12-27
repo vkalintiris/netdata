@@ -453,8 +453,8 @@ static void alarm_id_probe_walker(void *arg __maybe_unused) {
     __atomic_store_n(&alarm_id_probe.walk_done, true, __ATOMIC_RELEASE);
 }
 
-static void alarm_id_probe_hook(RRDHOST *host) {
-    if(host != alarm_id_probe.host || alarm_id_probe.lookups++)
+static void alarm_id_probe_hook(const char *sql) {
+    if(!strstr(sql, "FROM health_log WHERE host_id = @host_id AND chart = @chart") || alarm_id_probe.lookups++)
         return;
 
     alarm_id_probe.walker = nd_thread_create("HLTEST_WALK", NETDATA_THREAD_OPTION_DONT_LOG, alarm_id_probe_walker, NULL);
@@ -510,9 +510,9 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
 
     memset(&alarm_id_probe, 0, sizeof(alarm_id_probe));
     alarm_id_probe.host = localhost;
-    __atomic_store_n(&sql_get_alarm_id_test_hook, alarm_id_probe_hook, __ATOMIC_RELEASE);
+    __atomic_store_n(&health_sql_test_hook, alarm_id_probe_hook, __ATOMIC_RELEASE);
     health_prototype_alerts_for_rrdset_incrementally(st);
-    __atomic_store_n(&sql_get_alarm_id_test_hook, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&health_sql_test_hook, NULL, __ATOMIC_RELEASE);
 
     // the alert is linked by now, so the walker is no longer blocked either way
     if(alarm_id_probe.walker)

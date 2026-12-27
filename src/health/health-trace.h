@@ -26,6 +26,12 @@ int health_trace_run(void);
 // Called where the event loop would sleep. Plays the scenario until next_run; false when the scenario is over.
 bool health_trace_wait(time_t next_run);
 
+// Does the metadata thread run, and does it save only when the scenario says so?
+bool health_trace_has_metasync(void);
+bool health_trace_decides_scans(void);
+// in sqlite_metadata.c
+void metadata_scan_for_scenario(void);
+
 // Takes the place of the connection to Cloud. Frees the message, and says as the connection whether it was taken.
 int health_trace_to_cloud(const char *name, char *message, size_t size);
 bool health_trace_is_cloud_online(void);
@@ -41,12 +47,12 @@ void health_trace_lookup(RRDCALC *rc, int code, bool is_null);
 void health_trace_variable(RRDCALC *rc, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st);
 // without an error there is a value
 void health_trace_expression(RRDCALC *rc, const char *part, NETDATA_DOUBLE value, const char *error);
-void health_trace_entry(ALARM_ENTRY *ae);
+void health_trace_entry(const netdata_health_entry_t *entry);
 void health_trace_loaded(RRDHOST *host);
-void health_trace_last_notified(ALARM_ENTRY *ae, int found, RRDCALC_STATUS status);
-void health_trace_notification(ALARM_ENTRY *ae, const char *outcome);
-void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipient, const char *summary,
-                          const struct health_notification *n);
+void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, RRDCALC_STATUS status);
+void health_trace_notification(uint32_t entry, const char *outcome);
+void health_trace_message(const netdata_health_entry_t *entry, const char *exec, const char *recipient, const char *summary,
+                          const netdata_health_message_t *message);
 #ifdef ENABLE_PROMQL
 void health_trace_rule_problem(const char *text);
 void health_trace_rule_message(const char *command);

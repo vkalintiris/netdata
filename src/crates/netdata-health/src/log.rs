@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The logs of the nodes in the database: `health_log` has a row for each alert, `health_log_detail` one for each event.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use netdata_health_engine::engine::Status;
+use netdata_health_engine::log::{Added, Entry, Event, Log, Numbers, State, Who, flags};
+use uuid::Uuid;
+
+use crate::entry::{self, lock};
+use crate::interface as c;
+use crate::sql::{Often, Row, Statement, Value};
+
+#[cfg(feature = "agent-tests")]
+mod agent_tests;
+
+/// The tables also have a copy of the alerts of `alerts.d`, for Netdata Cloud. Nothing here cares for them, but a build without
+/// them ends them as its own.
+#[cfg(feature = "promql")]
+macro_rules! not_of_alerts_d {
+    ($table:literal) => {
+        concat!(" AND ", $table, ".kind IS NOT 1 ")
+    };
+}
+#[cfg(not(feature = "promql"))]
+macro_rules! not_of_alerts_d {
+    ($table:literal) => {
+        " "
+    };
+}
+
+const UPDATE: Statement = Statement::often(
+    "UPDATE health_log_detail SET updated_by_id = @updated_by, flags = @flags, exec_run_timestamp = @exec_time, \
+     exec_code = @exec_code WHERE unique_id = @unique_id AND alarm_id = @alarm_id AND transition_id = @transaction",
+    Often::Update,
+);
+
+/// A new alert starts without a latest transition: `SET_LATEST` names it once its detail is saved.
+const INSERT: Statement = Statement::often(
+    "INSERT INTO health_log (host_id, alarm_id, \
+     config_hash_id, name, chart, exec, recipient, units, chart_context, chart_name) \
+     VALUES (@host_id,@alarm_id, @config_hash_id,@name,@chart,@exec,@recipient,@units,@chart_context,\
+     @chart_name) ON CONFLICT (host_id, alarm_id) DO UPDATE \
+     SET alarm_id = excluded.alarm_id RETURNING health_log_id",
+    Often::Insert,
+);
+
+const INSERT_DETAIL: Statement = Statement::often(
+    "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, \
+     updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, \
+     info, exec_code, new_status, old_status, delay, new_value, old_value, last_repeat, transition_id, global_id, summary) \
+     VALUES (@health_log_id,@unique_id,@alarm_id,@alarm_event_id,@updated_by_id,@updates_id,@when_key,@duration,\
+     @non_clear_duration,@flags,@exec_run_timestamp,@delay_up_to_timestamp, @info,@exec_code,@new_status,@old_status,\
+     @delay,@new_value,@old_value,@last_repeat,@transition_id,@global_id,@summary)",
+    Often::InsertDetail,
+);
+
+/// The latest transition of an alert only moves forward. Its transitions can be saved out of order, since METASYNC saves those
+/// of made and removed alerts and the health thread its own: an older one that comes later leaves it alone. It is set only
+/// once the row of the transition exists, so the number that is compared is always there; a pointer to a row that was cleaned
+/// up gives way. The numbers begin at the clock and have 32 bits, so this holds until about 2106.
+const SET_LATEST: Statement = Statement::often(
+    "UPDATE health_log SET last_transition_id = @transition_id, chart_name = @chart_name, \
+     config_hash_id = @config_hash_id WHERE health_log_id = @health_log_id \
+     AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld \
+     WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id",
+    Often::SetLatest,
+);
+
+const LAST_SENT: Statement = Statement::often(
+    "SELECT hld.new_status FROM health_log hl, health_log_detail hld \
+     WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags \
+     AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1",
+    Often::LastSent,
+);
+
+/// The latest transitions stay, however old they are. An alert whose first transition is not saved yet has none, and a NULL
+/// in a `NOT IN` list would make it match nothing. No later transition updates a reminder, which has a `last_repeat`: only the
+/// latest one is kept.
+const CLEAN: Statement = Statement::new(
+    "DELETE FROM health_log_detail WHERE health_log_id IN \
+     (SELECT health_log_id FROM health_log WHERE host_id = @host_id) AND when_key < UNIXEPOCH() - @history \
+     AND (updated_by_id <> 0 OR last_repeat <> 0) AND transition_id NOT IN \
+     (SELECT last_transition_id FROM health_log hl WHERE hl.host_id = @host_id AND hl.last_transition_id IS NOT NULL)",
+);
+
+const LAST_STATUSES: Statement = Statement::new(concat!(
+    "SELECT hld.new_status, hld.unique_id, hld.alarm_id, hld.alarm_event_id, hld.transition_id FROM health_log hl, ",
+    "health_log_detail hld WHERE hl.host_id = @host_id AND hl.last_transition_id = hld.transition_id",
+    not_of_alerts_d!("hl"),
+));
+
+const LAST_NUMBER: Statement = Statement::new(
+    "SELECT MAX(hld.unique_id) FROM health_log_detail hld, health_log hl \
+     WHERE hl.host_id = @host_id AND hl.health_log_id = hld.health_log_id",
+);
+
+const REMOVE: Statement = Statement::new(
+    "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, updated_by_id, updates_id, when_key, \
+     duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, \
+     delay, new_value, old_value, last_repeat, transition_id, global_id, summary) \
+     SELECT health_log_id, @max_unique_id, @alarm_id, @alarm_event_id, 0, @unique_id, UNIXEPOCH(), 0, 0, flags, \
+     exec_run_timestamp, UNIXEPOCH(), info, exec_code, -2, \
+     new_status, delay, NULL, new_value, 0, @transition_id, NOW_USEC(0), summary FROM health_log_detail \
+     WHERE unique_id = @unique_id AND transition_id = @last_transition_id RETURNING health_log_id, old_status",
+);
+
+const REPLACE_REMOVED: Statement = Statement::new(
+    "UPDATE health_log_detail SET flags = flags | @flag, updated_by_id = @updated_by WHERE \
+     unique_id = @unique_id AND transition_id = @transition_id",
+);
+
+const SET_REMOVED: Statement = Statement::new(
+    "UPDATE health_log SET last_transition_id = @transition WHERE alarm_id = @alarm_id AND \
+     last_transition_id = @prev_trans AND host_id = @host_id",
+);
+
+/// Only alerts whose rule is known. The order of the rows is that of the log in memory.
+const LOAD: Statement = Statement::new(concat!(
+    "SELECT hld.unique_id, hld.alarm_id, hld.alarm_event_id, hl.config_hash_id, hld.updated_by_id, ",
+    "hld.updates_id, hld.when_key, hld.duration, hld.non_clear_duration, hld.flags, hld.exec_run_timestamp, ",
+    "hld.delay_up_to_timestamp, hl.name, hl.chart, hld.exec_code, hld.new_status, hld.old_status, hld.delay, ",
+    "hld.new_value, hld.old_value, hld.last_repeat, hld.transition_id, hld.global_id ",
+    "FROM health_log hl, alert_hash ah, health_log_detail hld ",
+    "WHERE hl.config_hash_id = ah.hash_id and hl.host_id = @host_id and hl.last_transition_id = hld.transition_id",
+    not_of_alerts_d!("hl"),
+));
+
+const FIND: Statement = Statement::new(concat!(
+    "SELECT alarm_id, health_log_id FROM health_log WHERE host_id = @host_id AND chart = @chart AND name = @name",
+    not_of_alerts_d!("health_log"),
+));
+
+const NEXT_EVENT: Statement = Statement::new(
+    "SELECT MAX(alarm_event_id)+1 FROM health_log_detail WHERE health_log_id = @health_log_id AND alarm_id = @alarm_id",
+);
+
+/// The log of a node.
+#[derive(Default)]
+pub(crate) struct NodeLog {
+    node: [u8; 16],
+    log: Mutex<Log>,
+    /// Events that METASYNC has to save. Until then the tables are behind the log.
+    waiting: AtomicUsize,
+}
+
+/// What the log knew about an alert when it was asked.
+#[derive(Clone, Copy)]
+pub(crate) enum Found {
+    /// It is in memory: it can have more events by now, or be gone.
+    InMemory,
+    InDatabase(Numbers),
+    Nowhere,
+}
+
+struct Waiting {
+    log: Arc<NodeLog>,
+    added: Added,
+}
+
+/// Events from outside a pass, of all nodes, for METASYNC.
+static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
+
+/// Two threads can save an entry at once: METASYNC, and the health thread when it has decided its message. Without this, both
+/// could insert it. There is one connection, which runs one statement at a time, so this costs nothing.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// A long history must not hold up the end of the Agent.
+fn is_running() -> bool {
+    // SAFETY: it has no conditions.
+    !unsafe { c::nd_health_agent_ends() }
+}
+
+fn problem(host_name: &[u8], what: &str) {
+    let parts = [
+        b"HEALTH [",
+        host_name,
+        b"]: Got ",
+        what.as_bytes(),
+        b". Ignoring it.",
+    ];
+    entry::log(c::Severity::Error, &parts);
+}
+
+fn status_of(number: i64) -> Status {
+    match number {
+        -2 => Status::Removed,
+        -1 => Status::Undefined,
+        1 => Status::Clear,
+        3 => Status::Warning,
+        4 => Status::Critical,
+        _ => Status::Uninitialized,
+    }
+}
+
+impl NodeLog {
+    pub(crate) fn new(node: [u8; 16]) -> Self {
+        Self {
+            node,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire) != 0
+    }
+
+    pub(crate) fn last_number(&self) -> u32 {
+        lock(&self.log).last_number()
+    }
+
+    pub(crate) fn supersede(&self) {
+        lock(&self.log).supersede();
+    }
+
+    /// Forgets all entries. Those that somebody still sends or saves live until then.
+    pub(crate) fn clear(&self) {
+        lock(&self.log).clear();
+    }
+
+    pub(crate) fn forget_finished(&self, now: i64) {
+        lock(&self.log).forget_finished(now);
+    }
+
+    pub(crate) fn with_numbers(&self, numbers: &[u32]) -> Vec<Arc<Entry>> {
+        lock(&self.log).with_numbers(numbers)
+    }
+
+    pub(crate) fn add(&self, event: Event, state: State) -> Added {
+        lock(&self.log).add(event, state)
+    }
+
+    pub(crate) fn repeat(&self, event: Event, state: State) -> Arc<Entry> {
+        lock(&self.log).repeat(event, state)
+    }
+
+    /// Reads the log of the time before the start. The alerts of then are gone: those that the database does not have as removed
+    /// get such an event first. Returns the entries whose alert is gone and whose message is not decided.
+    ///
+    /// # Safety
+    /// The host is valid.
+    pub(crate) unsafe fn load(
+        &self,
+        host: *mut c::RRDHOST,
+        name: &[u8],
+        retention: u32,
+    ) -> Vec<Arc<Entry>> {
+        // SAFETY: the caller promises it.
+        unsafe { self.end_alerts(host, name) };
+        let (mut entries, mut errors) = (Vec::new(), 0_usize);
+        LOAD.run_while(&[Value::uuid(&self.node)], |row| {
+            match loaded(row) {
+                Ok(entry) => entries.push(entry),
+                Err(what) => {
+                    errors += 1;
+                    problem(name, what);
+                }
+            }
+            is_running()
+        });
+        let severity = if errors == 0 {
+            c::Severity::Debug
+        } else {
+            c::Severity::Warning
+        };
+        let count = entries.len();
+        let text = format!(
+            "]: Table health_log, loaded {count} alarm entries, errors in {errors} entries."
+        );
+        entry::log(severity, &[b"[", name, text.as_bytes()]);
+        // SAFETY: it has no conditions.
+        let clock = unsafe { c::nd_health_clock() };
+        let mut log = lock(&self.log);
+        let undecided = log.load(entries, clock);
+        log.forget_old(clock, retention.into());
+        undecided
+    }
+
+    /// # Safety
+    /// The host is valid.
+    unsafe fn end_alerts(&self, host: *mut c::RRDHOST, name: &[u8]) {
+        struct Last {
+            entry: i64,
+            alert: i64,
+            event: i64,
+            transition: [u8; 16],
+        }
+        let mut alerts = Vec::new();
+        LAST_STATUSES.run_while(&[Value::uuid(&self.node)], |row| {
+            let Some(transition) = row.uuid(4) else {
+                problem(name, "invalid transition id while checking removed alerts");
+                return is_running();
+            };
+            if row.number(0) != Status::Removed as i64 {
+                alerts.push(Last {
+                    entry: row.number(1),
+                    alert: row.number(2),
+                    event: row.number(3),
+                    transition,
+                });
+            }
+            is_running()
+        });
+        if alerts.is_empty() {
+            return;
+        }
+        let mut number = 0;
+        LAST_NUMBER.run(&[Value::uuid(&self.node)], |row| number = row.number(0));
+        for last in alerts {
+            number += 1;
+            if last.alert == 0 || last.event == 0 || last.entry == 0 {
+                continue;
+            }
+            let transition = Uuid::new_v4().into_bytes();
+            // SAFETY: it has no conditions.
+            let now = unsafe { c::nd_health_clock() };
+            let values = [
+                Value::number(number),
+                Value::number(last.alert),
+                Value::number(last.event + 1),
+                Value::number(last.entry),
+                Value::uuid(&transition),
+                Value::uuid(&last.transition),
+            ];
+            REMOVE.run(&values, |row| {
+                REPLACE_REMOVED.run_only(&[
+                    Value::number(flags::UPDATED),
+                    Value::number(number),
+                    Value::number(last.entry),
+                    Value::uuid(&last.transition),
+                ]);
+                SET_REMOVED.run_only(&[
+                    Value::uuid(&transition),
+                    Value::number(last.alert),
+                    Value::uuid(&last.transition),
+                    Value::uuid(&self.node),
+                ]);
+                let queued = c::Queued {
+                    row: row.number(0),
+                    entry: number as u32,
+                    alert: last.alert as u32,
+                    transition,
+                    old_status: row.number(1) as i32,
+                    status: Status::Removed as i32,
+                    when: now,
+                };
+                // SAFETY: the caller promises that the host is valid.
+                unsafe { c::nd_health_queue_for_cloud(host, &queued) };
+            });
+        }
+    }
+
+    pub(crate) fn find(&self, who: &Who<'_>) -> Found {
+        if lock(&self.log).find(who).is_some() {
+            return Found::InMemory;
+        }
+        let (mut alert, mut row) = (0, 0);
+        let values = [
+            Value::uuid(&self.node),
+            Value::text(who.chart),
+            Value::text(who.name),
+        ];
+        FIND.run(&values, |found| {
+            (alert, row) = (found.number(0), found.number(1))
+        });
+        if alert == 0 {
+            return Found::Nowhere;
+        }
+        // as in C, the number of the alert if there is no event of it
+        let mut next_event = alert;
+        NEXT_EVENT.run(&[Value::number(row), Value::number(alert)], |found| {
+            if !found.is_null(0) {
+                next_event = found.number(0);
+            }
+        });
+        Found::InDatabase(Numbers {
+            alert: alert as u32,
+            next_event: next_event as u32,
+        })
+    }
+
+    /// The numbers of an alert that is about to be made, and whether it is a new one. `found` may be from before.
+    pub(crate) fn identify(&self, who: &Who<'_>, mut found: Found) -> (Numbers, bool) {
+        loop {
+            {
+                let log = lock(&self.log);
+                match (log.find(who), found) {
+                    (Some(numbers), _) | (None, Found::InDatabase(numbers)) => {
+                        return (numbers, false);
+                    }
+                    (None, Found::Nowhere) => return (log.numbers_of_new(), true),
+                    (None, Found::InMemory) => {}
+                }
+            }
+            // It is gone from memory since. The database can have newer events of the alert, from another rule with its name.
+            found = self.find(who);
+        }
+    }
+
+    /// An alert is made with the number of a new one.
+    pub(crate) fn take_number(&self) {
+        lock(&self.log).take_number();
+    }
+
+    /// The status in the last message that was sent before the entry. `Err` if the database did not say.
+    pub(crate) fn last_sent(&self, entry: &Entry) -> Result<Option<Status>, ()> {
+        let mut status = None;
+        let values = [
+            Value::uuid(&self.node),
+            Value::number(entry.event.alert),
+            Value::number(entry.event.number),
+            Value::number(flags::EXEC_RUN),
+        ];
+        let has_answered = LAST_SENT.run(&values, |row| status = Some(status_of(row.number(0))));
+        has_answered.then_some(status).ok_or(())
+    }
+
+    /// Saves an entry, or what has changed of it.
+    ///
+    /// # Safety
+    /// The host is the node of the log, and valid. It is null when the node is gone: then Netdata Cloud is not told.
+    pub(crate) unsafe fn save(&self, host: *mut c::RRDHOST, entry: &Entry) {
+        let _one = lock(&SAVING);
+        let (event, state) = (&entry.event, entry.now());
+        if state.flags & flags::SAVED != 0 {
+            UPDATE.run_only(&[
+                Value::number(state.updated_by),
+                Value::number(state.flags),
+                Value::number(state.sent_at),
+                Value::number(state.exit_code),
+                Value::number(event.number),
+                Value::number(event.alert),
+                Value::uuid(&event.transition),
+            ]);
+            return;
+        }
+        let Some(texts) = &state.texts else {
+            return;
+        };
+        let definition = &texts.rule.definition;
+        let values = [
+            Value::uuid(&self.node),
+            Value::number(event.alert),
+            Value::uuid(&event.hash),
+            Value::text(&event.name),
+            Value::text(&event.chart),
+            Value::text(&definition.exec),
+            Value::text(&definition.recipient),
+            Value::text(&texts.units),
+            Value::text(&texts.context),
+            Value::text(&texts.chart_name),
+        ];
+        INSERT.run(&values, |row| {
+            let row = row.number(0);
+            if !insert_detail(row, event, &state) {
+                return;
+            }
+            entry.set(flags::SAVED);
+            SET_LATEST.run_only(&[
+                Value::uuid(&event.transition),
+                Value::text(&texts.chart_name),
+                Value::uuid(&event.hash),
+                Value::number(row),
+                Value::number(event.number),
+            ]);
+            let queued = c::Queued {
+                row,
+                entry: event.number,
+                alert: event.alert,
+                transition: event.transition,
+                old_status: event.old_status as i32,
+                status: event.status as i32,
+                when: event.when,
+            };
+            // in the same transaction: Cloud is told of what is in the tables, and of nothing else
+            if !host.is_null() {
+                // SAFETY: the caller promises that the host is valid.
+                unsafe { c::nd_health_queue_for_cloud(host, &queued) };
+            }
+        });
+    }
+
+    /// # Safety
+    /// As for `save`.
+    pub(crate) unsafe fn save_both(&self, host: *mut c::RRDHOST, added: &Added) {
+        for entry in added.before.iter().chain([&added.entry]) {
+            // SAFETY: the caller promises it.
+            unsafe { self.save(host, entry) };
+        }
+    }
+
+    /// Has an event from outside a pass saved. Who makes or deletes a chart must not wait for the disk.
+    ///
+    /// # Safety
+    /// The host is the node of the log, and valid.
+    pub(crate) unsafe fn save_later(self: &Arc<Self>, host: *mut c::RRDHOST, added: Added) {
+        // SAFETY: it has no conditions.
+        match unsafe { c::nd_health_saves() } {
+            c::Saves::Later => {
+                // before METASYNC can take it
+                self.waiting.fetch_add(1, Ordering::Relaxed);
+                let log = self.clone();
+                lock(&WAITING).push(Waiting { log, added });
+            }
+            // SAFETY: the caller promises that the host is valid.
+            c::Saves::Now => unsafe { self.save_both(host, &added) },
+            c::Saves::Never => {}
+        }
+    }
+
+    /// For a test: the newest first.
+    #[cfg(feature = "agent-tests")]
+    pub(crate) fn entries(&self) -> Vec<Arc<Entry>> {
+        lock(&self.log).entries().rev().cloned().collect()
+    }
+
+    #[cfg(feature = "agent-tests")]
+    pub(crate) fn set_numbers(&self, first: u32, count: u32) {
+        lock(&self.log).set_numbers(first, count);
+    }
+}
+
+fn insert_detail(row: i64, event: &Event, state: &State) -> bool {
+    let no_text: &[u8] = &[];
+    let (summary, info) = state
+        .texts
+        .as_ref()
+        .map_or((no_text, no_text), |texts| (&texts.summary, &texts.info));
+    INSERT_DETAIL.run_only(&[
+        Value::number(row),
+        Value::number(event.number),
+        Value::number(event.alert),
+        Value::number(event.event),
+        Value::number(state.updated_by),
+        Value::number(event.replaces),
+        Value::number(event.when),
+        Value::number(event.duration),
+        Value::number(event.raised_for),
+        Value::number(state.flags),
+        Value::number(state.sent_at),
+        Value::number(event.due),
+        Value::text(info),
+        Value::number(state.exit_code),
+        Value::number(event.status as i32),
+        Value::number(event.old_status as i32),
+        Value::number(event.delay),
+        Value::real(event.value),
+        Value::real(event.old_value),
+        Value::number(event.last_repeat),
+        Value::uuid(&event.transition),
+        Value::number(event.global_id as i64),
+        Value::text(summary),
+    ])
+}
+
+/// An entry from a row of `LOAD`, or what is wrong with it.
+fn loaded(row: &Row<'_>) -> Result<Entry, &'static str> {
+    let id = |column: usize, what: &'static str| match row.uuid(column) {
+        Some(id) => Ok(id),
+        None if row.is_null(column) => Ok([0; 16]),
+        None => Err(what),
+    };
+    if row.number(0) as u32 == 0 {
+        return Err("invalid unique id");
+    }
+    if row.number(1) as u32 == 0 {
+        return Err("invalid alarm id");
+    }
+    if row.is_null(12) {
+        return Err("null name field");
+    }
+    if row.is_null(13) {
+        return Err("null chart field");
+    }
+    let event = Event {
+        number: row.number(0) as u32,
+        alert: row.number(1) as u32,
+        event: row.number(2) as u32,
+        hash: id(3, "invalid config hash id")?,
+        replaces: row.number(5) as u32,
+        when: row.number(6),
+        duration: row.number(7),
+        raised_for: row.number(8),
+        due: row.number(11),
+        name: row.text(12).into(),
+        chart: row.text(13).into(),
+        status: status_of(row.number(15)),
+        old_status: status_of(row.number(16)),
+        delay: row.number(17) as i32,
+        value: row.real(18),
+        old_value: row.real(19),
+        last_repeat: row.number(20),
+        transition: id(21, "invalid transition id")?,
+        global_id: row.number(22) as u64,
+    };
+    // the script of a message does not survive a restart, and nobody else would clear the flag
+    let flags = row.number(9) as u32 & !flags::EXEC_IN_PROGRESS | flags::SAVED;
+    let state = State {
+        flags,
+        updated_by: row.number(4) as u32,
+        sent_at: row.number(10),
+        exit_code: row.number(14) as i32,
+        texts: None,
+    };
+    Ok(Entry::new(event, state))
+}
+
+/// Saves the events from outside a pass, or drops them. Returns how many there were.
+pub(crate) fn save_waiting(is_dropped: bool) -> usize {
+    let waiting = std::mem::take(&mut *lock(&WAITING));
+    for Waiting { log, added } in &waiting {
+        if !is_dropped {
+            // Before the lock of the save, since it takes others. The node may be gone.
+            // SAFETY: the host that C pins is valid until it is released.
+            unsafe {
+                let host = c::nd_health_pin(&log.node);
+                log.save_both(host, added);
+                if !host.is_null() {
+                    c::nd_health_unpin(host);
+                }
+            }
+        }
+        log.waiting.fetch_sub(1, Ordering::Release);
+    }
+    waiting.len()
+}
+
+/// Deletes the entries of a node that are older than the history that the user wants, or none when that is 0, not known yet. `log`
+/// is that of the node, if it has one.
+pub(crate) fn clean(node: &[u8; 16], log: Option<&NodeLog>, retention: u32) {
+    if retention == 0 {
+        return;
+    }
+    CLEAN.run_only(&[Value::uuid(node), Value::number(retention)]);
+    if let Some(log) = log {
+        // SAFETY: it has no conditions.
+        let now = unsafe { c::nd_health_clock() };
+        lock(&log.log).forget_old(now, retention.into());
+    }
+}

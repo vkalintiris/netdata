@@ -174,7 +174,6 @@ void health_plugin_init(void) {
 
     health_globals.initialization.done = true;
 
-    health_alarm_entry_aral_init();
     health_load_config_defaults();
 
     if(!health_plugin_enabled())

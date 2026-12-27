@@ -24,5 +24,7 @@
 mod configuration;
 mod entry;
 mod interface;
+mod log;
 mod node;
 mod silencers;
+mod sql;

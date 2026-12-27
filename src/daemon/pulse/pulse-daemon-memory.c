@@ -2,6 +2,7 @@
 
 #define PULSE_INTERNALS 1
 #include "pulse-daemon-memory.h"
+#include "netdata-health-engine.h"
 #include "streaming/stream-replication-sender.h"
 #include "health/health.h"
 
@@ -172,7 +173,7 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
         size_t strings_memory = 0, strings_index = 0;
         string_statistics(NULL, NULL, NULL, NULL, NULL, &strings_memory, &strings_index, NULL, NULL);
         
-        size_t health_log_memory = aral_used_bytes_from_stats(health_alarm_entry_aral_stats());
+        size_t health_log_memory = netdata_health_log_memory();
 
         rrddim_set_by_pointer(st_memory, rd_db_dbengine, (collected_number)pulse_dbengine_total_memory);
         rrddim_set_by_pointer(

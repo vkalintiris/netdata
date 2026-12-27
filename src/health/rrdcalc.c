@@ -2,7 +2,6 @@
 
 #include "database/rrd.h"
 #include "health_internals.h"
-#include "health-alert-entry.h"
 
 // ----------------------------------------------------------------------------
 // RRDCALC helpers
@@ -104,76 +103,6 @@ inline const char *rrdcalc_status2string(RRDCALC_STATUS status) {
     }
 }
 
-static ALARM_ENTRY *rrdcalc_find_alarm_entry(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id) {
-    for(ALARM_ENTRY *ae = host->health_log.alarms; ae ;ae = ae->next) {
-        if(unlikely(name == ae->name && chart == ae->chart && uuid_eq(ae->config_hash_id, *config_hash_id)))
-            return ae;
-    }
-
-    return NULL;
-}
-
-void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
-                              struct rrdcalc_alarm_id_prep *prep) {
-    prep->from_log = false;
-    prep->alarm_id = 0;
-    prep->next_event_id = 1;
-
-    rw_spinlock_read_lock(&host->health_log.spinlock);
-    ALARM_ENTRY *ae = rrdcalc_find_alarm_entry(host, chart, name, config_hash_id);
-    if(ae) {
-        // copied: the entry can be pruned from the log before commit
-        prep->from_log = true;
-        prep->alarm_id = ae->alarm_id;
-        prep->next_event_id = ae->alarm_event_id + 1;
-    }
-    rw_spinlock_read_unlock(&host->health_log.spinlock);
-
-    if(prep->alarm_id)
-        return;
-
-    uint32_t sql_next_event_id = prep->next_event_id;
-    uint32_t sql_alarm_id = sql_get_alarm_id(host, chart, name, &sql_next_event_id);
-    if(sql_alarm_id) {
-        prep->alarm_id = sql_alarm_id;
-        prep->next_event_id = sql_next_event_id;
-    }
-}
-
-// Returns false, picking nothing, when prepare copied a log entry that has been pruned since: the database may
-// hold newer events for that alarm id (from another config of the same alert), so prepare must look again.
-static bool rrdcalc_alarm_id_commit(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
-                                    const struct rrdcalc_alarm_id_prep *prep, uint32_t *alarm_id_out,
-                                    uint32_t *next_event_id) {
-    rw_spinlock_write_lock(&host->health_log.spinlock);
-
-    // the log may have gained an entry for this alert since prepare: it is the newest
-    ALARM_ENTRY *ae = rrdcalc_find_alarm_entry(host, chart, name, config_hash_id);
-
-    uint32_t alarm_id;
-    if(ae) {
-        alarm_id = ae->alarm_id;
-        *next_event_id = ae->alarm_event_id + 1;
-    }
-    else if(prep->from_log) {
-        rw_spinlock_write_unlock(&host->health_log.spinlock);
-        return false;
-    }
-    else if(prep->alarm_id) {
-        alarm_id = prep->alarm_id;
-        *next_event_id = prep->next_event_id;
-    }
-    else {
-        if (unlikely(!host->health_log.next_alarm_id))
-            host->health_log.next_alarm_id = get_uint32_id();
-        alarm_id = host->health_log.next_alarm_id++;
-    }
-
-    rw_spinlock_write_unlock(&host->health_log.spinlock);
-    *alarm_id_out = alarm_id;
-    return true;
-}
-
 static void rrdcalc_runtime_string_replace(RRDCALC *rc, STRING **field, STRING *replacement) {
     rw_spinlock_write_lock(&rc->runtime_snapshot.spinlock);
     STRING *old = *field;
@@ -260,7 +189,7 @@ static void rrdcalc_unlink_from_rrdset(RRDCALC *rc) {
 struct rrdcalc_constructor {
     RRDSET *rrdset;
     const RRD_ALERT_CONFIG *config;
-    struct rrdcalc_alarm_id_prep id_prep;
+    uint32_t number;
 
     enum {
         RRDCALC_REACT_NONE,
@@ -272,7 +201,6 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
     RRDCALC *rc = rrdcalc;
     struct rrdcalc_constructor *ctr = constructor_data;
     RRDSET *st = ctr->rrdset;
-    RRDHOST *host = st->rrdhost;
 
     rc->key = string_strdupz(dictionary_acquired_item_name(item));
     rc->rrdset = st;
@@ -280,7 +208,7 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
 
     rrd_alert_config_copy(&rc->config, ctr->config);
 
-    rc->next_event_id = 1;
+    rc->id = ctr->number;
     rc->value = NAN;
     rc->old_value = NAN;
     rc->last_repeat = 0;
@@ -304,10 +232,6 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
 //
 //        rc->config.update_every = st->update_every;
 //    }
-
-    while(!rrdcalc_alarm_id_commit(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep,
-                                   &rc->id, &rc->next_event_id))
-        rrdcalc_alarm_id_prepare(host, rc->chart, rc->config.name, &rc->config.hash_id, &ctr->id_prep);
 
     // until the engine has filled in the labels
     rc->summary = string_dup(rc->config.summary);
@@ -399,14 +323,14 @@ static bool rrdcalc_host_went_offline(RRDHOST *host, RRDSET *st) {
     return true;
 }
 
-RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, const RRD_ALERT_CONFIG *config, const struct rrdcalc_alarm_id_prep *id) {
+RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, const RRD_ALERT_CONFIG *config, uint32_t number) {
     char key[RRDCALC_MAX_KEY_SIZE + 1];
     size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(st->id), string2str(config->name));
 
     struct rrdcalc_constructor tmp = {
         .config = config,
         .rrdset = st,
-        .id_prep = *id,
+        .number = number,
         .react_action = RRDCALC_REACT_NONE,
     };
 

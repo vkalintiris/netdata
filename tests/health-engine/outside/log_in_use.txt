@@ -1,0 +1,80 @@
+{"r":"entry","e":0,"a":0,"event":1,"name":"slow","chart":"test.a","hash":"id0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1,"a":1,"event":1,"name":"two","chart":"test.a","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":2,"a":2,"event":1,"name":"two","chart":"test.b","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":3,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
+{"r":"entry","e":4,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
+{"r":"entry","e":5,"a":0,"event":3,"name":"slow","chart":"test.a","hash":"id0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":3,"flags":0}
+{"r":"entry","e":6,"a":1,"event":3,"name":"two","chart":"test.a","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":4,"flags":0}
+{"r":"entry","e":7,"a":2,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}
+{"r":"entry","e":8,"a":2,"event":3,"name":"two","chart":"test.b","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":7,"flags":0}
+{"r":"entry","e":9,"a":0,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":108000,"delay_until":1700108010,"duration":0,"raised_for":0,"replaces":5,"flags":0}
+{"r":"entry","e":10,"a":1,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":6,"flags":0}
+{"r":"entry","e":11,"a":2,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":8,"flags":0}
+{"r":"notify","e":11,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":10,"outcome":"clear, and nothing sent before"}
+{"r":"metasync","now":1700000012}
+{"r":"entry","e":12,"a":0,"event":5,"when":1700000021,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":108000,"delay_until":1700108021,"duration":11,"raised_for":0,"replaces":9,"flags":0}
+{"r":"entry","e":13,"a":1,"event":5,"when":1700000021,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":10,"flags":0}
+{"r":"notify","e":13,"outcome":"sent"}
+{"r":"log","now":1700000024}
+{"r":"in_memory","e":13,"a":1,"status":"CRITICAL","when":1700000021,"flags":268435469}
+{"r":"in_memory","e":12,"a":0,"status":"CRITICAL","when":1700000021,"flags":268435456}
+{"r":"in_memory","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457}
+{"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":3,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":4,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":3,"a":0,"status":"REMOVED","when":1700000010,"replaced_by":5,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":4,"a":1,"status":"REMOVED","when":1700000010,"replaced_by":6,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":5,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":9,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":6,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":10,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":7,"a":2,"status":"REMOVED","when":1700000010,"replaced_by":8,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":9,"a":0,"status":"CLEAR","when":1700000010,"replaced_by":12,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700108010,"last_repeat":0}
+{"r":"saved","e":10,"a":1,"status":"CLEAR","when":1700000010,"replaced_by":13,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":12,"a":0,"status":"CRITICAL","when":1700000021,"flags":0,"sent":0,"exit_code":0,"delay_until":1700108021,"last_repeat":0}
+{"r":"saved","e":13,"a":1,"status":"CRITICAL","when":1700000021,"flags":268435525,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"metasync","now":1700000024}
+{"r":"notify","e":12,"outcome":"sent"}
+{"r":"entry","e":14,"a":0,"event":6,"when":1700108084,"from":"CRITICAL","to":"REMOVED","old":100,"new":100,"old_text":"100 units","new_text":"100 units","delay":0,"delay_until":1700108084,"duration":108063,"raised_for":108063,"replaces":12,"flags":0}
+{"r":"entry","e":15,"a":1,"event":6,"when":1700108084,"from":"CRITICAL","to":"REMOVED","old":100,"new":100,"old_text":"100 units","new_text":"100 units","delay":0,"delay_until":1700108084,"duration":108063,"raised_for":108063,"replaces":13,"flags":0}
+{"r":"metasync","now":1700108084}
+{"r":"log","now":1700108084}
+{"r":"in_memory","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":268435456}
+{"r":"in_memory","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":268435456}
+{"r":"in_memory","e":12,"a":0,"status":"CRITICAL","when":1700000021,"replaced_by":14,"flags":268435459}
+{"r":"in_memory","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":0,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"saved","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":0,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"notify","e":15,"outcome":"internal status"}
+{"r":"notify","e":14,"outcome":"internal status"}
+{"r":"log","now":1700108106}
+{"r":"in_memory","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":268435457}
+{"r":"in_memory","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":268435457}
+{"r":"in_memory","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"saved","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"metasync","now":1700108106}
+{"r":"metasync","now":1700108118}
+{"r":"log","now":1700108118}
+{"r":"in_memory","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":268435457}
+{"r":"in_memory","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":268435457}
+{"r":"in_memory","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"saved","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":14,"a":0,"status":"REMOVED","when":1700108084,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+{"r":"saved","e":15,"a":1,"status":"REMOVED","when":1700108084,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700108084,"last_repeat":0}
+told ["sysadmin", "parent", "1000000012", "1000000000", "5", "1700000021", "slow", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=1,file=ROOT/health.d/a.conf", "11", "0", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "1", "", "two=1700000021", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id2", "id3", "slow", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000013", "1000000001", "5", "1700000021", "two", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=10,file=ROOT/health.d/a.conf", "11", "0", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "1", "", "slow=1700000021", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=10=parent", "id2", "id4", "two", "test.context", "", ""]
+health_log {"health_log_id": 1, "host_id": "id2", "alarm_id": 1000000000, "config_hash_id": "3a5cde75041e4bf2b55e86da4f0f6ffc", "name": "slow", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id5", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 2, "host_id": "id2", "alarm_id": 1000000001, "config_hash_id": "6babb1cce38f4e4cb1f813208783724f", "name": "two", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id6", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 3, "host_id": "id2", "alarm_id": 1000000002, "config_hash_id": "6babb1cce38f4e4cb1f813208783724f", "name": "two", "chart": "test.b", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id7", "chart_name": "test.b", "kind": null}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000011, "alarm_id": 1000000002, "alarm_event_id": 4, "updated_by_id": 0, "updates_id": 1000000008, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435457, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 0.0, "delay": 0, "new_value": 1.0, "old_value": null, "last_repeat": 0, "transition_id": "id7", "global_id": 1700000010, "summary": null}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000014, "alarm_id": 1000000000, "alarm_event_id": 6, "updated_by_id": 0, "updates_id": 1000000012, "when_key": 1700108084, "duration": 108063, "non_clear_duration": 108063, "flags": 268435457, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700108084, "info": null, "exec_code": 0, "new_status": -2.0, "old_status": 4.0, "delay": 0, "new_value": 100.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id5", "global_id": 1700108084, "summary": null}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000015, "alarm_id": 1000000001, "alarm_event_id": 6, "updated_by_id": 0, "updates_id": 1000000013, "when_key": 1700108084, "duration": 108063, "non_clear_duration": 108063, "flags": 268435457, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700108084, "info": null, "exec_code": 0, "new_status": -2.0, "old_status": 4.0, "delay": 0, "new_value": 100.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id6", "global_id": 1700108084, "summary": null, "is_later": true}
+alert_hash {"hash_id": "3a5cde75041e4bf2b55e86da4f0f6ffc", "date_updated": 1700000012, "alarm": "slow", "template": null, "on_key": "test.a", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "sysadmin", "info": null, "delay": "up 108000s multiplier 1.0 max 144000s", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=1,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+alert_hash {"hash_id": "6babb1cce38f4e4cb1f813208783724f", "date_updated": 1700000012, "alarm": null, "template": "two", "on_key": "test.context", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "sysadmin", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=10,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}

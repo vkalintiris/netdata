@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "health_internals.h"
-#include "health-alert-entry.h"
 
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -184,13 +183,7 @@ void health_apply_prototypes_to_host(RRDHOST *host) {
     rrdcalc_delete_all(host);
 
     // invalidate all previous entries in the alarm log
-    rw_spinlock_read_lock(&host->health_log.spinlock);
-    ALARM_ENTRY *t;
-    for(t = host->health_log.alarms ; t ; t = t->next) {
-        if(t->new_status != RRDCALC_STATUS_REMOVED)
-            atomic_flags_set(&t->flags, HEALTH_ENTRY_FLAG_UPDATED); // read lock only: other threads change flags too
-    }
-    rw_spinlock_read_unlock(&host->health_log.spinlock);
+    netdata_health_supersede(host->health_engine);
 
     // apply all the prototypes for the charts of the host
     RRDSET *st;

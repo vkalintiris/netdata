@@ -10,7 +10,8 @@ use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rul
 use netdata_health_engine::pattern::Pattern;
 
 use crate::interface as c;
-use crate::node::{Agent, Letters, chart_id};
+use crate::log::NodeLog;
+use crate::node::{Agent, Letters, chart_id, who};
 use crate::silencers;
 
 /// The rules in use, with what C makes their alerts from.
@@ -24,15 +25,13 @@ struct RuleSet {
 
 impl RuleSet {
     /// One that is switched off only gives its name a place.
-    fn add(&mut self, rule: &Identified, is_alert_on: bool) {
+    fn add(&mut self, rule: &Arc<Identified>, is_alert_on: bool) {
         let number = self.next_number;
         self.next_number += 1;
-        let mut used = rule.definition.rule.clone();
-        used.enabled &= is_alert_on;
-        if used.enabled {
+        if is_alert_on && rule.definition.rule.enabled {
             self.configs.insert(number, Arc::new(Config::new(rule)));
         }
-        self.rules.add(number, used);
+        self.rules.add(number, rule, is_alert_on);
     }
 
     /// Takes out the rules of a name, which keeps its place among the others.
@@ -116,9 +115,12 @@ pub(crate) fn set_rules_of(name: &[u8], alert: Option<&Alert>) {
     set.put_in_use();
 }
 
-/// The engine of a host.
+/// The engine of a host, and its log.
 #[derive(Default)]
-pub(crate) struct Host(Mutex<State>);
+pub(crate) struct Host {
+    state: Mutex<State>,
+    pub(crate) log: Arc<NodeLog>,
+}
 
 #[derive(Default)]
 struct State {
@@ -129,17 +131,30 @@ struct State {
 
 /// The unsafe functions need what the function of `interface` with the same name needs.
 impl Host {
-    pub(crate) fn open(&self) {
-        lock(&self.0).is_open = true;
+    pub(crate) fn new(log: NodeLog) -> Self {
+        Self {
+            log: Arc::new(log),
+            ..Self::default()
+        }
     }
 
-    pub(crate) fn restore(&self, alert: u32, entry: u32, due: i64) {
-        lock(&self.0).engine.restore(alert, entry, due);
+    pub(crate) fn open(&self) {
+        lock(&self.state).is_open = true;
+    }
+
+    pub(crate) unsafe fn load_log(&self, host: *mut c::RRDHOST, retention: u32) {
+        // SAFETY: the caller promises that the host is valid.
+        let undecided = unsafe { Agent::new(host, &self.log) }.load_log(retention);
+        let mut state = lock(&self.state);
+        for entry in undecided {
+            let event = &entry.event;
+            state.engine.restore(event.alert, event.number, event.due);
+        }
     }
 
     pub(crate) unsafe fn attach(&self, host: *mut c::RRDHOST, chart: *mut c::RRDSET, name: &[u8]) {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host) };
+        let mut agent = unsafe { Agent::new(host, &self.log) };
         let name = (!name.is_empty()).then_some(name);
         // the rules may be replaced at any time: then the alerts of the new ones are missing
         while !self.attach_from(&mut agent, chart, name) {}
@@ -154,13 +169,18 @@ impl Host {
         if matching.is_empty() {
             return true;
         }
-        let missing = lock(&self.0).engine.missing(id, matching);
+        let missing = lock(&self.state).engine.missing(id, matching);
+        if missing.is_empty() {
+            return true;
+        }
+        let texts = agent.chart(id);
         for shared in missing {
             let config = set.configs[&shared.number].0;
+            let who = who(&shared, &texts.id);
             // not under the lock of the engine if it can be: this may wait for the disk, and who deletes a chart waits for us
-            let known = agent.host_stays().then(|| agent.find(chart, config));
+            let found = agent.host_stays().then(|| self.log.find(&who));
 
-            let mut state = lock(&self.0);
+            let mut state = lock(&self.state);
             if !state.is_open {
                 break;
             }
@@ -168,8 +188,8 @@ impl Host {
             if !Arc::ptr_eq(&set, &lock(&RULES)) {
                 return false;
             }
-            let known = known.unwrap_or_else(|| agent.find(chart, config));
-            agent.set_next(config, known);
+            let found = found.unwrap_or_else(|| self.log.find(&who));
+            agent.set_next(config, found);
             state.engine.attach(id, &shared, agent);
         }
         true
@@ -177,25 +197,26 @@ impl Host {
 
     pub(crate) unsafe fn detach_chart(&self, host: *mut c::RRDHOST, chart: *mut c::RRDSET) {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host) };
-        let mut state = lock(&self.0);
+        let mut agent = unsafe { Agent::new(host, &self.log) };
+        let mut state = lock(&self.state);
         state.engine.detach_chart(chart_id(chart), &mut agent);
     }
 
     pub(crate) unsafe fn detach_name(&self, host: *mut c::RRDHOST, name: &[u8]) {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host) };
-        lock(&self.0).engine.detach_name(name, &mut agent);
+        let mut agent = unsafe { Agent::new(host, &self.log) };
+        lock(&self.state).engine.detach_name(name, &mut agent);
     }
 
     pub(crate) unsafe fn detach_all(&self, host: *mut c::RRDHOST, close: bool) {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host) };
-        let mut state = lock(&self.0);
+        let mut agent = unsafe { Agent::new(host, &self.log) };
+        let mut state = lock(&self.state);
         state.engine.detach_all(&mut agent);
         if close {
-            // its log goes too, with the events that wait; a host that does not come back would keep their memory
+            // with the events that wait; a host that does not come back would keep their memory
             *state = State::default();
+            self.log.clear();
         }
     }
 
@@ -206,9 +227,9 @@ impl Host {
         name: &[u8],
     ) -> Option<Explained> {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::new(host) };
+        let mut agent = unsafe { Agent::new(host, &self.log) };
         let now = agent.clock();
-        let state = lock(&self.0);
+        let state = lock(&self.state);
         state.engine.explain(chart_id(chart), name, now, &agent)
     }
 
@@ -219,7 +240,7 @@ impl Host {
         scratch: *mut c_void,
     ) -> c::Outcome {
         // SAFETY: the caller promises that the host is valid.
-        let mut agent = unsafe { Agent::in_pass(host, scratch) };
+        let mut agent = unsafe { Agent::in_pass(host, &self.log, scratch) };
         let evaluated = self.evaluate(now, &mut agent);
         agent.save();
 
@@ -230,24 +251,23 @@ impl Host {
                 agent: &agent,
                 host: self,
             }) {
-                lock(&self.0).engine.keep(&pass);
+                lock(&self.state).engine.keep(&pass);
             }
         }
-        agent.end_pass();
         outcome
     }
 
     /// Whether the alert is still there. As in C, it can go between this answer and the script.
     pub(crate) fn has(&self, reminder: &Reminder) -> bool {
-        lock(&self.0).engine.has_reminded(reminder)
+        lock(&self.state).engine.has_reminded(reminder)
     }
 
     fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<(Pass, c::Outcome)> {
         let silencers = silencers::in_use();
-        let mut state = lock(&self.0);
+        let mut state = lock(&self.state);
         state.engine.silencers = silencers;
         let pass = state.engine.run(now, agent)?;
-        // Under the lock: otherwise another thread could replace an entry, and free it, before it is kept.
+        // Under the lock: otherwise the entry of an alert that goes meanwhile could be gone from the log.
         agent.keep(&pass.entries().collect::<Vec<u32>>());
         let mut outcome = count(&state.engine);
         outcome.next = pass.next.unwrap_or(0);

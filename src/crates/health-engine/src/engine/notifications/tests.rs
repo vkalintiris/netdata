@@ -156,23 +156,21 @@ fn engine(charts: u64, repeat: u32) -> (Engine, Fake) {
     let mut rules = Rules::new(Pattern::default());
     for chart in 0..charts {
         let expression = |text: &str| Expression::parse(text.as_bytes()).ok();
-        rules.add(
-            chart as usize,
-            Rule {
-                name: format!("alert{chart}").into(),
-                enabled: true,
-                on: chart.to_string().into(),
-                calculation: expression("$value"),
-                warning: expression("$this > 5"),
-                critical: expression("$this > 90"),
-                every: 1,
-                repeat: Repeat {
-                    warning: repeat,
-                    critical: 0,
-                },
-                ..Rule::default()
+        let rule = Rule {
+            name: format!("alert{chart}").into(),
+            enabled: true,
+            on: chart.to_string().into(),
+            calculation: expression("$value"),
+            warning: expression("$this > 5"),
+            critical: expression("$this > 90"),
+            every: 1,
+            repeat: Repeat {
+                warning: repeat,
+                critical: 0,
             },
-        );
+            ..Rule::default()
+        };
+        rules.add(chart as usize, &Arc::new(rule.into()), true);
     }
     let mut node = Fake {
         now: 1000,
@@ -227,18 +225,16 @@ fn a_pass_that_ends_early_loses_nothing() {
 fn a_query_that_fails_is_shown_with_the_alert() {
     let (_, mut node) = engine(1, 0);
     let mut rules = Rules::new(Pattern::default());
-    rules.add(
-        0,
-        Rule {
-            name: "average".into(),
-            enabled: true,
-            on: "0".into(),
-            warning: Expression::parse(b"$this > 5").ok(),
-            after: -10,
-            every: 1,
-            ..Rule::default()
-        },
-    );
+    let rule = Rule {
+        name: "average".into(),
+        enabled: true,
+        on: "0".into(),
+        warning: Expression::parse(b"$this > 5").ok(),
+        after: -10,
+        every: 1,
+        ..Rule::default()
+    };
+    rules.add(0, &Arc::new(rule.into()), true);
     let mut engine = Engine::default();
     for shared in rules.matching(None, ChartId(0), &node) {
         engine.attach(ChartId(0), &shared, &mut node);

@@ -368,9 +368,6 @@ struct rrdhost {
     // The alert engine in Rust, for as long as the host exists. See src/health/health-rust.h.
     struct netdata_health_engine_t *health_engine;
 
-    ALARM_LOG health_log;                           // alarms historical events (event log)
-    uint32_t health_max_unique_id;                  // the max alarm log unique id given for the host
-    uint32_t health_max_alarm_id;                   // the max alarm id given for the host
     size_t health_transitions;                      // the number of times an alert changed state
 
     // ------------------------------------------------------------------------

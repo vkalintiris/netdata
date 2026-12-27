@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "health.h"
+#include "health_internals.h"
 
 // expression text, or null when there is none
 static inline void health_json_member_add_expression_text(BUFFER *wb, const char *key, const char *value) {
@@ -221,9 +221,8 @@ static void health_alarms2json_fill_alarms(
 }
 
 void health_alarms2json(RRDHOST *host, BUFFER *wb, int all) {
-    rw_spinlock_read_lock(&host->health_log.spinlock);
-    uint32_t latest_alarm_log_unique_id = (host->health_log.next_log_id > 0) ? (host->health_log.next_log_id - 1) : 0;
-    rw_spinlock_read_unlock(&host->health_log.spinlock);
+    uint32_t latest_alarm_log_unique_id =
+        netdata_health_last_entry(__atomic_load_n(&host->health_engine, __ATOMIC_ACQUIRE));
 
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
     buffer_json_member_add_string(wb, "hostname", rrdhost_hostname(host));

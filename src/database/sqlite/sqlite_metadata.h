@@ -58,9 +58,10 @@ void sql_init_meta_failure_reason(char *dst, size_t dst_size, int *os_errno);
 void cleanup_agent_event_log(void);
 void add_agent_event(event_log_type_t event_id, int64_t value);
 usec_t get_agent_event_time_median(event_log_type_t event_id);
-bool metadata_queue_ae_save(RRDHOST *host, ALARM_ENTRY *ae);
-void metadata_queue_ae_deletion(ALARM_ENTRY *ae);
-void commit_alert_transitions(RRDHOST *host);
+// Does the metadata thread take commands? Then it also saves the alert transitions that wait.
+bool metadata_is_running(void);
+// Wakes it for them.
+void commit_alert_transitions(void);
 
 //void metadata_sync_shutdown_background(void);
 //void metadata_sync_shutdown_background_wait(void);

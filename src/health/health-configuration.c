@@ -28,8 +28,13 @@ static STRING *string_of(netdata_health_bytes_t text) {
 }
 
 void nd_health_log(netdata_health_severity_t severity, netdata_health_bytes_t text) {
-    nd_log(NDLS_DAEMON, severity == NETDATA_HEALTH_SEVERITY_ERROR ? NDLP_ERR : severity == NETDATA_HEALTH_SEVERITY_WARNING ? NDLP_WARNING : NDLP_INFO,
-           "%.*s", (int)text.len, (const char *)text.data);
+    static const ND_LOG_FIELD_PRIORITY priorities[] = {
+        [NETDATA_HEALTH_SEVERITY_DEBUG] = NDLP_DEBUG,
+        [NETDATA_HEALTH_SEVERITY_INFO] = NDLP_INFO,
+        [NETDATA_HEALTH_SEVERITY_WARNING] = NDLP_WARNING,
+        [NETDATA_HEALTH_SEVERITY_ERROR] = NDLP_ERR,
+    };
+    nd_log(NDLS_DAEMON, priorities[severity], "%.*s", (int)text.len, (const char *)text.data);
 }
 
 // ----------------------------------------------------------------------------

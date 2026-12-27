@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{ChartId, Node};
+use crate::configuration::Identified;
 use crate::expression::Expression;
 use crate::pattern::{LabelPattern, Pattern};
 use crate::rule::Rule;
@@ -14,6 +15,8 @@ use crate::rule::Rule;
 #[derive(Debug)]
 pub struct Shared {
     pub(super) rule: Rule,
+    /// As it was written.
+    pub source: Arc<Identified>,
     pub(super) name: Arc<[u8]>,
     /// What the caller of [`Rules::add`] knows it by.
     pub number: usize,
@@ -58,8 +61,9 @@ impl Rules {
         }
     }
 
-    /// Adds a valid rule after those of the same name. One that is switched off only gives its name a place.
-    pub fn add(&mut self, number: usize, mut rule: Rule) {
+    /// Adds a valid rule after those of the same name. One that is off, by itself or with its alert, only gives its name a place.
+    pub fn add(&mut self, number: usize, source: &Arc<Identified>, is_alert_on: bool) {
+        let mut rule = source.definition.rule.clone();
         let name = match self.of_name.get_key_value(&rule.name[..]) {
             Some((name, _)) => name.clone(),
             None => rule.name.clone().into(),
@@ -72,7 +76,8 @@ impl Rules {
             }
         });
         // The check of a rule refuses one that is for nothing. Here it would be for each chart without a context.
-        if !rule.enabled || rule.on.is_empty() || !self.allowed.accepts(&rule.name) {
+        if !is_alert_on || !rule.enabled || rule.on.is_empty() || !self.allowed.accepts(&rule.name)
+        {
             return;
         }
         // C gives each alert the text of an expression and parses it there. `$green` and `$red` are numbers with 7 digits in
@@ -93,6 +98,7 @@ impl Rules {
             host_labels: LabelPattern::new(&rule.host_labels),
             chart_labels: LabelPattern::new(&rule.chart_labels),
             rule,
+            source: source.clone(),
         });
         named.rules.push(shared.clone());
         let index = if shared.rule.template {
@@ -169,21 +175,22 @@ impl Rules {
 mod tests {
     use super::*;
 
-    fn rule(name: &str, on: &str) -> Rule {
-        Rule {
+    fn rule(name: &str, on: &str) -> Arc<Identified> {
+        let rule = Rule {
             name: name.as_bytes().into(),
             on: on.as_bytes().into(),
             enabled: true,
             template: true,
             ..Rule::default()
-        }
+        };
+        Arc::new(rule.into())
     }
 
     #[test]
     fn a_name_that_was_forgotten_comes_last() {
         let mut rules = Rules::new(Pattern::default());
         for name in ["a", "b"] {
-            rules.add(0, rule(name, "x"));
+            rules.add(0, &rule(name, "x"), true);
         }
         let order = |rules: &Rules| -> Vec<Vec<u8>> {
             rules.of_context[&b"x"[..]]
@@ -192,18 +199,18 @@ mod tests {
                 .collect()
         };
         rules.take(b"a");
-        rules.add(0, rule("a", "x"));
+        rules.add(0, &rule("a", "x"), true);
         assert_eq!(order(&rules), [b"a", b"b"]);
         rules.take(b"a");
         rules.forget(b"a");
-        rules.add(0, rule("a", "x"));
+        rules.add(0, &rule("a", "x"), true);
         assert_eq!(order(&rules), [b"b", b"a"]);
     }
 
     #[test]
     fn a_rule_for_nothing_fits_nothing() {
         let mut rules = Rules::new(Pattern::default());
-        rules.add(0, rule("a", ""));
+        rules.add(0, &rule("a", ""), true);
         assert!(rules.of_context.is_empty() && rules.of_chart.is_empty());
     }
 }

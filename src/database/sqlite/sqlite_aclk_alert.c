@@ -2,9 +2,9 @@
 
 #include "sqlite_functions.h"
 #include "sqlite_aclk_alert.h"
-#include "health/health-alert-entry.h"
 
 #include "../../aclk/aclk_alarm_api.h"
+#include "health/health_internals.h"
 
 extern __thread bool is_health_thread;
 
@@ -1532,154 +1532,20 @@ done:
             netdata_log_info("ALERT QUEUE TEST ok: " fmt, ##__VA_ARGS__);                                              \
     } while (0)
 
-static ALARM_ENTRY *aq_test_ae(uint32_t alarm_id, uint32_t unique_id, RRDCALC_STATUS old_status, RRDCALC_STATUS new_status, const char *chart_name)
+#ifdef NETDATA_RUST_AGENT_TESTS
+// src/crates/netdata-health/src/log/agent_tests.rs
+void netdata_health_test_saves(
+    RRDHOST *host, const uint8_t (*node)[16], void (*report)(netdata_health_bytes_t name, bool passed));
+
+static int aq_failed_saves = 0;
+
+static void aq_test_save(netdata_health_bytes_t name, bool passed)
 {
-    ALARM_ENTRY *ae = callocz(1, sizeof(*ae));
-    ae->alarm_id = alarm_id;
-    ae->unique_id = unique_id;
-    ae->alarm_event_id = unique_id;
-    ae->old_status = old_status;
-    ae->new_status = new_status;
-    ae->when = now_realtime_sec();
-    ae->chart_name = string_strdupz(chart_name);
-    uuid_generate_random(ae->transition_id);
-    return ae;
+    if (!passed)
+        aq_failed_saves++;
+    netdata_log_info("ALERT QUEUE TEST %s: %.*s", passed ? "ok" : "FAILED", (int)name.len, (const char *)name.data);
 }
-
-static void aq_test_ae_free(ALARM_ENTRY *ae)
-{
-    string_freez(ae->chart_name);
-    freez(ae);
-}
-
-// the unique_id of the transition health_log names as the alert's latest, or 0
-static int aq_test_details(nd_uuid_t *host_id, int alarm_id)
-{
-    int rows = -1;
-    sqlite3_stmt *res = NULL;
-    if (!PREPARE_STATEMENT(
-            db_meta,
-            "SELECT COUNT(*) FROM health_log_detail WHERE alarm_id = @alarm_id"
-            " AND health_log_id IN (SELECT health_log_id FROM health_log WHERE host_id = @host_id)",
-            &res))
-        return rows;
-
-    if (sqlite3_bind_int(res, 1, alarm_id) == SQLITE_OK &&
-        sqlite3_bind_blob(res, 2, host_id, sizeof(*host_id), SQLITE_STATIC) == SQLITE_OK &&
-        sqlite3_step_monitored(res) == SQLITE_ROW)
-        rows = sqlite3_column_int(res, 0);
-    SQLITE_FINALIZE(res);
-    return rows;
-}
-
-static int64_t aq_test_latest_transition(nd_uuid_t *host_id, uint32_t alarm_id, char *chart_name, size_t size)
-{
-    sqlite3_stmt *res = NULL;
-    int64_t unique_id = 0;
-
-    if (chart_name && size)
-        chart_name[0] = '\0';
-
-    if (!PREPARE_STATEMENT(
-            db_meta,
-            "SELECT hld.unique_id, hl.chart_name FROM health_log hl, health_log_detail hld"
-            " WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.transition_id = hl.last_transition_id",
-            &res))
-        return 0;
-
-    if (sqlite3_bind_blob(res, 1, host_id, sizeof(*host_id), SQLITE_STATIC) == SQLITE_OK &&
-        sqlite3_bind_int64(res, 2, alarm_id) == SQLITE_OK && sqlite3_step_monitored(res) == SQLITE_ROW) {
-        unique_id = sqlite3_column_int64(res, 0);
-        if (chart_name && size && sqlite3_column_text(res, 1))
-            strncpyz(chart_name, (const char *)sqlite3_column_text(res, 1), size - 1);
-    }
-
-    SQLITE_FINALIZE(res);
-    return unique_id;
-}
-
-// the number of pending queue rows of the alert, and the last one's transition
-static int aq_test_pending_for_alarm(nd_uuid_t *host_id, uint32_t alarm_id, int64_t *unique_id, int *status)
-{
-    sqlite3_stmt *res = NULL;
-    int rows = 0;
-
-    *unique_id = 0;
-    *status = 0;
-
-    if (!PREPARE_STATEMENT(
-            db_meta, "SELECT unique_id, status FROM alert_queue WHERE host_id = @host_id AND alarm_id = @alarm_id", &res))
-        return 0;
-
-    if (sqlite3_bind_blob(res, 1, host_id, sizeof(*host_id), SQLITE_STATIC) == SQLITE_OK &&
-        sqlite3_bind_int64(res, 2, alarm_id) == SQLITE_OK) {
-        while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-            *unique_id = sqlite3_column_int64(res, 0);
-            *status = sqlite3_column_int(res, 1);
-            rows++;
-        }
-    }
-
-    SQLITE_FINALIZE(res);
-    return rows;
-}
-
-// Two threads save one entry at once, as the metadata worker (a queued transition) and the health thread (the
-// entry it just notified) do. The notifier changes the fields a notification changes before it saves. Releasing both
-// workers together makes the saves overlap often but not always, so this is a stress test: before the save mutex it
-// duplicated the row in most rounds. Forcing the overlap inside the save would deadlock against that mutex.
-struct aq_concurrent_save {
-    RRDHOST *host;
-    ALARM_ENTRY *ae;
-    bool go;
-};
-
-static void aq_concurrent_wait_go(struct aq_concurrent_save *s)
-{
-    while (!__atomic_load_n(&s->go, __ATOMIC_ACQUIRE))
-        tinysleep();
-}
-
-static void aq_concurrent_saver(void *arg)
-{
-    struct aq_concurrent_save *s = arg;
-    aq_concurrent_wait_go(s);
-    sql_health_alarm_log_save(s->host, s->ae);
-}
-
-static void aq_concurrent_notifier(void *arg)
-{
-    struct aq_concurrent_save *s = arg;
-    aq_concurrent_wait_go(s);
-    __atomic_store_n(&s->ae->exec_run_timestamp, s->ae->when + 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->ae->exec_code, 3, __ATOMIC_RELAXED);
-    atomic_flags_set(&s->ae->flags, HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_EXEC_RUN);
-    sql_health_alarm_log_save(s->host, s->ae);
-}
-
-// rows of the transition, and the saved fields of the last one
-static int aq_test_detail_rows(ALARM_ENTRY *ae, uint32_t *flags, int64_t *exec_run_timestamp, int *exec_code)
-{
-    sqlite3_stmt *res = NULL;
-    int rows = 0;
-
-    if (!PREPARE_STATEMENT(
-            db_meta, "SELECT flags, exec_run_timestamp, exec_code FROM health_log_detail WHERE transition_id = @tid",
-            &res))
-        return 0;
-
-    if (sqlite3_bind_blob(res, 1, &ae->transition_id, sizeof(ae->transition_id), SQLITE_STATIC) == SQLITE_OK) {
-        while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-            *flags = (uint32_t)sqlite3_column_int64(res, 0);
-            *exec_run_timestamp = sqlite3_column_int64(res, 1);
-            *exec_code = sqlite3_column_int(res, 2);
-            rows++;
-        }
-    }
-
-    SQLITE_FINALIZE(res);
-    return rows;
-}
+#endif
 
 int alert_queue_unittest(void)
 {
@@ -1980,260 +1846,21 @@ int alert_queue_unittest(void)
         freez(h);
     }
 
-    // --- an alert's transitions can reach SQLite out of order: link/unlink entries are saved by the metadata
-    // thread, the evaluation's by the health thread. A delete-and-reattach writes X->REMOVED, REMOVED->UNINITIALIZED
-    // and UNINITIALIZED->X in one second, and the X->REMOVED can be the last one saved. It must not become the
-    // alert's latest transition, neither in health_log nor in the cloud pending queue.
-    {
-        RRDHOST *h = callocz(1, sizeof(*h));
-        uuid_generate(h->host_id.uuid);
-        h->aclk_host_config = callocz(1, sizeof(*h->aclk_host_config));
-        nd_uuid_t *hid = &h->host_id.uuid;
-
-        (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
-
-        // alarm 1: in the order the threads can save them
-        ALARM_ENTRY *raised = aq_test_ae(1, 100, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_WARNING, "old");
-        ALARM_ENTRY *removed = aq_test_ae(1, 101, RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, "old");
-        ALARM_ENTRY *attached = aq_test_ae(1, 102, RRDCALC_STATUS_REMOVED, RRDCALC_STATUS_UNINITIALIZED, "new");
-        ALARM_ENTRY *reraised = aq_test_ae(1, 103, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_WARNING, "new");
-        sql_health_alarm_log_save(h, raised);
-        sql_health_alarm_log_save(h, attached);
-        sql_health_alarm_log_save(h, reraised);
-        sql_health_alarm_log_save(h, removed);
-
-        char chart_name[16] = "";
-        int64_t latest = aq_test_latest_transition(hid, 1, chart_name, sizeof(chart_name));
-        AQ_CHECK(
-            latest == 103 && !strcmp(chart_name, "new"),
-            "save order: an older transition saved last does not become the latest "
-            "(latest unique_id=%" PRId64 " chart_name=%s, expected 103 new)", latest, chart_name);
-
-        int64_t pending_uid = 0;
-        int pending_status = 0;
-        rows = aq_test_pending_for_alarm(hid, 1, &pending_uid, &pending_status);
-        AQ_CHECK(
-            rows == 1 && pending_uid == 103 && pending_status == RRDCALC_STATUS_WARNING,
-            "save order: the pending queue keeps the newest transition "
-            "(rows=%d unique_id=%" PRId64 " status=%d, expected 1 103 %d)",
-            rows, pending_uid, pending_status, RRDCALC_STATUS_WARNING);
-
-        // alarm 2: the newer transition was already drained when the older one is saved
-        ALARM_ENTRY *older = aq_test_ae(2, 201, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_REMOVED, "c");
-        ALARM_ENTRY *newer = aq_test_ae(2, 202, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "c");
-        sql_health_alarm_log_save(h, newer);
-        (void)db_execute(db_meta, "DELETE FROM alert_queue WHERE alarm_id = 2", NULL);
-        sql_health_alarm_log_save(h, older);
-        rows = aq_test_pending_for_alarm(hid, 2, &pending_uid, &pending_status);
-        latest = aq_test_latest_transition(hid, 2, NULL, 0);
-        AQ_CHECK(
-            rows == 0 && latest == 202,
-            "save order: an older transition saved after the newer one was drained queues nothing "
-            "(rows=%d latest=%" PRId64 ", expected 0 202)", rows, latest);
-
-        // alarm 3: in-order saves are unchanged
-        ALARM_ENTRY *first = aq_test_ae(3, 301, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "a");
-        ALARM_ENTRY *second = aq_test_ae(3, 302, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_CRITICAL, "b");
-        sql_health_alarm_log_save(h, first);
-        latest = aq_test_latest_transition(hid, 3, chart_name, sizeof(chart_name));
-        AQ_CHECK(
-            latest == 301 && !strcmp(chart_name, "a"),
-            "save order: a new alert's first transition is its latest (latest=%" PRId64 " chart_name=%s)",
-            latest, chart_name);
-        sql_health_alarm_log_save(h, second);
-        latest = aq_test_latest_transition(hid, 3, chart_name, sizeof(chart_name));
-        rows = aq_test_pending_for_alarm(hid, 3, &pending_uid, &pending_status);
-        AQ_CHECK(
-            latest == 302 && !strcmp(chart_name, "b") && rows == 1 && pending_uid == 302 &&
-                pending_status == RRDCALC_STATUS_CRITICAL,
-            "save order: in-order saves move the latest transition and the pending row forward "
-            "(latest=%" PRId64 " chart_name=%s rows=%d pending=%" PRId64 ")",
-            latest, chart_name, rows, pending_uid);
-
-        // alarm 4: a transition whose detail row could not be saved is neither the latest nor queued
-        ALARM_ENTRY *saved = aq_test_ae(4, 401, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "s");
-        ALARM_ENTRY *lost = aq_test_ae(4, 402, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "l");
-        sql_health_alarm_log_save(h, saved);
-        AQ_SQL(
-            db_execute(
-                db_meta,
-                "CREATE TRIGGER aq_detail_fail BEFORE INSERT ON health_log_detail WHEN NEW.unique_id = 402"
-                " BEGIN SELECT RAISE(ABORT, 'alert queue test'); END",
-                NULL),
-            "create detail failure trigger");
-        sql_health_alarm_log_save(h, lost);
-        (void)db_execute(db_meta, "DROP TRIGGER aq_detail_fail", NULL);
-        latest = aq_test_latest_transition(hid, 4, chart_name, sizeof(chart_name));
-        rows = aq_test_pending_for_alarm(hid, 4, &pending_uid, &pending_status);
-        AQ_CHECK(
-            latest == 401 && !strcmp(chart_name, "s") && rows == 1 && pending_uid == 401,
-            "save order: a transition whose detail failed to save changes nothing "
-            "(latest=%" PRId64 " chart_name=%s rows=%d pending=%" PRId64 ", expected 401 s 1 401)",
-            latest, chart_name, rows, pending_uid);
-
-        // alarm 5 never got a transition saved, so it has no latest transition; the history of alarm 6 must still
-        // be cleaned up
-        ALARM_ENTRY *unsaved = aq_test_ae(5, 501, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "u");
-        ALARM_ENTRY *expired = aq_test_ae(6, 601, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_CLEAR, "e");
-        ALARM_ENTRY *current = aq_test_ae(6, 602, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "e");
-        expired->when = current->when = now_realtime_sec() - 7200;
-        expired->updated_by_id = 602;
-        // two reminders of a raised alert: nothing updates them, and the later one is the latest of its alert
-        ALARM_ENTRY *raised_first = aq_test_ae(8, 801, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "r");
-        ALARM_ENTRY *reminder = aq_test_ae(8, 802, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "r");
-        ALARM_ENTRY *last_reminder = aq_test_ae(8, 803, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "r");
-        raised_first->when = reminder->when = last_reminder->when = now_realtime_sec() - 7200;
-        reminder->last_repeat = last_reminder->last_repeat = reminder->when;
-        AQ_SQL(
-            db_execute(
-                db_meta,
-                "CREATE TRIGGER aq_detail_fail BEFORE INSERT ON health_log_detail WHEN NEW.unique_id = 501"
-                " BEGIN SELECT RAISE(ABORT, 'alert queue test'); END",
-                NULL),
-            "create detail failure trigger");
-        sql_health_alarm_log_save(h, unsaved);
-        (void)db_execute(db_meta, "DROP TRIGGER aq_detail_fail", NULL);
-        sql_health_alarm_log_save(h, expired);
-        sql_health_alarm_log_save(h, current);
-        sql_health_alarm_log_save(h, raised_first);
-        sql_health_alarm_log_save(h, reminder);
-        sql_health_alarm_log_save(h, last_reminder);
-
-        // the retention of a node that did not connect yet is not known
-        sql_health_alarm_log_cleanup(h);
-        int unknown_retention = aq_test_details(hid, 6);
-        h->health_log.health_log_retention_s = 3600;
-        sql_health_alarm_log_cleanup(h);
-        int remaining = aq_test_details(hid, 6), reminders = aq_test_details(hid, 8);
-        AQ_CHECK(
-            unknown_retention == 2,
-            "cleanup: nothing of a node with an unknown retention is deleted (rows=%d, expected 2)", unknown_retention);
-        AQ_CHECK(
-            reminders == 2,
-            "cleanup: an old reminder is deleted, the raise and the last reminder stay (rows=%d, expected 2)", reminders);
-        latest = aq_test_latest_transition(hid, 6, NULL, 0);
-        AQ_CHECK(
-            remaining == 1 && latest == 602,
-            "save order: an alert without a latest transition does not stop the cleanup of the host "
-            "(alarm 6 detail rows=%d latest=%" PRId64 ", expected 1 602)", remaining, latest);
-
-        ALARM_ENTRY *all[] = {
-            raised, removed, attached, reraised, older, newer, first, second, saved, lost, unsaved, expired, current,
-            raised_first, reminder, last_reminder};
-        for (size_t i = 0; i < _countof(all); i++)
-            aq_test_ae_free(all[i]);
-
-        (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
-        freez(h->aclk_host_config);
-        freez(h);
-    }
-
-    // --- the same entry saved by two threads at once is inserted once, and its row holds the entry's final fields
+#ifdef NETDATA_RUST_AGENT_TESTS
+    // --- what the log of the alert engine saves, and what of it is queued
     {
         RRDHOST *h = callocz(1, sizeof(*h));
         uuid_generate(h->host_id.uuid);
         h->aclk_host_config = callocz(1, sizeof(*h->aclk_host_config));
 
-        const int rounds = 200;
-        int duplicated = 0, missing = 0, stale = 0, threads_failed = 0;
-        for (int round = 0; round < rounds; round++) {
-            ALARM_ENTRY *ae =
-                aq_test_ae(7, 7000 + round, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "concurrent");
-            struct aq_concurrent_save s = {.host = h, .ae = ae, .go = false};
-
-            ND_THREAD *saver = nd_thread_create("AQSAVE", NETDATA_THREAD_OPTION_DONT_LOG, aq_concurrent_saver, &s);
-            ND_THREAD *notifier =
-                nd_thread_create("AQNOTIFY", NETDATA_THREAD_OPTION_DONT_LOG, aq_concurrent_notifier, &s);
-            __atomic_store_n(&s.go, true, __ATOMIC_RELEASE);
-            if (saver)
-                nd_thread_join(saver);
-            if (notifier)
-                nd_thread_join(notifier);
-
-            if (!saver || !notifier) {
-                // one save alone cannot duplicate the row: fail instead of passing without the race
-                aq_test_ae_free(ae);
-                threads_failed++;
-                continue;
-            }
-
-            uint32_t flags = 0;
-            int64_t exec_run_timestamp = 0;
-            int exec_code = 0;
-            rows = aq_test_detail_rows(ae, &flags, &exec_run_timestamp, &exec_code);
-            if (rows > 1)
-                duplicated++;
-            else if (rows == 0)
-                missing++;
-            else if (
-                flags != atomic_flags_get(&ae->flags) || exec_run_timestamp != (int64_t)ae->exec_run_timestamp ||
-                exec_code != ae->exec_code)
-                stale++;
-
-            aq_test_ae_free(ae);
-        }
-
-        AQ_CHECK(
-            !duplicated && !missing && !stale && !threads_failed,
-            "concurrent saves: each transition is inserted once and holds the final fields "
-            "(%d rounds: %d duplicated, %d missing, %d stale, %d without both threads)",
-            rounds, duplicated, missing, stale, threads_failed);
-
+        (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
+        netdata_health_test_saves(h, &h->host_id.uuid, aq_test_save);
+        failures += aq_failed_saves;
         (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
         freez(h->aclk_host_config);
         freez(h);
     }
-
-    // --- an entry saved while its notification ran is loaded without EXEC_IN_PROGRESS, so the retention cleanup can
-    // free it once it is superseded and old: no notification survives a restart. The load first appends a REMOVED
-    // transition that copies the flags of the one it follows, and that is the entry it loads.
-    {
-        RRDHOST *h = callocz(1, sizeof(*h));
-        uuid_generate(h->host_id.uuid);
-        h->aclk_host_config = callocz(1, sizeof(*h->aclk_host_config));
-        health_alarm_entry_aral_init();
-
-        ALARM_ENTRY *ae = aq_test_ae(8, 8001, RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_WARNING, "reload");
-        ae->name = string_strdupz("reload_alert");
-        ae->chart = string_strdupz("reload.chart");
-        ae->flags = HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_EXEC_RUN | HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS;
-        sql_health_alarm_log_save(h, ae);
-        AQ_SQL(
-            db_execute(db_meta, "INSERT OR IGNORE INTO alert_hash (hash_id) VALUES (zeroblob(16))", NULL),
-            "seed the alert config row the health log load joins");
-
-        sql_health_alarm_log_load(h);
-        ALARM_ENTRY *loaded = h->health_log.alarms;
-        while (loaded && loaded->alarm_id != 8)
-            loaded = loaded->next;
-        uint32_t loaded_flags = loaded ? atomic_flags_get(&loaded->flags) : 0;
-        AQ_CHECK(
-            loaded && !(loaded_flags & HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS) &&
-                (loaded_flags & HEALTH_ENTRY_FLAG_EXEC_RUN),
-            "reload: an entry saved while its notification ran loads without EXEC_IN_PROGRESS "
-            "(loaded=%d status=%d flags=0x%x)", loaded ? 1 : 0, loaded ? (int)loaded->new_status : 0, loaded_flags);
-
-        if (loaded) {
-            atomic_flags_set(&loaded->flags, HEALTH_ENTRY_FLAG_UPDATED);
-            loaded->when = now_realtime_sec() - 7200;
-        }
-        h->health_log.health_log_retention_s = 3600;
-        health_alarm_log_cleanup(h);
-        bool was_loaded = loaded != NULL;
-        loaded = h->health_log.alarms;
-        while (loaded && loaded->alarm_id != 8)
-            loaded = loaded->next;
-        AQ_CHECK(
-            was_loaded && !loaded, "reload: the retention cleanup frees the loaded entry once it is superseded and old");
-
-        health_alarm_log_free(h);
-        string_freez(ae->name);
-        string_freez(ae->chart);
-        aq_test_ae_free(ae);
-        (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
-        freez(h->aclk_host_config);
-        freez(h);
-    }
+#endif
 
     SQLITE_FINALIZE(res_delete);
     sql_close_database(db_meta, "METADATA");

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::definition::{self, Definition};
+#[cfg(any(test, feature = "fixtures"))]
+use crate::rule::Rule;
 
 /// Who wrote a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,17 @@ impl Identified {
             author,
             place,
         }
+    }
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+impl From<Rule> for Identified {
+    fn from(rule: Rule) -> Self {
+        let definition = Definition {
+            rule,
+            ..Definition::default()
+        };
+        Self::new(definition, Author::User, Vec::new())
     }
 }
 

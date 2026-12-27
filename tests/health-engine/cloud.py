@@ -82,14 +82,17 @@ class Cloud:
     def play(self, trace):
         """Takes all messages of a run. Compares the sums of the versions when the Agent says its own."""
         for record in scenario.records(trace, "cloud", "cloud_node", "cloud_version"):
-            if record["r"] == "cloud_node":
-                self.nodes[record["id"]] = record["node"]
-            elif record["r"] == "cloud_version":
-                assert record["version"] == self.version(record["id"]), f"the sums differ at {record['now']}: {self.states()}"
-            else:
-                message = decode(record["name"], bytes.fromhex(record["hex"]))
-                getattr(self, record["name"])(message, record["now"])
+            self.play_one(record)
         return self
+
+    def play_one(self, record):
+        if record["r"] == "cloud_node":
+            self.nodes[record["id"]] = record["node"]
+        elif record["r"] == "cloud_version":
+            assert record["version"] == self.version(record["id"]), f"the sums differ at {record['now']}: {self.states()}"
+        else:
+            message = decode(record["name"], bytes.fromhex(record["hex"]))
+            getattr(self, record["name"])(message, record["now"])
 
     def AlarmLogEntry(self, entry, now):
         self.entries.append({**entry, "sent": now})

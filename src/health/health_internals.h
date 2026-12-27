@@ -5,6 +5,7 @@
 
 #include "health.h"
 #include "health-rust.h"
+#include "netdata-health-engine.h"
 #include "alert-rules.h"
 
 // what the health thread is busy with
@@ -57,28 +58,22 @@ struct health_plugin_globals {
 
 extern struct health_plugin_globals health_globals;
 
-void unlink_alarm_notify_in_progress(ALARM_ENTRY *ae);
-void wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up(void);
+// Waits for the scripts that were started, until health stops.
+void health_wait_for_all_scripts(void);
 
-void health_alarm_wait_for_execution(ALARM_ENTRY *ae);
+// NULL for an empty text
+STRING *health_string_of(netdata_health_bytes_t text);
+
+// a value with its unit, as text
+#define HEALTH_VALUE_SIZE 101
+
+#ifdef ENABLE_UNITTESTS
+extern void (*health_sql_test_hook)(const char *sql);
+#endif
 
 // The query of the lookup of an alert. Writes the value and the times of the result to rc; returns 200 if the
 // query worked.
 int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null);
-
-// Transitions that a pass links into the health log now and saves to SQLite later.
-void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae);
-void health_pending_saves_drain(RRDHOST *host);
-
-// What a notification says beside its entry of the health log.
-struct health_notification {
-    const char *expression, *error;     // what raised the alert, and what is wrong with it
-    uint32_t raised_for;
-    size_t warnings, criticals;         // how many other alerts of the host are raised
-    const char *other_warnings, *other_criticals;
-};
-
-void health_notification_send(RRDHOST *host, ALARM_ENTRY *ae, const struct health_notification *n);
 
 // the size of an argument of the notification command, with its terminating zero
 #define NOTIFICATION_ARGUMENT_SIZE 8191
@@ -120,14 +115,6 @@ bool health_notification_command(BUFFER *wb,
                                  const char *component,
                                  const char *type
 );
-void health_notification_not_sent(RRDHOST *host, ALARM_ENTRY *ae, const char *reason);
-int health_notification_last_sent(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *status);
-void health_alarm_log_free_finished(RRDHOST *host);
-
-// Links a transition into the health log and pins it, and the earlier entry it marks UPDATED (returned, may be NULL).
-// The caller MUST pass both to health_alarm_log_save_linked(), which saves them and drops the pins.
-ALARM_ENTRY *health_alarm_log_add_entry_linked(RRDHOST *host, ALARM_ENTRY *ae);
-void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_ENTRY *ae);
 
 // For a walk over all hosts that changes their alerts: keeps the host from being freed. False if it is gone or has no alerts.
 // The caller holds no lock and releases the host with rrdhost_pin_release().
