@@ -88,6 +88,8 @@ const char *database_config[] = {
     "CREATE INDEX IF NOT EXISTS ind_d2 on dimension (chart_id)",
     "CREATE INDEX IF NOT EXISTS ind_c3 on chart (host_id)",
     "CREATE INDEX IF NOT EXISTS health_log_ind_1 ON health_log (host_id)",
+    // each new alert looks for the number that it had before
+    "CREATE INDEX IF NOT EXISTS health_log_ind_2 ON health_log (host_id, chart, name)",
     "CREATE INDEX IF NOT EXISTS health_log_d_ind_2 ON health_log_detail (global_id)",
     "CREATE INDEX IF NOT EXISTS health_log_d_ind_3 ON health_log_detail (transition_id)",
     "CREATE INDEX IF NOT EXISTS health_log_d_ind_9 ON health_log_detail (unique_id DESC, health_log_id)",
