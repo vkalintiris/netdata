@@ -1020,6 +1020,8 @@ void aclk_push_alert_events_for_all_hosts(void)
                 aclk_host_config->snapshot_count++;
                 aclk_alert_snapshot_complete(aclk_host_config);
             }
+            else
+                aclk_alert_snapshot_postpone(aclk_host_config);
             aclk_alert_snapshot_unlock();
         }
         else

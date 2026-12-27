@@ -208,6 +208,20 @@ static inline bool aclk_alert_snapshot_mark_ready(aclk_sync_cfg_t *aclk_host_con
         __ATOMIC_RELAXED);
 }
 
+// The snapshot could not be made. The alerts of the node are evaluated before the next attempt: nobody would hear of them
+// for as long as the tables cannot be written.
+static inline void aclk_alert_snapshot_postpone(aclk_sync_cfg_t *aclk_host_config)
+{
+    int8_t expected = ACLK_ALERT_SNAPSHOT_READY;
+    (void)__atomic_compare_exchange_n(
+        &aclk_host_config->send_snapshot,
+        &expected,
+        ACLK_ALERT_SNAPSHOT_PENDING,
+        false,
+        __ATOMIC_RELEASE,
+        __ATOMIC_RELAXED);
+}
+
 static inline void aclk_alert_snapshot_complete(aclk_sync_cfg_t *aclk_host_config)
 {
     __atomic_store_n(&aclk_host_config->send_snapshot, ACLK_ALERT_SNAPSHOT_IDLE, __ATOMIC_RELEASE);
