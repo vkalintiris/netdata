@@ -378,7 +378,8 @@ var healthAlertLine = regexp.MustCompile(`^\s*(template|alarm|on|units|lookup|ca
 
 // ParseHealthAlerts extracts the alarm/template blocks of a health.d
 // configuration with the fields the artifact checks compare. A line ending in
-// a backslash continues on the next line, as in health_config.c.
+// a backslash continues on the next line, as the Agent reads it
+// (src/crates/health-engine/src/definition/file.rs).
 func ParseHealthAlerts(healthConfig []byte) []HealthAlert {
 	var out []HealthAlert
 	for line := range strings.SplitSeq(strings.ReplaceAll(string(healthConfig), "\\\n", " "), "\n") {
@@ -414,7 +415,7 @@ func ParseHealthAlerts(healthConfig []byte) []HealthAlert {
 // the comma- or pipe-separated list between "of" and an optional "foreach"
 // clause, without the "all" keyword and without pattern entries (wildcards and
 // negations), which cannot be resolved against documentation. The grammar is
-// the "of" branch of health_config.c.
+// the "of" branch of src/crates/health-engine/src/definition/lookup.rs.
 func lookupDimensions(lookup string) []string {
 	fields := strings.Fields(lookup)
 	start := slices.Index(fields, "of") + 1
@@ -436,10 +437,10 @@ func lookupDimensions(lookup string) []string {
 
 var (
 	// healthVariable is a $name or ${name} reference, as the expression lexer
-	// (libnetdata/eval) reads it.
+	// (health-engine/src/expression/lexer.rs) reads it.
 	healthVariable = regexp.MustCompile(`\$\{([^}]*)\}|\$([^\s&|!><=%+\-*/?(){}]+)`)
 	// healthBuiltins are the variables the Agent resolves before dimensions
-	// (health-engine/src/engine/variables.rs), plus green and red, which health_config.c substitutes.
+	// (health-engine/src/engine/variables.rs), plus green and red, which health-engine/src/definition/file.rs substitutes.
 	healthBuiltins = map[string]bool{
 		"this": true, "now": true, "after": true, "before": true, "status": true, "REMOVED": true,
 		"UNINITIALIZED": true, "UNDEFINED": true, "CLEAR": true, "WARNING": true, "CRITICAL": true,

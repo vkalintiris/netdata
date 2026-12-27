@@ -2,8 +2,6 @@
 
 #include "health_internals.h"
 #include "health-alert-entry.h"
-#include "health-trace.h"
-#include "database/sqlite/sqlite_aclk_alert.h"
 
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -123,387 +121,6 @@ const char *alerts_group_conditions_id2txt(ALERT_LOOKUP_TIME_GROUP_CONDITION sou
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-static struct {
-    const char *name;
-    uint32_t hash;
-    ALERT_ACTION_OPTIONS value;
-} alert_action_options[] = {
-    {  "no-clear-notification", 0    , ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION}
-
-    // terminator
-    , {NULL, 0, 0}
-};
-
-inline ALERT_ACTION_OPTIONS alert_action_options_parse_one(const char *o) {
-    ALERT_ACTION_OPTIONS ret = 0;
-
-    if(!o || !*o) return ret;
-
-    uint32_t hash = simple_hash(o);
-    int i;
-    for(i = 0; alert_action_options[i].name ; i++) {
-        if (unlikely(hash == alert_action_options[i].hash && !strcmp(o, alert_action_options[i].name))) {
-            ret |= alert_action_options[i].value;
-            break;
-        }
-    }
-
-    return ret;
-}
-
-inline ALERT_ACTION_OPTIONS alert_action_options_parse(char *o) {
-    ALERT_ACTION_OPTIONS ret = 0;
-    char *tok;
-
-    while(o && *o && (tok = strsep_skip_consecutive_separators(&o, ", |"))) {
-        if(!*tok) continue;
-        ret |= alert_action_options_parse_one(tok);
-    }
-
-    return ret;
-}
-
-void alert_action_options_to_buffer_json_array(BUFFER *wb, const char *key, ALERT_ACTION_OPTIONS options) {
-    buffer_json_member_add_array(wb, key);
-
-    RRDR_OPTIONS used = 0; // to prevent adding duplicates
-    for(int i = 0; alert_action_options[i].name ; i++) {
-        if (unlikely((alert_action_options[i].value & options) && !(alert_action_options[i].value & used))) {
-            const char *name = alert_action_options[i].name;
-            used |= alert_action_options[i].value;
-
-            buffer_json_add_array_item_string(wb, name);
-        }
-    }
-
-    buffer_json_array_close(wb);
-}
-
-void alert_action_options_to_buffer(BUFFER *wb, ALERT_ACTION_OPTIONS options) {
-    RRDR_OPTIONS used = 0; // to prevent adding duplicates
-    for(int i = 0; alert_action_options[i].name ; i++) {
-        if (unlikely((alert_action_options[i].value & options) && !(alert_action_options[i].value & used))) {
-            if(used != 0)
-                buffer_strcat(wb, " ");
-
-            const char *name = alert_action_options[i].name;
-            used |= alert_action_options[i].value;
-
-            buffer_strcat(wb, name);
-        }
-    }
-}
-
-static void alert_action_options_init(void) {
-    for(int i = 0; alert_action_options[i].name ; i++)
-        alert_action_options[i].hash = simple_hash(alert_action_options[i].name);
-}
-
-
-// ---------------------------------------------------------------------------------------------------------------------
-
-static void health_prototype_cleanup_one_unsafe(RRD_ALERT_PROTOTYPE *ap) {
-    rrd_alert_match_cleanup(&ap->match);
-    rrd_alert_config_cleanup(&ap->config);
-    memset(ap, 0, sizeof(*ap));
-}
-
-void health_prototype_cleanup(RRD_ALERT_PROTOTYPE *ap) {
-    rw_spinlock_write_lock(&ap->_internal.rw_spinlock);
-
-    while(ap->_internal.next) {
-        RRD_ALERT_PROTOTYPE *t = ap->_internal.next;
-        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ap->_internal.next, t, _internal.prev, _internal.next);
-        health_prototype_cleanup_one_unsafe(t);
-        freez(t);
-    }
-
-    rw_spinlock_write_unlock(&ap->_internal.rw_spinlock);
-
-    health_prototype_cleanup_one_unsafe(ap);
-}
-
-void health_prototype_free(RRD_ALERT_PROTOTYPE *ap) {
-    if(!ap) return;
-    health_prototype_cleanup(ap);
-    freez(ap);
-}
-
-void health_prototype_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
-    RRD_ALERT_PROTOTYPE *ap = value;
-    rw_spinlock_init(&ap->_internal.rw_spinlock);
-    if(ap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG)
-        ap->_internal.is_on_disk = true;
-}
-
-bool health_prototype_conflict_cb(const DICTIONARY_ITEM *item __maybe_unused, void *old_value, void *new_value, void *data __maybe_unused) {
-    RRD_ALERT_PROTOTYPE *ap = old_value;
-    RRD_ALERT_PROTOTYPE *nap = new_value;
-
-    bool replace = nap->config.source_type == DYNCFG_SOURCE_TYPE_DYNCFG;
-
-    if(ap->_internal.is_on_disk || nap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG)
-        ap->_internal.is_on_disk = nap->_internal.is_on_disk = true;
-
-    if(!replace) {
-        if(ap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG) {
-            // alerts with the same name are appended to the existing one
-            RRD_ALERT_PROTOTYPE *alloced = callocz(1, sizeof(*alloced));
-            SWAP(*alloced, *nap);
-
-            rw_spinlock_write_lock(&ap->_internal.rw_spinlock);
-            DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ap->_internal.next, alloced, _internal.prev, _internal.next);
-            rw_spinlock_write_unlock(&ap->_internal.rw_spinlock);
-
-            if(alloced->_internal.enabled)
-                ap->_internal.enabled = true;
-        }
-    }
-    else {
-        // alerts with the same name replace the existing one
-        rw_spinlock_init(&nap->_internal.rw_spinlock);
-
-        // The locks stay where they are: another thread may be trying to take that of ap, and what it has counted in
-        // it so far would stay in nap for ever.
-        rw_spinlock_write_lock(&ap->_internal.rw_spinlock);
-        SWAP(ap->match, nap->match);
-        SWAP(ap->config, nap->config);
-        SWAP(ap->_internal.enabled, nap->_internal.enabled);
-        SWAP(ap->_internal.is_on_disk, nap->_internal.is_on_disk);
-        SWAP(ap->_internal.prev, nap->_internal.prev);
-        SWAP(ap->_internal.next, nap->_internal.next);
-        rw_spinlock_write_unlock(&ap->_internal.rw_spinlock);
-    }
-
-    health_prototype_cleanup(nap);
-
-    return true;
-}
-
-void health_prototype_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
-    RRD_ALERT_PROTOTYPE *ap = value;
-    health_prototype_cleanup(ap);
-}
-
-void health_init_prototypes(void) {
-    if(health_globals.prototypes.dict)
-        return;
-
-    health_globals.prototypes.dict = dictionary_create_advanced(DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE, &dictionary_stats_category_rrdhealth, sizeof(RRD_ALERT_PROTOTYPE));
-    dictionary_register_insert_callback(health_globals.prototypes.dict, health_prototype_insert_cb, NULL);
-    dictionary_register_conflict_callback(health_globals.prototypes.dict, health_prototype_conflict_cb, NULL);
-    dictionary_register_delete_callback(health_globals.prototypes.dict, health_prototype_delete_cb, NULL);
-
-    alert_action_options_init();
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-
-void health_prototype_hash_id(RRD_ALERT_PROTOTYPE *ap) {
-    CLEAN_BUFFER *wb = buffer_create(100, NULL);
-    health_prototype_to_json(wb, ap, true);
-    ND_UUID uuid = UUID_generate_from_hash(buffer_tostring(wb), buffer_strlen(wb));
-    uuid_copy(ap->config.hash_id, uuid.uuid);
-    HEALTH_TRACE(config(ap, buffer_tostring(wb)));
-
-    sql_alert_store_config(ap);
-
-    if (ap->config.source_type == DYNCFG_SOURCE_TYPE_DYNCFG &&
-        !__atomic_load_n(&health_globals.prototypes.registering, __ATOMIC_RELAXED) &&
-        !alert_hash_has_transitioned(&ap->config.hash_id)) {
-        char hash_id_str[UUID_STR_LEN];
-        uuid_unparse_lower(ap->config.hash_id, hash_id_str);
-        aclk_send_alert_configuration(hash_id_str);
-    }
-}
-
-// Alerts sharing a name are kept as a chain of rules (one per OS, per label set, ...).
-// Every rule has to stand on its own, because the alert engine
-// only ever looks at the single rule it is given. Validating just the head of the chain let
-// a rule with no 'on' through, and such a rule then attached the alert to every chart of the host
-// (netdata/netdata#23483).
-static const char *health_prototype_rule_validate(RRD_ALERT_PROTOTYPE *t) {
-    if(t->match.is_template) {
-        if(!t->match.on.context)
-            return "missing match 'on' parameter for context";
-    }
-    else if(!t->match.on.chart)
-        return "missing match 'on' parameter for instance";
-
-    if(t->config.update_every <= 0)
-        return "missing update frequency";
-
-    if(!RRDCALC_HAS_DB_LOOKUP(t) && !t->config.calculation && !t->config.warning && !t->config.critical)
-        return "no db lookup, calculation and warning/critical conditions";
-
-    if(!isfinite(t->config.delay_multiplier))
-        return "non-finite delay multiplier";
-
-    return NULL;
-}
-
-bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg) {
-    size_t rule = 0;
-    for(RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next, rule++) {
-        const char *reason = health_prototype_rule_validate(t);
-        if(!reason)
-            continue;
-
-        // config.source is set only for prototypes loaded from a health .conf file
-        // (health_config.c); a dyncfg payload never carries one.
-        netdata_log_error(
-            "HEALTH: alert '%s' rule %zu is invalid: %s. Source: %s",
-            string2str(ap->config.name), rule, reason,
-            string2str(t->config.source));
-        HEALTH_TRACE(rejected(t, reason));
-
-        if(msg)
-            *msg = reason;
-
-        return false;
-    }
-
-    bool enabled = false;
-    for(RRD_ALERT_PROTOTYPE *t = ap; t ;t = t->_internal.next) {
-        // we need to generate config_hash_id for each instance included
-        // so, let's break the linked list for this iteration
-
-        RRD_ALERT_PROTOTYPE *prev = t->_internal.prev;
-        RRD_ALERT_PROTOTYPE *next = t->_internal.next;
-        t->_internal.prev = t;
-        t->_internal.next = NULL;
-
-        if(t->match.enabled)
-            enabled = true;
-
-        if(!t->config.name)
-            t->config.name = string_dup(ap->config.name);
-
-        health_prototype_hash_id(t);
-
-        if (!t->config.exec)
-            t->config.exec = string_dup(health_globals.config.default_exec);
-
-        if (!t->config.recipient)
-            t->config.recipient = string_dup(health_globals.config.default_recipient);
-
-        // restore the linked list
-        t->_internal.prev = prev;
-        t->_internal.next = next;
-    }
-    ap->_internal.enabled = enabled;
-
-    // add it to the prototypes
-    dictionary_set_advanced(health_globals.prototypes.dict,
-                            string2str(ap->config.name), string_strlen(ap->config.name),
-                            ap, sizeof(RRD_ALERT_PROTOTYPE),
-                            NULL);
-
-    return true;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-
-void health_reload_prototypes(void) {
-    // remove all dyncfg related to prototypes
-    health_dyncfg_unregister_all_prototypes();
-
-    __atomic_add_fetch(&health_globals.prototypes.reloads, 1, __ATOMIC_SEQ_CST);
-
-    // clear old prototypes from memory
-    dictionary_flush(health_globals.prototypes.dict);
-
-    // load the prototypes from disk
-    recursive_config_double_dir_load(
-        health_user_config_dir(),
-        health_globals.config.stock_enabled ? health_stock_config_dir() : NULL,
-        NULL,
-        health_readfile,
-        NULL, 0);
-
-    // register all loaded prototypes
-    __atomic_store_n(&health_globals.prototypes.registering, true, __ATOMIC_RELAXED);
-    health_dyncfg_register_all_prototypes();
-    __atomic_store_n(&health_globals.prototypes.registering, false, __ATOMIC_RELAXED);
-    // the registration can switch alerts off
-    __atomic_add_fetch(&health_globals.prototypes.reloads, 1, __ATOMIC_SEQ_CST);
-
-    health_rust_rules_changed();
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-
-void health_prototype_copy_match_without_patterns(struct rrd_alert_match *dst, struct rrd_alert_match *src) {
-    dst->enabled = src->enabled;
-    dst->is_template = src->is_template;
-
-    if(dst->is_template)
-        dst->on.context = string_dup(src->on.context);
-    else
-        dst->on.chart = string_dup(src->on.chart);
-
-    dst->host_labels = string_dup(src->host_labels);
-    dst->chart_labels = string_dup(src->chart_labels);
-}
-
-void health_prototype_copy_config(struct rrd_alert_config *dst, struct rrd_alert_config *src) {
-    uuid_copy(dst->hash_id, src->hash_id);
-
-    dst->name = string_dup(src->name);
-
-    dst->exec = string_dup(src->exec);
-    dst->recipient = string_dup(src->recipient);
-
-    dst->classification = string_dup(src->classification);
-    dst->component = string_dup(src->component);
-    dst->type = string_dup(src->type);
-
-    dst->source_type = src->source_type;
-    dst->source = string_dup(src->source);
-    dst->units = string_dup(src->units);
-    dst->summary = string_dup(src->summary);
-    dst->info = string_dup(src->info);
-
-    dst->update_every = src->update_every;
-
-    dst->alert_action_options = src->alert_action_options;
-
-    dst->dimensions = string_dup(src->dimensions);
-
-    dst->time_group = src->time_group;
-    dst->time_group_condition = src->time_group_condition;
-    dst->time_group_value = src->time_group_value;
-    dst->time_group_options = string_dup(src->time_group_options);
-    dst->dims_group = src->dims_group;
-    dst->data_source = src->data_source;
-    dst->before = src->before;
-    dst->after = src->after;
-    dst->options = src->options;
-
-    const char *failed_at = NULL;
-    int error = 0;
-
-    dst->calculation = expression_parse(expression_source(src->calculation), &failed_at, &error);
-    dst->warning = expression_parse(expression_source(src->warning), &failed_at, &error);
-    dst->critical = expression_parse(expression_source(src->critical), &failed_at, &error);
-
-    dst->delay_up_duration = src->delay_up_duration;
-    dst->delay_down_duration = src->delay_down_duration;
-    dst->delay_max_duration = src->delay_max_duration;
-    dst->delay_multiplier = src->delay_multiplier;
-
-    dst->has_custom_repeat_config = src->has_custom_repeat_config;
-    dst->warn_repeat_every = src->warn_repeat_every;
-    dst->crit_repeat_every = src->crit_repeat_every;
-}
-
-static void health_prototype_apply_to_rrdset(RRDSET *st, RRD_ALERT_PROTOTYPE *ap) {
-    if(!ap->_internal.enabled)
-        return;
-
-    health_rust_attach(st, ap->config.name);
-}
-
 extern __thread bool is_health_thread;
 
 void health_prototype_alerts_for_rrdset_incrementally(RRDSET *st) {
@@ -516,20 +133,6 @@ void health_prototype_reset_alerts_for_rrdset(RRDSET *st) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-
-void health_apply_prototype_to_host(RRDHOST *host, RRD_ALERT_PROTOTYPE *ap) {
-    if(!ap->_internal.enabled)
-        return;
-
-    if(unlikely(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)))
-        return;
-
-    RRDSET *st;
-    rrdset_foreach_read(st, host) {
-        health_prototype_apply_to_rrdset(st, ap);
-    }
-    rrdset_foreach_done(st);
-}
 
 bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host) {
     while(true) {
@@ -550,18 +153,21 @@ bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host) {
     }
 }
 
-void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap) {
-    health_rust_rules_of_changed(ap->config.name);
-
+void health_renew_alerts_of_all_hosts(STRING *name) {
     RRDHOST *host;
-    dfe_start_reentrant(rrdhost_root_index, host){
+    dfe_start_reentrant(rrdhost_root_index, host) {
         if(!health_host_pin(host_dfe.item, host))
             continue;
 
-        rrdcalc_delete_all_of_name(host, ap->config.name);
+        rrdcalc_delete_all_of_name(host, name);
 
-        if(ap->_internal.enabled)
-            health_apply_prototype_to_host(host, ap);
+        if(host->health.enabled && rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)) {
+            RRDSET *st;
+            rrdset_foreach_read(st, host) {
+                health_rust_attach(st, name);
+            }
+            rrdset_foreach_done(st);
+        }
 
         rrdhost_pin_release(host);
     }
@@ -607,16 +213,4 @@ void health_apply_prototypes_to_all_hosts(void) {
         rrdhost_pin_release(host);
     }
     dfe_done(host);
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-
-void health_prototype_metadata_foreach(void *data, prototype_metadata_cb_t cb) {
-    RRD_ALERT_PROTOTYPE *ap;
-    dfe_start_read(health_globals.prototypes.dict, ap) {
-        rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
-        cb(data, ap->config.type, ap->config.component, ap->config.classification, ap->config.recipient);
-        rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
-    }
-    dfe_done(ap);
 }

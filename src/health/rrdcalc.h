@@ -195,11 +195,10 @@ void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uui
                               struct rrdcalc_alarm_id_prep *prep);
 bool rrdcalc_caller_owns_host(RRDHOST *host);
 
-struct rrd_alert_prototype;
 
 // For the engine, which decides itself what happens to an alert: these neither fill in its texts nor add anything to the
 // health log. The caller holds the lock of the engine.
-RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, struct rrd_alert_prototype *ap, const struct rrdcalc_alarm_id_prep *id);
+RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, const struct rrd_alert_config *config, const struct rrdcalc_alarm_id_prep *id);
 void rrdcalc_unmake(RRDHOST *host, RRDCALC *rc);
 void rrdcalc_set_texts(RRDCALC *rc, STRING *summary, STRING *info);
 

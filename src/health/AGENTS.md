@@ -2,10 +2,11 @@
 
 This directory is part of the Netdata repository. Follow the root [AGENTS.md](../../AGENTS.md).
 
-The engine, which decides what alerts exist, what status they have and what is sent, is in Rust:
-[health-engine](../crates/health-engine) is the engine without the Agent, and [netdata-health](../crates/netdata-health) joins
-it with the Agent. Its C side is `health-rust.c`. Everything else is in C: reading alert files, DynCfg, the log and its database, the API, Netdata Cloud, and the start
-of the notification script.
+Rust has the engine, which decides what alerts exist, what status they have and what is sent, and the configuration: alert
+files, the identity of a rule, and what people do on the configuration page.
+[health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
+it with the Agent. Its C side is `health-rust.c` and `health-configuration.c`. Everything else is in C: the log and its
+database, the API, Netdata Cloud, and the start of the notification script.
 
 - You MUST run [the tests of the engine](../../tests/health-engine/README.md) after a change of the engine or of what it reads.
   They hold it to what the engine in C did, which users' alerts rely on. If a change of behavior is intended, update the stored

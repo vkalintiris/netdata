@@ -15,7 +15,6 @@ LIBNETDATA_FILES = \
     ../../libnetdata/clocks/clocks.o \
     ../../libnetdata/procfile/procfile.o \
     ../../libnetdata/statistical/statistical.o \
-    ../../libnetdata/eval/eval.o \
     ../../libnetdata/threads/threads.o \
     ../../libnetdata/dictionary/dictionary.o \
     ../../libnetdata/simple_pattern/simple_pattern.o \
@@ -30,7 +29,7 @@ LIBNETDATA_FILES = \
 
 COMMON_LDFLAGS = $(LIBNETDATA_FILES) -pthread -lm
 
-all: statsd-stress benchmark-procfile-parser test-eval benchmark-dictionary benchmark-value-pairs
+all: statsd-stress benchmark-procfile-parser benchmark-dictionary benchmark-value-pairs
 
 benchmark-procfile-parser: benchmark-procfile-parser.c
 	gcc ${CFLAGS} -o $@ $^ ${COMMON_LDFLAGS}
@@ -44,8 +43,5 @@ benchmark-value-pairs: benchmark-value-pairs.c
 statsd-stress: statsd-stress.c
 	gcc ${CFLAGS} -o $@ $^ ${COMMON_LDFLAGS}
 
-test-eval: test-eval.c
-	gcc ${CFLAGS} -o $@ $^ ${COMMON_LDFLAGS}
-
 clean:
-	rm -f benchmark-procfile-parser statsd-stress test-eval benchmark-dictionary benchmark-value-pairs
+	rm -f benchmark-procfile-parser statsd-stress benchmark-dictionary benchmark-value-pairs

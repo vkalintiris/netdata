@@ -2,6 +2,7 @@
 
 #include "health_internals.h"
 #include "health-alert-entry.h"
+#include "health-configuration.h"
 #include "health-trace.h"
 
 #ifdef NETDATA_HEALTH_TRACE
@@ -406,52 +407,50 @@ void health_trace_file(const char *filename) {
 }
 
 // a message about an alert file, with the name of the file instead of its path
-void health_trace_problem(const char *format, ...) {
-    BUFFER *message = buffer_create(0, NULL);
-    va_list args;
-    va_start(args, format);
-    buffer_vsprintf(message, format, args);
-    va_end(args);
-
-    char *path = strstr(buffer_tostring(message), trace.alert_file);
+void health_trace_problem(const char *text) {
+    CLEAN_CHAR_P *message = strdupz(text);
+    char *path = strstr(message, trace.alert_file);
     if(path) {
         const char *name = name_of_file(trace.alert_file);
         memmove(path, &path[name - trace.alert_file], strlen(&path[name - trace.alert_file]) + 1);
     }
 
     out_begin("problem");
-    out_text("text", buffer_tostring(message));
+    out_text("text", message);
     out_end();
-    buffer_free(message);
 }
 
-static void out_line_of_rule(RRD_ALERT_PROTOTYPE *ap) {
-    size_t line;
-    if(sscanf(string2str(ap->config.source), "line=%zu,", &line) == 1)
-        out_int("line", (int64_t)line);
+static void out_health_bytes(const char *key, netdata_health_bytes_t text) {
+    CLEAN_CHAR_P *copy = strndupz(text.len ? (const char *)text.data : "", text.len);
+    out_text(key, copy);
 }
 
-// a rule as it was read from a file, before the defaults are filled in: the text that its hash is computed from
-void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text) {
+static void out_hash(const netdata_health_definition_t *d) {
+    nd_uuid_t hash_id;
+    memcpy(hash_id, d->hash, sizeof(hash_id));
     char hash[UUID_STR_LEN];
-    uuid_unparse_lower(ap->config.hash_id, hash);
-
-    out_begin("config");
-    out_line_of_rule(ap);
+    uuid_unparse_lower(hash_id, hash);
     out_text("hash", hash);
-    out_text("text", hashed_text);
-    // what the text does not say, or not with all digits
-    out_int("options", (int64_t)ap->config.options);
-    out_double("operand", ap->config.time_group_value);
-    out_double("multiplier", ap->config.delay_multiplier);
-    out_end();
 }
 
-void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason) {
-    out_begin("rejected");
-    out_line_of_rule(ap);
-    out_text("name", string2str(ap->config.name));
-    out_text("why", reason);
+// a rule as it was read, before the defaults are filled in
+void health_trace_definition(const netdata_health_definition_t *d, size_t line, const char *hashed_text, const char *why) {
+    out_begin(why ? "rejected" : "config");
+    if(line)
+        out_int("line", (int64_t)line);
+
+    if(why) {
+        out_health_bytes("name", d->name);
+        out_text("why", why);
+    }
+    else {
+        out_hash(d);
+        out_text("text", hashed_text);
+        // what the text does not say, or not with all digits
+        out_int("options", (int64_t)d->options);
+        out_double("operand", d->operand);
+        out_double("multiplier", d->delay_multiplier);
+    }
     out_end();
 }
 
@@ -479,25 +478,19 @@ static void write_settings(bool restart) {
     buffer_free(silencers);
 }
 
+static void write_rule(void *context __maybe_unused, const netdata_health_definition_t *d) {
+    out_begin("rule");
+    out_health_bytes("name", d->name);
+    out_text("kind", d->is_template ? "template" : "alarm");
+    out_health_bytes("on", d->on);
+    out_hash(d);
+    out_end();
+}
+
 static void write_rules(void) {
-    RRD_ALERT_PROTOTYPE *ap;
     out_begin("rules");
     out_end();
-
-    dfe_start_read(health_globals.prototypes.dict, ap) {
-        for(RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next) {
-            char hash[UUID_STR_LEN];
-            uuid_unparse_lower(t->config.hash_id, hash);
-
-            out_begin("rule");
-            out_text("name", string2str(t->config.name));
-            out_text("kind", t->match.is_template ? "template" : "alarm");
-            out_text("on", string2str(t->match.is_template ? t->match.on.context : t->match.on.chart));
-            out_text("hash", hash);
-            out_end();
-        }
-    }
-    dfe_done(ap);
+    netdata_health_test_rules(write_rule, NULL);
 }
 
 static int add_chart_of_context(RRDSET *st, void *data) {
@@ -1289,11 +1282,14 @@ static void play_get(struct json_object *step) {
     w->mode = HTTP_REQUEST_MODE_GET;
     w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
     web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-    const char *query = member_text(step, "query", ""), *payload = member_text(step, "payload", NULL);
+    const char *query = member_text(step, "query", "");
+    struct json_object *payload = member(step, "payload");
     if(payload) {
         w->mode = HTTP_REQUEST_MODE_POST;
         w->payload = buffer_create(0, NULL);
-        buffer_strcat(w->payload, payload);
+        // with the length: a request may have a zero byte
+        const char *text = json_object_get_string(payload);
+        buffer_memcat(w->payload, text, (size_t)json_object_get_string_len(payload));
         w->payload->content_type = CT_APPLICATION_JSON;
     }
     buffer_sprintf(w->url_as_received, "%s?%s", path, query);
@@ -1304,7 +1300,15 @@ static void play_get(struct json_object *step) {
     out_begin("get");
     out_int("now", now_realtime_sec());
     out_text("path", member_text(step, "path", ""));
+    out_text("query", query);
     out_int("code", code);
+    out_text("type", content_type_id2string(w->response.data->content_type));
+    if(w->response.data->expires) // else the web server decides
+        out_int("expires_in", w->response.data->expires - now_realtime_sec());
+    if(w->response.data->options & WB_CONTENT_NO_CACHEABLE)
+        out_int("no_cache", 1);
+    if(buffer_strlen(w->response.header))
+        out_text("header", buffer_tostring(w->response.header));
     out_text("answer", buffer_tostring(w->response.data));
     out_end();
     web_client_free(w);
@@ -1328,30 +1332,25 @@ static void play_file(struct json_object *step) {
         scenario_fatal("cannot write '%s'", filename);
 }
 
-static NETDATA_DOUBLE json_to_double(struct json_object *value) {
-    if(!json_object_is_type(value, json_type_string))
-        return json_object_get_double(value);
+static void write_played(void *context __maybe_unused, const netdata_health_played_t *played) {
+    if(!played->is_expression) {
+        out_int("at", (int64_t)played->stopped_at);
+        return;
+    }
 
-    const char *text = json_object_get_string(value);
-    return strcmp(text, "nan") == 0 ? NAN : strcmp(text, "-inf") == 0 ? -INFINITY : INFINITY;
-}
-
-static bool expression_value(STRING *name, void *data, NETDATA_DOUBLE *result) {
-    struct json_object *value = data ? member(data, string2str(name)) : NULL;
-    if(!value)
-        return false;
-
-    *result = json_to_double(value);
-    return true;
+    out_health_bytes("source", played->source);
+    out_health_bytes("printed", played->printed);
+    if(played->has_value)
+        out_double("v", played->value);
+    out_health_bytes("log", played->log);
 }
 
 // parses, prints and evaluates an expression that belongs to no alert
 static void play_expression(struct json_object *step) {
-    const char *text = member_text(step, "text", "");
     struct json_object *constants = member(step, "constants"), *values = member(step, "values");
 
     out_begin("expression");
-    out_text("text", text);
+    out_text("text", member_text(step, "text", ""));
     if(constants) {
         out_key("constants");
         buffer_strcat(trace.wb, json_object_to_json_string_ext(constants, JSON_C_TO_STRING_PLAIN));
@@ -1361,29 +1360,9 @@ static void play_expression(struct json_object *step) {
         buffer_strcat(trace.wb, json_object_to_json_string_ext(values, JSON_C_TO_STRING_PLAIN));
     }
 
-    const char *failed_at = text;
-    EVAL_EXPRESSION *expression = expression_parse(text, &failed_at, NULL);
-    if(!expression)
-        out_int("at", failed_at - text);
-    else {
-        if(constants) {
-            for(size_t i = 0; i < json_object_array_length(constants); i++) {
-                struct json_object *constant = json_object_array_get_idx(constants, i);
-                STRING *variable = string_strdupz(json_object_get_string(json_object_array_get_idx(constant, 0)));
-                expression_hardcode_variable(expression, variable, json_to_double(json_object_array_get_idx(constant, 1)));
-                string_freez(variable);
-            }
-        }
-
-        expression_set_variable_lookup_callback(expression, expression_value, values);
-        bool evaluated = expression_evaluate(expression);
-        out_text("source", expression_source(expression));
-        out_text("printed", expression_parsed_as(expression));
-        if(evaluated)
-            out_double("v", expression_result(expression));
-        out_text("log", expression_error_msg(expression));
-        expression_free(expression);
-    }
+    const char *text = json_object_to_json_string_ext(step, JSON_C_TO_STRING_PLAIN);
+    netdata_health_test_expression((netdata_health_bytes_t){ .data = (const uint8_t *)text, .len = strlen(text) },
+                                   write_played, NULL);
     out_end();
 }
 
@@ -1702,7 +1681,9 @@ int health_trace_run(void) {
     inicfg_set(&netdata_config, CONFIG_SECTION_DIRECTORIES, "health config", filename);
     snprintfz(filename, FILENAME_MAX, "%s/alerts.d", trace.directory);
     inicfg_set(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", filename);
-    inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "enable stock health configuration", "no");
+    snprintfz(filename, FILENAME_MAX, "%s/stock.d", trace.directory);
+    inicfg_set(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock health config", filename);
+    inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "enable stock health configuration", access(filename, F_OK) == 0 ? "yes" : "no");
     if(!inicfg_exists(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm"))
         inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", "/bin/true");
 

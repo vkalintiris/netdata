@@ -21,6 +21,10 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   Without a `--reference` it still compares 400 runs with what the C engine gave then: `random_engine.txt` has the digests.
 - `test_reference_readers.py` does the same for everybody else who reads or changes alerts: random runs with requests to the
   API, edits on the configuration page and messages to Netdata Cloud between their steps.
+- `test_configuration.py` is about where the alerts of `health.d` come from: files of the user and of the stock, damaged requests of
+  the configuration page, and files that an older Agent saved for that page. Fixed cases are compared with `outside/`, random ones
+  with the `--reference`. `outside/damaged.txt` and `left_by_older.txt` have the messages and a digest for each case; run it with
+  a `--reference` to see what is different.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
   alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives
@@ -36,7 +40,7 @@ a second time, on the C engine of that binary, and both have to write the same t
 noticed this way, so run it after a change of the engine. Tests with the mark `reference` do nothing without it.
 
 The C engine is not in the source any more. A binary that has it is a test build, as above, of commit `3466588264` or of an
-earlier one of the branch that brought the Rust engine, and `engine = c` in the section `[health]` of `netdata.conf` selects it
+earlier one of the branch that brought the Rust engine, with the driver of the present source for steps and records that came later. `engine = c` in the section `[health]` of `netdata.conf` selects it
 there.
 
 A build without `ENABLE_PROMQL` does not have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
@@ -48,7 +52,7 @@ program. `cargo test -p netdata-health-engine` does the same with the stored tra
 ## How it works
 
 `netdata -c <netdata.conf> -W health-trace=DIR` (`src/health/health-trace.c`) reads `DIR/scenario.jsonl` and the alerts in
-`DIR/health.d`, runs the real `health_event_loop()`, and writes `DIR/trace.jsonl`. Where the loop would sleep, the driver
+`DIR/health.d`, runs the real `health_event_loop()`, and writes `DIR/trace.jsonl`. If there is a directory `DIR/stock.d`, it has the stock alerts. Where the loop would sleep, the driver
 plays the scenario until the time of the next pass. Notifications run `/bin/true`, unless `netdata.conf` names a script.
 
 ## Scenario
@@ -70,7 +74,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `disconnect` | the node disconnects; it is there again at the next pass |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
-| `get` | `path`, `query`: asks the API |
+| `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it |
 | `cloud` | what Netdata Cloud does with all nodes, `what`: `know` them, `online` and `offline`, `stream` (asks for the alerts), `check` the sum of the versions, `configs` (asks for all configurations), `version` (writes the sum of the Agent). `versions`: the sums that Cloud has, by node, for `stream` and `check`; without them, those of the Agent |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
 | `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory. With `save`, `DIR/state.db` is as SQLite has it then |
@@ -107,7 +111,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `alert_rule` | an alert of `alerts.d` (`a`) has another level: `because` says why when it was not the value |
 | `alert_rule_message` | the shell command that sends a message about such an alert |
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
-| `get` | the time, the path, the HTTP code and the answer as text |
+| `get` | the time, the path and the query, the HTTP code, the type of the content, in how many seconds it expires and whether it may be cached, if the answer says so, other headers, and the answer as text |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |

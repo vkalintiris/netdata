@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the alert engine in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-health-engine.h` from
-//! `src/interface.rs`, with all of its comments. The C side is `src/health/health-rust.c`.
+//! `src/interface.rs`, with all of its comments. The C side is `src/health/health-rust.c` and
+//! `src/health/health-configuration.c`.
 //!
 //! The rules for both sides:
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
 //!   way round.
+//! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
 //! - Each host has an engine with its own lock. The order of the locks: charts, engine, index of the alerts, alerts of a chart,
-//!   log. So who calls `netdata_health_*` MUST NOT hold any of them but that of the charts.
+//!   log. So who calls `netdata_health_*` MUST NOT hold any of them but that of the charts. The lock of the rules is held
+//!   during `nd_health_config_*`, and that of the configuration while C visits what is in it: neither during another call.
 //! - C keeps an `RRDCALC` for each alert, for everybody who reads alerts. Rust decides what is in it.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text has no NUL
 //!   inside. The pointer of `Bytes` may be null when the length is 0.
@@ -14,7 +17,7 @@
 //! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
-use crate::entry;
+use crate::{configuration, entry};
 use std::ffi::{c_char, c_void};
 
 /// Declares types of the Agent that Rust only passes on, with their names in C.
@@ -34,7 +37,7 @@ agent_types! {
     RRDHOST = struct rrdhost;
     RRDSET = struct rrdset;
     RRDCALC = struct rrdcalc;
-    RRD_ALERT_PROTOTYPE = struct rrd_alert_prototype;
+    RRD_ALERT_CONFIG = struct rrd_alert_config;
 }
 
 /// Text without a terminator.
@@ -64,38 +67,125 @@ impl Bytes {
     }
 }
 
-/// What the engine needs of the definition of an alert.
+/// Where the alerts come from, as `netdata.conf` says it.
 #[repr(C)]
-pub struct Rule {
-    /// A copy that belongs to Rust, which gives it back with `nd_health_prototype_free`. The alerts are made from it. Null for
-    /// a rule that is switched off: then only `name` counts, which keeps its place among the names.
-    pub prototype: *mut RRD_ALERT_PROTOTYPE,
+pub struct Settings {
+    /// The `health.d` of the user, and that of the package. The latter is empty if its alerts are not wanted.
+    pub user_directory: Bytes,
+    pub stock_directory: Bytes,
+    /// For the rules that name none.
+    pub program: Bytes,
+    pub recipient: Bytes,
+    pub repeat_warning: u32,
+    pub repeat_critical: u32,
+    /// A pattern for the names of the alerts that are used.
+    pub enabled_alerts: Bytes,
+}
+
+/// An expression of a rule. Both are empty if the rule has none.
+#[repr(C)]
+pub struct Formula {
+    pub source: Bytes,
+    /// With all its parentheses. Empty too if a number of `green` or `red` has broken the expression.
+    pub printed: Bytes,
+}
+
+/// A rule of a file or of the dashboard. A text that is not given is empty.
+#[repr(C)]
+pub struct Definition {
+    /// Its identity in the database and in Cloud.
+    pub hash: [u8; 16],
     pub name: Bytes,
     /// `on` is the context of charts, not the id or the name of one chart.
     pub is_template: bool,
     pub on: Bytes,
     pub host_labels: Bytes,
     pub chart_labels: Bytes,
+    pub exec: Bytes,
+    pub recipient: Bytes,
+    pub class: Bytes,
+    pub component: Bytes,
+    pub r#type: Bytes,
+    /// The line and the file.
+    pub source: Bytes,
+    pub units: Bytes,
     pub summary: Bytes,
     pub info: Bytes,
-    /// The seconds of the query relative to `before`, 0 for no query.
-    pub after: i32,
-    pub before: i32,
-    /// The source text of `calc`, `warn` and `crit`. Empty when the rule has none.
-    pub calculation: Bytes,
-    pub warning: Bytes,
-    pub critical: Bytes,
     /// Seconds between two evaluations.
     pub every: i32,
+    /// The seconds of the query relative to `before`, 0 for no query. The next ones, up to `options`, say what it is.
+    pub after: i32,
+    pub before: i32,
+    pub dimensions: Bytes,
+    /// The names of C, such as `average`, `>=`, `min2max` and `samples`.
+    pub time_group: Bytes,
+    pub comparison: Bytes,
+    pub dimension_group: Bytes,
+    pub data_source: Bytes,
+    /// What the condition of the group compares with, not a number if that is nothing, or something else.
+    pub operand: f64,
+    /// The condition as it was written.
+    pub condition: Bytes,
+    /// The bits of `RRDR_OPTIONS`.
+    pub options: u64,
+    pub calculation: Formula,
+    pub warning: Formula,
+    pub critical: Formula,
     /// No message when the alert is clear again.
     pub no_clear_notification: bool,
     pub delay_up: i32,
     pub delay_down: i32,
     pub delay_max: i32,
     pub delay_multiplier: f32,
-    /// Seconds between two messages of an alert that stays raised, 0 for none.
+    /// The rule says how often to repeat. The numbers are there without it, too: seconds, 0 for never.
+    pub has_own_repeat: bool,
     pub repeat_warning: u32,
     pub repeat_critical: u32,
+}
+
+/// Who wrote a rule.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Author {
+    Stock,
+    User,
+    /// Somebody on the dashboard.
+    Dashboard,
+}
+
+/// What the configuration page asks for, as `DYNCFG_CMDS`.
+#[expect(dead_code, reason = "C makes the values")]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Command {
+    Schema,
+    Get,
+    Test,
+    Add,
+    Update,
+    Remove,
+    Enable,
+    Disable,
+    /// The payload as the text of a file.
+    ToFile,
+    Restart,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+/// Whether an alert has a name.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Taken {
+    No,
+    Yes,
+    /// The files are being read again.
+    Unknown,
 }
 
 /// What the user wants for the alerts that a selector fits.
@@ -303,6 +393,38 @@ pub type LabelVisitor = unsafe extern "C" fn(context: *mut c_void, name: Bytes, 
 /// Takes a text. `context` is what the caller of the function gave with it.
 pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
 
+/// Takes the type, the component, the class and the recipient of an alert. `context` is what the caller of the function gave
+/// with it.
+pub type AlertVisitor = unsafe extern "C" fn(
+    context: *mut c_void,
+    r#type: Bytes,
+    component: Bytes,
+    class: Bytes,
+    recipient: Bytes,
+);
+
+/// Takes a rule, for a test. `context` is what the caller of the function gave with it.
+#[cfg(feature = "agent-tests")]
+pub type RuleVisitor = unsafe extern "C" fn(context: *mut c_void, definition: *const Definition);
+
+/// What became of an expression, for a test.
+#[cfg(feature = "agent-tests")]
+#[repr(C)]
+pub struct Played {
+    /// Without an expression there is only the place where the parser stopped.
+    pub is_expression: bool,
+    pub stopped_at: usize,
+    pub source: Bytes,
+    pub printed: Bytes,
+    pub has_value: bool,
+    pub value: f64,
+    pub log: Bytes,
+}
+
+/// Takes what became of an expression, for a test. `context` is what the caller of the function gave with it.
+#[cfg(feature = "agent-tests")]
+pub type PlayedVisitor = unsafe extern "C" fn(context: *mut c_void, played: *const Played);
+
 /// Takes the texts of a chart. `context` is what the caller of the function gave with it.
 pub type ChartTextsVisitor = unsafe extern "C" fn(context: *mut c_void, texts: *const ChartTexts);
 
@@ -318,8 +440,62 @@ pub struct Engine {
 }
 
 unsafe extern "C" {
-    /// Frees the copy of a prototype. May be called on any thread, and under the lock of an engine.
-    pub fn nd_health_prototype_free(prototype: *mut RRD_ALERT_PROTOTYPE);
+    pub fn nd_health_log(severity: Severity, text: Bytes);
+
+    /// Makes what the alerts of a rule are made from.
+    pub fn nd_health_config_new(definition: *const Definition) -> *mut RRD_ALERT_CONFIG;
+
+    /// May be called on any thread, and under the lock of an engine.
+    pub fn nd_health_config_free(config: *mut RRD_ALERT_CONFIG);
+
+    /// Stores a rule in the database, under its hash.
+    pub fn nd_health_store(definition: *const Definition);
+
+    /// Sends a rule that is stored to Cloud, unless an alert of it was raised before: then Cloud has it.
+    pub fn nd_health_tell_cloud(hash: *const [u8; 16]);
+
+    /// Adds an alert to the configuration page. If somebody has changed it there, this calls `netdata_health_configure` with
+    /// the change.
+    pub fn nd_health_list(name: Bytes, source: Bytes, author: Author, is_on: bool);
+
+    /// Adds the place where people make new alerts, and calls `netdata_health_configure` for each one that they have made.
+    pub fn nd_health_list_place();
+
+    /// Takes an alert, or without a name that place, from the page.
+    pub fn nd_health_unlist(name: Bytes);
+
+    /// Shows an alert as on or off.
+    pub fn nd_health_show(name: Bytes, is_on: bool);
+
+    /// On all hosts: deletes the alerts with this name, and makes those of the rules in use.
+    pub fn nd_health_renew(name: Bytes);
+
+    /// Writes to the trace of a test which file is read now.
+    #[cfg_attr(
+        not(feature = "agent-tests"),
+        expect(dead_code, reason = "only a test has a trace")
+    )]
+    pub fn nd_health_trace_file(path: Bytes);
+
+    /// Writes to the trace of a test what is wrong with a file.
+    #[cfg_attr(
+        not(feature = "agent-tests"),
+        expect(dead_code, reason = "only a test has a trace")
+    )]
+    pub fn nd_health_trace_problem(text: Bytes);
+
+    /// Writes a rule to the trace of a test: the text that its hash is computed from, or `why` it is not used. `line` is 0 for
+    /// one of the dashboard.
+    #[cfg_attr(
+        not(feature = "agent-tests"),
+        expect(dead_code, reason = "only a test has a trace")
+    )]
+    pub fn nd_health_trace_definition(
+        definition: *const Definition,
+        line: usize,
+        hashed: Bytes,
+        why: Bytes,
+    );
 
     pub fn nd_health_clock() -> i64;
 
@@ -383,14 +559,14 @@ unsafe extern "C" {
     pub fn nd_health_find(
         host: *mut RRDHOST,
         chart: *mut RRDSET,
-        prototype: *mut RRD_ALERT_PROTOTYPE,
+        config: *mut RRD_ALERT_CONFIG,
     ) -> Known;
 
     /// Makes the `RRDCALC` of an alert and links it to its chart. `known` is what `nd_health_find` said.
     pub fn nd_health_make(
         host: *mut RRDHOST,
         chart: *mut RRDSET,
-        prototype: *mut RRD_ALERT_PROTOTYPE,
+        config: *mut RRD_ALERT_CONFIG,
         known: Known,
     ) -> Made;
 
@@ -462,37 +638,124 @@ unsafe extern "C" {
     );
 }
 
-/// Replaces the rules of all hosts. The alerts that exist stay: the caller then detaches those of old rules and attaches the
-/// new ones, host by host.
-///
-/// `rules` are in the order of their files, and each one is valid. `enabled_alerts` is the pattern of `netdata.conf` for the
-/// names of alerts. The caller keeps other threads from calling this at the same time.
+/// Reads the files, and makes the configuration page anew with the changes of the users. The alerts that exist stay: the caller
+/// then detaches those of old rules and attaches the new ones, host by host.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file.
+/// The arguments must follow the rules of this file. Only one thread calls this at a time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_set_rules(
-    rules: *const Rule,
-    count: usize,
-    enabled_alerts: Bytes,
-) {
+pub unsafe extern "C" fn netdata_health_load(settings: *const Settings) {
     // SAFETY: the caller follows the rules above.
-    unsafe { entry::set_rules(slice(rules, count), enabled_alerts.get()) }
+    unsafe { configuration::load(&*settings) }
 }
 
-/// As `netdata_health_set_rules`, for the rules of one name. Without any the name does not exist any more: if it gets rules
-/// again, it is the last.
+/// There are no rules any more. The Agent ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_unload() {
+    configuration::unload();
+}
+
+/// Does what the configuration page asks for. `alert` is empty for the place where people add alerts: then `added` is the name
+/// of the new one, which is never empty for `ADD`. `is_saved`: the change comes from the disk, not from a person. Calls the visitor once, and returns the
+/// status of the answer. After a success of `GET` and `TO_FILE` the text is what was asked for, else a message.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_set_rules_of(
-    name: Bytes,
-    rules: *const Rule,
-    count: usize,
+pub unsafe extern "C" fn netdata_health_configure(
+    command: Command,
+    alert: Bytes,
+    added: Bytes,
+    payload: Bytes,
+    is_saved: bool,
+    visit: TextVisitor,
+    context: *mut c_void,
+) -> u16 {
+    // SAFETY: the caller follows the rules above.
+    let (alert, added, payload) = unsafe { (alert.get(), added.get(), payload.get()) };
+    let (status, text) = configuration::configure(command, alert, added, payload, is_saved);
+    // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
+    unsafe { visit(context, Bytes::of(&text)) };
+    status
+}
+
+/// Whether an alert that is on has this name.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_is_taken(name: Bytes) -> Taken {
+    // SAFETY: the caller follows the rules above.
+    configuration::is_taken(unsafe { name.get() })
+}
+
+/// Visits each alert, with the texts of its first rule. The visitor must not call a function of this file.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_alerts(visit: AlertVisitor, context: *mut c_void) {
+    configuration::each(|definition| {
+        let [kind, component, class, recipient] = [
+            &definition.kind,
+            &definition.component,
+            &definition.class,
+            &definition.recipient,
+        ]
+        .map(|text| Bytes::of(text));
+        // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
+        unsafe { visit(context, kind, component, class, recipient) }
+    });
+}
+
+/// For a test: visits each rule, in the order in which the names came first.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_test_rules(visit: RuleVisitor, context: *mut c_void) {
+    // SAFETY: the definition lives until the end of the call; the caller gave the visitor what it expects.
+    configuration::each_rule(|definition| unsafe { visit(context, definition) });
+}
+
+/// For a test: parses, prints and evaluates an expression, and calls the visitor once. `step` is a JSON object with its `text`,
+/// `constants` and `values`.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_test_expression(
+    step: Bytes,
+    visit: PlayedVisitor,
+    context: *mut c_void,
 ) {
     // SAFETY: the caller follows the rules above.
-    unsafe { entry::set_rules_of(name.get(), slice(rules, count)) }
+    let result = netdata_health_engine::check::play_expression(unsafe { step.get() });
+    let nothing = Bytes::of(b"");
+    let played = match &result {
+        Err(at) => Played {
+            is_expression: false,
+            stopped_at: *at,
+            source: nothing,
+            printed: nothing,
+            has_value: false,
+            value: 0.0,
+            log: nothing,
+        },
+        Ok(played) => Played {
+            is_expression: true,
+            stopped_at: 0,
+            source: Bytes::of(&played.source),
+            printed: Bytes::of(&played.printed),
+            has_value: played.value.is_some(),
+            value: played.value.unwrap_or_default(),
+            log: Bytes::of(&played.log),
+        },
+    };
+    // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
+    unsafe { visit(context, &played) }
 }
 
 /// Replaces what users silence, from the next pass on. `silence` is for the alerts that a selector fits, or for all.

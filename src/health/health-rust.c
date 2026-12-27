@@ -22,104 +22,7 @@ static STRING *string_of(netdata_health_bytes_t text) {
 }
 
 // ----------------------------------------------------------------------------
-// the rules and the silencers of all hosts
-
-static netdata_health_rule_t rule_of(RRD_ALERT_PROTOTYPE *t) {
-    RRD_ALERT_PROTOTYPE *ap = callocz(1, sizeof(*ap));
-    health_prototype_copy_match_without_patterns(&ap->match, &t->match);
-    health_prototype_copy_config(&ap->config, &t->config);
-
-    const struct rrd_alert_match *am = &ap->match;
-    const struct rrd_alert_config *ac = &ap->config;
-    netdata_health_rule_t rule = {
-        .prototype = ap,
-        .name = bytes_of_string(ac->name),
-        .is_template = am->is_template,
-        .on = bytes_of_string(am->is_template ? am->on.context : am->on.chart),
-        .host_labels = bytes_of_string(am->host_labels),
-        .chart_labels = bytes_of_string(am->chart_labels),
-        .summary = bytes_of_string(ac->summary),
-        .info = bytes_of_string(ac->info),
-        .after = ac->after,
-        .before = ac->before,
-        .calculation = bytes_of(expression_source(ac->calculation)),
-        .warning = bytes_of(expression_source(ac->warning)),
-        .critical = bytes_of(expression_source(ac->critical)),
-        .every = ac->update_every,
-        .no_clear_notification = ac->alert_action_options & ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION,
-        .delay_up = ac->delay_up_duration,
-        .delay_down = ac->delay_down_duration,
-        .delay_max = ac->delay_max_duration,
-        .delay_multiplier = ac->delay_multiplier,
-        .repeat_warning = ac->warn_repeat_every,
-        .repeat_critical = ac->crit_repeat_every,
-    };
-    return rule;
-}
-
-struct rule_list {
-    netdata_health_rule_t *rules;
-    size_t used, size;
-};
-
-static void add_rules_of(struct rule_list *list, RRD_ALERT_PROTOTYPE *ap) {
-    rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
-    for(RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next) {
-        if(list->used == list->size) {
-            list->size = list->size ? list->size * 2 : 16;
-            list->rules = reallocz(list->rules, list->size * sizeof(*list->rules));
-        }
-        list->rules[list->used++] = ap->_internal.enabled && t->match.enabled ?
-            rule_of(t) : (netdata_health_rule_t){ .name = bytes_of_string(t->config.name) };
-    }
-    rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
-}
-
-// whoever reads the prototypes last has to be the last to hand them over
-static SPINLOCK rules_spinlock = SPINLOCK_INITIALIZER;
-
-void health_rust_rules_changed(void) {
-    spinlock_lock(&rules_spinlock);
-
-    struct rule_list list = { 0 };
-    RRD_ALERT_PROTOTYPE *ap;
-    dfe_start_read(health_globals.prototypes.dict, ap) {
-        add_rules_of(&list, ap);
-    }
-    dfe_done(ap);
-
-    netdata_health_set_rules(
-        list.rules, list.used, bytes_of(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*")));
-
-    freez(list.rules);
-    spinlock_unlock(&rules_spinlock);
-}
-
-void health_rust_rules_of_changed(STRING *name) {
-    spinlock_lock(&rules_spinlock);
-
-    // not the prototype of the caller: a reload may have taken it out meanwhile
-    struct rule_list list = { 0 };
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(health_globals.prototypes.dict, string2str(name));
-    if(item) {
-        add_rules_of(&list, dictionary_acquired_item_value(item));
-        netdata_health_set_rules_of(bytes_of_string(name), list.rules, list.used);
-        dictionary_acquired_item_release(health_globals.prototypes.dict, item);
-    }
-    else
-        netdata_health_set_rules_of(bytes_of_string(name), NULL, 0);
-
-    freez(list.rules);
-    spinlock_unlock(&rules_spinlock);
-}
-
-void health_rust_forget_rules(void) {
-    netdata_health_set_rules(NULL, 0, bytes_of(NULL));
-}
-
-void nd_health_prototype_free(RRD_ALERT_PROTOTYPE *prototype) {
-    health_prototype_free(prototype);
-}
+// the silencers of all hosts
 
 void health_rust_set_silencers(const struct silencers *silencers) {
     size_t count = 0;
@@ -422,9 +325,9 @@ netdata_health_answer_t nd_health_query(RRDCALC *alert, RRDSET *chart, void *scr
 // ----------------------------------------------------------------------------
 // the picture of an alert
 
-netdata_health_known_t nd_health_find(RRDHOST *host, RRDSET *chart, RRD_ALERT_PROTOTYPE *prototype) {
+netdata_health_known_t nd_health_find(RRDHOST *host, RRDSET *chart, RRD_ALERT_CONFIG *config) {
     struct rrdcalc_alarm_id_prep prep;
-    rrdcalc_alarm_id_prepare(host, chart->id, prototype->config.name, &prototype->config.hash_id, &prep);
+    rrdcalc_alarm_id_prepare(host, chart->id, config->name, &config->hash_id, &prep);
     return (netdata_health_known_t){
         .is_from_log = prep.from_log,
         .alert = prep.alarm_id,
@@ -433,8 +336,8 @@ netdata_health_known_t nd_health_find(RRDHOST *host, RRDSET *chart, RRD_ALERT_PR
 }
 
 netdata_health_made_t
-nd_health_make(RRDHOST *host, RRDSET *chart, RRD_ALERT_PROTOTYPE *prototype, netdata_health_known_t known) {
-    RRDCALC *rc = rrdcalc_make(host, chart, prototype, &(struct rrdcalc_alarm_id_prep){
+nd_health_make(RRDHOST *host, RRDSET *chart, RRD_ALERT_CONFIG *config, netdata_health_known_t known) {
+    RRDCALC *rc = rrdcalc_make(host, chart, config, &(struct rrdcalc_alarm_id_prep){
         .from_log = known.is_from_log,
         .alarm_id = known.alert,
         .next_event_id = known.next_event,

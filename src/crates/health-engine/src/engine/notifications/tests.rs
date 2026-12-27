@@ -96,7 +96,7 @@ impl Node for Fake {
     fn charts_of(&self, _: &[u8], _: &mut dyn FnMut(ChartId)) {}
 
     fn query(&mut self, _: Handle, _: ChartId) -> Answer {
-        self.found.clone().expect("no rule has a lookup")
+        self.found.expect("no rule has a lookup")
     }
 
     fn make(&mut self, _: ChartId, _: &Shared) -> Option<Made> {

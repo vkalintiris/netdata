@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The value of an expression, as `eval-evaluate.c` computes it. Infinity loses its sign, and an error in a part that was
+//! The value of an expression, as the alert engine in C computed it. Infinity loses its sign, and an error in a part that was
 //! evaluated may or may not be an error of the whole.
 
 use super::{Binary, Expression, Instruction, print_number};

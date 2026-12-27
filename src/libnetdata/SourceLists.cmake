@@ -112,16 +112,6 @@ set(LIBNETDATA_FILES
         dictionary/dictionary-debug.c
         dictionary/dictionary-debug.h
         dictionary/dictionary.h
-        eval/eval-parser-legacy.c
-        eval/eval-evaluate.c
-        eval/eval-utils.c
-        eval/eval.h
-        eval/eval-internal.h
-        eval/eval-unittest.c
-        eval/eval-unittest-hardcoding.c
-        eval/re2c_lemon/lexer.c
-        eval/re2c_lemon/parser.c
-        eval/re2c_lemon/parser_wrapper.c
         facets/facets.c
         facets/facets.h
         functions_evloop/functions_evloop.c

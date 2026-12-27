@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The definition of an alert in an alert file, and its identity.
 
+mod conf;
 mod duration;
 mod file;
 mod float;
 mod json;
 mod lookup;
+mod payload;
+mod value;
 mod words;
 
-pub use file::{Contents, read_file};
+pub use conf::write_file;
+pub use file::{Item, read_file};
+pub use json::{Origin, uuid, write_page};
 pub use lookup::{Comparison, DataSource, DimensionGroup, Lookup, Options, TimeGroup};
+pub use payload::{Need, Payload, Program, read_payload};
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) use words::alert_name;
 
 use crate::rule::Rule;

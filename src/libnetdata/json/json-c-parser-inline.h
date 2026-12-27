@@ -372,34 +372,6 @@ static inline bool jsonc_double_fits_integer_destination(double value, size_t si
     }                                                                                                           \
 } while(0)
 
-#define JSONC_PARSE_TXT2EXPRESSION_OR_ERROR_AND_RETURN(jobj, path, member, dst, error, flags) do {           \
-    json_object *_j;                                                                                            \
-    if (json_object_object_get_ex(jobj, member, &_j)) {                                                         \
-        if (json_object_is_type(_j, json_type_string)) {                                                        \
-            const char *_t = json_object_get_string(_j);                                                        \
-            if(_t && *_t && strcmp(_t, "*") != 0) {                                                             \
-                const char *_failed_at = NULL;                                                                  \
-                int _err = 0;                                                                                   \
-                expression_free(dst);                                                                           \
-                dst = expression_parse(_t, &_failed_at, &_err);                                                 \
-                if(!dst) {                                                                                      \
-                    buffer_sprintf(error, "expression '%s.%s' has a non-parseable expression '%s': %s at '%s'", \
-                                   path, member, _t, expression_strerror(_err), _failed_at);                    \
-                    return false;                                                                               \
-                }                                                                                               \
-            }                                                                                                   \
-        }                                                                                                       \
-        else if ((flags) & (JSONC_REQUIRED | JSONC_STRICT)) {                                                   \
-            buffer_sprintf(error, "invalid type for '%s.%s' expression", path, member);                         \
-            return false;                                                                                       \
-        }                                                                                                       \
-    }                                                                                                           \
-    else if((flags) & JSONC_REQUIRED) {                                                                         \
-        buffer_sprintf(error, "missing '%s.%s' expression", path, member);                                      \
-        return false;                                                                                           \
-    }                                                                                                           \
-} while(0)
-
 #define JSONC_PARSE_ARRAY_OF_TXT2BITMAP_OR_ERROR_AND_RETURN(jobj, path, member, converter, dst, error, flags) do {     \
     json_object *_jarray;                                                                                       \
     if (json_object_object_get_ex(jobj, member, &_jarray)) {                                                    \

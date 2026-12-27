@@ -383,9 +383,10 @@ func validateScopedSelector(expr, path string, effectiveMetrics map[string]struc
 }
 
 // maxVariableNameLen is the longest name a health expression can read: the
-// expression lexer keeps EVAL_MAX_VARIABLE_NAME_LENGTH-1 (299) bytes of `$name`
-// (src/libnetdata/eval/eval.h), while the Agent stores up to RRDVAR_MAX_LENGTH
-// (1024), so a longer variable would be stored but never read.
+// expression lexer keeps 299 bytes of `$name`
+// (src/crates/health-engine/src/expression/lexer.rs), while the Agent stores up
+// to RRDVAR_MAX_LENGTH (1024), so a longer variable would be stored but never
+// read.
 const maxVariableNameLen = 299
 
 // healthBuiltinVariables are the names Netdata health resolves before the

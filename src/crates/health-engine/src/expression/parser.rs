@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! From text to instructions, with the stack of symbols that the generated parser of C has (`re2c_lemon/parser.y`).
+//! From text to instructions, with the stack of symbols that the generated parser of C had, before this crate.
 
 use super::lexer::{Token, token};
 use super::{Binary, Expression, Instruction, SyntaxError, print_number};

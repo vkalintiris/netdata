@@ -4,6 +4,7 @@
 #define NETDATA_HEALTH_TRACE_H
 
 #include "health_internals.h"
+#include "netdata-health-engine.h"
 #ifdef ENABLE_PROMQL
 #include "netdata-alerts.h"
 #endif
@@ -30,9 +31,9 @@ int health_trace_to_cloud(const char *name, char *message, size_t size);
 bool health_trace_is_cloud_online(void);
 
 void health_trace_file(const char *filename);
-void health_trace_problem(const char *format, ...) PRINTFLIKE(1, 2);
-void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text);
-void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason);
+void health_trace_problem(const char *text);
+// without `why` the rule is used
+void health_trace_definition(const netdata_health_definition_t *d, size_t line, const char *hashed_text, const char *why);
 void health_trace_pass(time_t now, bool resumed);
 void health_trace_changed(RRDSET *st, bool labels);
 void health_trace_lookup(RRDCALC *rc, int code, bool is_null);

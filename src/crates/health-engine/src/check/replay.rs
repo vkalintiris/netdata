@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{Report, bytes, double, number, same, text, uuid};
-use crate::definition::{Definition, alert_name};
+use crate::definition::{Definition, Item, alert_name};
 use crate::engine::{
     Alert, Answer, Chart, ChartId, Collection, Engine, Event, Handle, Made, Message, Node, Outbox,
     Part, Reading, Reminder, Resolved, Rules, Shared, Status, Unsent,
@@ -184,8 +184,12 @@ impl Replay {
         }
     }
 
-    pub(super) fn add_definitions(&mut self, definitions: &[Definition]) {
-        let valid = definitions.iter().filter(|rule| rule.validate().is_ok());
+    pub(super) fn add_definitions(&mut self, items: &[Item]) {
+        let rules = items.iter().filter_map(|item| match item {
+            Item::Rule(rule) => Some(&**rule),
+            Item::Problem(_) => None,
+        });
+        let valid = rules.filter(|rule| rule.validate().is_ok());
         self.definitions.extend(valid.cloned());
     }
 
@@ -734,7 +738,7 @@ impl Node for Recorded {
         if event.old_status == Status::Removed {
             ours["name"] = text(&event.rule.name);
             ours["chart"] = text(&self.series(event.chart).id);
-            ours["hash"] = text(&uuid(self.sources[event.rule_number].0));
+            ours["hash"] = uuid(self.sources[event.rule_number].0).into();
         }
         let c = self.next("entry", &ours);
         let entry = c.map_or(u32::MAX, |c| integer(&c, "e") as u32);

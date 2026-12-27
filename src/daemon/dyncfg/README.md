@@ -201,13 +201,13 @@ struct dyncfg_add_inline_spec {
 };
 ```
 
-Example (from health_dyncfg.c):
+Example (from health-configuration.c):
 
 ```c
 dyncfg_add(&(struct dyncfg_add_inline_spec) {
     .host = localhost,
-    .id = DYNCFG_HEALTH_ALERT_PROTOTYPE_PREFIX,
-    .path = "/health/alerts/prototypes",
+    .id = DYNCFG_ALERTS,
+    .path = DYNCFG_PATH,
     .status = DYNCFG_STATUS_ACCEPTED,
     .type = DYNCFG_TYPE_TEMPLATE,
     .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
@@ -459,7 +459,7 @@ The API automatically routes commands to the appropriate plugin or module that r
 
 Health alerts use DynCfg to manage alert definitions. Key files:
 
-- `src/health/health_dyncfg.c`: Implements DynCfg integration for health alerts
+- `src/health/health-configuration.c`: Implements DynCfg integration for health alerts
 - Handles alert prototype templates and individual alert configurations
 
 The health module uses the high-level API with IDs like:

@@ -478,4 +478,4 @@ Before requesting review, confirm all of the following:
   variables, alert variables, and label-score selection: `src/crates/health-engine/src/engine/variables.rs`
 - Equal-label score implementation: `src/database/rrdlabels.c:rrdlabels_common_count()`
 - Query gaps and grouping: `src/web/api/queries/query-execute.c` and the relevant grouping implementation
-- `NaN` expression semantics: `src/libnetdata/eval/eval-evaluate.c`
+- `NaN` expression semantics: `src/crates/health-engine/src/expression/evaluate.rs`

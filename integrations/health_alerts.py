@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Stock health alert metadata for the integrations catalogue.
 
-Reads ``src/health/health.d/*.conf`` with the line rules of the Agent's ``health_readfile``, decides which integrations
-own each stock alert, builds the integration pages' alert rows and the ``alerts`` export of
-``integrations.js``/``integrations.json``, and checks the stock alerts' ``class``, ``type`` and ``component`` against
-the classification vocabulary and the variables of their expressions against documented dimensions.
+Reads ``src/health/health.d/*.conf`` with the line rules of the Agent (``read_file`` in
+``src/crates/health-engine/src/definition/file.rs``), decides which integrations own each stock alert, builds the
+integration pages' alert rows and the ``alerts`` export of ``integrations.js``/``integrations.json``, and checks the
+stock alerts' ``class``, ``type`` and ``component`` against the classification vocabulary and the variables of their
+expressions against documented dimensions.
 Text values drop quotes that wrap the whole value and turn inner double quotes into spaces; single quotes stay.
 """
 
@@ -23,7 +24,7 @@ RULE_KEYS = ('alarm', 'template')
 EXPORTED_FIELDS = ('class', 'type', 'component', 'units', 'summary', 'info')
 EXPRESSION_FIELDS = ('calc', 'warn', 'crit')
 
-# Match lines the Agent folds into label patterns (health_config.c, PARSE_HEALTH_CONFIG_LINE_PATTERN_APPEND): the key
+# Match lines the Agent folds into label patterns (src/crates/health-engine/src/definition/file.rs): the key
 # names the label it implies, or None when the value carries its own `label=pattern` words.
 HOST_LABEL_KEYS = {'os': '_os', 'hosts': '_hostname', 'host labels': None}
 CHART_LABEL_KEYS = {'plugin': '_collect_plugin', 'module': '_collect_module', 'chart labels': None}
@@ -75,14 +76,14 @@ PLUGIN_PLATFORMS = {
 AGENT_INTERNAL_PREFIXES = ('netdata.', 'anomaly_detection.')
 
 # Variables the Agent resolves before chart dimensions (src/crates/health-engine/src/engine/variables.rs). `green` and `red` are
-# substituted by the configuration loader only in a rule that sets them (health_config.c, replace_green_red).
+# substituted by the configuration loader only in a rule that sets them (src/crates/health-engine/src/definition/file.rs).
 HEALTH_BUILTIN_VARIABLES = frozenset({
     'this', 'now', 'after', 'before', 'status', 'REMOVED', 'UNINITIALIZED', 'UNDEFINED', 'CLEAR', 'WARNING', 'CRITICAL',
     'last_collected_t', 'update_every',
 })
 THRESHOLD_FIELDS = ('green', 'red')
 
-# A $name or ${name} reference, as the expression lexer reads it (src/libnetdata/eval/re2c_lemon/lexer.re).
+# A $name or ${name} reference, as the expression lexer reads it (src/crates/health-engine/src/expression/lexer.rs).
 _VARIABLE = re.compile(r'\$\{([^}]*)\}|\$([^\s&|!><=%+\-*/?(){}]+)')
 
 # Host variables stock alerts read (rrdvar host variables); they resolve from any chart. Each maps to the files that
@@ -237,7 +238,7 @@ def conf_link(source: str) -> str:
 def label_patterns(text: str) -> Dict[str, List[Tuple[bool, str]]]:
     """Split a rule's label patterns into ``{label: [(negative, glob), ...]}`` in match order.
 
-    Follows health_prototypes.c (``simple_pattern_trim_around_equal``, ``health_config_add_key_to_values``): spaces
+    Follows src/crates/health-engine/src/definition/file.rs: spaces
     around `=` are dropped, words are separated by spaces, `name=` starts a label and the words after it belong to that
     label until the next `name=`.
     """

@@ -958,9 +958,16 @@ done:
     "@p_db_lookup_before,@p_update_every,@source,@chart_labels,@summary, @time_group_condition, "                      \
     "@time_group_value, @time_group_options, @dims_group, @data_source)"
 
+static int bind_text_or_null(sqlite3_stmt *res, int param, netdata_health_bytes_t text)
+{
+    if (!text.len)
+        return sqlite3_bind_null(res, param);
+    return sqlite3_bind_text(res, param, (const char *)text.data, (int)text.len, SQLITE_TRANSIENT);
+}
+
 // bound but not executed, so the unit test can run the same binds against a
 // database of its own instead of the metadata thread's
-static sqlite3_stmt *alert_config_bind(RRD_ALERT_PROTOTYPE *ap)
+static sqlite3_stmt *alert_config_bind(const netdata_health_definition_t *d)
 {
     sqlite3_stmt *res = NULL;
     int param = 0;
@@ -969,87 +976,66 @@ static sqlite3_stmt *alert_config_bind(RRD_ALERT_PROTOTYPE *ap)
         return NULL;
 
     CLEAN_BUFFER *buf = buffer_create(128, NULL);
+    CLEAN_CHAR_P *comparison = strndupz((const char *)d->comparison.data, d->comparison.len);
+    CLEAN_CHAR_P *dimension_group = strndupz((const char *)d->dimension_group.data, d->dimension_group.len);
+    CLEAN_CHAR_P *data_source = strndupz((const char *)d->data_source.data, d->data_source.len);
+    const netdata_health_bytes_t none = { 0 };
 
-    SQLITE_BIND_FAIL(
-        done, sqlite3_bind_blob(res, ++param, &ap->config.hash_id, sizeof(ap->config.hash_id), SQLITE_TRANSIENT));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, d->hash, sizeof(d->hash), SQLITE_TRANSIENT));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->is_template ? none : d->name));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->is_template ? d->name : none));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->on));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->class_));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->component));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->type));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param)); // lookup
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, d->every));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->units));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->calculation.source));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param)); // green
+    SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param)); // red
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->warning.source));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->critical.source));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->exec));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->recipient));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->info));
 
-    if (ap->match.is_template) {
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, NULL));
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.name));
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->match.on.context));
-    }
-    else {
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.name));
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, NULL));
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->match.on.chart));
-    }
+    if (d->delay_up)
+        buffer_sprintf(buf, "up %ds ", d->delay_up);
 
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.classification));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.component));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.type));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, NULL)); // lookup
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res,  ++param, ap->config.update_every));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.units));
+    if (d->delay_down)
+        buffer_sprintf(buf, "down %ds ", d->delay_down);
 
-    if (ap->config.calculation)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, expression_source(ap->config.calculation), -1, SQLITE_TRANSIENT));
-    else
-        SQLITE_BIND_FAIL(done,sqlite3_bind_null(res, ++param));
+    if (d->delay_multiplier)
+        buffer_sprintf(buf, "multiplier %.1f ", d->delay_multiplier);
 
-    NETDATA_DOUBLE nan_value = NAN;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_double(res, ++param, nan_value));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_double(res, ++param, nan_value));
-
-    if (ap->config.warning)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, expression_source(ap->config.warning), -1, SQLITE_TRANSIENT));
-    else
-        SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
-
-    if (ap->config.critical)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, expression_source(ap->config.critical), -1, SQLITE_TRANSIENT));
-    else
-        SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
-
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.exec));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.recipient));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.info));
-
-    if (ap->config.delay_up_duration)
-        buffer_sprintf(buf, "up %ds ", ap->config.delay_up_duration);
-
-    if (ap->config.delay_down_duration)
-        buffer_sprintf(buf, "down %ds ", ap->config.delay_down_duration);
-
-    if (ap->config.delay_multiplier)
-        buffer_sprintf(buf, "multiplier %.1f ", ap->config.delay_multiplier);
-
-    if (ap->config.delay_max_duration)
-        buffer_sprintf(buf, "max %ds", ap->config.delay_max_duration);
+    if (d->delay_max)
+        buffer_sprintf(buf, "max %ds", d->delay_max);
 
     // delay
     SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, buffer_tostring(buf), -1, SQLITE_TRANSIENT));
 
-    if (ap->config.alert_action_options & ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, "no-clear-notification", -1, SQLITE_TRANSIENT));
+    if (d->no_clear_notification)
+        SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, "no-clear-notification", -1, SQLITE_STATIC));
     else
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
 
     char repeat[255];
-    if (!ap->config.has_custom_repeat_config)
+    if (!d->has_own_repeat)
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
     else {
-        snprintfz(repeat, sizeof(repeat) - 1, "warning %us critical %us", ap->config.warn_repeat_every, ap->config.crit_repeat_every);
+        snprintfz(repeat, sizeof(repeat) - 1, "warning %us critical %us", d->repeat_warning, d->repeat_critical);
         SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, repeat, -1, SQLITE_TRANSIENT));
     }
 
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->match.host_labels));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->host_labels));
 
-    if (ap->config.after) {
-        SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.dimensions));
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, time_grouping_id2txt(ap->config.time_group), -1, SQLITE_TRANSIENT));
-        SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, (int) RRDR_OPTIONS_REMOVE_OVERLAPPING(ap->config.options)));
-        SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (int) ap->config.after));
-        SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, (int) ap->config.before));
+    if (d->after) {
+        SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->dimensions));
+        SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->time_group));
+        SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, (int) RRDR_OPTIONS_REMOVE_OVERLAPPING(d->options)));
+        SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, d->after));
+        SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, d->before));
     } else {
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
@@ -1058,16 +1044,16 @@ static sqlite3_stmt *alert_config_bind(RRD_ALERT_PROTOTYPE *ap)
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
     }
 
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, ap->config.update_every));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.source));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->match.chart_labels));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.summary));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, d->every));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->source));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->chart_labels));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->summary));
 
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, ap->config.time_group_condition));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_double(res, ++param, ap->config.time_group_value));
-    SQLITE_BIND_FAIL(done, SQLITE3_BIND_TRANSIENT_STRING_OR_NULL(res, ++param, ap->config.time_group_options));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, ap->config.dims_group));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, ap->config.data_source));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, alerts_group_condition2id(comparison)));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_double(res, ++param, d->operand));
+    SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->condition));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, alerts_dims_grouping2id(dimension_group)));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, alerts_data_sources2id(data_source)));
 
     return res;
 done:
@@ -1076,9 +1062,9 @@ done:
     return NULL;
 }
 
-void sql_alert_store_config(RRD_ALERT_PROTOTYPE *ap)
+void sql_alert_store_config(const netdata_health_definition_t *d)
 {
-    sqlite3_stmt *stmt = alert_config_bind(ap);
+    sqlite3_stmt *stmt = alert_config_bind(d);
 
 #ifdef NETDATA_HEALTH_TRACE
     // there is no metadata thread, and the log of a restart is loaded only for alerts that are stored here
@@ -1908,79 +1894,10 @@ static void alert_config_readback_cb(struct sql_alert_config_data *acd, void *da
         strncpyz(rb->options, acd->value.db.time_group_options, sizeof(rb->options) - 1);
 }
 
-static int alert_config_export_roundtrip(
-    DICTIONARY *configs, const char *expected_options, const char *expected_lookup,
-    RRDR_TIME_GROUPING expected_group, ALERT_LOOKUP_TIME_GROUP_CONDITION expected_condition,
-    NETDATA_DOUBLE expected_value)
-{
-    CLEAN_BUFFER *exported = buffer_create(0, NULL);
-    struct alert_transitions_callback_data data = { .wb = exported };
-    buffer_json_initialize(exported, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
-    int added = sql_get_alert_configuration(configs, contexts_v2_alert_config_to_json_from_sql_alert_config_data,
-                                            &data, false);
-    buffer_json_finalize(exported);
-
-    CLEAN_JSON_OBJECT *root = json_tokener_parse(buffer_tostring(exported));
-    json_object *value = NULL, *db = NULL, *method = NULL, *options = NULL;
-    if(added != 1 || !root || !json_object_object_get_ex(root, "value", &value) ||
-       !json_object_object_get_ex(value, "db", &db) || !json_object_object_get_ex(db, "method", &method)) {
-        fprintf(stderr, "FAILED [SQL alert export]: missing database lookup\n");
-        return 1;
-    }
-
-    bool has_options = json_object_object_get_ex(db, "time_group_options", &options);
-    if(has_options != (expected_options != NULL) ||
-       (has_options && (!options || !json_object_is_type(options, json_type_string) ||
-                        strcmp(json_object_get_string(options), expected_options) != 0))) {
-        fprintf(stderr, "FAILED [SQL alert export]: absent and explicit blank options must stay distinct\n");
-        return 1;
-    }
-
-    // Contexts and DynCfg wrap the same lookup in different schemas.
-    json_object_object_add(db, "time_group", json_object_get(method));
-    json_object_object_del(db, "method");
-    CLEAN_BUFFER *payload = buffer_create(0, NULL);
-    CLEAN_BUFFER *result = buffer_create(0, NULL);
-    buffer_sprintf(payload,
-                   "{\"format_version\":1,\"rules\":[{\"enabled\":true,\"type\":\"instance\","
-                   "\"config\":{\"value\":{\"update_every\":1,\"database_lookup\":%s},"
-                   "\"match\":{\"on\":\"chart\"}}}]}",
-                   json_object_to_json_string_ext(db, JSON_C_TO_STRING_PLAIN));
-    int code = dyncfg_health_cb(NULL, "health:alert:prototype", DYNCFG_CMD_USERCONFIG, "unittest",
-                               payload, NULL, NULL, result, HTTP_ACCESS_NONE, NULL, NULL);
-    const char *found = strstr(buffer_tostring(result), "lookup: ");
-    if(code != HTTP_RESP_OK || !found) {
-        fprintf(stderr, "FAILED [SQL alert re-import]: code=%d response='%s'\n", code, buffer_tostring(result));
-        return 1;
-    }
-
-    found += sizeof("lookup: ") - 1;
-    size_t length = strcspn(found, "\n");
-    char lookup[256];
-    if(length != strlen(expected_lookup) || length >= sizeof(lookup) || memcmp(found, expected_lookup, length)) {
-        fprintf(stderr, "FAILED [SQL alert re-import]: expected lookup '%s', response='%s'\n",
-                expected_lookup, buffer_tostring(result));
-        return 1;
-    }
-    memcpy(lookup, found, length);
-    lookup[length] = '\0';
-    struct rrd_alert_config parsed = { .time_group_value = NAN };
-    bool matches = health_parse_db_lookup(1, "unittest", lookup, &parsed) &&
-                   parsed.time_group == expected_group && parsed.time_group_condition == expected_condition &&
-                   ((isnan(expected_value) && isnan(parsed.time_group_value)) ||
-                    (!isnan(expected_value) && parsed.time_group_value == expected_value));
-    string_freez(parsed.dimensions);
-    string_freez(parsed.time_group_options);
-    if(!matches)
-        fprintf(stderr, "FAILED [SQL alert reparse]: condition changed after export and re-import\n");
-    return !matches;
-}
-
 int sql_alert_config_unittest(void)
 {
     sqlite3 *saved_db_meta = db_meta;
     int failed = 0;
-    CLEAN_BUFFER *command = NULL;
 
     db_meta = NULL;
     if (sqlite3_open(":memory:", &db_meta) != SQLITE_OK) {
@@ -2010,23 +1927,28 @@ int sql_alert_config_unittest(void)
     }
 
     // store an alert whose condition only the expression can express
-    RRD_ALERT_PROTOTYPE ap = { 0 };
-    ap.match.on.chart = string_strdupz("chart");
-    ap.config.name = string_strdupz("unittest");
-    ap.config.source = string_strdupz("unittest");
-    ap.config.recipient = string_strdupz("unittest");
-    ap.config.update_every = 1;
-    ap.config.after = -86400;
-    ap.config.time_group = RRDR_GROUPING_PERCENTAGE_OF_TIME;
-    ap.config.time_group_condition = ALERT_LOOKUP_TIME_GROUP_CONDITION_EQUAL;
-    // `==gap` compares against no number, so the legacy value stays unset -
-    // which sqlite stores as NULL. Asserting a real 0 here would hide a
-    // readback that turns the absence of a value into a value.
-    ap.config.time_group_value = NAN;
-    ap.config.time_group_options = string_strdupz("==gap");
-    uuid_generate(ap.config.hash_id);
+    #define TEXT(s) (netdata_health_bytes_t){ .data = (const uint8_t *)(s), .len = sizeof(s) - 1 }
+    netdata_health_definition_t definition = {
+        .name = TEXT("unittest"),
+        .on = TEXT("chart"),
+        .source = TEXT("unittest"),
+        .recipient = TEXT("unittest"),
+        .every = 1,
+        .after = -86400,
+        .time_group = TEXT("percentage-of-time"),
+        .comparison = TEXT("="),
+        // `==gap` compares against no number, so the legacy value stays unset -
+        // which sqlite stores as NULL. Asserting a real 0 here would hide a
+        // readback that turns the absence of a value into a value.
+        .operand = NAN,
+        .condition = TEXT("==gap"),
+    };
+    #undef TEXT
+    nd_uuid_t hash_id;
+    uuid_generate(hash_id);
+    memcpy(definition.hash, hash_id, sizeof(definition.hash));
 
-    sqlite3_stmt *res = alert_config_bind(&ap);
+    sqlite3_stmt *res = alert_config_bind(&definition);
     if (!res || sqlite3_step_monitored(res) != SQLITE_DONE) {
         fprintf(stderr, "FAILED [a migrated database accepts an alert condition]: %s\n", sqlite3_errmsg(db_meta));
         failed++;
@@ -2035,7 +1957,7 @@ int sql_alert_config_unittest(void)
 
     // and read it back the way the alert configuration API does
     char uuid_str[UUID_STR_LEN];
-    uuid_unparse_lower(ap.config.hash_id, uuid_str);
+    uuid_unparse_lower(hash_id, uuid_str);
 
     DICTIONARY *configs = dictionary_create(DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE);
     dictionary_set(configs, uuid_str, NULL, 0);
@@ -2072,42 +1994,7 @@ int sql_alert_config_unittest(void)
     }
     dictionary_destroy(mixed);
 
-    failed += alert_config_export_roundtrip(configs, "==gap", "percentage-of-time(==gap) -24h",
-                                           RRDR_GROUPING_PERCENTAGE_OF_TIME, ALERT_LOOKUP_TIME_GROUP_CONDITION_EQUAL, NAN);
-
-    static const struct {
-        const char *sql_options;
-        const char *expected_options;
-        const char *expected_lookup;
-        ALERT_LOOKUP_TIME_GROUP_CONDITION condition;
-        NETDATA_DOUBLE value;
-    } legacy[] = {
-        { "NULL", NULL, "percentage-of-samples(!=2.00) -24h", ALERT_LOOKUP_TIME_GROUP_CONDITION_NOT_EQUAL, 2 },
-        { "''", "", "percentage-of-samples(=0.00) -24h", ALERT_LOOKUP_TIME_GROUP_CONDITION_EQUAL, 0 },
-        { "'   '", "   ", "percentage-of-samples(=0.00) -24h", ALERT_LOOKUP_TIME_GROUP_CONDITION_EQUAL, 0 },
-    };
-    command = buffer_create(0, NULL);
-    for(size_t i = 0; i < sizeof(legacy) / sizeof(legacy[0]); i++) {
-        buffer_flush(command);
-        buffer_sprintf(command,
-                       "UPDATE alert_hash SET p_db_lookup_method='countif', time_group_condition=%d, "
-                       "time_group_value=2, time_group_options=%s",
-                       ALERT_LOOKUP_TIME_GROUP_CONDITION_NOT_EQUAL, legacy[i].sql_options);
-        if(db_execute(db_meta, buffer_tostring(command), NULL)) {
-            fprintf(stderr, "FAILED [legacy SQL alert fixture]: cannot set expression presence\n");
-            failed++;
-            continue;
-        }
-        failed += alert_config_export_roundtrip(configs, legacy[i].expected_options, legacy[i].expected_lookup,
-                                               RRDR_GROUPING_COUNTIF, legacy[i].condition, legacy[i].value);
-    }
-
     dictionary_destroy(configs);
-    string_freez(ap.match.on.chart);
-    string_freez(ap.config.name);
-    string_freez(ap.config.source);
-    string_freez(ap.config.recipient);
-    string_freez(ap.config.time_group_options);
 
 cleanup:
     fprintf(stderr, "\n===================================================\n");

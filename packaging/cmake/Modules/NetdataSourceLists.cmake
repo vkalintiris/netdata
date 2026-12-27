@@ -323,7 +323,8 @@ set(EXPORTING_ENGINE_FILES
 set(HEALTH_PLUGIN_FILES
         src/health/health.c
         src/health/health.h
-        src/health/health_config.c
+        src/health/health-configuration.c
+        src/health/health-configuration.h
         src/health/health-config-unittest.c
         src/health/health-config-unittest.h
         src/health/health-trace.c
@@ -339,7 +340,6 @@ set(HEALTH_PLUGIN_FILES
         src/health/health_internals.h
         src/health/health_notifications.c
         src/health/health_event_loop.c
-        src/health/health_dyncfg.c
         src/health/rrdcalc.c
         src/health/rrdcalc.h
         src/health/rrdvar.c
@@ -616,8 +616,6 @@ set(WEB_PLUGIN_FILES
         src/web/mcp/mcp-tools-weights.h
         src/web/mcp/mcp-tools-alert-transitions.c
         src/web/mcp/mcp-tools-alert-transitions.h
-        src/web/mcp/mcp-tools-configured-alerts.c
-        src/web/mcp/mcp-tools-configured-alerts.h
         src/web/mcp/mcp-params.c
         src/web/mcp/mcp-params.h
         src/web/mcp/mcp-ping.c

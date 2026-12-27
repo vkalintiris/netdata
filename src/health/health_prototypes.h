@@ -39,20 +39,11 @@ typedef enum __attribute__((packed)) {
 ALERT_LOOKUP_TIME_GROUP_CONDITION alerts_group_condition2id(const char *source);
 const char *alerts_group_conditions_id2txt(ALERT_LOOKUP_TIME_GROUP_CONDITION source);
 
-struct rrd_alert_match {
-    bool enabled;
-
-    bool is_template;
-    union {
-        STRING *chart;
-        STRING *context;
-    } on;
-
-    STRING *host_labels;                    // the label read from an alarm file
-    STRING *chart_labels;                   // the chart label read from an alarm file
-
+// Both NULL if there is none.
+struct rrd_alert_expression {
+    STRING *source;
+    STRING *printed;                // with all its parentheses
 };
-void rrd_alert_match_cleanup(struct rrd_alert_match *am);
 
 struct rrd_alert_config {
     nd_uuid_t hash_id;
@@ -66,7 +57,6 @@ struct rrd_alert_config {
     STRING *component;              // the component that this alarm refers to
     STRING *type;                   // type of the alarm
 
-    DYNCFG_SOURCE_TYPE source_type;
     STRING *source;                 // the source of this alarm
     STRING *units;                  // the units of the alarm
     STRING *summary;                // a short alert summary
@@ -93,9 +83,9 @@ struct rrd_alert_config {
     // ------------------------------------------------------------------------
     // expressions related to the alarm
 
-    EVAL_EXPRESSION *calculation;   // expression to calculate the value of the alarm
-    EVAL_EXPRESSION *warning;       // expression to check the warning condition
-    EVAL_EXPRESSION *critical;      // expression to check the critical condition
+    struct rrd_alert_expression calculation;   // expression to calculate the value of the alarm
+    struct rrd_alert_expression warning;       // expression to check the warning condition
+    struct rrd_alert_expression critical;      // expression to check the critical condition
 
     // ------------------------------------------------------------------------
     // notification delay settings
@@ -109,30 +99,28 @@ struct rrd_alert_config {
     // ------------------------------------------------------------------------
     // notification repeat settings
 
-    bool has_custom_repeat_config;
     uint32_t warn_repeat_every;    // interval between repeating warning notifications
     uint32_t crit_repeat_every;    // interval between repeating critical notifications
 };
-void rrd_alert_config_cleanup(struct rrd_alert_config *ac);
+typedef struct rrd_alert_config RRD_ALERT_CONFIG;
+
+void rrd_alert_config_copy(RRD_ALERT_CONFIG *dst, const RRD_ALERT_CONFIG *src);
+void rrd_alert_config_cleanup(RRD_ALERT_CONFIG *ac);
 
 #include "health.h"
-
-void health_init_prototypes(void);
 
 bool health_plugin_enabled(void);
 time_t health_log_retention(void);
 void health_plugin_disable(void);
 
-void health_reload_prototypes(void);
 void health_apply_prototypes_to_host(RRDHOST *host);
 void health_apply_prototypes_to_all_hosts(void);
 
+// On all hosts: deletes the alerts with this name, and makes those of the rules in use.
+void health_renew_alerts_of_all_hosts(STRING *name);
+
 void health_prototype_alerts_for_rrdset_incrementally(RRDSET *st);
 
-struct rrd_alert_config;
-struct rrd_alert_match;
-void health_prototype_copy_config(struct rrd_alert_config *dst, struct rrd_alert_config *src);
-void health_prototype_copy_match_without_patterns(struct rrd_alert_match *dst, struct rrd_alert_match *src);
 void health_prototype_reset_alerts_for_rrdset(RRDSET *st);
 
 #endif //NETDATA_HEALTH_PROTOTYPES_H

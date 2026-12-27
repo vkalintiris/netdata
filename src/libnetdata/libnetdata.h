@@ -123,7 +123,6 @@ struct web_buffer *run_command_and_get_output_to_buffer(const char *command, int
 
 #include "log/systemd-journal-helpers.h"
 
-#include "eval/eval.h"
 #include "statistical/statistical.h"
 #include "adaptive_resortable_list/adaptive_resortable_list.h"
 #include "url/url.h"

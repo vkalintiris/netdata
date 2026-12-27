@@ -17,7 +17,10 @@ from test_reference_readers import PROTOTYPE, WINDOW, get
 
 STORED = Path(__file__).parent / "outside"
 OUTSIDE = "get", "cloud", "cloud_version", "entry", "notify"
+CONFIG = outside.CONFIG
 KNOWN = [{"do": "cloud", "what": what} for what in ("know", "online", "stream")]
+DEFINITIONS = {"do": "cloud", "what": "configs"}
+TREE = get(CONFIG, "action=tree&path=/health/alerts/prototypes")
 
 
 def chart(id="test.a", context="test.context", node=None, dims=("value", "limit"), **more):
@@ -123,36 +126,45 @@ def by_id(root):
             *(get("/api/v3/alert_config", f"config={one}") for one in [*hashes, "00000000-0000-4000-9000-000000000001", "none"]), get("/api/v3/alert_config")]
 
 
+def form(name, on="test.context", **more):
+    """An alert as the configuration page sends it, with all members."""
+    return {"format_version": 1, "name": name, "rules": [{"enabled": True, "type": "template", "config": {
+        "match": {"on": on, "host_labels": "*", "instance_labels": "*"}, "summary": "", "info": "", "type": "System", "component": "Disk", "classification": "Errors",
+        "value": {"database_lookup": {"after": 0, "before": 0, "time_group": "average", "time_group_condition": "=", "time_group_value": 0, "dims_group": "sum", "data_source": "samples",
+                                      "options": [], "dimensions": ""}, "calculation": "$value * 2", "units": "%", "update_every": 1},
+        "conditions": {"warning_condition": "$this > 5", "critical_condition": "$this > 50"},
+        "action": {"options": [], "execute": "", "recipient": "", "delay": {"up": 0, "down": 0, "max": 0, "multiplier": 1}, "repeat": {"enabled": False, "warning": 0, "critical": 0}}, **more}}]}
+
+
+def config(action, name=None, payload=None):
+    """A request of the configuration page. The template has the name of a new alert beside its id."""
+    id = PROTOTYPE + (f":{name}" if name and action != "add" else "")
+    return get(CONFIG, f"action={action}&id={id}" + (f"&name={name}" if action in ("add", "userconfig") else ""), **({"payload": payload} if payload else {}))
+
+
 def configuration(root):
-    """Edits on the configuration page, what it shows after each, and after a restart."""
+    """Edits on the configuration page, what it shows and what Netdata Cloud is told after each, and after a restart."""
     whole = "alarm: one\n on: test.a\n calc: $value\n every: 1s\n warn: $this > 5\n to: sysadmin\n"
     rules = [whole, alert("two", "calc: $value", "every: 1s", "crit: $this > 5", on="test.context", kind="template"), alert("two", "calc: $value", "every: 2s", on="test.other", kind="template"),
              alert("off", "calc: $value", "every: 1s", "enabled: no")]
 
-    def rule(name, on="test.context", **more):
-        return {"name": name, "rules": [{"enabled": True, "type": "template", "config": {
-            "match": {"on": on, "os": "*", "host_labels": "*", "instance_labels": "*"},
-            "value": {"calculation": "$value * 2", "units": "%", "update_every": 1, "database_lookup": {"after": 0, "before": 0, "time_group": "average", "dimensions": ""}},
-            "conditions": {"warning_condition": "$this > 5", "critical_condition": "$this > 50", "green": None, "red": None},
-            "action": {"options": [], "execute": "", "recipient": "", "delay": {"up": 0, "down": 0, "multiplier": 1, "max": 0}, "repeat": {"enabled": False}}, **more}}]}
-
-    def config(action, name=None, payload=None, query=""):
-        id = PROTOTYPE + (f":{name}" if name and action != "add" else "")
-        return get("/api/v1/config", f"action={action}&id={id}" + (f"&name={name}" if action in ("add", "userconfig") else "") + query, **({"payload": payload} if payload else {}))
-
     def edit(*steps):
         for step in steps:
-            yield from (step, values(3, a=100), config("tree") if step["query"].startswith("action=tree") else get("/api/v1/config", "action=tree&path=/health/alerts/prototypes"), get("/api/v1/alarms", "all"))
+            yield from (step, values(3, a=100), TREE, get("/api/v1/alarms", "all"))
 
     text = outside.json.dumps
-    steps = [chart(), chart("test.b", "test.other"), values(5, a=100, b=100), config("get", "one"), config("get", "two"), config("schema"), config("schema", "one"), config("userconfig", "one", text(rule("one"))),
-             *edit(config("update", "one", text(rule("one"))), config("add", "new", text(rule("new"))), config("add", "new", text(rule("new"))), config("add", "one", text(rule("one"))),
-                   config("disable", "two"), config("enable", "two"), config("enable", "off"), config("update", "one", "{}"), config("update", "one", "not json"), config("update", "none", text(rule("none"))),
-                   config("add", "bad", text(rule("bad", conditions={"warning_condition": "$this > (", "critical_condition": ""}))), config("add", "a/b c", text(rule("a/b c"))),
-                   config("disable", "new"), config("remove", "one"), config("remove", "new"), config("test", "one", text(rule("one"))), config("restart", "two")),
-             config("update", "two", text(rule("two"))), {"do": "reload"}, values(3, a=100), get("/api/v1/alarms", "all"), config("get", "two")]
-    after = [chart(), chart("test.b", "test.other"), values(5, a=100, b=100), get("/api/v1/config", "action=tree&path=/health/alerts/prototypes"), config("get", "two"), get("/api/v1/alarms", "all"),
-             config("remove", "two"), values(3, a=100), get("/api/v1/alarms", "all")]
+    silent = form("silent")
+    silent["rules"][0]["enabled"] = False
+    steps = [chart(), chart("test.b", "test.other"), *KNOWN, values(5, a=100, b=100), config("get", "one"), config("get", "two"), config("schema"), config("schema", "one"), config("userconfig", "one", text(form("one"))),
+             *edit(config("update", "one", text(form("one"))), config("add", "new", text(form("new"))), config("add", "new", text(form("new"))), config("add", "one", text(form("one"))),
+                   config("disable", "two"), config("enable", "two"), config("enable", "off"), config("update", "one", "{}"), config("update", "one", "not json"), config("update", "none", text(form("none"))),
+                   config("add", "bad", text(form("bad", conditions={"warning_condition": "$this > (", "critical_condition": ""}))), config("add", "a/b c", text(form("a/b c"))),
+                   config("disable", "new"), config("remove", "one"), config("remove", "new"), config("test", "one", text(form("one"))), config("restart", "two")),
+             # a definition that Cloud has is not sent again
+             config("update", "two", text(form("two"))), DEFINITIONS, config("update", "two", text(form("two"))), config("add", "new", text(form("new", info="again"))),
+             config("add", "silent", text(silent)), config("disable", "silent"), config("enable", "silent"), {"do": "reload"}, values(3, a=100), get("/api/v1/alarms", "all"), config("get", "two")]
+    after = [chart(), chart("test.b", "test.other"), *KNOWN, values(5, a=100, b=100), TREE, config("get", "two"), get("/api/v1/alarms", "all"),
+             config("remove", "two"), config("update", "new", text(form("new", info="later"))), DEFINITIONS, values(3, a=100), get("/api/v1/alarms", "all")]
     return [steps, after], rules
 
 
@@ -180,10 +192,36 @@ def machine(root):
     return [steps], [alert("one", "calc: $value", *LEVELS), alert("two", "calc: $value", *LEVELS, on="test.net", kind="template")]
 
 
+def left(program, root, engine, runs, rules, kinds=OUTSIDE):
+    """What the runs of a scenario leave, one after the other. A step may be a function that makes steps when its run begins."""
+    found = []
+    for number, steps in enumerate(runs):
+        asked = [one for step in steps for one in (step(root) if callable(step) else [step])]
+        start = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"}, **({"restart": True} if number else {})}
+        trace = outside.play(Path(program).resolve(), root, [start, *asked], {"a.conf": "".join(rules)} if rules else {}, engine=engine)
+        found += outside.everything(trace, root, kinds)
+    return found
+
+
 def check(want, got, who):
     difference = outside.first_difference(want, got)
     if difference:
         pytest.fail(f"not as in {who}: {difference}", pytrace=False)
+
+
+def check_all(config, name, play, short=lambda lines: lines):
+    """play(program, name, engine) gives the lines of an Agent, which have to be those of the --reference and the stored ones. Without a name nothing is stored.
+    short: makes less to store of the lines."""
+    reference = config.getoption("--reference")
+    stored = STORED / f"{name}.txt"
+    got = play(config.getoption("--agent"), "rust", "rust")
+    if reference:
+        want = play(reference, "refc", "c")
+        check(want, got, "the reference")
+        if config.getoption("--update") and name:
+            stored.write_text("".join(short(want)), errors="surrogateescape")
+    if name:
+        check(stored.read_text(errors="surrogateescape").splitlines(keepends=True), short(got), stored)
 
 
 @pytest.mark.parametrize("case", [messages, answers, history, configuration, cloud, pytest.param(machine, marks=pytest.mark.reference)], ids=lambda case: case.__name__)
@@ -192,26 +230,12 @@ def test_outside(pytestconfig, tmp_path, case):
     if not agent or (case is machine and not reference):
         pytest.skip("needs --agent, and --reference for some cases")
 
-    def left(program, name, engine):
-        root, found = tmp_path / name, []
+    def play(program, name, engine):
+        root = tmp_path / name
         root.mkdir()
-        runs, rules = case(root)
-        for number, steps in enumerate(runs):
-            asked = [one for step in steps for one in (step(root) if callable(step) else [step])]
-            start = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"}, **({"restart": True} if number else {})}
-            trace = outside.play(Path(program).resolve(), root, [start, *asked], {"a.conf": "".join(rules)}, engine=engine)
-            found += outside.everything(trace, root, OUTSIDE)
+        found = left(program, root, engine, *case(root))
         if case is messages:
             found += sorted(name + "\n" for name in re.findall(r"^export \w+", (root / "environment.names").read_text(), re.MULTILINE))
         return found
 
-    stored = STORED / f"{case.__name__}.txt"
-    got = left(agent, "rust", "rust")
-    if reference:
-        want = left(reference, "refc", "c")
-        check(want, got, "the reference")
-        if pytestconfig.getoption("--update") and case is not machine:
-            stored.write_text("".join(want), errors="surrogateescape")
-    if case is not machine:
-        want = stored.read_text(errors="surrogateescape").splitlines(keepends=True)
-        check(want, got, stored)
+    check_all(pytestconfig, "" if case is machine else case.__name__, play)

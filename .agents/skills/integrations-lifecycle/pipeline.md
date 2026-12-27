@@ -48,8 +48,8 @@ Non-YAML inputs: `integrations/categories.yaml` (validated against `categories.j
 (loaded with `load_yaml` and NOT validated, although `distros.json` exists; garbage yields silently broken
 `platform_info` tables); the 17 schemas under `integrations/schemas/` (`schema-reference.md`); the Jinja templates under
 `integrations/templates/` (delimiters below); the stock health configuration `src/health/health.d/*.conf`, read by
-`health_alerts.py` with the line rules of the Agent's `health_readfile` for the pages' alert tables and the `alerts`
-export (Stage 1: outputs).
+`health_alerts.py` with the line rules of the Agent (`definition/file.rs` of the crate `health-engine`) for the pages'
+alert tables and the `alerts` export (Stage 1: outputs).
 
 ## Stage 1: validation
 

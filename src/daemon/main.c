@@ -264,7 +264,6 @@ int nrpc_catalog_unittest(void);
 int mcp_execute_function_access_unittest(void);
 int mcp_jsonrpc_batch_unittest(void);
 int mcp_execute_function_payload_unittest(void);
-int eval_unittest(void);
 int duration_unittest(void);
 int statistical_unittest(void);
 int health_config_unittest(void);
@@ -643,7 +642,6 @@ int netdata_main(int argc, char **argv) {
                             if (mcp_execute_function_access_unittest()) return 1;
                             if (mcp_jsonrpc_batch_unittest()) return 1;
                             if (mcp_execute_function_payload_unittest()) return 1;
-                            if (eval_unittest()) return 1;
                             if (duration_unittest()) return 1;
                             if (statistical_unittest()) return 1;
                             if (utf8_sanitizer_unittest()) return 1;
@@ -941,10 +939,6 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "progresstest") == 0) {
                             unittest_running = true;
                             return progress_unittest();
-                        }
-                        else if(strcmp(optarg, "evaltest") == 0) {
-                            unittest_running = true;
-                            return eval_unittest();
                         }
                         else if(strcmp(optarg, "durationtest") == 0) {
                             unittest_running = true;

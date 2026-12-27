@@ -45,7 +45,7 @@ pub(crate) struct Agent {
     scratch: *mut c_void,
     is_in_pass: bool,
     /// What the next alert is made from.
-    next: Option<(*mut c::RRD_ALERT_PROTOTYPE, c::Known)>,
+    next: Option<(*mut c::RRD_ALERT_CONFIG, c::Known)>,
     /// The last event, until its alert is published.
     recorded: Option<(Handle, c::Recorded)>,
 }
@@ -79,17 +79,13 @@ impl Agent {
         unsafe { c::nd_health_host_stays(self.host) }
     }
 
-    pub(crate) fn find(
-        &self,
-        chart: *mut c::RRDSET,
-        prototype: *mut c::RRD_ALERT_PROTOTYPE,
-    ) -> c::Known {
-        // SAFETY: the host and the chart are valid, and the prototype lives as long as the rules that the caller holds.
-        unsafe { c::nd_health_find(self.host, chart, prototype) }
+    pub(crate) fn find(&self, chart: *mut c::RRDSET, config: *mut c::RRD_ALERT_CONFIG) -> c::Known {
+        // SAFETY: the host and the chart are valid, and the configuration lives as long as the rules that the caller holds.
+        unsafe { c::nd_health_find(self.host, chart, config) }
     }
 
-    pub(crate) fn set_next(&mut self, prototype: *mut c::RRD_ALERT_PROTOTYPE, known: c::Known) {
-        self.next = Some((prototype, known));
+    pub(crate) fn set_next(&mut self, config: *mut c::RRD_ALERT_CONFIG, known: c::Known) {
+        self.next = Some((config, known));
     }
 
     pub(crate) fn keep(&self, entries: &[u32]) {
@@ -263,9 +259,9 @@ impl Node for Agent {
     }
 
     fn make(&mut self, chart: ChartId, _rule: &Shared) -> Option<Made> {
-        let (prototype, known) = self.next.take()?;
-        // SAFETY: the host and the chart are valid, and the caller of `set_next` holds the prototype.
-        let made = unsafe { c::nd_health_make(self.host, chart_of(chart), prototype, known) };
+        let (config, known) = self.next.take()?;
+        // SAFETY: the host and the chart are valid, and the caller of `set_next` holds the configuration.
+        let made = unsafe { c::nd_health_make(self.host, chart_of(chart), config, known) };
         (!made.alert.is_null()).then(|| Made {
             handle: Handle(made.alert.expose_provenance() as u64),
             alert: made.id,

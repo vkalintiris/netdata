@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The expressions of `calc`, `warn` and `crit`, as `src/libnetdata/eval` parses, prints and evaluates them.
+//! The expressions of `calc`, `warn` and `crit`, as the alert engine in C parsed, printed and evaluated them.
 //!
 //! An expression is a list of instructions for a machine with a stack of numbers. `and`, `or`, `?:` and division jump over
-//! the operand that C does not evaluate. Nothing recurses, so a long expression cannot use up the stack of the thread.
+//! the operand that is not evaluated. Nothing recurses, so a long expression cannot use up the stack of the thread.
 
-#[cfg(any(test, feature = "fixtures"))]
 mod constant;
 mod evaluate;
 mod lexer;

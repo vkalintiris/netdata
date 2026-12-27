@@ -141,7 +141,6 @@ virtualenv/
 makeself/debug/
 tests/profile/benchmark-dictionary
 tests/profile/benchmark-registry
-tests/profile/test-eval
 tests/profile/benchmark-line-parsing
 tests/profile/benchmark-procfile-parser
 tests/profile/benchmark-value-pairs

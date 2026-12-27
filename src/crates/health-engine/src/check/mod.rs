@@ -3,14 +3,13 @@
 
 mod replay;
 
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader};
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::definition::{Definition, read_file};
+use crate::definition::{Item, read_file, uuid};
 use crate::expression::{Expression, Workspace};
 use crate::rule::Repeat;
 use replay::Replay;
@@ -52,7 +51,7 @@ pub fn check(trace: &Path) -> io::Result<Report> {
             }
             "file" => {
                 let contents = AlertFile::read(&record, &settings);
-                replay.add_definitions(contents.definitions.as_slice());
+                replay.add_definitions(contents.items.as_slice());
                 if let Some(file) = file.replace(contents) {
                     file.finish(&mut report);
                 }
@@ -84,8 +83,7 @@ fn records(trace: &Path) -> io::Result<impl Iterator<Item = Value>> {
 /// What Rust has read from an alert file, and C has not reported yet.
 struct AlertFile {
     name: String,
-    problems: std::vec::IntoIter<Vec<u8>>,
-    definitions: std::vec::IntoIter<Definition>,
+    items: std::vec::IntoIter<Item>,
 }
 
 impl AlertFile {
@@ -100,26 +98,22 @@ impl AlertFile {
             warning: seconds("repeat_warning"),
             critical: seconds("repeat_critical"),
         };
-        let contents = read_file(&bytes(text), name.as_bytes(), repeat);
         Self {
             name: name.to_owned(),
-            problems: contents.problems.into_iter(),
-            definitions: contents.definitions.into_iter(),
+            items: read_file(&bytes(text), name.as_bytes(), repeat).into_iter(),
         }
     }
 
+    /// Rules and problems come in the same order.
     fn compare(&mut self, line: usize, record: &Value, report: &mut Report) {
         report.compared += 1;
-        let ours = if record["r"] == "problem" {
-            self.problems
-                .next()
-                .map(|problem| json!({"text": text(&problem)}))
-        } else {
-            self.definitions.next().map(|ours| match ours.validate() {
+        let ours = self.items.next().map(|item| match item {
+            Item::Problem(problem) => json!({"r": "problem", "text": text(&problem)}),
+            Item::Rule(ours) => match ours.validate() {
                 Ok(()) => json!({
                     "r": "config",
                     "line": ours.line,
-                    "hash": text(&uuid(ours.hash())),
+                    "hash": uuid(ours.hash()),
                     "text": text(&ours.json()),
                     "options": ours.lookup.options.0,
                     "operand": double(ours.lookup.operand),
@@ -131,8 +125,8 @@ impl AlertFile {
                     "name": text(&ours.rule.name),
                     "why": why,
                 }),
-            })
-        };
+            },
+        });
 
         let Some(ours) = ours else {
             report
@@ -151,18 +145,13 @@ impl AlertFile {
     }
 
     fn finish(self, report: &mut Report) {
-        for problem in self.problems {
-            report.differences.push(format!(
-                "{}: only in Rust: {}",
-                self.name,
-                String::from_utf8_lossy(&problem)
-            ));
-        }
-        for definition in self.definitions {
-            report.differences.push(format!(
-                "{}: only in Rust: the rule of line {}",
-                self.name, definition.line
-            ));
+        for item in self.items {
+            let ours = match item {
+                Item::Problem(problem) => String::from_utf8_lossy(&problem).into_owned(),
+                Item::Rule(rule) => format!("the rule of line {}", rule.line),
+            };
+            let difference = format!("{}: only in Rust: {ours}", self.name);
+            report.differences.push(difference);
         }
     }
 }
@@ -178,17 +167,6 @@ fn bytes(text: &str) -> Vec<u8> {
         }
     }
     out
-}
-
-fn uuid(bytes: [u8; 16]) -> Vec<u8> {
-    let mut text = String::new();
-    for (i, byte) in bytes.iter().enumerate() {
-        if matches!(i, 4 | 6 | 8 | 10) {
-            text.push('-');
-        }
-        write!(text, "{byte:02x}").expect("a string takes all");
-    }
-    text.into_bytes()
 }
 
 /// A text for [`same`], whatever its bytes are.
@@ -231,31 +209,56 @@ fn double(number: f64) -> Value {
     }
 }
 
-fn expression(record: &Value) -> Vec<(&'static str, Value)> {
-    let source = bytes(record["text"].as_str().expect("the text of an expression"));
-    let (mut expression, printed) = match Expression::parse_and_print(&source) {
-        Ok(parsed) => parsed,
-        Err(error) => return vec![("at", error.at.into()), ("printed", Value::Null)],
-    };
+/// What became of an expression that belongs to no alert.
+pub struct Played {
+    pub source: Vec<u8>,
+    pub printed: Vec<u8>,
+    pub value: Option<f64>,
+    pub log: Vec<u8>,
+}
 
-    let empty = serde_json::Map::new();
-    for constant in record["constants"].as_array().into_iter().flatten() {
+/// Parses and evaluates the `text` of a step of a scenario, a JSON object, with its `constants` and `values`. Without an
+/// expression, returns the place where the parser stopped.
+pub fn play_expression(step: &[u8]) -> Result<Played, usize> {
+    play(&serde_json::from_slice(step).expect("a step is JSON"))
+}
+
+fn play(step: &Value) -> Result<Played, usize> {
+    let source = bytes(step["text"].as_str().expect("the text of an expression"));
+    let (mut expression, printed) =
+        Expression::parse_and_print(&source).map_err(|error| error.at)?;
+
+    for constant in step["constants"].as_array().into_iter().flatten() {
         let name = constant[0].as_str().expect("the name of a constant");
         expression.set_constant(name.as_bytes(), number(&constant[1]));
     }
 
     let mut workspace = Workspace::default();
-    let values = record["values"].as_object().unwrap_or(&empty);
-    let result = expression.evaluate(&mut workspace, |name| {
+    let empty = serde_json::Map::new();
+    let values = step["values"].as_object().unwrap_or(&empty);
+    let value = expression.evaluate(&mut workspace, |name| {
         values.get(std::str::from_utf8(name).ok()?).map(number)
     });
-    vec![
-        ("at", Value::Null),
-        ("source", text(expression.source())),
-        ("printed", text(&printed)),
-        ("v", result.map_or(Value::Null, double)),
-        ("log", text(workspace.log())),
-    ]
+    Ok(Played {
+        source: expression.source().to_vec(),
+        printed,
+        value: value.ok(),
+        log: workspace.log().to_vec(),
+    })
+}
+
+/// The members of the record of an expression, null if it has none.
+fn expression(record: &Value) -> Vec<(&'static str, Value)> {
+    match play(record) {
+        Err(at) => vec![("at", at.into()), ("printed", Value::Null)],
+        Ok(played) => vec![
+            ("at", Value::Null),
+            ("source", text(&played.source)),
+            ("printed", text(&played.printed)),
+            ("v", played.value.map_or(Value::Null, double)),
+            ("log", text(&played.log)),
+        ],
+    }
 }
 
 #[cfg(test)]

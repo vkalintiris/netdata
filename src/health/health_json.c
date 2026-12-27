@@ -88,19 +88,19 @@ static inline void health_rrdcalc2json_nolock(
         buffer_fast_strcat(wb, "\"", 1);
     }
 
-    if(rc->config.calculation) {
-        health_json_member_add_expression_text(wb, "calc", expression_source(rc->config.calculation));
-        health_json_member_add_expression_text(wb, "calc_parsed", expression_parsed_as(rc->config.calculation));
+    if(rc->config.calculation.source) {
+        health_json_member_add_expression_text(wb, "calc", string2str(rc->config.calculation.source));
+        health_json_member_add_expression_text(wb, "calc_parsed", string2str(rc->config.calculation.printed));
     }
 
-    if(rc->config.warning) {
-        health_json_member_add_expression_text(wb, "warn", expression_source(rc->config.warning));
-        health_json_member_add_expression_text(wb, "warn_parsed", expression_parsed_as(rc->config.warning));
+    if(rc->config.warning.source) {
+        health_json_member_add_expression_text(wb, "warn", string2str(rc->config.warning.source));
+        health_json_member_add_expression_text(wb, "warn_parsed", string2str(rc->config.warning.printed));
     }
 
-    if(rc->config.critical) {
-        health_json_member_add_expression_text(wb, "crit", expression_source(rc->config.critical));
-        health_json_member_add_expression_text(wb, "crit_parsed", expression_parsed_as(rc->config.critical));
+    if(rc->config.critical.source) {
+        health_json_member_add_expression_text(wb, "crit", string2str(rc->config.critical.source));
+        health_json_member_add_expression_text(wb, "crit_parsed", string2str(rc->config.critical.printed));
     }
 
     buffer_json_member_add_double(wb, "green", NAN);

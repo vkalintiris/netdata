@@ -12,25 +12,26 @@ use crate::text::is_space;
 const LINE_SIZE: usize = 4096;
 
 /// What a file holds.
-#[derive(Debug, Default)]
-pub struct Contents {
-    pub definitions: Vec<Definition>,
-    /// Messages for the log.
-    pub problems: Vec<Vec<u8>>,
+#[derive(Debug)]
+pub enum Item {
+    /// A rule, also one that [`Definition::validate`] refuses.
+    Rule(Box<Definition>),
+    /// A message for the log.
+    Problem(Vec<u8>),
 }
 
-/// Reads the text of an alert file. Those that [`Definition::validate`] refuses are returned too. `name` is for the messages.
-/// `repeat` is for rules that do not say how often to repeat.
-pub fn read_file(text: &[u8], name: &[u8], repeat: Repeat) -> Contents {
+/// Reads the text of an alert file. A problem comes before the rule that has it. `name` is for the messages. `repeat` is for
+/// rules that do not say how often to repeat.
+pub fn read_file(text: &[u8], name: &[u8], repeat: Repeat) -> Vec<Item> {
     let mut reader = Reader {
-        definitions: Vec::new(),
+        definition: None,
         green: f64::NAN,
         red: f64::NAN,
         repeat,
         problems: Problems {
             file: name,
             line: 0,
-            texts: Vec::new(),
+            found: Vec::new(),
         },
     };
 
@@ -60,10 +61,7 @@ pub fn read_file(text: &[u8], name: &[u8], repeat: Repeat) -> Contents {
     }
 
     reader.finish_rule();
-    Contents {
-        definitions: reader.definitions,
-        problems: reader.problems.texts,
-    }
+    reader.problems.found
 }
 
 /// Moves one line to the buffer, or the part of it that the buffer of C has room for. What follows a NUL byte is lost.
@@ -75,16 +73,17 @@ fn append_line(buffer: &mut Vec<u8>, rest: &mut &[u8]) {
     buffer.extend(line.iter().take_while(|c| **c != 0));
 }
 
-/// The messages about one file.
+/// Takes the messages about one file.
 pub(super) struct Problems<'a> {
     file: &'a [u8],
     line: usize,
-    texts: Vec<Vec<u8>>,
+    /// With the rules that are finished.
+    found: Vec<Item>,
 }
 
 impl<'a> Problems<'a> {
     pub(super) fn add(&mut self, parts: &[&[u8]]) {
-        self.texts.push(parts.concat());
+        self.found.push(Item::Problem(parts.concat()));
     }
 
     pub(super) fn place(&self) -> (Vec<u8>, &'a [u8]) {
@@ -103,7 +102,7 @@ impl<'a> Problems<'a> {
         ]
         .concat();
         text.extend(parts.concat());
-        self.texts.push(text);
+        self.found.push(Item::Problem(text));
     }
 
     fn invalid_line(&mut self, why: &str) {
@@ -121,7 +120,8 @@ impl<'a> Problems<'a> {
 }
 
 struct Reader<'a> {
-    definitions: Vec<Definition>,
+    /// The rule that the lines are about.
+    definition: Option<Box<Definition>>,
     green: f64,
     red: f64,
     repeat: Repeat,
@@ -154,7 +154,7 @@ impl Reader<'_> {
         }
 
         let problems = &mut self.problems;
-        let Some(definition) = self.definitions.last_mut() else {
+        let Some(definition) = &mut self.definition else {
             problems.here(&[
                 b" has unknown key '",
                 key,
@@ -243,7 +243,7 @@ impl Reader<'_> {
         }
         self.green = f64::NAN;
         self.red = f64::NAN;
-        self.definitions.push(Definition {
+        self.definition = Some(Box::new(Definition {
             rule: Rule {
                 name,
                 enabled: true,
@@ -253,11 +253,11 @@ impl Reader<'_> {
             },
             line: self.problems.line,
             ..Definition::default()
-        });
+        }));
     }
 
     fn finish_rule(&mut self) {
-        let Some(definition) = self.definitions.last_mut() else {
+        let Some(mut definition) = self.definition.take() else {
             return;
         };
         definition.lookup.finish();
@@ -273,6 +273,7 @@ impl Reader<'_> {
                 expression.set_constant(name.as_bytes(), number);
             }
         }
+        self.problems.found.push(Item::Rule(definition));
     }
 }
 

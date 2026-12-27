@@ -1,0 +1,677 @@
+{"r":"rejected","line":1,"name":"every_0","why":"missing update frequency"}
+{"r":"rejected","line":16,"name":"every_1","why":"missing update frequency"}
+{"r":"rejected","line":31,"name":"every_2","why":"missing update frequency"}
+{"r":"rejected","line":46,"name":"every_3","why":"missing update frequency"}
+{"r":"rejected","line":61,"name":"every_4","why":"missing update frequency"}
+{"r":"rejected","line":76,"name":"every_5","why":"missing update frequency"}
+{"r":"rejected","line":91,"name":"every_6","why":"missing update frequency"}
+{"r":"rejected","line":106,"name":"every_7","why":"missing update frequency"}
+{"r":"rejected","line":121,"name":"every_8","why":"missing update frequency"}
+{"r":"rejected","line":706,"name":"every_47","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 844 of file 'a.conf' for alarm 'every_56' at key 'every' cannot parse duration: '7x'."}
+{"r":"rejected","line":841,"name":"every_56","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 849 of file 'a.conf': invalid duration '7x' after group method"}
+{"r":"problem","text":"Health configuration at line 852 of file 'a.conf': invalid value '7x' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 852 of file 'a.conf': invalid value '7x' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 852 of file 'a.conf': invalid value '7x' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 853 of file 'a.conf': invalid value '7x' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 853 of file 'a.conf': invalid value '7x' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 859 of file 'a.conf' for alarm 'every_57' at key 'every' cannot parse duration: '7fortnights'."}
+{"r":"rejected","line":856,"name":"every_57","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 864 of file 'a.conf': invalid duration '7fortnights' after group method"}
+{"r":"problem","text":"Health configuration at line 867 of file 'a.conf': invalid value '7fortnights' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 867 of file 'a.conf': invalid value '7fortnights' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 867 of file 'a.conf': invalid value '7fortnights' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 868 of file 'a.conf': invalid value '7fortnights' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 868 of file 'a.conf': invalid value '7fortnights' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 874 of file 'a.conf' for alarm 'every_58' at key 'every' cannot parse duration: '7minuteminuteminute'."}
+{"r":"rejected","line":871,"name":"every_58","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 879 of file 'a.conf': invalid duration '7minuteminuteminute' after group method"}
+{"r":"problem","text":"Health configuration at line 882 of file 'a.conf': invalid value '7minuteminuteminute' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 882 of file 'a.conf': invalid value '7minuteminuteminute' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 882 of file 'a.conf': invalid value '7minuteminuteminute' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 883 of file 'a.conf': invalid value '7minuteminuteminute' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 883 of file 'a.conf': invalid value '7minuteminuteminute' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 909 of file 'a.conf': unknown keyword 's'"}
+{"r":"problem","text":"Health configuration at line 909 of file 'a.conf': unknown keyword 's'"}
+{"r":"problem","text":"Health configuration at line 912 of file 'a.conf': unknown keyword 's'"}
+{"r":"problem","text":"Health configuration at line 912 of file 'a.conf': unknown keyword '7'"}
+{"r":"problem","text":"Health configuration at line 912 of file 'a.conf': unknown keyword 's'"}
+{"r":"problem","text":"Health configuration at line 912 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 924 of file 'a.conf': unknown keyword 'HOURS'"}
+{"r":"problem","text":"Health configuration at line 924 of file 'a.conf': unknown keyword 'HOURS'"}
+{"r":"problem","text":"Health configuration at line 927 of file 'a.conf': unknown keyword 'HOURS'"}
+{"r":"problem","text":"Health configuration at line 927 of file 'a.conf': unknown keyword '7'"}
+{"r":"problem","text":"Health configuration at line 927 of file 'a.conf': unknown keyword 'HOURS'"}
+{"r":"problem","text":"Health configuration at line 927 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 939 of file 'a.conf': unknown keyword 'm'"}
+{"r":"problem","text":"Health configuration at line 939 of file 'a.conf': unknown keyword 'm'"}
+{"r":"problem","text":"Health configuration at line 942 of file 'a.conf': unknown keyword 'm'"}
+{"r":"problem","text":"Health configuration at line 942 of file 'a.conf': unknown keyword '7'"}
+{"r":"problem","text":"Health configuration at line 942 of file 'a.conf': unknown keyword 'm'"}
+{"r":"problem","text":"Health configuration at line 942 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 969 of file 'a.conf': unknown keyword '30m'"}
+{"r":"problem","text":"Health configuration at line 969 of file 'a.conf': unknown keyword '30m'"}
+{"r":"problem","text":"Health configuration at line 972 of file 'a.conf': unknown keyword '30m'"}
+{"r":"problem","text":"Health configuration at line 972 of file 'a.conf': unknown keyword '1h'"}
+{"r":"problem","text":"Health configuration at line 972 of file 'a.conf': unknown keyword '30m'"}
+{"r":"problem","text":"Health configuration at line 972 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"rejected","line":1006,"name":"every_67","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1039 of file 'a.conf' for alarm 'every_69' at key 'every' cannot parse duration: '-0.5s'."}
+{"r":"rejected","line":1036,"name":"every_69","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1048 of file 'a.conf': negative value '-0.5s' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1048 of file 'a.conf': negative value '-0.5s' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1099 of file 'a.conf' for alarm 'every_73' at key 'every' cannot parse duration: '-7'."}
+{"r":"rejected","line":1096,"name":"every_73","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1108 of file 'a.conf': negative value '-7' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1108 of file 'a.conf': negative value '-7' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1114 of file 'a.conf' for alarm 'every_74' at key 'every' cannot parse duration: '-7m'."}
+{"r":"rejected","line":1111,"name":"every_74","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1123 of file 'a.conf': negative value '-7m' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1123 of file 'a.conf': negative value '-7m' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1129 of file 'a.conf' for alarm 'every_75' at key 'every' cannot parse duration: '- 7m'."}
+{"r":"rejected","line":1126,"name":"every_75","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1134 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1134 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1137 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1137 of file 'a.conf': unknown keyword '-'"}
+{"r":"problem","text":"Health configuration at line 1137 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1137 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1144 of file 'a.conf' for alarm 'every_76' at key 'every' cannot parse duration: '-7 M'."}
+{"r":"rejected","line":1141,"name":"every_76","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1149 of file 'a.conf': unknown keyword 'M'"}
+{"r":"problem","text":"Health configuration at line 1149 of file 'a.conf': unknown keyword 'M'"}
+{"r":"problem","text":"Health configuration at line 1152 of file 'a.conf': unknown keyword 'M'"}
+{"r":"problem","text":"Health configuration at line 1152 of file 'a.conf': unknown keyword '-7'"}
+{"r":"problem","text":"Health configuration at line 1152 of file 'a.conf': unknown keyword 'M'"}
+{"r":"problem","text":"Health configuration at line 1152 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1153 of file 'a.conf': negative value '-7' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1159 of file 'a.conf' for alarm 'every_77' at key 'every' cannot parse duration: '7m ago'."}
+{"r":"rejected","line":1156,"name":"every_77","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1164 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1164 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1167 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1167 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1167 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1167 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1174 of file 'a.conf' for alarm 'every_78' at key 'every' cannot parse duration: '7m AGO'."}
+{"r":"rejected","line":1171,"name":"every_78","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1179 of file 'a.conf': unknown keyword 'AGO'"}
+{"r":"problem","text":"Health configuration at line 1179 of file 'a.conf': unknown keyword 'AGO'"}
+{"r":"problem","text":"Health configuration at line 1182 of file 'a.conf': unknown keyword 'AGO'"}
+{"r":"problem","text":"Health configuration at line 1182 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1182 of file 'a.conf': unknown keyword 'AGO'"}
+{"r":"problem","text":"Health configuration at line 1182 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1189 of file 'a.conf' for alarm 'every_79' at key 'every' cannot parse duration: '-7m ago'."}
+{"r":"rejected","line":1186,"name":"every_79","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1194 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1194 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1197 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1197 of file 'a.conf': unknown keyword '-7m'"}
+{"r":"problem","text":"Health configuration at line 1197 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1197 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1198 of file 'a.conf': negative value '-7m' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1204 of file 'a.conf' for alarm 'every_80' at key 'every' cannot parse duration: '7mago'."}
+{"r":"rejected","line":1201,"name":"every_80","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1213 of file 'a.conf': negative value '7mago' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1213 of file 'a.conf': negative value '7mago' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1219 of file 'a.conf' for alarm 'every_81' at key 'every' cannot parse duration: '7 ago'."}
+{"r":"rejected","line":1216,"name":"every_81","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1224 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1224 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1227 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1227 of file 'a.conf': unknown keyword '7'"}
+{"r":"problem","text":"Health configuration at line 1227 of file 'a.conf': unknown keyword 'ago'"}
+{"r":"problem","text":"Health configuration at line 1227 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1234 of file 'a.conf' for alarm 'every_82' at key 'every' cannot parse duration: 'ago'."}
+{"r":"rejected","line":1231,"name":"every_82","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1239 of file 'a.conf': invalid duration 'ago' after group method"}
+{"r":"problem","text":"Health configuration at line 1242 of file 'a.conf': invalid value 'ago' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1242 of file 'a.conf': invalid value 'ago' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1242 of file 'a.conf': invalid value 'ago' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1243 of file 'a.conf': invalid value 'ago' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1243 of file 'a.conf': invalid value 'ago' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1254 of file 'a.conf': unknown keyword '-30m'"}
+{"r":"problem","text":"Health configuration at line 1254 of file 'a.conf': unknown keyword '-30m'"}
+{"r":"problem","text":"Health configuration at line 1257 of file 'a.conf': unknown keyword '-30m'"}
+{"r":"problem","text":"Health configuration at line 1257 of file 'a.conf': unknown keyword '1h'"}
+{"r":"problem","text":"Health configuration at line 1257 of file 'a.conf': unknown keyword '-30m'"}
+{"r":"problem","text":"Health configuration at line 1257 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"rejected","line":1291,"name":"every_86","why":"missing update frequency"}
+{"r":"rejected","line":1306,"name":"every_87","why":"missing update frequency"}
+{"r":"rejected","line":1321,"name":"every_88","why":"missing update frequency"}
+{"r":"rejected","line":1336,"name":"every_89","why":"missing update frequency"}
+{"r":"rejected","line":1351,"name":"every_90","why":"missing update frequency"}
+{"r":"rejected","line":1366,"name":"every_91","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1384 of file 'a.conf' for alarm 'every_92' at key 'every' cannot parse duration: 'x'."}
+{"r":"rejected","line":1381,"name":"every_92","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1389 of file 'a.conf': invalid duration 'x' after group method"}
+{"r":"problem","text":"Health configuration at line 1392 of file 'a.conf': invalid value 'x' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1392 of file 'a.conf': invalid value 'x' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1392 of file 'a.conf': invalid value 'x' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1393 of file 'a.conf': invalid value 'x' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1393 of file 'a.conf': invalid value 'x' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1399 of file 'a.conf' for alarm 'every_93' at key 'every' cannot parse duration: 's'."}
+{"r":"rejected","line":1396,"name":"every_93","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1404 of file 'a.conf': invalid duration 's' after group method"}
+{"r":"problem","text":"Health configuration at line 1407 of file 'a.conf': invalid value 's' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1407 of file 'a.conf': invalid value 's' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1407 of file 'a.conf': invalid value 's' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1408 of file 'a.conf': invalid value 's' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1408 of file 'a.conf': invalid value 's' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1414 of file 'a.conf' for alarm 'every_94' at key 'every' cannot parse duration: '7 x'."}
+{"r":"rejected","line":1411,"name":"every_94","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1419 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1419 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1422 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1422 of file 'a.conf': unknown keyword '7'"}
+{"r":"problem","text":"Health configuration at line 1422 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1422 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1429 of file 'a.conf' for alarm 'every_95' at key 'every' cannot parse duration: '7m x'."}
+{"r":"rejected","line":1426,"name":"every_95","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1434 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1434 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1437 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1437 of file 'a.conf': unknown keyword '7m'"}
+{"r":"problem","text":"Health configuration at line 1437 of file 'a.conf': unknown keyword 'x'"}
+{"r":"problem","text":"Health configuration at line 1437 of file 'a.conf': unknown keyword '1.5'"}
+{"r":"problem","text":"Health configuration at line 1444 of file 'a.conf' for alarm 'every_96' at key 'every' cannot parse duration: '7m,'."}
+{"r":"rejected","line":1441,"name":"every_96","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1449 of file 'a.conf': invalid duration '7m,' after group method"}
+{"r":"problem","text":"Health configuration at line 1452 of file 'a.conf': invalid value '7m,' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1452 of file 'a.conf': invalid value '7m,' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1452 of file 'a.conf': invalid value '7m,' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1453 of file 'a.conf': invalid value '7m,' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1453 of file 'a.conf': invalid value '7m,' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1459 of file 'a.conf' for alarm 'every_97' at key 'every' cannot parse duration: '1,5h'."}
+{"r":"rejected","line":1456,"name":"every_97","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1464 of file 'a.conf': invalid duration '1,5h' after group method"}
+{"r":"problem","text":"Health configuration at line 1467 of file 'a.conf': invalid value '1,5h' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1467 of file 'a.conf': invalid value '1,5h' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1467 of file 'a.conf': invalid value '1,5h' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1468 of file 'a.conf': invalid value '1,5h' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1468 of file 'a.conf': invalid value '1,5h' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1474 of file 'a.conf' for alarm 'every_98' at key 'every' cannot parse duration: '90y'."}
+{"r":"rejected","line":1471,"name":"every_98","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1479 of file 'a.conf': invalid duration '90y' after group method"}
+{"r":"problem","text":"Health configuration at line 1482 of file 'a.conf': invalid value '90y' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1482 of file 'a.conf': invalid value '90y' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1482 of file 'a.conf': invalid value '90y' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1483 of file 'a.conf': invalid value '90y' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1483 of file 'a.conf': invalid value '90y' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1489 of file 'a.conf' for alarm 'every_99' at key 'every' cannot parse duration: '300y'."}
+{"r":"rejected","line":1486,"name":"every_99","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1494 of file 'a.conf': invalid duration '300y' after group method"}
+{"r":"problem","text":"Health configuration at line 1497 of file 'a.conf': invalid value '300y' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1497 of file 'a.conf': invalid value '300y' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1497 of file 'a.conf': invalid value '300y' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1498 of file 'a.conf': invalid value '300y' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1498 of file 'a.conf': invalid value '300y' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1519 of file 'a.conf' for alarm 'every_101' at key 'every' cannot parse duration: '2147483648'."}
+{"r":"rejected","line":1516,"name":"every_101","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1524 of file 'a.conf': invalid duration '2147483648' after group method"}
+{"r":"problem","text":"Health configuration at line 1527 of file 'a.conf': invalid value '2147483648' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1527 of file 'a.conf': invalid value '2147483648' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1527 of file 'a.conf': invalid value '2147483648' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1528 of file 'a.conf': invalid value '2147483648' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1528 of file 'a.conf': invalid value '2147483648' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1534 of file 'a.conf' for alarm 'every_102' at key 'every' cannot parse duration: '-2147483648'."}
+{"r":"rejected","line":1531,"name":"every_102","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1543 of file 'a.conf': negative value '-2147483648' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1543 of file 'a.conf': negative value '-2147483648' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1549 of file 'a.conf' for alarm 'every_103' at key 'every' cannot parse duration: '-2147483649'."}
+{"r":"rejected","line":1546,"name":"every_103","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1554 of file 'a.conf': invalid duration '-2147483649' after group method"}
+{"r":"problem","text":"Health configuration at line 1557 of file 'a.conf': invalid value '-2147483649' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1557 of file 'a.conf': invalid value '-2147483649' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1557 of file 'a.conf': invalid value '-2147483649' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1558 of file 'a.conf': invalid value '-2147483649' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1558 of file 'a.conf': invalid value '-2147483649' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1579 of file 'a.conf' for alarm 'every_105' at key 'every' cannot parse duration: '1e30'."}
+{"r":"rejected","line":1576,"name":"every_105","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1584 of file 'a.conf': invalid duration '1e30' after group method"}
+{"r":"problem","text":"Health configuration at line 1587 of file 'a.conf': invalid value '1e30' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1587 of file 'a.conf': invalid value '1e30' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1587 of file 'a.conf': invalid value '1e30' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1588 of file 'a.conf': invalid value '1e30' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1588 of file 'a.conf': invalid value '1e30' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1594 of file 'a.conf' for alarm 'every_106' at key 'every' cannot parse duration: 'inf'."}
+{"r":"rejected","line":1591,"name":"every_106","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1599 of file 'a.conf': invalid duration 'inf' after group method"}
+{"r":"problem","text":"Health configuration at line 1602 of file 'a.conf': invalid value 'inf' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1602 of file 'a.conf': invalid value 'inf' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1602 of file 'a.conf': invalid value 'inf' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1603 of file 'a.conf': invalid value 'inf' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1603 of file 'a.conf': invalid value 'inf' for 'critical' keyword"}
+{"r":"problem","text":"Health configuration at line 1609 of file 'a.conf' for alarm 'every_107' at key 'every' cannot parse duration: 'nan'."}
+{"r":"rejected","line":1606,"name":"every_107","why":"missing update frequency"}
+{"r":"problem","text":"Health configuration at line 1614 of file 'a.conf': invalid duration 'nan' after group method"}
+{"r":"problem","text":"Health configuration at line 1617 of file 'a.conf': invalid value 'nan' for 'up' keyword"}
+{"r":"problem","text":"Health configuration at line 1617 of file 'a.conf': invalid value 'nan' for 'down' keyword"}
+{"r":"problem","text":"Health configuration at line 1617 of file 'a.conf': invalid value 'nan' for 'max' keyword"}
+{"r":"problem","text":"Health configuration at line 1618 of file 'a.conf': invalid value 'nan' for 'warning' keyword"}
+{"r":"problem","text":"Health configuration at line 1618 of file 'a.conf': invalid value 'nan' for 'critical' keyword"}
+alert_hash {"date_updated": 1700000000, "alarm": "others_0", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=7,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_1", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=22,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_2", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=37,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_3", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=52,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_4", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=67,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_5", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=82,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_6", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=97,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_7", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=112,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_8", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=127,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_9", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=136,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_9", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=142,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_10", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=151,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_10", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=157,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_11", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=166,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_11", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=172,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_12", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=181,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_12", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=187,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_13", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=196,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_13", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=202,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_14", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=211,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_14", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=217,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_15", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=226,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_15", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=232,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_16", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=241,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_16", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=247,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_17", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=256,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_17", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=262,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_18", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=271,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_18", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=277,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_19", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=286,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_19", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=292,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_20", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=301,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_20", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=307,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_21", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=316,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_21", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=322,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_22", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=331,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_22", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=337,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_23", "on_key": "test.none", "every": "604800", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 604800, "source": "line=346,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_23", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 604800s down 604800s multiplier 1.5 max 604800s", "repeat": "warning 604800s critical 604800s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 604800, "p_db_lookup_before": 604800, "p_update_every": 1, "source": "line=352,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_24", "on_key": "test.none", "every": "604800", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 604800, "source": "line=361,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_24", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 604800s down 604800s multiplier 1.5 max 604800s", "repeat": "warning 604800s critical 604800s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 604800, "p_db_lookup_before": 604800, "p_update_every": 1, "source": "line=367,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_25", "on_key": "test.none", "every": "604800", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 604800, "source": "line=376,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_25", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 604800s down 604800s multiplier 1.5 max 604800s", "repeat": "warning 604800s critical 604800s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 604800, "p_db_lookup_before": 604800, "p_update_every": 1, "source": "line=382,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_26", "on_key": "test.none", "every": "4233600", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 4233600, "source": "line=391,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_26", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 4233600s down 4233600s multiplier 1.5 max 4233600s", "repeat": "warning 4233600s critical 4233600s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 4233600, "p_db_lookup_before": 4233600, "p_update_every": 1, "source": "line=397,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_27", "on_key": "test.none", "every": "4233600", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 4233600, "source": "line=406,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_27", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 4233600s down 4233600s multiplier 1.5 max 4233600s", "repeat": "warning 4233600s critical 4233600s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 4233600, "p_db_lookup_before": 4233600, "p_update_every": 1, "source": "line=412,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_28", "on_key": "test.none", "every": "4233600", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 4233600, "source": "line=421,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_28", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 4233600s down 4233600s multiplier 1.5 max 4233600s", "repeat": "warning 4233600s critical 4233600s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 4233600, "p_db_lookup_before": 4233600, "p_update_every": 1, "source": "line=427,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_29", "on_key": "test.none", "every": "4233600", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 4233600, "source": "line=436,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_29", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 4233600s down 4233600s multiplier 1.5 max 4233600s", "repeat": "warning 4233600s critical 4233600s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 4233600, "p_db_lookup_before": 4233600, "p_update_every": 1, "source": "line=442,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_30", "on_key": "test.none", "every": "18144000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 18144000, "source": "line=451,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_30", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 18144000s down 18144000s multiplier 1.5 max 18144000s", "repeat": "warning 18144000s critical 18144000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 18144000, "p_db_lookup_before": 18144000, "p_update_every": 1, "source": "line=457,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_31", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=466,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_31", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=472,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_32", "on_key": "test.none", "every": "18144000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 18144000, "source": "line=481,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_32", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 18144000s down 18144000s multiplier 1.5 max 18144000s", "repeat": "warning 18144000s critical 18144000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 18144000, "p_db_lookup_before": 18144000, "p_update_every": 1, "source": "line=487,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_33", "on_key": "test.none", "every": "18144000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 18144000, "source": "line=496,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_33", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 18144000s down 18144000s multiplier 1.5 max 18144000s", "repeat": "warning 18144000s critical 18144000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 18144000, "p_db_lookup_before": 18144000, "p_update_every": 1, "source": "line=502,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_34", "on_key": "test.none", "every": "54432000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 54432000, "source": "line=511,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_34", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 54432000s down 54432000s multiplier 1.5 max 54432000s", "repeat": "warning 54432000s critical 54432000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 54432000, "p_db_lookup_before": 54432000, "p_update_every": 1, "source": "line=517,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_35", "on_key": "test.none", "every": "54432000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 54432000, "source": "line=526,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_35", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 54432000s down 54432000s multiplier 1.5 max 54432000s", "repeat": "warning 54432000s critical 54432000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 54432000, "p_db_lookup_before": 54432000, "p_update_every": 1, "source": "line=532,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_36", "on_key": "test.none", "every": "54432000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 54432000, "source": "line=541,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_36", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 54432000s down 54432000s multiplier 1.5 max 54432000s", "repeat": "warning 54432000s critical 54432000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 54432000, "p_db_lookup_before": 54432000, "p_update_every": 1, "source": "line=547,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_37", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=556,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_37", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=562,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_38", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=571,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_38", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=577,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_39", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=586,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_39", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=592,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_40", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=601,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_40", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=607,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_41", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=616,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_41", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=622,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_42", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=631,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_42", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=637,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_43", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=646,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_43", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=652,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_44", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=661,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_44", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=667,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_45", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=676,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_45", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=682,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_46", "on_key": "test.none", "every": "18144000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 18144000, "source": "line=691,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_46", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 18144000s down 18144000s multiplier 1.5 max 18144000s", "repeat": "warning 18144000s critical 18144000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 18144000, "p_db_lookup_before": 18144000, "p_update_every": 1, "source": "line=697,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_47", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=712,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_48", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=721,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_48", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=727,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_49", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=736,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_49", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 25200s down 25200s multiplier 1.5 max 25200s", "repeat": "warning 25200s critical 25200s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 25200, "p_db_lookup_before": 25200, "p_update_every": 1, "source": "line=742,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_50", "on_key": "test.none", "every": "604800", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 604800, "source": "line=751,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_50", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 604800s down 604800s multiplier 1.5 max 604800s", "repeat": "warning 604800s critical 604800s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 604800, "p_db_lookup_before": 604800, "p_update_every": 1, "source": "line=757,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_51", "on_key": "test.none", "every": "604800", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 604800, "source": "line=766,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_51", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 604800s down 604800s multiplier 1.5 max 604800s", "repeat": "warning 604800s critical 604800s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 604800, "p_db_lookup_before": 604800, "p_update_every": 1, "source": "line=772,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_52", "on_key": "test.none", "every": "4233600", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 4233600, "source": "line=781,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_52", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 4233600s down 4233600s multiplier 1.5 max 4233600s", "repeat": "warning 4233600s critical 4233600s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 4233600, "p_db_lookup_before": 4233600, "p_update_every": 1, "source": "line=787,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_53", "on_key": "test.none", "every": "54432000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 54432000, "source": "line=796,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_53", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 54432000s down 54432000s multiplier 1.5 max 54432000s", "repeat": "warning 54432000s critical 54432000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 54432000, "p_db_lookup_before": 54432000, "p_update_every": 1, "source": "line=802,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_54", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=811,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_54", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=817,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_55", "on_key": "test.none", "every": "220752000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 220752000, "source": "line=826,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_55", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 220752000s down 220752000s multiplier 1.5 max 220752000s", "repeat": "warning 220752000s critical 220752000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 220752000, "p_db_lookup_before": 220752000, "p_update_every": 1, "source": "line=832,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_56", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=847,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_57", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=862,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_58", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=877,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_59", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=886,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_59", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s down 7s multiplier 1.5 max 7s", "repeat": "warning 7s critical 7s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=892,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_60", "on_key": "test.none", "every": "7", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 7, "source": "line=901,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_60", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s multiplier 1.0 max 7s", "repeat": "warning 7s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=907,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_61", "on_key": "test.none", "every": "25200", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 25200, "source": "line=916,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_61", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s multiplier 1.0 max 7s", "repeat": "warning 7s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=922,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_62", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=931,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_62", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s multiplier 1.0 max 7s", "repeat": "warning 7s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=937,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_63", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=946,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_63", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=952,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_64", "on_key": "test.none", "every": "5400", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 5400, "source": "line=961,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_64", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 3600s multiplier 1.0 max 3600s", "repeat": "warning 3600s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 3600, "p_db_lookup_before": 3600, "p_update_every": 1, "source": "line=967,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_65", "on_key": "test.none", "every": "5400", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 5400, "source": "line=976,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_65", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 5400s down 5400s multiplier 1.5 max 5400s", "repeat": "warning 5400s critical 5400s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 5400, "p_db_lookup_before": 5400, "p_update_every": 1, "source": "line=982,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_66", "on_key": "test.none", "every": "5400", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 5400, "source": "line=991,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_66", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 5400s down 5400s multiplier 1.5 max 5400s", "repeat": "warning 5400s critical 5400s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 5400, "p_db_lookup_before": 5400, "p_update_every": 1, "source": "line=997,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_67", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1012,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_68", "on_key": "test.none", "every": "1", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 1, "source": "line=1021,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_68", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 1s down 1s multiplier 1.5 max 1s", "repeat": "warning 1s critical 1s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 1, "p_db_lookup_before": 1, "p_update_every": 1, "source": "line=1027,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_69", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -1s down -1s multiplier 1.5 max -1s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -1, "p_db_lookup_before": -1, "p_update_every": 1, "source": "line=1042,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_70", "on_key": "test.none", "every": "3", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 3, "source": "line=1051,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_70", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 3s down 3s multiplier 1.5 max 3s", "repeat": "warning 3s critical 3s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 3, "p_db_lookup_before": 3, "p_update_every": 1, "source": "line=1057,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_71", "on_key": "test.none", "every": "2", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 2, "source": "line=1066,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_71", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 2s down 2s multiplier 1.5 max 2s", "repeat": "warning 2s critical 2s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 2, "p_db_lookup_before": 2, "p_update_every": 1, "source": "line=1072,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_72", "on_key": "test.none", "every": "100", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 100, "source": "line=1081,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_72", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 100s down 100s multiplier 1.5 max 100s", "repeat": "warning 100s critical 100s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 100, "p_db_lookup_before": 100, "p_update_every": 1, "source": "line=1087,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_73", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -7s down -7s multiplier 1.5 max -7s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -7, "p_db_lookup_before": -7, "p_update_every": 1, "source": "line=1102,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_74", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -420s down -420s multiplier 1.5 max -420s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -420, "p_db_lookup_before": -420, "p_update_every": 1, "source": "line=1117,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_75", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1132,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_76", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -7s multiplier 1.0 max -7s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -7, "p_db_lookup_before": -7, "p_update_every": 1, "source": "line=1147,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_77", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s multiplier 1.0 max 420s", "repeat": "warning 420s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=1162,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_78", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s multiplier 1.0 max 420s", "repeat": "warning 420s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=1177,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_79", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -420s multiplier 1.0 max -420s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -420, "p_db_lookup_before": -420, "p_update_every": 1, "source": "line=1192,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_80", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -420s down -420s multiplier 1.5 max -420s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -420, "p_db_lookup_before": -420, "p_update_every": 1, "source": "line=1207,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_81", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s multiplier 1.0 max 7s", "repeat": "warning 7s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=1222,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_82", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1237,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_83", "on_key": "test.none", "every": "1800", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 1800, "source": "line=1246,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_83", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 3600s multiplier 1.0 max 3600s", "repeat": "warning 3600s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 3600, "p_db_lookup_before": 3600, "p_update_every": 1, "source": "line=1252,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_84", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=1261,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_84", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=1267,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_85", "on_key": "test.none", "every": "420", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 420, "source": "line=1276,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_85", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s down 420s multiplier 1.5 max 420s", "repeat": "warning 420s critical 420s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=1282,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_86", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1297,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_87", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1312,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_88", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1327,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_89", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1342,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_90", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1357,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_91", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1372,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_92", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1387,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_93", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1402,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_94", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 7s multiplier 1.0 max 7s", "repeat": "warning 7s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 7, "p_db_lookup_before": 7, "p_update_every": 1, "source": "line=1417,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_95", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 420s multiplier 1.0 max 420s", "repeat": "warning 420s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 420, "p_db_lookup_before": 420, "p_update_every": 1, "source": "line=1432,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_96", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1447,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_97", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1462,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_98", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1477,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_99", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1492,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_100", "on_key": "test.none", "every": "2147483647", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 2147483647, "source": "line=1501,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_100", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 2147483647s down 2147483647s multiplier 1.5 max 2147483647s", "repeat": "warning 2147483647s critical 2147483647s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 2147483647, "p_db_lookup_before": 2147483647, "p_update_every": 1, "source": "line=1507,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_101", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1522,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_102", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up -2147483648s down -2147483648s multiplier 1.5 max -2147483648s", "repeat": "warning 0s critical 0s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": -2147483648, "p_db_lookup_before": -2147483648, "p_update_every": 1, "source": "line=1537,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_103", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1552,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "every_104", "on_key": "test.none", "every": "2144448000", "calc": "1", "to_key": "sysadmin", "delay": "multiplier 1.0 ", "p_update_every": 2144448000, "source": "line=1561,file=ROOT/health.d/a.conf", "time_group_condition": 0, "time_group_value": 0.0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_104", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "up 2144448000s down 2144448000s multiplier 1.5 max 2144448000s", "repeat": "warning 2144448000s critical 2144448000s", "p_db_lookup_dimensions": "value", "p_db_lookup_method": "average", "p_db_lookup_options": 0, "p_db_lookup_after": 2144448000, "p_db_lookup_before": 2144448000, "p_update_every": 1, "source": "line=1567,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_105", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1582,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_106", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1597,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+alert_hash {"date_updated": 1700000000, "alarm": "others_107", "on_key": "test.none", "every": "1", "calc": "$value", "to_key": "sysadmin", "delay": "multiplier 1.5 ", "repeat": "warning 0s critical 0s", "p_update_every": 1, "source": "line=1612,file=ROOT/health.d/a.conf", "time_group_condition": 0, "dims_group": 0, "data_source": 0}
+log error "HEALTH: alert 'every_0' rule 0 is invalid: missing update frequency. Source: line=1,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_1' rule 0 is invalid: missing update frequency. Source: line=16,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_2' rule 0 is invalid: missing update frequency. Source: line=31,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_3' rule 0 is invalid: missing update frequency. Source: line=46,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_4' rule 0 is invalid: missing update frequency. Source: line=61,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_5' rule 0 is invalid: missing update frequency. Source: line=76,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_6' rule 0 is invalid: missing update frequency. Source: line=91,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_7' rule 0 is invalid: missing update frequency. Source: line=106,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_8' rule 0 is invalid: missing update frequency. Source: line=121,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_47' rule 0 is invalid: missing update frequency. Source: line=706,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 844 of file 'ROOT/health.d/a.conf' for alarm 'every_56' at key 'every' cannot parse duration: '7x'."
+log error "HEALTH: alert 'every_56' rule 0 is invalid: missing update frequency. Source: line=841,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 849 of file 'ROOT/health.d/a.conf': invalid duration '7x' after group method"
+log error "Health configuration at line 852 of file 'ROOT/health.d/a.conf': invalid value '7x' for 'up' keyword"
+log error "Health configuration at line 852 of file 'ROOT/health.d/a.conf': invalid value '7x' for 'down' keyword"
+log error "Health configuration at line 852 of file 'ROOT/health.d/a.conf': invalid value '7x' for 'max' keyword"
+log error "Health configuration at line 853 of file 'ROOT/health.d/a.conf': invalid value '7x' for 'warning' keyword"
+log error "Health configuration at line 853 of file 'ROOT/health.d/a.conf': invalid value '7x' for 'critical' keyword"
+log error "Health configuration at line 859 of file 'ROOT/health.d/a.conf' for alarm 'every_57' at key 'every' cannot parse duration: '7fortnights'."
+log error "HEALTH: alert 'every_57' rule 0 is invalid: missing update frequency. Source: line=856,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 864 of file 'ROOT/health.d/a.conf': invalid duration '7fortnights' after group method"
+log error "Health configuration at line 867 of file 'ROOT/health.d/a.conf': invalid value '7fortnights' for 'up' keyword"
+log error "Health configuration at line 867 of file 'ROOT/health.d/a.conf': invalid value '7fortnights' for 'down' keyword"
+log error "Health configuration at line 867 of file 'ROOT/health.d/a.conf': invalid value '7fortnights' for 'max' keyword"
+log error "Health configuration at line 868 of file 'ROOT/health.d/a.conf': invalid value '7fortnights' for 'warning' keyword"
+log error "Health configuration at line 868 of file 'ROOT/health.d/a.conf': invalid value '7fortnights' for 'critical' keyword"
+log error "Health configuration at line 874 of file 'ROOT/health.d/a.conf' for alarm 'every_58' at key 'every' cannot parse duration: '7minuteminuteminute'."
+log error "HEALTH: alert 'every_58' rule 0 is invalid: missing update frequency. Source: line=871,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 879 of file 'ROOT/health.d/a.conf': invalid duration '7minuteminuteminute' after group method"
+log error "Health configuration at line 882 of file 'ROOT/health.d/a.conf': invalid value '7minuteminuteminute' for 'up' keyword"
+log error "Health configuration at line 882 of file 'ROOT/health.d/a.conf': invalid value '7minuteminuteminute' for 'down' keyword"
+log error "Health configuration at line 882 of file 'ROOT/health.d/a.conf': invalid value '7minuteminuteminute' for 'max' keyword"
+log error "Health configuration at line 883 of file 'ROOT/health.d/a.conf': invalid value '7minuteminuteminute' for 'warning' keyword"
+log error "Health configuration at line 883 of file 'ROOT/health.d/a.conf': invalid value '7minuteminuteminute' for 'critical' keyword"
+log error "Health configuration at line 909 of file 'ROOT/health.d/a.conf': unknown keyword 's'"
+log error "Health configuration at line 909 of file 'ROOT/health.d/a.conf': unknown keyword 's'"
+log error "Health configuration at line 912 of file 'ROOT/health.d/a.conf': unknown keyword 's'"
+log error "Health configuration at line 912 of file 'ROOT/health.d/a.conf': unknown keyword '7'"
+log error "Health configuration at line 912 of file 'ROOT/health.d/a.conf': unknown keyword 's'"
+log error "Health configuration at line 912 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 924 of file 'ROOT/health.d/a.conf': unknown keyword 'HOURS'"
+log error "Health configuration at line 924 of file 'ROOT/health.d/a.conf': unknown keyword 'HOURS'"
+log error "Health configuration at line 927 of file 'ROOT/health.d/a.conf': unknown keyword 'HOURS'"
+log error "Health configuration at line 927 of file 'ROOT/health.d/a.conf': unknown keyword '7'"
+log error "Health configuration at line 927 of file 'ROOT/health.d/a.conf': unknown keyword 'HOURS'"
+log error "Health configuration at line 927 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 939 of file 'ROOT/health.d/a.conf': unknown keyword 'm'"
+log error "Health configuration at line 939 of file 'ROOT/health.d/a.conf': unknown keyword 'm'"
+log error "Health configuration at line 942 of file 'ROOT/health.d/a.conf': unknown keyword 'm'"
+log error "Health configuration at line 942 of file 'ROOT/health.d/a.conf': unknown keyword '7'"
+log error "Health configuration at line 942 of file 'ROOT/health.d/a.conf': unknown keyword 'm'"
+log error "Health configuration at line 942 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 969 of file 'ROOT/health.d/a.conf': unknown keyword '30m'"
+log error "Health configuration at line 969 of file 'ROOT/health.d/a.conf': unknown keyword '30m'"
+log error "Health configuration at line 972 of file 'ROOT/health.d/a.conf': unknown keyword '30m'"
+log error "Health configuration at line 972 of file 'ROOT/health.d/a.conf': unknown keyword '1h'"
+log error "Health configuration at line 972 of file 'ROOT/health.d/a.conf': unknown keyword '30m'"
+log error "Health configuration at line 972 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "HEALTH: alert 'every_67' rule 0 is invalid: missing update frequency. Source: line=1006,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1039 of file 'ROOT/health.d/a.conf' for alarm 'every_69' at key 'every' cannot parse duration: '-0.5s'."
+log error "HEALTH: alert 'every_69' rule 0 is invalid: missing update frequency. Source: line=1036,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1048 of file 'ROOT/health.d/a.conf': negative value '-0.5s' for 'warning' keyword"
+log error "Health configuration at line 1048 of file 'ROOT/health.d/a.conf': negative value '-0.5s' for 'critical' keyword"
+log error "Health configuration at line 1099 of file 'ROOT/health.d/a.conf' for alarm 'every_73' at key 'every' cannot parse duration: '-7'."
+log error "HEALTH: alert 'every_73' rule 0 is invalid: missing update frequency. Source: line=1096,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1108 of file 'ROOT/health.d/a.conf': negative value '-7' for 'warning' keyword"
+log error "Health configuration at line 1108 of file 'ROOT/health.d/a.conf': negative value '-7' for 'critical' keyword"
+log error "Health configuration at line 1114 of file 'ROOT/health.d/a.conf' for alarm 'every_74' at key 'every' cannot parse duration: '-7m'."
+log error "HEALTH: alert 'every_74' rule 0 is invalid: missing update frequency. Source: line=1111,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1123 of file 'ROOT/health.d/a.conf': negative value '-7m' for 'warning' keyword"
+log error "Health configuration at line 1123 of file 'ROOT/health.d/a.conf': negative value '-7m' for 'critical' keyword"
+log error "Health configuration at line 1129 of file 'ROOT/health.d/a.conf' for alarm 'every_75' at key 'every' cannot parse duration: '- 7m'."
+log error "HEALTH: alert 'every_75' rule 0 is invalid: missing update frequency. Source: line=1126,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1134 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1134 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1137 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1137 of file 'ROOT/health.d/a.conf': unknown keyword '-'"
+log error "Health configuration at line 1137 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1137 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1144 of file 'ROOT/health.d/a.conf' for alarm 'every_76' at key 'every' cannot parse duration: '-7 M'."
+log error "HEALTH: alert 'every_76' rule 0 is invalid: missing update frequency. Source: line=1141,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1149 of file 'ROOT/health.d/a.conf': unknown keyword 'M'"
+log error "Health configuration at line 1149 of file 'ROOT/health.d/a.conf': unknown keyword 'M'"
+log error "Health configuration at line 1152 of file 'ROOT/health.d/a.conf': unknown keyword 'M'"
+log error "Health configuration at line 1152 of file 'ROOT/health.d/a.conf': unknown keyword '-7'"
+log error "Health configuration at line 1152 of file 'ROOT/health.d/a.conf': unknown keyword 'M'"
+log error "Health configuration at line 1152 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1153 of file 'ROOT/health.d/a.conf': negative value '-7' for 'warning' keyword"
+log error "Health configuration at line 1159 of file 'ROOT/health.d/a.conf' for alarm 'every_77' at key 'every' cannot parse duration: '7m ago'."
+log error "HEALTH: alert 'every_77' rule 0 is invalid: missing update frequency. Source: line=1156,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1164 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1164 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1167 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1167 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1167 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1167 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1174 of file 'ROOT/health.d/a.conf' for alarm 'every_78' at key 'every' cannot parse duration: '7m AGO'."
+log error "HEALTH: alert 'every_78' rule 0 is invalid: missing update frequency. Source: line=1171,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1179 of file 'ROOT/health.d/a.conf': unknown keyword 'AGO'"
+log error "Health configuration at line 1179 of file 'ROOT/health.d/a.conf': unknown keyword 'AGO'"
+log error "Health configuration at line 1182 of file 'ROOT/health.d/a.conf': unknown keyword 'AGO'"
+log error "Health configuration at line 1182 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1182 of file 'ROOT/health.d/a.conf': unknown keyword 'AGO'"
+log error "Health configuration at line 1182 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1189 of file 'ROOT/health.d/a.conf' for alarm 'every_79' at key 'every' cannot parse duration: '-7m ago'."
+log error "HEALTH: alert 'every_79' rule 0 is invalid: missing update frequency. Source: line=1186,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1194 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1194 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1197 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1197 of file 'ROOT/health.d/a.conf': unknown keyword '-7m'"
+log error "Health configuration at line 1197 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1197 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1198 of file 'ROOT/health.d/a.conf': negative value '-7m' for 'warning' keyword"
+log error "Health configuration at line 1204 of file 'ROOT/health.d/a.conf' for alarm 'every_80' at key 'every' cannot parse duration: '7mago'."
+log error "HEALTH: alert 'every_80' rule 0 is invalid: missing update frequency. Source: line=1201,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1213 of file 'ROOT/health.d/a.conf': negative value '7mago' for 'warning' keyword"
+log error "Health configuration at line 1213 of file 'ROOT/health.d/a.conf': negative value '7mago' for 'critical' keyword"
+log error "Health configuration at line 1219 of file 'ROOT/health.d/a.conf' for alarm 'every_81' at key 'every' cannot parse duration: '7 ago'."
+log error "HEALTH: alert 'every_81' rule 0 is invalid: missing update frequency. Source: line=1216,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1224 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1224 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1227 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1227 of file 'ROOT/health.d/a.conf': unknown keyword '7'"
+log error "Health configuration at line 1227 of file 'ROOT/health.d/a.conf': unknown keyword 'ago'"
+log error "Health configuration at line 1227 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1234 of file 'ROOT/health.d/a.conf' for alarm 'every_82' at key 'every' cannot parse duration: 'ago'."
+log error "HEALTH: alert 'every_82' rule 0 is invalid: missing update frequency. Source: line=1231,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1239 of file 'ROOT/health.d/a.conf': invalid duration 'ago' after group method"
+log error "Health configuration at line 1242 of file 'ROOT/health.d/a.conf': invalid value 'ago' for 'up' keyword"
+log error "Health configuration at line 1242 of file 'ROOT/health.d/a.conf': invalid value 'ago' for 'down' keyword"
+log error "Health configuration at line 1242 of file 'ROOT/health.d/a.conf': invalid value 'ago' for 'max' keyword"
+log error "Health configuration at line 1243 of file 'ROOT/health.d/a.conf': invalid value 'ago' for 'warning' keyword"
+log error "Health configuration at line 1243 of file 'ROOT/health.d/a.conf': invalid value 'ago' for 'critical' keyword"
+log error "Health configuration at line 1254 of file 'ROOT/health.d/a.conf': unknown keyword '-30m'"
+log error "Health configuration at line 1254 of file 'ROOT/health.d/a.conf': unknown keyword '-30m'"
+log error "Health configuration at line 1257 of file 'ROOT/health.d/a.conf': unknown keyword '-30m'"
+log error "Health configuration at line 1257 of file 'ROOT/health.d/a.conf': unknown keyword '1h'"
+log error "Health configuration at line 1257 of file 'ROOT/health.d/a.conf': unknown keyword '-30m'"
+log error "Health configuration at line 1257 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "HEALTH: alert 'every_86' rule 0 is invalid: missing update frequency. Source: line=1291,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_87' rule 0 is invalid: missing update frequency. Source: line=1306,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_88' rule 0 is invalid: missing update frequency. Source: line=1321,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_89' rule 0 is invalid: missing update frequency. Source: line=1336,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_90' rule 0 is invalid: missing update frequency. Source: line=1351,file=ROOT/health.d/a.conf"
+log error "HEALTH: alert 'every_91' rule 0 is invalid: missing update frequency. Source: line=1366,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1384 of file 'ROOT/health.d/a.conf' for alarm 'every_92' at key 'every' cannot parse duration: 'x'."
+log error "HEALTH: alert 'every_92' rule 0 is invalid: missing update frequency. Source: line=1381,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1389 of file 'ROOT/health.d/a.conf': invalid duration 'x' after group method"
+log error "Health configuration at line 1392 of file 'ROOT/health.d/a.conf': invalid value 'x' for 'up' keyword"
+log error "Health configuration at line 1392 of file 'ROOT/health.d/a.conf': invalid value 'x' for 'down' keyword"
+log error "Health configuration at line 1392 of file 'ROOT/health.d/a.conf': invalid value 'x' for 'max' keyword"
+log error "Health configuration at line 1393 of file 'ROOT/health.d/a.conf': invalid value 'x' for 'warning' keyword"
+log error "Health configuration at line 1393 of file 'ROOT/health.d/a.conf': invalid value 'x' for 'critical' keyword"
+log error "Health configuration at line 1399 of file 'ROOT/health.d/a.conf' for alarm 'every_93' at key 'every' cannot parse duration: 's'."
+log error "HEALTH: alert 'every_93' rule 0 is invalid: missing update frequency. Source: line=1396,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1404 of file 'ROOT/health.d/a.conf': invalid duration 's' after group method"
+log error "Health configuration at line 1407 of file 'ROOT/health.d/a.conf': invalid value 's' for 'up' keyword"
+log error "Health configuration at line 1407 of file 'ROOT/health.d/a.conf': invalid value 's' for 'down' keyword"
+log error "Health configuration at line 1407 of file 'ROOT/health.d/a.conf': invalid value 's' for 'max' keyword"
+log error "Health configuration at line 1408 of file 'ROOT/health.d/a.conf': invalid value 's' for 'warning' keyword"
+log error "Health configuration at line 1408 of file 'ROOT/health.d/a.conf': invalid value 's' for 'critical' keyword"
+log error "Health configuration at line 1414 of file 'ROOT/health.d/a.conf' for alarm 'every_94' at key 'every' cannot parse duration: '7 x'."
+log error "HEALTH: alert 'every_94' rule 0 is invalid: missing update frequency. Source: line=1411,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1419 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1419 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1422 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1422 of file 'ROOT/health.d/a.conf': unknown keyword '7'"
+log error "Health configuration at line 1422 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1422 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1429 of file 'ROOT/health.d/a.conf' for alarm 'every_95' at key 'every' cannot parse duration: '7m x'."
+log error "HEALTH: alert 'every_95' rule 0 is invalid: missing update frequency. Source: line=1426,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1434 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1434 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1437 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1437 of file 'ROOT/health.d/a.conf': unknown keyword '7m'"
+log error "Health configuration at line 1437 of file 'ROOT/health.d/a.conf': unknown keyword 'x'"
+log error "Health configuration at line 1437 of file 'ROOT/health.d/a.conf': unknown keyword '1.5'"
+log error "Health configuration at line 1444 of file 'ROOT/health.d/a.conf' for alarm 'every_96' at key 'every' cannot parse duration: '7m,'."
+log error "HEALTH: alert 'every_96' rule 0 is invalid: missing update frequency. Source: line=1441,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1449 of file 'ROOT/health.d/a.conf': invalid duration '7m,' after group method"
+log error "Health configuration at line 1452 of file 'ROOT/health.d/a.conf': invalid value '7m,' for 'up' keyword"
+log error "Health configuration at line 1452 of file 'ROOT/health.d/a.conf': invalid value '7m,' for 'down' keyword"
+log error "Health configuration at line 1452 of file 'ROOT/health.d/a.conf': invalid value '7m,' for 'max' keyword"
+log error "Health configuration at line 1453 of file 'ROOT/health.d/a.conf': invalid value '7m,' for 'warning' keyword"
+log error "Health configuration at line 1453 of file 'ROOT/health.d/a.conf': invalid value '7m,' for 'critical' keyword"
+log error "Health configuration at line 1459 of file 'ROOT/health.d/a.conf' for alarm 'every_97' at key 'every' cannot parse duration: '1,5h'."
+log error "HEALTH: alert 'every_97' rule 0 is invalid: missing update frequency. Source: line=1456,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1464 of file 'ROOT/health.d/a.conf': invalid duration '1,5h' after group method"
+log error "Health configuration at line 1467 of file 'ROOT/health.d/a.conf': invalid value '1,5h' for 'up' keyword"
+log error "Health configuration at line 1467 of file 'ROOT/health.d/a.conf': invalid value '1,5h' for 'down' keyword"
+log error "Health configuration at line 1467 of file 'ROOT/health.d/a.conf': invalid value '1,5h' for 'max' keyword"
+log error "Health configuration at line 1468 of file 'ROOT/health.d/a.conf': invalid value '1,5h' for 'warning' keyword"
+log error "Health configuration at line 1468 of file 'ROOT/health.d/a.conf': invalid value '1,5h' for 'critical' keyword"
+log error "Health configuration at line 1474 of file 'ROOT/health.d/a.conf' for alarm 'every_98' at key 'every' cannot parse duration: '90y'."
+log error "HEALTH: alert 'every_98' rule 0 is invalid: missing update frequency. Source: line=1471,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1479 of file 'ROOT/health.d/a.conf': invalid duration '90y' after group method"
+log error "Health configuration at line 1482 of file 'ROOT/health.d/a.conf': invalid value '90y' for 'up' keyword"
+log error "Health configuration at line 1482 of file 'ROOT/health.d/a.conf': invalid value '90y' for 'down' keyword"
+log error "Health configuration at line 1482 of file 'ROOT/health.d/a.conf': invalid value '90y' for 'max' keyword"
+log error "Health configuration at line 1483 of file 'ROOT/health.d/a.conf': invalid value '90y' for 'warning' keyword"
+log error "Health configuration at line 1483 of file 'ROOT/health.d/a.conf': invalid value '90y' for 'critical' keyword"
+log error "Health configuration at line 1489 of file 'ROOT/health.d/a.conf' for alarm 'every_99' at key 'every' cannot parse duration: '300y'."
+log error "HEALTH: alert 'every_99' rule 0 is invalid: missing update frequency. Source: line=1486,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1494 of file 'ROOT/health.d/a.conf': invalid duration '300y' after group method"
+log error "Health configuration at line 1497 of file 'ROOT/health.d/a.conf': invalid value '300y' for 'up' keyword"
+log error "Health configuration at line 1497 of file 'ROOT/health.d/a.conf': invalid value '300y' for 'down' keyword"
+log error "Health configuration at line 1497 of file 'ROOT/health.d/a.conf': invalid value '300y' for 'max' keyword"
+log error "Health configuration at line 1498 of file 'ROOT/health.d/a.conf': invalid value '300y' for 'warning' keyword"
+log error "Health configuration at line 1498 of file 'ROOT/health.d/a.conf': invalid value '300y' for 'critical' keyword"
+log error "Health configuration at line 1519 of file 'ROOT/health.d/a.conf' for alarm 'every_101' at key 'every' cannot parse duration: '2147483648'."
+log error "HEALTH: alert 'every_101' rule 0 is invalid: missing update frequency. Source: line=1516,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1524 of file 'ROOT/health.d/a.conf': invalid duration '2147483648' after group method"
+log error "Health configuration at line 1527 of file 'ROOT/health.d/a.conf': invalid value '2147483648' for 'up' keyword"
+log error "Health configuration at line 1527 of file 'ROOT/health.d/a.conf': invalid value '2147483648' for 'down' keyword"
+log error "Health configuration at line 1527 of file 'ROOT/health.d/a.conf': invalid value '2147483648' for 'max' keyword"
+log error "Health configuration at line 1528 of file 'ROOT/health.d/a.conf': invalid value '2147483648' for 'warning' keyword"
+log error "Health configuration at line 1528 of file 'ROOT/health.d/a.conf': invalid value '2147483648' for 'critical' keyword"
+log error "Health configuration at line 1534 of file 'ROOT/health.d/a.conf' for alarm 'every_102' at key 'every' cannot parse duration: '-2147483648'."
+log error "HEALTH: alert 'every_102' rule 0 is invalid: missing update frequency. Source: line=1531,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1543 of file 'ROOT/health.d/a.conf': negative value '-2147483648' for 'warning' keyword"
+log error "Health configuration at line 1543 of file 'ROOT/health.d/a.conf': negative value '-2147483648' for 'critical' keyword"
+log error "Health configuration at line 1549 of file 'ROOT/health.d/a.conf' for alarm 'every_103' at key 'every' cannot parse duration: '-2147483649'."
+log error "HEALTH: alert 'every_103' rule 0 is invalid: missing update frequency. Source: line=1546,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1554 of file 'ROOT/health.d/a.conf': invalid duration '-2147483649' after group method"
+log error "Health configuration at line 1557 of file 'ROOT/health.d/a.conf': invalid value '-2147483649' for 'up' keyword"
+log error "Health configuration at line 1557 of file 'ROOT/health.d/a.conf': invalid value '-2147483649' for 'down' keyword"
+log error "Health configuration at line 1557 of file 'ROOT/health.d/a.conf': invalid value '-2147483649' for 'max' keyword"
+log error "Health configuration at line 1558 of file 'ROOT/health.d/a.conf': invalid value '-2147483649' for 'warning' keyword"
+log error "Health configuration at line 1558 of file 'ROOT/health.d/a.conf': invalid value '-2147483649' for 'critical' keyword"
+log error "Health configuration at line 1579 of file 'ROOT/health.d/a.conf' for alarm 'every_105' at key 'every' cannot parse duration: '1e30'."
+log error "HEALTH: alert 'every_105' rule 0 is invalid: missing update frequency. Source: line=1576,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1584 of file 'ROOT/health.d/a.conf': invalid duration '1e30' after group method"
+log error "Health configuration at line 1587 of file 'ROOT/health.d/a.conf': invalid value '1e30' for 'up' keyword"
+log error "Health configuration at line 1587 of file 'ROOT/health.d/a.conf': invalid value '1e30' for 'down' keyword"
+log error "Health configuration at line 1587 of file 'ROOT/health.d/a.conf': invalid value '1e30' for 'max' keyword"
+log error "Health configuration at line 1588 of file 'ROOT/health.d/a.conf': invalid value '1e30' for 'warning' keyword"
+log error "Health configuration at line 1588 of file 'ROOT/health.d/a.conf': invalid value '1e30' for 'critical' keyword"
+log error "Health configuration at line 1594 of file 'ROOT/health.d/a.conf' for alarm 'every_106' at key 'every' cannot parse duration: 'inf'."
+log error "HEALTH: alert 'every_106' rule 0 is invalid: missing update frequency. Source: line=1591,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1599 of file 'ROOT/health.d/a.conf': invalid duration 'inf' after group method"
+log error "Health configuration at line 1602 of file 'ROOT/health.d/a.conf': invalid value 'inf' for 'up' keyword"
+log error "Health configuration at line 1602 of file 'ROOT/health.d/a.conf': invalid value 'inf' for 'down' keyword"
+log error "Health configuration at line 1602 of file 'ROOT/health.d/a.conf': invalid value 'inf' for 'max' keyword"
+log error "Health configuration at line 1603 of file 'ROOT/health.d/a.conf': invalid value 'inf' for 'warning' keyword"
+log error "Health configuration at line 1603 of file 'ROOT/health.d/a.conf': invalid value 'inf' for 'critical' keyword"
+log error "Health configuration at line 1609 of file 'ROOT/health.d/a.conf' for alarm 'every_107' at key 'every' cannot parse duration: 'nan'."
+log error "HEALTH: alert 'every_107' rule 0 is invalid: missing update frequency. Source: line=1606,file=ROOT/health.d/a.conf"
+log error "Health configuration at line 1614 of file 'ROOT/health.d/a.conf': invalid duration 'nan' after group method"
+log error "Health configuration at line 1617 of file 'ROOT/health.d/a.conf': invalid value 'nan' for 'up' keyword"
+log error "Health configuration at line 1617 of file 'ROOT/health.d/a.conf': invalid value 'nan' for 'down' keyword"
+log error "Health configuration at line 1617 of file 'ROOT/health.d/a.conf': invalid value 'nan' for 'max' keyword"
+log error "Health configuration at line 1618 of file 'ROOT/health.d/a.conf': invalid value 'nan' for 'warning' keyword"
+log error "Health configuration at line 1618 of file 'ROOT/health.d/a.conf': invalid value 'nan' for 'critical' keyword"

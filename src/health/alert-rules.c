@@ -54,30 +54,13 @@ static RRDHOST *pin_node(netdata_alerts_bytes_t guid) {
     return host;
 }
 
-static bool is_name_taken(const char *text) {
-    if(health_globals.config.enabled_alerts && !simple_pattern_matches(health_globals.config.enabled_alerts, text))
-        return false;
-
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(health_globals.prototypes.dict, text);
-    if(!item)
-        return false;
-
-    RRD_ALERT_PROTOTYPE *ap = dictionary_acquired_item_value(item);
-    rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
-    bool taken = ap->_internal.enabled;
-    rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
-    dictionary_acquired_item_release(health_globals.prototypes.dict, item);
-    return taken;
-}
-
 netdata_alerts_taken_t nd_alerts_is_taken(netdata_alerts_bytes_t name) {
-    CLEAN_CHAR_P *text = text_of(name);
-    uint32_t before = __atomic_load_n(&health_globals.prototypes.reloads, __ATOMIC_SEQ_CST);
-    bool taken = is_name_taken(text);
-    uint32_t after = __atomic_load_n(&health_globals.prototypes.reloads, __ATOMIC_SEQ_CST);
-    if(before != after || before % 2)
-        return NETDATA_ALERTS_TAKEN_UNKNOWN;
-    return taken ? NETDATA_ALERTS_TAKEN_YES : NETDATA_ALERTS_TAKEN_NO;
+    switch(netdata_health_is_taken((netdata_health_bytes_t){ .data = name.data, .len = name.len })) {
+        case NETDATA_HEALTH_TAKEN_YES: return NETDATA_ALERTS_TAKEN_YES;
+        case NETDATA_HEALTH_TAKEN_NO: return NETDATA_ALERTS_TAKEN_NO;
+        case NETDATA_HEALTH_TAKEN_UNKNOWN: break;
+    }
+    return NETDATA_ALERTS_TAKEN_UNKNOWN;
 }
 
 netdata_alerts_chart_t nd_alerts_chart(netdata_alerts_bytes_t node, netdata_alerts_bytes_t chart) {
@@ -891,7 +874,7 @@ static char *dyncfg_id_of(const char *alert) {
 }
 
 static void write_text(void *data, netdata_alerts_bytes_t text) {
-    buffer_fast_strcat(data, (const char *)text.data, text.len);
+    buffer_memcat(data, text.data, text.len);
 }
 
 // what a change would have done
@@ -1003,7 +986,7 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
     }
 
     buffer_flush(result);
-    buffer_fast_strcat(result, buffer_tostring(answer), buffer_strlen(answer));
+    buffer_memcat(result, buffer_tostring(answer), buffer_strlen(answer));
     result->content_type = cmd == DYNCFG_CMD_USERCONFIG ? CT_APPLICATION_YAML : CT_APPLICATION_JSON;
     result->expires = now_realtime_sec();
     return status;

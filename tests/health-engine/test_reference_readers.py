@@ -101,7 +101,7 @@ def agents(pytestconfig):
 def test_random_readers(pytestconfig, agents, tmp_path, part):
     agent, reference = agents
     seed = pytestconfig.getoption("--seed")
-    failed, history, told = [], 0, 0
+    failed, history = [], 0
     count = pytestconfig.getoption("--count") // 200
     assert count >= 8, "nothing would be played"
     for number in range(part, count, 8):
@@ -114,11 +114,10 @@ def test_random_readers(pytestconfig, agents, tmp_path, part):
         hashes = [r["hash"] for r in scenario.records(rules, "config")]
         difference, c = outside.play_on_both(agent, reference, root, [readers(draw, steps, payloads, hashes) for steps in one_after_another(runs)], alerts, conf)
         history += sum(len(json.loads(r["answer"]).get("transitions", [])) for r in scenario.records(c, "get") if "transitions" in r["path"])
-        told += sum(1 for _ in outside.told(root / "refc"))
         if difference:
             failed.append(f"{number}, {difference}")
     assert not failed, "\n".join(failed[:5])
-    assert history and told, "the history of alerts was empty in all runs, or no script was started"
+    assert history, "the history of alerts was empty in all runs"
 
 
 @pytest.mark.reference

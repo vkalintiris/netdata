@@ -5,42 +5,40 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
+use netdata_health_engine::configuration::{Alert, Configuration, Identified};
 use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
-use netdata_health_engine::expression::Expression;
 use netdata_health_engine::pattern::Pattern;
-use netdata_health_engine::rule::{Delay, Repeat, Rule};
 use netdata_health_engine::silencers::{Selector, Silence, Silencers};
 
 use crate::interface as c;
 use crate::node::{Agent, Letters, chart_id};
 
-/// The rules in use, with the copies of the C prototypes that their alerts are made from.
+/// The rules in use, with what C makes their alerts from.
 #[derive(Clone, Default)]
 struct RuleSet {
     rules: Rules,
     /// By the number of the rule.
-    prototypes: HashMap<usize, Arc<Prototype>>,
+    configs: HashMap<usize, Arc<Config>>,
     next_number: usize,
 }
 
 impl RuleSet {
-    /// # Safety
-    /// The texts of the rule must be valid.
-    unsafe fn add(&mut self, rule: &c::Rule) {
+    /// One that is switched off only gives its name a place.
+    fn add(&mut self, rule: &Identified, is_alert_on: bool) {
         let number = self.next_number;
         self.next_number += 1;
-        if !rule.prototype.is_null() {
-            let prototype = Arc::new(Prototype(rule.prototype));
-            self.prototypes.insert(number, prototype);
+        let mut used = rule.definition.rule.clone();
+        used.enabled &= is_alert_on;
+        if used.enabled {
+            self.configs.insert(number, Arc::new(Config::new(rule)));
         }
-        // SAFETY: the caller promises it.
-        self.rules.add(number, unsafe { read(rule) });
+        self.rules.add(number, used);
     }
 
     /// Takes out the rules of a name, which keeps its place among the others.
     fn take(&mut self, name: &[u8]) {
         for shared in self.rules.take(name) {
-            self.prototypes.remove(&shared.number);
+            self.configs.remove(&shared.number);
         }
     }
 
@@ -51,17 +49,26 @@ impl RuleSet {
     }
 }
 
-struct Prototype(*mut c::RRD_ALERT_PROTOTYPE);
+struct Config(*mut c::RRD_ALERT_CONFIG);
 
-// SAFETY: nobody changes the copy, and C frees it on any thread.
-unsafe impl Send for Prototype {}
+impl Config {
+    fn new(rule: &Identified) -> Self {
+        c::Definition::with(rule, |definition| {
+            // SAFETY: the texts are valid for the call.
+            Self(unsafe { c::nd_health_config_new(definition) })
+        })
+    }
+}
+
+// SAFETY: nobody changes it, and C frees it on any thread.
+unsafe impl Send for Config {}
 // SAFETY: as above.
-unsafe impl Sync for Prototype {}
+unsafe impl Sync for Config {}
 
-impl Drop for Prototype {
+impl Drop for Config {
     fn drop(&mut self) {
-        // SAFETY: the copy belongs to this value.
-        unsafe { c::nd_health_prototype_free(self.0) }
+        // SAFETY: it belongs to this value.
+        unsafe { c::nd_health_config_free(self.0) }
     }
 }
 
@@ -69,72 +76,39 @@ static RULES: LazyLock<Mutex<Arc<RuleSet>>> = LazyLock::new(Mutex::default);
 static SILENCERS: LazyLock<Mutex<Arc<Silencers>>> = LazyLock::new(Mutex::default);
 
 /// No lock is ever poisoned: a panic stops the Agent.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// # Safety
-/// As `netdata_health_set_rules`.
-pub(crate) unsafe fn set_rules(rules: &[c::Rule], enabled_alerts: &[u8]) {
+/// Replaces the rules of all hosts. The alerts that exist stay: the caller then has C detach those of old rules and attach the
+/// new ones, host by host. `allowed` are the names that `netdata.conf` allows.
+pub(crate) fn set_rules(allowed: Pattern, configuration: &Configuration) {
     let mut set = RuleSet {
-        rules: Rules::new(Pattern::new(enabled_alerts)),
+        rules: Rules::new(allowed),
         ..RuleSet::default()
     };
-    for rule in rules {
-        // SAFETY: the caller promises that the texts are valid.
-        unsafe { set.add(rule) };
+    for (_, alert) in configuration.alerts() {
+        for rule in alert.rules() {
+            set.add(rule, alert.is_on);
+        }
     }
     set.put_in_use();
 }
 
-/// # Safety
-/// As `netdata_health_set_rules_of`.
-pub(crate) unsafe fn set_rules_of(name: &[u8], rules: &[c::Rule]) {
+/// The same for the rules of one name. Without an alert the name does not exist any more: if it gets rules again, it is the
+/// last.
+pub(crate) fn set_rules_of(name: &[u8], alert: Option<&Alert>) {
     let mut set = RuleSet::clone(&lock(&RULES).clone());
     set.take(name);
-    if rules.is_empty() {
-        set.rules.forget(name);
-    }
-    for rule in rules {
-        // SAFETY: the caller promises that the texts are valid.
-        unsafe { set.add(rule) };
+    match alert {
+        Some(alert) => {
+            for rule in alert.rules() {
+                set.add(rule, alert.is_on);
+            }
+        }
+        None => set.rules.forget(name),
     }
     set.put_in_use();
-}
-
-/// # Safety
-/// The texts of the rule must be valid.
-unsafe fn read(rule: &c::Rule) -> Rule {
-    // SAFETY: the caller promises it.
-    let text = |text: c::Bytes| unsafe { text.get() }.to_vec();
-    let expression = |source: c::Bytes| Expression::parse(&text(source)).ok();
-    Rule {
-        name: text(rule.name),
-        enabled: !rule.prototype.is_null(),
-        template: rule.is_template,
-        on: text(rule.on),
-        host_labels: text(rule.host_labels),
-        chart_labels: text(rule.chart_labels),
-        summary: text(rule.summary),
-        info: text(rule.info),
-        after: rule.after,
-        before: rule.before,
-        calculation: expression(rule.calculation),
-        warning: expression(rule.warning),
-        critical: expression(rule.critical),
-        every: rule.every,
-        no_clear_notification: rule.no_clear_notification,
-        delay: Delay {
-            up: rule.delay_up,
-            down: rule.delay_down,
-            max: rule.delay_max,
-            multiplier: rule.delay_multiplier,
-        },
-        repeat: Repeat {
-            warning: rule.repeat_warning,
-            critical: rule.repeat_critical,
-        },
-    }
 }
 
 /// # Safety
@@ -206,9 +180,9 @@ impl Host {
         }
         let missing = lock(&self.0).engine.missing(id, matching);
         for shared in missing {
-            let prototype = set.prototypes[&shared.number].0;
+            let config = set.configs[&shared.number].0;
             // not under the lock of the engine if it can be: this may wait for the disk, and who deletes a chart waits for us
-            let known = agent.host_stays().then(|| agent.find(chart, prototype));
+            let known = agent.host_stays().then(|| agent.find(chart, config));
 
             let mut state = lock(&self.0);
             if !state.is_open {
@@ -218,8 +192,8 @@ impl Host {
             if !Arc::ptr_eq(&set, &lock(&RULES)) {
                 return false;
             }
-            let known = known.unwrap_or_else(|| agent.find(chart, prototype));
-            agent.set_next(prototype, known);
+            let known = known.unwrap_or_else(|| agent.find(chart, config));
+            agent.set_next(config, known);
             state.engine.attach(id, &shared, agent);
         }
         true

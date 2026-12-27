@@ -12,7 +12,7 @@ workspace = true
 [features]
 # Writes each name and each expression that the engine evaluates to the trace of a test. Only debug builds of the Agent
 # with ENABLE_UNITTESTS turn it on.
-agent-tests = []
+agent-tests = ["netdata-health-engine/fixtures"]
 
 [dependencies]
 netdata-health-engine = { workspace = true }

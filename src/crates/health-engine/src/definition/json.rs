@@ -7,14 +7,58 @@ use super::Definition;
 use crate::expression::Expression;
 use crate::number;
 
+/// What only the page shows of a rule: its identity, and where it comes from.
+#[derive(Debug, Clone, Copy)]
+pub struct Origin<'a> {
+    pub hash: [u8; 16],
+    /// `stock`, `user` or `dyncfg`.
+    pub kind: &'a str,
+    pub source: &'a [u8],
+}
+
+/// The rules of one alert, as the configuration page shows them.
+pub fn write_page<'a>(rules: impl Iterator<Item = (&'a Definition, Origin<'a>)>) -> Vec<u8> {
+    write(rules.map(|(definition, origin)| (definition, Some(origin))))
+}
+
+fn write<'a>(rules: impl Iterator<Item = (&'a Definition, Option<Origin<'a>>)>) -> Vec<u8> {
+    let mut rules = rules.peekable();
+    let name = rules.peek().map_or(&b""[..], |(first, _)| &first.rule.name);
+    let mut json = Json::default();
+    json.begin(b'{');
+    json.integer("format_version", 1);
+    json.text("name", name);
+    json.open("rules", b'[');
+    for (definition, origin) in rules {
+        json.comma();
+        definition.rule(&mut json, origin);
+    }
+    json.close(b']');
+    json.close(b'}');
+    json.0
+}
+
+/// A UUID as text.
+pub fn uuid(bytes: [u8; 16]) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::with_capacity(36);
+    for (i, byte) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        write!(text, "{byte:02x}").expect("a string takes all");
+    }
+    text
+}
+
 impl Definition {
     /// What the identity is computed from.
     pub fn json(&self) -> Vec<u8> {
-        let mut json = Json::default();
-        json.begin(b'{');
-        json.integer("format_version", 1);
-        json.text("name", &self.rule.name);
-        json.open("rules", b'[');
+        write(std::iter::once((self, None)))
+    }
+
+    fn rule(&self, json: &mut Json, origin: Option<Origin<'_>>) {
         json.begin(b'{');
         json.boolean("enabled", self.rule.enabled);
         json.text(
@@ -27,6 +71,11 @@ impl Definition {
         );
 
         json.open("config", b'{');
+        if let Some(origin) = origin {
+            json.text("hash", uuid(origin.hash));
+            json.text("source_type", origin.kind);
+            json.text("source", origin.source);
+        }
         json.open("match", b'{');
         json.text("on", &self.rule.on);
         json.text("host_labels", pattern(&self.rule.host_labels));
@@ -37,18 +86,14 @@ impl Definition {
         json.text("type", &self.kind);
         json.text("component", &self.component);
         json.text("classification", &self.class);
-        self.value(&mut json);
+        self.value(json);
         json.open("conditions", b'{');
         json.text("warning_condition", source(&self.rule.warning));
         json.text("critical_condition", source(&self.rule.critical));
         json.close(b'}');
-        self.action(&mut json);
+        self.action(json);
         json.close(b'}');
-
         json.close(b'}');
-        json.close(b']');
-        json.close(b'}');
-        json.0
     }
 
     fn value(&self, json: &mut Json) {
@@ -64,7 +109,7 @@ impl Definition {
         }
         json.text("dims_group", self.lookup.dimension_group.name());
         json.text("data_source", self.lookup.source.name());
-        json.texts("options", self.lookup.options.names());
+        json.texts("options", self.lookup.options.without_overlapping().names());
         json.text("dimensions", &self.lookup.dimensions);
         json.close(b'}');
         json.text("calculation", source(&self.rule.calculation));

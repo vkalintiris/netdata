@@ -259,7 +259,7 @@ static void rrdcalc_unlink_from_rrdset(RRDCALC *rc) {
 
 struct rrdcalc_constructor {
     RRDSET *rrdset;
-    RRD_ALERT_PROTOTYPE *ap;
+    const RRD_ALERT_CONFIG *config;
     struct rrdcalc_alarm_id_prep id_prep;
 
     enum {
@@ -273,13 +273,12 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
     struct rrdcalc_constructor *ctr = constructor_data;
     RRDSET *st = ctr->rrdset;
     RRDHOST *host = st->rrdhost;
-    RRD_ALERT_PROTOTYPE *ap = ctr->ap;
 
     rc->key = string_strdupz(dictionary_acquired_item_name(item));
     rc->rrdset = st;
     rc->chart = string_dup(st->id);
 
-    health_prototype_copy_config(&rc->config, &ap->config);
+    rrd_alert_config_copy(&rc->config, ctr->config);
 
     rc->next_event_id = 1;
     rc->value = NAN;
@@ -400,12 +399,12 @@ static bool rrdcalc_host_went_offline(RRDHOST *host, RRDSET *st) {
     return true;
 }
 
-RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *ap, const struct rrdcalc_alarm_id_prep *id) {
+RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, const RRD_ALERT_CONFIG *config, const struct rrdcalc_alarm_id_prep *id) {
     char key[RRDCALC_MAX_KEY_SIZE + 1];
-    size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(st->id), string2str(ap->config.name));
+    size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(st->id), string2str(config->name));
 
     struct rrdcalc_constructor tmp = {
-        .ap = ap,
+        .config = config,
         .rrdset = st,
         .id_prep = *id,
         .react_action = RRDCALC_REACT_NONE,
@@ -479,19 +478,44 @@ void rrdcalc_child_disconnected(RRDHOST *host) {
     rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
 }
 
-void rrd_alert_match_cleanup(struct rrd_alert_match *am) {
-    if(am->is_template)
-        string_freez(am->on.context);
-    else
-        string_freez(am->on.chart);
-
-    string_freez(am->host_labels);
-    string_freez(am->chart_labels);
-
-    memset(am, 0, sizeof(*am));
+static struct rrd_alert_expression expression_dup(struct rrd_alert_expression expression) {
+    return (struct rrd_alert_expression){
+        .source = string_dup(expression.source),
+        .printed = string_dup(expression.printed),
+    };
 }
 
-void rrd_alert_config_cleanup(struct rrd_alert_config *ac) {
+static void expression_cleanup(struct rrd_alert_expression *expression) {
+    string_freez(expression->source);
+    string_freez(expression->printed);
+}
+
+void rrd_alert_config_copy(RRD_ALERT_CONFIG *dst, const RRD_ALERT_CONFIG *src) {
+    *dst = *src;
+
+    dst->name = string_dup(src->name);
+    dst->time_group_options = string_dup(src->time_group_options);
+
+    dst->exec = string_dup(src->exec);
+    dst->recipient = string_dup(src->recipient);
+
+    dst->classification = string_dup(src->classification);
+    dst->component = string_dup(src->component);
+    dst->type = string_dup(src->type);
+
+    dst->source = string_dup(src->source);
+    dst->units = string_dup(src->units);
+    dst->summary = string_dup(src->summary);
+    dst->info = string_dup(src->info);
+
+    dst->dimensions = string_dup(src->dimensions);
+
+    dst->calculation = expression_dup(src->calculation);
+    dst->warning = expression_dup(src->warning);
+    dst->critical = expression_dup(src->critical);
+}
+
+void rrd_alert_config_cleanup(RRD_ALERT_CONFIG *ac) {
     string_freez(ac->name);
     string_freez(ac->time_group_options);
 
@@ -509,9 +533,9 @@ void rrd_alert_config_cleanup(struct rrd_alert_config *ac) {
 
     string_freez(ac->dimensions);
 
-    expression_free(ac->calculation);
-    expression_free(ac->warning);
-    expression_free(ac->critical);
+    expression_cleanup(&ac->calculation);
+    expression_cleanup(&ac->warning);
+    expression_cleanup(&ac->critical);
 
     memset(ac, 0, sizeof(*ac));
 }

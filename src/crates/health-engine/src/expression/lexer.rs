@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The tokens of an expression, as `re2c_lemon/lexer.re` reads them.
+//! The tokens of an expression, as the generated lexer of C read them, before this crate.
 
 use super::Binary;
 

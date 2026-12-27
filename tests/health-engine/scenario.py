@@ -33,9 +33,10 @@ def play(agent, root, steps, alerts, conf="", engine="rust", rules=None):
         (root / "health.d" / name).write_text(text, errors="surrogateescape")
     for name, text in (rules or {}).items():
         (root / "alerts.d" / name).write_text(text)
-    with open(root / "scenario.jsonl", "w") as out:
+    # a payload may have bytes that are no UTF-8
+    with open(root / "scenario.jsonl", "w", encoding="utf-8", errors="surrogateescape") as out:
         for step in steps:
-            out.write((step if isinstance(step, str) else json.dumps(step)).rstrip("\n") + "\n")
+            out.write((step if isinstance(step, str) else json.dumps(step, ensure_ascii=False)).rstrip("\n") + "\n")
 
     with open(root / "agent.log", "w") as log:
         done = subprocess.run([agent, "-c", root / "etc/netdata.conf", "-W", f"health-trace={root}"],

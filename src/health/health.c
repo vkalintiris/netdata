@@ -2,7 +2,7 @@
 
 #include "health.h"
 #include "health_internals.h"
-#include "health-trace.h"
+#include "health-configuration.h"
 
 struct health_plugin_globals health_globals = {
     .initialization = {
@@ -24,10 +24,6 @@ struct health_plugin_globals health_globals = {
         .postpone_alarms_during_hibernation_for_seconds = 60,
         .notification_execution_timeout_seconds = 120,
     },
-    .prototypes = {
-        .dict = NULL,
-        .registering = false,
-    }
 };
 
 bool health_plugin_enabled(void) {
@@ -83,8 +79,7 @@ void health_load_config_defaults(void) {
         string_strdupz(inicfg_get_filename(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", filename));
 
     health_globals.config.enabled_alerts =
-        simple_pattern_create(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"),
-                              NULL, SIMPLE_PATTERN_EXACT, true);
+        string_strdupz(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
 
     health_globals.config.run_at_least_every_seconds =
         (int)inicfg_get_duration_seconds(&netdata_config, CONFIG_SECTION_HEALTH, "run at least every",
@@ -171,13 +166,12 @@ void health_plugin_init(void) {
     health_globals.initialization.done = true;
 
     health_alarm_entry_aral_init();
-    health_init_prototypes();
     health_load_config_defaults();
 
     if(!health_plugin_enabled())
         goto cleanup;
 
-    health_reload_prototypes();
+    health_configuration_load();
     health_silencers_init();
 
 cleanup:
@@ -192,27 +186,19 @@ void health_plugin_destroy(void) {
 
     alert_rules_stop();
 
-    // Clean up health prototypes dictionary
-    if(health_globals.prototypes.dict) {
-        dictionary_destroy(health_globals.prototypes.dict);
-        health_globals.prototypes.dict = NULL;
-    }
-
-    health_rust_forget_rules();
+    netdata_health_unload();
 
     // Free allocated strings
     string_freez(health_globals.config.default_exec);
     string_freez(health_globals.config.default_recipient);
+    string_freez(health_globals.config.enabled_alerts);
     string_freez(health_globals.config.silencers_filename);
-    
-    // Free the enabled_alerts pattern
-    simple_pattern_free(health_globals.config.enabled_alerts);
 
     // Reset pointers to NULL
     health_globals.config.default_exec = NULL;
     health_globals.config.default_recipient = NULL;
-    health_globals.config.silencers_filename = NULL;
     health_globals.config.enabled_alerts = NULL;
+    health_globals.config.silencers_filename = NULL;
 
     health_globals.initialization.done = false;
 
@@ -220,7 +206,7 @@ void health_plugin_destroy(void) {
 }
 
 void health_plugin_reload(void) {
-    health_reload_prototypes();
+    health_configuration_load();
     health_apply_prototypes_to_all_hosts();
     alert_rules_load();
 }

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a run leaves outside of the engine: what its script was told, its tables, the answers of the API, the messages to Netdata Cloud.
+"""What a run leaves outside of the engine: what its script was told, its tables, the answers of the API, the messages to Netdata Cloud, what the
+configuration page saved, and the log about all this.
 
 All of it as lines of text that are the same for each run: ids are random, so they are numbered as they come.
 """
@@ -12,6 +13,13 @@ import uuid
 import scenario
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+CONFIG = "/api/v1/config"
+MICROSECONDS = re.compile(r'((?:"(?:created|modified)_ut":|^(?:created|modified)=)\d+)\d{6}\b', re.MULTILINE)
+HASH = re.compile(rf'"hash":"{UUID.pattern}"')
+# The lines of the log about alert files, rules and the configuration page. "Failed to queue" says that a definition should go to Netdata Cloud: the thread
+# that sends it is not there in a driver, and the step `cloud` with `configs` shows what it would send.
+LOGGED = re.compile(r' level=(\w+) .*? msg="((?:Health configuration|HEALTH: alert|HEALTH DYNCFG|DYNCFG|CONFIG cannot open|CONFIG: Max|Ignoring unknown alarm option|ACLK: Failed to queue alert config'
+                    r'|Alert (?:lookup|data source)|failed to (?:parse|re-generate) expression).*)"$')
 TABLES = ["health_log", "health_log_detail", "alert_hash", "alert_hash_cloud", "alert_version", "alert_queue", "aclk_queue"]
 
 # One file for each call, since many run at once. CRITICAL ends with an error, and the log has to say so.
@@ -22,7 +30,8 @@ printf '%s\\000' "$@" > "$0.$$"
 
 
 def play(agent, root, steps, alerts, conf="", engine="rust"):
-    """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace."""
+    """Plays a scenario with a script that notes what it is told, and keeps the tables. Returns the trace.
+    The path of the script is relative: hashes and lengths would depend on the directory of the run."""
     root.mkdir(parents=True, exist_ok=True)
     for told_before in root.glob("tell.*"):
         told_before.unlink()
@@ -31,7 +40,8 @@ def play(agent, root, steps, alerts, conf="", engine="rust"):
     recorder.chmod(0o755)
     steps = list(steps)
     steps[0] = {**steps[0], "save": True}
-    return scenario.play(agent, root, steps, alerts, f"{conf}\n[registry]\n    registry hostname = parent\n[health]\n    script to execute on alarm = {recorder}\n", engine=engine)
+    return scenario.play(agent, root, steps, alerts, f"{conf}\n[registry]\n    registry hostname = parent\n[health]\n    script to execute on alarm = ./{recorder.name}\n",
+                         engine=engine)
 
 
 def steady(value):
@@ -51,6 +61,11 @@ def answer(text):
         return steady(json.loads(text))
     except json.JSONDecodeError:
         return text
+
+
+def raw(text):
+    """An answer of the configuration, or a file that it saved: as it is, but for the microseconds of its times. The hash of a rule is not random, and stays."""
+    return HASH.sub(lambda m: m[0].replace("-", ""), MICROSECONDS.sub(r"\1", text))
 
 
 def fields(data):
@@ -98,7 +113,7 @@ def traced(trace, kinds):
             if record["r"] == "cloud":
                 record["fields"] = fields(bytes.fromhex(record.pop("hex")))
             else:
-                record["answer"] = answer(record["answer"])
+                record["answer"] = (raw if record["path"].endswith(CONFIG) else answer)(record["answer"])
             line = json.dumps(record, sort_keys=True) + "\n"
         yield line
 
@@ -109,6 +124,20 @@ def told(root):
     # the number of the entry, and the time: a reminder has the number of its entry
     for call in sorted(calls, key=lambda call: (int(call[2]), int(call[5]), call)):
         yield "told " + json.dumps(call) + "\n"
+
+
+def logged(root):
+    """What the log says about the configuration, without the time and the request."""
+    for line in open(root / "agent.log", encoding="utf-8", errors="surrogateescape"):
+        if found := LOGGED.search(line):
+            yield f"log {found[1]} {json.dumps(found[2])}\n"
+
+
+def saved(root):
+    """The files of the configuration page, which the next start reads. The id of the node is random."""
+    for path in sorted((root / "lib/config").glob("*.dyncfg")):
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+        yield f"saved {path.name} {json.dumps(re.sub(r'(?m)^host=.*$', 'host=ID', raw(text)))}\n"
 
 
 def rows(root):
@@ -134,7 +163,7 @@ def rows(root):
 def everything(trace, root, kinds=()):
     """kinds: the records of the trace to look at, all if there are none."""
     ids = {}
-    for lines in (traced(trace, kinds), told(root), rows(root)):
+    for lines in (traced(trace, kinds), told(root), rows(root), saved(root), logged(root)):
         for line in lines:
             yield UUID.sub(lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
 

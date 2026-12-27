@@ -12,12 +12,6 @@
 struct silencers;
 struct health_alert_status_counts;
 
-// Gives the engine the prototypes as they are now, all or those of a name. Call it after each change, before any alert is
-// deleted or made for it.
-void health_rust_rules_changed(void);
-void health_rust_rules_of_changed(STRING *name);
-void health_rust_forget_rules(void);
-
 // silencers may not change during the call.
 void health_rust_set_silencers(const struct silencers *silencers);
 

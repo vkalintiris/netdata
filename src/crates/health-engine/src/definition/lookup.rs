@@ -91,7 +91,7 @@ impl Default for TimeGroup {
 }
 
 impl TimeGroup {
-    fn parse(name: &[u8]) -> Option<Self> {
+    pub(super) fn parse(name: &[u8]) -> Option<Self> {
         TIME_GROUPS
             .iter()
             .find(|names| names.iter().any(|n| n.as_bytes() == name))
@@ -108,6 +108,11 @@ impl TimeGroup {
             self.0,
             "percentage-of-samples" | "percentage-of-time" | "number-of-flaps" | "number-of-times"
         )
+    }
+
+    /// The number depends on another number of the rule. The groups that have one in their names take none, as in C.
+    pub(super) fn has_operand(self) -> bool {
+        matches!(self.0, "trimmed-mean5" | "trimmed-median5" | "percentile95")
     }
 
     /// The operand if the rule gives none.
@@ -132,6 +137,18 @@ pub enum Comparison {
 }
 
 impl Comparison {
+    pub(super) fn parse(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"=" => Self::Equal,
+            b"!=" => Self::NotEqual,
+            b">" => Self::Greater,
+            b">=" => Self::GreaterOrEqual,
+            b"<" => Self::Less,
+            b"<=" => Self::LessOrEqual,
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Equal => "=",
@@ -157,6 +174,17 @@ pub enum DimensionGroup {
 }
 
 impl DimensionGroup {
+    pub(super) fn parse(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"sum" => Self::Sum,
+            b"min" => Self::Min,
+            b"max" => Self::Max,
+            b"average" => Self::Average,
+            b"min2max" => Self::Range,
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Sum => "sum",
@@ -176,6 +204,15 @@ pub enum DataSource {
 }
 
 impl DataSource {
+    pub(super) fn parse(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"samples" => Self::Samples,
+            b"percentages" => Self::Percentages,
+            b"anomalies" => Self::Anomalies,
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Samples => "samples",
@@ -202,14 +239,59 @@ impl Options {
     const MATCH_NAMES: Self = Self(1 << 18);
     const ANOMALY_BIT: Self = Self(1 << 21);
 
-    /// In the order of C, without those that [`DimensionGroup`] and [`DataSource`] stand for.
-    const NAMES: [(Self, &'static str); 5] = [
-        (Self::ABSOLUTE, "absolute"),
-        (Self::NULL_TO_ZERO, "null2zero"),
-        (Self::NOT_ALIGNED, "unaligned"),
-        (Self::MATCH_IDS, "match_ids"),
-        (Self::MATCH_NAMES, "match_names"),
+    /// What [`DimensionGroup`] and [`DataSource`] stand for.
+    const OVERLAPPING: u64 = Self::RANGE.0
+        | Self::AVERAGE.0
+        | Self::MIN.0
+        | Self::MAX.0
+        | Self::PERCENTAGE.0
+        | Self::ANOMALY_BIT.0;
+
+    /// The bits and names of `src/web/api/maps/rrdr_options.c`, in its order. The configuration page takes all of them.
+    const NAMES: &[(u32, &[&str])] = &[
+        (0, &["nonzero"]),
+        (1, &["flip", "reversed", "reverse"]),
+        (12, &["jsonwrap"]),
+        (3, &["min2max"]),
+        (4, &["average"]),
+        (5, &["min"]),
+        (6, &["max"]),
+        (8, &["ms", "milliseconds"]),
+        (2, &["absolute", "abs", "absolute_sum", "absolute-sum"]),
+        (16, &["display_absolute", "display-absolute"]),
+        (7, &["seconds"]),
+        (9, &["null2zero"]),
+        (10, &["objectrows"]),
+        (11, &["google_json", "google-json"]),
+        (14, &["percentage"]),
+        (15, &["unaligned"]),
+        (17, &["match_ids", "match-ids"]),
+        (18, &["match_names", "match-names"]),
+        (21, &["anomaly-bit"]),
+        (24, &["selected-tier"]),
+        (22, &["raw"]),
+        (23, &["jw-anomaly-rates"]),
+        (19, &["natural-points"]),
+        (20, &["virtual-points"]),
+        (25, &["all-dimensions"]),
+        (26, &["details"]),
+        (27, &["debug", "plan"]),
+        (28, &["minify"]),
+        (29, &["group-by-labels"]),
+        (13, &["label-quotes"]),
+        (30, &["minimal-stats", "minimal"]),
+        (31, &["long-json-keys", "long-keys"]),
+        (32, &["mcp-info"]),
+        (33, &["rfc3339"]),
+        (34, &["cardinality-limit-all"]),
     ];
+
+    /// The option of a name, none if it is not known.
+    pub(super) fn named(name: &[u8]) -> Self {
+        let has_name = |names: &[&str]| names.iter().any(|n| n.as_bytes() == name);
+        let option = Self::NAMES.iter().find(|(_, names)| has_name(names));
+        option.map_or(Self::default(), |(bit, _)| Self(1 << bit))
+    }
 
     /// An option of a `lookup` line. `sum` is one and changes nothing.
     fn parse(word: &[u8]) -> Option<Self> {
@@ -236,18 +318,23 @@ impl Options {
 
     pub(super) fn names(self) -> impl Iterator<Item = &'static str> {
         Self::NAMES
-            .into_iter()
-            .filter(move |(option, _)| self.has(*option))
-            .map(|(_, name)| name)
+            .iter()
+            .filter(move |(bit, _)| self.0 >> bit & 1 != 0)
+            .map(|(_, names)| names[0])
+    }
+
+    /// Without those that [`DimensionGroup`] and [`DataSource`] stand for.
+    pub(super) fn without_overlapping(self) -> Self {
+        Self(self.0 & !Self::OVERLAPPING)
     }
 }
 
 /// The number, or `None` if the condition is about gaps or the sample before.
-type Condition = (Comparison, Option<f64>);
+pub(super) type Condition = (Comparison, Option<f64>);
 
 /// A condition as `src/web/api/queries/tg-expression.h` reads it. Without an operator it is an equality, without an
 /// operand it is about 0.
-fn condition(text: &[u8]) -> Option<Condition> {
+pub(super) fn condition(text: &[u8]) -> Option<Condition> {
     let text = trim(text);
     let (comparison, operand) = match text {
         [b'!', b'=' | b':', rest @ ..] | [b'!', rest @ ..] | [b'<', b'>', rest @ ..] => {
@@ -440,6 +527,23 @@ fn read_condition(
 }
 
 impl Lookup {
+    /// The inverse of [`Self::finish`], for rules that name the group and the source.
+    pub(super) fn set_overlapping_options(&mut self) {
+        let group = match self.dimension_group {
+            DimensionGroup::Sum => Options::default(),
+            DimensionGroup::Min => Options::MIN,
+            DimensionGroup::Max => Options::MAX,
+            DimensionGroup::Average => Options::AVERAGE,
+            DimensionGroup::Range => Options::RANGE,
+        };
+        let source = match self.source {
+            DataSource::Samples => Options::default(),
+            DataSource::Percentages => Options::PERCENTAGE,
+            DataSource::Anomalies => Options::ANOMALY_BIT,
+        };
+        self.options = Options(self.options.without_overlapping().0 | group.0 | source.0);
+    }
+
     /// Derives from the options how dimensions are added up and what is read.
     pub(super) fn finish(&mut self) {
         let has = |option| self.options.has(option);
