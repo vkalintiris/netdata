@@ -605,3 +605,16 @@ def test_random_files_left(pytestconfig, agents, stock, tmp_path, part):
         return [first, second], {"a.conf": "".join(FILE)}, "", files
 
     play_random(pytestconfig, agents, tmp_path, "older", part, pytestconfig.getoption("--count") // 100, make)
+
+
+def test_a_name_that_is_too_long(pytestconfig, tmp_path):
+    """A name that no file can have is refused, instead of being used until the next restart. An alert of a file with such a name works, but cannot be changed."""
+    if not (agent := pytestconfig.getoption("--agent")):
+        pytest.skip("needs --agent")
+    fits, long = "x" * 200, "y" * 240
+    steps = [config("add", fits, json.dumps(form(fits))), config("add", "z" * 240, json.dumps(form("z" * 240))), config("get", long), config("disable", long)]
+    trace = outside.play(Path(agent).resolve(), tmp_path, [{"do": "start"}, *steps], {"a.conf": alert(long, "calc: $value", "every: 1s", "warn: $this > 5")})
+    answers = [json.loads(line) for line in open(trace) if line.startswith('{"r":"get",')]
+    assert [one["code"] for one in answers] == [202, 400, 200, 400], answers
+    assert "too long" in answers[1]["answer"] and "too long" in answers[3]["answer"]
+    assert [path.name.count("x") for path in (tmp_path / "lib/config").iterdir()] == [200]

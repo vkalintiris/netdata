@@ -183,6 +183,8 @@ Templates use contexts. Alarms use chart IDs.
 
 No. User configs are processed **before** stock configs, but both are loaded (unless file shadowing applies). Your alert with the same name wins because it's processed first, but you're not deleting the stock definition—just preempting it.
 
+Netdata reads the files of a directory in the order of their names. If two of your files define the same alert, the definition in the first file wins. For example, `a.conf` comes before `b.conf`, and all uppercase letters come before the lowercase letters.
+
 ### What is file shadowing?
 
 If a file with the **same filename** exists in both user and stock directories, only the user file is loaded. The stock file is completely ignored.

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
 /// Directories below the first ones.
@@ -19,8 +19,8 @@ pub enum Found {
     Problem(Vec<u8>),
 }
 
-/// The files in the order in which they are read: those of the user first, in the order of the directory. A file of the user
-/// takes the place of the one of the package with the same path in its directory.
+/// The files in the order in which they are read: those of the user first, by name. A file of the user takes
+/// the place of the one of the package with the same path in its directory.
 pub fn find(user: &[u8], stock: Option<&[u8]>) -> Vec<Found> {
     let mut found = Vec::new();
     let user = without_end(user);
@@ -51,8 +51,28 @@ pub fn exists(path: &[u8]) -> bool {
     !matches!(fs::metadata(as_path(path)), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
+/// Replaces the file at once, so that a crash leaves the old one or the new one. A link stays, and the file behind it is
+/// replaced. In a directory where no file can be made, it is written in its place.
 pub fn write(path: &[u8], text: &[u8]) -> io::Result<()> {
-    fs::write(as_path(path), text)
+    let path = as_path(path);
+    let path = fs::canonicalize(&path).unwrap_or_else(|_| path.into_owned());
+    let mut new = path.clone().into_os_string();
+    new.push(".new");
+    let allowed = fs::metadata(&path).ok().map(|old| old.permissions());
+    let replaced = write_all(new.as_ref(), text, allowed).and_then(|()| fs::rename(&new, &path));
+    replaced.or_else(|_| {
+        _ = fs::remove_file(&new);
+        fs::write(&path, text)
+    })
+}
+
+fn write_all(path: &Path, text: &[u8], allowed: Option<fs::Permissions>) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    if let Some(allowed) = allowed {
+        file.set_permissions(allowed)?;
+    }
+    file.write_all(text)?;
+    file.sync_all()
 }
 
 fn walk(user: &[u8], stock: &[u8], depth: usize, found: &mut Vec<Found>) {
@@ -117,10 +137,13 @@ fn names_in(directory: &[u8], kind: &str, found: &mut Vec<Found>) -> Vec<Vec<u8>
         found.push(Found::Problem(text.concat()));
         return Vec::new();
     };
-    entries
+    let mut names: Vec<_> = entries
         .map_while(Result::ok)
         .map(|entry| entry.file_name().as_encoded_bytes().to_vec())
-        .collect()
+        .collect();
+    // The order of the file system is another one on each machine, and it decides which rule of a name is the first.
+    names.sort_unstable();
+    names
 }
 
 fn is_alert_file(path: &[u8], name: &[u8]) -> bool {
@@ -176,7 +199,7 @@ mod tests {
             let path = |name| [self.0.as_os_str().as_encoded_bytes(), b"/", name].concat();
             let stock = stock.map(|stock| path(stock.as_bytes()));
             let found = find(&path(user.as_bytes()), stock.as_deref());
-            let mut found: Vec<_> = found
+            found
                 .iter()
                 .map(|found| {
                     let (start, text) = match found {
@@ -188,10 +211,7 @@ mod tests {
                     let root = format!("{}/", self.0.display());
                     start.to_owned() + &String::from_utf8_lossy(text).replace(&root, "")
                 })
-                .collect();
-            // the order in a directory is that of the file system
-            found.sort();
-            found
+                .collect()
         }
     }
 
@@ -217,10 +237,10 @@ mod tests {
         assert_eq!(
             directory.find("u//", Some("s/")),
             [
-                "stock s/b.conf",
-                "stock s/x/c.conf",
                 "user u/a.conf",
-                "user u/x/b.conf"
+                "user u/x/b.conf",
+                "stock s/x/c.conf",
+                "stock s/b.conf"
             ]
         );
         assert_eq!(
@@ -230,14 +250,55 @@ mod tests {
     }
 
     #[test]
+    fn the_files_of_a_directory_come_by_name() {
+        let directory =
+            Directory::new("order", &["u/c.conf", "u/B.conf", "u/a.conf", "u/b/z.conf"]);
+        assert_eq!(
+            directory.find("u", None),
+            [
+                "user u/B.conf",
+                "user u/a.conf",
+                "user u/b/z.conf",
+                "user u/c.conf"
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_is_replaced_at_once_and_a_link_stays() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = Directory::new("write", &["a/file", "b/other"]);
+        let (file, link) = (directory.0.join("a/file"), directory.0.join("b/link"));
+        std::os::unix::fs::symlink(&file, &link).expect("a link");
+        let open = fs::File::open(&file).expect("the old file");
+        let mode = || fs::metadata(&file).expect("the file").permissions().mode() & 0o777;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).expect("the permissions");
+        for text in ["one", "two"] {
+            write(link.as_os_str().as_encoded_bytes(), text.as_bytes()).expect("written");
+            assert_eq!(fs::read_to_string(&file).expect("the file"), text);
+        }
+        assert!(link.is_symlink());
+        assert_eq!(mode(), 0o640);
+        assert_eq!(io::read_to_string(open).expect("the old file"), "");
+        assert_eq!(
+            fs::read_dir(directory.0.join("a"))
+                .expect("the directory")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn a_stock_directory_that_the_user_does_not_have_is_read() {
         let directory = Directory::new("stock", &["u/a.conf", "s/y/a.conf"]);
         assert_eq!(
             directory.find("u", Some("s")),
             [
+                "user u/a.conf",
                 "CONFIG cannot open user-config directory 'u/y'.",
-                "stock s/y/a.conf",
-                "user u/a.conf"
+                "stock s/y/a.conf"
             ]
         );
     }
@@ -255,8 +316,8 @@ mod tests {
         assert_eq!(
             directory.find("none", None),
             [
-                "CONFIG cannot open stock config directory 'none'.",
-                "CONFIG cannot open user-config directory 'none'."
+                "CONFIG cannot open user-config directory 'none'.",
+                "CONFIG cannot open stock config directory 'none'."
             ]
         );
     }

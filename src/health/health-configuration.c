@@ -156,6 +156,11 @@ static char *dyncfg_id_of(netdata_health_bytes_t name) {
     return id;
 }
 
+bool health_dyncfg_can_store(const char *id) {
+    CLEAN_CHAR_P *file = dyncfg_escape_id_for_filename(id);
+    return strlen(file) + strlen(".dyncfg") <= NAME_MAX;
+}
+
 static netdata_health_command_t command_of(DYNCFG_CMDS cmd) {
     switch(cmd) {
         case DYNCFG_CMD_GET: return NETDATA_HEALTH_COMMAND_GET;
@@ -201,9 +206,17 @@ int dyncfg_health_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, c
     if(payload)
         json = (netdata_health_bytes_t){ .data = (const uint8_t *)buffer_tostring(payload), .len = buffer_strlen(payload) };
 
+    const char *name = get_word(words, count, _countof(expected));
+    if(cmd & (DYNCFG_CMD_ADD | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE) &&
+        !dyncfg_transaction_is_echo(transaction)) {
+        CLEAN_CHAR_P *whole_id = dyncfg_id_of(bytes_of(name ? name : add_name));
+        if(!health_dyncfg_can_store(whole_id))
+            return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "the name of the alert is too long");
+    }
+
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
     int status = netdata_health_configure(
-        command_of(cmd), bytes_of(get_word(words, count, _countof(expected))), bytes_of(add_name), json,
+        command_of(cmd), bytes_of(name), bytes_of(add_name), json,
         dyncfg_transaction_is_echo(transaction), write_text, answer);
 
     if(status != HTTP_RESP_OK || !(cmd & (DYNCFG_CMD_GET | DYNCFG_CMD_USERCONFIG)))
