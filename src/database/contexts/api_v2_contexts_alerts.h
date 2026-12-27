@@ -27,16 +27,8 @@ struct alert_transitions_callback_data {
     struct sql_alert_transition_fixed_size *base; // double linked list - last item is base->prev
     struct sql_alert_transition_fixed_size *last_added; // the last item added, not the last of the list
 
-    struct {
-        size_t first;
-        size_t skips_before;
-        size_t skips_after;
-        size_t backwards;
-        size_t forwards;
-        size_t prepend;
-        size_t append;
-        size_t shifts;
-    } operations;
+    uint32_t skipped_before;        // up to the anchor
+    uint32_t skipped_after;         // older than all that are returned
 
     uint32_t configs_added;
 };

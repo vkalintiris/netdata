@@ -193,7 +193,7 @@ static inline void contexts_v2_alert_transition_keep(struct alert_transitions_ca
 
     if(unlikely(t->global_id <= d->ctl->request->alerts.global_id_anchor)) {
         // this is in our past, we are not interested
-        d->operations.skips_before++;
+        d->skipped_before++;
         return;
     }
 
@@ -202,18 +202,16 @@ static inline void contexts_v2_alert_transition_keep(struct alert_transitions_ca
     while(newer && newer->global_id < t->global_id) {
         older = newer;
         newer = newer == d->base ? NULL : newer->prev;
-        d->operations.backwards++;
     }
 
     while(older && older->global_id > t->global_id) {
         newer = older;
         older = older->next;
-        d->operations.forwards++;
     }
 
     if(d->base && d->items_to_return >= d->max_items_to_return) {
         if(!older) {
-            d->operations.skips_after++;
+            d->skipped_after++;
             return;
         }
 
@@ -222,15 +220,8 @@ static inline void contexts_v2_alert_transition_keep(struct alert_transitions_ca
         DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(d->base, oldest, prev, next);
         contexts_v2_alert_transition_free(oldest);
         d->items_to_return--;
-        d->operations.shifts++;
+        d->skipped_after++;
     }
-
-    if(!d->base)
-        d->operations.first++;
-    else if(older)
-        d->operations.prepend++;
-    else
-        d->operations.append++;
 
     d->last_added = contexts_v2_alert_transition_dup(t, machine_guid);
     DOUBLE_LINKED_LIST_INSERT_ITEM_AFTER_UNSAFE(d->base, newer, d->last_added, prev, next);
@@ -503,25 +494,10 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
         buffer_json_member_add_uint64(wb, "max_to_return", data.max_items_to_return);
 
         // items before the first returned, this should be 0 if anchor_gi is not set
-        buffer_json_member_add_uint64(wb, "before", data.operations.skips_before);
+        buffer_json_member_add_uint64(wb, "before", data.skipped_before);
 
         // items after the last returned, when this is zero there aren't any items after the current list
-        buffer_json_member_add_uint64(wb, "after", data.operations.skips_after + data.operations.shifts);
+        buffer_json_member_add_uint64(wb, "after", data.skipped_after);
     }
     buffer_json_object_close(wb); // items
-
-    if(debug) {
-        buffer_json_member_add_object(wb, "stats");
-        {
-            buffer_json_member_add_uint64(wb, "first", data.operations.first);
-            buffer_json_member_add_uint64(wb, "prepend", data.operations.prepend);
-            buffer_json_member_add_uint64(wb, "append", data.operations.append);
-            buffer_json_member_add_uint64(wb, "backwards", data.operations.backwards);
-            buffer_json_member_add_uint64(wb, "forwards", data.operations.forwards);
-            buffer_json_member_add_uint64(wb, "shifts", data.operations.shifts);
-            buffer_json_member_add_uint64(wb, "skips_before", data.operations.skips_before);
-            buffer_json_member_add_uint64(wb, "skips_after", data.operations.skips_after);
-        }
-        buffer_json_object_close(wb);
-    }
 }
