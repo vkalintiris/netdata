@@ -688,8 +688,14 @@ def test_nothing_is_lost(pytestconfig, tmp_path, number):
             return values(draw.choice([1, 2, 7, 12, 30]), **{name: draw.choice([WELL, WARNING, CRITICAL]) for name in names})
 
         steps = [chart(), chart("test.b"), {"do": "node", "node": "child", "labels": {}}, chart(node="child"), *KNOWN]
-        for _ in range(60):
-            steps += [walk(), *draw.choice([[], [], [do("refuse", after=draw.choice([0, 1, 4]), times=draw.choice([1, 2, 20]))], [do("offline", after=draw.choice([1, 3]))], [do("offline")], [do("online")]])]
+        # of what happens without a connection Cloud hears only the last, so the length of a run is the time with one
+        online, walks_online = True, 0
+        while walks_online < 25:
+            walks_online += online
+            what = draw.choice([[], [], [do("refuse", after=draw.choice([0, 1, 4]), times=draw.choice([1, 2, 20]))], [do("offline", after=draw.choice([1, 3]))], [do("offline")], [do("online")]])
+            if what and what[0]["what"] != "refuse":
+                online = what[0]["what"] == "online"
+            steps += [walk(), *what]
         steps += [do("online"), do("refuse", times=0), values(LONG, a=WARNING, b=WELL, child__a=CRITICAL), VERSION, STATE]
 
         def expect():
