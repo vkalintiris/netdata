@@ -127,6 +127,7 @@ static struct {
     struct trace_node node[4];      // the first one is localhost
 
     bool save;                      // the database at the end of the run
+    unsigned set_back;              // how often a step set the clock back
     bool has_metasync;              // the metadata thread runs
     bool decides_scans;             // it saves only when a step says so
     bool cloud_online;
@@ -1029,7 +1030,8 @@ static struct json_object *read_step(void) {
 static void set_clock(usec_t realtime_ut, usec_t monotonic_ut) {
     trace.realtime_ut = realtime_ut;
     trace.monotonic_ut = monotonic_ut;
-    test_clock_set(realtime_ut, monotonic_ut);
+    // each reading moves the clock on, so a second that comes again starts where it was not yet
+    test_clock_set(realtime_ut + trace.set_back * 10 * USEC_PER_MS, monotonic_ut);
 }
 
 static size_t find_node(const char *name) {
@@ -2091,9 +2093,13 @@ static void play_step(struct json_object *step) {
         health_plugin_reload();
         write_rules();
     }
-    else if(strcmp(what, "suspend") == 0)
+    else if(strcmp(what, "suspend") == 0) {
+        int64_t seconds = member_int(step, "seconds", 0);
+        if(seconds < 0)
+            trace.set_back++;
         // each reading moves the test clock on, and this one never goes back
-        set_clock(trace.realtime_ut + (usec_t)member_int(step, "seconds", 0) * USEC_PER_SEC, now_monotonic_usec());
+        set_clock(trace.realtime_ut + (usec_t)seconds * USEC_PER_SEC, now_monotonic_usec());
+    }
 
     else if(strcmp(what, "crash") == 0)
         crash();
