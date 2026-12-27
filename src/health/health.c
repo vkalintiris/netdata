@@ -4,6 +4,7 @@
 #include "health_internals.h"
 #include "health-configuration.h"
 #include "health-trace.h"
+#include "aclk/aclk_alarm_api.h"
 
 #define HEALTH_LOG_ENTRIES_MAX 100000U
 #define HEALTH_LOG_ENTRIES_MIN 10U
@@ -293,6 +294,39 @@ void nd_health_tell_cloud_of_events(RRDHOST *host) {
             return;
     }
     rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
+}
+
+void nd_health_cloud_agent(netdata_health_cloud_node_visitor_t visit, void *context) {
+    struct aclk_sync_cfg_t *config = __atomic_load_n(&localhost->aclk_host_config, __ATOMIC_ACQUIRE);
+    if(!config)
+        return;
+
+    char id[UUID_STR_LEN];
+    aclk_node_id_copy(config, id);
+    RRDHOST *host = rrdhost_find_by_node_id(id);
+    if(!host || !(config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE)))
+        return;
+
+    aclk_node_id_copy(config, id);
+    netdata_health_cloud_node_t node = {
+        .id = health_bytes_of(id),
+        .name = health_bytes_of(config->host ? rrdhost_hostname(config->host) : "N/A"),
+    };
+    visit(context, &node);
+}
+
+void nd_health_send_to_cloud(netdata_health_bytes_t message) {
+    aclk_send_alarm_configuration(message.data, message.len);
+}
+
+void nd_health_ask_later(netdata_health_bytes_t message) {
+    aclk_add_alert_message(message.data, message.len);
+}
+
+void nd_health_lookup_options(int32_t options, netdata_health_text_visitor_t visit, void *context) {
+    CLEAN_BUFFER *names = buffer_create(0, &netdata_buffers_statistics.buffers_sqlite);
+    rrdr_options_to_buffer(names, options);
+    visit(context, (netdata_health_bytes_t){ .data = (const uint8_t *)buffer_tostring(names), .len = buffer_strlen(names) });
 }
 
 void nd_health_save_soon(void) {

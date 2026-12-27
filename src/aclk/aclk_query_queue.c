@@ -89,7 +89,7 @@ void aclk_query_free(aclk_query_t *query)
             freez(query->data.node_id);
             freez(query->machine_guid);
             break;
-        case ALARM_PROVIDE_CFG:
+        case ALERT_MESSAGE:
         case ALARM_SNAPSHOT:
         case REGISTER_NODE:
         case NODE_STATE_UPDATE:

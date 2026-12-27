@@ -10,12 +10,14 @@ Rust has:
 - the log of the alerts, in memory and in the database;
 - the loop over all nodes, the settings of `netdata.conf`, and when a node has alerts;
 - the messages: the command that runs the notification script, and the wait for its end;
+- the definitions of alerts for Netdata Cloud, and how all messages from and to it look
+  ([cloud.rs](../crates/health-engine/src/cloud.rs));
 - the alerts as everybody else sees them. A reader in C walks over them with `health_walk_host()` or `health_walk_chart()` of
   `health-rust.h`, and MUST NOT expect that an alert or its chart is still there after the walk.
 
 [health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
-it with the Agent. Its C side is `health.c`, `health-rust.c`, `health-configuration.c` and `health_log.c`. The API and Netdata
-Cloud are in C.
+it with the Agent. Its C side is `health.c`, `health-rust.c`, `health-configuration.c` and `health_log.c`. The API and the
+rest of Netdata Cloud are in C.
 
 - You MUST run [the tests of the engine](../../tests/health-engine/README.md) after a change of the engine or of what it reads.
   They hold it to what the engine in C did, which users' alerts rely on. If a change of behavior is intended, update the stored

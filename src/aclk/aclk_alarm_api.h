@@ -13,7 +13,12 @@ typedef enum {
 } ACLK_ALARM_LOG_SEND_RESULT;
 
 ACLK_ALARM_LOG_SEND_RESULT aclk_send_alarm_log_entry(struct alarm_log_entry *log_entry);
-void aclk_send_provide_alarm_cfg(struct provide_alarm_configuration *cfg);
 void aclk_send_alarm_snapshot(alarm_snapshot_proto_ptr_t snapshot);
+
+// Sends a copy of a ProvideAlarmConfiguration. For a job.
+void aclk_send_alarm_configuration(const void *message, size_t size);
+
+// Makes a job of a copy of a SendAlarmConfiguration.
+void aclk_add_alert_message(const void *message, size_t size);
 
 #endif /* ACLK_ALARM_API_H */

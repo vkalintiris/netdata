@@ -2,6 +2,7 @@
 
 #include "aclk_rx_msgs.h"
 
+#include "aclk_alarm_api.h"
 #include "aclk_query_queue.h"
 #include "aclk.h"
 #include "aclk_capas.h"
@@ -281,14 +282,8 @@ int send_alarm_checkpoint(const char *msg, size_t msg_len)
 
 int send_alarm_configuration(const char *msg, size_t msg_len)
 {
-    char *config_hash = parse_send_alarm_configuration(msg, msg_len);
-    if (!config_hash || !*config_hash) {
-        netdata_log_error("Error parsing SendAlarmConfiguration");
-        freez(config_hash);
-        return 1;
-    }
-    aclk_send_alert_configuration(config_hash);
-    freez(config_hash);
+    // the worker reads it, and says so if it cannot
+    aclk_add_alert_message(msg, msg_len);
     return 0;
 }
 

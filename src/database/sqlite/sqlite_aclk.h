@@ -21,7 +21,6 @@ static inline int uuid_parse_fix(char *in, nd_uuid_t uuid)
 enum aclk_database_opcode {
     ACLK_DATABASE_NOOP = 0,
     ACLK_DATABASE_NODE_STATE,
-    ACLK_DATABASE_PUSH_ALERT_CONFIG,
     ACLK_DATABASE_NODE_UNREGISTER,
     ACLK_MQTT_WSS_CLIENT_SET,
     ACLK_MQTT_WSS_CLIENT_RESET,
@@ -253,7 +252,6 @@ struct archived_hosts {
 
 struct archived_hosts aclk_load_archived_hosts(void);
 void aclk_synchronization_shutdown(void);
-void aclk_push_alert_config(const char *node_id, const char *config_hash);
 void schedule_node_state_update(RRDHOST *host, uint64_t delay);
 void unregister_node(const char *machine_guid);
 void aclk_queue_node_info(RRDHOST *host, bool immediate);

@@ -9,12 +9,6 @@
 
 extern __thread bool is_health_thread;
 
-#define SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param)                                                                     \
-    ({                                                                                                                 \
-        int _param = (param);                                                                                          \
-        sqlite3_column_bytes((res), (_param)) ? strdupz((char *)sqlite3_column_text((res), (_param))) : NULL;          \
-    })
-
 #define SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID                                                                         \
     "SELECT hld.unique_id FROM health_log hl, alert_hash ah, health_log_detail hld "                                   \
     "WHERE hld.unique_id = @unique_id AND hl.config_hash_id = ah.hash_id AND hld.health_log_id = hl.health_log_id "    \
@@ -1037,7 +1031,6 @@ void aclk_push_alert_events_for_all_hosts(void)
     SQLITE_FINALIZE(res_delete);
 }
 
-#define SQL_SELECT_ALERT_HASH_CLOUD "SELECT 1 FROM alert_hash_cloud WHERE hash_id = @hash_id"
 #define SQL_INSERT_ALERT_HASH_CLOUD "INSERT OR IGNORE INTO alert_hash_cloud (hash_id) VALUES (@hash_id)"
 
 void alert_hash_mark_sent(nd_uuid_t *hash_id)
@@ -1060,176 +1053,6 @@ void alert_hash_mark_sent(nd_uuid_t *hash_id)
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_RELEASE_STATEMENT(is_health_thread, res);
-}
-
-bool alert_hash_has_transitioned(nd_uuid_t *hash_id)
-{
-    if (!hash_id)
-        return false;
-
-    static __thread sqlite3_stmt *compiled_res = NULL;
-    sqlite3_stmt *res = NULL;
-
-    if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_SELECT_ALERT_HASH_CLOUD, &compiled_res, &res))
-        return false;
-
-    int param = 0;
-    bool found = true;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, hash_id, sizeof(*hash_id), SQLITE_STATIC));
-
-    param = 0;
-    found = (sqlite3_step_monitored(res) == SQLITE_ROW);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_RELEASE_STATEMENT(is_health_thread, res);
-    return found;
-}
-
-void aclk_send_alert_configuration(char *config_hash)
-{
-    if (unlikely(!config_hash))
-        return;
-
-    struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&localhost->aclk_host_config, __ATOMIC_ACQUIRE);
-
-    if (unlikely(!aclk_host_config))
-        return;
-
-    char node_id[UUID_STR_LEN];
-    aclk_node_id_copy(aclk_host_config, node_id);
-    nd_log(NDLS_ACCESS, NDLP_DEBUG,
-        "ACLK REQ [%s (%s)]: Request to send alert config %s.",
-        node_id,
-        aclk_host_config->host ? rrdhost_hostname(aclk_host_config->host) : "N/A",
-        config_hash);
-
-    aclk_push_alert_config(node_id, config_hash);
-}
-
-#define SQL_SELECT_ALERT_CONFIG                                                                                        \
-    "SELECT alarm, template, on_key, class, type, component, os, hosts, plugin,"                                       \
-    "module, charts, lookup, every, units, green, red, calc, warn, crit, to_key, exec, delay, repeat, info,"           \
-    "options, host_labels, p_db_lookup_dimensions, p_db_lookup_method, p_db_lookup_options, p_db_lookup_after,"        \
-    "p_db_lookup_before, p_update_every, chart_labels, summary FROM alert_hash WHERE hash_id = @hash_id"
-
-void aclk_push_alert_config_event(char *node_id __maybe_unused, char *config_hash __maybe_unused)
-{
-    sqlite3_stmt *res = NULL;
-    struct aclk_sync_cfg_t *aclk_host_config;
-
-    RRDHOST *host = rrdhost_find_by_node_id(node_id);
-
-    if (!host || !(aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE))) {
-        freez(config_hash);
-        freez(node_id);
-        return;
-    }
-
-    char current_node_id[UUID_STR_LEN];
-    aclk_node_id_copy(aclk_host_config, current_node_id);
-
-    nd_uuid_t hash_uuid;
-    if (uuid_parse(config_hash, hash_uuid)) {
-        freez(config_hash);
-        freez(node_id);
-        return;
-    }
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_ALERT_CONFIG, &res)) {
-        freez(config_hash);
-        freez(node_id);
-        return;
-    }
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &hash_uuid , sizeof(hash_uuid), SQLITE_STATIC));
-
-    struct aclk_alarm_configuration alarm_config;
-    struct provide_alarm_configuration p_alarm_config;
-    p_alarm_config.cfg_hash = NULL;
-
-    param = 0;
-    if (sqlite3_step_monitored(res) == SQLITE_ROW) {
-        alarm_config.alarm = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.tmpl = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.on_chart = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.classification = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.type = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.component = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.os = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.hosts = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.plugin = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.module = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.charts = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.lookup = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.every = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.units = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.green = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.red = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.calculation_expr = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.warning_expr = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.critical_expr = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.recipient = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.exec = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.delay = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.repeat = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.info = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.options = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);
-        alarm_config.host_labels = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);  // Current param 25
-
-        alarm_config.p_db_lookup_dimensions = NULL;
-        alarm_config.p_db_lookup_method = NULL;
-        alarm_config.p_db_lookup_options = NULL;
-        alarm_config.p_db_lookup_after = 0;
-        alarm_config.p_db_lookup_before = 0;
-
-        if (sqlite3_column_bytes(res, 29) > 0) {
-
-            alarm_config.p_db_lookup_dimensions = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);  // Current param 26
-            alarm_config.p_db_lookup_method = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, param++);      // Current param 27
-            if (param != 28)
-                netdata_log_error("aclk_push_alert_config_event: Unexpected param number %d", param);
-
-            BUFFER *tmp_buf = buffer_create(1024, &netdata_buffers_statistics.buffers_sqlite);
-            rrdr_options_to_buffer(tmp_buf, sqlite3_column_int(res, 28));
-            alarm_config.p_db_lookup_options = strdupz((char *)buffer_tostring(tmp_buf));
-            buffer_free(tmp_buf);
-
-            alarm_config.p_db_lookup_after = sqlite3_column_int(res, 29);
-            alarm_config.p_db_lookup_before = sqlite3_column_int(res, 30);
-        }
-
-        alarm_config.p_update_every = sqlite3_column_int(res, 31);
-
-        alarm_config.chart_labels = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, 32);
-        alarm_config.summary = SQLITE3_COLUMN_STRDUPZ_OR_NULL(res, 33);
-
-        p_alarm_config.cfg_hash = strdupz((char *) config_hash);
-        p_alarm_config.cfg = alarm_config;
-    }
-
-    param = 0;
-
-    if (likely(p_alarm_config.cfg_hash)) {
-        nd_log(NDLS_ACCESS, NDLP_DEBUG, "ACLK RES [%s (%s)]: Sent alert config %s.",
-            current_node_id,
-            aclk_host_config->host ? rrdhost_hostname(aclk_host_config->host) : "N/A", config_hash);
-        aclk_send_provide_alarm_cfg(&p_alarm_config);
-        alert_hash_mark_sent(&hash_uuid);
-        freez(p_alarm_config.cfg_hash);
-        destroy_aclk_alarm_configuration(&alarm_config);
-    }
-    else
-        nd_log(NDLS_ACCESS, NDLP_WARNING, "ACLK STA [%s (%s)]: Alert config for %s not found.",
-            current_node_id,
-            aclk_host_config->host ? rrdhost_hostname(aclk_host_config->host) : "N/A", config_hash);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    freez(config_hash);
-    freez(node_id);
 }
 
 #define SQL_ALERT_VERSION_CALC                                                                                         \
@@ -1542,14 +1365,22 @@ done:
 // src/crates/netdata-health/src/log/agent_tests.rs
 void netdata_health_test_saves(
     RRDHOST *host, const uint8_t (*node)[16], void (*report)(netdata_health_bytes_t name, bool passed));
+// src/crates/netdata-health/src/cloud/agent_tests.rs
+void netdata_health_test_cloud(
+    void (*report)(netdata_health_bytes_t name, bool passed), void (*free_message)(void *message));
 
-static int aq_failed_saves = 0;
+static int aq_failed_in_rust = 0;
 
-static void aq_test_save(netdata_health_bytes_t name, bool passed)
+static void aq_report(netdata_health_bytes_t name, bool passed)
 {
     if (!passed)
-        aq_failed_saves++;
+        aq_failed_in_rust++;
     netdata_log_info("ALERT QUEUE TEST %s: %.*s", passed ? "ok" : "FAILED", (int)name.len, (const char *)name.data);
+}
+
+static void aq_free(void *message)
+{
+    freez(message);
 }
 #endif
 
@@ -1860,12 +1691,15 @@ int alert_queue_unittest(void)
         h->aclk_host_config = callocz(1, sizeof(*h->aclk_host_config));
 
         (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
-        netdata_health_test_saves(h, &h->host_id.uuid, aq_test_save);
-        failures += aq_failed_saves;
+        netdata_health_test_saves(h, &h->host_id.uuid, aq_report);
         (void)db_execute(db_meta, "DELETE FROM alert_queue", NULL);
         freez(h->aclk_host_config);
         freez(h);
     }
+
+    // --- the messages to Netdata Cloud
+    netdata_health_test_cloud(aq_report, aq_free);
+    failures += aq_failed_in_rust;
 #endif
 
     SQLITE_FINALIZE(res_delete);

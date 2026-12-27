@@ -7,6 +7,7 @@
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod check;
+pub mod cloud;
 pub mod configuration;
 pub mod definition;
 pub mod engine;

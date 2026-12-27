@@ -9,6 +9,7 @@ import collections
 import hashlib
 import json
 import random
+import re
 
 import pytest
 
@@ -172,7 +173,7 @@ def health_is_off(root, seen):
 
 
 def edited_definitions(root, seen):
-    """A definition that Cloud has is sent again after an edit; one that it never saw is not."""
+    """An edit makes a new definition, and Cloud is sent it at once, unless it has this one already."""
     text = json.dumps
     steps = [chart(), chart("test.b", "test.other"), *KNOWN, values(30, a=WARNING, b=WARNING), config("add", "new", text(form("new"))), values(5, a=100, b=100), config("disable", "new"), config("enable", "new"),
              config("update", "new", text(form("new", info="I"))), config("update", "new", text(form("new"))), values(5, a=100, b=100), config("add", "unseen", text(form("unseen", on="test.none"))),
@@ -582,6 +583,42 @@ def test_values_of_events(pytestconfig, tmp_path):
     for name, entry in together.items():
         mine = {**alone[name], "utc_offset": 20700, "timezone": "+0545"}
         assert {**entry, "alert_version": 0} == {**mine, "alert_version": 0}, name
+
+
+def test_hash_of_definitions(pytestconfig, tmp_path):
+    """A definition goes back under the hash as Cloud wrote it, in each form in which the Agent reads an id."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+    ask, whole = "SendAlarmConfiguration", "000000ab-0000-0000-0000-0000000000cd"
+    plain = whole.replace("-", "")
+    forms = [whole, whole.upper(), plain, whole + "0", plain + " more", "-00-00-00-" + plain[6:]]
+    others = [whole[:-1], whole.replace("-", "", 1), "{" + whole + "}", "0" + plain]
+    steps = [chart(), *KNOWN, sql(f"INSERT INTO alert_hash (hash_id, alarm) VALUES (x'{plain}', 'it')"), *(message(ask, (1, text)) for text in [*forms, *others, whole + "\0more"]), values(1, a=WELL)]
+    for option, engine in ("--agent", "rust"), ("--reference", "c"):
+        if program := pytestconfig.getoption(option):
+            root = tmp_path / engine
+            root.mkdir()
+            left(program, root, engine, [steps], [ONE])
+            sent = [bytes.fromhex(record["hex"]) for record in scenario.records(root / "trace.jsonl", "cloud") if record["name"] == "ProvideAlarmConfiguration"]
+            assert sent == [outside.encode([[1, 2, text], [2, 2, [[1, 2, "it"]]]]) for text in [*forms, whole]], engine
+
+
+def test_log_of_definitions(pytestconfig, tmp_path):
+    """The log names a definition that Cloud asks for and nobody has, as Cloud wrote it, and a request that cannot be read. An id that is none is not worth a line."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+    ask, unknown = "SendAlarmConfiguration", "0" * 30 + "AF"
+    steps = [chart(), message(ask, (1, unknown)), *KNOWN, message(ask, (1, unknown)), message(ask, (1, unknown + " more")), message(ask, (1, "no id")), message(ask), raw_message(ask, b"\x0a\xff"), values(3, a=WELL)]
+    missing = "ACLK STA [ID (unittest)]: Alert config for {} not found."
+    unreadable = [f"Error parsing {ask}", f"Error processing message of type '{ask}'"]
+    for option, engine in ("--agent", "rust"), ("--reference", "c"):
+        if program := pytestconfig.getoption(option):
+            root = tmp_path / engine
+            root.mkdir()
+            left(program, root, engine, [steps], [ONE])
+            log = open(root / "agent.log", encoding="utf-8", errors="replace")
+            said = [found.groups() for line in log if (found := re.search(r'source=(\w+) level=(\w+) .*msg="(ACLK STA .*|Error p.*)"', re.sub(r"\[[0-9a-f-]{36} ", "[ID ", line)))]
+            assert said == [("access", "warning", missing.format(text)) for text in (unknown, unknown + " more")] + [("daemon", "error", text) for text in unreadable * 2], engine
 
 
 # --- at random ---

@@ -241,7 +241,7 @@ static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_heal
     int rc;
     bool wants_more = true;
     while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
-        netdata_health_cell_t cells[32];
+        netdata_health_cell_t cells[NETDATA_HEALTH_MOST_COLUMNS];
         int columns = sqlite3_column_count(res);
         fatal_assert(columns <= (int)_countof(cells));
         for(int c = 0; c < columns; c++)

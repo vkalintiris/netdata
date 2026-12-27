@@ -11,7 +11,9 @@ void sanity_check(void) {
 #include "sqlite_aclk_node.h"
 #include "aclk/aclk_query_queue.h"
 #include "aclk/aclk_query.h"
+#include "aclk/aclk_tx_msgs.h"
 #include "health/health-trace.h"
+#include "netdata-health-engine.h"
 
 static void create_node_instance_result_job(const char *machine_guid, const char *node_id)
 {
@@ -345,6 +347,17 @@ static void async_cb(uv_async_t *handle __maybe_unused)
 
 #define TIMER_PERIOD_MS (1000)
 
+static void aclk_take_alert_message(const aclk_query_t *query)
+{
+    netdata_health_bytes_t message = {
+        .data = (const uint8_t *)query->data.bin_payload.payload, .len = query->data.bin_payload.size};
+
+    if (!netdata_health_cloud_asks(message)) {
+        netdata_log_error("Error parsing SendAlarmConfiguration");
+        netdata_log_error("Error processing message of type 'SendAlarmConfiguration'");
+    }
+}
+
 static void aclk_run_query(struct aclk_sync_config_s *config, aclk_query_t *query)
 {
     if (query->type == UNKNOWN || query->type >= ACLK_QUERY_TYPE_COUNT) {
@@ -393,6 +406,11 @@ static void aclk_run_query(struct aclk_sync_config_s *config, aclk_query_t *quer
             aclk_alert_version_check(query->data.node_id, query->claim_id, query->version);
             ok_to_send = false;
             break;
+        case ALERT_MESSAGE:
+            worker_is_busy(UV_EVENT_ALERT_MESSAGE);
+            aclk_take_alert_message(query);
+            ok_to_send = false;
+            break;
         case CREATE_NODE_INSTANCE:
             worker_is_busy(UV_EVENT_CREATE_NODE_INSTANCE);
             create_node_instance_result_job(query->machine_guid, query->data.node_id);
@@ -400,9 +418,6 @@ static void aclk_run_query(struct aclk_sync_config_s *config, aclk_query_t *quer
             break;
 
 // Outgoing: agent -> cloud
-        case ALARM_PROVIDE_CFG:
-            worker_is_busy(UV_EVENT_ALARM_PROVIDE_CFG);
-            break;
         case ALARM_SNAPSHOT:
             worker_is_busy(UV_EVENT_ALARM_SNAPSHOT);
             break;
@@ -721,7 +736,6 @@ static void aclk_synchronization_event_loop(void *arg)
 
     worker_register_job_name(ACLK_DATABASE_NOOP,                "noop");
     worker_register_job_name(ACLK_DATABASE_NODE_STATE,          "node state");
-    worker_register_job_name(ACLK_DATABASE_PUSH_ALERT_CONFIG,   "alert conf push");
     worker_register_job_name(ACLK_QUERY_BATCH_EXECUTE,          "aclk batch execute");
     worker_register_job_name(ACLK_QUERY_BATCH_ADD,              "aclk batch add");
     worker_register_job_name(ACLK_MQTT_WSS_CLIENT_SET,          "config mqtt client");
@@ -885,9 +899,6 @@ static void aclk_synchronization_event_loop(void *arg)
                         freez(cmd.param[0]);
                         return_worker(&config->worker_pool, worker);
                     }
-                    break;
-                case ACLK_DATABASE_PUSH_ALERT_CONFIG:
-                    aclk_push_alert_config_event(cmd.param[0], cmd.param[1]);
                     break;
                 case ACLK_MQTT_WSS_CLIENT_SET:
                     config->client = (mqtt_wss_client)cmd.param[0];
@@ -1085,11 +1096,6 @@ static void aclk_synchronization_event_loop(void *arg)
                 case ACLK_QUERY_BATCH_ADD:
                     if (cmd.param[0])
                         aclk_query_free((aclk_query_t *)cmd.param[0]);
-                    break;
-
-                case ACLK_DATABASE_PUSH_ALERT_CONFIG:
-                    freez(cmd.param[0]);
-                    freez(cmd.param[1]);
                     break;
 
                 case ACLK_DATABASE_NODE_UNREGISTER:
@@ -1466,28 +1472,23 @@ void aclk_synchronization_shutdown(void)
 }
 
 // Public
-void aclk_push_alert_config(const char *node_id, const char *config_hash)
+void aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, const char *msg_name)
 {
-    if (unlikely(!node_id || !config_hash))
-        return;
+    mqtt_wss_client client = __atomic_load_n(&aclk_sync_config.client, __ATOMIC_RELAXED);
 
-    char *node_id_dup = strdupz(node_id);
-    char *config_hash_dup = strdupz(config_hash);
-
+    bool can_send = client != NULL;
 #ifdef NETDATA_HEALTH_TRACE
-    if (health_trace_enabled) {
-        // there is no event loop
-        aclk_push_alert_config_event(node_id_dup, config_hash_dup);
-        return;
-    }
+    // the test takes the message
+    can_send = can_send || health_trace_enabled;
 #endif
 
-    bool queued = queue_aclk_sync_cmd(ACLK_DATABASE_PUSH_ALERT_CONFIG, node_id_dup, config_hash_dup);
-    if (unlikely(!queued)) {
-        nd_log_daemon(NDLP_WARNING, "ACLK: Failed to queue alert config push for node %s (config hash %s)", node_id, config_hash);
-        freez(node_id_dup);
-        freez(config_hash_dup);
+    if (unlikely(!can_send)) {
+        nd_log_daemon(NDLP_ERR, "No client to send message %s", msg_name);
+        freez(msg);
+        return;
     }
+
+    (void)aclk_send_bin_message_subtopic_pid(client, msg, msg_len, topic, msg_name, NULL);
 }
 
 // Whether the caller is running on the ACLK sync event loop. That thread has one hard constraint the

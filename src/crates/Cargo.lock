@@ -2399,6 +2399,7 @@ version = "0.1.0"
 dependencies = [
  "c-header",
  "netdata-health-engine",
+ "prost",
  "uuid",
 ]
 
@@ -2407,6 +2408,7 @@ name = "netdata-health-engine"
 version = "0.1.0"
 dependencies = [
  "indexmap",
+ "prost",
  "serde_json",
  "twox-hash",
 ]

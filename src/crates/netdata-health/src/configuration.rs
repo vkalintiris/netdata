@@ -12,7 +12,7 @@ use netdata_health_engine::rule::Repeat;
 
 use crate::entry::{lock, log, set_rules, set_rules_of};
 use crate::interface::{self as c, Bytes, Command};
-use crate::{round, settings};
+use crate::{cloud, round, settings};
 
 #[derive(Default)]
 struct State {
@@ -343,8 +343,7 @@ fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<
         let rule = identify(rule, Author::Dashboard, Vec::new());
         // at a start Cloud asks for those that it does not know
         if !lock(&STATE).is_loading {
-            // SAFETY: the hash is valid for the call.
-            unsafe { c::nd_health_tell_cloud(&rule.hash) };
+            cloud::tell_of(&rule.hash);
         }
         rules.push(rule);
     }

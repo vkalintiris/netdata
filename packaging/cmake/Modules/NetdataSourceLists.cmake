@@ -902,8 +902,6 @@ set(ACLK_FILES
         src/aclk/schema-wrappers/node_creation.h
         src/aclk/schema-wrappers/alarm_stream.cc
         src/aclk/schema-wrappers/alarm_stream.h
-        src/aclk/schema-wrappers/alarm_config.cc
-        src/aclk/schema-wrappers/alarm_config.h
         src/aclk/schema-wrappers/node_info.cc
         src/aclk/schema-wrappers/node_info.h
         src/aclk/schema-wrappers/node_manifest.cc

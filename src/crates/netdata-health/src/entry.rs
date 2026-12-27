@@ -101,7 +101,7 @@ pub(crate) fn is_running() -> bool {
 pub(crate) fn log(severity: c::Severity, parts: &[&[u8]]) {
     let text = parts.concat();
     // SAFETY: the text is valid for the call.
-    unsafe { c::nd_health_log(severity, c::Bytes::of(&text)) }
+    unsafe { c::nd_health_log(c::Journal::Daemon, severity, c::Bytes::of(&text)) }
 }
 
 /// Replaces the rules of all hosts. The alerts that exist stay: they are made anew after this, see `round`. `allowed` are the names that `netdata.conf` allows.

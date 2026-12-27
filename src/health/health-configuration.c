@@ -8,7 +8,6 @@
 #include "health_internals.h"
 #include "health-trace.h"
 #include "health-configuration.h"
-#include "database/sqlite/sqlite_aclk_alert.h"
 #include "database/sqlite/sqlite_health.h"
 
 #define DYNCFG_ALERTS "health:alert:prototype"
@@ -23,14 +22,15 @@ static STRING *string_of(netdata_health_bytes_t text) {
     return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
 }
 
-void nd_health_log(netdata_health_severity_t severity, netdata_health_bytes_t text) {
+void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t severity, netdata_health_bytes_t text) {
     static const ND_LOG_FIELD_PRIORITY priorities[] = {
         [NETDATA_HEALTH_SEVERITY_DEBUG] = NDLP_DEBUG,
         [NETDATA_HEALTH_SEVERITY_INFO] = NDLP_INFO,
         [NETDATA_HEALTH_SEVERITY_WARNING] = NDLP_WARNING,
         [NETDATA_HEALTH_SEVERITY_ERROR] = NDLP_ERR,
     };
-    nd_log(NDLS_DAEMON, priorities[severity], "%.*s", (int)text.len, (const char *)text.data);
+    nd_log(journal == NETDATA_HEALTH_JOURNAL_ACCESS ? NDLS_ACCESS : NDLS_DAEMON, priorities[severity],
+           "%.*s", (int)text.len, (const char *)text.data);
 }
 
 // ----------------------------------------------------------------------------
@@ -113,17 +113,6 @@ void nd_health_config_free(RRD_ALERT_CONFIG *ac) {
 
 void nd_health_store(const netdata_health_definition_t *definition) {
     sql_alert_store_config(definition);
-}
-
-void nd_health_tell_cloud(const uint8_t (*hash)[16]) {
-    nd_uuid_t hash_id;
-    memcpy(hash_id, *hash, sizeof(hash_id));
-    if(alert_hash_has_transitioned(&hash_id))
-        return;
-
-    char text[UUID_STR_LEN];
-    uuid_unparse_lower(hash_id, text);
-    aclk_send_alert_configuration(text);
 }
 
 struct metadata_visit {

@@ -26,7 +26,7 @@
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::life::Changes;
 use crate::log::NodeLog;
-use crate::{configuration, entry, log, messages, round, settings, shown, silencers};
+use crate::{cloud, configuration, entry, log, messages, round, settings, shown, silencers};
 use netdata_health_engine::message::edit_command;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{c_char, c_void};
@@ -238,6 +238,15 @@ pub enum Command {
     Restart,
 }
 
+/// Which log of the Agent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Journal {
+    Daemon,
+    /// Of who asks: the dashboard, Netdata Cloud.
+    Access,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub enum Severity {
@@ -336,6 +345,10 @@ pub struct Cell {
     /// Also bytes.
     pub text: Bytes,
 }
+
+/// No answer of the database has more.
+#[expect(dead_code, reason = "C has the array")]
+pub const MOST_COLUMNS: usize = 40;
 
 /// Statements that are kept have numbers from 1 to below this.
 pub const MOST_KEPT_STATEMENTS: usize = 8;
@@ -511,6 +524,17 @@ pub struct Sender {
 /// Takes a sender. `context` is what the caller of the function gave with it.
 pub type SenderVisitor = unsafe extern "C" fn(context: *mut c_void, sender: *const Sender);
 
+/// A node as Cloud knows it. The texts are valid for the call of the visitor.
+#[repr(C)]
+pub struct CloudNode {
+    /// The id that it has there.
+    pub id: Bytes,
+    pub name: Bytes,
+}
+
+/// Takes a node. `context` is what the caller of the function gave with it.
+pub type CloudNodeVisitor = unsafe extern "C" fn(context: *mut c_void, node: *const CloudNode);
+
 /// A message, for the trace of a test.
 #[cfg(feature = "agent-tests")]
 #[repr(C)]
@@ -628,7 +652,7 @@ pub struct Walk {
 }
 
 unsafe extern "C" {
-    pub fn nd_health_log(severity: Severity, text: Bytes);
+    pub fn nd_health_log(journal: Journal, severity: Severity, text: Bytes);
 
     /// Makes what C needs of a rule.
     pub fn nd_health_config_new(definition: *const Definition) -> *mut RRD_ALERT_CONFIG;
@@ -638,9 +662,6 @@ unsafe extern "C" {
 
     /// Stores a rule in the database, under its hash.
     pub fn nd_health_store(definition: *const Definition);
-
-    /// Sends a rule that is stored to Cloud, unless an alert of it was raised before: then Cloud has it.
-    pub fn nd_health_tell_cloud(hash: *const [u8; 16]);
 
     /// Adds an alert to the configuration page. If somebody has changed it there, this calls `netdata_health_configure` with
     /// the change.
@@ -726,6 +747,18 @@ unsafe extern "C" {
 
     /// Whether a snapshot is about to be made: until then the alerts stand still.
     pub fn nd_health_waits_for_snapshot(host: *mut RRDHOST) -> bool;
+
+    /// Visits the Agent itself as Cloud knows it, once, or not at all if Cloud does not know it.
+    pub fn nd_health_cloud_agent(visit: CloudNodeVisitor, context: *mut c_void);
+
+    /// Copies a `ProvideAlarmConfiguration` and sends it. It is lost without a connection, and the log says so.
+    pub fn nd_health_send_to_cloud(message: Bytes);
+
+    /// Copies a `SendAlarmConfiguration` and gives it to `netdata_health_cloud_asks` on another thread, as if Cloud had sent it.
+    pub fn nd_health_ask_later(message: Bytes);
+
+    /// Visits the names of the options of a lookup, once.
+    pub fn nd_health_lookup_options(options: i32, visit: TextVisitor, context: *mut c_void);
 
     /// The metadata thread calls `netdata_health_save_waiting` as soon as it can.
     pub fn nd_health_save_soon();
@@ -954,6 +987,17 @@ pub extern "C" fn netdata_health_run() {
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_unload() {
     configuration::unload();
+}
+
+/// Does what a `SendAlarmConfiguration` asks for. Returns false if it cannot be read. The caller holds no lock and may wait for the
+/// database.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_cloud_asks(message: Bytes) -> bool {
+    // SAFETY: the caller follows the rules above.
+    cloud::take(unsafe { message.get() })
 }
 
 /// Does what the configuration page asks for. `alert` is empty for the place where people add alerts: then `added` is the name

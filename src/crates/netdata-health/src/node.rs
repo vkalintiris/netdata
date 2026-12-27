@@ -214,7 +214,7 @@ unsafe extern "C" fn add_label(context: *mut c_void, name: c::Bytes, value: c::B
 }
 
 /// Copies a text to the `Vec<u8>` that `context` points to.
-unsafe extern "C" fn copy_text(context: *mut c_void, text: c::Bytes) {
+pub(crate) unsafe extern "C" fn copy_text(context: *mut c_void, text: c::Bytes) {
     // SAFETY: the caller of the function gave the vector and does not use it meanwhile; the text is valid for this call.
     unsafe { *context.cast::<Vec<u8>>() = text.get().to_vec() };
 }
