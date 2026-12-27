@@ -85,7 +85,6 @@ TEXTS = {
     "single quotes": "{'all':true,'type':'SILENCE'}",
     "comma at the end": '{"all":true,"type":"SILENCE",}',
     "with a mark": '\ufeff{"all":true,"type":"SILENCE"}',
-    "9999 bytes": '{"all":true,"type":"SILENCE"}'.ljust(9999),
     "10000 bytes": '{"all":true,"type":"SILENCE"}'.ljust(10000),
     "deep": '{"type":"SILENCE","silencers":' + "[" * 40 + '{"alarm":"one"}' + "]" * 40 + "}",
 }
@@ -147,6 +146,20 @@ def test_who_may(pytestconfig, tmp_path):
     assert [one["code"] for one in answers] == [200, 403, 403, 403, 200]
     assert [one["answer"] for one in answers[1:4]] == ["Auth Error\n"] * 3
     assert json.loads(answers[4]["answer"])["silencers"] == [{"alarm": "one"}]
+
+
+def test_many(pytestconfig, tmp_path):
+    """Whatever Netdata saves, it reads again: long lists too, and each time in the same order."""
+    if not (agent := pytestconfig.getoption("--agent")):
+        pytest.skip("needs --agent")
+    names = [f"alert{n}" for n in range(300)]
+    lists = []
+    for run, queries in enumerate([[manage(f"cmd=SILENCE&alarm={name}") for name in names], [], [], [manage("alarm=last")]]):
+        trace = outside.play(Path(agent).resolve(), tmp_path, [{"do": "start", "restart": run > 0, "at": 1_700_000_000 + 1000 * run}, *queries, LIST], {})
+        lists.append([one["alarm"] for one in json.loads(json.loads([line for line in open(trace) if line.startswith('{"r":"get",')][-1])["answer"])["silencers"]])
+    assert (tmp_path / FILE).stat().st_size > 10_000
+    assert sorted(lists[0]) == sorted(names)
+    assert lists[1:] == [lists[0], lists[0], ["last", *lists[0]]]
 
 
 def random_queries(draw):

@@ -9,8 +9,8 @@ use netdata_health_engine::silencers::{Answer, Silencers};
 use crate::entry::{lock, log};
 use crate::interface::Severity;
 
-/// A longer file is not read.
-const LONGEST_FILE: usize = 9999;
+/// A longer file is not read: it is none that Netdata wrote.
+const LONGEST_FILE: usize = 64 << 20;
 
 #[derive(Default)]
 struct State {
@@ -18,6 +18,9 @@ struct State {
     silencers: Arc<Silencers>,
     file: Vec<u8>,
 }
+
+/// Held from a change until it is saved, so that the file always has the last one.
+static SAVING: Mutex<()> = Mutex::new(());
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
@@ -64,6 +67,7 @@ pub(crate) fn load() {
 
 /// Does what a query of the API asks for, and saves it.
 pub(crate) fn run(query: &[u8]) -> Answer {
+    let _saving = lock(&SAVING);
     let (answer, file, text) = {
         let mut state = lock(&STATE);
         let answer = Arc::make_mut(&mut state.silencers).run(query);

@@ -59,7 +59,7 @@ fn files_that_people_wrote() {
     );
     assert_eq!(
         written(&silencers),
-        "{\n    \"all\":true,\n    \"type\":\"DISABLE\",\n    \"silencers\":[{\n        },{\n            \"alarm\":\"a\"\n        }]\n}\n"
+        "{\n    \"all\":true,\n    \"type\":\"DISABLE\",\n    \"silencers\":[{\n            \"alarm\":\"a\"\n        },{\n        }]\n}\n"
     );
     assert!(Silencers::from_json(br#"{"all":true"#).is_none());
     assert_eq!(read("[true]").kind, Silence::None);

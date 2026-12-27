@@ -124,8 +124,6 @@ impl Silencers {
         }
         let mut silencers = Self::default();
         silencers.read_object(&value);
-        // each one that is read comes before those that are there
-        silencers.selectors.reverse();
         Some(silencers)
     }
 
