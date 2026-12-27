@@ -244,6 +244,14 @@ void destroy_aclk_config(RRDHOST *host);
 // teardown may hold while blocked on that loop - see the definition
 bool aclk_sync_on_event_loop_thread(void);
 void aclk_synchronization_init(void);
+
+// the children and virtual nodes that the tables know
+struct archived_hosts {
+    int vnodes;
+    int normal;
+};
+
+struct archived_hosts aclk_load_archived_hosts(void);
 void aclk_synchronization_shutdown(void);
 void aclk_push_alert_config(const char *node_id, const char *config_hash);
 void schedule_node_state_update(RRDHOST *host, uint64_t delay);

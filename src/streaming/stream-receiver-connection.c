@@ -179,7 +179,6 @@ static bool stream_receiver_send_first_response(struct receiver_state *rpt) {
             rpt->config.update_every,
             rpt->config.history,
             rpt->config.mode,
-            rpt->config.health.enabled != CONFIG_BOOLEAN_NO,
             rpt->config.send.enabled && rpt->config.send.parents && rpt->config.send.api_key,
             rpt->config.send.parents,
             rpt->config.send.api_key,

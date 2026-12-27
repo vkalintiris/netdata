@@ -1172,7 +1172,7 @@ NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
             "claim_id":null
         },{
             "hostname":"child",
-            "hops":0,
+            "hops":1,
             "reachable":true,
             "guid":"id1",
             "node_id":null,
@@ -2166,7 +2166,7 @@ NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
 == 15 /api/v3/nodes?options=minify 200 application/json no_cache=1
 {"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/node_instances?options=minify 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":10,"instances":5,"contexts":2},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":15,"metrics":8,"instances":4,"contexts":2},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":0,"type":"child","status":"online","since":1700000000,"age":15,"metrics":2,"instances":1,"contexts":1,"source":{"local":"[not connected]:0","remote":"[not connected]:0","capabilities":...}},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":10,"instances":5,"contexts":2},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":15,"metrics":8,"instances":4,"contexts":2},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":1,"type":"child","status":"online","since":1700000000,"age":15,"metrics":2,"instances":1,"contexts":1,"source":{"local":"[not connected]:0","remote":"[not connected]:0","capabilities":...}},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
 actors hostname {"codec": "values", "values": ["unittest", "child"]}
 actors health_status {"codec": "values", "values": ["online", "online"]}
@@ -2897,7 +2897,7 @@ NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
             "claim_id":null
         },{
             "hostname":"child",
-            "hops":0,
+            "hops":1,
             "reachable":true,
             "guid":"id1",
             "node_id":null,

@@ -130,6 +130,7 @@ static struct {
     bool has_metasync;              // the metadata thread runs
     bool decides_scans;             // it saves only when a step says so
     bool cloud_online;
+    bool holds_push;                // the push to Cloud does not come, as when it is busy with other nodes
     struct {
         const char *what;           // what happens at a message to Cloud: "refuse", "offline" or "crash"; NULL when nothing is to happen
         int64_t after;              // so many messages are taken before
@@ -1097,17 +1098,24 @@ static void play_node(struct json_object *step) {
     struct rrdhost_system_info *info = rrdhost_system_info_create();
     RRDHOST *host = rrdhost_find_or_create(
         name, name, guid, "linux", "UTC", "UTC", 0, "netdata", "v1", 1, default_rrd_history_entries, RRD_DB_MODE_RAM,
-        true, false, NULL, NULL, NULL, false, 0, 0, info, false);
+        false, NULL, NULL, NULL, false, 0, 0, info, false);
     rrdhost_system_info_free(info);
     if(!host)
         scenario_fatal("cannot make node '%s'", name);
 
     object_state_activate_if_not_activated(&host->state_id);
+    netdata_health_switch_host(host->health_engine, true);
     rrdhost_flag_set(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
 
     trace.node[trace.nodes++] = (struct trace_node){ .host = host, .name = strdupz(name) };
     rrdhost_pin_release(host);
     play_host_labels(step);
+}
+
+static void end_connection(struct trace_node *tn) {
+    rrdhost_clear_receiver(tn->receiver, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP);
+    freez(tn->receiver);
+    tn->receiver = NULL;
 }
 
 // A child connects, for the first time or again: what its receiver does before the first line, with what stream.conf says about it.
@@ -1118,8 +1126,10 @@ static void play_connect(struct json_object *step) {
         node++;
     if(node == _countof(trace.node))
         scenario_fatal("too many nodes");
-    if(trace.node[node].receiver)
-        scenario_fatal("'%s' is connected", name);
+    struct trace_node *tn = &trace.node[node];
+    bool takes_over = member_int(step, "takes_over", 0), is_refused = member_int(step, "refused", 0);
+    if(!!tn->receiver != takes_over)
+        scenario_fatal("'%s' is %s", name, takes_over ? "not connected" : "connected");
 
     char guid[UUID_STR_LEN];
     snprintfz(guid, sizeof(guid), "00000000-0000-4000-8000-%012zu", node);
@@ -1131,20 +1141,32 @@ static void play_connect(struct json_object *step) {
     stream_conf_receiver_config(rpt, &rpt->config, "health-trace", guid);
 
     struct rrdhost_system_info *info = rrdhost_system_info_create();
+    rrdhost_system_info_hops_set(info, 1);
     RRDHOST *host = rrdhost_find_or_create(
         name, name, guid, "linux", "UTC", "UTC", 0, "netdata", "v1", 1, rpt->config.history, RRD_DB_MODE_RAM,
-        rpt->config.health.enabled != CONFIG_BOOLEAN_NO, false, NULL, NULL, NULL, false, 0, 0, info, false);
+        false, NULL, NULL, NULL, false, 0, 0, info, false);
     rrdhost_system_info_free(info);
-    if(!host || rrdhost_set_receiver(host, rpt) != RRDHOST_SET_RECEIVER_OK)
+    if(!host)
         scenario_fatal("'%s' cannot connect", name);
+    if(takes_over)
+        end_connection(tn);
+    if(is_refused)
+        rrdhost_flag_set(host, RRDHOST_FLAG_OBSOLETE_ALL_IN_PROGRESS);
+    if(rrdhost_set_receiver(host, rpt) != (is_refused ? RRDHOST_SET_RECEIVER_CLEANUP_BUSY : RRDHOST_SET_RECEIVER_OK))
+        scenario_fatal("'%s' cannot connect", name);
+    rrdhost_flag_clear(host, RRDHOST_FLAG_OBSOLETE_ALL_IN_PROGRESS);
     rrdhost_pin_release(host);
+    if(is_refused) {
+        freez(rpt);
+        return;
+    }
 
     if(node == trace.nodes) {
         trace.nodes++;
-        trace.node[node].name = strdupz(name);
+        tn->name = strdupz(name);
     }
-    trace.node[node].host = host;
-    trace.node[node].receiver = rpt;
+    tn->host = host;
+    tn->receiver = rpt;
     play_host_labels(step);
 }
 
@@ -1155,9 +1177,7 @@ static void play_disconnect(struct json_object *step) {
         struct trace_node *tn = &trace.node[find_node(name)];
         if(!tn->receiver)
             scenario_fatal("'%s' is not connected", name);
-        rrdhost_clear_receiver(tn->receiver, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP);
-        freez(tn->receiver);
-        tn->receiver = NULL;
+        end_connection(tn);
     }
     else
         health_rust_disconnected(localhost);
@@ -1514,7 +1534,7 @@ int health_trace_to_cloud(const char *name, char *message, size_t size) {
 }
 
 static void push_to_cloud(void) {
-    if(health_trace_is_cloud_online() && !trace.has_threads)
+    if(health_trace_is_cloud_online() && !trace.has_threads && !trace.holds_push)
         aclk_push_alert_events_for_all_hosts();
 }
 
@@ -1674,6 +1694,8 @@ static void play_cloud(struct json_object *step) {
         write_state();
     else if(strcmp(what, "late") == 0)
         write_late();
+    else if(strcmp(what, "hold") == 0)
+        trace.holds_push = member_int(step, "on", 1);
     else if(strcmp(what, "threads") == 0)
         run_threads(member_int(step, "on", 1));
 
@@ -2022,6 +2044,9 @@ static void play_step(struct json_object *step) {
 
     else if(strcmp(what, "archive") == 0)
         play_archive(step);
+
+    else if(strcmp(what, "load_nodes") == 0)
+        aclk_load_archived_hosts();
 
     else if(strcmp(what, "timezone") == 0)
         play_timezone(step);

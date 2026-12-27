@@ -392,6 +392,22 @@ def tables_that_fail(root, seen):
     return [steps], [ONE], expect
 
 
+def slow_push(root, seen):
+    """A snapshot is due, and the push that sends it does not come: the node waits, so that the snapshot is of one moment. Without Cloud it goes on."""
+    steps = [chart(), *KNOWN, values(30, a=WELL),
+             do("hold"), do("snapshot"), values(3, a=WELL), values(20, a=CRITICAL), STATE, do("hold", on=0), values(15, a=CRITICAL), VERSION, STATE,
+             do("hold"), do("snapshot"), values(3, a=CRITICAL), values(20, a=WELL), do("offline"), values(15, a=WELL),
+             do("hold", on=0), do("online"), values(20, a=WELL), VERSION, STATE]
+
+    def expect():
+        levels = [(r["to"], r["when"] - START) for r in scenario.records(root / "trace.jsonl", "entry")][4:]
+        assert levels == [("CRITICAL", 62), ("CLEAR", 100)], levels
+        assert [node[1]["alert-snapshot-count"] for node, in seen.states_said] == [0, 1, 2]
+        assert {status for *_, status in seen.states()} == {"CLEAR"}
+
+    return [steps], [ONE], expect
+
+
 def archived(root, seen):
     """A node is archived while its events wait: nothing is sent of it, and they count as sent. It comes back in the same connection."""
     stream_conf(root)
@@ -496,7 +512,7 @@ def crash_after_a_definition(root, seen):
 # --- all cases ---
 
 CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
-         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, archived, odd_events, odd_definitions]
+         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, slow_push, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
 

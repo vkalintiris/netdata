@@ -496,7 +496,6 @@ RRDHOST *rrdhost_create(
         int update_every,
         long entries,
         RRD_DB_MODE memory_mode,
-        bool health,
         bool stream,
         STRING *parents,
         STRING *api_key,
@@ -579,8 +578,10 @@ RRDHOST *rrdhost_create(
     else
         error_report("Host machine GUID %s is not valid", host->machine_guid);
 
+    // a child gets its alerts when its connection is attached, and a virtual node when its collector claims it
     health_rust_open(host);
-    netdata_health_switch_host(host->health_engine, memory_mode != RRD_DB_MODE_NONE && health);
+    if(is_localhost)
+        netdata_health_switch_host(host->health_engine, memory_mode != RRD_DB_MODE_NONE && netdata_health_is_on());
 
     if (host->rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
 #ifdef ENABLE_DBENGINE
@@ -695,7 +696,6 @@ RRDHOST *rrdhost_create(
            ", history entries %d"
            ", streaming %s"
            " (to '%s' with api key '%s')"
-           ", health %s"
            ", cache_dir '%s'"
            ", alarms default handler '%s'"
            ", alarms default recipient '%s'"
@@ -713,7 +713,6 @@ RRDHOST *rrdhost_create(
         rrdhost_has_stream_sender_enabled(host)?"enabled":"disabled"
          , string2str(host->stream.snd.destination)
          , string2str(host->stream.snd.api_key)
-         , health_is_on(host)?"enabled":"disabled"
          , host->cache_dir
          , health_script_of(host)
          , health_recipient_of(host)
@@ -745,7 +744,6 @@ static void rrdhost_update(RRDHOST *host
                            , int update_every
                            , long history
                            , RRD_DB_MODE mode
-                           , bool health
                            , bool stream
                            , STRING *parents
                            , STRING *api_key
@@ -765,8 +763,6 @@ static void rrdhost_update(RRDHOST *host
     if(!prog_version || !*prog_version) prog_version = "unknown";
 
     spinlock_lock(&host->rrdhost_update_lock);
-
-    netdata_health_switch_host(host->health_engine, mode != RRD_DB_MODE_NONE && health);
 
     rrdhost_system_info_swap(host->system_info, system_info);
     rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_CLAIMID | RRDHOST_FLAG_METADATA_UPDATE);
@@ -894,7 +890,6 @@ RRDHOST *rrdhost_find_or_create(
     , long history
     ,
     RRD_DB_MODE mode
-    , bool health
     , bool stream
     , STRING *parents
     , STRING *api_key
@@ -960,7 +955,6 @@ RRDHOST *rrdhost_find_or_create(
                 , update_every
                 , history
                 , mode
-                , health
                 , stream
                 , parents
                 , api_key
@@ -990,7 +984,6 @@ RRDHOST *rrdhost_find_or_create(
                 , update_every
                 , history
                 , mode
-                , health
                 , stream
                 , parents
                 , api_key

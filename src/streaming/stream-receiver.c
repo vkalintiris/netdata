@@ -1441,6 +1441,11 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
 
         netdata_health_connected(host->health_engine, rpt->config.health.history);
 
+        // not before: an earlier connection that ends now switches it off, and one that is refused must not switch it on
+        netdata_health_switch_host(
+            host->health_engine,
+            host->rrd_memory_mode != RRD_DB_MODE_NONE && rpt->config.health.enabled != CONFIG_BOOLEAN_NO);
+
 //         this is a test
 //        if(rpt->hops <= host->sender->hops)
 //            stream_sender_thread_stop(host, "HOPS MISMATCH", false);
@@ -1532,7 +1537,6 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
             __atomic_store_n(&rpt->exit.shutdown, false, __ATOMIC_RELEASE);
             host->stream.rcv.status.last_connected = 0;
             host->stream.rcv.status.last_disconnected = now_realtime_sec();
-            netdata_health_switch_host(host->health_engine, false);
 
             rrdhost_flag_set(host, RRDHOST_FLAG_ORPHAN);
             __atomic_store_n(&host->stream.snd.commit.receiver_tid, 0, __ATOMIC_RELAXED);

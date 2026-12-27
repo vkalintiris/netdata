@@ -1,0 +1,1040 @@
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":0,"alerts_soft_hash":0},"summary":{"nodes":[],"contexts":[],"instances":[],"dimensions":[],"labels":[],"alerts":[]},"totals":{},"functions":...,"result":{"labels":["time"],"point":{"value":0,"arp":1,"pa":2},"data":[]},"db":{"tiers":1,"update_every":0,"first_entry":0,"last_entry":0,"dimensions":{"ids":[]},"per_tier":[{"tier":0,"queries":0,"points":0,"update_every":1,"first_entry":0,"last_entry":0}]},"view":{"update_every":5,"after":1699999995,"before":1699999999,"dimensions":{"grouped_by":["dimension"],"ids":[],"names":[]},"min":null,"max":null},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"initializing","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"initializing","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        }
+    }
+}
+== 5 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000005},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000005},{"ni":1,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id6","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000005},{"ni":1,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id7","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000005}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":12,"alerts_soft_hash":16},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":4},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"id":"test.a","ni":1,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":2},{"nm":"two","wr":2}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000004,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000005,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":16,"update_every":1,"first_entry":1700000001,"last_entry":1700000005}]},"view":{"title":"title","update_every":5,"after":1700000000,"before":1700000004,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /host/child/api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000007,
+    "status":true,
+    "now":1700000005,
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000005,
+            "next_update":1700000006,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"two",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000005,
+            "next_update":1700000006,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 5 /host/child/api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000007,
+    "status":true,
+    "now":1700000005,
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000005,
+            "next_update":1700000006,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"two",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000005,
+            "next_update":1700000006,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 5 /host/child/api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        }
+    }
+}
+== 5 /host/child/api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        }
+    }
+}
+== 5 /host/child/api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_TWO_VALUE="10"      # %
+NETDATA_ALARM_TEST_A_TWO_STATUS="WARNING"
+== 5 /host/child/api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":2,
+        "critical":0
+    },
+    ...
+== 5 /host/child/api/v1/alarm_count? 200 application/json no_cache=1
+[2]
+== 5 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000005,
+            "status":"WARNING"
+        }
+    }
+}
+== 5 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000005},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000005}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":14,"alerts_soft_hash":18},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"id":"test.a","ni":1,"con":50,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","wr":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000004,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000005,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":16,"update_every":1,"first_entry":1700000001,"last_entry":1700000005}]},"view":{"title":"title","update_every":5,"after":1700000000,"before":1700000004,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"initializing","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 10 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000010,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000010,
+            "status":"WARNING"
+        }
+    }
+}
+== 10 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000010},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000010},{"ni":1,"gi":1700000006,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id8","tr_v":10,"tr_t":1700000006,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000010},{"ni":1,"gi":1700000006,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id9","tr_v":10,"tr_t":1700000006,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000010}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 10 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":16,"alerts_soft_hash":22},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":4},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"id":"test.a","ni":1,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":2},{"nm":"two","wr":2}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000009,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000010,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":20,"update_every":1,"first_entry":1700000001,"last_entry":1700000010}]},"view":{"title":"title","update_every":5,"after":1700000005,"before":1700000009,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 10 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 10 /host/child/api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000013,
+    "status":true,
+    "now":1700000010,
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000006,
+            "last_updated":1700000010,
+            "next_update":1700000011,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000006,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"two",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000006,
+            "last_updated":1700000010,
+            "next_update":1700000011,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000006,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 10 /host/child/api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000013,
+    "status":true,
+    "now":1700000010,
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000006,
+            "last_updated":1700000010,
+            "next_update":1700000011,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000006,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"two",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000006,
+            "last_updated":1700000010,
+            "next_update":1700000011,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000006,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 10 /host/child/api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "value":10,
+            "last_updated":1700000010,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "value":10,
+            "last_updated":1700000010,
+            "status":"WARNING"
+        }
+    }
+}
+== 10 /host/child/api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "value":10,
+            "last_updated":1700000010,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "value":10,
+            "last_updated":1700000010,
+            "status":"WARNING"
+        }
+    }
+}
+== 10 /host/child/api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_TWO_VALUE="10"      # %
+NETDATA_ALARM_TEST_A_TWO_STATUS="WARNING"
+== 10 /host/child/api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":2,
+        "critical":0
+    },
+    ...
+== 10 /host/child/api/v1/alarm_count? 200 application/json no_cache=1
+[2]
+== 13 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000013,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000013,
+            "status":"WARNING"
+        }
+    }
+}
+== 13 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000013},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000013}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 13 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":18,"alerts_soft_hash":24},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":62.5}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":37.5}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":62.5,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":62.5}},{"id":"test.a","ni":1,"con":37.5,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":37.5}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","wr":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000012,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000013,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":20,"update_every":1,"first_entry":1700000001,"last_entry":1700000013}]},"view":{"title":"title","update_every":5,"after":1700000008,"before":1700000012,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 13 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"stale","health":{"status":"disabled"},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 16 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000016,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000016,
+            "status":"WARNING"
+        }
+    }
+}
+== 16 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000014,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id10","tr_v":10,"tr_t":1700000014,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000016},{"ni":0,"gi":1700000014,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id11","tr_v":10,"tr_t":1700000014,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000016}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 16 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":22,"alerts_soft_hash":30},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":""},"is":{"sl":1,"fl":1},"ds":{"sl":2,"fl":2}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":1,"fl":1},"ds":{"sl":4,"qr":2,"fl":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":100,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}},{"id":"test.a","ni":1,"ds":{"sl":2,"fl":2}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":1,"fl":1},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":1,"fl":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","wr":1}]},"totals":{"nodes":{"sl":2,"qr":1,"fl":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":1,"fl":1},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000015,[10,0,4],[100,0,4]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000016,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":2,"points":10,"update_every":1,"first_entry":1700000001,"last_entry":1700000016}]},"view":{"title":"title","update_every":5,"after":1700000011,"before":1700000015,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 16 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"stale","health":{"status":"disabled"},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 16 /host/child/api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000015,
+    "status":false,
+    "now":1700000016,
+    "alarms":{
+    }
+}
+== 16 /host/child/api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000015,
+    "status":false,
+    "now":1700000016,
+    "alarms":{
+    }
+}
+== 16 /host/child/api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+    }
+}
+== 16 /host/child/api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+    }
+}
+== 16 /host/child/api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+== 16 /host/child/api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":false,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":0,
+        "critical":0
+    },
+    ...
+== 16 /host/child/api/v1/alarm_count? 200 application/json no_cache=1
+[0]
+== 16 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000016,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000016,
+            "status":"WARNING"
+        }
+    }
+}
+== 16 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000014,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id10","tr_v":10,"tr_t":1700000014,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000016},{"ni":0,"gi":1700000014,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id11","tr_v":10,"tr_t":1700000014,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000016}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 16 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":22,"alerts_soft_hash":30},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":""},"is":{"sl":1,"fl":1},"ds":{"sl":2,"fl":2}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":1,"fl":1},"ds":{"sl":4,"qr":2,"fl":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":100,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}},{"id":"test.a","ni":1,"ds":{"sl":2,"fl":2}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":1,"fl":1},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":1,"fl":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","wr":1}]},"totals":{"nodes":{"sl":2,"qr":1,"fl":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":1,"fl":1},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000015,[10,0,4],[100,0,4]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000016,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":2,"points":10,"update_every":1,"first_entry":1700000001,"last_entry":1700000016}]},"view":{"title":"title","update_every":5,"after":1700000011,"before":1700000015,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 16 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"initializing","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 21 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000021,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000021,
+            "status":"WARNING"
+        }
+    }
+}
+== 21 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000014,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id10","tr_v":10,"tr_t":1700000014,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000021},{"ni":0,"gi":1700000014,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id11","tr_v":10,"tr_t":1700000014,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000021},{"ni":1,"gi":1700000017,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id12","tr_v":10,"tr_t":1700000017,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000021},{"ni":1,"gi":1700000017,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id13","tr_v":10,"tr_t":1700000017,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000021}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 21 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":24,"alerts_soft_hash":34},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":55.5555556}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":44.4444444}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":4},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":55.5555556,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":55.5555556}},{"id":"test.a","ni":1,"con":44.4444444,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":44.4444444}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":2},{"nm":"two","wr":2}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000020,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000021,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":20,"update_every":1,"first_entry":1700000001,"last_entry":1700000021}]},"view":{"title":"title","update_every":5,"after":1700000016,"before":1700000020,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 21 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 21 /host/child/api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000019,
+    "status":true,
+    "now":1700000021,
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000017,
+            "last_updated":1700000021,
+            "next_update":1700000022,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000017,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"two",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000017,
+            "last_updated":1700000021,
+            "next_update":1700000022,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000017,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 21 /host/child/api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":1001000019,
+    "status":true,
+    "now":1700000021,
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "config_hash_id":"id3",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000017,
+            "last_updated":1700000021,
+            "next_update":1700000022,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000017,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "config_hash_id":"id5",
+            "name":"two",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000017,
+            "last_updated":1700000021,
+            "next_update":1700000022,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000017,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 21 /host/child/api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "value":10,
+            "last_updated":1700000021,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "value":10,
+            "last_updated":1700000021,
+            "status":"WARNING"
+        }
+    }
+}
+== 21 /host/child/api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+        "test.a.one":{
+            "id":1001000000,
+            "value":10,
+            "last_updated":1700000021,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1001000001,
+            "value":10,
+            "last_updated":1700000021,
+            "status":"WARNING"
+        }
+    }
+}
+== 21 /host/child/api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_TWO_VALUE="10"      # %
+NETDATA_ALARM_TEST_A_TWO_STATUS="WARNING"
+== 21 /host/child/api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":2,
+        "critical":0
+    },
+    ...
+== 21 /host/child/api/v1/alarm_count? 200 application/json no_cache=1
+[2]

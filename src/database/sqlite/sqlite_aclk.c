@@ -98,11 +98,6 @@ static bool aclk_database_enq_cmd(cmd_data_t *cmd, bool wait_on_full)
     return added;
 }
 
-struct children {
-    int vnodes;
-    int normal;
-};
-
 // Column indices for SQL_FETCH_ALL_HOSTS — keep in lock-step with the SELECT list.
 enum {
     COL_FETCH_HOST_ID = 0,
@@ -202,7 +197,6 @@ static RRDHOST *load_archived_host_from_row(sqlite3_stmt *res)
         update_every,
         entries,
         default_rrd_memory_mode,
-        0,              // health
         0,              // rrdpush enabled
         NULL,           // destination
         NULL,           // api key
@@ -1296,10 +1290,10 @@ void create_aclk_config(RRDHOST *host, nd_uuid_t *host_uuid __maybe_unused, nd_u
 
 uv_sem_t ctx_sem;
 
-void aclk_synchronization_init(void)
+struct archived_hosts aclk_load_archived_hosts(void)
 {
     nd_log_daemon(NDLP_INFO, "Creating archived hosts");
-    struct children node_data = { 0, 0 };
+    struct archived_hosts node_data = { 0, 0 };
 
     sqlite3_stmt *res = NULL;
     if (PREPARE_STATEMENT(db_meta, SQL_FETCH_ALL_HOSTS, &res)) {
@@ -1332,6 +1326,13 @@ void aclk_synchronization_init(void)
         node_data.normal + node_data.vnodes,
         node_data.normal,
         node_data.vnodes);
+
+    return node_data;
+}
+
+void aclk_synchronization_init(void)
+{
+    struct archived_hosts node_data = aclk_load_archived_hosts();
 
     bool sem_init = true;
     uv_sem_init(&ctx_sem, 0);

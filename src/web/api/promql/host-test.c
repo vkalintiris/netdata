@@ -109,7 +109,7 @@ static int host_case(unsigned number, const char *table, const char *fragment, b
     errors += sqlite3_trace_v2(selected, SQLITE_TRACE_STMT | SQLITE_TRACE_ROW, load_trace, &check) != SQLITE_OK;
     RRDHOST *host = errors ? NULL : rrdhost_find_or_create("load-fixture", "load-fixture", guid,
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
-        false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
+        false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(host) {
         // The removal below needs a host that nobody holds.
         rrdhost_pin_release(host);
@@ -280,7 +280,7 @@ static int pending_metadata_case(bool reset_only) {
     int errors = uuid_parse(guid, uuid) != 0 || !seed_readers(uuid);
     RRDHOST *host = errors ? NULL : rrdhost_find_or_create("wait-fixture", "wait-fixture", guid,
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
-        false, false, NULL, NULL, NULL, false, 0, 0, NULL, true);
+        false, NULL, NULL, NULL, false, 0, 0, NULL, true);
     if(!host) return errors + 1;
     errors += __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_UNLOADED || host->rrdctx.contexts != NULL;
     rrd_rdlock();

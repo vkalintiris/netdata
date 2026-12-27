@@ -249,6 +249,16 @@ def nodes(root):
                     *SHORT]], rules, "[db]\n    cleanup orphan hosts after = 1m\n"
 
 
+def connections(root):
+    """A child connects while its earlier connection ends: it has alerts. One that is refused while the node is away: no reload gives it alerts."""
+    stream_conf(root)
+    of_child = [chart(node="child"), *SHORT, values(5, a=100, child__a=100), *SHORT, *alarms("child")]
+    steps = [chart(), connect(), *of_child, {**connect(), "takes_over": 1}, *of_child,
+             disconnect(), values(3, a=100), *SHORT, {**connect(), "refused": 1}, {"do": "reload"}, values(3, a=100), *SHORT, *alarms("child"),
+             connect(), *of_child]
+    return [steps], [ONE, TWO]
+
+
 def without_health(root):
     """A child whose alerts are off in stream.conf, beside the first node."""
     stream_conf(root, "    health enabled by default = no\n")
@@ -432,7 +442,7 @@ groups:
     return [steps], [ONE, TWO], "    postpone alarms during hibernation for = 0\n", {"a.yaml": text}
 
 
-CASES = [statuses, charts, held, nodes, without_health, all_off, rules, names, filters, same_name, same_number, told,
+CASES = [statuses, charts, held, nodes, connections, without_health, all_off, rules, names, filters, same_name, same_number, told,
          pytest.param(beside, marks=pytest.mark.rules)]
 
 

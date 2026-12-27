@@ -89,7 +89,7 @@ int promql_http_fixture_seed(void) {
     if(default_rrd_memory_mode == RRD_DB_MODE_DBENGINE && promql_host_readiness_fixture()) return 1;
     RRDHOST *child = rrdhost_find_or_create("promql-fixture-child", "promql-fixture-child", LIVE_CHILD_GUID,
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, default_rrd_memory_mode,
-        false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
+        false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(!child) return 1;
     int errors = seed_host(localhost, 5, 2) + seed_host(child, 7, 4);
     // Exercise retention before readiness instead of racing the background contexts worker.

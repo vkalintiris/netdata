@@ -97,7 +97,7 @@ static const nd_uuid_t archived_uuid = {0xca, 0x5e, [6] = 0x40, [8] = 0x80, [15]
 
 static bool make(void) {
     RRDHOST *host = rrdhost_find_or_create("cases", "cases", CASES_GUID, "linux", "UTC", "UTC", 0, "cases", "cases", 1,
-        default_rrd_history_entries, RRD_DB_MODE_RAM, false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
+        default_rrd_history_entries, RRD_DB_MODE_RAM, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(!host) return false;
     rrdhost_pin_release(host);
     rrdlabels_add(host->rrdlabels, "site", "lab", RRDLABEL_SRC_AUTO);

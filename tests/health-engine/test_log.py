@@ -6,6 +6,7 @@ With `metasync: steps` it writes only at the steps `metasync`, so each run is th
 too, so that `--update` cannot store a mistake.
 """
 
+import collections
 import itertools
 import random
 import re
@@ -321,6 +322,21 @@ def retention(root):
     return [steps], [ONE, TWO, reminded], expect, "[health]\n    health log retention = 1d\n"
 
 
+def absent(root):
+    """After a start nobody knows how long the history of a child is kept before it connects. It is not cleaned as that of the Agent."""
+    stream_conf(root, "    health log retention = 3d\n")
+    first = [STEPS, chart(), connect(), chart(node="child"), *(step for n in (10, 100, 10, 1000, 10) for step in (values(PART, a=n, child__a=n), SAVE))]
+    second = [STEPS, {"do": "load_nodes"}, chart(), values(PART, a=10), SAVE, pause(2000), SAVE]
+
+    def expect(seen):
+        old = collections.Counter(row["host_id"] for row in seen.rows if row["when_key"] < seen.start)
+        agent = {row["host_id"] for row in seen.rows if row["when_key"] >= seen.start}
+        assert len(agent) == 1 and not old.keys() & agent, "the old history of the Agent is still there"
+        assert len(old) == 1 and min(old.values()) >= 10, f"the history of the child is gone: {old}"
+
+    return [first, second], [ONE, TWO], expect, "[health]\n    health log retention = 1d\n"
+
+
 def sent_long_ago(root):
     """What the last message of an alert said counts for as long as its transition is kept. People are told again after that, also by an Agent that ran all the time."""
     gap = alert("gap", "calc: $value", "every: 1s", "warn: ($this == 0) ? (nan) : ($this > 5)", "crit: ($this == 0) ? (nan) : ($this > 50)")
@@ -405,7 +421,7 @@ def before_messages(root):
     return [steps], [ONE, TWO], expect
 
 
-CASES = [before_messages, chart_goes, node_goes, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, sent_long_ago, in_use, refused("writes"), refused("growth")]
+CASES = [before_messages, chart_goes, node_goes, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, absent, sent_long_ago, in_use, refused("writes"), refused("growth")]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)
