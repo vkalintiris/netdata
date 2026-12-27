@@ -179,12 +179,13 @@ def statuses(root):
 
 def charts(root):
     """A chart goes, and comes again with the same id; it becomes obsolete, and is collected again; it gets another name, other labels,
-    units and another context. The order of the alerts tells which ones were made again."""
+    units, another module and another context. The order of the alerts tells which ones were made again."""
     rules = [ONE, TWO, alert("disk", "calc: $value", *LEVELS, "chart labels: kind=disk", "info: ${label:kind} $family ${label:device}",
                              on="test.context", kind="template"),
              alert("two", "calc: $value + 1", *LEVELS, on="test.other", kind="template"),
              alert("named", "calc: $value", "every: 1s", "crit: $this > 5", on="test.pretty"),
-             alert("last", "calc: $value", "every: 1s", "warn: $this > 5", on="test.context", kind="template")]
+             alert("last", "calc: $value", "every: 1s", "warn: $this > 5", on="test.context", kind="template"),
+             alert("module", "calc: $value", *LEVELS, "chart labels: _collect_module=one", on="test.context", kind="template")]
     a, b = chart(labels={"kind": "disk", "device": "sda"}), chart("test.b", labels={"kind": "net"})
     both = values(2, a=100, b=10)
     shown = [*SHORT, *of_chart("test.a", "one", "two", "disk")]
@@ -202,6 +203,7 @@ def charts(root):
              *change({"do": "label", "chart": "test.a", "name": "device", "value": "sdb"}, alerts()),
              *change({"do": "labels", "labels": {"role": "other"}}),
              *change({**b, "units": "MiB/s", "family": "new", "every": 2}, *of_chart("test.b", "two"), alerts()),
+             *change({**b, "module": "one"}, *of_chart("test.b", "module")), *change({**b, "module": "two"}, *of_chart("test.b", "module")),
              *change({**b, "context": "test.other"}, *of_chart("test.b", "two"), alerts("options=summary,instances&contexts=test.other")),
              free("test.a"), free("test.b"), *shown, values(2), *shown, *alarms(), *NODES]
     return [steps], rules

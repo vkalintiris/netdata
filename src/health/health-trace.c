@@ -1305,7 +1305,7 @@ static void play_chart(struct json_object *step) {
     RRDSET *st = rrdset_create(
         trace.node[find_node(member_text(step, "node", NULL))].host, type, id, member_text(step, "name", NULL), member_text(step, "family", "family"),
         member_text(step, "context", NULL), "title", member_text(step, "units", "units"),
-        "health-trace", NULL, 1, (int)member_int(step, "every", 1), RRDSET_TYPE_LINE);
+        "health-trace", member_text(step, "module", NULL), 1, (int)member_int(step, "every", 1), RRDSET_TYPE_LINE);
 
     RRDLABELS *labels = labels_from_json(member(step, "labels"));
     rrdset_update_rrdlabels(st, labels);

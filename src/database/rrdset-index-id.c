@@ -292,9 +292,14 @@ static bool rrdset_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused,
     // st->plugin_name / st->module_name, which are assigned earlier in this
     // function and already raise RRDSET_REACT_PLUGIN_UPDATED / _MODULE_UPDATED
     // when they change. So the labels cannot change while react_action is NONE.
-    if(ctr->react_action != RRDSET_REACT_NONE) {
+    //
+    // Rules choose charts by their context and labels. When these change, all
+    // alerts of the chart are made anew: those of rules that do not fit it any
+    // more have to end.
+    if(ctr->react_action & (RRDSET_REACT_PLUGIN_UPDATED | RRDSET_REACT_MODULE_UPDATED | RRDSET_REACT_CONTEXT_UPDATED))
+        health_chart_relabeled(st);
+    else if(ctr->react_action != RRDSET_REACT_NONE)
         health_chart_changed(st);
-    }
 
     return ctr->react_action != RRDSET_REACT_NONE;
 }
