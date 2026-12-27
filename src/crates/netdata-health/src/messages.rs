@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Sends the messages of the alerts of `health.d`, and waits for their scripts. Only the health thread does.
+//! Sends the messages of the alerts of `health.d`, and looks after their scripts. Only the health thread does.
 
+use std::collections::VecDeque;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,15 +11,27 @@ use netdata_health_engine::log::{Entry, State, flags};
 use netdata_health_engine::message::{Command, edit_command};
 use uuid::Uuid;
 
-use crate::entry::{self, is_running, lock};
+use crate::entry::{self, lock};
 use crate::interface as c;
-use crate::scripts::{Progress, STOPPED, Script};
+use crate::log::NodeLog;
+use crate::scripts::{self, Progress, STOPPED, Script};
 
-/// How often a wait looks whether the Agent ends.
-const LOOK_EVERY_MS: i32 = 1000;
+/// So many scripts run at once. More messages wait, the first one first.
+const AT_ONCE: usize = 64;
 
-/// The scripts that were started and not waited for yet, the first one first.
-static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// While messages wait.
+const LOOK_EVERY_IF_FULL: Duration = Duration::from_millis(100);
+
+/// How long the end of the Agent waits for scripts.
+const LAST_MESSAGES: Duration = Duration::from_secs(1);
+
+static SCRIPTS: Mutex<Scripts> = Mutex::new(Scripts {
+    running: Vec::new(),
+    waiting: VecDeque::new(),
+    looked: None,
+});
 
 /// What each message says of the Agent and of a node.
 pub struct Sender {
@@ -106,35 +119,55 @@ pub fn time_limit() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// A script that tells people of an entry of the log.
-pub(crate) struct Running {
+/// What people are told of, and the log that it is from.
+struct Letter {
+    log: Arc<NodeLog>,
     entry: Arc<Entry>,
+}
+
+struct Running {
+    letter: Letter,
     script: Script,
+    since: Instant,
+}
+
+struct Scripts {
+    running: Vec<Running>,
+    /// Each with its line for the shell.
+    waiting: VecDeque<(Letter, Vec<u8>)>,
+    looked: Option<Instant>,
 }
 
 /// What became of a message.
+#[derive(PartialEq, Eq)]
 pub(crate) enum Sent {
-    /// Nothing was started, since a text is too long for an argument of the script.
+    /// Nothing is started, since a text is too long for an argument of the script.
     Impossible,
-    /// When it was started. There is no script if that did not work.
-    At(i64, Option<Running>),
+    /// The last message of the alert is still under way, so nobody has to be reminded of it.
+    Needless,
+    /// It is started now, or when it is its turn.
+    Yes,
 }
 
 fn or<'a>(text: &'a [u8], other: &'a [u8]) -> &'a [u8] {
     if text.is_empty() { other } else { text }
 }
 
-/// Starts the script for an entry.
+/// Has people told of an entry.
 ///
 /// # Safety
 /// The host is valid.
 pub(crate) unsafe fn send(
     host: *mut c::RRDHOST,
+    log: &Arc<NodeLog>,
     entry: &Arc<Entry>,
     state: &State,
     message: &Message<'_>,
 ) -> Sent {
     let event = &entry.event;
+    if event.last_repeat != 0 && lock(&SCRIPTS).has(log, entry) {
+        return Sent::Needless;
+    }
     // SAFETY: the caller promises that the host is valid.
     let (Some(texts), Some(sender)) = (&state.texts, unsafe { Sender::of(host) }) else {
         return Sent::Impossible;
@@ -196,17 +229,14 @@ pub(crate) unsafe fn send(
         entry::log(c::Severity::Error, &[b"Failed to format command arguments"]);
         return Sent::Impossible;
     };
-    // SAFETY: it has no conditions.
-    let at = unsafe { c::nd_health_clock() };
-    let script = Script::start(line);
-    if script.is_none() {
-        entry::log(
-            c::Severity::Error,
-            &[b"Failed to execute alarm notification"],
-        );
-    }
-    let entry = entry.clone();
-    Sent::At(at, script.map(|script| Running { entry, script }))
+    let letter = Letter {
+        log: log.clone(),
+        entry: entry.clone(),
+    };
+    let mut scripts = lock(&SCRIPTS);
+    scripts.waiting.push_back((letter, line));
+    scripts.start();
+    Sent::Yes
 }
 
 #[cfg(feature = "agent-tests")]
@@ -237,63 +267,186 @@ fn trace(command: &Command<'_>, is_sent: bool) {
     }
 }
 
-impl Running {
-    /// Leaves it to `wait_for_all`.
-    pub(crate) fn wait_later(self) {
-        lock(&RUNNING).push(self);
+impl Letter {
+    fn is_of(&self, log: &NodeLog, entry: &Entry) -> bool {
+        self.log.node == log.node && self.entry.event.alert == entry.event.alert
     }
 
-    /// A script that hangs must hold up neither the alerts of all nodes for longer than the limit, nor the end of the Agent. The
-    /// time counts from here on.
-    pub(crate) fn wait(mut self) {
-        let start = Instant::now();
-        let limit = time_limit();
-        let code = loop {
-            let why: &[u8] = match self.script.wait(LOOK_EVERY_MS) {
-                Progress::Ended(code) => break code,
-                Progress::Lost => b"could not be waited for (status channel error)",
-                Progress::Running => {
-                    let is_late = limit.is_some_and(|limit| start.elapsed() >= limit);
-                    if is_running() && !is_late {
-                        continue;
-                    }
-                    b"is still running past its execution timeout"
-                }
-            };
-            let pid = self.script.pid().to_string();
-            let parts: [&[u8]; 7] = [
-                b"HEALTH: alert notification '",
-                &self.entry.event.name,
-                b"' (pid ",
-                pid.as_bytes(),
-                b") ",
-                why,
-                b" - killing it",
-            ];
-            entry::log(c::Severity::Error, &parts);
-            break STOPPED;
-        };
-        drop(self.script);
+    fn save(&self) {
+        // SAFETY: the host is valid until it is unpinned.
+        unsafe {
+            let host = c::nd_health_pin(&self.log.node);
+            if !host.is_null() {
+                self.log.save(host, &self.entry);
+                c::nd_health_unpin(host);
+            }
+        }
+    }
+
+    fn start(self, line: Vec<u8>) -> Option<Running> {
+        // SAFETY: it has no conditions.
+        let at = unsafe { c::nd_health_clock() };
+        let script = Script::start(line);
+        if script.is_none() {
+            entry::log(
+                c::Severity::Error,
+                &[b"Failed to execute alarm notification"],
+            );
+        }
         self.entry.change(|state| {
+            state.sent_at = at;
+            state.flags |= flags::PROCESSED | flags::EXEC_RUN;
+            if script.is_some() {
+                state.flags |= flags::EXEC_IN_PROGRESS;
+            }
+        });
+        self.save();
+        script.map(|script| Running {
+            letter: self,
+            script,
+            since: Instant::now(),
+        })
+    }
+}
+
+impl Running {
+    /// The exit code, once the script ended. One that takes too long is stopped.
+    fn look(&mut self, at_most: i32, limit: Option<Duration>) -> Option<i32> {
+        let why: &[u8] = match self.script.wait(at_most) {
+            Progress::Ended(code) => return Some(code),
+            Progress::Running if limit.is_none_or(|limit| self.since.elapsed() < limit) => {
+                return None;
+            }
+            Progress::Running => b"is still running past its execution timeout",
+            Progress::Lost => b"could not be waited for (status channel error)",
+        };
+        self.log_stop(why);
+        Some(STOPPED)
+    }
+
+    fn log_stop(&mut self, why: &[u8]) {
+        let pid = self.script.pid().to_string();
+        let parts: [&[u8]; 7] = [
+            b"HEALTH: alert notification '",
+            &self.letter.entry.event.name,
+            b"' (pid ",
+            pid.as_bytes(),
+            b") ",
+            why,
+            b" - killing it",
+        ];
+        entry::log(c::Severity::Error, &parts);
+    }
+
+    /// Takes note of the end. The script is given back, because it may have to be stopped.
+    fn end(self, code: i32) -> Script {
+        self.letter.entry.change(|state| {
             state.exit_code = code;
             state.flags &= !flags::EXEC_IN_PROGRESS;
             if code != 0 {
                 state.flags |= flags::EXEC_FAILED;
             }
         });
+        self.letter.save();
+        self.script
     }
 }
 
-/// Waits for the scripts that were started, until the Agent ends.
-pub(crate) fn wait_for_all() {
-    while is_running() {
-        let next = {
-            let mut running = lock(&RUNNING);
-            match running.is_empty() {
-                true => return,
-                false => running.remove(0),
+impl Scripts {
+    /// Whether an earlier message of the same alert is still under way.
+    fn has(&self, log: &NodeLog, entry: &Entry) -> bool {
+        let mut letters = self.running.iter().map(|running| &running.letter);
+        letters.any(|letter| letter.is_of(log, entry))
+            || self
+                .waiting
+                .iter()
+                .any(|(letter, _)| letter.is_of(log, entry))
+    }
+
+    /// Starts what may start. The messages of one alert go one after the other, so that people get them in their order.
+    fn start(&mut self) {
+        let mut at = 0;
+        while self.running.len() < AT_ONCE && at < self.waiting.len() {
+            let letter = &self.waiting[at].0;
+            let is_same = |other: &Letter| other.is_of(&letter.log, &letter.entry);
+            if self.running.iter().any(|running| is_same(&running.letter))
+                || self
+                    .waiting
+                    .iter()
+                    .take(at)
+                    .any(|(other, _)| is_same(other))
+            {
+                at += 1;
+                continue;
             }
-        };
-        next.wait();
+            if let Some((letter, line)) = self.waiting.remove(at) {
+                self.running.extend(letter.start(line));
+            }
+        }
+    }
+
+    /// Takes out the scripts that ended. Waits at most so many milliseconds for the first one.
+    fn look(&mut self, mut at_most: i32) {
+        let limit = time_limit();
+        let (mut at, mut late) = (0, Vec::new());
+        while let Some(running) = self.running.get_mut(at) {
+            match running.look(std::mem::take(&mut at_most), limit) {
+                Some(code) => {
+                    let script = self.running.remove(at).end(code);
+                    if script.is_running() {
+                        late.push(script);
+                    }
+                }
+                None => at += 1,
+            }
+        }
+        scripts::stop_together(late);
+        self.looked = Some(Instant::now());
+    }
+
+    /// The time between two looks.
+    fn pause(&self) -> Duration {
+        match self.waiting.is_empty() {
+            true => LOOK_EVERY,
+            false => LOOK_EVERY_IF_FULL,
+        }
+    }
+}
+
+/// Looks after the scripts, if it is time to. Returns when to come again.
+pub(crate) fn tend() -> Duration {
+    let mut scripts = lock(&SCRIPTS);
+    if scripts
+        .looked
+        .is_none_or(|looked| looked.elapsed() >= scripts.pause())
+    {
+        scripts.look(0);
+        scripts.start();
+    }
+    scripts.pause()
+}
+
+/// The Agent ends: gives the scripts a last moment, and stops the others.
+pub(crate) fn stop() {
+    let mut scripts = lock(&SCRIPTS);
+    let start = Instant::now();
+    while !scripts.running.is_empty() && start.elapsed() < LAST_MESSAGES {
+        scripts.look(20);
+    }
+    let running = std::mem::take(&mut scripts.running);
+    let stopped = running.into_iter().map(|mut running| {
+        running.log_stop(b"is still running while the Agent ends");
+        running.end(STOPPED)
+    });
+    scripts::stop_together(stopped.collect());
+}
+
+/// Waits until all messages are sent, or the Agent ends. For tests, where each run has to be the same.
+#[cfg(feature = "agent-tests")]
+pub(crate) fn wait_for_all() {
+    let mut scripts = lock(&SCRIPTS);
+    while entry::is_running() && !(scripts.running.is_empty() && scripts.waiting.is_empty()) {
+        scripts.look(LOOK_EVERY.as_millis() as i32);
+        scripts.start();
     }
 }

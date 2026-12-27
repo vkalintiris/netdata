@@ -46,10 +46,10 @@ fn line(command: &Command) -> String {
 }
 
 /// How the shell gets one text.
-fn quoted(info: &[u8]) -> Option<Vec<u8>> {
-    let line = Command { info, ..command() }.line()?;
-    let start = position(&line, b" '%' ")? + b" '%' ".len();
-    let end = position(&line, b" '80.5%'")?;
+fn quoted(units: &[u8]) -> Option<Vec<u8>> {
+    let line = Command { units, ..command() }.line()?;
+    let start = position(&line, b" '5' ")? + b" '5' ".len();
+    let end = position(&line, b" 'how busy'")?;
     Some(line[start..end].to_vec())
 }
 
@@ -57,7 +57,7 @@ fn quoted(info: &[u8]) -> Option<Vec<u8>> {
 fn the_arguments_and_their_order() {
     let expected = "exec '/usr/libexec/alarm-notify.sh' 'sysadmin' 'parent' '1' '2' '3' '1700000000' 'cpu' 'system.cpu' 'WARNING' \
         'CLEAR' '80' '1' 'line=7,file=/etc/netdata/health.d/cpu.conf' '4' '5' '%' 'how busy' '80.5%' '1.4%' '$this' '[ ]' '6' '7' \
-        'a=1' 'b=2' 'Utilization' 'sudo edit' 'guid' 'transition' 'CPU' 'system.cpu' 'CPU' 'System'";
+        'a=1' 'b=2' 'Utilization' 'sudo edit' 'guid' 'transition' 'CPU' 'system.cpu' 'CPU' 'System' >/dev/null";
     let expected = expected
         .replace("'$this'", "'_this > 80'")
         .replace("'[ ]'", "'[ _this = 80.5 ]'");
@@ -90,6 +90,41 @@ fn a_text_that_is_too_long_makes_no_command() {
     assert!(quoted(&text).is_some());
     text.push(b'a');
     assert!(quoted(&text).is_none());
+}
+
+#[test]
+fn a_text_that_only_explains_is_cut() {
+    let long = "é".repeat(ARGUMENT_SIZE).into_bytes();
+    let command = Command {
+        info: &long,
+        summary: &long,
+        expression: &long,
+        details: &long,
+        ..command()
+    };
+    let line = String::from_utf8(command.line().expect("a command")).expect("whole letters");
+    let cut = format!("'{}'", "é".repeat((ARGUMENT_SIZE - 1) / 2));
+    assert_eq!(line.matches(&cut).count(), 4);
+}
+
+#[test]
+fn a_negative_value_keeps_its_sign() {
+    let cases = [
+        ("-10 units", "-10 units"),
+        ("-inf", "-inf"),
+        ("--help", "help"),
+        ("-", ""),
+        ("-help", "help"),
+    ];
+    for (text, expected) in cases {
+        let line = line(&Command {
+            value_text: text.as_bytes(),
+            old_value_text: text.as_bytes(),
+            ..command()
+        });
+        let expected = format!("'how busy' '{expected}' '{expected}' ");
+        assert!(line.contains(&expected), "{line}");
+    }
 }
 
 #[test]
@@ -131,6 +166,18 @@ fn the_command_to_edit_an_alert() {
         edit("line=7,file=/etc/netdata/alerts.d/web/cpu.yaml"),
         of("alerts.d/web/cpu.yaml", "7")
     );
+    assert_eq!(
+        edit("line=7,file=/etc/netdata/health.d/below/cpu.conf"),
+        of("health.d/below/cpu.conf", "7")
+    );
+    assert_eq!(
+        edit("line=7,file=/etc/netdata/health.d/me@home.conf"),
+        of("health.d/me@home.conf", "7")
+    );
+    assert_eq!(
+        edit("line=7,file=/elsewhere/cpu.conf"),
+        of("health.d/cpu.conf", "7")
+    );
     assert_eq!(edit("type=internal,user=me"), "");
     assert_eq!(edit(""), "");
 }
@@ -156,7 +203,7 @@ fn a_text_is_cut_so_that_it_fits() {
             let cut = std::str::from_utf8(&cut).expect("whole letters");
             assert!(shown.starts_with(cut));
             let command = Command {
-                info: cut.as_bytes(),
+                units: cut.as_bytes(),
                 ..command()
             };
             assert!(command.line().is_some(), "{text} {more}");
@@ -164,7 +211,7 @@ fn a_text_is_cut_so_that_it_fits() {
             let next = shown[cut.len()..].chars().next().expect("a letter");
             let more = format!("{cut}{next}");
             let command = Command {
-                info: more.as_bytes(),
+                units: more.as_bytes(),
                 ..command
             };
             assert!(command.line().is_none(), "{text} {more}");

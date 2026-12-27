@@ -153,7 +153,7 @@ const NEXT_EVENT: Statement = Statement::new(
 /// The log of a node.
 #[derive(Default)]
 pub(crate) struct NodeLog {
-    node: [u8; 16],
+    pub(crate) node: [u8; 16],
     log: Mutex<Log>,
     /// Events that METASYNC has to save. Until then the tables are behind the log.
     waiting: AtomicUsize,

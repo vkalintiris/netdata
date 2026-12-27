@@ -1044,7 +1044,21 @@ pub extern "C" fn netdata_health_log_memory() -> usize {
     netdata_health_engine::log::memory()
 }
 
-/// Waits for the scripts of all messages that were sent, until the Agent ends. Only the health thread may call it.
+/// Looks after the scripts of messages. Returns after how many microseconds to call it again; to call it earlier does no harm.
+/// Only the health thread may call it.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_tend_scripts() -> u64 {
+    messages::tend().as_micros() as u64
+}
+
+/// The Agent ends: waits a second for the scripts that run, and stops the others. Only the health thread may call it.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_stop_scripts() {
+    messages::stop();
+}
+
+/// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
+#[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_wait_for_scripts() {
     messages::wait_for_all();

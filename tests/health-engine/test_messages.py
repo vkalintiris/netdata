@@ -7,6 +7,7 @@ elsewhere the clock stands still while a script runs.
 
 import json
 import re
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -482,14 +483,14 @@ def codes(root):
 
 @pytest.fixture
 def timed(pytestconfig):
-    """Plays a case with real time on the Agent, and on the reference too, whose files `then` has to accept as well. The files are in memory where that is
-    possible: a busy disk stops the scripts and the Agent for seconds."""
+    """Plays a case with real time on the Agent, and on the reference too, whose files `then` has to accept as well, unless C does it in another way (`is_new`). The files are in
+    memory where that is possible: a busy disk stops the scripts and the Agent for seconds."""
     agent, reference = (pytestconfig.getoption(name) for name in ("--agent", "--reference"))
     if not agent:
         pytest.skip("needs --agent")
 
-    def go(case, then):
-        for program, engine in ((reference, "c"), (agent, "rust")) if reference else ((agent, "rust"),):
+    def go(case, then, is_new=False):
+        for program, engine in ((reference, "c"), (agent, "rust")) if reference and not is_new else ((agent, "rust"),):
             # a script that outlives the Agent may still write there
             with tempfile.TemporaryDirectory(dir=MEMORY if MEMORY.is_dir() else None, ignore_cleanup_errors=True) as directory:
                 root = Path(directory)
@@ -510,19 +511,18 @@ def olds(*names):
 
 
 def test_time_limit(timed):
-    """health.d: the limit of each script begins when the Agent begins to wait for it, one after the other in the order of their starts. A script that does not end when it is told to is killed
-    after 2 seconds; what it started lives on. The code is always 128."""
+    """health.d: the limit of each script begins with its start. The late ones are stopped together. A script that does not end when it is told to is killed after 2 seconds; what it started
+    lives on. The code is always 128."""
     def then(root):
         s = wait_for(lambda: scripts(root)["parent"].child and scripts(root))
-        begin = s["tidy"].starts
-        assert 2 <= s["tidy"].told - begin < 2.9
-        assert 5 <= s["parent"].child - begin < 6.5 and s["parent"].ends is None
-        assert 7.7 < s["deaf"].runs - begin < 9.5 and s["deaf"].ends is None
+        assert 2 <= s["tidy"].told - s["tidy"].starts < 3.5
+        assert 5 <= s["parent"].child - s["parent"].starts < 6.5 and s["parent"].ends is None
+        assert 3.7 < s["deaf"].runs - s["deaf"].starts < 6 and s["deaf"].ends is None
         assert codes(root) == {**{(name, "WARNING"): (128, FAILED) for name in ("tidy", "deaf", "parent")}, ("quick", "WARNING"): (3, FAILED),
-                               **{(name, "CLEAR"): (0, ["EXEC_IN_PROGRESS", "EXEC_RUN"]) for name in ("tidy", "deaf", "parent", "quick")}}
-        assert killed(root) == [("error", f"HEALTH: alert notification '{name}' (pid N) is still running past its execution timeout - killing it") for name in ("tidy", "parent", "deaf")]
+                               **{(name, "CLEAR"): (0, RAISED) for name in ("tidy", "deaf", "parent", "quick")}}
+        assert sorted(killed(root)) == [("error", f"HEALTH: alert notification '{name}' (pid N) is still running past its execution timeout - killing it") for name in ("deaf", "parent", "tidy")]
 
-    timed(Case([chart(), run(9, a=100), run(1, real=True, a=100), run(3, a=1), HISTORY], alerts=olds("quick", "deaf", "parent", "tidy"), script=TIMED, conf="    notification execution timeout = 2"), then)
+    timed(Case([chart(), run(9, a=100), run(8, real=True, a=100), run(3, a=1), HISTORY], alerts=olds("quick", "deaf", "parent", "tidy"), script=TIMED, conf="    notification execution timeout = 2"), then, is_new=True)
 
 
 @pytest.mark.rules
@@ -576,55 +576,62 @@ def test_at_once(timed):
                rules=[rule(f"short_{number:02}_new") for number in range(20)], script=TIMED), then)
 
 
-def test_reminders_go_alone(timed):
-    """The Agent waits for each reminder before it starts anything else; the other messages of the pass come after them."""
+def test_reminders_go_with_others(timed):
+    """No message of a pass waits for another alert's."""
     def then(root):
         s = sorted(map(Script, texts(root)), key=lambda one: one.starts)
         first, last = s[:2], s[2:]
         assert {one.name for one in first} == {"short_reminded_1", "short_reminded_2"} and together(first) == 2
-        assert [one.name for one in last[:2]] == ["short_reminded_1", "short_reminded_2"] and {one.name for one in last[2:4]} == {"short_other_1", "short_other_2"}
-        assert last[0].ends <= last[1].starts and last[1].ends <= last[2].starts and together(last[2:4]) == 2
-        assert len(last) == 4
+        assert {one.name for one in last} == {"short_reminded_1", "short_reminded_2", "short_other_1", "short_other_2"}
+        assert len(last) == together(last) == 4
 
     late = "".join(alert(name, "calc: $value", "every: 1s", "warn: $this > 1000") for name in ("short_other_1", "short_other_2"))
     repeat = "".join(alert(name, "calc: $value", "every: 1s", "warn: $this > 5", "repeat: warning 3s") for name in ("short_reminded_1", "short_reminded_2"))
-    timed(Case([chart(), run(10, a=100), run(2, a=100), run(2, a=100000)], alerts=late + repeat, script=TIMED), then)
+    timed(Case([chart(), run(10, a=100), run(2, a=100), run(2, a=100000)], alerts=late + repeat, script=TIMED), then, is_new=True)
 
 
 @pytest.mark.rules
 def test_stop(timed):
-    """The Agent ends while scripts run. It kills the first script of health.d and leaves the others, which are told to end when it is gone. It gives those of alerts.d a second more, and then
-    ends them one after the other."""
+    """The Agent ends while scripts run. It gives them a second more, and then ends those of each kind together."""
     def then(root):
-        over, s = time.time(), scripts(root)
-        assert killed(root) == [("error", "HEALTH: alert notification 'deaf_5' (pid N) is still running past its execution timeout - killing it"),
-                                *(("error", f"ALERT RULES: the notification script of the alert '{name}' is stopped, because the Agent ends") for name in ("deaf_new", "tidy_new"))]
-        assert s["deaf_5"].ends is None and s["deaf_new"].ends is None
-        assert 0.8 < s["deaf_new"].runs - s["deaf_5"].runs - 2 < 4.5 and s["tidy_new"].told > s["deaf_new"].runs
-        assert over - s["deaf_5"].starts < 12
-        assert wait_for(lambda: scripts(root)["tidy_first"].told) >= s["tidy_new"].told
-        wait_for(lambda: all(scripts(root)[name].runs > over + 0.2 for name in names[1:-1]))
+        s = scripts(root)
+        assert sorted(killed(root)) == [*(("error", f"ALERT RULES: the notification script of the alert '{name}' is stopped, because the Agent ends") for name in ("deaf_new", "tidy_new")),
+                                        *(("error", f"HEALTH: alert notification '{name}' (pid N) is still running while the Agent ends - killing it") for name in sorted(names))]
+        first = min(one.starts for one in s.values())
+        for name, one in s.items():
+            assert one.ends is None
+            if name.startswith("tidy"):
+                assert 3 < one.told - first < 8
+            else:
+                assert 4 < one.runs - first < 10
+        with sqlite3.connect(root / "state.db") as db:
+            assert db.execute("SELECT DISTINCT exec_code, flags & 12 FROM health_log_detail WHERE new_status = 3 AND exec_code <> 0").fetchall() == [(128, 12)]
 
     names = ["tidy_first", *(f"deaf_{number}" for number in range(6))]
-    timed(Case([chart(), run(9, a=1), {"do": "stop", "after_ms": 3000}, run(20, real=True, a=100)], alerts=olds(*names), rules=[rule("deaf_new"), rule("tidy_new")], script=TIMED), then)
+    timed(Case([chart(), run(9, a=1), {"do": "stop", "after_ms": 3000}, run(20, real=True, a=100)], alerts=olds(*names), rules=[rule("deaf_new"), rule("tidy_new")], script=TIMED), then, is_new=True)
+
+
+def test_node_goes(timed):
+    """A node goes while the script of its alert runs. The script ends as it would, and what is left of the node is not touched."""
+    def then(root):
+        assert scripts(root)["slow"].ends and killed(root) == []
+
+    timed(Case([chart(), {"do": "node", "node": "child", "labels": {}}, chart(node="child"), run(9, child__a=1), run(1, real=True, child__a=100), {"do": "remove_node", "node": "child"},
+                run(4, real=True, a=1)], alerts=olds("slow"), script=TIMED), then, is_new=True)
 
 
 @pytest.mark.rules
 def test_restart(timed):
-    """The end of the Agent stopped two messages. That of alerts.d is sent again after the start. That of health.d stays as it was, but the alert is raised anew."""
+    """The end of the Agent stopped two messages. That of alerts.d is sent again after the start. That of health.d counts as failed, and the alert is raised anew."""
     def then(root):
         assert started(root) == [("once_new", "parent", "WARNING"), ("once", "parent", "WARNING")]
         history = {(one["alert"], one["when"], one["new"]["status"]): (one["notification"]["when"], one["notification"]["exec_code"], "EXEC_IN_PROGRESS" in one["notification"]["flags"]) for one in transitions(root)}
-        assert history == {("once_new", START + 10, "WARNING"): (START + 100_002, 0, False), ("once", START + 10, "WARNING"): (START + 10, 0, True),
-                           ("once", START + 100_010, "REMOVED"): (START + 10, 0, False), ("once", START + 100_010, "WARNING"): (START + 100_010, 0, True)}
+        assert history == {("once_new", START + 10, "WARNING"): (START + 100_002, 0, False), ("once", START + 10, "WARNING"): (START + 10, 128, False),
+                           ("once", START + 100_010, "REMOVED"): (START + 10, 128, False), ("once", START + 100_010, "WARNING"): (START + 100_010, 0, False)}
 
-    timed(Case([chart(), run(9, a=1), {"do": "stop", "after_ms": 3000}, run(20, real=True, a=100)], [chart(), run(12, a=100), HISTORY], alerts=olds("once"), rules=[rule("once_new")], script=TIMED), then)
+    timed(Case([chart(), run(9, a=1), {"do": "stop", "after_ms": 3000}, run(20, real=True, a=100)], [chart(), run(12, a=100), HISTORY], alerts=olds("once"), rules=[rule("once_new")], script=TIMED), then, is_new=True)
 
 
-# ----------------------------------------------------------------------------
-# what is wrong today; a test that passes has to lose its mark
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the - is taken for the start of an option, and goes")
 @pytest.mark.rules
 def test_sign_in_text(timed):
     def then(root):
@@ -633,7 +640,6 @@ def test_sign_in_text(timed):
     timed(Case([chart(), run(10, a=-100)], alerts=alert("old", "calc: $value", "every: 1s", "warn: $this < 0"), rules=[rule("new", warning={"below": 0}, critical={"below": -100})]), then)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="only the last part of the path is used, and an @ separates the line")
 def test_command_that_edits(timed):
     def then(root):
         edits = {call["name"]: call["edit"].split("edit-config ")[1] for call in calls(root)}
@@ -642,7 +648,6 @@ def test_command_that_edits(timed):
     timed(Case([chart(), run(10, a=100)], files={f"health.d/{file}": alert(name, "calc: $value", *LEVELS) for name, file in (("below", "below/b.conf"), ("at", "a@b.conf"))}), then)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the scripts of alerts.d are ended one after the other, for up to 2 seconds each")
 @pytest.mark.rules
 def test_stop_does_not_add_up(timed):
     def then(root):
@@ -651,4 +656,4 @@ def test_stop_does_not_add_up(timed):
             pytest.fail("not all scripts ran")
         assert max(last) - min(last) < 3
 
-    timed(Case([chart(), {"do": "stop", "after_ms": 3500}, run(20, real=True, a=100)], rules=[rule(f"deaf_{number}") for number in range(4)], script=TIMED), then)
+    timed(Case([chart(), {"do": "stop", "after_ms": 3500}, run(20, real=True, a=100)], rules=[rule(f"deaf_{number}") for number in range(4)], script=TIMED), then, is_new=True)

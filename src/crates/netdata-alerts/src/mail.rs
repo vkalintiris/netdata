@@ -57,6 +57,9 @@ pub(crate) trait Post {
 
     /// The exit code of the script, once it ended.
     fn result(letter: &mut Self::Letter) -> Option<i32>;
+
+    /// Drops letters that have a result, or that nobody waits for any more.
+    fn end(letters: Vec<Self::Letter>);
 }
 
 pub(crate) struct Mails<P: Post> {
@@ -106,21 +109,20 @@ impl<P: Post> Mails<P> {
 
     /// Takes note of the messages that arrived. One that failed is not sent again: some of the recipients may have it.
     pub(crate) fn collect(&mut self) -> Vec<Sent> {
-        let (mut sent, all) = (Vec::new(), &mut self.all);
-        self.on_way.retain(|alert, (told, transition, letter)| {
-            let Some(code) = P::result(letter) else {
-                return true;
+        let (mut sent, mut ended) = (Vec::new(), Vec::new());
+        for (alert, (told, transition, mut letter)) in std::mem::take(&mut self.on_way) {
+            let Some(code) = P::result(&mut letter) else {
+                self.on_way.insert(alert, (told, transition, letter));
+                continue;
             };
-            let mail = all.entry(*alert).or_default();
-            mail.told = std::mem::take(told);
-            mail.waiting = mail.waiting.take().filter(|new| new.id != *transition);
+            ended.push(letter);
+            let mail = self.all.entry(alert).or_default();
+            mail.told = told;
+            mail.waiting = mail.waiting.take().filter(|new| new.id != transition);
             mail.is_stored = false;
-            sent.push(Sent {
-                transition: *transition,
-                code,
-            });
-            false
-        });
+            sent.push(Sent { transition, code });
+        }
+        P::end(ended);
         self.forget_ended();
         sent
     }
@@ -192,6 +194,12 @@ impl<P: Post> Mails<P> {
         }
     }
 
+    /// Gives up what is on its way.
+    pub(crate) fn stop(&mut self) {
+        let on_way = std::mem::take(&mut self.on_way);
+        P::end(on_way.into_values().map(|(_, _, letter)| letter).collect());
+    }
+
     fn forget_ended(&mut self) {
         let on_way = &self.on_way;
         self.all.retain(|alert, mail| {
@@ -240,6 +248,8 @@ mod tests {
             *letter += 1;
             (*letter > 1).then_some(0)
         }
+
+        fn end(_letters: Vec<u32>) {}
     }
 
     fn change(id: i64, alert: u32, to: Level) -> Transition {

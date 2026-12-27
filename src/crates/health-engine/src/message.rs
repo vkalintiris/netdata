@@ -52,7 +52,7 @@ pub struct Command<'a> {
 }
 
 impl Command<'_> {
-    /// Nothing when a text is too long for an argument.
+    /// Nothing when a text is too long for an argument. Those that only explain are cut: better than no message.
     pub fn line(&self) -> Option<Vec<u8>> {
         let mut line = Line(b"exec".to_vec());
         line.text(self.script)?;
@@ -72,11 +72,11 @@ impl Command<'_> {
         line.number(self.duration);
         line.number(self.raised_for);
         line.text(self.units)?;
-        line.text(self.info)?;
-        line.text(self.value_text)?;
-        line.text(self.old_value_text)?;
-        line.text(self.expression)?;
-        line.text(self.details)?;
+        line.cut(self.info)?;
+        line.value_text(self.value_text)?;
+        line.value_text(self.old_value_text)?;
+        line.cut(self.expression)?;
+        line.cut(self.details)?;
         line.number(self.warning_count);
         line.number(self.critical_count);
         line.text(self.warnings)?;
@@ -85,49 +85,75 @@ impl Command<'_> {
         line.text(self.edit)?;
         line.text(self.machine_guid)?;
         line.text(self.transition)?;
-        line.text(self.summary)?;
+        line.cut(self.summary)?;
         line.text(self.context)?;
         line.text(self.component)?;
         line.text(self.kind)?;
+        // Nobody reads what it prints. Into a closed pipe a signal would end it at its first line, in the middle of its work.
+        line.0.extend_from_slice(b" >/dev/null");
         Some(line.0)
     }
 }
 
-/// As much of a text as fits into an argument, up to the end of a letter. The script writes the texts into JSON as they are, where
-/// a quote or a backslash would break the message.
+/// A text for an argument of the script, which writes it into JSON as it is: a quote or a backslash would break the message.
 pub fn fitted(text: &[u8]) -> Vec<u8> {
     let text = text.split(|byte| *byte == 0).next().unwrap_or_default();
+    let bytes = text.iter().map(|byte| match byte {
+        b'"' => b'\'',
+        b'\\' => b'/',
+        byte => *byte,
+    });
+    let mut fitted: Vec<u8> = bytes.collect();
+    fitted.truncate(fitting(&fitted));
+    fitted
+}
+
+/// How much of a text fits into an argument, up to the end of a letter.
+fn fitting(text: &[u8]) -> usize {
     let (mut used, mut end) = (0, 0);
-    let mut fitted = Vec::with_capacity(text.len());
     for (at, byte) in text.iter().enumerate() {
-        let byte = match byte {
-            b'"' => b'\'',
-            b'\\' => b'/',
-            byte => *byte,
-        };
         used += if matches!(byte, b'\'' | b'`') { 4 } else { 1 };
         if used >= ARGUMENT_SIZE {
-            fitted.truncate(end);
-            break;
+            return end;
         }
-        fitted.push(byte);
         let is_inside = |next: &u8| next & 0xC0 == 0x80;
         if !text.get(at + 1).is_some_and(is_inside) {
             end = at + 1;
         }
     }
-    fitted
+    text.len()
+}
+
+/// The script must not take a text for an option.
+fn without_dashes(text: &[u8]) -> &[u8] {
+    let dashes = text.iter().take_while(|byte| **byte == b'-').count();
+    &text[dashes..]
 }
 
 struct Line(Vec<u8>);
 
 impl Line {
     fn text(&mut self, text: &[u8]) -> Option<()> {
+        self.quoted(without_dashes(text))
+    }
+
+    fn cut(&mut self, text: &[u8]) -> Option<()> {
+        let text = without_dashes(text);
+        self.quoted(&text[..fitting(text)])
+    }
+
+    /// A number and its unit. No option looks like a negative number.
+    fn value_text(&mut self, text: &[u8]) -> Option<()> {
+        match text {
+            [b'-', b'0'..=b'9' | b'i', ..] => self.quoted(text),
+            _ => self.text(text),
+        }
+    }
+
+    fn quoted(&mut self, text: &[u8]) -> Option<()> {
         self.0.extend_from_slice(b" '");
         let start = self.0.len();
-        // the script must not take it for an option
-        let dashes = text.iter().take_while(|byte| **byte == b'-').count();
-        for byte in &text[dashes..] {
+        for byte in text {
             match byte {
                 b'\'' | b'`' => self.0.extend_from_slice(br"'\''"),
                 b'$' => self.0.push(b'_'),
@@ -161,11 +187,11 @@ pub fn edit_command(source: &[u8], user_directory: &[u8], registry_hostname: &[u
     let Some((line, file)) = line_and_file(source) else {
         return Vec::new();
     };
-    // the files of alerts.d can be in directories below it
-    let file = match position(source, b"/alerts.d/") {
-        Some(at) => source[at + 1..].to_vec(),
-        None => [b"health.d/", file].concat(),
-    };
+    // the files can be in directories below
+    let place = |part| position(source, part).map(|at| source[at + 1..].to_vec());
+    let file = place(b"/alerts.d/")
+        .or_else(|| place(b"/health.d/"))
+        .unwrap_or_else(|| [b"health.d/", file].concat());
     edit_line(&file, line, user_directory, registry_hostname)
 }
 
@@ -193,7 +219,7 @@ pub fn edit_line(
 
 fn line_and_file(source: &[u8]) -> Option<(&[u8], &[u8])> {
     let last_slash = |text: &[u8]| text.iter().rposition(|byte| *byte == b'/');
-    if let Some(at) = position(source, b"@") {
+    if let Some(at) = position(source, b"@").filter(|_| !source.starts_with(b"line=")) {
         let slash = last_slash(source)?;
         let end = if slash < at { at } else { source.len() };
         return Some((&source[..at], &source[slash + 1..end]));

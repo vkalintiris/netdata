@@ -76,15 +76,29 @@ impl Script {
         }
     }
 
+    /// Whether nobody saw its end yet.
+    pub fn is_running(&self) -> bool {
+        !self.process.is_null()
+    }
+
     pub fn pid(&self) -> i32 {
         // SAFETY: as in `wait`.
         unsafe { c::spawn_popen_pid(self.process) }
     }
 }
 
+/// Drops what holds scripts, all at once: it takes seconds to stop one that ignores its signal.
+pub fn stop_together<T: Send>(all: Vec<T>) {
+    std::thread::scope(|scope| {
+        for one in all {
+            scope.spawn(move || drop(one));
+        }
+    });
+}
+
 impl Drop for Script {
     fn drop(&mut self) {
-        if !self.process.is_null() {
+        if self.is_running() {
             // SAFETY: it has not ended, and nobody uses it after this.
             unsafe { c::spawn_popen_kill(self.process, 0) };
         }

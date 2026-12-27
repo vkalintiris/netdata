@@ -76,8 +76,8 @@ def messages(trace):
     """The arguments of each run of the notification script, by name."""
     found = []
     for record in scenario.records(trace, "alert_rule_message"):
-        word, script, *arguments = shlex.split(record["command"])
-        assert (word, script, len(arguments)) == ("exec", "/bin/true", len(ARGUMENTS))
+        word, script, *arguments, output = shlex.split(record["command"])
+        assert (word, script, len(arguments), output) == ("exec", "/bin/true", len(ARGUMENTS), ">/dev/null")
         found.append(dict(zip(ARGUMENTS, arguments), sent=record["now"]))
     return found
 
@@ -647,7 +647,7 @@ def test_the_real_script(rules, tmp_path):
                    "NETDATA_STOCK_CONFIG_DIR": str(tmp_path), "NETDATA_CACHE_DIR": str(tmp_path), "LC_ALL": "C.UTF-8"}
     seen = {}
     for record in scenario.records(trace, "alert_rule_message"):
-        arguments = shlex.split(record["command"])[2:]
+        arguments = shlex.split(record["command"])[2:-1]
         log.unlink(missing_ok=True)
         done = subprocess.run(["bash", script, *arguments], env=environment, capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr[-2000:]

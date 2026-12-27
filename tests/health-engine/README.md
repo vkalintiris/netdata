@@ -31,7 +31,7 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   chart or a node goes, a database that refuses writes, retention, and an Agent that is killed.
 - `test_messages.py` is about the messages of both kinds of alerts, from the outside: each argument of the notification script for odd, long and
   missing texts and values, how scripts end, the time limit, which scripts run at the same time, and an Agent that ends meanwhile. Scripts that hang do
-  so in real time (`real`). One test runs `alarm-notify.sh` with a custom sender that writes a file; nothing is sent. Marked with `xfail`: what is wrong today.
+  so in real time (`real`). One test runs `alarm-notify.sh` with a custom sender that writes a file; nothing is sent.
   Tests with the mark `rules` need `alerts.d`: leave them out (`-m 'not rules'`) for an Agent without PromQL.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an

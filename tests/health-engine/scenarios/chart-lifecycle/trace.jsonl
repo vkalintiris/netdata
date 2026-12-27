@@ -869,8 +869,8 @@
 {"r":"saved","e":36,"a":1,"status":"REMOVED","when":1700000110,"replaced_by":38,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000110,"last_repeat":0}
 {"r":"saved","e":37,"a":0,"status":"WARNING","when":1700000130,"replaced_by":39,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000130,"last_repeat":0}
 {"r":"saved","e":38,"a":1,"status":"WARNING","when":1700000130,"replaced_by":40,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000130,"last_repeat":0}
-{"r":"saved","e":39,"a":0,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
-{"r":"saved","e":40,"a":1,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
-{"r":"saved","e":41,"a":3,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
-{"r":"saved","e":42,"a":2,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":39,"a":0,"status":"CLEAR","when":1700000800,"flags":268435461,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":40,"a":1,"status":"CLEAR","when":1700000800,"flags":268435461,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":41,"a":3,"status":"CLEAR","when":1700000800,"flags":268435461,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":42,"a":2,"status":"CLEAR","when":1700000800,"flags":268435461,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
 {"r":"end"}

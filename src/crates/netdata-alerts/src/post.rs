@@ -43,6 +43,7 @@ struct Running {
     /// When it is stopped, if there is a limit.
     end: Option<Instant>,
     alert: String,
+    has_result: bool,
 }
 
 /// A message on its way. Without a script it could not be made, and never will be: it counts as one whose script failed.
@@ -50,7 +51,7 @@ pub(crate) struct Letter(Option<Running>);
 
 impl Drop for Letter {
     fn drop(&mut self) {
-        if let Some(running) = &self.0 {
+        if let Some(running) = self.0.as_ref().filter(|running| !running.has_result) {
             log_stopped(&running.alert, "the Agent ends");
         }
     }
@@ -231,6 +232,7 @@ impl Post for Script {
             script,
             end: time_limit().map(|limit| Instant::now() + limit),
             alert,
+            has_result: false,
         })))
     }
 
@@ -256,7 +258,15 @@ impl Post for Script {
                 STOPPED
             }
         };
-        letter.0 = None;
+        running.has_result = true;
         Some(code)
+    }
+
+    fn end(mut letters: Vec<Letter>) {
+        letters.retain(|letter| {
+            let running = letter.0.as_ref();
+            running.is_some_and(|running| running.script.is_running())
+        });
+        scripts::stop_together(letters);
     }
 }

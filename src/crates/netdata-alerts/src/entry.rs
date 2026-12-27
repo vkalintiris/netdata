@@ -295,6 +295,7 @@ pub(crate) fn stop(time_ms: i64) {
         if alerts.store.is_open() || alerts.store.has_old_files() || has_rules {
             alerts.save(time_ms, &mut News::default(), true);
         }
+        alerts.mails.stop();
     });
 }
 

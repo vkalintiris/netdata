@@ -616,32 +616,17 @@ impl Outbox for Letters<'_> {
         };
         // the entry drops its texts as soon as it is saved and decided
         let state = entry.now();
-        entry.set(flags::PROCESSED);
         self.log(entry, "Sending", ".");
         if entry.event.last_repeat != 0 {
             // The rows of the others are saved by now. No message goes before its row.
             self.save(entry);
         }
+        let log = self.agent.log;
         // SAFETY: the host is valid.
-        let (at, script) = match unsafe { messages::send(self.agent.host, entry, &state, message) }
-        {
-            Sent::Impossible => return,
-            Sent::At(at, script) => (at, script),
-        };
-        self.agent.log.note_sent(&entry.event);
-        entry.change(|state| {
-            state.sent_at = at;
-            state.flags |= flags::EXEC_RUN;
-            if script.is_some() {
-                state.flags |= flags::EXEC_IN_PROGRESS;
-            }
-        });
-        self.save(entry);
-        match script {
-            // nobody waits for the script of a repetition later
-            Some(script) if entry.event.last_repeat != 0 => script.wait(),
-            Some(script) => script.wait_later(),
-            None => {}
+        if unsafe { messages::send(self.agent.host, log, entry, &state, message) } == Sent::Yes {
+            log.note_sent(&entry.event);
+        } else {
+            entry.set(flags::PROCESSED);
         }
     }
 }

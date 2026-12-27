@@ -52,7 +52,7 @@ static void health_sleep(time_t next_run) {
     if(now < next_run) {
         worker_is_idle();
         while (now < next_run && service_running(SERVICE_HEALTH)) {
-            sleep_usec(USEC_PER_SEC);
+            sleep_usec(netdata_health_tend_scripts());
             now = now_realtime_sec();
         }
     }
@@ -372,6 +372,12 @@ static void health_event_loop(void) {
 
             health_event_loop_for_host(host, apply_hibernation_delay, now, &next_run, iter_owa);
             rrdhost_pin_release(host);
+
+#ifdef NETDATA_HEALTH_TRACE
+            if(health_trace_enabled && !health_trace_is_real())
+                continue;
+#endif
+            netdata_health_tend_scripts();
         }
         dfe_done(host);
 
@@ -380,13 +386,11 @@ static void health_event_loop(void) {
         if(unlikely(!service_running(SERVICE_HEALTH)))
             break;
 
-        // wait for all notifications to finish before allowing health to be cleaned up
-        worker_is_busy(WORKER_HEALTH_JOB_WAIT_EXEC);
-        netdata_health_wait_for_scripts();
-        worker_is_idle();
-
 #ifdef NETDATA_HEALTH_TRACE
         if(health_trace_enabled) {
+            if(!health_trace_is_real())
+                netdata_health_wait_for_scripts();
+
             if(!health_trace_wait(next_run))
                 break;
 
@@ -396,6 +400,8 @@ static void health_event_loop(void) {
 
         health_sleep(next_run);
     } // forever
+
+    netdata_health_stop_scripts();
 }
 
 
@@ -419,7 +425,6 @@ void *health_main(void *ptr) {
     worker_register_job_name(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY, "alert log entry");
     worker_register_job_name(WORKER_HEALTH_JOB_ALARM_LOG_PROCESS, "alert log process");
     worker_register_job_name(WORKER_HEALTH_JOB_ALARM_LOG_QUEUE, "alert log queue");
-    worker_register_job_name(WORKER_HEALTH_JOB_WAIT_EXEC, "alert wait exec");
     worker_register_job_name(WORKER_HEALTH_JOB_DELAYED_INIT_RRDSET, "rrdset init");
 
     CLEANUP_FUNCTION_REGISTER(health_main_cleanup) cleanup_ptr = ptr;

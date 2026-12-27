@@ -750,10 +750,10 @@
 {"r":"saved","e":39,"a":9,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":40,"a":2,"status":"WARNING","when":1700000020,"replaced_by":44,"flags":268435463,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
 {"r":"saved","e":41,"a":3,"status":"WARNING","when":1700000020,"replaced_by":45,"flags":268435463,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
-{"r":"saved","e":42,"a":8,"status":"CRITICAL","when":1700000020,"flags":268435525,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
-{"r":"saved","e":43,"a":0,"status":"WARNING","when":1700000030,"flags":268435525,"sent":1700000030,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
-{"r":"saved","e":44,"a":2,"status":"CLEAR","when":1700000035,"flags":268435525,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
-{"r":"saved","e":45,"a":3,"status":"CLEAR","when":1700000035,"flags":268435525,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
-{"r":"saved","e":46,"a":7,"status":"CRITICAL","when":1700000035,"flags":268435525,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
-{"r":"saved","e":47,"a":5,"status":"WARNING","when":1700000040,"flags":268435525,"sent":1700000040,"exit_code":0,"delay_until":1700000040,"last_repeat":0}
+{"r":"saved","e":42,"a":8,"status":"CRITICAL","when":1700000020,"flags":268435461,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":43,"a":0,"status":"WARNING","when":1700000030,"flags":268435461,"sent":1700000030,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":44,"a":2,"status":"CLEAR","when":1700000035,"flags":268435461,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":45,"a":3,"status":"CLEAR","when":1700000035,"flags":268435461,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":46,"a":7,"status":"CRITICAL","when":1700000035,"flags":268435461,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":47,"a":5,"status":"WARNING","when":1700000040,"flags":268435461,"sent":1700000040,"exit_code":0,"delay_until":1700000040,"last_repeat":0}
 {"r":"end"}
