@@ -225,10 +225,12 @@ pub(crate) unsafe fn send(
     let line = command.line();
     #[cfg(feature = "agent-tests")]
     trace(&command, line.is_some());
-    let Some(line) = line else {
+    let Some(mut line) = line else {
         entry::log(c::Severity::Error, &[b"Failed to format command arguments"]);
         return Sent::Impossible;
     };
+    // Thousands can wait after a start, and the space of a text that grew is up to twice its length.
+    line.shrink_to_fit();
     let letter = Letter {
         log: log.clone(),
         entry: entry.clone(),
