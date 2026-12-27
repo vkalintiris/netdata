@@ -176,6 +176,26 @@ def node_goes(root):
     return [steps], [ONE, TWO], expect, "[db]\n    cleanup orphan hosts after = 1m\n"
 
 
+def refused_and_archived(root, last):
+    """The database refuses the last events of a child, which is archived too. They get their rows when it is back."""
+    stream_conf(root)
+    steps = [STEPS, chart(), connect(), chart(node="child"), values(PART, a=10, child__a=100), SAVE, refuse("writes"), disconnect(), *last, values(PART, a=10), refuse("nothing"), values(PART, a=100), SAVE, LOG,
+             connect(), chart(node="child"), values(PART, a=10, child__a=10), SAVE, LOG]
+
+    def expect(seen):
+        without, whole = ([status for (*who, _), status, _ in tables if who == ["child", "one"]] for _, tables in seen.logs)
+        assert without == ["UNINITIALIZED", "REMOVED", "UNINITIALIZED", "WARNING"] and whole == [*without, "REMOVED", "UNINITIALIZED", "CLEAR"], (without, whole)
+
+    return [steps], [ONE, TWO], expect
+
+
+ARCHIVE = {"do": "archive", "node": "child"}
+
+
+def archived_while_refused(root):
+    return refused_and_archived(root, [ARCHIVE, SAVE])
+
+
 def health_waits(root):
     """Rows are written also while the Agent has other work, and health waits."""
     steps = [STEPS, chart(), chart("test.b"), values(PART, a=10, b=100), SAVE, values(PART, a=10, b=100), {"do": "busy", "on": 1}, free("test.b"), values(PART, a=100), LOG, SAVE, LOG, values(PART, a=100),
@@ -421,7 +441,7 @@ def before_messages(root):
     return [steps], [ONE, TWO], expect
 
 
-CASES = [before_messages, chart_goes, node_goes, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, absent, sent_long_ago, in_use, refused("writes"), refused("growth")]
+CASES = [before_messages, chart_goes, node_goes, archived_while_refused, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, absent, sent_long_ago, in_use, refused("writes"), refused("growth")]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)
@@ -440,6 +460,15 @@ def test_log(pytestconfig, tmp_path, case):
         return found
 
     check_all(pytestconfig, f"log_{case.__name__}", play)
+
+
+def test_refused_before_the_archive(pytestconfig, tmp_path):
+    """The engine in C lost these rows, so this is not compared."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+    runs, rules, expect = refused_and_archived(tmp_path, [SAVE, ARCHIVE])
+    left(pytestconfig.getoption("--agent"), tmp_path, "rust", runs, rules, KINDS)
+    expect(Seen(tmp_path, len(runs)))
 
 
 def test_health_log(pytestconfig, tmp_path):

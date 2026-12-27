@@ -2436,11 +2436,13 @@ static void play_exit(void) {
     exit_initiated_set(EXIT_REASON_API_QUIT);
     for(size_t node = 0; node < trace.nodes; node++) {
         RRDHOST *host = trace.node[node].host;
-        if(!host || !netdata_health_is_open(host->health_engine))
+        if(!host)
             continue;
 
-        health_rust_close(host);
-        health_rust_open(host);
+        if(netdata_health_is_open(host->health_engine))
+            health_rust_close(host);
+        // with what the database refused
+        health_rust_free(host);
     }
 
     // an Agent that is told to end leaves the scripts that still run, with their entries

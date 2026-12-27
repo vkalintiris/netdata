@@ -228,10 +228,10 @@ impl NodeLog {
         lock(&self.log).supersede();
     }
 
-    /// Forgets all entries. Those that somebody still sends or saves live until then.
+    /// Forgets all entries but those that the database refused: they get their row when the node is back. Those that somebody still
+    /// sends or saves live until then.
     pub(crate) fn clear(&self) {
         lock(&self.log).clear();
-        lock(&self.refused).clear();
     }
 
     pub(crate) fn note_sent(&self, event: &Event) {

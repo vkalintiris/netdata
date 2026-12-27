@@ -432,7 +432,7 @@ impl Host {
             engine.detach_all(&mut agent);
             if close {
                 self.is_open.store(false, Ordering::Release);
-                // with the events that wait; a host that does not come back would keep their memory
+                // a host that does not come back would keep their memory
                 *engine = Engine::default();
                 self.alerts.restart_version();
                 self.log.clear();
