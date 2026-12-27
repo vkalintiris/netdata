@@ -2,7 +2,7 @@
 //! The log of the alerts of a node, as far as it is in memory: the last event of each alert, and what happened to its message.
 //! An alert that is made again gets its number from here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -246,13 +246,21 @@ pub struct Last {
     pub entry: u32,
 }
 
+/// The last message of an alert.
+#[derive(Clone, Copy, Debug)]
+struct Sent {
+    entry: u32,
+    status: Status,
+    when: i64,
+}
+
 /// The log of a node.
 #[derive(Debug)]
 pub struct Log {
     next_entry: u32,
     next_alert: u32,
-    /// By alert, the last entry whose message was sent, and what it said. Only of messages since the start.
-    sent: HashMap<u32, (u32, Status)>,
+    /// By alert, what its last message said. Only of messages since the start.
+    sent: HashMap<u32, Sent>,
     /// The oldest first.
     lines: Vec<Line>,
 }
@@ -308,16 +316,22 @@ impl Log {
 
     /// The message of an entry was sent.
     pub fn note_sent(&mut self, event: &Event) {
-        let last = self.sent.entry(event.alert).or_insert((0, event.status));
-        if last.0 <= event.number {
-            *last = (event.number, event.status);
+        let sent = Sent {
+            entry: event.number,
+            status: event.status,
+            when: event.when,
+        };
+        let last = self.sent.entry(event.alert).or_insert(sent);
+        if last.entry <= sent.entry {
+            *last = sent;
         }
     }
 
-    /// What the last message of the alert said, but for that of `entry` itself. `None` if no other was sent since the start.
+    /// What the last message of the alert said, but for that of `entry` itself. `None` if no other was sent since the start, or
+    /// if that is so long ago that only the database can tell.
     pub fn last_sent(&self, alert: u32, entry: u32) -> Option<Status> {
-        let (number, status) = self.sent.get(&alert)?;
-        (*number != entry).then_some(*status)
+        let last = self.sent.get(&alert)?;
+        (last.entry != entry).then_some(last.status)
     }
 
     /// The last number that was given, 0 for none.
@@ -429,15 +443,15 @@ impl Log {
     }
 
     /// Drops the entries that are older than the history that the user wants, but for those that somebody saves or sends now.
+    /// What was sent goes with that history too, or an alert that is raised again after years would count as told.
     pub fn forget_old(&mut self, now: i64, retention: i64) {
+        let is_old = |when: i64| now.saturating_sub(retention) > when;
         self.lines.retain(|line| {
             let is = line.entry.flags() & (flags::UPDATED | flags::EXEC_IN_PROGRESS);
-            let is_old = now.saturating_sub(retention) > line.entry.event.when;
             let is_in_use = Arc::strong_count(&line.entry) > 1;
-            !(is_old && is == flags::UPDATED && !is_in_use)
+            !(is_old(line.entry.event.when) && is == flags::UPDATED && !is_in_use)
         });
-        let alerts: HashSet<u32> = self.lines.iter().map(|line| line.alert).collect();
-        self.sent.retain(|alert, _| alerts.contains(alert));
+        self.sent.retain(|_, last| !is_old(last.when));
     }
 
     /// Drops all entries. The numbers go on.

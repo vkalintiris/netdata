@@ -321,6 +321,22 @@ def retention(root):
     return [steps], [ONE, TWO, reminded], expect, "[health]\n    health log retention = 1d\n"
 
 
+def sent_long_ago(root):
+    """What the last message of an alert said counts for as long as its transition is kept. People are told again after that, also by an Agent that ran all the time."""
+    gap = alert("gap", "calc: $value", "every: 1s", "warn: ($this == 0) ? (nan) : ($this > 5)", "crit: ($this == 0) ? (nan) : ($this > 50)")
+    steps = [STEPS, chart(), values(PART, a=10), SAVE]
+    for value in 10, 1000, 0, 1000, 0:
+        steps += [values(PART, a=value), SAVE]
+    steps += [pause(2000), SAVE, LOG, {"do": "suspend", "seconds": DAY + 3600}, pause(70), SAVE, LOG, values(PART, a=1000), SAVE]
+
+    def expect(seen):
+        assert [any(one[1] == "CRITICAL" for one in tables) for _, tables in seen.logs] == [True, False]
+        raised = [why for status, why in seen.outcomes("parent", "gap", "test.a") if status == "CRITICAL"]
+        assert raised == ["sent", "same as the last one sent", "sent"]
+
+    return [steps], [gap], expect, "[health]\n    health log retention = 1d\n"
+
+
 def in_use(root):
     """The clean-up of an old transition comes while its message is sent. It stays in memory, since its script runs."""
     slow = alert("slow", "calc: $value", *LEVELS, "delay: up 30h max 40h")
@@ -389,7 +405,7 @@ def before_messages(root):
     return [steps], [ONE, TWO], expect
 
 
-CASES = [before_messages, chart_goes, node_goes, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, in_use, refused("writes"), refused("growth")]
+CASES = [before_messages, chart_goes, node_goes, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, sent_long_ago, in_use, refused("writes"), refused("growth")]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)

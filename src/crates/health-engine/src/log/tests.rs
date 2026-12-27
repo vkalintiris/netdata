@@ -331,9 +331,14 @@ fn what_was_sent_last_is_known_without_the_database() {
     assert_eq!(log.last_sent(1, number(&second)), None);
     assert_eq!(log.last_sent(2, number(&first)), None);
 
-    // it goes with the last entry of the alert
-    log.forget_old(CLOCK, 3600);
+    // it goes with the history, though the alert still has an entry
+    log.forget_old(second.event.when + 3600, 3600);
     assert_eq!(log.last_sent(1, number(&first)), Some(Status::Critical));
+    log.forget_old(second.event.when + 3601, 3600);
+    assert_eq!(log.last_sent(1, number(&first)), None);
+    assert_eq!(log.entries().count(), 2);
+
+    log.note_sent(&second.event);
     log.clear();
     assert_eq!(log.last_sent(1, number(&first)), None);
 }
