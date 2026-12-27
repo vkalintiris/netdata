@@ -36,7 +36,8 @@ pub struct Engine<S> {
 
     /// In the order in which they were made: an alert that uses another one sees its value of this pass if the other
     /// one is older. A deleted alert leaves a hole.
-    alerts: Vec<Option<Alert<S>>>,
+    /// Each has its own memory: a table of them would be half empty, and leave holes on the heap as it grows.
+    alerts: Vec<Option<Box<Alert<S>>>>,
     holes: usize,
     of_chart: HashMap<ChartId, Vec<usize>>,
     of_name: HashMap<Arc<[u8]>, BTreeSet<usize>>,
@@ -64,7 +65,7 @@ impl<S> Default for Engine<S> {
 
 impl<S> Engine<S> {
     pub fn alerts(&self) -> impl Iterator<Item = &Alert<S>> {
-        self.alerts.iter().flatten()
+        self.alerts.iter().flatten().map(Box::as_ref)
     }
 
     /// An entry of the log from before a restart that no notification was decided for. The oldest comes first.
@@ -103,7 +104,7 @@ impl<S> Engine<S> {
         alert.fill_texts(node.collection(chart).labels_version, node);
 
         let place = self.alerts.len();
-        self.alerts.push(Some(alert));
+        self.alerts.push(Some(Box::new(alert)));
         self.of_chart.entry(chart).or_default().push(place);
         let of_name = self.of_name.entry(shared.name.clone()).or_default();
         of_name.insert(place);
@@ -186,7 +187,7 @@ impl<S> Engine<S> {
     }
 
     /// The indexes are left to the caller.
-    fn delete(&mut self, place: usize, node: &mut impl Node<Shown = S>) -> Option<Alert<S>> {
+    fn delete(&mut self, place: usize, node: &mut impl Node<Shown = S>) -> Option<Box<Alert<S>>> {
         let alert = self.alerts[place].as_ref()?;
         if alert.status != Status::Removed {
             let deleted = Transition {
@@ -233,7 +234,7 @@ impl<S> Engine<S> {
         node: &mut impl Node<Shown = S>,
     ) -> bool {
         let shown =
-            |alert: &Option<Alert<S>>| alert.as_ref().map(|alert| (alert.flags, alert.status));
+            |alert: &Option<Box<Alert<S>>>| alert.as_ref().map(|alert| (alert.flags, alert.status));
         let before = shown(&self.alerts[place]);
         let is_due = self.compute_value_if_due(place, now, next, node);
         // the others are shown after the second half

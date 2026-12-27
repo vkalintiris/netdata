@@ -222,7 +222,7 @@ impl<S> Engine<S> {
     /// Whether the alert was not deleted since the pass, while the messages before its own were sent.
     pub fn has_reminded(&self, reminder: &Reminder) -> bool {
         let is_it = |alert: &Alert<S>| alert.id == reminder.alert;
-        let at_its_place = self.alerts.get(reminder.place).and_then(Option::as_ref);
+        let at_its_place = self.alerts.get(reminder.place).and_then(Option::as_deref);
         // Others that were deleted can have changed its place.
         at_its_place.is_some_and(is_it) || self.alerts().any(is_it)
     }

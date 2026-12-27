@@ -440,6 +440,11 @@ impl Log {
                 event.status == Status::Removed && event.when.saturating_add(REMOVED_STAYS) < now;
             !(has(flags::SAVED) && (is_replaced || is_gone))
         });
+        // there are many at the start and after a reload
+        if self.lines.capacity() / 2 > self.lines.len() {
+            self.lines
+                .shrink_to(self.lines.len() + self.lines.len() / 4);
+        }
     }
 
     /// Drops the entries that are older than the history that the user wants, but for those that somebody saves or sends now.
