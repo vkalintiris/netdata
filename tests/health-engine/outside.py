@@ -223,8 +223,8 @@ def health_log(root):
     ids = {}
     for line in open(root / "agent.log", errors="replace"):
         if " source=health " in line:
-            # the shell writes its errors into the same file
-            line = re.sub(r" tid=\d+", "", line[line.index("time="):])
+            # The shell writes its errors into the same file. Which worker of the metadata thread saves is up to chance.
+            line = re.sub(r" tid=\d+|(?<= thread=UV_WORKER)\[\d+\]", "", line[line.index("time="):])
             yield re.sub(r"(?<= alert_transition_id=)\w+", lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
 
 
