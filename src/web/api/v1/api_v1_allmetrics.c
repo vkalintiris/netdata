@@ -43,6 +43,14 @@ static inline size_t shell_name_copy(char *d, const char *s, size_t usable) {
     return n;
 }
 
+// Scripts run the answer: a line break in the text would begin a line that is not a comment any more.
+static void shell_comment(BUFFER *wb, const char *text) {
+    buffer_strcat(wb, "      # ");
+    for(; *text; text++)
+        buffer_putc(wb, iscntrl((uint8_t)*text) ? ' ' : *text);
+    buffer_putc(wb, '\n');
+}
+
 #define SHELL_ELEMENT_MAX 100
 
 void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_string, BUFFER *wb) {
@@ -113,11 +121,12 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
         NETDATA_DOUBLE n = snapshot.value;
 
         if(isnan(n) || isinf(n))
-            buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"\"      # %s\n", chart, alarm, rrdcalc_units(rc));
+            buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"\"", chart, alarm);
         else {
             n = roundndd(n);
-            buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"" NETDATA_DOUBLE_FORMAT_ZERO "\"      # %s\n", chart, alarm, n, rrdcalc_units(rc));
+            buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"" NETDATA_DOUBLE_FORMAT_ZERO "\"", chart, alarm, n);
         }
+        shell_comment(wb, rrdcalc_units(rc));
 
         buffer_sprintf(
             wb, "NETDATA_ALARM_%s_%s_STATUS=\"%s\"\n", chart, alarm, rrdcalc_status2string(snapshot.status));
