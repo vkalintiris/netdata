@@ -247,6 +247,8 @@ impl Host {
     ) -> c::Outcome {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::in_pass(host, &self.log, scratch) };
+        // SAFETY: the same.
+        unsafe { self.log.save_refused(host) };
         let evaluated = self.evaluate(now, &mut agent);
         agent.save();
 

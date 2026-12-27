@@ -2431,6 +2431,8 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 }
 #endif
 
+#define METADATA_LONGEST_TRANSACTION_UT (100 * USEC_PER_MS)
+
 static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool is_worker, bool final, BUFFER *work_buffer)
 {
     static bool skip_models = false;
@@ -2445,8 +2447,16 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
 
     bool host_need_recheck = false;
     (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
+    usec_t begun_ut = now_monotonic_usec();
 
     rrdset_foreach_reentrant(st, host) {
+
+        // Health writes its log on this connection, and tells people right after. What is not committed is lost in a crash.
+        if (now_monotonic_usec() - begun_ut > METADATA_LONGEST_TRANSACTION_UT) {
+            (void)db_execute(db_meta, "COMMIT TRANSACTION", NULL);
+            (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
+            begun_ut = now_monotonic_usec();
+        }
 
         // when a normal scan is interrupted by shutdown, re-mark the host
         // as pending (the caller cleared its flag) so the final shutdown
@@ -2859,14 +2869,14 @@ static void start_metadata_hosts(uv_work_t *req)
     static time_t next_maintenance_check = 0;
     register_libuv_worker_jobs();
 
-    // what waited when the scan began, not the ends of the alerts whose charts it frees
-    store_alert_transitions();
-
     time_t now = now_realtime_sec();
     if (now> next_maintenance_check) {
         run_maintenace();
         next_maintenance_check = nd_time_t_add_saturating(now, SERVICE_HEARTBEAT);
     }
+
+    // with the ends of the alerts whose charts were just freed: health does not evaluate their node before
+    store_alert_transitions();
 
     worker_data_t *worker = req->data;
     struct meta_config_s *config = worker->config;

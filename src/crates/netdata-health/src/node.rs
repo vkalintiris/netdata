@@ -558,7 +558,7 @@ impl Letters<'_> {
         entry::log(c::Severity::Debug, &parts);
     }
 
-    fn save(&self, entry: &Entry) {
+    fn save(&self, entry: &Arc<Entry>) {
         // SAFETY: the host is valid.
         unsafe { self.agent.log.save(self.agent.host, entry) }
     }
@@ -618,12 +618,17 @@ impl Outbox for Letters<'_> {
         let state = entry.now();
         entry.set(flags::PROCESSED);
         self.log(entry, "Sending", ".");
+        if entry.event.last_repeat != 0 {
+            // The rows of the others are saved by now. No message goes before its row.
+            self.save(entry);
+        }
         // SAFETY: the host is valid.
         let (at, script) = match unsafe { messages::send(self.agent.host, entry, &state, message) }
         {
             Sent::Impossible => return,
             Sent::At(at, script) => (at, script),
         };
+        self.agent.log.note_sent(&entry.event);
         entry.change(|state| {
             state.sent_at = at;
             state.flags |= flags::EXEC_RUN;

@@ -1264,9 +1264,9 @@
 {"r":"saved","e":10,"a":1,"status":"WARNING","when":1700000010,"flags":268435525,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":11,"a":2,"status":"WARNING","when":1700000010,"replaced_by":17,"flags":268435591,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":12,"a":0,"status":"WARNING","when":1700000016,"replaced_by":14,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
-{"r":"saved","e":13,"a":2,"status":"WARNING","when":1700000020,"flags":197,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":1700000020}
+{"r":"saved","e":13,"a":2,"status":"WARNING","when":1700000020,"flags":268435653,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":1700000020}
 {"r":"saved","e":14,"a":0,"status":"CRITICAL","when":1700000021,"flags":268435525,"sent":1700000031,"exit_code":0,"delay_until":1700000031,"last_repeat":0}
-{"r":"saved","e":15,"a":2,"status":"WARNING","when":1700000030,"flags":197,"sent":1700000030,"exit_code":0,"delay_until":1700000030,"last_repeat":1700000030}
-{"r":"saved","e":16,"a":2,"status":"WARNING","when":1700000040,"flags":197,"sent":1700000040,"exit_code":0,"delay_until":1700000040,"last_repeat":1700000040}
+{"r":"saved","e":15,"a":2,"status":"WARNING","when":1700000030,"flags":268435653,"sent":1700000030,"exit_code":0,"delay_until":1700000030,"last_repeat":1700000030}
+{"r":"saved","e":16,"a":2,"status":"WARNING","when":1700000040,"flags":268435653,"sent":1700000040,"exit_code":0,"delay_until":1700000040,"last_repeat":1700000040}
 {"r":"saved","e":17,"a":2,"status":"CRITICAL","when":1700000041,"flags":268435653,"sent":1700000041,"exit_code":0,"delay_until":1700000041,"last_repeat":0}
 {"r":"end"}

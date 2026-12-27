@@ -284,12 +284,14 @@ def goes_when_told(root):
 
 
 def ids_from_tables(root):
-    """The definitions of the first run were not written, so its log is not read at the next start: an alert gets its number from the tables."""
+    """The definitions of the first run were not written, so its log is not read at the next start: an alert gets its number from the tables, and a new alert
+    one that no other has."""
     first = [STEPS, chart(), chart("test.b"), values(PART, a=100, b=10)]
-    second = [STEPS, chart(), chart("test.b"), values(PART, a=1000, b=10), SAVE, values(PART, a=1000, b=10), LOG]
+    second = [STEPS, chart("test.c"), chart(), chart("test.b"), values(PART, a=1000, b=10, c=100), SAVE, values(PART, a=1000, b=10, c=100), LOG]
 
     def expect(seen):
-        assert len(seen.alerts) == 3
+        assert len({one["alarm_id"] for one in seen.alerts}) == len(seen.alerts) == 3 + (seen.start > START), "two alerts have one number"
+        assert len({r["unique_id"] for r in seen.rows}) == len(seen.rows), "two transitions have one number"
         assert not [r for r in seen.records if r["r"] == "loaded"]
 
     return [first, second], [ONE, TWO], expect
@@ -336,23 +338,25 @@ def in_use(root):
 
 def refused(what):
     def case(root):
-        """The database refuses to write for a while, as on a full disk. Nobody waits, messages are sent, and the next rows are written.
-        But whether something was sent before is asked of the tables: a CLEAR after a CRITICAL that was not saved is not sent."""
+        """The database refuses to write for a while, as on a full disk. Nobody waits, and messages are sent, also a CLEAR after a CRITICAL
+        that was not saved. The rows that were refused are written with the first pass after it, without a new change of the alerts."""
         slow = alert("slow", "calc: $value", *LEVELS, "delay: up 12s")
         # many alerts, for a table that may not grow has room for some rows
         many = [f"c{n}" for n in range(20)]
         steps = [STEPS, chart(), chart("test.b"), *(chart(f"test.{id}") for id in many), values(PART, a=10, b=10, **{id: 10 for id in many}), SAVE, values(PART, a=10), LOG, refuse(what),
                  *(values(PART, a=n, b=n, **{id: n for id in many}) for n in (100, 1000, 10, 100)), LOG,
-                 free("test.b"), values(PART, a=100), SAVE, values(PART, a=1000), LOG, refuse("nothing"), values(PART, a=100), SAVE, values(PART, a=1000), values(PART, a=10), LOG]
+                 free("test.b"), values(PART, a=100), SAVE, values(PART, a=1000), LOG, refuse("nothing"), values(PART, a=1000), LOG, values(PART, a=100), SAVE, values(PART, a=1000), values(PART, a=10), LOG]
 
         def expect(seen):
             made = [status for status, _ in seen.outcomes("parent", "one", "test.a")][1:]
             assert made == ["WARNING", "CRITICAL", "CLEAR", "WARNING", "CRITICAL", "WARNING", "CRITICAL", "CLEAR"]
             sent = [status for status, outcome in seen.outcomes("parent", "one", "test.a") if outcome == "sent"]
-            assert sent in (made, made[:2] + made[3:])
+            assert sent == made
             rows = [len(tables) for _, tables in seen.logs]
             assert rows[1] - rows[0] < 4 * 23, "nothing was refused"
-            assert [status for status, when in seen.saved("parent", "one", "test.a") if when > 96] == ["WARNING", "CRITICAL", "CLEAR"]
+            for memory, tables in seen.logs[3:]:
+                assert set(memory) <= set(tables), "a row that was refused is missing"
+            assert seen.saved("parent", "one", "test.a") == seen.entries("parent", "one", "test.a")
 
         return [steps], [ONE, TWO, slow], expect
 
@@ -446,8 +450,7 @@ echo "${29} $9 $7" >> told
 
 @pytest.mark.parametrize("part", range(4))
 def test_crash(pytestconfig, tmp_path, part):
-    """The Agent is killed at a random moment, and starts again: the tables have each transition that people were told of. But the row of a reminder is
-    written after its script starts, so the last one may be missing."""
+    """The Agent is killed at a random moment, and starts again: the tables have each transition that people were told of, and each reminder."""
     agent = pytestconfig.getoption("--agent")
     if not agent:
         pytest.skip("no --agent given")
@@ -478,7 +481,7 @@ def test_crash(pytestconfig, tmp_path, part):
         assert_whole(rows, alerts)
         there = {str(uuid.UUID(bytes=r["transition_id"])): STATUS[r["new_status"]] for r in rows}
         lost = [one for one in before if there.get(one[0]) != one[1]]
-        assert not [one for one in lost if one[2] != "reminded"] and len(lost) <= 1, f"{number}: of {len(before)} that were told, these are not in the tables: {lost}"
+        assert not lost, f"{number}: of {len(before)} that were told, these are not in the tables: {lost}"
         count += len(before)
     assert count and killed, "nobody was told of anything, or no run was killed early"
 

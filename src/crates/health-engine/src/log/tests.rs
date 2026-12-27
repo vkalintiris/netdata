@@ -142,7 +142,7 @@ fn numbers_go_on() {
     let mut log = Log::default();
     assert_eq!(log.last_number(), 0);
     // without anything known they begin at the clock
-    log.load(Vec::new(), CLOCK);
+    log.load(Vec::new(), Last::default(), CLOCK);
     assert_eq!(log.last_number(), clock);
     let first = add(&mut log, 1, Status::Removed, Status::Clear);
     assert_eq!(first.entry.event.number, clock + 1);
@@ -152,14 +152,22 @@ fn numbers_go_on() {
 
     // a load goes back to none of them
     log.clear();
-    log.load(vec![loaded(5, 5, Status::Removed, 0)], CLOCK);
+    log.load(
+        vec![loaded(5, 5, Status::Removed, 0)],
+        Last { alert: 5, entry: 5 },
+        CLOCK,
+    );
     assert_eq!(log.last_number(), clock + 1);
     assert_eq!(log.numbers_of_new().alert, clock + 2);
 
     let mut log = Log::default();
-    let of_alerts_d = loaded(80, FIRST_OF_ALERTS_D + 4, Status::Removed, 0);
-    log.load(vec![loaded(90, 5, Status::Removed, 0), of_alerts_d], CLOCK);
-    assert_eq!((log.last_number(), log.numbers_of_new().alert), (90, 6));
+    // the database has more than the entries whose rule is known
+    let last = Last {
+        alert: 8,
+        entry: 95,
+    };
+    log.load(vec![loaded(90, 5, Status::Removed, 0)], last, CLOCK);
+    assert_eq!((log.last_number(), log.numbers_of_new().alert), (95, 9));
 }
 
 #[test]
@@ -203,6 +211,7 @@ fn a_load_tells_what_is_not_decided() {
             loaded(5, 4, Status::Warning, 0),
             loaded(2, 5, Status::Removed, flags::SILENCED),
         ],
+        Last::default(),
         CLOCK,
     );
     let undecided: Vec<u32> = undecided.iter().map(|entry| entry.event.number).collect();
@@ -236,6 +245,7 @@ fn what_is_finished_goes() {
             old(6, Status::Removed, 0),
             old(7, Status::Warning, 0),
         ],
+        Last::default(),
         CLOCK,
     );
     // it is not in the database
@@ -270,6 +280,7 @@ fn old_entries_go() {
                 flags::UPDATED | flags::EXEC_IN_PROGRESS,
             ),
         ],
+        Last::default(),
         CLOCK,
     );
     log.forget_old(CLOCK + 3600, 3600);
@@ -304,4 +315,25 @@ fn texts_go_when_the_entry_is_saved_and_decided() {
         entry.set(second);
         assert!(entry.now().texts.is_none());
     }
+}
+
+#[test]
+fn what_was_sent_last_is_known_without_the_database() {
+    let mut log = Log::default();
+    let first = add(&mut log, 1, Status::Clear, Status::Warning).entry;
+    let second = add(&mut log, 1, Status::Warning, Status::Critical).entry;
+    let number = |entry: &Arc<Entry>| entry.event.number;
+    assert_eq!(log.last_sent(1, number(&first)), None);
+    log.note_sent(&second.event);
+    // one that waited longer does not take the place of a newer one
+    log.note_sent(&first.event);
+    assert_eq!(log.last_sent(1, number(&first)), Some(Status::Critical));
+    assert_eq!(log.last_sent(1, number(&second)), None);
+    assert_eq!(log.last_sent(2, number(&first)), None);
+
+    // it goes with the last entry of the alert
+    log.forget_old(CLOCK, 3600);
+    assert_eq!(log.last_sent(1, number(&first)), Some(Status::Critical));
+    log.clear();
+    assert_eq!(log.last_sent(1, number(&first)), None);
 }

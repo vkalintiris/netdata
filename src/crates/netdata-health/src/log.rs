@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The logs of the nodes in the database: `health_log` has a row for each alert, `health_log_detail` one for each event.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use netdata_health_engine::engine::Status;
-use netdata_health_engine::log::{Added, Entry, Event, Log, Numbers, State, Who, flags};
+use netdata_health_engine::log::{
+    Added, Entry, Event, FIRST_OF_ALERTS_D, Last, Log, Numbers, State, Who, flags,
+};
 use uuid::Uuid;
 
 use crate::entry::{self, is_running, lock};
@@ -127,6 +130,17 @@ const LOAD: Statement = Statement::new(concat!(
     not_of_alerts_d!("hl"),
 ));
 
+/// The highest numbers of an alert and of an event, whether or not `LOAD` finds them. An Agent that did not know the alerts of
+/// `alerts.d` went on with their numbers, which begin at `@first`.
+const LAST_NUMBERS: Statement = Statement::new(concat!(
+    "SELECT (SELECT MAX(alarm_id) FROM health_log WHERE host_id = @host_id AND alarm_id < @first",
+    not_of_alerts_d!("health_log"),
+    "), (SELECT MAX(hld.unique_id) FROM health_log hl, health_log_detail hld WHERE hl.host_id = @host_id ",
+    "AND hl.health_log_id = hld.health_log_id",
+    not_of_alerts_d!("hl"),
+    ")",
+));
+
 const FIND: Statement = Statement::new(concat!(
     "SELECT alarm_id, health_log_id FROM health_log WHERE host_id = @host_id AND chart = @chart AND name = @name",
     not_of_alerts_d!("health_log"),
@@ -143,7 +157,12 @@ pub(crate) struct NodeLog {
     log: Mutex<Log>,
     /// Events that METASYNC has to save. Until then the tables are behind the log.
     waiting: AtomicUsize,
+    /// Entries whose row the database refused, by number.
+    refused: Mutex<BTreeMap<u32, Arc<Entry>>>,
 }
+
+/// So many entries that the database refused are kept for a node. When there are more, the oldest never get a row.
+const MOST_REFUSED: usize = 10_000;
 
 /// What the log knew about an alert when it was asked.
 #[derive(Clone, Copy)]
@@ -211,6 +230,11 @@ impl NodeLog {
     /// Forgets all entries. Those that somebody still sends or saves live until then.
     pub(crate) fn clear(&self) {
         lock(&self.log).clear();
+        lock(&self.refused).clear();
+    }
+
+    pub(crate) fn note_sent(&self, event: &Event) {
+        lock(&self.log).note_sent(event);
     }
 
     pub(crate) fn forget_finished(&self, now: i64) {
@@ -258,6 +282,14 @@ impl NodeLog {
         } else {
             c::Severity::Warning
         };
+        let mut last = Last::default();
+        let values = [Value::uuid(&self.node), Value::number(FIRST_OF_ALERTS_D)];
+        LAST_NUMBERS.run(&values, |row| {
+            last = Last {
+                alert: row.number(0) as u32,
+                entry: row.number(1) as u32,
+            }
+        });
         let count = entries.len();
         let text = format!(
             "]: Table health_log, loaded {count} alarm entries, errors in {errors} entries."
@@ -266,7 +298,7 @@ impl NodeLog {
         // SAFETY: it has no conditions.
         let clock = unsafe { c::nd_health_clock() };
         let mut log = lock(&self.log);
-        let undecided = log.load(entries, clock);
+        let undecided = log.load(entries, last, clock);
         log.forget_old(clock, retention.into());
         undecided
     }
@@ -399,6 +431,11 @@ impl NodeLog {
 
     /// The status in the last message that was sent before the entry. `Err` if the database did not say.
     pub(crate) fn last_sent(&self, entry: &Entry) -> Result<Option<Status>, ()> {
+        // The tables can have it wrong: they can have refused the row, or the note that it was sent.
+        let since_start = lock(&self.log).last_sent(entry.event.alert, entry.event.number);
+        if since_start.is_some() {
+            return Ok(since_start);
+        }
         let mut status = None;
         let values = [
             Value::uuid(&self.node),
@@ -410,15 +447,50 @@ impl NodeLog {
         has_answered.then_some(status).ok_or(())
     }
 
-    /// Saves an entry, or what has changed of it.
+    /// Saves an entry, or what has changed of it. If the database refuses it, `save_refused` does it later.
     ///
     /// # Safety
     /// The host is the node of the log, and valid. It is null when the node is gone: then Netdata Cloud is not told.
-    pub(crate) unsafe fn save(&self, host: *mut c::RRDHOST, entry: &Entry) {
+    pub(crate) unsafe fn save(&self, host: *mut c::RRDHOST, entry: &Arc<Entry>) {
+        // SAFETY: the caller promises it.
+        let is_saved = unsafe { self.try_save(host, entry) };
+        let number = entry.event.number;
+        // a reminder is not in the log: the history can do without its row
+        if is_saved || entry.event.last_repeat != 0 {
+            lock(&self.refused).remove(&number);
+        } else {
+            let mut refused = lock(&self.refused);
+            refused.insert(number, entry.clone());
+            if refused.len() > MOST_REFUSED {
+                refused.pop_first();
+            }
+        }
+    }
+
+    /// Tries again what the database refused, the oldest first, until it refuses again.
+    ///
+    /// # Safety
+    /// As for `save`.
+    pub(crate) unsafe fn save_refused(&self, host: *mut c::RRDHOST) {
+        loop {
+            let Some((_, entry)) = lock(&self.refused).pop_first() else {
+                return;
+            };
+            // SAFETY: the caller promises it.
+            unsafe { self.save(host, &entry) };
+            if lock(&self.refused).contains_key(&entry.event.number) {
+                return;
+            }
+        }
+    }
+
+    /// # Safety
+    /// As for `save`.
+    unsafe fn try_save(&self, host: *mut c::RRDHOST, entry: &Entry) -> bool {
         let _one = lock(&SAVING);
         let (event, state) = (&entry.event, entry.now());
         if state.flags & flags::SAVED != 0 {
-            UPDATE.run_only(&[
+            return UPDATE.run_only(&[
                 Value::number(state.updated_by),
                 Value::number(state.flags),
                 Value::number(state.sent_at),
@@ -427,10 +499,9 @@ impl NodeLog {
                 Value::number(event.alert),
                 Value::uuid(&event.transition),
             ]);
-            return;
         }
         let Some(texts) = &state.texts else {
-            return;
+            return true;
         };
         let definition = &texts.rule.definition;
         let values = [
@@ -445,12 +516,13 @@ impl NodeLog {
             Value::text(&texts.context),
             Value::text(&texts.chart_name),
         ];
-        INSERT.run(&values, |row| {
+        let mut has_detail = false;
+        let is_done = INSERT.run(&values, |row| {
             let row = row.number(0);
-            if !insert_detail(row, event, &state) {
+            has_detail = insert_detail(row, event, &state);
+            if !has_detail {
                 return;
             }
-            entry.set(flags::SAVED);
             SET_LATEST.run_only(&[
                 Value::uuid(&event.transition),
                 Value::text(&texts.chart_name),
@@ -473,6 +545,10 @@ impl NodeLog {
                 unsafe { c::nd_health_queue_for_cloud(host, &queued) };
             }
         });
+        if is_done && has_detail {
+            entry.set(flags::SAVED);
+        }
+        is_done && has_detail
     }
 
     /// # Safety

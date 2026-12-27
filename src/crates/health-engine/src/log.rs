@@ -2,6 +2,7 @@
 //! The log of the alerts of a node, as far as it is in memory: the last event of each alert, and what happened to its message.
 //! An alert that is made again gets its number from here.
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,7 +31,7 @@ pub mod flags {
 }
 
 /// The alerts of `alerts.d` have numbers from here on, in the same tables.
-const FIRST_OF_ALERTS_D: u32 = 0x8000_0000;
+pub const FIRST_OF_ALERTS_D: u32 = 0x8000_0000;
 
 /// An entry whose alert is gone leaves memory after a day.
 const REMOVED_STAYS: i64 = 86_400;
@@ -238,11 +239,20 @@ pub struct Added {
     pub entry: Arc<Entry>,
 }
 
+/// The highest numbers that the database has of a node, 0 for none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Last {
+    pub alert: u32,
+    pub entry: u32,
+}
+
 /// The log of a node.
 #[derive(Debug)]
 pub struct Log {
     next_entry: u32,
     next_alert: u32,
+    /// By alert, the last entry whose message was sent, and what it said. Only of messages since the start.
+    sent: HashMap<u32, (u32, Status)>,
     /// The oldest first.
     lines: Vec<Line>,
 }
@@ -252,29 +262,27 @@ impl Default for Log {
         Self {
             next_entry: 1,
             next_alert: 1,
+            sent: HashMap::new(),
             lines: Vec::new(),
         }
     }
 }
 
 impl Log {
-    /// Goes on with the entries of the database, in their order. Numbers begin at the `clock`, in seconds, when there are none.
+    /// Goes on with the entries of the database, in their order, and after its `last` numbers: some of them can have no entry
+    /// here, since their rule is not known any more. Numbers begin at the `clock`, in seconds, when there are none.
     /// Returns the entries whose alert is gone and whose message is not decided.
-    pub fn load(&mut self, entries: Vec<Entry>, clock: i64) -> Vec<Arc<Entry>> {
-        let next = |known: u32, last: Option<u32>| {
-            let next = known.max(last.unwrap_or(0).wrapping_add(1));
+    pub fn load(&mut self, entries: Vec<Entry>, last: Last, clock: i64) -> Vec<Arc<Entry>> {
+        let next = |known: u32, last: u32| {
+            let next = known.max(last.wrapping_add(1));
             if next == 1 {
                 (clock as u32).wrapping_add(1)
             } else {
                 next
             }
         };
-        let entry = entries.iter().map(|entry| entry.event.number).max();
-        // an Agent that did not know the alerts of alerts.d went on with their numbers
-        let alerts = entries.iter().map(|entry| entry.event.alert);
-        let alert = alerts.filter(|alert| *alert < FIRST_OF_ALERTS_D).max();
-        self.next_entry = next(self.next_entry, entry);
-        self.next_alert = next(self.next_alert, alert);
+        self.next_entry = next(self.next_entry, last.entry);
+        self.next_alert = next(self.next_alert, last.alert);
 
         let entries: Vec<Arc<Entry>> = entries.into_iter().map(Arc::new).collect();
         self.lines.extend(entries.iter().cloned().map(Line::new));
@@ -296,6 +304,20 @@ impl Log {
         event.number = self.give();
         event.raised_for = event.raised_before();
         Arc::new(Entry::new(event, state))
+    }
+
+    /// The message of an entry was sent.
+    pub fn note_sent(&mut self, event: &Event) {
+        let last = self.sent.entry(event.alert).or_insert((0, event.status));
+        if last.0 <= event.number {
+            *last = (event.number, event.status);
+        }
+    }
+
+    /// What the last message of the alert said, but for that of `entry` itself. `None` if no other was sent since the start.
+    pub fn last_sent(&self, alert: u32, entry: u32) -> Option<Status> {
+        let (number, status) = self.sent.get(&alert)?;
+        (*number != entry).then_some(*status)
     }
 
     /// The last number that was given, 0 for none.
@@ -414,11 +436,14 @@ impl Log {
             let is_in_use = Arc::strong_count(&line.entry) > 1;
             !(is_old && is == flags::UPDATED && !is_in_use)
         });
+        let alerts: HashSet<u32> = self.lines.iter().map(|line| line.alert).collect();
+        self.sent.retain(|alert, _| alerts.contains(alert));
     }
 
     /// Drops all entries. The numbers go on.
     pub fn clear(&mut self) {
         self.lines = Vec::new();
+        self.sent = HashMap::new();
     }
 
     /// For a test: numbers that are not one of the `count` from `first` on begin there.

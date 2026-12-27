@@ -115,7 +115,7 @@ impl Test {
 
     fn save(&self, entry: &Entry) {
         // SAFETY: the caller of the test promises that the host is valid.
-        unsafe { self.log.save(self.host, entry) }
+        unsafe { self.log.try_save(self.host, entry) };
     }
 
     /// The number of the latest transition of an alert, if the row of the alert has the name of the chart of then.
