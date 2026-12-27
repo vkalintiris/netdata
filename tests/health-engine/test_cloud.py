@@ -18,7 +18,7 @@ import random_engine
 import scenario
 from cloud import Cloud, decode
 from test_behaviors import START, alert
-from test_log import ONE, PART, SAVE, STEPS, TWO, connect, disconnect, refuse, stream_conf
+from test_log import ONE, PART, SAVE, STEPS, TWO, connect, disconnect, pause, refuse, stream_conf
 from test_outside import KNOWN, LEVELS, chart, check_all, form, config, left, values
 from test_reference_readers import agents, cloud as requests, one_after_another  # noqa: F401  agents is a fixture
 
@@ -410,6 +410,17 @@ def tables_that_fail(root, seen):
     return [steps], [ONE], expect
 
 
+def not_noted(root, seen):
+    """Nobody at Cloud wants the events, and it cannot be noted that they count as sent. They stay, or the sums would be equal and Cloud would never hear of them."""
+    steps = [chart(), do("know"), do("online"), sql("CREATE TRIGGER fails BEFORE INSERT ON alert_version BEGIN SELECT RAISE(ABORT, 'a disk that is full'); END"), values(30, a=CRITICAL),
+             sql("DROP TRIGGER fails"), do("stream", versions=[0]), values(20, a=CRITICAL), VERSION, STATE]
+
+    def expect():
+        assert seen.states() == [("unittest", "one", "test.a", "CRITICAL")], seen.states()
+
+    return [steps], [ONE], expect
+
+
 def refused_definition(root, seen):
     """The definition of an edited alert that is refused does not count as sent: it comes when the alert is saved like that again."""
     def edit(info):
@@ -568,7 +579,7 @@ def crash_after_a_definition(root, seen):
 # --- all cases ---
 
 CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, unread_snapshot, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
-         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, refused_definition, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
+         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, not_noted, refused_definition, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
 
@@ -823,6 +834,23 @@ def test_threads(pytestconfig, tmp_path, number):
     assert {status for *_, status in seen.states()} == {"CRITICAL"} and len(seen.alerts) >= 12 * 6, seen.states()
     left_over = [line for line in outside.rows(root) if line.startswith(("alert_queue", "aclk_queue"))]
     assert not left_over, left_over[:3]
+
+
+@pytest.mark.parametrize("number", range(3))
+def test_the_first_request(pytestconfig, tmp_path, number):
+    """Cloud wants the events of the nodes from now on, while the push takes those that wait as sent, since nobody wanted them. Cloud gets them one way or the other."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+    draw = random.Random(f"first request {pytestconfig.getoption('--seed')} {number}")
+    children = ["child0", "child1", "child2"]
+    levels = {"a": WARNING, **{f"{child}__a": WARNING for child in children}}
+    # the steps `hold` do nothing here but take a moment
+    for run in range(40):
+        steps = [{"do": "start", "at": START, "save": True}, chart(), *(step for child in children for step in ({"do": "node", "node": child, "labels": {}}, chart(node=child))),
+                 do("know"), values(15, **levels), do("threads"), do("online"), *[do("hold", on=0)] * draw.randint(0, 100), do("stream", versions=[0] * 4), values(3, **levels), pause(20),
+                 do("threads", on=0), values(20, **levels), VERSION]
+        trace = scenario.play(pytestconfig.getoption("--agent"), tmp_path / f"rust{run}", steps, {"a.conf": ONE})
+        assert [status for *_, status in Seen().play(trace).states()] == ["WARNING"] * 4
 
 
 @pytest.mark.rules

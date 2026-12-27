@@ -42,6 +42,7 @@ pub unsafe extern "C" fn netdata_health_test_cloud(
     let cases = [
         Test::event_during_the_sending,
         Test::event_during_the_reading,
+        Test::two_readers,
         Test::status_that_cloud_knows,
         Test::events_that_can_never_be_sent,
         Test::one_batch,
@@ -218,6 +219,23 @@ impl Test {
             pass_on(self.node(), Which::All)
                 && self.submitted() == [3002]
                 && self.waiting(self.node()).is_empty(),
+        );
+    }
+
+    /// The trigger is the other reader: after this one has read all events, it submits a newer one of the second alert.
+    fn two_readers(&self) {
+        self.wait(self.node(), 8, 3003, Status::Warning, 0);
+        self.wait(self.node(), 9, 3004, Status::Warning, 0);
+        change(
+            "CREATE TRIGGER other AFTER INSERT ON aclk_queue WHEN NEW.health_log_id = 8 BEGIN \
+             DELETE FROM alert_queue WHERE unique_id = 3004; \
+             INSERT INTO aclk_queue (host_id, health_log_id, unique_id) VALUES (NEW.host_id, 9, 3005); END",
+        );
+        pass_on(self.node(), Which::All);
+        change("DROP TRIGGER other");
+        self.check(
+            "an older event does not take the place of a newer one that another thread submitted",
+            self.submitted() == [3003, 3005],
         );
     }
 

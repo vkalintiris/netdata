@@ -302,16 +302,24 @@ fn tell(node: Pinned<'_>) {
     if known.is_loading {
         return;
     }
-    let (wants_events, snapshot) = {
+    let (was_streaming, wants_events, snapshot) = {
         let mut state = cloud.state();
         // before the queues are read, for what is new from now on
         state.has_news = false;
-        (known.wants_events(&state), state.snapshot)
+        (
+            state.is_streaming,
+            known.wants_events(&state),
+            state.snapshot,
+        )
     };
     if !wants_events {
         queues::pass_on(node, queues::Which::All);
         if queues::take_as_sent(node) {
             cloud.note_news();
+        }
+        // Cloud may have asked for the events only now, and the sums were compared before all of them were noted
+        if !was_streaming && cloud.state().is_streaming {
+            cloud.want_snapshot();
         }
         return;
     }
@@ -492,11 +500,15 @@ fn stream(node: &str, version: u64) -> bool {
             );
             return;
         }
+        {
+            let mut state = host.of.cloud.state();
+            // Before the sums are compared: the push then notices what it takes as sent meanwhile. It is not waited for, since
+            // this thread serves all of Cloud's requests.
+            state.is_streaming = true;
+            // also for what waits since before a start, which nothing else would send
+            state.has_news = true;
+        }
         compare(host, known, version);
-        let mut state = host.of.cloud.state();
-        state.is_streaming = true;
-        // also for what waits since before a start, which nothing else would send
-        state.has_news = true;
     });
     if is_known == Some(false) {
         log_refusal(

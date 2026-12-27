@@ -59,12 +59,22 @@ const MOVE_KNOWN: Statement = Statement::often(
     Often::MoveKnown,
 );
 
-const SUBMIT: Statement = Statement::often(
+/// Only an event that still waits: the health thread and the push both read `alert_queue`, and while one of them is at an event the
+/// other can have submitted a newer one of the same alert.
+const SUBMIT_WAITING: Statement = Statement::often(
+    "INSERT INTO aclk_queue (host_id, health_log_id, unique_id, date_created) \
+     SELECT host_id, health_log_id, unique_id, UNIXEPOCH() FROM alert_queue \
+     WHERE host_id = @host_id AND rowid = @row AND unique_id = @unique_id \
+     ON CONFLICT(host_id, health_log_id) DO UPDATE SET unique_id=excluded.unique_id, \
+     date_created=excluded.date_created",
+    Often::Submit,
+);
+
+const SUBMIT: Statement = Statement::new(
     "INSERT INTO aclk_queue (host_id, health_log_id, unique_id, date_created) \
      VALUES (@host_id, @health_log_id, @unique_id, UNIXEPOCH()) \
      ON CONFLICT(host_id, health_log_id) DO UPDATE SET unique_id=excluded.unique_id, \
      date_created=excluded.date_created",
-    Often::Submit,
 );
 
 const TAKE_OFF_QUEUE: Statement = Statement::often(
@@ -255,7 +265,11 @@ fn submit(node: Pinned<'_>, event: &Due) -> Result<bool, ()> {
     if has_no_condition {
         return Ok(false);
     }
-    let is_done = submit_entry(node, event.alert_row, event.entry);
+    let is_done = SUBMIT_WAITING.run_only(&[
+        Value::uuid(node.id()),
+        Value::number(event.row),
+        Value::number(event.entry),
+    ]);
     is_done.then_some(true).ok_or(())
 }
 
@@ -284,10 +298,19 @@ fn next_due(node: Pinned<'_>) -> Option<i64> {
 /// Takes the events in the queue to Cloud as sent: nobody there wants them, or a snapshot follows, which has the last one of each
 /// alert. Returns whether there may be more.
 pub(super) fn take_as_sent(node: Pinned<'_>) -> bool {
-    (0..MOST_BATCHES).all(|_| take_batch_as_sent(node))
+    for _ in 0..MOST_BATCHES {
+        match take_batch_as_sent(node) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            // not again at once
+            Err(()) => return true,
+        }
+    }
+    true
 }
 
-fn take_batch_as_sent(node: Pinned<'_>) -> bool {
+/// `Err` if an event is still there because it could not be noted: Cloud would never hear of it, and the sums would not differ.
+fn take_batch_as_sent(node: Pinned<'_>) -> Result<bool, ()> {
     let mut events = Vec::new();
     SUBMITTED.run(&[Value::uuid(node.id())], |row| {
         let sent = Sent {
@@ -300,12 +323,16 @@ fn take_batch_as_sent(node: Pinned<'_>) -> bool {
         events.push(sent);
     });
     let mut may_have_more = events.len() == most_events!();
+    let mut are_noted = true;
     let tables = Tables::new();
     for event in events {
-        tables.note(&event);
-        may_have_more |= !tables.take_off(node, &event);
+        if tables.note(&event) {
+            may_have_more |= !tables.take_off(node, &event);
+        } else {
+            are_noted = false;
+        }
     }
-    may_have_more
+    are_noted.then_some(may_have_more).ok_or(())
 }
 
 /// An event that Cloud has, or is taken to have.
@@ -332,15 +359,15 @@ impl Tables {
         }
     }
 
-    /// Before `take_off`: between the two, `KNOWN` must not answer with the status of before.
-    pub(super) fn note(&self, event: &Sent) {
+    /// Before `take_off`: between the two, `KNOWN` must not answer with the status of before. `false` if it did not work.
+    pub(super) fn note(&self, event: &Sent) -> bool {
         let values = [
             Value::number(event.alert_row),
             Value::number(event.entry),
             Value::number(event.status),
             Value::number(event.version),
         ];
-        self.note.run(&values, |_| {});
+        self.note.run(&values, |_| {})
     }
 
     /// `false` if the row has a newer event by now.
