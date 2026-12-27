@@ -13,6 +13,7 @@
 #include "database/sqlite/sqlite_aclk_alert.h"
 #include "nrpc/nrpc.h"
 #include "web/api/web_api.h"
+#include "web/api/v1/api_v1_calls.h"
 #include "web/api/web_api_v1.h"
 #include "web/server/web_client.h"
 #ifdef ENABLE_PROMQL
@@ -454,9 +455,13 @@ void health_trace_definition(const netdata_health_definition_t *d, size_t line, 
     out_end();
 }
 
+static void add_silencers(void *context, netdata_health_bytes_t text) {
+    buffer_memcat(context, text.data, text.len);
+}
+
 static void write_settings(bool restart) {
     BUFFER *silencers = buffer_create(0, NULL);
-    health_silencers2json(silencers);
+    netdata_health_test_silencers(add_silencers, silencers);
     struct json_object *json = json_tokener_parse(buffer_tostring(silencers));
 
     out_begin("settings");
@@ -1151,18 +1156,25 @@ static void play_variable(struct json_object *step) {
     out_end();
 }
 
+// what users have to know to silence alerts
+#define API_TOKEN "health-trace"
+
+static void set_api_token(void) {
+    if(!api_secret)
+        api_secret = strdupz(API_TOKEN);
+}
+
 // the query of an API call to /api/v1/manage/health, as a user sends it
 static void play_silence(struct json_object *step) {
     const char *query = member_text(step, "query", "");
     char *url = strdupz(query);
 
-    if(!api_secret)
-        api_secret = strdupz("health-trace");
+    set_api_token();
 
     struct web_client *w = callocz(1, sizeof(*w));
     w->response.data = buffer_create(0, NULL);
     w->auth_bearer_token = api_secret;
-    if(web_client_api_request_v1_mgmt_health(localhost, w, url) != HTTP_RESP_OK)
+    if(api_v1_manage_health(w, url) != HTTP_RESP_OK)
         scenario_fatal("the silencers API refused '%s'", query);
     buffer_free(w->response.data);
     freez(w);
@@ -1282,6 +1294,11 @@ static void play_get(struct json_object *step) {
     w->mode = HTTP_REQUEST_MODE_GET;
     w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
     web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
+    const char *token = member_text(step, "token", NULL);
+    if(token) {
+        set_api_token();
+        w->auth_bearer_token = strdupz(token);
+    }
     const char *query = member_text(step, "query", "");
     struct json_object *payload = member(step, "payload");
     if(payload) {
@@ -1293,6 +1310,7 @@ static void play_get(struct json_object *step) {
         w->payload->content_type = CT_APPLICATION_JSON;
     }
     buffer_sprintf(w->url_as_received, "%s?%s", path, query);
+    buffer_strcat(w->url_path_decoded, path);
     buffer_strcat(w->url_query_string_decoded, query);
     now_realtime_timeval(&w->timings.tv_in);
     int code = web_client_api_request_with_node_selection(localhost, w, path);
@@ -1692,8 +1710,7 @@ int health_trace_run(void) {
     nrpc_inflight_calls_create();
     // what an earlier run of the scenario in this directory changed
     dyncfg_init(true);
-    health_set_silencers_filename();
-    health_initialize_global_silencers();
+    health_set_silencers_file();
 
     // the common code of the unit tests turns these off or on; the engine has to run as it does in the Agent
     unittest_running = false;

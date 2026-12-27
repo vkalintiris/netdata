@@ -20,7 +20,7 @@ pub use rules::{Rules, Shared};
 pub use variables::Explained;
 
 use crate::expression::{Error, Workspace};
-use crate::silencers::{Silence, Silencers};
+use crate::silencers::{Silence, Silencers, Subject};
 use notifications::{Transition, Waiting};
 
 /// Seconds that an alert stays when its chart is not collected any more.
@@ -237,8 +237,12 @@ impl Engine {
 
         let silence = if self.silencers.are_set() {
             let chart = node.chart(alert.chart);
-            self.silencers
-                .silence(&alert.shared.name, &chart.id, &chart.context, &node.host())
+            self.silencers.silence(Subject {
+                alert: &alert.shared.name,
+                chart: &chart.id,
+                context: &chart.context,
+                host: &node.host(),
+            })
         } else {
             Silence::None
         };

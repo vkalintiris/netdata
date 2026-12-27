@@ -26,14 +26,6 @@ typedef enum __attribute__((packed)) {
 
 void health_entry_flags_to_json_array(BUFFER *wb, const char *key, HEALTH_ENTRY_FLAGS flags);
 
-#ifndef HEALTH_LISTEN_PORT
-#define HEALTH_LISTEN_PORT 19998
-#endif
-
-#ifndef HEALTH_LISTEN_BACKLOG
-#define HEALTH_LISTEN_BACKLOG 4096
-#endif
-
 #ifndef HEALTH_LOG_RETENTION_DEFAULT
 #define HEALTH_LOG_RETENTION_DEFAULT (5 * 86400)
 #endif
@@ -42,7 +34,6 @@ void health_entry_flags_to_json_array(BUFFER *wb, const char *key, HEALTH_ENTRY_
 #define HEALTH_LOG_MINIMUM_HISTORY 86400
 #endif
 
-#define HEALTH_SILENCERS_MAX_FILE_LEN 10000
 
 void health_plugin_init(void);
 void health_plugin_destroy(void);
@@ -87,8 +78,6 @@ ALARM_ENTRY *health_alarm_entry_create(void);
 void health_alarm_entry_destroy(ALARM_ENTRY *ae);
 void health_alarm_entry_assign_unique_id(RRDHOST *host, ALARM_ENTRY *ae);
 
-void *health_cmdapi_thread(void *ptr);
-
 char *health_edit_command_from_source(const char *source);
 
 
@@ -97,7 +86,6 @@ void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int 
 
 
 #include "health_prototypes.h"
-#include "health_silencers.h"
 
 typedef void (*prototype_metadata_cb_t)(void *data, STRING *type, STRING *component, STRING *classification, STRING *recipient);
 void health_prototype_metadata_foreach(void *data, prototype_metadata_cb_t cb);
@@ -107,6 +95,9 @@ void rrdhost_set_health_evloop_iteration(RRDHOST *host);
 uint64_t rrdhost_health_evloop_last_iteration(RRDHOST *host);
 
 void health_load_config_defaults(void);
+
+// Nothing is silenced before the file is loaded, which health_plugin_init() does.
+void health_set_silencers_file(void);
 
 
 #endif //NETDATA_HEALTH_H

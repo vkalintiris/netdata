@@ -10,7 +10,7 @@ use netdata_health_engine::files::{self, Found};
 use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::Repeat;
 
-use crate::entry::{lock, set_rules, set_rules_of};
+use crate::entry::{lock, log, set_rules, set_rules_of};
 use crate::interface::{self as c, Bytes, Command};
 
 #[derive(Default)]
@@ -39,12 +39,6 @@ const NOT_IMPLEMENTED: u16 = 501;
 
 fn message(status: u16, text: &str) -> Answer {
     (status, text.into())
-}
-
-fn log(severity: c::Severity, parts: &[&[u8]]) {
-    let text = parts.concat();
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_health_log(severity, Bytes::of(&text)) }
 }
 
 /// # Safety

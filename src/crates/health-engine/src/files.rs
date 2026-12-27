@@ -2,8 +2,9 @@
 //! Finds the alert files of the user and of the package. Paths are bytes, as the configuration shows them.
 
 use std::borrow::Cow;
+use std::fs;
+use std::io::{self, Read as _};
 use std::path::Path;
-use std::{fs, io};
 
 /// Directories below the first ones.
 const DEEPEST: usize = 3;
@@ -29,6 +30,29 @@ pub fn find(user: &[u8], stock: Option<&[u8]>) -> Vec<Found> {
 
 pub fn read(path: &[u8]) -> io::Result<Vec<u8>> {
     fs::read(as_path(path))
+}
+
+/// `None` for a longer file, which may have no end at all.
+pub fn read_short(path: &[u8], longest: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut text = Vec::new();
+    let file = fs::File::open(as_path(path))?;
+    file.take(longest as u64 + 1).read_to_end(&mut text)?;
+    Ok((text.len() <= longest).then_some(text))
+}
+
+/// What the operating system says about an error, without its number.
+pub fn reason(error: &io::Error) -> String {
+    let text = error.to_string();
+    let end = text.rfind(" (os error ").unwrap_or(text.len());
+    text[..end].to_owned()
+}
+
+pub fn exists(path: &[u8]) -> bool {
+    !matches!(fs::metadata(as_path(path)), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+pub fn write(path: &[u8], text: &[u8]) -> io::Result<()> {
+    fs::write(as_path(path), text)
 }
 
 fn walk(user: &[u8], stock: &[u8], depth: usize, found: &mut Vec<Found>) {

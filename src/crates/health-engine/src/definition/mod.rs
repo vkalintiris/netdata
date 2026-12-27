@@ -8,7 +8,6 @@ mod float;
 mod json;
 mod lookup;
 mod payload;
-mod value;
 mod words;
 
 pub use conf::write_file;

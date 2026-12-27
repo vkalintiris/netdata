@@ -5,7 +5,7 @@ use twox_hash::XxHash3_128;
 
 use super::Definition;
 use crate::expression::Expression;
-use crate::number;
+use crate::json::Json;
 
 /// What only the page shows of a rule: its identity, and where it comes from.
 #[derive(Debug, Clone, Copy)]
@@ -30,12 +30,11 @@ fn write<'a>(rules: impl Iterator<Item = (&'a Definition, Option<Origin<'a>>)>) 
     json.text("name", name);
     json.open("rules", b'[');
     for (definition, origin) in rules {
-        json.comma();
         definition.rule(&mut json, origin);
     }
     json.close(b']');
     json.close(b'}');
-    json.0
+    json.into_text()
 }
 
 /// A UUID as text.
@@ -59,7 +58,7 @@ impl Definition {
     }
 
     fn rule(&self, json: &mut Json, origin: Option<Origin<'_>>) {
-        json.begin(b'{');
+        json.item(b'{');
         json.boolean("enabled", self.rule.enabled);
         json.text(
             "type",
@@ -170,86 +169,4 @@ fn pattern(labels: &[u8]) -> &[u8] {
 
 fn source(expression: &Option<Expression>) -> &[u8] {
     expression.as_ref().map_or(b"", Expression::source)
-}
-
-/// JSON without spaces, as the buffers of C write it.
-#[derive(Default)]
-struct Json(Vec<u8>);
-
-impl Json {
-    fn begin(&mut self, bracket: u8) {
-        self.0.push(bracket);
-    }
-
-    fn open(&mut self, key: &str, bracket: u8) {
-        self.key(key);
-        self.begin(bracket);
-    }
-
-    fn close(&mut self, bracket: u8) {
-        self.0.push(bracket);
-    }
-
-    fn comma(&mut self) {
-        if !matches!(self.0.last(), Some(b'{' | b'[')) {
-            self.0.push(b',');
-        }
-    }
-
-    fn key(&mut self, key: &str) {
-        self.comma();
-        self.string(key.as_bytes());
-        self.0.push(b':');
-    }
-
-    fn string(&mut self, text: &[u8]) {
-        self.0.push(b'"');
-        for &c in text {
-            match c {
-                b'\n' => self.0.extend_from_slice(b"\\n"),
-                b'\r' => self.0.extend_from_slice(b"\\r"),
-                b'\t' => self.0.extend_from_slice(b"\\t"),
-                0x08 => self.0.extend_from_slice(b"\\b"),
-                0x0c => self.0.extend_from_slice(b"\\f"),
-                0..b' ' => self.0.extend_from_slice(format!("\\u{c:04X}").as_bytes()),
-                b'\\' | b'"' => self.0.extend_from_slice(&[b'\\', c]),
-                _ => self.0.push(c),
-            }
-        }
-        self.0.push(b'"');
-    }
-
-    fn text(&mut self, key: &str, text: impl AsRef<[u8]>) {
-        self.key(key);
-        self.string(text.as_ref());
-    }
-
-    fn texts(&mut self, key: &str, texts: impl Iterator<Item = &'static str>) {
-        self.open(key, b'[');
-        for text in texts {
-            self.comma();
-            self.string(text.as_bytes());
-        }
-        self.close(b']');
-    }
-
-    fn integer(&mut self, key: &str, number: i64) {
-        self.key(key);
-        self.0.extend_from_slice(number.to_string().as_bytes());
-    }
-
-    fn number(&mut self, key: &str, number: f64) {
-        self.key(key);
-        if number.is_finite() {
-            number::print(&mut self.0, number);
-        } else {
-            self.0.extend_from_slice(b"null");
-        }
-    }
-
-    fn boolean(&mut self, key: &str, value: bool) {
-        self.key(key);
-        self.0
-            .extend_from_slice(if value { b"true" } else { b"false" });
-    }
 }

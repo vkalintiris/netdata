@@ -9,7 +9,7 @@ use crate::number;
 const DEPTH: usize = 31;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Value {
+pub(crate) enum Value {
     Null,
     Boolean(bool),
     Integer(i64),
@@ -24,17 +24,17 @@ pub(super) enum Value {
 impl Value {
     /// Reads the first value of the text, and ignores what follows it, but for a comment that is wrong or does not end. An error
     /// is said in the words of json-c.
-    pub(super) fn parse(text: &[u8]) -> Result<Self, &'static str> {
+    pub(crate) fn parse(text: &[u8]) -> Result<Self, &'static str> {
         let mut reader = Reader { text, at: 0 };
         let value = reader.value(0)?;
-        match reader.skip_all() {
+        match reader.skip_all(COMMENT) {
             Ok(()) | Err(END_OF_DATA) => Ok(value),
             Err(error) => Err(error),
         }
     }
 
     /// Of a member that is there twice, the last one. `None` also if this is no object.
-    pub(super) fn get(&self, name: &str) -> Option<&Value> {
+    pub(crate) fn get(&self, name: &str) -> Option<&Value> {
         let Self::Object(members) = self else {
             return None;
         };
@@ -42,8 +42,20 @@ impl Value {
         member.map(|(_, value)| value)
     }
 
+    /// What is in an object. Of a member that is there twice, the last one.
+    pub(crate) fn members(&self) -> impl Iterator<Item = (&[u8], &Value)> {
+        let members = match self {
+            Self::Object(members) => &members[..],
+            _ => &[],
+        };
+        members.iter().enumerate().filter_map(|(at, (key, value))| {
+            let is_last = !members[at + 1..].iter().any(|(later, _)| later == key);
+            is_last.then_some((&key[..], value))
+        })
+    }
+
     /// The text of a text, number or boolean, up to a NUL. Empty for null, `None` for a list or an object.
-    pub(super) fn scalar_text(&self) -> Option<Vec<u8>> {
+    pub(crate) fn scalar_text(&self) -> Option<Vec<u8>> {
         Some(match self {
             Self::Null => Vec::new(),
             Self::Boolean(value) => value.to_string().into(),
@@ -63,7 +75,7 @@ impl Value {
 }
 
 /// What C sees of a text.
-pub(super) fn c_text(text: &[u8]) -> &[u8] {
+pub(crate) fn c_text(text: &[u8]) -> &[u8] {
     let end = text.iter().position(|c| *c == 0);
     &text[..end.unwrap_or(text.len())]
 }
@@ -90,6 +102,11 @@ impl Reader<'_> {
         }
     }
 
+    /// What follows a number or a word: also a zero byte ends it.
+    fn ends_at(&self) -> Result<u8, &'static str> {
+        self.text.get(self.at).copied().ok_or(ENDS)
+    }
+
     fn next(&mut self) -> Result<u8, &'static str> {
         let c = self.peek()?;
         self.at += 1;
@@ -98,22 +115,26 @@ impl Reader<'_> {
 
     /// The next character that is no space and in no comment.
     fn skip(&mut self) -> Result<u8, &'static str> {
-        self.skip_all()?;
+        self.skip_all(END_OF_DATA)?;
         self.peek()
     }
 
-    fn skip_all(&mut self) -> Result<(), &'static str> {
+    /// `lone` is the error for a `/` with a zero byte behind it.
+    fn skip_all(&mut self, lone: &'static str) -> Result<(), &'static str> {
         loop {
             match self.text.get(self.at) {
                 Some(b' ' | b'\t' | b'\n' | b'\r') => self.at += 1,
-                Some(b'/') => self.comment()?,
+                Some(b'/') => self.comment(lone)?,
                 _ => return Ok(()),
             }
         }
     }
 
-    fn comment(&mut self) -> Result<(), &'static str> {
+    fn comment(&mut self, lone: &'static str) -> Result<(), &'static str> {
         self.at += 1;
+        if self.text.get(self.at) == Some(&0) {
+            return Err(lone);
+        }
         match self.next()? {
             // The `*` of `**/` that comes second is not seen as the start of the end.
             b'*' => while self.next()? != b'*' || self.next()? != b'/' {},
@@ -156,7 +177,7 @@ impl Reader<'_> {
             }
         }
         // The end of a word, too, is only seen at what follows it.
-        self.peek()?;
+        self.ends_at()?;
         Ok(value)
     }
 
@@ -272,7 +293,10 @@ impl Reader<'_> {
         }
         let mut text = &self.text[start..self.at];
         // A number may go on at the end of the text.
-        let after = self.peek()?;
+        let after = self.ends_at()?;
+        if depth > 0 && after == 0 {
+            return Err(END_OF_DATA);
+        }
         if text == b"-" && matches!(after, b'i' | b'I') {
             return self.word("infinity", UNEXPECTED, Value::Double(f64::NEG_INFINITY));
         }

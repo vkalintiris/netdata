@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The engines of the hosts, and the rules and silencers that all of them share.
+//! The engines of the hosts, and the rules that all of them share.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -8,10 +8,10 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use netdata_health_engine::configuration::{Alert, Configuration, Identified};
 use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
 use netdata_health_engine::pattern::Pattern;
-use netdata_health_engine::silencers::{Selector, Silence, Silencers};
 
 use crate::interface as c;
 use crate::node::{Agent, Letters, chart_id};
+use crate::silencers;
 
 /// The rules in use, with what C makes their alerts from.
 #[derive(Clone, Default)]
@@ -73,11 +73,16 @@ impl Drop for Config {
 }
 
 static RULES: LazyLock<Mutex<Arc<RuleSet>>> = LazyLock::new(Mutex::default);
-static SILENCERS: LazyLock<Mutex<Arc<Silencers>>> = LazyLock::new(Mutex::default);
 
 /// No lock is ever poisoned: a panic stops the Agent.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn log(severity: c::Severity, parts: &[&[u8]]) {
+    let text = parts.concat();
+    // SAFETY: the text is valid for the call.
+    unsafe { c::nd_health_log(severity, c::Bytes::of(&text)) }
 }
 
 /// Replaces the rules of all hosts. The alerts that exist stay: the caller then has C detach those of old rules and attach the
@@ -109,35 +114,6 @@ pub(crate) fn set_rules_of(name: &[u8], alert: Option<&Alert>) {
         None => set.rules.forget(name),
     }
     set.put_in_use();
-}
-
-/// # Safety
-/// As `netdata_health_set_silencers`.
-pub(crate) unsafe fn set_silencers(silence: c::Silence, all: bool, selectors: &[c::Selector]) {
-    let pattern = |text: c::Bytes| {
-        if text.data.is_null() {
-            Pattern::default()
-        } else {
-            // SAFETY: the caller promises that the texts are valid.
-            Pattern::new(unsafe { text.get() })
-        }
-    };
-    let selector = |selector: &c::Selector| Selector {
-        alerts: pattern(selector.alerts),
-        charts: pattern(selector.charts),
-        contexts: pattern(selector.contexts),
-        hosts: pattern(selector.hosts),
-    };
-    let silencers = Silencers {
-        all,
-        kind: match silence {
-            c::Silence::None => Silence::None,
-            c::Silence::Notifications => Silence::Notifications,
-            c::Silence::Alerts => Silence::Alerts,
-        },
-        selectors: selectors.iter().map(selector).collect(),
-    };
-    *lock(&SILENCERS) = Arc::new(silencers);
 }
 
 /// The engine of a host.
@@ -267,7 +243,7 @@ impl Host {
     }
 
     fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<(Pass, c::Outcome)> {
-        let silencers = lock(&SILENCERS).clone();
+        let silencers = silencers::in_use();
         let mut state = lock(&self.0);
         state.engine.silencers = silencers;
         let pass = state.engine.run(now, agent)?;

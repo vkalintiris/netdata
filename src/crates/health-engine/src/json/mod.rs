@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! JSON as the Agent has always read and written it.
+
+mod read;
+mod write;
+
+pub(crate) use read::{Value, c_text};
+pub(crate) use write::Json;

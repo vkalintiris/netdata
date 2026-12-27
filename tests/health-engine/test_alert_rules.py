@@ -592,9 +592,10 @@ def test_silences(rules):
     # nobody hears of what came and went meanwhile
     trace = rules([silence("cmd=SILENCE ALL"), *charts, run(60, high), run(60, low), silence("cmd=RESET"), run(20, low)])
     assert messages(trace) == [] and len(changes(trace)) == 4
-    # an end waits for the end of the silence
-    trace = rules([charts[0], run(60, only_high), silence("cmd=SILENCE&alarm=disk_usage"), run(60, only_low), silence("cmd=RESET"), run(20, only_low)])
-    assert [(m["status"], m["sent"] // 10 * 10 - BEGIN) for m in messages(trace)] == [("CRITICAL", 10), ("CLEAR", 120)]
+    # an end waits for the end of the silence, also of alerts that are disabled one by one
+    for command in "SILENCE", "DISABLE":
+        trace = rules([charts[0], run(60, only_high), silence(f"cmd={command}&alarm=disk_usage"), run(60, only_low), silence("cmd=RESET"), run(20, only_low)])
+        assert [(m["status"], m["sent"] // 10 * 10 - BEGIN) for m in messages(trace)] == [("CRITICAL", 10), ("CLEAR", 120)], command
     # without any run nothing changes
     trace = rules([charts[0], run(60, only_high), silence("cmd=DISABLE ALL"), run(60, only_low), silence("cmd=RESET"), run(20, only_low)])
     assert [(change[4], now) for change, now in zip(changes(trace), (r["now"] // 10 * 10 - BEGIN for r in scenario.records(trace, "alert_rule")))] == [

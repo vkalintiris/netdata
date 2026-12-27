@@ -2,8 +2,9 @@
 
 This directory is part of the Netdata repository. Follow the root [AGENTS.md](../../AGENTS.md).
 
-Rust has the engine, which decides what alerts exist, what status they have and what is sent, and the configuration: alert
-files, the identity of a rule, and what people do on the configuration page.
+Rust has the engine, which decides what alerts exist, what status they have and what is sent, the configuration: alert
+files, the identity of a rule, and what people do on the configuration page; and
+what people silence.
 [health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
 it with the Agent. Its C side is `health-rust.c` and `health-configuration.c`. Everything else is in C: the log and its
 database, the API, Netdata Cloud, and the start of the notification script.

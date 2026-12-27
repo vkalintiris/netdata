@@ -7,6 +7,7 @@
 #include "health_internals.h"
 #include "health-trace.h"
 #include "netdata-alerts.h"
+#include "netdata-health-engine.h"
 #include "database/sqlite/sqlite_aclk.h"
 #include "database/sqlite/sqlite_aclk_alert.h"
 #include "database/sqlite/sqlite_functions.h"
@@ -193,13 +194,17 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
 // messages
 
 bool nd_alerts_is_silenced(const netdata_alerts_transition_t *t) {
-    CLEAN_CHAR_P *name = text_of(t->about.name), *context = text_of(t->about.context), *chart = text_of(t->about.chart);
     RRDHOST *pinned = pin_node(t->about.node), *host = pinned ? pinned : localhost;
     // To disable an alert of health.d stops it. A rule cannot leave out one of its alerts, so it is only silent.
-    SILENCE_TYPE silence = health_silencers_check(name, context, rrdhost_hostname(host), chart);
+    const char *hostname = rrdhost_hostname(host);
+    bool is_silenced = netdata_health_is_silenced(
+        (netdata_health_bytes_t){ .data = t->about.name.data, .len = t->about.name.len },
+        (netdata_health_bytes_t){ .data = t->about.chart.data, .len = t->about.chart.len },
+        (netdata_health_bytes_t){ .data = t->about.context.data, .len = t->about.context.len },
+        (netdata_health_bytes_t){ .data = (const uint8_t *)hostname, .len = strlen(hostname) });
     if(pinned)
         rrdhost_pin_release(pinned);
-    return silence != STYPE_NONE;
+    return is_silenced;
 }
 
 // As much of the text as fits into an argument of the command: a long text must not stop the message. The script writes the
@@ -1083,7 +1088,7 @@ void alert_rules_tick(void) {
     last_monotonic_ut = monotonic_ut;
 
     usec_t until_ut = __atomic_load_n(&paused_until_ut, __ATOMIC_SEQ_CST);
-    if(health_silencers_all_alarms_disabled()) {
+    if(netdata_health_is_all_disabled()) {
         // the time until they are allowed again does not count
         if(until_ut < monotonic_ut)
             __atomic_compare_exchange_n(

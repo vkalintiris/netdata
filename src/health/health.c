@@ -157,6 +157,15 @@ inline const char *health_stock_config_dir(void) {
     return inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock health config", buffer);
 }
 
+void health_set_silencers_file(void) {
+    char filename[FILENAME_MAX + 1];
+    snprintfz(filename, FILENAME_MAX, "%s/health.silencers.json", netdata_configured_varlib_dir);
+
+    const char *file = inicfg_get_filename(&netdata_config, CONFIG_SECTION_HEALTH, "silencers file", filename);
+    netdata_health_set_silencers_file(
+        (netdata_health_bytes_t){ .data = (const uint8_t *)file, .len = strlen(file) });
+}
+
 void health_plugin_init(void) {
     spinlock_lock(&health_globals.initialization.spinlock);
 
@@ -172,7 +181,7 @@ void health_plugin_init(void) {
         goto cleanup;
 
     health_configuration_load();
-    health_silencers_init();
+    netdata_health_load_silencers();
 
 cleanup:
     spinlock_unlock(&health_globals.initialization.spinlock);
@@ -192,13 +201,11 @@ void health_plugin_destroy(void) {
     string_freez(health_globals.config.default_exec);
     string_freez(health_globals.config.default_recipient);
     string_freez(health_globals.config.enabled_alerts);
-    string_freez(health_globals.config.silencers_filename);
 
     // Reset pointers to NULL
     health_globals.config.default_exec = NULL;
     health_globals.config.default_recipient = NULL;
     health_globals.config.enabled_alerts = NULL;
-    health_globals.config.silencers_filename = NULL;
 
     health_globals.initialization.done = false;
 

@@ -1396,8 +1396,7 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("silencers");
 
-    health_set_silencers_filename();
-    health_initialize_global_silencers();
+    health_set_silencers_file();
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("static threads");

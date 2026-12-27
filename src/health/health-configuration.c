@@ -28,7 +28,7 @@ static STRING *string_of(netdata_health_bytes_t text) {
 }
 
 void nd_health_log(netdata_health_severity_t severity, netdata_health_bytes_t text) {
-    nd_log(NDLS_DAEMON, severity == NETDATA_HEALTH_SEVERITY_ERROR ? NDLP_ERR : NDLP_WARNING,
+    nd_log(NDLS_DAEMON, severity == NETDATA_HEALTH_SEVERITY_ERROR ? NDLP_ERR : severity == NETDATA_HEALTH_SEVERITY_WARNING ? NDLP_WARNING : NDLP_INFO,
            "%.*s", (int)text.len, (const char *)text.data);
 }
 

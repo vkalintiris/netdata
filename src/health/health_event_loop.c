@@ -372,7 +372,7 @@ static void health_event_loop(void) {
 
         HEALTH_TRACE(pass(now, apply_hibernation_delay));
 
-        if (unlikely(health_silencers_all_alarms_disabled())) {
+        if (unlikely(netdata_health_is_all_disabled())) {
             static int logged=0;
             if (!logged) {
                 nd_log(NDLS_DAEMON, NDLP_DEBUG,

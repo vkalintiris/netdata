@@ -6,7 +6,7 @@ use crate::{
     expression::Expression,
     pattern::{Label, Pattern},
     rule::{Repeat, Rule},
-    silencers::Selector,
+    silencers::{Choice, Selector},
 };
 use std::cell::Cell;
 
@@ -381,7 +381,7 @@ fn a_disabled_alert_is_shown_as_such_at_once() {
     let (mut engine, mut node) = engine(2, 0);
     pass(&mut engine, &mut node).expect("a pass");
     let selector = Selector {
-        alerts: Pattern::new(b"alert1"),
+        alerts: Some(Choice::new(b"alert1")),
         ..Selector::default()
     };
     engine.silencers = Arc::new(Silencers {

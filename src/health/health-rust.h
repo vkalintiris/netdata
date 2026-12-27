@@ -9,11 +9,7 @@
 // statuses, and what is sent. The RRDCALC of an alert is what everybody else reads. The rules for the locks are in
 // src/crates/netdata-health/src/interface.rs.
 
-struct silencers;
 struct health_alert_status_counts;
-
-// silencers may not change during the call.
-void health_rust_set_silencers(const struct silencers *silencers);
 
 // The engine of a host exists from the first open to the free, Between a close and the next open the
 // host gets no alerts.

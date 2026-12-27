@@ -12,6 +12,7 @@ pub mod definition;
 pub mod engine;
 pub mod expression;
 pub mod files;
+mod json;
 mod number;
 pub mod pattern;
 pub mod rule;

@@ -17,7 +17,8 @@
 //! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
-use crate::{configuration, entry};
+use crate::{configuration, entry, silencers};
+use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{c_char, c_void};
 
 /// Declares types of the Agent that Rust only passes on, with their names in C.
@@ -174,6 +175,7 @@ pub enum Command {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub enum Severity {
+    Info,
     Warning,
     Error,
 }
@@ -186,27 +188,6 @@ pub enum Taken {
     Yes,
     /// The files are being read again.
     Unknown,
-}
-
-/// What the user wants for the alerts that a selector fits.
-#[expect(dead_code, reason = "C makes the values")]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Silence {
-    None,
-    /// They are evaluated, and nothing is sent.
-    Notifications,
-    /// They are not evaluated.
-    Alerts,
-}
-
-/// Selects the alerts that fit all of its patterns. A pattern whose pointer is null fits everything.
-#[repr(C)]
-pub struct Selector {
-    pub alerts: Bytes,
-    pub charts: Bytes,
-    pub contexts: Bytes,
-    pub hosts: Bytes,
 }
 
 /// What came out of a pass.
@@ -758,19 +739,77 @@ pub unsafe extern "C" fn netdata_health_test_expression(
     unsafe { visit(context, &played) }
 }
 
-/// Replaces what users silence, from the next pass on. `silence` is for the alerts that a selector fits, or for all.
+/// Says where the silencers are kept: what users silenced, or disabled, with the API. Nothing is, until they are loaded.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_set_silencers(
-    silence: Silence,
-    all: bool,
-    selectors: *const Selector,
-    count: usize,
-) {
+pub unsafe extern "C" fn netdata_health_set_silencers_file(path: Bytes) {
     // SAFETY: the caller follows the rules above.
-    unsafe { entry::set_silencers(silence, all, slice(selectors, count)) }
+    silencers::set_file(unsafe { path.get() });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_load_silencers() {
+    silencers::load();
+}
+
+/// Does what the query of a call of `/api/v1/manage/health` asks for, from the next pass on, and saves it. Calls the visitor
+/// once with the answer, and returns whether that is JSON.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_manage(
+    query: Bytes,
+    visit: TextVisitor,
+    context: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let answer = silencers::run(unsafe { query.get() });
+    // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
+    unsafe { visit(context, Bytes::of(&answer.text)) };
+    answer.is_json
+}
+
+/// Whether nothing is to be sent for an alert of any kind.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_is_silenced(
+    alert: Bytes,
+    chart: Bytes,
+    context: Bytes,
+    host: Bytes,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let subject = unsafe {
+        Subject {
+            alert: alert.get(),
+            chart: chart.get(),
+            context: context.get(),
+            host: host.get(),
+        }
+    };
+    silencers::in_use().silence(subject) != Silence::None
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_is_all_disabled() -> bool {
+    silencers::in_use().disable_all()
+}
+
+/// For a test: calls the visitor once with what the file of the silencers would have.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_test_silencers(visit: TextVisitor, context: *mut c_void) {
+    let text = silencers::in_use().to_json();
+    // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
+    unsafe { visit(context, Bytes::of(&text)) }
 }
 
 /// Makes the engine of a host. It has no alerts, and gets none before `netdata_health_open`.
@@ -924,14 +963,4 @@ pub unsafe extern "C" fn netdata_health_explain(
         // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
         unsafe { visit(context, &meaning) }
     }
-}
-
-/// # Safety
-/// `count` values must stay valid and unchanged for `'a`. The pointer may be null when there are none.
-unsafe fn slice<'a, T>(data: *const T, count: usize) -> &'a [T] {
-    if count == 0 {
-        return &[];
-    }
-    // SAFETY: the caller promises it.
-    unsafe { std::slice::from_raw_parts(data, count) }
 }

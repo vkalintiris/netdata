@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v1_calls.h"
+#include "netdata-health-engine.h"
 
 char *api_secret;
 
@@ -126,8 +127,29 @@ void api_v1_management_init(void) {
     api_secret = get_mgmt_api_key();
 }
 
+static void add_answer(void *context, netdata_health_bytes_t text) {
+    buffer_memcat(context, text.data, text.len);
+}
+
+int api_v1_manage_health(struct web_client *w, char *url) {
+    BUFFER *wb = w->response.data;
+    buffer_flush(wb);
+    buffer_no_cacheable(wb);
+    wb->content_type = CT_TEXT_PLAIN;
+
+    if(!w->auth_bearer_token || !streq_constant_time(w->auth_bearer_token, api_secret)) {
+        buffer_strcat(wb, "Auth Error\n");
+        return HTTP_RESP_FORBIDDEN;
+    }
+
+    netdata_health_bytes_t query = { .data = (const uint8_t *)url, .len = url ? strlen(url) : 0 };
+    if(netdata_health_manage(query, add_answer, wb))
+        wb->content_type = CT_APPLICATION_JSON;
+    return HTTP_RESP_OK;
+}
+
 #define HLT_MGM "manage/health"
-int api_v1_manage(RRDHOST *host, struct web_client *w, char *url) {
+int api_v1_manage(RRDHOST *host __maybe_unused, struct web_client *w, char *url) {
     const char *haystack = buffer_tostring(w->url_path_decoded);
     const char *needle;
 
@@ -142,5 +164,5 @@ int api_v1_manage(RRDHOST *host, struct web_client *w, char *url) {
         buffer_strcat(w->response.data, "Invalid management request. Currently only 'health' is supported.");
         return HTTP_RESP_NOT_FOUND;
     }
-    return web_client_api_request_v1_mgmt_health(host, w, url);
+    return api_v1_manage_health(w, url);
 }

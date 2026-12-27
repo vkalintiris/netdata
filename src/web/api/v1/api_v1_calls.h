@@ -12,6 +12,7 @@ int api_v1_config(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_registry(RRDHOST *host, struct web_client *w, char *url);
 
 int api_v1_manage(RRDHOST *host, struct web_client *w, char *url);
+int api_v1_manage_health(struct web_client *w, char *url);
 
 int api_v1_data(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_chart(RRDHOST *host, struct web_client *w, char *url);

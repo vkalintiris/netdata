@@ -22,32 +22,6 @@ static STRING *string_of(netdata_health_bytes_t text) {
 }
 
 // ----------------------------------------------------------------------------
-// the silencers of all hosts
-
-void health_rust_set_silencers(const struct silencers *silencers) {
-    size_t count = 0;
-    for(const SILENCER *s = silencers->silencers; s; s = s->next)
-        count++;
-
-    netdata_health_selector_t *selectors = count ? mallocz(count * sizeof(*selectors)) : NULL;
-    size_t used = 0;
-    for(const SILENCER *s = silencers->silencers; s; s = s->next)
-        selectors[used++] = (netdata_health_selector_t){
-            .alerts = bytes_of(s->alarms),
-            .charts = bytes_of(s->charts),
-            .contexts = bytes_of(s->contexts),
-            .hosts = bytes_of(s->hosts),
-        };
-
-    netdata_health_silence_t silence =
-        silencers->stype == STYPE_DISABLE_ALARMS          ? NETDATA_HEALTH_SILENCE_ALERTS
-        : silencers->stype == STYPE_SILENCE_NOTIFICATIONS ? NETDATA_HEALTH_SILENCE_NOTIFICATIONS
-                                                          : NETDATA_HEALTH_SILENCE_NONE;
-    netdata_health_set_silencers(silence, silencers->all_alarms, selectors, count);
-    freez(selectors);
-}
-
-// ----------------------------------------------------------------------------
 // the engine of a host
 
 void health_rust_open(RRDHOST *host) {
@@ -356,6 +330,20 @@ void nd_health_set_texts(RRDCALC *alert, netdata_health_bytes_t summary, netdata
     rrdcalc_set_texts(alert, string_of(summary), string_of(info));
 }
 
+static void log_change_of_silence(RRDHOST *host, RRDCALC *rc, uint32_t old_flags) {
+    if(!((old_flags ^ rc->run_flags) & (RRDCALC_FLAG_DISABLED | RRDCALC_FLAG_SILENCED)))
+        return;
+
+    netdata_log_info(
+        "Alarm silencing changed for host '%s' alarm '%s': Disabled %s->%s Silenced %s->%s",
+        rrdhost_hostname(host),
+        rrdcalc_name(rc),
+        (old_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
+        (rc->run_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
+        (old_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false",
+        (rc->run_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false");
+}
+
 void nd_health_publish(
     RRDHOST *host, RRDCALC *alert, const netdata_health_alert_state_t *state, const netdata_health_recorded_t *event) {
     RRDCALC *rc = alert;
@@ -379,7 +367,7 @@ void nd_health_publish(
     rc->last_repeat = state->last_repeat;
     rc->times_repeat = state->repeats;
 
-    health_silencers_log_change(host, rc, old_flags);
+    log_change_of_silence(host, rc, old_flags);
 
     if(event) {
         nd_uuid_t transition;

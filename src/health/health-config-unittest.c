@@ -560,98 +560,6 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     return failed;
 }
 
-// the silencers list is also the silencers file: what is saved must load back unchanged
-static int test_silencers_json_round_trip(int *passed) {
-    static const char *selectors[][2] = {
-        { HEALTH_ALARM_KEY, "a\"l\\a<r>m&\xc3\xa9 *x" },
-        { HEALTH_CHART_KEY, "c\"h\\a\trt" },
-        { HEALTH_CONTEXT_KEY, "co\"nt\\ext" },
-        { HEALTH_HOST_KEY, "h\"o\\st" },
-    };
-
-    int failed = 0;
-    SILENCERS *saved_silencers = silencers;
-    STRING *saved_filename = health_globals.config.silencers_filename;
-
-    const char *tmpdir = getenv("TMPDIR");
-    if(!tmpdir || !*tmpdir)
-        tmpdir = P_tmpdir;
-    char filename[FILENAME_MAX + 1];
-    snprintfz(filename, sizeof(filename), "%s/netdata-silencers-XXXXXX", tmpdir);
-    int fd = mkstemp(filename);
-    if(fd == -1) {
-        fprintf(stderr, "FAILED [silencers json]: cannot create a file in '%s'\n", tmpdir);
-        return 1;
-    }
-    close(fd);
-    health_globals.config.silencers_filename = string_strdupz(filename);
-
-    CLEAN_BUFFER *saved = buffer_create(0, NULL);
-    CLEAN_BUFFER *loaded = buffer_create(0, NULL);
-
-    health_initialize_global_silencers();
-    SILENCER *s = NULL;
-    for(size_t i = 0; i < _countof(selectors); i++) {
-        char key[64], value[256];
-        strncpyz(key, selectors[i][0], sizeof(key) - 1);
-        strncpyz(value, selectors[i][1], sizeof(value) - 1);
-        s = health_silencers_addparam(s, key, value);
-    }
-    health_silencers_add(s);
-    silencers->stype = STYPE_SILENCE_NOTIFICATIONS;
-
-    health_silencers2json(saved);
-    json_object *root = json_tokener_parse(buffer_tostring(saved));
-    json_object *list = NULL;
-    if(!root || !json_object_object_get_ex(root, "silencers", &list) || json_object_array_length(list) != 1) {
-        fprintf(stderr, "FAILED [silencers json]: the list is not valid JSON:\n%s\n", buffer_tostring(saved));
-        failed++;
-    }
-    else {
-        json_object *entry = json_object_array_get_idx(list, 0);
-        int errors = 0;
-        for(size_t i = 0; i < _countof(selectors); i++)
-            errors += unittest_json_check_string(entry, "silencers json", selectors[i][0], selectors[i][1]);
-        errors += unittest_json_check_string(root, "silencers json", "type", "SILENCE");
-        if(errors)
-            failed++;
-        else
-            (*passed)++;
-    }
-    if(root)
-        json_object_put(root);
-
-    // save, start over, load
-    health_silencers2file(saved);
-    struct stat st;
-    if(stat(filename, &st) != 0 || (size_t)st.st_size != buffer_strlen(saved)) {
-        fprintf(stderr, "FAILED [silencers file round trip]: '%s' was not written\n", filename);
-        failed++;
-    }
-    free_silencers(silencers->silencers);
-    freez(silencers);
-    health_initialize_global_silencers();
-    health_silencers_init();
-    health_silencers2json(loaded);
-
-    if(strcmp(buffer_tostring(saved), buffer_tostring(loaded)) != 0) {
-        fprintf(stderr, "FAILED [silencers file round trip]: saved:\n%s\nloaded:\n%s\n",
-                buffer_tostring(saved), buffer_tostring(loaded));
-        failed++;
-    }
-    else
-        (*passed)++;
-
-    unlink(filename);
-    free_silencers(silencers->silencers);
-    freez(silencers);
-    silencers = saved_silencers;
-    string_freez(health_globals.config.silencers_filename);
-    health_globals.config.silencers_filename = saved_filename;
-
-    return failed;
-}
-
 int health_config_unittest(void) {
     int passed = 0;
     int failed = 0;
@@ -664,7 +572,6 @@ int health_config_unittest(void) {
 
     failed += test_alarms_json_escapes_alert_text(&passed);
     failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
-    failed += test_silencers_json_round_trip(&passed);
     failed += test_expression_rejects_leave_the_default(&passed);
     failed += test_expression_omitted_operand_defaults_to_zero(&passed);
     failed += test_expression_mixed_count_previous(&passed);

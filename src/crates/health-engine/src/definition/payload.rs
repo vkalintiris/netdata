@@ -2,10 +2,10 @@
 //! The rules of an alert as the configuration page sends them.
 
 use super::lookup::{self, Comparison, DataSource, DimensionGroup, Options, TimeGroup};
-use super::value::{Value, c_text};
 use super::words::trim;
 use super::{Definition, Lookup};
 use crate::expression::Expression;
+use crate::json::{Value, c_text};
 use crate::rule::{Delay, Rule};
 use crate::text::is_space;
 

@@ -28,12 +28,6 @@
 
 #define HEALTH_LOG_RETENTION_DEFAULT (5 * 86400)
 
-#define HEALTH_ALARM_KEY "alarm"
-#define HEALTH_TEMPLATE_KEY "template"
-#define HEALTH_CHART_KEY "chart"
-#define HEALTH_CONTEXT_KEY "context"
-#define HEALTH_HOST_KEY "hosts"
-
 struct health_plugin_globals {
     struct {
         SPINLOCK spinlock;
@@ -48,7 +42,6 @@ struct health_plugin_globals {
         unsigned int health_log_entries_max;
         uint32_t health_log_retention_s;        // the health log retention in seconds to be kept in db
 
-        STRING *silencers_filename;
         STRING *default_exec;
         STRING *default_recipient;
         STRING *enabled_alerts;                 // a pattern

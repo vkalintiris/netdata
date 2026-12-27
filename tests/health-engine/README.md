@@ -25,6 +25,8 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   the configuration page, and files that an older Agent saved for that page. Fixed cases are compared with `outside/`, random ones
   with the `--reference`. `outside/damaged.txt` and `left_by_older.txt` have the messages and a digest for each case; run it with
   a `--reference` to see what is different.
+- `test_silencers.py` is about what users silence with `/api/v1/manage/health`: the answers, the file that keeps it, and files that
+  people wrote or damaged.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
   alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives

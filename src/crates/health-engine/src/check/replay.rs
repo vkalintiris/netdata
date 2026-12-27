@@ -14,7 +14,7 @@ use crate::engine::{
 };
 use crate::expression::Error;
 use crate::pattern::{Label, Pattern};
-use crate::silencers::{Selector, Silence, Silencers};
+use crate::silencers::Silencers;
 
 /// Flags of an entry, as `HEALTH_ENTRY_FLAGS` in C.
 const PROCESSED: u64 = 1;
@@ -150,7 +150,9 @@ struct Texts {
 impl Replay {
     pub(super) fn new(settings: Value) -> Self {
         let mut engine = Engine::default();
-        engine.silencers = Arc::new(silencers(&settings["silencers"]));
+        // as the Agent writes them to its file
+        let silencers = bytes(&settings["silencers"].to_string());
+        engine.silencers = Arc::new(Silencers::from_json(&silencers).unwrap_or_default());
         let is_restart = !settings["restart"].is_null();
         let known_from = if is_restart { u32::MAX } else { 0 };
         Self {
@@ -254,7 +256,7 @@ impl Replay {
             "setvar" => self.node.set_variable(&record),
             "silence" => {
                 let query = record["query"].as_str().expect("a query");
-                command(Arc::make_mut(&mut self.engine.silencers), query);
+                Arc::make_mut(&mut self.engine.silencers).run(&bytes(query));
             }
             "data" => {
                 let chart = integer(&record, "c") as usize;
@@ -933,64 +935,4 @@ fn labels(record: &Value) -> Vec<Label> {
         .iter()
         .map(|(name, text)| (bytes(name), value(text)))
         .collect()
-}
-
-/// As the Agent writes them to its file.
-fn silencers(record: &Value) -> Silencers {
-    let mut silencers = Silencers {
-        all: record["all"] == true,
-        kind: match record["type"].as_str() {
-            Some("SILENCE") => Silence::Notifications,
-            Some("DISABLE") => Silence::Alerts,
-            _ => Silence::None,
-        },
-        selectors: Vec::new(),
-    };
-    for record in record["silencers"].as_array().into_iter().flatten() {
-        let mut selector = Selector::default();
-        for (key, value) in record.as_object().expect("a selector") {
-            select(&mut selector, key, value.as_str().expect("a pattern"));
-        }
-        silencers.selectors.push(selector);
-    }
-    silencers
-}
-
-/// `false` if the key is none of a selector.
-fn select(selector: &mut Selector, key: &str, value: &str) -> bool {
-    let pattern = match key.to_ascii_lowercase().as_str() {
-        "alarm" => &mut selector.alerts,
-        "chart" => &mut selector.charts,
-        "context" => &mut selector.contexts,
-        "hosts" => &mut selector.hosts,
-        // makes a selector without a pattern
-        "template" => return true,
-        _ => return false,
-    };
-    *pattern = Pattern::new(&bytes(value));
-    true
-}
-
-/// A call of `/api/v1/manage/health`.
-fn command(silencers: &mut Silencers, query: &str) {
-    let mut selector = Selector::default();
-    let mut is_selector = false;
-    let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
-    for (key, value) in pairs.filter(|(key, value)| !key.is_empty() && !value.is_empty()) {
-        if key != "cmd" {
-            is_selector |= select(&mut selector, key, value);
-            continue;
-        }
-        match value {
-            "SILENCE ALL" => (silencers.all, silencers.kind) = (true, Silence::Notifications),
-            "DISABLE ALL" => (silencers.all, silencers.kind) = (true, Silence::Alerts),
-            "SILENCE" => silencers.kind = Silence::Notifications,
-            "DISABLE" => silencers.kind = Silence::Alerts,
-            "RESET" => *silencers = Silencers::default(),
-            _ => {}
-        }
-    }
-    if is_selector {
-        silencers.selectors.push(selector);
-    }
 }

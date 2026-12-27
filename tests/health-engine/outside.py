@@ -14,6 +14,7 @@ import scenario
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CONFIG = "/api/v1/config"
+SILENCE = "/api/v1/manage/health"
 MICROSECONDS = re.compile(r'((?:"(?:created|modified)_ut":|^(?:created|modified)=)\d+)\d{6}\b', re.MULTILINE)
 HASH = re.compile(rf'"hash":"{UUID.pattern}"')
 # The lines of the log about alert files, rules and the configuration page. "Failed to queue" says that a definition should go to Netdata Cloud: the thread
@@ -113,7 +114,7 @@ def traced(trace, kinds):
             if record["r"] == "cloud":
                 record["fields"] = fields(bytes.fromhex(record.pop("hex")))
             else:
-                record["answer"] = (raw if record["path"].endswith(CONFIG) else answer)(record["answer"])
+                record["answer"] = (raw if record["path"].endswith((CONFIG, SILENCE)) else answer)(record["answer"])
             line = json.dumps(record, sort_keys=True) + "\n"
         yield line
 

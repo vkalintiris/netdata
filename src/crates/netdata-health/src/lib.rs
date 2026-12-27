@@ -25,3 +25,4 @@ mod configuration;
 mod entry;
 mod interface;
 mod node;
+mod silencers;

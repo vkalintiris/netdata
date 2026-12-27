@@ -6,6 +6,7 @@
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/sqlite/sqlite_db_migration.h"
 #include "unit_test_bridge.h"
+#include "netdata-health-engine.h"
 #ifdef OS_WINDOWS
 #include "win_system-info.h"
 #endif
