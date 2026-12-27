@@ -7,9 +7,7 @@ use std::sync::Arc;
 use super::node::{Event, Message, Node, Others, Outbox, Reminder, Status, Unsent};
 use super::{Alert, Engine, Flags};
 use crate::expression::Expression;
-
-/// The space for one argument of the script, with its final zero.
-const ARGUMENT_SIZE: usize = 8191;
+use crate::message::ARGUMENT_SIZE;
 
 /// An event whose notification is not decided.
 #[derive(Debug, Clone, Copy)]

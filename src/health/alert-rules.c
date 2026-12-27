@@ -207,172 +207,35 @@ bool nd_alerts_is_silenced(const netdata_alerts_transition_t *t) {
     return is_silenced;
 }
 
-// As much of the text as fits into an argument of the command: a long text must not stop the message. The script writes the
-// texts into JSON as they are, so a quote, which most queries have, would break the message; PromQL takes both kinds.
-static char *argument_of(netdata_alerts_bytes_t bytes) {
-    char *text = text_of(bytes);
-    size_t used = 0, end = 0;
-    for(size_t i = 0; text[i]; i++) {
-        if(text[i] == '"')
-            text[i] = '\'';
-        else if(text[i] == '\\')
-            text[i] = '/';
-        used += text[i] == '\'' || text[i] == '`' ? 4 : 1;
-        if(used >= NOTIFICATION_ARGUMENT_SIZE) {
-            text[end] = '\0';
-            break;
-        }
-        // the next character may start with this byte
-        if(((uint8_t)text[i + 1] & 0xC0) != 0x80)
-            end = i + 1;
-    }
-    return text;
+void nd_alerts_log_error(netdata_alerts_bytes_t text) {
+    nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %.*s", (int)text.len, (const char *)text.data);
 }
 
-static const char *value_text(char *buffer, size_t size, NETDATA_DOUBLE value, const char *unit) {
-    if(isinf(value))
-        return value < 0 ? "-infinite" : "infinite";
-    return format_value_and_unit(buffer, size, value, unit, -1);
+#ifdef NETDATA_RUST_AGENT_TESTS
+void nd_alerts_trace_message(netdata_alerts_bytes_t command __maybe_unused) {
+    HEALTH_TRACE(rule_message(command));
 }
 
-// the numbers of the script have no infinity
-static NETDATA_DOUBLE value_number(NETDATA_DOUBLE value) {
-    return isfinite(value) ? value : NAN;
-}
-
-struct letter {
-    POPEN_INSTANCE *instance;
-    usec_t deadline_ut; // monotonic, 0 for none
-    char *name;
-};
-
-void *nd_alerts_send(const netdata_alerts_letter_t *l) {
-    const netdata_alerts_transition_t *t = &l->transition;
-    // the Agent's own node when that of the alert is not known any more
-    RRDHOST *pinned = pin_node(t->about.node), *host = pinned ? pinned : localhost;
-    RRDCALC_STATUS from = status_of(t->from), to = status_of(t->to);
-
-    CLEAN_CHAR_P *name = argument_of(t->about.name), *context = argument_of(t->about.context), *chart = argument_of(t->about.chart),
-                 *chart_name = argument_of(t->about.chart_name), *unit = argument_of(t->about.unit), *info = argument_of(t->about.info),
-                 *summary = argument_of(health_globals.config.use_summary_for_notifications && t->about.summary.len ?
-                                            t->about.summary : t->about.name),
-                 *recipient = argument_of(t->about.recipient), *classification = argument_of(t->about.class_),
-                 *component = argument_of(t->about.component), *type = argument_of(t->about.type),
-                 *expression = argument_of(l->expression), *labels = argument_of(l->labels),
-                 *warnings = argument_of(l->other_warnings), *criticals = argument_of(l->other_criticals),
-                 *source = argument_of(l->source), *file = text_of(l->file);
-
-    // the settings are not read from the node: HEALTH may not have seen it yet
-    if(to == RRDCALC_STATUS_CLEAR) {
-        // the script would say that it recovered
-        CLEAN_CHAR_P *text = info_with_reason(t);
-        freez(info);
-        info = argument_of(bytes_of(text));
-    }
-
-    // a missing value is why it was raised, so the last one would mislead
-    NETDATA_DOUBLE value = t->reason == NETDATA_ALERTS_REASON_NO_DATA ? NAN : t->value;
-    char value_buffer[100], old_value_buffer[100];
-    char edit[FILENAME_MAX + 1] = "";
-    if(*file)
-        snprintfz(edit, sizeof(edit) - 1, "sudo %s/edit-config alerts.d/%s=%zu=%s",
-                  netdata_configured_user_config_dir, file, l->line, rrdhost_registry_hostname(localhost));
-    nd_uuid_t transition_id;
-    memcpy(&transition_id, t->uuid, sizeof(transition_id));
-
-    CLEAN_BUFFER *wb = buffer_create(8192, &netdata_buffers_statistics.buffers_health);
-    bool ok = health_notification_command(wb,
-                                          string2str(health_globals.config.default_exec),
-                                          recipient,
-                                          rrdhost_registry_hostname(host),
-                                          // one incident for the receivers that group by it
-                                          t->alert,
-                                          t->alert,
-                                          t->number,
-                                          (uint32_t)(t->time_ms / MSEC_PER_SEC),
-                                          name,
-                                          *chart ? chart : chart_name,
-                                          rrdcalc_status2string(to),
-                                          rrdcalc_status2string(from),
-                                          value_number(value),
-                                          value_number(t->old_value),
-                                          source,
-                                          nd_duration_to_uint32_saturating(t->duration_ms / MSEC_PER_SEC),
-                                          nd_duration_to_uint32_saturating(t->raised_for_ms / MSEC_PER_SEC),
-                                          unit,
-                                          info,
-                                          isnan(value) ? "no data" : value_text(value_buffer, sizeof(value_buffer), value, unit),
-                                          value_text(old_value_buffer, sizeof(old_value_buffer), t->old_value, unit),
-                                          expression,
-                                          labels,
-                                          (int)l->warnings,
-                                          (int)l->criticals,
-                                          warnings,
-                                          criticals,
-                                          *classification ? classification : "Unknown",
-                                          edit,
-                                          host->machine_guid,
-                                          &transition_id,
-                                          summary,
-                                          context,
-                                          component,
-                                          type);
-    if(pinned)
-        rrdhost_pin_release(pinned);
-    HEALTH_TRACE(rule_message(buffer_tostring(wb)));
-
-    POPEN_INSTANCE *instance = ok ? spawn_popen_run(buffer_tostring(wb)) : NULL;
-    if(!instance)
-        nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: cannot %s the alert '%s'",
-               ok ? "start the notification script, and tries again later, for" : "make the message of", name);
-    // a message that cannot be made will never be: it counts as one whose script failed
-    if(!instance && ok)
-        return NULL;
-
-    struct letter *letter = callocz(1, sizeof(*letter));
-    letter->instance = instance;
-    letter->name = strdupz(name);
-    int32_t timeout = health_globals.config.notification_execution_timeout_seconds;
-    letter->deadline_ut = timeout > 0 ? now_monotonic_usec() + (usec_t)timeout * USEC_PER_SEC : 0;
-    return letter;
-}
-
-int32_t nd_alerts_letter_result(void *sent, bool give_up) {
-    struct letter *letter = sent;
-    int code = 128;
-
-    if(!give_up && letter->instance) {
-        // the test clock stands still while a script runs
-        int wait_ms = 0;
+bool nd_alerts_has_test_clock(void) {
 #ifdef NETDATA_HEALTH_TRACE
-        if(health_trace_enabled)
-            wait_ms = 60 * MSEC_PER_SEC;
+    return health_trace_enabled && !health_trace_is_real();
+#else
+    return false;
 #endif
-        SPAWN_TIMEDWAIT_RESULT result = spawn_popen_timedwait(letter->instance, wait_ms, &code);
-        if(result == SPAWN_TIMEDWAIT_EXITED)
-            letter->instance = NULL;
-        else if(result == SPAWN_TIMEDWAIT_RUNNING &&
-                (!letter->deadline_ut || now_monotonic_usec() < letter->deadline_ut))
-            return -1;
-    }
-
-    if(letter->instance) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: the notification script of the alert '%s' is stopped, because %s",
-               letter->name, give_up ? "the Agent ends" : "it takes too long");
-        spawn_popen_kill(letter->instance, 0);
-        code = 128;
-    }
-    freez(letter->name);
-    freez(letter);
-    // a script that a signal ended has a negative code
-    return code < 0 ? 128 : code;
 }
+#endif
 
 // ----------------------------------------------------------------------------
 // what the API shows
 
 static STRING *string_of(netdata_alerts_bytes_t text) {
     return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
+}
+
+static const char *value_text(char *buffer, size_t size, NETDATA_DOUBLE value, const char *unit) {
+    if(isinf(value))
+        return value < 0 ? "-infinite" : "infinite";
+    return format_value_and_unit(buffer, size, value, unit, -1);
 }
 
 // The dashboard has no status for missing data, so its text says it.

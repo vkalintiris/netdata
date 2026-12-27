@@ -8,7 +8,7 @@ use netdata_health_engine::engine::Status;
 use netdata_health_engine::log::{Added, Entry, Event, Log, Numbers, State, Who, flags};
 use uuid::Uuid;
 
-use crate::entry::{self, lock};
+use crate::entry::{self, is_running, lock};
 use crate::interface as c;
 use crate::sql::{Often, Row, Statement, Value};
 
@@ -165,12 +165,6 @@ static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 /// Two threads can save an entry at once: METASYNC, and the health thread when it has decided its message. Without this, both
 /// could insert it. There is one connection, which runs one statement at a time, so this costs nothing.
 static SAVING: Mutex<()> = Mutex::new(());
-
-/// A long history must not hold up the end of the Agent.
-fn is_running() -> bool {
-    // SAFETY: it has no conditions.
-    !unsafe { c::nd_health_agent_ends() }
-}
 
 fn problem(host_name: &[u8], what: &str) {
     let parts = [

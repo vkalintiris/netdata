@@ -1,0 +1,257 @@
+{"r":"notify","e":15,"outcome":"sent"}
+{"r":"notify","e":14,"outcome":"sent"}
+{"r":"notify","e":13,"outcome":"sent"}
+{"r":"notify","e":12,"outcome":"sent"}
+{"r":"notify","e":19,"outcome":"sent"}
+{"r":"notify","e":18,"outcome":"sent"}
+{"r":"notify","e":17,"outcome":"sent"}
+{"r":"notify","e":16,"outcome":"sent"}
+{"r":"notify","e":20,"outcome":"sent"}
+{"r":"notify","e":24,"outcome":"sent"}
+{"r":"notify","e":23,"outcome":"sent"}
+{"r":"notify","e":22,"outcome":"sent"}
+{"r":"notify","e":21,"outcome":"sent"}
+health_log {"health_log_id": 1, "host_id": "id0", "alarm_id": 1000000000, "config_hash_id": "1e5f2fa87b0049aba076d275e938431e", "name": "one", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id1", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 2, "host_id": "id0", "alarm_id": 1000000001, "config_hash_id": "e2dc7344f9504e4d98a13d80981e3d8f", "name": "nobody", "chart": "test.a", "family": null, "recipient": "silent", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id2", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 3, "host_id": "id0", "alarm_id": 1000000002, "config_hash_id": "1008e153c9794ee28c907ac772bbe4f0", "name": "reminded", "chart": "test.a", "family": null, "recipient": "other", "units": "%", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id3", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 4, "host_id": "id0", "alarm_id": 1000000003, "config_hash_id": "9abe822ef7c946798be62170ff7e2f4f", "name": "filtered", "chart": "test.a", "family": null, "recipient": "dba", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id4", "chart_name": "test.a", "kind": null}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000000, "alarm_id": 1000000000, "alarm_event_id": 1, "updated_by_id": 1000000004, "updates_id": 0, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": "an  info , 50% <b>", "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id5", "global_id": 1700000010, "summary": "it s `a`  summary  of $x \u00e4"}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000001, "alarm_id": 1000000001, "alarm_event_id": 1, "updated_by_id": 1000000005, "updates_id": 0, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id6", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000002, "alarm_id": 1000000002, "alarm_event_id": 1, "updated_by_id": 1000000006, "updates_id": 0, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435586, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id7", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1000000003, "alarm_id": 1000000003, "alarm_event_id": 1, "updated_by_id": 1000000007, "updates_id": 0, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id8", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000004, "alarm_id": 1000000000, "alarm_event_id": 2, "updated_by_id": 1000000008, "updates_id": 1000000000, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": "an  info , 50% <b>", "exec_code": 0, "new_status": -2.0, "old_status": 0.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id9", "global_id": 1700000010, "summary": "it s `a`  summary  of $x \u00e4", "is_later": true}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000005, "alarm_id": 1000000001, "alarm_event_id": 2, "updated_by_id": 1000000009, "updates_id": 1000000001, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": -2.0, "old_status": 0.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id10", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000006, "alarm_id": 1000000002, "alarm_event_id": 2, "updated_by_id": 1000000010, "updates_id": 1000000002, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": -2.0, "old_status": 0.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id11", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1000000007, "alarm_id": 1000000003, "alarm_event_id": 2, "updated_by_id": 1000000011, "updates_id": 1000000003, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": -2.0, "old_status": 0.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id12", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000008, "alarm_id": 1000000000, "alarm_event_id": 3, "updated_by_id": 1000000012, "updates_id": 1000000004, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": "an  info , 50% <b>", "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id13", "global_id": 1700000010, "summary": "it s `a`  summary  of $x \u00e4", "is_later": true}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000009, "alarm_id": 1000000001, "alarm_event_id": 3, "updated_by_id": 1000000013, "updates_id": 1000000005, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id14", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000010, "alarm_id": 1000000002, "alarm_event_id": 3, "updated_by_id": 1000000014, "updates_id": 1000000006, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435586, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id15", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1000000011, "alarm_id": 1000000003, "alarm_event_id": 3, "updated_by_id": 1000000015, "updates_id": 1000000007, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435458, "exec_run_timestamp": 0, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 0.0, "old_status": -2.0, "delay": 0, "new_value": null, "old_value": null, "last_repeat": 0, "transition_id": "id16", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000012, "alarm_id": 1000000000, "alarm_event_id": 4, "updated_by_id": 1000000016, "updates_id": 1000000008, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435463, "exec_run_timestamp": 1700000010, "delay_up_to_timestamp": 1700000010, "info": "an  info , 50% <b>", "exec_code": 0, "new_status": 3.0, "old_status": 0.0, "delay": 0, "new_value": 10.0, "old_value": null, "last_repeat": 0, "transition_id": "id17", "global_id": 1700000010, "summary": "it s `a`  summary  of $x \u00e4", "is_later": true}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000013, "alarm_id": 1000000001, "alarm_event_id": 4, "updated_by_id": 1000000017, "updates_id": 1000000009, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435463, "exec_run_timestamp": 1700000010, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 3.0, "old_status": 0.0, "delay": 0, "new_value": 10.0, "old_value": null, "last_repeat": 0, "transition_id": "id18", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000014, "alarm_id": 1000000002, "alarm_event_id": 4, "updated_by_id": 1000000018, "updates_id": 1000000010, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435591, "exec_run_timestamp": 1700000010, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 3.0, "old_status": 0.0, "delay": 0, "new_value": 10.0, "old_value": null, "last_repeat": 0, "transition_id": "id19", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1000000015, "alarm_id": 1000000003, "alarm_event_id": 4, "updated_by_id": 1000000019, "updates_id": 1000000011, "when_key": 1700000010, "duration": 0, "non_clear_duration": 0, "flags": 268435463, "exec_run_timestamp": 1700000010, "delay_up_to_timestamp": 1700000010, "info": null, "exec_code": 0, "new_status": 3.0, "old_status": 0.0, "delay": 0, "new_value": 10.0, "old_value": null, "last_repeat": 0, "transition_id": "id20", "global_id": 1700000010, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000016, "alarm_id": 1000000000, "alarm_event_id": 5, "updated_by_id": 1000000021, "updates_id": 1000000012, "when_key": 1700000011, "duration": 1, "non_clear_duration": 1, "flags": 268435463, "exec_run_timestamp": 1700000011, "delay_up_to_timestamp": 1700000011, "info": "an  info , 50% <b>", "exec_code": 0, "new_status": 4.0, "old_status": 3.0, "delay": 0, "new_value": 100.0, "old_value": 10.0, "last_repeat": 0, "transition_id": "id21", "global_id": 1700000011, "summary": "it s `a`  summary  of $x \u00e4"}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000017, "alarm_id": 1000000001, "alarm_event_id": 5, "updated_by_id": 1000000022, "updates_id": 1000000013, "when_key": 1700000011, "duration": 1, "non_clear_duration": 1, "flags": 268435463, "exec_run_timestamp": 1700000011, "delay_up_to_timestamp": 1700000011, "info": null, "exec_code": 0, "new_status": 4.0, "old_status": 3.0, "delay": 0, "new_value": 100.0, "old_value": 10.0, "last_repeat": 0, "transition_id": "id22", "global_id": 1700000011, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000018, "alarm_id": 1000000002, "alarm_event_id": 5, "updated_by_id": 1000000023, "updates_id": 1000000014, "when_key": 1700000011, "duration": 1, "non_clear_duration": 1, "flags": 268435591, "exec_run_timestamp": 1700000011, "delay_up_to_timestamp": 1700000011, "info": null, "exec_code": 0, "new_status": 4.0, "old_status": 3.0, "delay": 0, "new_value": 100.0, "old_value": 10.0, "last_repeat": 0, "transition_id": "id23", "global_id": 1700000011, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1000000019, "alarm_id": 1000000003, "alarm_event_id": 5, "updated_by_id": 1000000024, "updates_id": 1000000015, "when_key": 1700000011, "duration": 1, "non_clear_duration": 1, "flags": 268435463, "exec_run_timestamp": 1700000011, "delay_up_to_timestamp": 1700000011, "info": null, "exec_code": 0, "new_status": 4.0, "old_status": 3.0, "delay": 0, "new_value": 100.0, "old_value": 10.0, "last_repeat": 0, "transition_id": "id24", "global_id": 1700000011, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000020, "alarm_id": 1000000002, "alarm_event_id": 6, "updated_by_id": 0, "updates_id": 0, "when_key": 1700000071, "duration": 60, "non_clear_duration": 60, "flags": 197, "exec_run_timestamp": 1700000071, "delay_up_to_timestamp": 1700000071, "info": null, "exec_code": 0, "new_status": 4.0, "old_status": 3.0, "delay": 0, "new_value": 100.0, "old_value": 100.0, "last_repeat": 1700000071, "transition_id": "id25", "global_id": 1700000071, "summary": null}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000021, "alarm_id": 1000000000, "alarm_event_id": 6, "updated_by_id": 0, "updates_id": 1000000016, "when_key": 1700000081, "duration": 70, "non_clear_duration": 71, "flags": 268435525, "exec_run_timestamp": 1700000081, "delay_up_to_timestamp": 1700000081, "info": "an  info , 50% <b>", "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 0.09999999999999432, "old_value": 100.0, "last_repeat": 0, "transition_id": "id1", "global_id": 1700000081, "summary": "it s `a`  summary  of $x \u00e4"}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000022, "alarm_id": 1000000001, "alarm_event_id": 6, "updated_by_id": 0, "updates_id": 1000000017, "when_key": 1700000081, "duration": 70, "non_clear_duration": 71, "flags": 268435525, "exec_run_timestamp": 1700000081, "delay_up_to_timestamp": 1700000081, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 0.09999999999999432, "old_value": 100.0, "last_repeat": 0, "transition_id": "id2", "global_id": 1700000081, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000023, "alarm_id": 1000000002, "alarm_event_id": 7, "updated_by_id": 0, "updates_id": 1000000018, "when_key": 1700000081, "duration": 70, "non_clear_duration": 71, "flags": 268435653, "exec_run_timestamp": 1700000081, "delay_up_to_timestamp": 1700000081, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 0.09999999999999432, "old_value": 100.0, "last_repeat": 0, "transition_id": "id3", "global_id": 1700000081, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1000000024, "alarm_id": 1000000003, "alarm_event_id": 6, "updated_by_id": 0, "updates_id": 1000000019, "when_key": 1700000081, "duration": 70, "non_clear_duration": 71, "flags": 268435525, "exec_run_timestamp": 1700000081, "delay_up_to_timestamp": 1700000081, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 0.09999999999999432, "old_value": 100.0, "last_repeat": 0, "transition_id": "id4", "global_id": 1700000081, "summary": null, "is_later": true}
+alert_hash {"hash_id": "1e5f2fa87b0049aba076d275e938431e", "date_updated": 1700000000, "alarm": "one", "template": null, "on_key": "test.a", "class": "Errors", "component": "Disk", "type": "System", "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "sysadmin", "info": "an  info , 50% <b>", "delay": "multiplier 1.0 ", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=1,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": "it s `a`  summary  of $x \u00e4", "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+alert_hash {"hash_id": "e2dc7344f9504e4d98a13d80981e3d8f", "date_updated": 1700000000, "alarm": "nobody", "template": null, "on_key": "test.a", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "silent", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=14,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+alert_hash {"hash_id": "1008e153c9794ee28c907ac772bbe4f0", "date_updated": 1700000000, "alarm": "reminded", "template": null, "on_key": "test.a", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": "%", "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "other", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": "warning 60s critical 60s", "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=22,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+alert_hash {"hash_id": "9abe822ef7c946798be62170ff7e2f4f", "date_updated": 1700000000, "alarm": "filtered", "template": null, "on_key": "test.a", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "dba", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=32,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+started []
+custom to=me you
+custom host=parent
+custom id=1000000012 1000000000 4
+custom when=1700000010 Tue Nov 14 22:13:30 UTC 2023
+custom name=one
+custom chart=test.a
+custom status=UNINITIALIZED WARNING
+custom value=nan 10
+custom alarm=it s 'a'  summary  of  x ä = 10 units
+custom message=needs attention
+custom severity=WARNING
+custom raised=
+custom duration=0 second 0 second
+custom info=an  info , 50% <b>
+custom summary=it s 'a'  summary  of _x ä
+custom texts= 10 units
+custom lists=3 0 nobody=1700000010,reminded=1700000010,filtered=1700000010 
+custom class=Errors Disk System
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=1=parent
+custom expression=_this > 5 [ _{this} = 10 ] 
+custom to=anyone
+custom host=parent
+custom id=1000000014 1000000002 4
+custom when=1700000010 Tue Nov 14 22:13:30 UTC 2023
+custom name=reminded
+custom chart=test.a
+custom status=UNINITIALIZED WARNING
+custom value=nan 10
+custom alarm=reminded = 10%
+custom message=needs attention
+custom severity=WARNING
+custom raised=
+custom duration=0 second 0 second
+custom info=
+custom summary=reminded
+custom texts= 10%
+custom lists=3 0 one=1700000010,nobody=1700000010,filtered=1700000010 
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=22=parent
+custom expression=_this > 5 [ _{this} = 10 ] 
+custom to=often
+custom host=parent
+custom id=1000000015 1000000003 4
+custom when=1700000010 Tue Nov 14 22:13:30 UTC 2023
+custom name=filtered
+custom chart=test.a
+custom status=UNINITIALIZED WARNING
+custom value=nan 10
+custom alarm=filtered = 10 units
+custom message=needs attention
+custom severity=WARNING
+custom raised=
+custom duration=0 second 0 second
+custom info=
+custom summary=filtered
+custom texts= 10 units
+custom lists=3 0 one=1700000010,nobody=1700000010,reminded=1700000010 
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=32=parent
+custom expression=_this > 5 [ _{this} = 10 ] 
+custom to=me you
+custom host=parent
+custom id=1000000016 1000000000 5
+custom when=1700000011 Tue Nov 14 22:13:31 UTC 2023
+custom name=one
+custom chart=test.a
+custom status=WARNING CRITICAL
+custom value=10 100
+custom alarm=it s 'a'  summary  of  x ä = 100 units
+custom message=is critical
+custom severity=Escalated to CRITICAL
+custom raised=(was warning for 1 second)
+custom duration=1 second 1 second
+custom info=an  info , 50% <b>
+custom summary=it s 'a'  summary  of _x ä
+custom texts=10 units 100 units
+custom lists=0 3  nobody=1700000011,reminded=1700000011,filtered=1700000011
+custom class=Errors Disk System
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=1=parent
+custom expression=_this > 50 [ _{this} = 100 ] 
+custom to=anyone
+custom host=parent
+custom id=1000000018 1000000002 5
+custom when=1700000011 Tue Nov 14 22:13:31 UTC 2023
+custom name=reminded
+custom chart=test.a
+custom status=WARNING CRITICAL
+custom value=10 100
+custom alarm=reminded = 100%
+custom message=is critical
+custom severity=Escalated to CRITICAL
+custom raised=(was warning for 1 second)
+custom duration=1 second 1 second
+custom info=
+custom summary=reminded
+custom texts=10% 100%
+custom lists=0 3  one=1700000011,nobody=1700000011,filtered=1700000011
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=22=parent
+custom expression=_this > 50 [ _{this} = 100 ] 
+custom to=often seldom
+custom host=parent
+custom id=1000000019 1000000003 5
+custom when=1700000011 Tue Nov 14 22:13:31 UTC 2023
+custom name=filtered
+custom chart=test.a
+custom status=WARNING CRITICAL
+custom value=10 100
+custom alarm=filtered = 100 units
+custom message=is critical
+custom severity=Escalated to CRITICAL
+custom raised=(was warning for 1 second)
+custom duration=1 second 1 second
+custom info=
+custom summary=filtered
+custom texts=10 units 100 units
+custom lists=0 3  one=1700000011,nobody=1700000011,reminded=1700000011
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=32=parent
+custom expression=_this > 50 [ _{this} = 100 ] 
+custom to=anyone
+custom host=parent
+custom id=1000000020 1000000002 6
+custom when=1700000071 Tue Nov 14 22:14:31 UTC 2023
+custom name=reminded
+custom chart=test.a
+custom status=WARNING CRITICAL
+custom value=100 100
+custom alarm=reminded = 100%
+custom message=is critical
+custom severity=Escalated to CRITICAL
+custom raised=(was warning for 1 minute)
+custom duration=1 minute 1 minute
+custom info=
+custom summary=reminded
+custom texts=100% 100%
+custom lists=0 3  one=1700000011,nobody=1700000011,filtered=1700000011
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=22=parent
+custom expression=_this > 50 [ _{this} = 100 ] 
+custom to=me you
+custom host=parent
+custom id=1000000021 1000000000 6
+custom when=1700000081 Tue Nov 14 22:14:41 UTC 2023
+custom name=one
+custom chart=test.a
+custom status=CRITICAL CLEAR
+custom value=100 0
+custom alarm=it s 'a'  summary  of  x ä (alarm was raised for 1 minute and 11 seconds)
+custom message=recovered
+custom severity=Recovered from CRITICAL
+custom raised=(alarm was raised for 1 minute and 11 seconds)
+custom duration=1 minute and 10 seconds 1 minute and 11 seconds
+custom info=an  info , 50% <b>
+custom summary=it s 'a'  summary  of _x ä
+custom texts=100 units 0.1 units
+custom lists=0 0  
+custom class=Errors Disk System
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=1=parent
+custom expression=_this > 5 [ _{this} = 0.1 ] 
+custom to=anyone
+custom host=parent
+custom id=1000000023 1000000002 7
+custom when=1700000081 Tue Nov 14 22:14:41 UTC 2023
+custom name=reminded
+custom chart=test.a
+custom status=CRITICAL CLEAR
+custom value=100 0
+custom alarm=reminded (alarm was raised for 1 minute and 11 seconds)
+custom message=recovered
+custom severity=Recovered from CRITICAL
+custom raised=(alarm was raised for 1 minute and 11 seconds)
+custom duration=1 minute and 10 seconds 1 minute and 11 seconds
+custom info=
+custom summary=reminded
+custom texts=100% 0.1%
+custom lists=0 0  
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=22=parent
+custom expression=_this > 5 [ _{this} = 0.1 ] 
+custom to=often seldom
+custom host=parent
+custom id=1000000024 1000000003 6
+custom when=1700000081 Tue Nov 14 22:14:41 UTC 2023
+custom name=filtered
+custom chart=test.a
+custom status=CRITICAL CLEAR
+custom value=100 0
+custom alarm=filtered (alarm was raised for 1 minute and 11 seconds)
+custom message=recovered
+custom severity=Recovered from CRITICAL
+custom raised=(alarm was raised for 1 minute and 11 seconds)
+custom duration=1 minute and 10 seconds 1 minute and 11 seconds
+custom info=
+custom summary=filtered
+custom texts=100 units 0.1 units
+custom lists=0 0  
+custom class=Unknown  
+custom context=test.context
+custom edit=sudo ROOT/etc/edit-config health.d/a.conf=32=parent
+custom expression=_this > 5 [ _{this} = 0.1 ] 

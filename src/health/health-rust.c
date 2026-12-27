@@ -271,6 +271,41 @@ void nd_health_units(RRDCALC *alert, netdata_health_text_visitor_t visit, void *
     visit(context, bytes_of_string(alert->config.units));
 }
 
+// ----------------------------------------------------------------------------
+// messages
+
+void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void *context) {
+    if(!host)
+        host = localhost;
+
+    netdata_health_sender_t sender = {
+        .script = bytes_of_string(health_globals.config.default_exec),
+        .is_summary_used = health_globals.config.use_summary_for_notifications,
+        .registry_hostname = bytes_of(rrdhost_registry_hostname(host)),
+        .machine_guid = bytes_of(host->machine_guid),
+        .own_registry_hostname = bytes_of(rrdhost_registry_hostname(localhost)),
+        .user_directory = bytes_of(netdata_configured_user_config_dir),
+    };
+    visit(context, &sender);
+}
+
+int32_t nd_health_time_limit(void) {
+    return health_globals.config.notification_execution_timeout_seconds;
+}
+
+static void copy_text(void *context, netdata_health_bytes_t text) {
+    *(char **)context = strndupz((const char *)text.data, text.len);
+}
+
+char *health_edit_command_from_source(const char *source) {
+    char *command = NULL;
+    netdata_health_edit_command(bytes_of(source), bytes_of(netdata_configured_user_config_dir),
+                                bytes_of(rrdhost_registry_hostname(localhost)), copy_text, &command);
+    return command;
+}
+
+// ----------------------------------------------------------------------------
+
 void nd_health_unmake(RRDHOST *host, RRDCALC *alert) {
     rrdcalc_unmake(host, alert);
 }
@@ -341,6 +376,14 @@ void nd_health_trace_expression(
     RRDCALC *alert __maybe_unused, const char *part __maybe_unused, double value __maybe_unused,
     const char *error __maybe_unused) {
     HEALTH_TRACE(expression(alert, part, value, error));
+}
+
+void nd_health_trace_notification(uint32_t entry __maybe_unused, const char *outcome __maybe_unused) {
+    HEALTH_TRACE(notification(entry, outcome));
+}
+
+void nd_health_trace_message(const netdata_health_message_t *message __maybe_unused) {
+    HEALTH_TRACE(message(message));
 }
 
 void nd_health_trace_last_sent(

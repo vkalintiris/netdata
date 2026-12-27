@@ -182,26 +182,6 @@ pub struct Transition {
     pub raised_for_ms: i64,
 }
 
-/// A message for people.
-#[repr(C)]
-pub struct Letter {
-    /// `from` and `old_value` are those of the message before, not of the change before. `recipient` is never empty.
-    pub transition: Transition,
-    /// As in `Alert`.
-    pub source: Bytes,
-    /// The file of the rule, below `alerts.d`, and the line in it. Empty when a person made it on the dashboard.
-    pub file: Bytes,
-    pub line: usize,
-    /// The query of the rule.
-    pub expression: Bytes,
-    pub labels: Bytes,
-    /// The other raised alerts of the node: how many, and `name=time` of each.
-    pub warnings: usize,
-    pub criticals: usize,
-    pub other_warnings: Bytes,
-    pub other_criticals: Bytes,
-}
-
 /// An alert as the last run left it.
 #[repr(C)]
 pub struct Alert {
@@ -428,11 +408,22 @@ unsafe extern "C" {
     /// Whether people do not want to hear of it now.
     pub fn nd_alerts_is_silenced(transition: *const Transition) -> bool;
 
-    /// Starts the script that sends the message. Null when that fails.
-    pub fn nd_alerts_send(letter: *const Letter) -> *mut c_void;
+    /// A line for the log that nobody has to act on in the rules.
+    pub fn nd_alerts_log_error(text: Bytes);
 
-    /// The exit code of the script, or -1 while it runs. After an exit code, `sent` is gone. With `give_up` it ends now.
-    pub fn nd_alerts_letter_result(sent: *mut c_void, give_up: bool) -> i32;
+    /// Writes the command of a message to the trace of a test.
+    #[cfg_attr(
+        not(feature = "agent-tests"),
+        expect(dead_code, reason = "only a test has a trace")
+    )]
+    pub fn nd_alerts_trace_message(command: Bytes);
+
+    /// Whether the clock is that of a test, which stands still while a script runs.
+    #[cfg_attr(
+        not(feature = "agent-tests"),
+        expect(dead_code, reason = "only a test has such a clock")
+    )]
+    pub fn nd_alerts_has_test_clock() -> bool;
 
     /// Opens `alerts.db`. When that is done, `db` is a connection for one thread at a time, else it is null.
     pub fn nd_alerts_db_open(mode: DbMode, db: *mut *mut c_void) -> DbResult;

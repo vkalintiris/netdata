@@ -143,7 +143,7 @@ fn text_of_c(write: impl FnOnce(c::TextVisitor, *mut c_void)) -> String {
     answer
 }
 
-fn info_of_transition(transition: &Transition) -> String {
+pub(crate) fn info_of_transition(transition: &Transition) -> String {
     // SAFETY: the texts are valid for the call, and `text_of_c` fits its context.
     text_of_c(|write, context| unsafe {
         c::nd_alerts_info_of_transition(&for_c(transition), write, context);

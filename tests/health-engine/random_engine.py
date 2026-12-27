@@ -238,7 +238,19 @@ class Run:
             steps += self.run(), *(self.other() if self.draw.random() < 0.5 else [])
             if self.present and self.draw.random() < 0.3:
                 steps += (ask(self.draw, self.present) for _ in range(5))
-        return steps
+        return list(staying(steps))
+
+
+def staying(steps):
+    """The steps, where a chart that is made again does not go later, in the middle of a run, because only then somebody is told."""
+    leaving = None
+    for step in steps:
+        if step["do"] == "free_when_told":
+            leaving = step["chart"]
+        elif step["do"] == "chart" and "node" not in step and step["id"] == leaving:
+            yield {"do": "free_when_told", "alert": "nobody", "chart": leaving}
+            leaving = None
+        yield step
 
 
 def scenario(draw):

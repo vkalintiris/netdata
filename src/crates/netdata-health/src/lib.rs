@@ -25,6 +25,8 @@ mod configuration;
 mod entry;
 mod interface;
 mod log;
+pub mod messages;
 mod node;
+pub mod scripts;
 mod silencers;
 mod sql;

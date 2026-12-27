@@ -11,7 +11,7 @@
 //!   So who calls `netdata_health_*` MUST NOT hold any of them but that of the charts. The lock of the rules is held during
 //!   `nd_health_config_*`, and that of the configuration while C visits what is in it: neither during another call. One thread at a time saves events: it holds a lock during `nd_health_sql` and
 //!   `nd_health_queue_for_cloud`.
-//! - Rust has the log: C keeps the script of a message, and gives back what Rust knows it by when the script has ended.
+//! - Rust has the log, and the scripts of the messages.
 //! - C keeps an `RRDCALC` for each alert, for everybody who reads alerts. Rust decides what is in it.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text has no NUL
 //!   inside. The pointer of `Bytes` may be null when the length is 0.
@@ -20,7 +20,8 @@
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::log::NodeLog;
-use crate::{configuration, entry, log, node, silencers};
+use crate::{configuration, entry, log, messages, silencers};
+use netdata_health_engine::message::edit_command;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{c_char, c_void};
 
@@ -42,7 +43,6 @@ agent_types! {
     RRDSET = struct rrdset;
     RRDCALC = struct rrdcalc;
     RRD_ALERT_CONFIG = struct rrd_alert_config;
-    HEALTH_SCRIPT = struct health_script;
 }
 
 /// Text without a terminator.
@@ -404,30 +404,39 @@ pub struct Recorded {
     pub transition: [u8; 16],
 }
 
-/// What a message says beside its entry of the log. The texts end with a NUL.
+/// What each message says of the Agent and of a node. The texts are valid for the call of the visitor.
 #[repr(C)]
-pub struct Message {
-    /// The expression that raised the alert.
-    pub expression: *const c_char,
-    /// The names in it with their values, or what is wrong with it.
-    pub log: *const c_char,
-    pub raised_for: u32,
-    /// How many other alerts of the host have this status, and as many of them as fit in an argument of the script:
-    /// `name=time,...`.
-    pub warning_count: usize,
-    pub critical_count: usize,
-    pub warnings: *const c_char,
-    pub criticals: *const c_char,
+pub struct Sender {
+    /// For the alerts that name none.
+    pub script: Bytes,
+    pub is_summary_used: bool,
+    pub registry_hostname: Bytes,
+    pub machine_guid: Bytes,
+    /// Of the Agent itself, and the directory of the user there.
+    pub own_registry_hostname: Bytes,
+    pub user_directory: Bytes,
 }
 
-/// What became of a message.
+/// Takes a sender. `context` is what the caller of the function gave with it.
+pub type SenderVisitor = unsafe extern "C" fn(context: *mut c_void, sender: *const Sender);
+
+/// A message, for the trace of a test.
+#[cfg(feature = "agent-tests")]
 #[repr(C)]
-pub struct Sent {
-    /// An argument of the script is too long: nothing was started.
-    pub is_too_long: bool,
-    pub at: i64,
-    /// Null if it did not start.
-    pub script: *mut HEALTH_SCRIPT,
+pub struct Message {
+    pub entry: u32,
+    pub name: Bytes,
+    pub script: Bytes,
+    pub recipient: Bytes,
+    pub summary: Bytes,
+    pub info: Bytes,
+    pub expression: Bytes,
+    pub details: Bytes,
+    pub raised_for: u32,
+    pub warning_count: u32,
+    pub critical_count: u32,
+    pub warnings: Bytes,
+    pub criticals: Bytes,
 }
 
 /// What a name in an expression stands for. The texts are valid as long as the value.
@@ -675,20 +684,21 @@ unsafe extern "C" {
     /// Cloud hears of the event later, if the alert has not changed again meanwhile.
     pub fn nd_health_queue_for_cloud(host: *mut RRDHOST, event: *const Queued);
 
-    /// No message is sent for the entry. `reason` ends with a NUL.
-    pub fn nd_health_not_sent(host: *mut RRDHOST, entry: *const Entry, reason: *const c_char);
+    /// What the messages about a host say of it and of the Agent. Without a host it is the Agent itself.
+    pub fn nd_health_sender(host: *mut RRDHOST, visit: SenderVisitor, context: *mut c_void);
 
-    /// Starts the script for a message. When it has ended, `netdata_health_script_ended` is called with `token`, on the thread
-    /// that called this.
-    pub fn nd_health_send(
-        host: *mut RRDHOST,
-        entry: *const Entry,
-        message: *const Message,
-        token: *const c_void,
-    ) -> Sent;
+    /// The seconds after which a script is stopped, 0 for no limit.
+    pub fn nd_health_time_limit() -> i32;
 
-    /// Waits for the end of a script.
-    pub fn nd_health_wait_for(script: *mut HEALTH_SCRIPT);
+    /// Writes to the trace of a test what became of a message. The text ends with a NUL.
+    #[cfg_attr(
+        not(feature = "agent-tests"),
+        expect(dead_code, reason = "only a test has a trace")
+    )]
+    pub fn nd_health_trace_notification(entry: u32, outcome: *const c_char);
+
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_trace_message(message: *const Message);
 
     /// Writes to the trace of a test what the database said about the last message before an entry.
     #[cfg_attr(
@@ -1034,14 +1044,29 @@ pub extern "C" fn netdata_health_log_memory() -> usize {
     netdata_health_engine::log::memory()
 }
 
-/// The script of a message has ended, or was ended: then the code is not 0.
+/// Waits for the scripts of all messages that were sent, until the Agent ends. Only the health thread may call it.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_wait_for_scripts() {
+    messages::wait_for_all();
+}
+
+/// The command with which a user edits an alert, from its source.
 ///
 /// # Safety
-/// `token` is from `nd_health_send`, and given back once.
+/// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_script_ended(token: *const c_void, exit_code: i32) {
+pub unsafe extern "C" fn netdata_health_edit_command(
+    source: Bytes,
+    user_directory: Bytes,
+    registry_hostname: Bytes,
+    visit: TextVisitor,
+    context: *mut c_void,
+) {
     // SAFETY: the caller follows the rules above.
-    unsafe { node::script_ended(token, exit_code) }
+    unsafe {
+        let command = edit_command(source.get(), user_directory.get(), registry_hostname.get());
+        visit(context, Bytes::of(&command));
+    }
 }
 
 /// For a test: visits the entries that are in memory, the newest first.

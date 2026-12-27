@@ -78,6 +78,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Nothing long may go on when the Agent ends.
+pub(crate) fn is_running() -> bool {
+    // SAFETY: it has no conditions.
+    !unsafe { c::nd_health_agent_ends() }
+}
+
 pub(crate) fn log(severity: c::Severity, parts: &[&[u8]]) {
     let text = parts.concat();
     // SAFETY: the text is valid for the call.

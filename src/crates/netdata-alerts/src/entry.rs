@@ -4,11 +4,12 @@ use crate::{
     cloud::Cloud,
     config::{self, Answer, BUSY, Changes, Command, DEFAULT_INTERVAL_MS, Listed, REFUSED},
     definition::{Definition, text_of},
-    files::{DASHBOARD, Files},
+    files::Files,
     interface as c,
-    mail::{Mails, Post, Told},
+    mail::Mails,
     nodes::{Node, Nodes},
     place::{self, Chart, LOOK_BACK, Place},
+    post::{Raised, Script},
     published::{Published, refusal},
     readers,
     store::{News, State, Store, end_readers},
@@ -27,7 +28,6 @@ use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
-    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     rc::Rc,
@@ -700,109 +700,6 @@ pub(crate) fn about(
         class: label("class"),
         component: label("component"),
         r#type: label("type"),
-    }
-}
-
-struct Raised {
-    alert: u32,
-    name: String,
-    node: String,
-    level: Level,
-    since_ms: i64,
-}
-
-/// Sends messages with `alarm-notify.sh`.
-struct Script {
-    /// All raised alerts, which each message lists.
-    raised: Vec<Raised>,
-    default_recipient: String,
-}
-
-/// A running script.
-struct Letter(*mut c_void);
-
-// SAFETY: C does not care which thread uses it, and one at a time does.
-unsafe impl Send for Letter {}
-
-impl Drop for Letter {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: it is not used again.
-            unsafe { c::nd_alerts_letter_result(self.0, true) };
-        }
-    }
-}
-
-impl Post for Script {
-    type Letter = Letter;
-
-    fn is_silenced(&self, transition: &Transition) -> bool {
-        // SAFETY: all texts live until the call returns.
-        unsafe { c::nd_alerts_is_silenced(&for_c(transition)) }
-    }
-
-    fn send(
-        &self,
-        transition: &Transition,
-        before: &Told,
-        to: &[Option<String>],
-    ) -> Option<Letter> {
-        let (place, origin) = (&transition.place, &transition.origin);
-        let others = |level: Level| {
-            let others = self.raised.iter().filter(move |one| {
-                one.level == level
-                    && one.node == place.node
-                    && one.alert != transition.message.alert
-            });
-            let texts = others.map(|one| format!("{}={}", one.name, one.since_ms / 1000));
-            texts.collect::<Vec<_>>()
-        };
-        let (warnings, criticals) = (others(Level::Warning), others(Level::Critical));
-        let texts = (warnings.join(","), criticals.join(","));
-        let labels = transition.message.labels.iter();
-        let labels = labels.filter(|label| label.0 != "alertname");
-        let labels: Vec<_> = labels
-            .map(|(name, value)| format!("{name} = {value}"))
-            .collect();
-        let labels = labels.join(", ");
-        let to = to.iter().map(|one| one.as_ref());
-        let to: Vec<_> = to
-            .map(|one| &**one.unwrap_or(&self.default_recipient))
-            .collect();
-        let to = to.join(" ");
-        let mut shown = for_c(transition);
-        shown.from = level(before.level);
-        shown.old_value = before.value.unwrap_or(f64::NAN);
-        shown.about.recipient = c::Bytes::of(&to);
-        let source = origin.source();
-        let file = match origin.name == DASHBOARD {
-            true => "",
-            false => &origin.name,
-        };
-        let letter = c::Letter {
-            transition: shown,
-            source: c::Bytes::of(&source),
-            file: c::Bytes::of(file),
-            line: origin.line,
-            expression: c::Bytes::of(&origin.expr),
-            labels: c::Bytes::of(&labels),
-            warnings: warnings.len(),
-            criticals: criticals.len(),
-            other_warnings: c::Bytes::of(&texts.0),
-            other_criticals: c::Bytes::of(&texts.1),
-        };
-        // SAFETY: all texts live until the call returns.
-        let sent = unsafe { c::nd_alerts_send(&letter) };
-        (!sent.is_null()).then_some(Letter(sent))
-    }
-
-    fn result(letter: &mut Letter) -> Option<i32> {
-        // SAFETY: it is not used again after a result.
-        let code = unsafe { c::nd_alerts_letter_result(letter.0, false) };
-        (code >= 0).then(|| {
-            letter.0 = std::ptr::null_mut();
-            code
-        })
     }
 }
 

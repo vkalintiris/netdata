@@ -2,11 +2,16 @@
 
 This directory is part of the Netdata repository. Follow the root [AGENTS.md](../../AGENTS.md).
 
-Rust has the engine, which decides what alerts exist, what status they have and what is sent, and the configuration: alert
-files, the identity of a rule, and what people do on the configuration page.
+Rust has:
+
+- the engine, which decides what alerts exist, what status they have and what is sent;
+- the configuration: alert files, the identity of a rule, and what people do on the configuration page;
+- the silencers, and the commands that change them;
+- the log of the alerts, in memory and in the database;
+- the messages: the command that runs the notification script, and the wait for its end.
+
 [health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
-it with the Agent. Its C side is `health-rust.c` and `health-configuration.c`. Everything else is in C: the log and its
-database, the API, Netdata Cloud, and the start of the notification script.
+it with the Agent. Its C side is `health-rust.c`, `health-configuration.c` and `health_log.c`. The API and Netdata Cloud are in C.
 
 - You MUST run [the tests of the engine](../../tests/health-engine/README.md) after a change of the engine or of what it reads.
   They hold it to what the engine in C did, which users' alerts rely on. If a change of behavior is intended, update the stored
@@ -17,6 +22,8 @@ database, the API, Netdata Cloud, and the start of the notification script.
   [interface.rs](../crates/netdata-health/src/interface.rs). The build makes the C header from that file: never write or edit
   a header.
 - `health-engine` MUST NOT know C or the Agent. What it needs from a node is in its trait `Node`.
+- Users have their own notification scripts: you MUST NOT change the number, the order or the meaning of the arguments in
+  [message.rs](../crates/health-engine/src/message.rs).
 
 The rules of `alerts.d` are another kind of alert, with the language and the meaning of the rules of Prometheus:
 [alert-rules](../crates/alert-rules) is their engine, [netdata-alerts](../crates/netdata-alerts) joins it with the Agent, and

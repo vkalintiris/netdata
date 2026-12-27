@@ -29,6 +29,10 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   people wrote or damaged.
 - `test_log.py` is about the log of the alerts of `health.d` in memory and in the tables, with the real metadata thread: rows that arise when a
   chart or a node goes, a database that refuses writes, retention, and an Agent that is killed.
+- `test_messages.py` is about the messages of both kinds of alerts, from the outside: each argument of the notification script for odd, long and
+  missing texts and values, how scripts end, the time limit, which scripts run at the same time, and an Agent that ends meanwhile. Scripts that hang do
+  so in real time (`real`). One test runs `alarm-notify.sh` with a custom sender that writes a file; nothing is sent. Marked with `xfail`: what is wrong today.
+  Tests with the mark `rules` need `alerts.d`: leave them out (`-m 'not rules'`) for an Agent without PromQL.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
   alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives
@@ -68,7 +72,8 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent. `pause`: the rules of `alerts.d` wait at the start, as in a real Agent. Their database, `DIR/cache/alerts.db`, stays from run to run `file`: the database is `cache/netdata-meta.db`, which programs can read meanwhile, and which stays when the Agent is killed; `restart` goes on with it. `metasync`: the metadata thread runs too, which writes the rows that arise outside of a pass. With `steps` it does so at the steps `metasync` alone, so each run is the same; with `free` when it wants |
 | `node` | `node`: its name, `labels`. One more node, always online; its charts are `node:chart` in the other steps |
 | `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes all but the dimensions. `node`: not the first one |
-| `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
+| `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected. `real`: each second takes a second, and the monotonic clock goes on by itself, also while a script runs; until a `run` without it |
+| `stop` | the Agent is told to end, `after_ms` of real time later; the steps go on until then |
 | `variable` | `name`, `value`; `chart` for a chart variable, else it is a variable of `node` or of the first one |
 | `labels` | `labels`: the new labels of `node` or of the first one |
 | `label` | `chart`, `name`, `value`: adds a label as `tc.plugin` does, without a new look at the alerts of the chart |

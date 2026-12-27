@@ -11,6 +11,7 @@ import scenario
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "reference: needs a --reference, and tests nothing without one")
+    config.addinivalue_line("markers", "rules: needs an Agent with alerts.d, which one without PromQL does not have")
 
 
 def pytest_addoption(parser):

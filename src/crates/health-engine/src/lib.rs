@@ -14,6 +14,7 @@ pub mod expression;
 pub mod files;
 mod json;
 pub mod log;
+pub mod message;
 mod number;
 pub mod pattern;
 pub mod rule;

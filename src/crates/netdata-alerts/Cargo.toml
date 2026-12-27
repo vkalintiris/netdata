@@ -9,11 +9,17 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Writes each message to the trace of a test. Only debug builds of the Agent with ENABLE_UNITTESTS turn it on.
+agent-tests = []
+
 [dependencies]
 form_urlencoded = { workspace = true }
 go-std = { workspace = true }
 netdata-agent = { workspace = true }
 netdata-alert-rules = { workspace = true }
+netdata-health = { workspace = true }
+netdata-health-engine = { workspace = true }
 netdata-promql = { workspace = true }
 netdata-promql-engine = { workspace = true }
 percent-encoding = { workspace = true }

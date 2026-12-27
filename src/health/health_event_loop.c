@@ -382,7 +382,7 @@ static void health_event_loop(void) {
 
         // wait for all notifications to finish before allowing health to be cleaned up
         worker_is_busy(WORKER_HEALTH_JOB_WAIT_EXEC);
-        health_wait_for_all_scripts();
+        netdata_health_wait_for_scripts();
         worker_is_idle();
 
 #ifdef NETDATA_HEALTH_TRACE

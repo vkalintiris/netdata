@@ -40,6 +40,8 @@ mod log;
 mod mail;
 mod nodes;
 mod place;
+#[cfg(not(test))]
+mod post;
 mod prometheus;
 mod published;
 #[cfg(not(test))]

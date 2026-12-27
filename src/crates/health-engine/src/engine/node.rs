@@ -83,6 +83,17 @@ impl Status {
     pub fn is_raised(self) -> bool {
         self >= Self::Warning
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Removed => "REMOVED",
+            Self::Undefined => "UNDEFINED",
+            Self::Uninitialized => "UNINITIALIZED",
+            Self::Clear => "CLEAR",
+            Self::Warning => "WARNING",
+            Self::Critical => "CRITICAL",
+        }
+    }
 }
 
 /// A change of the status of an alert, or one more notification of a raised alert.

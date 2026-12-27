@@ -20,9 +20,10 @@ use netdata_health_engine::{
 
 use uuid::Uuid;
 
-use crate::entry::Host;
+use crate::entry::{self, Host};
 use crate::interface as c;
 use crate::log::{Found, NodeLog};
+use crate::messages::{self, Sent};
 
 /// The engine knows a chart by its address.
 pub(crate) fn chart_id(chart: *mut c::RRDSET) -> ChartId {
@@ -35,10 +36,6 @@ fn chart_of(id: ChartId) -> *mut c::RRDSET {
 
 fn alert_of(handle: Handle) -> *mut c::RRDCALC {
     ptr::with_exposed_provenance_mut(handle.0 as usize)
-}
-
-fn terminated(text: &[u8]) -> Vec<u8> {
-    [text, b"\0"].concat()
 }
 
 /// A host during one call of C.
@@ -532,6 +529,10 @@ impl c::Entry {
     }
 }
 
+fn terminated(text: &[u8]) -> Vec<u8> {
+    [text, b"\0"].concat()
+}
+
 /// Where the messages of a pass go.
 pub(crate) struct Letters<'a> {
     pub(crate) agent: &'a Agent<'a>,
@@ -539,6 +540,24 @@ pub(crate) struct Letters<'a> {
 }
 
 impl Letters<'_> {
+    fn log(&self, entry: &Entry, what: &str, end: &str) {
+        let event = &entry.event;
+        let parts: [&[u8]; 11] = [
+            b"[",
+            &self.agent.host(),
+            b"]: ",
+            what.as_bytes(),
+            b" notification for alarm '",
+            &event.chart,
+            b".",
+            &event.name,
+            b"' status ",
+            event.status.name().as_bytes(),
+            end.as_bytes(),
+        ];
+        entry::log(c::Severity::Debug, &parts);
+    }
+
     fn save(&self, entry: &Entry) {
         // SAFETY: the host is valid.
         unsafe { self.agent.log.save(self.agent.host, entry) }
@@ -581,10 +600,13 @@ impl Outbox for Letters<'_> {
             Unsent::Silenced => c"silenced",
         };
         entry.set(flags::PROCESSED);
-        // SAFETY: the host, the entry and the text are valid.
-        c::Entry::with(entry, |entry| unsafe {
-            c::nd_health_not_sent(self.agent.host, entry, reason.as_ptr());
-        });
+        let end = format!(" ({})", reason.to_string_lossy());
+        self.log(entry, "Health not sending", &end);
+        #[cfg(feature = "agent-tests")]
+        // SAFETY: the text is valid for the call.
+        unsafe {
+            c::nd_health_trace_notification(entry.event.number, reason.as_ptr());
+        }
         self.save(entry);
     }
 
@@ -592,60 +614,29 @@ impl Outbox for Letters<'_> {
         let Some(entry) = self.agent.kept.get(&message.entry) else {
             return;
         };
-        let expression = terminated(message.expression);
-        let log = terminated(message.log);
-        let warnings = terminated(&message.warnings.list);
-        let criticals = terminated(&message.criticals.list);
-        let given = c::Message {
-            expression: expression.as_ptr().cast(),
-            log: log.as_ptr().cast(),
-            raised_for: message.raised_for,
-            warning_count: message.warnings.count,
-            critical_count: message.criticals.count,
-            warnings: warnings.as_ptr().cast(),
-            criticals: criticals.as_ptr().cast(),
-        };
         // the entry drops its texts as soon as it is saved and decided
         let state = entry.now();
         entry.set(flags::PROCESSED);
-        let token = Arc::into_raw(entry.clone()).cast();
-        let as_c = c::Entry::of(&entry.event, &state);
-        // SAFETY: the host, the entry and the message are valid.
-        let sent = unsafe { c::nd_health_send(self.agent.host, &as_c, &given, token) };
-        let is_started = !sent.script.is_null();
-        if !is_started {
-            // SAFETY: it is from above, and C gives it back only for a script that was started.
-            drop(unsafe { Arc::from_raw(token.cast::<Entry>()) });
-        }
-        if sent.is_too_long {
-            return;
-        }
+        self.log(entry, "Sending", ".");
+        // SAFETY: the host is valid.
+        let (at, script) = match unsafe { messages::send(self.agent.host, entry, &state, message) }
+        {
+            Sent::Impossible => return,
+            Sent::At(at, script) => (at, script),
+        };
         entry.change(|state| {
-            state.sent_at = sent.at;
+            state.sent_at = at;
             state.flags |= flags::EXEC_RUN;
-            if is_started {
+            if script.is_some() {
                 state.flags |= flags::EXEC_IN_PROGRESS;
             }
         });
         self.save(entry);
-        // nobody waits for the script of a repetition later
-        if is_started && entry.event.last_repeat != 0 {
-            // SAFETY: the script has not ended, since only this thread waits for one.
-            unsafe { c::nd_health_wait_for(sent.script) };
+        match script {
+            // nobody waits for the script of a repetition later
+            Some(script) if entry.event.last_repeat != 0 => script.wait(),
+            Some(script) => script.wait_later(),
+            None => {}
         }
     }
-}
-
-/// # Safety
-/// `token` is one that `Letters::send` gave, and is given back once.
-pub(crate) unsafe fn script_ended(token: *const c_void, exit_code: i32) {
-    // SAFETY: the caller promises it.
-    let entry = unsafe { Arc::from_raw(token.cast::<Entry>()) };
-    entry.change(|state| {
-        state.exit_code = exit_code;
-        state.flags &= !flags::EXEC_IN_PROGRESS;
-        if exit_code != 0 {
-            state.flags |= flags::EXEC_FAILED;
-        }
-    });
 }

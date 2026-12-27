@@ -97,6 +97,8 @@ static struct {
     struct json_object *run;
     int64_t seconds_left;
     int64_t second;
+    bool is_real;                   // its seconds take a second each, and the monotonic clock goes on by itself
+    ND_THREAD *stop;                // ends the Agent after some time
 
     struct json_object *promql;     // the last such step, or NULL
     struct json_object *free_when_told; // the same
@@ -251,10 +253,10 @@ void health_trace_rule_problem(const char *text) {
 }
 
 // the shell command that runs the notification script
-void health_trace_rule_message(const char *command) {
+void health_trace_rule_message(netdata_alerts_bytes_t command) {
     out_begin("alert_rule_message");
     out_int("now", now_realtime_sec());
-    out_text("command", command);
+    out_bytes("command", command);
     out_end();
 }
 
@@ -751,24 +753,23 @@ static void play_free(struct json_object *step);
 static void play_step(struct json_object *step);
 static void write_saved_entries(void);
 
-void health_trace_message(const netdata_health_entry_t *entry, const char *exec, const char *recipient, const char *summary,
-                          const netdata_health_message_t *message) {
+void health_trace_message(const netdata_health_message_t *message) {
     out_begin("message");
-    out_int("e", entry_number(entry->number));
-    out_text("exec", exec);
-    out_text("to", recipient);
-    out_text("summary", summary);
-    out_string("info", entry->info);
-    out_text("expression", message->expression);
-    out_text("error", message->log);
+    out_int("e", entry_number(message->entry));
+    out_health_bytes("exec", message->script);
+    out_health_bytes("to", message->recipient);
+    out_health_bytes("summary", message->summary);
+    out_string("info", message->info);
+    out_health_bytes("expression", message->expression);
+    out_health_bytes("error", message->details);
     out_int("raised_for", message->raised_for);
-    out_int("warning_count", (int64_t)message->warning_count);
-    out_int("critical_count", (int64_t)message->critical_count);
-    out_text("warnings", message->warnings);
-    out_text("criticals", message->criticals);
+    out_int("warning_count", message->warning_count);
+    out_int("critical_count", message->critical_count);
+    out_health_bytes("warnings", message->warnings);
+    out_health_bytes("criticals", message->criticals);
     out_end();
 
-    CLEAN_STRING *name = health_string_of(entry->name);
+    CLEAN_STRING *name = health_string_of(message->name);
     if(trace.when_told && strcmp(string2str(name), member_text(trace.when_told, "alert", "")) == 0) {
         struct json_object *told = trace.when_told, *steps = member(told, "steps");
         trace.when_told = NULL;
@@ -1649,6 +1650,25 @@ static bool copy_database(bool save) {
     return ok;
 }
 
+static void set_real(bool is_real) {
+    if(is_real == trace.is_real)
+        return;
+
+    trace.is_real = is_real;
+    test_clock_let_go(is_real);
+    trace.monotonic_ut = now_monotonic_usec();
+}
+
+static void stop_agent(void *after_ms) {
+    sleep_usec((usec_t)(uintptr_t)after_ms * USEC_PER_MS);
+    exit_initiated_set(EXIT_REASON_SIGTERM);
+}
+
+// the Agent is told to end, after some real time
+static void play_stop(struct json_object *step) {
+    trace.stop = nd_thread_create("STOP", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, stop_agent, (void *)(uintptr_t)member_int(step, "after_ms", 0));
+}
+
 static void play_step(struct json_object *step) {
     const char *what = member_text(step, "do", "");
 
@@ -1656,6 +1676,7 @@ static void play_step(struct json_object *step) {
         trace.run = json_object_get(step);
         trace.seconds_left = member_int(step, "n", 1);
         trace.second = 0;
+        set_real(member_int(step, "real", 0));
     }
     else if(strcmp(what, "chart") == 0)
         play_chart(step);
@@ -1752,6 +1773,9 @@ static void play_step(struct json_object *step) {
         fclose(trace.trace);
         _exit(0);
     }
+    else if(strcmp(what, "stop") == 0)
+        play_stop(step);
+
     else if(strcmp(what, "silence") == 0)
         play_silence(step);
 
@@ -1789,7 +1813,9 @@ static void collect(struct trace_chart *tc, struct json_object *values, time_t n
 
 // one second of a run step: the clock moves, then the charts that are due collect
 static void play_second(void) {
-    set_clock(trace.realtime_ut + USEC_PER_SEC, trace.monotonic_ut + USEC_PER_SEC);
+    if(trace.is_real)
+        sleep_usec(USEC_PER_SEC);
+    set_clock(trace.realtime_ut + USEC_PER_SEC, trace.is_real ? now_monotonic_usec() : trace.monotonic_ut + USEC_PER_SEC);
     time_t now = (time_t)(trace.realtime_ut / USEC_PER_SEC);
 
     struct json_object *set = member(trace.run, "set");
@@ -1819,6 +1845,10 @@ static void play_second(void) {
     }
 }
 
+bool health_trace_is_real(void) {
+    return trace.is_real;
+}
+
 bool health_trace_has_metasync(void) {
     return trace.has_metasync;
 }
@@ -1835,12 +1865,12 @@ bool health_trace_wait(time_t next_run) {
     out_end();
 
     while((time_t)(trace.realtime_ut / USEC_PER_SEC) < next_run) {
-        if(trace.run) {
+        if(trace.run && !exit_initiated_get()) {
             play_second();
             continue;
         }
 
-        struct json_object *step = read_step();
+        struct json_object *step = exit_initiated_get() ? NULL : read_step();
         if(!step) {
             write_changed_data();
             return false;
@@ -1934,7 +1964,8 @@ static void play_exit(void) {
         rrdcalc_rrdhost_index_init(host);
     }
 
-    if(netdata_health_log_memory())
+    // an Agent that is told to end leaves the scripts that still run, with their entries
+    if(!trace.stop && netdata_health_log_memory())
         fatal("HEALTH TRACE: %zu bytes of the log are still held", netdata_health_log_memory());
 }
 
@@ -2014,6 +2045,7 @@ int health_trace_run(void) {
 
     health_main(NULL);
     alert_rules_stop();
+    nd_thread_join(trace.stop);
     if(trace.has_metasync)
         metadata_sync_shutdown();
 

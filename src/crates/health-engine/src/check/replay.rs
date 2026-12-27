@@ -712,8 +712,8 @@ impl Node for Recorded {
             "a": event.alert,
             "event": event.number,
             "when": event.time,
-            "from": status_name(event.old_status),
-            "to": status_name(event.status),
+            "from": event.old_status.name(),
+            "to": event.status.name(),
             "old": double(event.old_value),
             "new": double(event.value),
             "delay": event.delay,
@@ -761,7 +761,7 @@ impl Node for Recorded {
             entry,
             Kept {
                 alert: event.alert,
-                status: status_name(event.status).into(),
+                status: event.status.name().into(),
                 when: event.time,
                 delay_until: event.time + i64::from(event.delay),
                 is_new: true,
@@ -871,8 +871,8 @@ impl Outbox for Recorded {
 /// As in the record `state`.
 fn state(alert: &Alert) -> Value {
     json!({
-        "status": status_name(alert.status),
-        "old_status": status_name(alert.old_status),
+        "status": alert.status.name(),
+        "old_status": alert.old_status.name(),
         "value": double(alert.value),
         "old_value": double(alert.old_value),
         "change_value": double(alert.changed_value),
@@ -903,19 +903,8 @@ fn status_of(name: &str) -> Status {
         Status::Critical,
     ];
     all.into_iter()
-        .find(|status| status_name(*status) == name)
+        .find(|status| status.name() == name)
         .expect("a status")
-}
-
-fn status_name(status: Status) -> &'static str {
-    match status {
-        Status::Removed => "REMOVED",
-        Status::Undefined => "UNDEFINED",
-        Status::Uninitialized => "UNINITIALIZED",
-        Status::Clear => "CLEAR",
-        Status::Warning => "WARNING",
-        Status::Critical => "CRITICAL",
-    }
 }
 
 /// 0 if there is none.

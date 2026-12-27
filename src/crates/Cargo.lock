@@ -2382,6 +2382,8 @@ dependencies = [
  "go-std",
  "netdata-agent",
  "netdata-alert-rules",
+ "netdata-health",
+ "netdata-health-engine",
  "netdata-promql",
  "netdata-promql-engine",
  "percent-encoding",

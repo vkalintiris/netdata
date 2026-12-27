@@ -117,10 +117,30 @@ static __attribute__((destructor)) void clocks_fin(void) {
 static bool test_clock_enabled = false;
 static usec_t test_clock_realtime_ut = 0;
 static usec_t test_clock_monotonic_ut = 0;
+static usec_t test_clock_goes_since_ut = 0; // by the clock of the system, 0 when it stands still
+
+static usec_t system_monotonic_usec(void) {
+    struct timespec ts = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (usec_t)ts.tv_sec * USEC_PER_SEC + (usec_t)ts.tv_nsec / NSEC_PER_USEC;
+}
+
+// how long the monotonic clock went on by itself
+static usec_t test_clock_went_usec(void) {
+    usec_t since_ut = __atomic_load_n(&test_clock_goes_since_ut, __ATOMIC_RELAXED);
+    return since_ut ? system_monotonic_usec() - since_ut : 0;
+}
+
+void test_clock_let_go(bool goes) {
+    __atomic_fetch_add(&test_clock_monotonic_ut, test_clock_went_usec(), __ATOMIC_RELAXED);
+    __atomic_store_n(&test_clock_goes_since_ut, goes ? system_monotonic_usec() : 0, __ATOMIC_RELAXED);
+}
 
 void test_clock_set(usec_t realtime_ut, usec_t monotonic_ut) {
     __atomic_store_n(&test_clock_realtime_ut, realtime_ut, __ATOMIC_RELAXED);
     __atomic_store_n(&test_clock_monotonic_ut, monotonic_ut, __ATOMIC_RELAXED);
+    if(__atomic_load_n(&test_clock_goes_since_ut, __ATOMIC_RELAXED))
+        __atomic_store_n(&test_clock_goes_since_ut, system_monotonic_usec(), __ATOMIC_RELAXED);
     __atomic_store_n(&test_clock_enabled, true, __ATOMIC_RELEASE);
 }
 
@@ -130,6 +150,8 @@ static inline int clock_read(clockid_t clk_id, struct timespec *ts) {
 
     usec_t *clock_ut = (clk_id == CLOCK_REALTIME) ? &test_clock_realtime_ut : &test_clock_monotonic_ut;
     usec_t now_ut = __atomic_fetch_add(clock_ut, 1, __ATOMIC_RELAXED);
+    if(clk_id != CLOCK_REALTIME)
+        now_ut += test_clock_went_usec();
     ts->tv_sec = (time_t)(now_ut / USEC_PER_SEC);
     ts->tv_nsec = (long)((now_ut % USEC_PER_SEC) * NSEC_PER_USEC);
     return 0;
