@@ -13,7 +13,7 @@
 #include "daemon/common.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/sqlite/sqlite_aclk.h"
-#include "database/sqlite/sqlite_aclk_alert.h"
+#include "database/sqlite/sqlite_metadata.h"
 #include "nrpc/nrpc.h"
 #include "streaming/stream-control.h"
 #include "streaming/stream-receiver-internals.h"
@@ -140,6 +140,8 @@ static struct {
         int64_t times;              // how many are refused
         bool is_too_big;            // they can never be sent
     } at_message;
+    bool is_busy;                   // the nodes are about to be removed: nobody can keep one
+    struct asked_message *asked_later;  // the messages of Cloud that wait for that, the last one first
 
     netdata_mutex_t writing;        // from the begin to the end of a record, since threads write some
     bool has_threads;               // the push to Cloud and the rules of alerts.d run beside health, as in the Agent
@@ -1554,12 +1556,14 @@ int health_trace_to_cloud(const char *name, char *message, size_t size) {
             trace.at_message.what = NULL;
         }
     }
+    // the other threads go on while a message is on its way
+    health_trace_pause();
     return error;
 }
 
 static void push_to_cloud(void) {
     if(health_trace_is_cloud_online() && !trace.has_threads && !trace.holds_push)
-        aclk_push_alert_events_for_all_hosts();
+        netdata_health_tell_cloud();
 }
 
 // The ids that Cloud gives to the nodes: that of the first one is another in each run, and a scenario writes FIRST_NODE for it.
@@ -1637,6 +1641,58 @@ static void write_state(void) {
     out_end();
 }
 
+struct asked_message {
+    const char *name;
+    BUFFER *message;
+    struct asked_message *before;
+};
+
+bool health_trace_ask_later(const char *name, netdata_health_bytes_t message) {
+    if(!trace.is_busy)
+        return false;
+
+    struct asked_message *later = callocz(1, sizeof(*later));
+    later->name = name;
+    later->message = buffer_create(message.len, NULL);
+    buffer_memcat(later->message, message.data, message.len);
+    later->before = trace.asked_later;
+    trace.asked_later = later;
+
+    out_begin("cloud_later");
+    out_text("name", name);
+    out_end();
+    return true;
+}
+
+static void ask_now(struct asked_message *later) {
+    if(!later)
+        return;
+
+    ask_now(later->before);
+    take_from_cloud(later->name, later->message);
+    buffer_free(later->message);
+    freez(later);
+}
+
+// Somebody tries to remove the nodes, until they stay after all.
+static void play_busy(bool is_busy) {
+    if(is_busy == trace.is_busy)
+        return;
+
+    trace.is_busy = is_busy;
+    for(size_t i = 0; i < trace.nodes; i++) {
+        if(is_busy)
+            rw_spinlock_write_lock(&trace.node[i].host->metadata_lifetime_lock);
+        else
+            rw_spinlock_write_unlock(&trace.node[i].host->metadata_lifetime_lock);
+    }
+    if(!is_busy) {
+        struct asked_message *later = trace.asked_later;
+        trace.asked_later = NULL;
+        ask_now(later);
+    }
+}
+
 void health_trace_pause(void) {
     if(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE))
         sleep_usec(USEC_PER_MS / 2);
@@ -1645,8 +1701,10 @@ void health_trace_pause(void) {
 // events that should have gone on to Cloud, or to the next queue, some seconds ago
 static void write_late(void) {
     sqlite3_stmt *res = NULL;
-    if(sqlite3_prepare_v2(db_meta, "SELECT COUNT(*) FROM alert_queue WHERE date_scheduled < unixepoch() - 3", -1, &res, NULL) != SQLITE_OK || sqlite3_step(res) != SQLITE_ROW)
-        fatal("HEALTH TRACE: cannot read the queue: %s", sqlite3_errmsg(db_meta));
+    const char *sql = "SELECT (SELECT COUNT(*) FROM alert_queue WHERE date_scheduled < unixepoch() - 3) + "
+                      "(SELECT COUNT(*) FROM aclk_queue WHERE date_created < unixepoch() - 3)";
+    if(sqlite3_prepare_v2(db_meta, sql, -1, &res, NULL) != SQLITE_OK || sqlite3_step(res) != SQLITE_ROW)
+        fatal("HEALTH TRACE: cannot read the queues: %s", sqlite3_errmsg(db_meta));
 
     out_begin("cloud_late");
     out_int("now", now_realtime_sec());
@@ -1658,7 +1716,7 @@ static void write_late(void) {
 static void push_again_and_again(void *data __maybe_unused) {
     while(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE)) {
         if(health_trace_is_cloud_online())
-            aclk_push_alert_events_for_all_hosts();
+            netdata_health_tell_cloud();
         // a reading moves the test clock a little: not so often that it comes to the next second
         sleep_usec(USEC_PER_MS / 2);
     }
@@ -1720,6 +1778,8 @@ static void play_cloud(struct json_object *step) {
         write_late();
     else if(strcmp(what, "hold") == 0)
         trace.holds_push = member_int(step, "on", 1);
+    else if(strcmp(what, "busy") == 0)
+        play_busy(member_int(step, "on", 1));
     else if(strcmp(what, "threads") == 0)
         run_threads(member_int(step, "on", 1));
 
@@ -1732,7 +1792,7 @@ static void play_cloud(struct json_object *step) {
         node_id_of(host, node);
         char node_id[UUID_STR_LEN];
         uuid_unparse_lower(node, node_id);
-        uint64_t own = calculate_node_alert_version(host);
+        uint64_t own = netdata_health_cloud_version(host->health_engine);
         uint64_t asked = versions ? json_object_get_uint64(json_object_array_get_idx(versions, i)) : own;
         CLEAN_BUFFER *message = buffer_create(0, NULL);
         put_text(message, 1, node_id);

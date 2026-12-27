@@ -193,6 +193,15 @@ def test_a_rule_that_went_before_cloud_asks(rules, tmp_path):
     assert seen.states() == [] and [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CLEAR"]
 
 
+def test_a_rule_that_goes_while_a_snapshot_is_due(rules):
+    """What leaves the queue then counts as sent, so the alert is removed only after the snapshot, and Cloud hears of that."""
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), run(60, {"disk.root": 10}), cloud("hold"), cloud("snapshot"),
+                   file(NO_RULES), {"do": "reload"}, run(30, {}), cloud("hold", on=0), run(LONG, {}), cloud("version")])
+    seen = Cloud().play(trace)
+    assert [entry["status"] for entry in seen.entries] == ["CRITICAL", "CLEAR", "REMOVED"] and seen.snapshots == 1
+    assert seen.states() == []
+
+
 def test_an_older_agent_in_between(rules, tmp_path):
     """It takes the alerts for its own, and ends them at its start. This one raises them again."""
     seen = Cloud()

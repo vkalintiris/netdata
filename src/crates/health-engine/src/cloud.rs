@@ -5,10 +5,14 @@
 //! A text that goes out is bytes, since Cloud is sent what is not UTF-8 as it is. A text that comes in is UTF-8, or its message
 //! cannot be read.
 
+use std::ffi::CStr;
+
 use prost::Message;
 
-#[cfg(any(test, feature = "fixtures"))]
-pub mod samples;
+use crate::engine;
+
+#[cfg(test)]
+mod samples;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +27,50 @@ pub enum Status {
     Clear = 4,
     Warning = 5,
     Critical = 6,
+}
+
+const REMOVED: i32 = engine::Status::Removed as i32;
+const UNDEFINED: i32 = engine::Status::Undefined as i32;
+const UNINITIALIZED: i32 = engine::Status::Uninitialized as i32;
+const CLEAR: i32 = engine::Status::Clear as i32;
+const WARNING: i32 = engine::Status::Warning as i32;
+const CRITICAL: i32 = engine::Status::Critical as i32;
+
+impl Status {
+    /// Of a status in the database.
+    pub fn of(number: i32) -> Self {
+        match number {
+            REMOVED => Self::Removed,
+            UNDEFINED => Self::NotANumber,
+            CLEAR => Self::Clear,
+            WARNING => Self::Warning,
+            CRITICAL => Self::Critical,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// How many seconds Cloud is not told of a change between two statuses of the database, since another one may follow.
+pub fn delay(from: i32, to: i32) -> i64 {
+    const SHORT: i64 = 10;
+    const LONG: i64 = 600;
+    match (from, to) {
+        (REMOVED, UNINITIALIZED)
+        | (UNDEFINED | UNINITIALIZED | CLEAR, REMOVED | UNDEFINED | UNINITIALIZED)
+        | (WARNING | CRITICAL, UNDEFINED | UNINITIALIZED) => LONG,
+        (REMOVED | UNDEFINED | UNINITIALIZED, CLEAR) | (WARNING | CRITICAL, REMOVED | CLEAR) => {
+            SHORT
+        }
+        _ => 0,
+    }
+}
+
+/// Cloud cannot store an infinite number, and loses the message with it. A missing one is 0.
+pub fn sendable(value: f64) -> f64 {
+    if value.is_nan() {
+        return 0.0;
+    }
+    value.clamp(f64::MIN, f64::MAX)
 }
 
 /// `AlarmLogEntry`: an event of an alert.
@@ -243,6 +291,28 @@ pub enum Kind {
     SendAlarmCheckpoint,
     SendAlarmSnapshot,
     SendAlarmConfiguration,
+}
+
+impl Kind {
+    const ALL: [Self; 4] = [
+        Self::StartAlarmStreaming,
+        Self::SendAlarmCheckpoint,
+        Self::SendAlarmSnapshot,
+        Self::SendAlarmConfiguration,
+    ];
+
+    pub const fn name(self) -> &'static CStr {
+        match self {
+            Self::StartAlarmStreaming => c"StartAlarmStreaming",
+            Self::SendAlarmCheckpoint => c"SendAlarmCheckpoint",
+            Self::SendAlarmSnapshot => c"SendAlarmSnapshot",
+            Self::SendAlarmConfiguration => c"SendAlarmConfiguration",
+        }
+    }
+
+    pub fn named(name: &CStr) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
 }
 
 /// What Cloud asks for. The ids are as it wrote them: see `read_id`.

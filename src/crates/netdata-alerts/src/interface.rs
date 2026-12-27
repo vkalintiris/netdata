@@ -324,30 +324,6 @@ pub const FIRST_ALARM: u32 = 0x8000_0000;
 /// Gets each row of an answer. The cells are valid for the call.
 pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell);
 
-/// The `RRDCALC_STATUS` that the tables of the alerts of `health.d` have.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CloudStatus {
-    Removed = -2,
-    Clear = 1,
-    Warning = 3,
-    Critical = 4,
-}
-
-/// A transition in the tables of the alerts of `health.d`.
-#[repr(C)]
-pub struct CloudEntry {
-    pub node: Bytes,
-    /// `health_log_id` and `unique_id`.
-    pub row: i64,
-    pub number: i64,
-    pub uuid: [u8; 16],
-    pub from: CloudStatus,
-    pub to: CloudStatus,
-    /// Cloud has it already, but the texts are new.
-    pub is_again: bool,
-}
-
 /// Where an alert comes from, for the dynamic configuration.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -444,13 +420,6 @@ unsafe extern "C" {
 
     /// Gives the file another name, so that the next open makes a new one.
     pub fn nd_alerts_db_set_aside();
-
-    /// Puts an entry of the tables on the way to Cloud.
-    pub fn nd_alerts_tell_cloud(entry: *const CloudEntry);
-
-    /// Whether what left the queue of this node was sent. While Cloud has not asked for the alerts, or a snapshot of them is due,
-    /// the queue is emptied without that.
-    pub fn nd_alerts_is_cloud_listening(node: Bytes) -> bool;
 
     /// The info of a transition as Cloud and the dashboard show it: with the reason, when that is not the value.
     pub fn nd_alerts_info_of_transition(

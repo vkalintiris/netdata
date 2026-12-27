@@ -92,7 +92,6 @@ typedef enum __attribute__ ((__packed__)) rrdhost_flags {
 
     // ACLK
     RRDHOST_FLAG_ACLK_STREAM_CONTEXTS           = (1 << 21), // when set, we should send ACLK stream context updates
-    RRDHOST_FLAG_ACLK_STREAM_ALERTS             = (1 << 22), // Host should stream alerts
 
     // Metadata
     RRDHOST_FLAG_METADATA_UPDATE                = (1 << 23), // metadata needs to be stored in the database
@@ -344,16 +343,6 @@ struct rrdhost {
     //                                  they may still be published. A later connection that commits no
     //                                  labels leaves it as it is.
     time_t aclk_streamed_labels_state __attribute__((aligned(8))); // 8-byte atomics on 32-bit time64 targets
-
-    // ------------------------------------------------------------------------
-    // health monitoring options
-
-    // When the events of alerts are due for Netdata Cloud, see sqlite_aclk_alert.c
-    struct {
-        time_t alert_queue_next_due_s;              // earliest time an alert_queue row of this host can be due
-                                                    // (0 = not known yet, check; nd_time_t_max() = nothing queued)
-        time_t alerts_d_queue_next_s;               // while the node is away: when the queue is read again for alerts.d
-    } health;
 
     // The alerts and their engine in Rust, before others can see the host and until it is freed. See src/health/health-rust.h.
     struct netdata_health_engine_t *health_engine;

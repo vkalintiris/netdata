@@ -15,7 +15,6 @@ typedef enum {
     NODE_STATE_UPDATE,
     UPDATE_NODE_INFO,
     UPDATE_NODE_MANIFEST,
-    ALARM_SNAPSHOT,
     UPDATE_NODE_COLLECTORS,
     CTX_SEND_SNAPSHOT,              // Context snapshot to the cloud
     CTX_SEND_SNAPSHOT_UPD,          // Context incremental update to the cloud
@@ -23,9 +22,7 @@ typedef enum {
     CTX_STOP_STREAMING,             // Context stop streaming
     CREATE_NODE_INSTANCE,           // Create node instance on the agent
     SEND_NODE_INSTANCES,            // Send node instances to the cloud
-    ALERT_START_STREAMING,          // Start alert streaming from cloud
-    ALERT_CHECKPOINT,               // Do an alert version check
-    ALERT_MESSAGE,                  // Another message about alerts from the cloud, as it came
+    ALERT_MESSAGE,                  // A message about alerts from the cloud, as it came
     ACLK_QUERY_TYPE_COUNT           // always keep this as last
 } aclk_query_type_t;
 
@@ -128,8 +125,11 @@ void aclk_query_free(aclk_query_t *query);
 void aclk_execute_query(aclk_query_t *query);
 void aclk_add_job(aclk_query_t *query);
 
-// Sends a message from a job, and frees it. Without a connection it is lost, and the log says so.
-void aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, const char *msg_name);
+// Makes a job of a copy of a message about alerts. The name is never freed.
+void aclk_add_alert_message(const char *name, const void *message, size_t size);
+
+// Sends a message from a job, and frees it. Returns MQTT_WSS_OK or an error: then it is lost. Without a connection the log says so.
+int aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, const char *msg_name);
 
 // Applies the outcome of a manifest publication to the host config. A message that went out needs
 // nothing - it was recorded when it was enqueued; a dropped one has that record invalidated and its

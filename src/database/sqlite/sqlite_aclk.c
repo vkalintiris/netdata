@@ -352,9 +352,9 @@ static void aclk_take_alert_message(const aclk_query_t *query)
     netdata_health_bytes_t message = {
         .data = (const uint8_t *)query->data.bin_payload.payload, .len = query->data.bin_payload.size};
 
-    if (!netdata_health_cloud_asks(message)) {
-        netdata_log_error("Error parsing SendAlarmConfiguration");
-        netdata_log_error("Error processing message of type 'SendAlarmConfiguration'");
+    if (!netdata_health_cloud_asks(query->data.bin_payload.msg_name, message)) {
+        netdata_log_error("Error parsing %s", query->data.bin_payload.msg_name);
+        netdata_log_error("Error processing message of type '%s'", query->data.bin_payload.msg_name);
     }
 }
 
@@ -396,16 +396,6 @@ static void aclk_run_query(struct aclk_sync_config_s *config, aclk_query_t *quer
             aclk_arm_node_manifest_all_hosts();
             ok_to_send = false;
             break;
-        case ALERT_START_STREAMING:
-            worker_is_busy(UV_EVENT_ALERT_START_STREAMING);
-            aclk_start_alert_streaming(query->data.node_id, query->version);
-            ok_to_send = false;
-            break;
-        case ALERT_CHECKPOINT:
-            worker_is_busy(UV_EVENT_ALERT_CHECKPOINT);
-            aclk_alert_version_check(query->data.node_id, query->claim_id, query->version);
-            ok_to_send = false;
-            break;
         case ALERT_MESSAGE:
             worker_is_busy(UV_EVENT_ALERT_MESSAGE);
             aclk_take_alert_message(query);
@@ -418,9 +408,6 @@ static void aclk_run_query(struct aclk_sync_config_s *config, aclk_query_t *quer
             break;
 
 // Outgoing: agent -> cloud
-        case ALARM_SNAPSHOT:
-            worker_is_busy(UV_EVENT_ALARM_SNAPSHOT);
-            break;
         case REGISTER_NODE:
             worker_is_busy(UV_EVENT_REGISTER_NODE);
             break;
@@ -635,7 +622,7 @@ static void start_alert_push(uv_work_t *req)
     worker_is_idle();
 
     worker_is_busy(UV_EVENT_ACLK_ALERT_PUSH);
-    aclk_push_alert_events_for_all_hosts();
+    netdata_health_tell_cloud();
     worker_is_idle();
 }
 
@@ -1245,7 +1232,6 @@ void create_aclk_config(RRDHOST *host, nd_uuid_t *host_uuid __maybe_unused, nd_u
     // the CAS pairs with ACQUIRE loads of host->aclk_host_config in readers so they
     // cannot observe the pointer with zero-initialized fields (host == NULL etc.).
     aclk_host_config->host = host;
-    aclk_alert_streaming_set(aclk_host_config, false);
     time_t now = now_realtime_sec();
     aclk_send_timestamp_set(
         &aclk_host_config->node_info_send_time,
@@ -1472,7 +1458,7 @@ void aclk_synchronization_shutdown(void)
 }
 
 // Public
-void aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, const char *msg_name)
+int aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, const char *msg_name)
 {
     mqtt_wss_client client = __atomic_load_n(&aclk_sync_config.client, __ATOMIC_RELAXED);
 
@@ -1485,10 +1471,10 @@ void aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic,
     if (unlikely(!can_send)) {
         nd_log_daemon(NDLP_ERR, "No client to send message %s", msg_name);
         freez(msg);
-        return;
+        return MQTT_WSS_ERR_CONN_DROP;
     }
 
-    (void)aclk_send_bin_message_subtopic_pid(client, msg, msg_len, topic, msg_name, NULL);
+    return aclk_send_bin_message_subtopic_pid(client, msg, msg_len, topic, msg_name, NULL);
 }
 
 // Whether the caller is running on the ACLK sync event loop. That thread has one hard constraint the

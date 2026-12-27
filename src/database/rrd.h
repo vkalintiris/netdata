@@ -122,7 +122,6 @@ static inline uint32_t get_uint32_id() {
 #include "sqlite/sqlite_context.h"
 #include "sqlite/sqlite_metadata.h"
 #include "sqlite/sqlite_aclk.h"
-#include "sqlite/sqlite_aclk_alert.h"
 #include "sqlite/sqlite_aclk_node.h"
 #include "sqlite/sqlite_health.h"
 

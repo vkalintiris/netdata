@@ -21,7 +21,7 @@
     unsafe_op_in_unsafe_fn
 )]
 
-mod cloud;
+pub mod cloud;
 mod configuration;
 mod entry;
 mod interface;

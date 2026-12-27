@@ -9,12 +9,14 @@ use netdata_health_engine::log::Texts;
 use netdata_health_engine::rule::Rule;
 
 use super::*;
+use crate::entry::Host;
 use crate::interface::Bytes;
 
 const RETENTION: u32 = 3600;
 
 struct Test {
     log: Arc<NodeLog>,
+    of: Host,
     host: *mut c::RRDHOST,
     now: i64,
     report: unsafe extern "C" fn(name: Bytes, passed: bool),
@@ -30,9 +32,11 @@ pub unsafe extern "C" fn netdata_health_test_saves(
     node: *const [u8; 16],
     report: unsafe extern "C" fn(name: Bytes, passed: bool),
 ) {
+    // SAFETY: the caller follows the rules.
+    let of = Host::new(NodeLog::new(unsafe { *node }));
     let test = Test {
-        // SAFETY: the caller follows the rules.
-        log: Arc::new(NodeLog::new(unsafe { *node })),
+        log: of.log.clone(),
+        of,
         host,
         // SAFETY: it has no conditions.
         now: unsafe { c::nd_health_clock() },
@@ -61,6 +65,11 @@ impl Test {
     fn check(&self, name: &str, passed: bool) {
         // SAFETY: the name is valid for the call.
         unsafe { (self.report)(Bytes::of(name.as_bytes()), passed) }
+    }
+
+    fn node(&self) -> Pinned<'_> {
+        // SAFETY: the caller of the test promises that the host is valid.
+        unsafe { Pinned::new(self.host, &self.of) }
     }
 
     /// The number of the event is that of the entry.
@@ -114,8 +123,7 @@ impl Test {
     }
 
     fn save(&self, entry: &Entry) {
-        // SAFETY: the caller of the test promises that the host is valid.
-        unsafe { self.log.try_save(self.host, entry) };
+        self.log.try_save(Some(self.node()), entry);
     }
 
     /// The number of the latest transition of an alert, if the row of the alert has the name of the chart of then.
@@ -354,8 +362,7 @@ impl Test {
             };
             self.save(&self.entry_with(alert, alert * 1000, Status::Clear, Status::Removed, set));
         }
-        // SAFETY: the caller of the test promises that the host is valid.
-        unsafe { self.log.load(self.host, b"test", RETENTION) };
+        self.log.load(self.node(), b"test", RETENTION);
         let find = |alert| {
             let entries = self.log.entries().into_iter();
             entries

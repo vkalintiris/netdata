@@ -438,6 +438,10 @@ void nd_health_trace_loaded(RRDHOST *host __maybe_unused) {
     HEALTH_TRACE(loaded(host));
 }
 
+void nd_health_trace_pause(void) {
+    HEALTH_TRACE(pause());
+}
+
 void nd_health_trace_changed(RRDSET *chart __maybe_unused, bool is_relabeled __maybe_unused) {
     HEALTH_TRACE(changed(chart, is_relabeled));
 }

@@ -173,7 +173,9 @@ void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb) {
     buffer_json_member_add_string(wb, "chart_name", string2str(chart_name));
     buffer_json_member_add_string(wb, "chart_context", string2str(context));
     buffer_json_member_add_string(wb, "family", string2str(family));
-    buffer_json_member_add_string(wb, "host", rrdhost_hostname(host));
+    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
+    buffer_json_member_add_string(wb, "host", string2str(identity.hostname));
+    rrdhost_identity_release(&identity);
 
     time_t now = now_realtime_sec();
 

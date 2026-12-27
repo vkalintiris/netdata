@@ -11,7 +11,8 @@ use netdata_health_engine::log::{
 };
 use uuid::Uuid;
 
-use crate::entry::{self, is_running, lock};
+use crate::cloud;
+use crate::entry::{self, Pinned, is_running, lock};
 use crate::interface as c;
 use crate::sql::{Often, Row, Statement, Value};
 
@@ -255,17 +256,8 @@ impl NodeLog {
 
     /// Reads the log of the time before the start. The alerts of then are gone: those that the database does not have as removed
     /// get such an event first. Returns the entries whose alert is gone and whose message is not decided.
-    ///
-    /// # Safety
-    /// The host is valid.
-    pub(crate) unsafe fn load(
-        &self,
-        host: *mut c::RRDHOST,
-        name: &[u8],
-        retention: u32,
-    ) -> Vec<Arc<Entry>> {
-        // SAFETY: the caller promises it.
-        unsafe { self.end_alerts(host, name) };
+    pub(crate) fn load(&self, node: Pinned<'_>, name: &[u8], retention: u32) -> Vec<Arc<Entry>> {
+        self.end_alerts(node, name);
         let (mut entries, mut errors) = (Vec::new(), 0_usize);
         LOAD.run_while(&[Value::uuid(&self.node)], |row| {
             match loaded(row) {
@@ -303,9 +295,7 @@ impl NodeLog {
         undecided
     }
 
-    /// # Safety
-    /// The host is valid.
-    unsafe fn end_alerts(&self, host: *mut c::RRDHOST, name: &[u8]) {
+    fn end_alerts(&self, node: Pinned<'_>, name: &[u8]) {
         struct Last {
             entry: i64,
             alert: i64,
@@ -362,17 +352,16 @@ impl NodeLog {
                     Value::uuid(&last.transition),
                     Value::uuid(&self.node),
                 ]);
-                let queued = c::Queued {
+                let queued = cloud::Event {
                     row: row.number(0),
-                    entry: number as u32,
+                    entry: number,
                     alert: last.alert as u32,
                     transition,
                     old_status: row.number(1) as i32,
                     status: Status::Removed as i32,
                     when: now,
                 };
-                // SAFETY: the caller promises that the host is valid.
-                unsafe { c::nd_health_queue_for_cloud(host, &queued) };
+                cloud::queue(node, &queued);
             });
         }
     }
@@ -447,13 +436,10 @@ impl NodeLog {
         has_answered.then_some(status).ok_or(())
     }
 
-    /// Saves an entry, or what has changed of it. If the database refuses it, `save_refused` does it later.
-    ///
-    /// # Safety
-    /// The host is the node of the log, and valid. It is null when the node is gone: then Netdata Cloud is not told.
-    pub(crate) unsafe fn save(&self, host: *mut c::RRDHOST, entry: &Arc<Entry>) {
-        // SAFETY: the caller promises it.
-        let is_saved = unsafe { self.try_save(host, entry) };
+    /// Saves an entry, or what has changed of it. If the database refuses it, `save_refused` does it later. `node` has the log. Once
+    /// it is gone, Netdata Cloud is not told.
+    pub(crate) fn save(&self, node: Option<Pinned<'_>>, entry: &Arc<Entry>) {
+        let is_saved = self.try_save(node, entry);
         let number = entry.event.number;
         // a reminder is not in the log: the history can do without its row
         if is_saved || entry.event.last_repeat != 0 {
@@ -468,25 +454,19 @@ impl NodeLog {
     }
 
     /// Tries again what the database refused, the oldest first, until it refuses again.
-    ///
-    /// # Safety
-    /// As for `save`.
-    pub(crate) unsafe fn save_refused(&self, host: *mut c::RRDHOST) {
+    pub(crate) fn save_refused(&self, node: Pinned<'_>) {
         loop {
             let Some((_, entry)) = lock(&self.refused).pop_first() else {
                 return;
             };
-            // SAFETY: the caller promises it.
-            unsafe { self.save(host, &entry) };
+            self.save(Some(node), &entry);
             if lock(&self.refused).contains_key(&entry.event.number) {
                 return;
             }
         }
     }
 
-    /// # Safety
-    /// As for `save`.
-    unsafe fn try_save(&self, host: *mut c::RRDHOST, entry: &Entry) -> bool {
+    fn try_save(&self, node: Option<Pinned<'_>>, entry: &Entry) -> bool {
         let _one = lock(&SAVING);
         let (event, state) = (&entry.event, entry.now());
         if state.flags & flags::SAVED != 0 {
@@ -530,19 +510,18 @@ impl NodeLog {
                 Value::number(row),
                 Value::number(event.number),
             ]);
-            let queued = c::Queued {
-                row,
-                entry: event.number,
-                alert: event.alert,
-                transition: event.transition,
-                old_status: event.old_status as i32,
-                status: event.status as i32,
-                when: event.when,
-            };
             // in the same transaction: Cloud is told of what is in the tables, and of nothing else
-            if !host.is_null() {
-                // SAFETY: the caller promises that the host is valid.
-                unsafe { c::nd_health_queue_for_cloud(host, &queued) };
+            if let Some(node) = node {
+                let queued = cloud::Event {
+                    row,
+                    entry: event.number.into(),
+                    alert: event.alert,
+                    transition: event.transition,
+                    old_status: event.old_status as i32,
+                    status: event.status as i32,
+                    when: event.when,
+                };
+                cloud::queue(node, &queued);
             }
         });
         if is_done && has_detail {
@@ -551,20 +530,14 @@ impl NodeLog {
         is_done && has_detail
     }
 
-    /// # Safety
-    /// As for `save`.
-    pub(crate) unsafe fn save_both(&self, host: *mut c::RRDHOST, added: &Added) {
+    pub(crate) fn save_both(&self, node: Option<Pinned<'_>>, added: &Added) {
         for entry in added.before.iter().chain([&added.entry]) {
-            // SAFETY: the caller promises it.
-            unsafe { self.save(host, entry) };
+            self.save(node, entry);
         }
     }
 
     /// Has an event from outside a pass saved. Who makes or deletes a chart must not wait for the disk.
-    ///
-    /// # Safety
-    /// The host is the node of the log, and valid.
-    pub(crate) unsafe fn save_later(self: &Arc<Self>, host: *mut c::RRDHOST, added: Added) {
+    pub(crate) fn save_later(self: &Arc<Self>, node: Pinned<'_>, added: Added) {
         // SAFETY: it has no conditions.
         match unsafe { c::nd_health_saves() } {
             c::Saves::Later => {
@@ -573,8 +546,7 @@ impl NodeLog {
                 let log = self.clone();
                 lock(&WAITING).push(Waiting { log, added });
             }
-            // SAFETY: the caller promises that the host is valid.
-            c::Saves::Now => unsafe { self.save_both(host, &added) },
+            c::Saves::Now => self.save_both(Some(node), &added),
             c::Saves::Never => {}
         }
     }
@@ -682,14 +654,8 @@ pub(crate) fn save_waiting(is_dropped: bool) -> usize {
     for Waiting { log, added } in &waiting {
         if !is_dropped {
             // Before the lock of the save, since it takes others. The node may be gone.
-            // SAFETY: the host that C pins is valid until it is released.
-            unsafe {
-                let host = c::nd_health_pin(&log.node);
-                log.save_both(host, added);
-                if !host.is_null() {
-                    c::nd_health_unpin(host);
-                }
-            }
+            let host = entry::pin(&log.node);
+            log.save_both(host.as_ref().map(entry::Kept::node), added);
         }
         log.waiting.fetch_sub(1, Ordering::Release);
     }

@@ -4,7 +4,6 @@
 #include "health_internals.h"
 #include "health-configuration.h"
 #include "health-trace.h"
-#include "aclk/aclk_alarm_api.h"
 
 #define HEALTH_LOG_ENTRIES_MAX 100000U
 #define HEALTH_LOG_ENTRIES_MIN 10U
@@ -196,6 +195,28 @@ void nd_health_idle(void) {
     worker_is_idle();
 }
 
+// Keeps a host of a walk from being freed. The index reference held by the traversal does not keep the RRDHOST allocated, so a
+// remover (orphan cleanup, remove-stale-node) could otherwise free the host under us. The lookup and the pin happen under the
+// rrd read lock, as rrdhost_pin_try() requires; a host being removed fails the pin and is skipped.
+static bool pin_host(const char *guid, RRDHOST *host) {
+    rrd_rdlock();
+    bool pinned = rrdhost_find_by_guid(guid) == host && rrdhost_pin_try(host);
+    rrd_rdunlock();
+    return pinned;
+}
+
+void nd_health_every_node(netdata_health_host_visitor_t visit, void *context) {
+    RRDHOST *host;
+    dfe_start_reentrant(rrdhost_root_index, host) {
+        if(!pin_host(host_dfe.name, host))
+            continue;
+
+        visit(context, host, host->health_engine, NULL);
+        rrdhost_pin_release(host);
+    }
+    dfe_done(host);
+}
+
 void nd_health_round(netdata_health_host_visitor_t visit, void *context) {
     // Bound retained query scratch to this iteration, across all hosts.
     ONEWAYALLOC *scratch = onewayalloc_create(0);
@@ -205,15 +226,8 @@ void nd_health_round(netdata_health_host_visitor_t visit, void *context) {
         if(unlikely(!service_running(SERVICE_HEALTH)))
             break;
 
-        // Pin the host for the whole pass. The index reference held by this traversal does not
-        // keep the RRDHOST allocated, and the pass waits for notifications with no alert
-        // dictionary lock held, so a remover (orphan cleanup, remove-stale-node) could otherwise
-        // free the host under us. The lookup and the pin happen under the rrd read lock, as
-        // rrdhost_pin_try() requires; a host being removed fails the pin and is skipped.
-        rrd_rdlock();
-        bool pinned = rrdhost_find_by_guid(host_dfe.name) == host && rrdhost_pin_try(host);
-        rrd_rdunlock();
-        if(unlikely(!pinned))
+        // for the whole pass, which waits for notifications with no alert dictionary lock held
+        if(unlikely(!pin_host(host_dfe.name, host)))
             continue;
 
         visit(context, host, host->health_engine, scratch);
@@ -272,61 +286,6 @@ void nd_health_charts(RRDHOST *host, netdata_health_chart_step_t visit, void *co
 
 bool nd_health_is_online(RRDHOST *host) {
     return rrdhost_should_run_health(host);
-}
-
-void nd_health_tell_cloud_of_rules(RRDHOST *host) {
-    process_alert_pending_queue_of_alerts_d(host);
-}
-
-bool nd_health_waits_for_snapshot(RRDHOST *host) {
-    struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    // the push sends the snapshot, within a second. When it cannot run, nobody else ends this state: alerts go on
-    // then, and the snapshot has what is in the log when it is sent
-    return aclk_host_config && aclk_alert_snapshot_state_get(aclk_host_config) == ACLK_ALERT_SNAPSHOT_READY &&
-           aclk_online_for_alerts() && aclk_alert_streaming_enabled(aclk_host_config);
-}
-
-void nd_health_tell_cloud_of_events(RRDHOST *host) {
-    struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    if(!aclk_host_config || !aclk_alert_snapshot_mark_ready(aclk_host_config)) {
-        worker_is_busy(NETDATA_HEALTH_JOB_QUEUE);
-        if(!process_alert_pending_queue(host))
-            return;
-    }
-    rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
-}
-
-void nd_health_cloud_agent(netdata_health_cloud_node_visitor_t visit, void *context) {
-    struct aclk_sync_cfg_t *config = __atomic_load_n(&localhost->aclk_host_config, __ATOMIC_ACQUIRE);
-    if(!config)
-        return;
-
-    char id[UUID_STR_LEN];
-    aclk_node_id_copy(config, id);
-    RRDHOST *host = rrdhost_find_by_node_id(id);
-    if(!host || !(config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE)))
-        return;
-
-    aclk_node_id_copy(config, id);
-    netdata_health_cloud_node_t node = {
-        .id = health_bytes_of(id),
-        .name = health_bytes_of(config->host ? rrdhost_hostname(config->host) : "N/A"),
-    };
-    visit(context, &node);
-}
-
-void nd_health_send_to_cloud(netdata_health_bytes_t message) {
-    aclk_send_alarm_configuration(message.data, message.len);
-}
-
-void nd_health_ask_later(netdata_health_bytes_t message) {
-    aclk_add_alert_message(message.data, message.len);
-}
-
-void nd_health_lookup_options(int32_t options, netdata_health_text_visitor_t visit, void *context) {
-    CLEAN_BUFFER *names = buffer_create(0, &netdata_buffers_statistics.buffers_sqlite);
-    rrdr_options_to_buffer(names, options);
-    visit(context, (netdata_health_bytes_t){ .data = (const uint8_t *)buffer_tostring(names), .len = buffer_strlen(names) });
 }
 
 void nd_health_save_soon(void) {

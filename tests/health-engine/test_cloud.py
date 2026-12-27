@@ -378,7 +378,7 @@ def rows_first(root, seen):
 
 def tables_that_fail(root, seen):
     """Cloud wants all alerts, and the table for that cannot be written. The node is evaluated and people are told all the same, and Cloud gets them later."""
-    steps = [chart(), *KNOWN, values(30, a=WELL), sql("CREATE TRIGGER fails BEFORE DELETE ON alert_version BEGIN SELECT RAISE(ABORT, 'a disk that is full'); END"), do("snapshot"), values(20, a=WELL),
+    steps = [chart(), *KNOWN, values(30, a=WELL), sql("CREATE TRIGGER fails BEFORE INSERT ON alert_version BEGIN SELECT RAISE(ABORT, 'a disk that is full'); END"), do("snapshot"), values(20, a=WELL),
              values(20, a=CRITICAL), values(20, a=WELL), values(20, a=CRITICAL), STATE, sql("DROP TRIGGER fails"), values(5, a=CRITICAL), VERSION, STATE,
              refuse("writes"), do("snapshot"), values(25, a=CRITICAL), values(20, a=WELL), values(20, a=WARNING), STATE, refuse("nothing"), values(30, a=WARNING), do("snapshot"), values(5, a=WARNING), VERSION, STATE]
 
@@ -407,6 +407,30 @@ def slow_push(root, seen):
         assert {status for *_, status in seen.states()} == {"CLEAR"}
 
     return [steps], [ONE], expect
+
+
+def asked_twice(root, seen):
+    """Cloud asks again when the first snapshot is ready and only waits for its push: that one is for both, and is not put off."""
+    steps = [chart(), *KNOWN, values(30, a=WELL),
+             do("hold"), do("snapshot"), values(20, a=WELL), do("snapshot"), values(1, a=WELL), do("hold", on=0), values(4, a=WELL), STATE, values(20, a=WELL), STATE]
+
+    def expect():
+        assert [node[1]["alert-snapshot-count"] for node, in seen.states_said] == [1, 1]
+
+    return [steps], [ONE], expect
+
+
+def loading(root, seen):
+    """The Agent starts again, and a node that Cloud knows is still loading: nothing is sent of it, and what waits is kept."""
+    child = {"do": "node", "node": "child", "labels": {}}
+    first = [STEPS, chart(), child, chart(node="child"), *KNOWN, values(30, a=WELL, child__a=WELL), SAVE, values(5, a=WELL, child__a=WELL),
+             do("offline"), values(10, a=WARNING, child__a=WARNING), SAVE]
+    second = [STEPS, {"do": "load_nodes"}, child, chart(), back(seen, "child"), values(30, a=WARNING), SAVE, values(LONG, a=WARNING), STATE]
+
+    def expect():
+        assert seen.states() == [("child", "one", "test.a", "CLEAR"), ("unittest", "one", "test.a", "WARNING")], seen.states()
+
+    return [first, second], [ONE], expect
 
 
 def archived(root, seen):
@@ -513,7 +537,7 @@ def crash_after_a_definition(root, seen):
 # --- all cases ---
 
 CASES = [requests_of_cloud, before_the_stream, health_is_off, edited_definitions, refused_events, too_big, offline_in_the_middle, refused_snapshots, *map(waiting, (49, 50, 51, 501)), *map(not_asked_for, (50, 501)),
-         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, slow_push, archived, odd_events, odd_definitions]
+         *map(snapshot_of, (1, 999, 1000, 1001, 2000)), no_alerts, queue, newer_event, unsendable, rows_first, tables_that_fail, slow_push, asked_twice, loading, archived, odd_events, odd_definitions]
 CRASHES = [*map(crash_after, (1, 2, 49, 50, 51, 60)), crash_in_a_snapshot, crash_after_a_definition]
 
 
@@ -560,6 +584,24 @@ def test_crash(pytestconfig, tmp_path, case):
     if not pytestconfig.getoption("--agent"):
         pytest.skip("no --agent given")
     play_case(pytestconfig.getoption("--agent"), tmp_path / "rust", "rust", case)
+
+
+def test_busy_nodes(pytestconfig, tmp_path):
+    """Somebody tries to remove the nodes, and they stay after all. What Cloud asks for meanwhile waits for that, and is not lost."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+
+    asked = [do("stream", versions=[5]), message("SendAlarmCheckpoint", (1, FIRST_NODE), (2, CLAIM), (3, 5)), message("SendAlarmSnapshot", (1, FIRST_NODE), (2, CLAIM), (5, CLAIM))]
+    # for nobody, or for the Agent itself: these do not wait
+    others = [message("SendAlarmCheckpoint", (1, CHILD), (2, CLAIM), (3, 5)), message("SendAlarmCheckpoint", (1, FIRST_NODE), (2, CHILD), (3, 5)), do("configs")]
+    steps = [chart(), do("know"), do("online"), values(20, a=WELL), do("busy"), *asked, *others, STATE, do("busy", on=0), STATE, values(20, a=WELL), do("snapshot"), do("busy"), do("busy", on=0), values(5, a=WELL), STATE]
+    trace = scenario.play(pytestconfig.getoption("--agent"), tmp_path / "rust", [{"do": "start", "at": START, "save": True}, *steps], {"a.conf": ONE + TWO})
+    assert [record["name"] for record in scenario.records(trace, "cloud_later")] == ["StartAlarmStreaming", "SendAlarmCheckpoint", "SendAlarmSnapshot"]
+    seen = Seen().play(trace)
+    said = [(node["updates"], node["checkpoint-count"], node["alert-snapshot-count"]) for (_, node), in seen.states_said]
+    # three requests at once get one snapshot
+    assert said == [(0, 0, 0), (1, 3, 0), (1, 4, 2)], said
+    assert len(seen.configs) == 2 and {status for *_, status in seen.states()} == {"CLEAR"}
 
 
 def test_values_of_events(pytestconfig, tmp_path):
@@ -652,7 +694,8 @@ def with_cloud(draw, steps):
         if draw.random() < 0.6:
             found += more_requests(draw)
     if draw.random() < 0.3 and steps[0].get("save"):
-        found.insert(draw.randrange(first + 4, len(found) + 1), do("crash", after=draw.choice([1, 2, 5, 30])))
+        # between two steps: how much of a batch is said again is not laid down, see test_crash
+        found.insert(draw.randrange(first + 4, len(found) + 1), {"do": "crash"})
     return [*found, do("online"), do("refuse", times=0), do("stream"), {"do": "run", "n": 20}, do("snapshot"), {"do": "run", "n": 5}, do("configs"), STATE, VERSION]
 
 

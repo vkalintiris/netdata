@@ -44,8 +44,8 @@ static Pvoid_t JudyL_thread_stmt_pool = NULL;
 // running, teardown is suppressed entirely and nothing is finalized out from under it.
 //
 // THE OWNER SET IS AN ENUMERATED INVARIANT, NOT ONE THIS CODE ENFORCES. Today the only threads
-// that register here are HEALTH (the SQLITE_ACQUIRE_STATEMENT sites in sqlite_health.c and
-// sqlite_aclk_alert.c cache only when is_health_thread is set) and the ML threads - both the TRAIN[N]
+// that register here are HEALTH (the SQLITE_ACQUIRE_STATEMENT site in health_log.c
+// caches only when is_health_thread is set) and the ML threads - both the TRAIN[N]
 // workers and the detection thread reach the direct prepare_statement() sites in ml.cc, which
 // is why both call finalize_self_prepared_sql_statements() at the end of their loops. Every ML
 // thread is joined by ml_stop_threads() before teardown; health cleans up from a

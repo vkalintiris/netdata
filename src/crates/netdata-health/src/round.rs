@@ -4,7 +4,8 @@
 use std::ffi::c_void;
 use std::thread;
 
-use crate::entry::{Host, log};
+use crate::cloud;
+use crate::entry::{Host, Pinned, clock, log};
 use crate::interface::{self as c, Job};
 use crate::life::{self, Changes};
 use crate::messages;
@@ -64,12 +65,7 @@ fn may_run() -> bool {
     unsafe { c::nd_health_may_run() }
 }
 
-fn clock() -> i64 {
-    // SAFETY: it has no conditions.
-    unsafe { c::nd_health_clock() }
-}
-
-fn busy(job: Job) {
+pub(crate) fn busy(job: Job) {
     // SAFETY: this is the health thread, which is registered.
     unsafe { c::nd_health_busy(job) }
 }
@@ -154,8 +150,9 @@ impl Round {
     unsafe fn turn(&mut self, host: *mut c::RRDHOST, of: &Host, scratch: *mut c_void) {
         // SAFETY: the caller promises that the host is valid.
         unsafe {
+            let node = Pinned::new(host, of);
             if !c::nd_health_is_online(host) {
-                c::nd_health_tell_cloud_of_rules(host);
+                cloud::while_away(node);
                 return;
             }
             if !self.prepare(host, of) {
@@ -177,7 +174,7 @@ impl Round {
             }
             if !of.log.is_waiting() {
                 // the snapshot for Cloud is made from the tables, which are complete now
-                c::nd_health_tell_cloud_of_events(host);
+                cloud::after_pass(node);
             }
             idle();
         }
@@ -220,7 +217,7 @@ impl Round {
 
         busy(Job::Host);
         // SAFETY: the same.
-        !unsafe { c::nd_health_waits_for_snapshot(host) }
+        !cloud::waits_for_snapshot(unsafe { Pinned::new(host, of) })
     }
 }
 
@@ -334,6 +331,26 @@ unsafe fn each_chart(host: *mut c::RRDHOST, mut visit: ChartVisit<'_>) {
 
     // SAFETY: the caller promises that the host is valid, and the visitor gets what it expects.
     unsafe { c::nd_health_charts(host, call, (&raw mut visit).cast()) }
+}
+
+/// Visits all hosts, also those that are away. Each is kept during its call.
+pub(crate) fn each_node(mut visit: &mut dyn FnMut(Pinned<'_>)) {
+    unsafe extern "C" fn call(
+        context: *mut c_void,
+        host: *mut c::RRDHOST,
+        engine: *const c::Engine,
+        _scratch: *mut c_void,
+    ) {
+        // SAFETY: the function below gave the visitor and does not use it meanwhile. C keeps the host, which has this engine,
+        // during the call.
+        unsafe {
+            let visit = &mut *context.cast::<&mut dyn FnMut(Pinned<'_>)>();
+            visit(Pinned::new(host, &(*engine).host));
+        }
+    }
+
+    // SAFETY: the visitor gets what it expects.
+    unsafe { c::nd_health_every_node(call, (&raw mut visit).cast()) }
 }
 
 type HostVisit<'a> = &'a mut dyn FnMut(*mut c::RRDHOST, &Host);

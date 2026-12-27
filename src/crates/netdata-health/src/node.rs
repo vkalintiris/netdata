@@ -20,7 +20,7 @@ use netdata_health_engine::{
 
 use uuid::Uuid;
 
-use crate::entry::{self, Config, Host};
+use crate::entry::{self, Config, Host, Pinned};
 use crate::interface as c;
 use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
@@ -49,7 +49,7 @@ fn chart_of(id: ChartId) -> *mut c::RRDSET {
 /// Invariant: the host is valid, and so is each chart that the engine names: it only has charts that it got from C, and C tells
 /// it, under its lock, before a chart goes away.
 pub(crate) struct Agent<'a> {
-    host: *mut c::RRDHOST,
+    node: Pinned<'a>,
     log: &'a Arc<NodeLog>,
     alerts: &'a Alerts,
     /// For the queries of a pass.
@@ -70,7 +70,8 @@ impl<'a> Agent<'a> {
     /// The host is valid as long as the value, and `of` is what Rust has of it.
     pub(crate) unsafe fn new(host: *mut c::RRDHOST, of: &'a Host) -> Self {
         Self {
-            host,
+            // SAFETY: the caller promises it.
+            node: unsafe { Pinned::new(host, of) },
             log: &of.log,
             alerts: &of.alerts,
             scratch: ptr::null_mut(),
@@ -97,14 +98,17 @@ impl<'a> Agent<'a> {
         }
     }
 
+    pub(crate) fn node(&self) -> Pinned<'a> {
+        self.node
+    }
+
     pub(crate) fn set_next(&mut self, config: Arc<Config>, found: Found) {
         self.next = Some((config, found));
     }
 
     /// Reads the log of the time before the start, see `NodeLog::load`.
     pub(crate) fn load_log(&self, retention: u32) -> Vec<Arc<Entry>> {
-        // SAFETY: the host is valid.
-        unsafe { self.log.load(self.host, &self.host(), retention) }
+        self.log.load(self.node, &self.host(), retention)
     }
 
     /// Keeps these entries for the messages of the pass.
@@ -117,8 +121,7 @@ impl<'a> Agent<'a> {
     /// Saves the events of the pass.
     pub(crate) fn save(&mut self) {
         for added in std::mem::take(&mut self.added) {
-            // SAFETY: the host is valid.
-            unsafe { self.log.save_both(self.host, &added) };
+            self.log.save_both(Some(self.node), &added);
         }
     }
 
@@ -173,13 +176,13 @@ impl<'a> Agent<'a> {
         }
         // SAFETY: the host and the entry are valid.
         c::Entry::with(entry, |entry| unsafe {
-            c::nd_health_tell(self.host, kind, entry)
+            c::nd_health_tell(self.node.host(), kind, entry)
         });
     }
 
     fn goes_on(&self) -> bool {
         // SAFETY: the host is valid.
-        unsafe { c::nd_health_goes_on(self.host) }
+        unsafe { c::nd_health_goes_on(self.node.host()) }
     }
 
     fn log_change_of_silence(&self, name: &[u8], old: u32, new: u32) {
@@ -275,15 +278,14 @@ impl Node for Agent<'_> {
     }
 
     fn host(&self) -> Vec<u8> {
-        // SAFETY: the host is valid.
-        unsafe { name_of(self.host) }
+        self.node.name()
     }
 
     fn host_labels(&self) -> Vec<Label> {
         let mut labels: Vec<Label> = Vec::new();
         let context = (&raw mut labels).cast();
         // SAFETY: the host is valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_host_labels(self.host, add_label, context) };
+        unsafe { c::nd_health_host_labels(self.node.host(), add_label, context) };
         labels
     }
 
@@ -331,14 +333,16 @@ impl Node for Agent<'_> {
     fn node_variable(&self, name: &[u8]) -> Option<f64> {
         let name = c::Bytes::of(name);
         // SAFETY: the host and the name are valid.
-        written(|value| unsafe { c::nd_health_host_variable(self.host, name, value) })
+        written(|value| unsafe { c::nd_health_host_variable(self.node.host(), name, value) })
     }
 
     fn charts_of(&self, name: &[u8], mut visit: &mut dyn FnMut(ChartId)) {
         let name = terminated(name);
         let context = (&raw mut visit).cast();
         // SAFETY: the host and the name are valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_charts_of(self.host, name.as_ptr().cast(), visit_chart, context) }
+        unsafe {
+            c::nd_health_charts_of(self.node.host(), name.as_ptr().cast(), visit_chart, context)
+        }
     }
 
     fn query(&mut self, alert: &Arc<Picture>, chart: ChartId) -> Answer {
@@ -365,7 +369,7 @@ impl Node for Agent<'_> {
         let id = self.chart(chart).id;
         let (numbers, is_new) = self.log.identify(&who(rule, &id), found);
         // SAFETY: the host and the chart are valid.
-        if !unsafe { c::nd_health_gets_alerts(self.host, chart_of(chart)) } {
+        if !unsafe { c::nd_health_gets_alerts(self.node.host(), chart_of(chart)) } {
             return None;
         }
         // Nobody else can have it: alerts of a host are made under the lock of its engine.
@@ -443,8 +447,7 @@ impl Node for Agent<'_> {
             self.added.push(added);
         } else {
             self.tell(c::EventKind::Outside, &added.entry);
-            // SAFETY: the host is valid.
-            unsafe { self.log.save_later(self.host, added) };
+            self.log.save_later(self.node, added);
         }
         number
     }
@@ -617,8 +620,7 @@ impl Letters<'_> {
     }
 
     fn save(&self, entry: &Arc<Entry>) {
-        // SAFETY: the host is valid.
-        unsafe { self.agent.log.save(self.agent.host, entry) }
+        self.agent.log.save(Some(self.agent.node), entry);
     }
 }
 
@@ -630,7 +632,7 @@ impl Outbox for Letters<'_> {
 
     fn has(&self, reminder: &Reminder) -> bool {
         // SAFETY: the host is valid.
-        unsafe { self.host.has(self.agent.host, reminder) }
+        unsafe { self.host.has(self.agent.node.host(), reminder) }
     }
 
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
@@ -682,7 +684,9 @@ impl Outbox for Letters<'_> {
         }
         let log = self.agent.log;
         // SAFETY: the host is valid.
-        if unsafe { messages::send(self.agent.host, log, entry, &state, message) } == Sent::Yes {
+        if unsafe { messages::send(self.agent.node.host(), log, entry, &state, message) }
+            == Sent::Yes
+        {
             log.note_sent(&entry.event);
         } else {
             entry.set(flags::PROCESSED);

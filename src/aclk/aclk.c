@@ -1161,27 +1161,22 @@ void aclk_send_node_instances()
     dfe_done(host);
 }
 
-int aclk_send_bin_msg(char *msg, size_t msg_len, enum aclk_topics subtopic, const char *msgname)
-{
-    return aclk_send_bin_message_subtopic_pid(mqttwss_client, msg, msg_len, subtopic, msgname, NULL);
-}
-
 static void fill_alert_status_for_host(BUFFER *wb, RRDHOST *host)
 {
-    struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    if (!aclk_host_config)
+    if (!__atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE))
         return;
 
+    netdata_health_cloud_state_t state = netdata_health_cloud_state(host->health_engine);
     buffer_sprintf(
         wb,
         "\n\t\tUpdates: %d"
-        "\n\t\tCheckpoints: %d"
-        "\n\t\tAlert count: %d"
-        "\n\t\tAlert snapshot count: %d",
-        aclk_alert_streaming_enabled(aclk_host_config),
-        aclk_host_config->checkpoint_count,
-        aclk_host_config->alert_count,
-        aclk_host_config->snapshot_count);
+        "\n\t\tCheckpoints: %u"
+        "\n\t\tAlert count: %u"
+        "\n\t\tAlert snapshot count: %u",
+        state.is_streaming,
+        state.checks,
+        state.events,
+        state.snapshots);
 }
 
 
@@ -1311,22 +1306,22 @@ char *aclk_state(void)
 
 static void fill_alert_status_for_host_json(json_object *obj, RRDHOST *host)
 {
-    struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    if (!aclk_host_config)
+    if (!__atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE))
         return;
 
-    json_object *tmp = json_object_new_int(aclk_alert_streaming_enabled(aclk_host_config));
+    netdata_health_cloud_state_t state = netdata_health_cloud_state(host->health_engine);
+    json_object *tmp = json_object_new_int(state.is_streaming);
     json_object_object_add(obj, "updates", tmp);
 
-    tmp = json_object_new_int(aclk_host_config->checkpoint_count);
+    tmp = json_object_new_int64(state.checks);
     json_object_object_add(obj, "checkpoint-count", tmp);
 
-    tmp = json_object_new_int(aclk_host_config->alert_count);
+    tmp = json_object_new_int64(state.events);
     json_object_object_add(obj, "alert-count", tmp);
 
-    tmp = json_object_new_int(aclk_host_config->snapshot_count);
+    tmp = json_object_new_int64(state.snapshots);
     json_object_object_add(obj, "alert-snapshot-count", tmp);
-    tmp = json_object_new_int64(calculate_node_alert_version(aclk_host_config->host));
+    tmp = json_object_new_int64((int64_t)netdata_health_cloud_version(host->health_engine));
     json_object_object_add(obj, "alert-version", tmp);
 }
 

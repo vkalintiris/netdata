@@ -84,7 +84,6 @@ void register_libuv_worker_job_names(void) {
     // aclk
     worker_register_job_name(UV_EVENT_CTX_STOP_STREAMING, "ctx stop streaming");
     worker_register_job_name(UV_EVENT_CTX_CHECKPOINT, "ctx version check");
-    worker_register_job_name(UV_EVENT_ALARM_SNAPSHOT, "alert snapshot");
     worker_register_job_name(UV_EVENT_REGISTER_NODE, "register node");
     worker_register_job_name(UV_EVENT_UPDATE_NODE_COLLECTORS, "update collectors");
     worker_register_job_name(UV_EVENT_UPDATE_NODE_INFO, "send node info");
@@ -93,8 +92,6 @@ void register_libuv_worker_job_names(void) {
     worker_register_job_name(UV_EVENT_CTX_SEND_SNAPSHOT_UPD, "ctx send update");
     worker_register_job_name(UV_EVENT_NODE_STATE_UPDATE, "node state update");
     worker_register_job_name(UV_EVENT_SEND_NODE_INSTANCES, "send node instances");
-    worker_register_job_name(UV_EVENT_ALERT_START_STREAMING, "alert start streaming");
-    worker_register_job_name(UV_EVENT_ALERT_CHECKPOINT, "alert checkpoint");
     worker_register_job_name(UV_EVENT_ALERT_MESSAGE, "alert message");
     worker_register_job_name(UV_EVENT_CREATE_NODE_INSTANCE, "create node instance");
     worker_register_job_name(UV_EVENT_UNREGISTER_NODE, "unregister node locally");

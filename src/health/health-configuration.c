@@ -26,6 +26,7 @@ void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t s
     static const ND_LOG_FIELD_PRIORITY priorities[] = {
         [NETDATA_HEALTH_SEVERITY_DEBUG] = NDLP_DEBUG,
         [NETDATA_HEALTH_SEVERITY_INFO] = NDLP_INFO,
+        [NETDATA_HEALTH_SEVERITY_NOTICE] = NDLP_NOTICE,
         [NETDATA_HEALTH_SEVERITY_WARNING] = NDLP_WARNING,
         [NETDATA_HEALTH_SEVERITY_ERROR] = NDLP_ERR,
     };

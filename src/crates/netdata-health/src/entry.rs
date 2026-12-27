@@ -10,10 +10,11 @@ use netdata_health_engine::configuration::{Alert, Configuration, Identified};
 use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
 use netdata_health_engine::pattern::Pattern;
 
+use crate::cloud;
 use crate::interface as c;
 use crate::life::Life;
 use crate::log::NodeLog;
-use crate::node::{Agent, Letters, chart_id, who};
+use crate::node::{Agent, Letters, chart_id, name_of, who};
 use crate::shown::{Alerts, Chart, Picture};
 use crate::silencers;
 
@@ -92,6 +93,11 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(crate) fn clock() -> i64 {
+    // SAFETY: it has no conditions.
+    unsafe { c::nd_health_clock() }
+}
+
 /// Nothing long may go on when the Agent ends.
 pub(crate) fn is_running() -> bool {
     // SAFETY: it has no conditions.
@@ -146,6 +152,89 @@ pub(crate) struct Host {
     pub(crate) alerts: Alerts,
     pub(crate) log: Arc<NodeLog>,
     pub(crate) life: Life,
+    pub(crate) cloud: cloud::Node,
+}
+
+/// A host that C keeps as long as the value, with what Rust has of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Pinned<'a> {
+    host: *mut c::RRDHOST,
+    pub(crate) of: &'a Host,
+}
+
+impl<'a> Pinned<'a> {
+    /// # Safety
+    /// C keeps the host for `'a`, and `of` is what Rust has of it.
+    pub(crate) unsafe fn new(host: *mut c::RRDHOST, of: &'a Host) -> Self {
+        Self { host, of }
+    }
+
+    /// Valid as long as the value.
+    pub(crate) fn host(self) -> *mut c::RRDHOST {
+        self.host
+    }
+
+    /// In the database.
+    pub(crate) fn id(self) -> &'a [u8; 16] {
+        &self.of.log.node
+    }
+
+    pub(crate) fn name(self) -> Vec<u8> {
+        // SAFETY: the host is valid.
+        unsafe { name_of(self.host) }
+    }
+
+    /// Whether Cloud knows it.
+    pub(crate) fn is_in_cloud(self) -> bool {
+        // SAFETY: the host is valid.
+        unsafe { c::nd_health_is_in_cloud(self.host) }
+    }
+}
+
+/// A host that C keeps until this is dropped, by the same thread.
+pub(crate) struct Kept(c::Pinned);
+
+impl Kept {
+    pub(crate) fn node(&self) -> Pinned<'_> {
+        // SAFETY: C keeps the host, and its engine with it.
+        unsafe { Pinned::new(self.0.host, &(*self.0.engine).host) }
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // SAFETY: the host is from `nd_health_pin`, and nobody uses it after this.
+        unsafe { c::nd_health_unpin(self.0.host) }
+    }
+}
+
+pub(crate) enum Search {
+    Found(Kept),
+    /// There is one, but somebody tries to remove it.
+    Busy,
+    Nowhere,
+}
+
+/// The host with this id.
+pub(crate) fn search(id: &[u8; 16], whose: c::IdOf) -> Search {
+    let mut pinned = c::Pinned {
+        host: std::ptr::null_mut(),
+        engine: std::ptr::null(),
+    };
+    // SAFETY: the id and the place for the answer are valid for the call.
+    match unsafe { c::nd_health_pin(id, whose, &mut pinned) } {
+        c::Pin::Kept => Search::Found(Kept(pinned)),
+        c::Pin::Busy => Search::Busy,
+        c::Pin::Nowhere => Search::Nowhere,
+    }
+}
+
+/// The host with this id in the database, unless it is gone or about to go.
+pub(crate) fn pin(id: &[u8; 16]) -> Option<Kept> {
+    match search(id, c::IdOf::Database) {
+        Search::Found(host) => Some(host),
+        Search::Busy | Search::Nowhere => None,
+    }
 }
 
 struct Left {
@@ -369,8 +458,7 @@ impl Host {
     ) -> Option<i64> {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::in_pass(host, self, scratch) };
-        // SAFETY: the same.
-        unsafe { self.log.save_refused(host) };
+        self.log.save_refused(agent.node());
         // SAFETY: the same.
         let evaluated =
             unsafe { self.with_engine(host, |engine| self.evaluate(engine, now, &mut agent)) };

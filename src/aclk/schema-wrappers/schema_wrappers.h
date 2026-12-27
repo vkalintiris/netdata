@@ -8,7 +8,6 @@
 #include "connection.h"
 #include "node_connection.h"
 #include "node_creation.h"
-#include "alarm_stream.h"
 #include "node_info.h"
 #include "node_manifest.h"
 #include "capability.h"

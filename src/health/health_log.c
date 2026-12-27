@@ -26,7 +26,7 @@ bool nd_health_agent_ends(void) {
 // ----------------------------------------------------------------------------
 // the logs of the Agent
 
-static void log_transition(RRDHOST *host, const netdata_health_entry_t *entry) {
+static void log_transition(STRING *hostname, const netdata_health_entry_t *entry) {
     CLEAN_STRING *name = health_string_of(entry->name);
     CLEAN_STRING *chart = health_string_of(entry->chart);
     CLEAN_STRING *chart_name = health_string_of(entry->chart_name);
@@ -46,7 +46,7 @@ static void log_transition(RRDHOST *host, const netdata_health_entry_t *entry) {
 
     ND_LOG_STACK lgs[] = {
         ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &health_alert_transition_msgid),
-        ND_LOG_FIELD_STR(NDF_NIDL_NODE, host->hostname),
+        ND_LOG_FIELD_STR(NDF_NIDL_NODE, hostname),
         ND_LOG_FIELD_STR(NDF_NIDL_INSTANCE, chart_name),
         ND_LOG_FIELD_STR(NDF_NIDL_CONTEXT, context),
         ND_LOG_FIELD_U64(NDF_ALERT_ID, entry->alert),
@@ -137,10 +137,10 @@ static void log_transition(RRDHOST *host, const netdata_health_entry_t *entry) {
                    "ALERT '%s' of '%s' on node '%s', %s from %s to %s.\n"
                    "%s %s on %s.\n"
                    "%s:%s:%s value got from %f %s, to %f %s.",
-                   string2str(name), string2str(chart), string2str(host->hostname),
+                   string2str(name), string2str(chart), string2str(hostname),
                    transitioned, rrdcalc_status2string(entry->old_status), rrdcalc_status2string(entry->status),
-                   emoji, string2str(info), string2str(host->hostname),
-                   string2str(host->hostname), string2str(chart), string2str(name),
+                   emoji, string2str(info), string2str(hostname),
+                   string2str(hostname), string2str(chart), string2str(name),
                    entry->old_value, string2str(units),
                    entry->value, string2str(units));
 }
@@ -152,7 +152,9 @@ void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netda
         worker_is_busy(NETDATA_HEALTH_JOB_ENTRY);
 
     HEALTH_TRACE(entry(entry));
-    log_transition(host, entry);
+    // a child that connects again can change its name meanwhile
+    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
+    log_transition(identity.hostname, entry);
 
     if(kind == NETDATA_HEALTH_EVENT_KIND_IN_PASS) {
         CLEAN_STRING *name = health_string_of(entry->name), *chart = health_string_of(entry->chart);
@@ -160,10 +162,11 @@ void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netda
         char value[HEALTH_VALUE_SIZE];
         nd_log(NDLS_DAEMON, NDLP_DEBUG,
                "[%s]: Alert event for [%s.%s], value [%s], status [%s].",
-               rrdhost_hostname(host), string2str(chart), string2str(name),
+               string2str(identity.hostname), string2str(chart), string2str(name),
                format_value_and_unit(value, sizeof(value) - 1, entry->value, string2str(units), -1),
                rrdcalc_status2string(entry->status));
     }
+    rrdhost_identity_release(&identity);
 
     if(in_pass)
         worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
@@ -256,7 +259,7 @@ static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_heal
     return !wants_more || rc == SQLITE_DONE;
 }
 
-bool nd_health_sql(netdata_health_bytes_t statement, size_t number, const netdata_health_cell_t *values, size_t count,
+bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place, const netdata_health_cell_t *values, size_t count,
                    netdata_health_row_visitor_t visit, void *context) {
     static __thread sqlite3_stmt *kept[NETDATA_HEALTH_MOST_KEPT_STATEMENTS] = { 0 };
 
@@ -272,13 +275,23 @@ bool nd_health_sql(netdata_health_bytes_t statement, size_t number, const netdat
 #endif
 
     bool is_kept = is_health_thread && number;
-    sqlite3_stmt *res = NULL;
-    if(!SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
+    sqlite3_stmt *res = place ? *place : NULL;
+    if(!res && !SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
         return false;
 
     bool ok = run_statement(res, sql, values, count, visit, context);
-    SQLITE_RELEASE_STATEMENT(is_kept, res);
+    if(place) {
+        SQLITE_RESET(res);
+        *place = res;
+    }
+    else
+        SQLITE_RELEASE_STATEMENT(is_kept, res);
     return ok;
+}
+
+void nd_health_end_sql(void *prepared) {
+    sqlite3_stmt *res = prepared;
+    SQLITE_FINALIZE(res);
 }
 
 netdata_health_saves_t nd_health_saves(void) {
@@ -288,27 +301,29 @@ netdata_health_saves_t nd_health_saves(void) {
     return is_health_thread && service_running(SERVICE_HEALTH) ? NETDATA_HEALTH_SAVES_NOW : NETDATA_HEALTH_SAVES_NEVER;
 }
 
-RRDHOST *nd_health_pin(const uint8_t (*node)[16]) {
+netdata_health_pin_t nd_health_pin(const uint8_t (*id)[16], netdata_health_id_of_t whose, netdata_health_pinned_t *pinned) {
     nd_uuid_t uuid;
-    memcpy(uuid, node, sizeof(uuid));
+    memcpy(uuid, id, sizeof(uuid));
+    netdata_health_pin_t pin = NETDATA_HEALTH_PIN_NOWHERE;
 
     // by the id, since a child may write its GUID in another way than we do
     RRDHOST *host;
     rrd_rdlock();
     rrdhost_foreach_read(host) {
-        if(uuid_eq(host->host_id.uuid, uuid) && rrdhost_pin_try(host))
+        if(!uuid_eq(whose == NETDATA_HEALTH_ID_OF_CLOUD ? host->node_id.uuid : host->host_id.uuid, uuid))
+            continue;
+
+        if(rrdhost_pin_try(host)) {
+            *pinned = (netdata_health_pinned_t){ .host = host, .engine = host->health_engine };
+            pin = NETDATA_HEALTH_PIN_KEPT;
             break;
+        }
+        pin = NETDATA_HEALTH_PIN_BUSY;
     }
     rrd_rdunlock();
-    return host;
+    return pin;
 }
 
 void nd_health_unpin(RRDHOST *host) {
     rrdhost_pin_release(host);
-}
-
-void nd_health_queue_for_cloud(RRDHOST *host, const netdata_health_queued_t *event) {
-    nd_uuid_t transition;
-    memcpy(transition, event->transition, sizeof(transition));
-    insert_alert_queue(host, (uint64_t)event->row, event->entry, event->alert, &transition, event->old_status, event->status, event->when);
 }

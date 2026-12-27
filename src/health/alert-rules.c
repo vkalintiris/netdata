@@ -10,7 +10,6 @@
 #include "netdata-alerts.h"
 #include "netdata-health-engine.h"
 #include "database/sqlite/sqlite_aclk.h"
-#include "database/sqlite/sqlite_aclk_alert.h"
 #include "database/sqlite/sqlite_functions.h"
 #include "database/sqlite/sqlite_health.h"
 #include "streaming/stream-control.h"
@@ -54,6 +53,14 @@ static RRDHOST *pin_node(netdata_alerts_bytes_t guid) {
         host = NULL;
     rrd_rdunlock();
     return host;
+}
+
+// A copy to be freed: a child that connects again can change its name meanwhile.
+static char *hostname_of(RRDHOST *host) {
+    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
+    char *hostname = strdupz(string2str(identity.hostname));
+    rrdhost_identity_release(&identity);
+    return hostname;
 }
 
 netdata_alerts_taken_t nd_alerts_is_taken(netdata_alerts_bytes_t name) {
@@ -153,7 +160,7 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
     RRDCALC_STATUS from = status_of(t->from), to = status_of(t->to);
 
     RRDHOST *host = pin_node(t->about.node);
-    CLEAN_CHAR_P *node = host ? strdupz(rrdhost_hostname(host)) : text_of(t->about.node);
+    CLEAN_CHAR_P *node = host ? hostname_of(host) : text_of(t->about.node);
     if(host)
         rrdhost_pin_release(host);
 
@@ -197,7 +204,7 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
 bool nd_alerts_is_silenced(const netdata_alerts_transition_t *t) {
     RRDHOST *pinned = pin_node(t->about.node), *host = pinned ? pinned : localhost;
     // To disable an alert of health.d stops it. A rule cannot leave out one of its alerts, so it is only silent.
-    const char *hostname = rrdhost_hostname(host);
+    CLEAN_CHAR_P *hostname = hostname_of(host);
     bool is_silenced = netdata_health_is_silenced(
         (netdata_health_bytes_t){ .data = t->about.name.data, .len = t->about.name.len },
         (netdata_health_bytes_t){ .data = t->about.chart.data, .len = t->about.chart.len },
@@ -513,7 +520,6 @@ netdata_alerts_db_result_t nd_alerts_db_open(netdata_alerts_db_mode_t mode, void
     if(mode == NETDATA_ALERTS_DB_MODE_AGENT) {
         if(!db_meta)
             return NETDATA_ALERTS_DB_RESULT_FAILED;
-        aclk_alert_snapshot_lock();
         *answer = db_meta;
         return NETDATA_ALERTS_DB_RESULT_DONE;
     }
@@ -548,8 +554,6 @@ void nd_alerts_db_close(void *db) {
     // what is not committed is lost with the connection
     if(db != db_meta)
         sqlite3_close_v2(db);
-    else
-        aclk_alert_snapshot_unlock();
 }
 
 void nd_alerts_db_set_aside(void) {
@@ -622,40 +626,7 @@ netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql
 // ----------------------------------------------------------------------------
 // Netdata Cloud
 
-_Static_assert((int)NETDATA_ALERTS_CLOUD_STATUS_REMOVED == (int)RRDCALC_STATUS_REMOVED &&
-               (int)NETDATA_ALERTS_CLOUD_STATUS_CLEAR == (int)RRDCALC_STATUS_CLEAR &&
-               (int)NETDATA_ALERTS_CLOUD_STATUS_WARNING == (int)RRDCALC_STATUS_WARNING &&
-               (int)NETDATA_ALERTS_CLOUD_STATUS_CRITICAL == (int)RRDCALC_STATUS_CRITICAL, "both are stored");
-
 _Static_assert(NETDATA_ALERTS_FIRST_ALARM == ALERT_RULES_FIRST_NUMBER, "both number the same tables");
-
-void nd_alerts_tell_cloud(const netdata_alerts_cloud_entry_t *e) {
-    RRDHOST *host = pin_node(e->node);
-    if(!host)
-        return;
-
-    nd_uuid_t uuid;
-    memcpy(&uuid, e->uuid, sizeof(uuid));
-    if(e->is_again)
-        aclk_queue_alert_again(host, e->row, (uint32_t)e->number);
-    else
-        // The queue has one place for each row and alarm id. A row of these can go on with another alert, so it has no id.
-        insert_alert_queue(host, (uint64_t)e->row, e->number, 0, &uuid, (RRDCALC_STATUS)e->from, (RRDCALC_STATUS)e->to,
-                           now_realtime_sec());
-    rrdhost_pin_release(host);
-}
-
-bool nd_alerts_is_cloud_listening(netdata_alerts_bytes_t node) {
-    RRDHOST *host = pin_node(node);
-    if(!host)
-        return false;
-
-    struct aclk_sync_cfg_t *config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    bool listens = config && aclk_alert_streaming_enabled(config) && !rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED) &&
-                   aclk_alert_snapshot_state_get(config) == ACLK_ALERT_SNAPSHOT_IDLE;
-    rrdhost_pin_release(host);
-    return listens;
-}
 
 void nd_alerts_info_of_transition(const netdata_alerts_transition_t *t, netdata_alerts_text_visitor_t write, void *context) {
     CLEAN_CHAR_P *info = info_with_reason(t);
@@ -691,7 +662,7 @@ static void add_node(struct nodes *nodes, RRDHOST *host, time_t now) {
     }
     nodes->node[nodes->used++] = (netdata_alerts_node_t){
         .guid = bytes_of(strdupz(host->machine_guid)),
-        .name = bytes_of(strdupz(rrdhost_hostname(host))),
+        .name = bytes_of(hostname_of(host)),
         .has_health = health_is_on(host),
         .runs = online && health_is_on(host) && netdata_health_postponed_until(host->health_engine) <= now &&
                 __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,

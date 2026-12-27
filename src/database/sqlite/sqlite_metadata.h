@@ -9,6 +9,8 @@
 // the schema version an agent migrates its metadata database to on startup
 #define DB_METADATA_VERSION 20
 
+extern sqlite3 *db_meta;
+
 typedef enum event_log_type {
     EVENT_AGENT_START_TIME  = 1,
     EVENT_AGENT_SHUTDOWN_TIME,

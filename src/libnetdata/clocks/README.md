@@ -56,7 +56,6 @@ inline helpers for arithmetic at the limits of signed `time_t`:
 - `nd_time_t_add_saturating()` clamps an unrepresentable sum to the nearest `time_t` limit.
 - `nd_time_t_add_compare()` compares a mathematical sum with a `time_t` without first narrowing the sum.
 - `nd_time_t_elapsed_saturating()` clamps backward elapsed time to zero and overflow to the maximum `time_t`.
-- `nd_duration_to_uint32_saturating()` clamps a signed duration to the range of `uint32_t`.
 
 The clock and time-arithmetic edge cases are covered by
 [`clocks-unittest.c`](https://github.com/netdata/netdata/blob/master/src/libnetdata/clocks/clocks-unittest.c).

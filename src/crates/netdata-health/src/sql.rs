@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! SQL on the database of the Agent, through its SQLite.
 
+use std::cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
+use std::ptr::null_mut;
 
 use crate::interface::{self as c, Bytes, Cell, CellKind};
 
@@ -14,9 +16,17 @@ pub(crate) enum Often {
     InsertDetail,
     SetLatest,
     LastSent,
+    Queue,
+    Due,
+    Known,
+    HasNoCondition,
+    MoveKnown,
+    Submit,
+    TakeOffQueue,
+    NextDue,
 }
 
-const _: () = assert!((Often::LastSent as usize) < c::MOST_KEPT_STATEMENTS);
+const _: () = assert!((Often::NextDue as usize) < c::MOST_KEPT_STATEMENTS);
 
 pub(crate) struct Statement {
     text: &'static str,
@@ -48,17 +58,57 @@ impl Statement {
         values: &[Value<'_>],
         mut visit: impl FnMut(&Row<'_>) -> bool,
     ) -> bool {
-        let mut visit: &mut dyn FnMut(&Row<'_>) -> bool = &mut visit;
+        self.run_at(null_mut(), values, &mut visit)
+    }
+
+    fn run_at(
+        &self,
+        place: *mut *mut c_void,
+        values: &[Value<'_>],
+        mut visit: &mut dyn FnMut(&Row<'_>) -> bool,
+    ) -> bool {
         let context = (&raw mut visit).cast();
         let (text, count) = (Bytes::of(self.text.as_bytes()), values.len());
         let values = values.as_ptr().cast();
-        // SAFETY: the text and the values are valid for the call, and the visitor gets what it expects.
-        unsafe { c::nd_health_sql(text, self.slot, values, count, visit_row, context) }
+        // SAFETY: the text and the values are valid for the call, the visitor gets what it expects, and the place is null or
+        // that of `Prepared`.
+        unsafe { c::nd_health_sql(text, self.slot, place, values, count, visit_row, context) }
     }
 
     /// For a statement that has no answer.
     pub(crate) fn run_only(&self, values: &[Value<'_>]) -> bool {
         self.run(values, |_| {})
+    }
+}
+
+/// A statement that runs for each of several events in a row, and is prepared for the first one.
+pub(crate) struct Prepared {
+    statement: &'static Statement,
+    place: cell::Cell<*mut c_void>,
+}
+
+impl Prepared {
+    pub(crate) fn new(statement: &'static Statement) -> Self {
+        // the health thread would keep it already
+        assert!(statement.slot == 0);
+        let place = cell::Cell::new(null_mut());
+        Self { statement, place }
+    }
+
+    /// As `Statement::run`.
+    pub(crate) fn run(&self, values: &[Value<'_>], mut visit: impl FnMut(&Row<'_>)) -> bool {
+        let place = self.place.as_ptr();
+        self.statement.run_at(place, values, &mut |row| {
+            visit(row);
+            true
+        })
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        // SAFETY: it comes from `nd_health_sql`, on this thread, and nobody has it after this.
+        unsafe { c::nd_health_end_sql(self.place.get()) };
     }
 }
 

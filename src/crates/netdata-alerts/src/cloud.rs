@@ -11,7 +11,7 @@ use crate::{
     db::{Db, Mode, Value},
     definition::text_of,
     entry::for_c,
-    interface::{self as c, CloudStatus as Status, DbResult},
+    interface::{self as c, DbResult},
     log::no_tag,
     nodes::Nodes,
     place::Place,
@@ -21,6 +21,7 @@ use crate::{
     transition::{Origin, Transition},
 };
 use netdata_alert_rules::{query::Labels, settings::Level};
+use netdata_health::cloud as health;
 use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
@@ -62,6 +63,15 @@ impl Key {
             chart: place.chart.clone(),
         }
     }
+}
+
+/// The `RRDCALC_STATUS` that the tables have.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Status {
+    Removed = -2,
+    Clear = 1,
+    Warning = 3,
+    Critical = 4,
 }
 
 /// The last entry of an alert in the tables.
@@ -237,6 +247,8 @@ impl Cloud {
         if self.nodes.is_empty() {
             return;
         }
+        // a snapshot for Cloud has all of the change or nothing
+        let _held = health::hold();
         let result = Db::open(Mode::Agent)
             .and_then(|db| self.compare(&db, time_ms, published, transitions, store));
         // C has told what is wrong.
@@ -422,7 +434,7 @@ fn read(db: &Db, nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, DbResult> {
     )?;
     // The Agent ended between the entry and the queue. When Cloud has it, the queue knows.
     for key in unsent {
-        send(&key, &rows[&key], Status::Clear, false);
+        send(&key, &rows[&key], Status::Clear);
     }
     Ok(rows)
 }
@@ -611,7 +623,7 @@ fn finish(db: &Db, key: &Key, row: &Row, from: Status) -> Result<(), DbResult> {
         "UPDATE health_log SET last_transition_id = ? WHERE health_log_id = ?",
         &[vec![blob(row.uuid), Value::Number(row.id)]],
     )?;
-    send(key, row, from, false);
+    send(key, row, from);
     // One that Cloud did not get yet stays until then, or people would not hear of an alert that was short.
     db.run(
         "DELETE FROM health_log_detail WHERE health_log_id = ?1 AND unique_id < ?2 \
@@ -644,7 +656,7 @@ fn repeat(db: &Db, key: &Key, row: &mut Row, one: &One) -> Result<(), DbResult> 
         "UPDATE alert_queue SET unique_id = ? WHERE health_log_id = ?",
         &[vec![Value::Number(row.number), Value::Number(row.id)]],
     )?;
-    send(key, row, row.status, true);
+    send_row(key, row.id, row.number);
     Ok(())
 }
 
@@ -699,38 +711,21 @@ fn heir(db: &Db, key: &Key) -> Result<Option<Heir>, DbResult> {
 }
 
 fn is_listening(key: &Key) -> bool {
-    let node = key.node.to_string();
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_alerts_is_cloud_listening(c::Bytes::of(&node)) }
+    health::is_listening(key.node.as_bytes())
 }
 
-/// Sends the last entry of a row of `health.d`, whatever that row sent before.
+/// Sends the last entry of a row, of both kinds, whatever that row sent before.
 fn send_row(key: &Key, id: i64, number: i64) {
-    let node = key.node.to_string();
-    let entry = c::CloudEntry {
-        node: c::Bytes::of(&node),
-        row: id,
-        number,
-        uuid: [0; 16],
-        from: Status::Clear,
-        to: Status::Clear,
-        is_again: true,
-    };
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_alerts_tell_cloud(&entry) }
+    health::send_again(key.node.as_bytes(), id, number);
 }
 
-fn send(key: &Key, row: &Row, from: Status, is_again: bool) {
-    let node = key.node.to_string();
-    let entry = c::CloudEntry {
-        node: c::Bytes::of(&node),
+fn send(key: &Key, row: &Row, from: Status) {
+    let change = health::Change {
         row: row.id,
-        number: row.number,
-        uuid: row.uuid.into_bytes(),
-        from,
-        to: row.status,
-        is_again,
+        entry: row.number,
+        transition: row.uuid.into_bytes(),
+        old_status: from as i32,
+        status: row.status as i32,
     };
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_alerts_tell_cloud(&entry) }
+    health::queue_change(key.node.as_bytes(), &change);
 }

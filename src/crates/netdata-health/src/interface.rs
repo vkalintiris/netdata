@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the alert engine in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-health-engine.h` from
-//! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c`,
-//! `health-rust.c`, `health-configuration.c` and `health_log.c`.
+//! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c`, `health-rust.c`,
+//! `health-configuration.c`, `health_log.c` and `health-cloud.c`.
 //!
 //! The rules for both sides:
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
@@ -10,7 +10,9 @@
 //! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes, but
 //!   that of the charts. The lock of the rules is held during `nd_health_config_*`, and that of the configuration while C visits
 //!   what is in it: neither during another call. One thread at a time saves events: it holds a lock during `nd_health_sql` and
-//!   `nd_health_queue_for_cloud`.
+//!   `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock during most
+//!   functions that are about Cloud or the database, and the second one also during `nd_health_pin`. So nobody waits for that
+//!   lock with one that `nd_health_pin` takes.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_counts`, is asked and told under
 //!   any lock: these functions call nobody and wait for nobody.
 //! - Rust has the log, and the scripts of the messages.
@@ -29,7 +31,7 @@ use crate::log::NodeLog;
 use crate::{cloud, configuration, entry, log, messages, round, settings, shown, silencers};
 use netdata_health_engine::message::edit_command;
 use netdata_health_engine::silencers::{Silence, Subject};
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 
 /// Declares types of the Agent that Rust only passes on, with their names in C.
 macro_rules! agent_types {
@@ -69,7 +71,6 @@ pub enum Job {
     /// It cleans the log of a host.
     Log,
     /// It passes events on to Cloud.
-    #[expect(dead_code, reason = "C says it")]
     Queue,
     NewCharts,
 }
@@ -252,6 +253,7 @@ pub enum Journal {
 pub enum Severity {
     Debug,
     Info,
+    Notice,
     Warning,
     Error,
 }
@@ -351,7 +353,7 @@ pub struct Cell {
 pub const MOST_COLUMNS: usize = 40;
 
 /// Statements that are kept have numbers from 1 to below this.
-pub const MOST_KEPT_STATEMENTS: usize = 8;
+pub const MOST_KEPT_STATEMENTS: usize = 16;
 
 /// Who saves an event from outside a pass.
 #[expect(dead_code, reason = "C makes the values")]
@@ -366,17 +368,66 @@ pub enum Saves {
     Never,
 }
 
-/// An event for Netdata Cloud.
+/// Who has given an id to a host.
 #[repr(C)]
-pub struct Queued {
-    /// The row of the alert in `health_log`.
-    pub row: i64,
-    pub entry: u32,
-    pub alert: u32,
-    pub transition: [u8; 16],
-    pub old_status: i32,
-    pub status: i32,
-    pub when: i64,
+#[derive(Clone, Copy, Debug)]
+pub enum IdOf {
+    Database,
+    Cloud,
+}
+
+/// Whether a host is kept.
+#[expect(dead_code, reason = "C makes the values")]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Pin {
+    Kept,
+    /// Not now: somebody tries to remove it.
+    Busy,
+    Nowhere,
+}
+
+/// A host that is kept, with its engine.
+#[repr(C)]
+pub struct Pinned {
+    pub host: *mut RRDHOST,
+    pub engine: *const Engine,
+}
+
+/// A message to Cloud, by its name in Protocol Buffers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Outgoing {
+    /// `AlarmLogEntry`.
+    Event,
+    /// `AlarmSnapshot`.
+    Snapshot,
+    /// `ProvideAlarmConfiguration`.
+    Definition,
+}
+
+/// What became of a message to Cloud.
+#[expect(dead_code, reason = "C makes the values")]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum Delivery {
+    Taken,
+    /// Not now: there is no connection, or no space.
+    Refused,
+    /// It is too big for the server.
+    Never,
+}
+
+/// What `aclk-state` says about the alerts of a node.
+#[repr(C)]
+#[derive(Default)]
+pub struct CloudState {
+    /// Cloud wants to hear of them.
+    pub is_streaming: bool,
+    /// How often it compared the sum of their versions.
+    pub checks: u32,
+    pub events: u32,
+    pub snapshots: u32,
 }
 
 /// All that others see of an alert, but its texts.
@@ -524,12 +575,23 @@ pub struct Sender {
 /// Takes a sender. `context` is what the caller of the function gave with it.
 pub type SenderVisitor = unsafe extern "C" fn(context: *mut c_void, sender: *const Sender);
 
-/// A node as Cloud knows it. The texts are valid for the call of the visitor.
+/// What the messages to Cloud say of a node. The texts are valid for the call of the visitor.
 #[repr(C)]
 pub struct CloudNode {
-    /// The id that it has there.
+    /// Cloud knows it.
+    pub is_in_cloud: bool,
+    /// Its contexts are still being read from the database.
+    pub is_loading: bool,
+    pub is_archived: bool,
+    /// The id that it has there, empty without one. The Agent keeps it in two places, and its events have the other one.
     pub id: Bytes,
+    pub id_of_events: Bytes,
+    /// Of the Agent, empty without one.
+    pub claim: Bytes,
     pub name: Bytes,
+    /// Its short name, and the seconds from UTC.
+    pub timezone: Bytes,
+    pub utc_offset: i32,
 }
 
 /// Takes a node. `context` is what the caller of the function gave with it.
@@ -726,6 +788,9 @@ unsafe extern "C" {
     /// Visits all hosts, until the health thread has to end. Looks after the scripts after each one.
     pub fn nd_health_round(visit: HostVisitor, context: *mut c_void);
 
+    /// Visits all hosts, also while the Agent ends.
+    pub fn nd_health_every_node(visit: HostVisitor, context: *mut c_void);
+
     /// Visits the hosts for which `netdata_health_is_in_use` is true.
     pub fn nd_health_hosts_in_use(visit: HostVisitor, context: *mut c_void);
 
@@ -738,24 +803,21 @@ unsafe extern "C" {
     /// Whether the host is collected now, and may have alerts.
     pub fn nd_health_is_online(host: *mut RRDHOST) -> bool;
 
-    /// The host is not evaluated now: passes on to Cloud what is due of the alerts of `alerts.d`, which go on.
-    pub fn nd_health_tell_cloud_of_rules(host: *mut RRDHOST);
+    /// Calls the visitor once. Without a host it is the Agent itself.
+    pub fn nd_health_cloud_node(host: *mut RRDHOST, visit: CloudNodeVisitor, context: *mut c_void);
 
-    /// All events of the host are in the database. Marks it as ready for the snapshot that Cloud has asked for, or else passes
-    /// on the events that are due.
-    pub fn nd_health_tell_cloud_of_events(host: *mut RRDHOST);
+    /// Whether Cloud knows the host.
+    pub fn nd_health_is_in_cloud(host: *mut RRDHOST) -> bool;
 
-    /// Whether a snapshot is about to be made: until then the alerts stand still.
-    pub fn nd_health_waits_for_snapshot(host: *mut RRDHOST) -> bool;
+    /// Whether Cloud can take messages about alerts.
+    pub fn nd_health_is_cloud_online() -> bool;
 
-    /// Visits the Agent itself as Cloud knows it, once, or not at all if Cloud does not know it.
-    pub fn nd_health_cloud_agent(visit: CloudNodeVisitor, context: *mut c_void);
+    /// Copies a message and sends it.
+    pub fn nd_health_send_to_cloud(what: Outgoing, message: Bytes) -> Delivery;
 
-    /// Copies a `ProvideAlarmConfiguration` and sends it. It is lost without a connection, and the log says so.
-    pub fn nd_health_send_to_cloud(message: Bytes);
-
-    /// Copies a `SendAlarmConfiguration` and gives it to `netdata_health_cloud_asks` on another thread, as if Cloud had sent it.
-    pub fn nd_health_ask_later(message: Bytes);
+    /// Copies a message and gives it to `netdata_health_cloud_asks` on another thread within some seconds, as if Cloud had sent it. The
+    /// name ends with a NUL and is never freed.
+    pub fn nd_health_ask_later(name: *const c_char, message: Bytes);
 
     /// Visits the names of the options of a lookup, once.
     pub fn nd_health_lookup_options(options: i32, visit: TextVisitor, context: *mut c_void);
@@ -770,6 +832,9 @@ unsafe extern "C" {
     /// Write to the trace of a test that a round begins, that the log of a host was read, and that a chart gets its alerts.
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_trace_pass(now: i64, has_slept: bool);
+    /// Gives other threads the time to do something, in a test with threads.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_trace_pause();
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_trace_loaded(host: *mut RRDHOST);
     #[cfg(feature = "agent-tests")]
@@ -865,23 +930,28 @@ unsafe extern "C" {
     /// Runs a statement on the database of the Agent, and gives each row of the answer to the visitor. Returns false if it did
     /// not work, and writes to the Agent's log why, unless the database is closed already. The health thread prepares a
     /// statement with a number above 0 once: the number always stands for the same text.
+    ///
+    /// `place` can be null. Else the number is 0, and the prepared statement stays there for the next call with the same text, on
+    /// the same thread. There is null before the first one. In the end the caller gives it to `nd_health_end_sql`.
     pub fn nd_health_sql(
         statement: Bytes,
         number: usize,
+        place: *mut *mut c_void,
         values: *const Cell,
         count: usize,
         visit: RowVisitor,
         context: *mut c_void,
     ) -> bool;
 
+    /// Frees what `nd_health_sql` left at a place. It can be null.
+    pub fn nd_health_end_sql(prepared: *mut c_void);
+
     pub fn nd_health_saves() -> Saves;
 
-    /// Keeps the host with this id until `nd_health_unpin`. Null if there is none, or it is being removed.
-    pub fn nd_health_pin(node: *const [u8; 16]) -> *mut RRDHOST;
+    /// Keeps the host with this id until `nd_health_unpin`, on the same thread, and writes it to `pinned`.
+    #[expect(improper_ctypes, reason = "C only passes it on")]
+    pub fn nd_health_pin(id: *const [u8; 16], whose: IdOf, pinned: *mut Pinned) -> Pin;
     pub fn nd_health_unpin(host: *mut RRDHOST);
-
-    /// Cloud hears of the event later, if the alert has not changed again meanwhile.
-    pub fn nd_health_queue_for_cloud(host: *mut RRDHOST, event: *const Queued);
 
     /// What the messages about a host say of it and of the Agent. Without a host it is the Agent itself.
     pub fn nd_health_sender(host: *mut RRDHOST, visit: SenderVisitor, context: *mut c_void);
@@ -989,15 +1059,44 @@ pub extern "C" fn netdata_health_unload() {
     configuration::unload();
 }
 
-/// Does what a `SendAlarmConfiguration` asks for. Returns false if it cannot be read. The caller holds no lock and may wait for the
-/// database.
+/// Sends what is new about the alerts of all nodes to Cloud, which is online. One thread at a time calls this, each second. It holds
+/// no lock and may wait for the database.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_tell_cloud() {
+    cloud::tell_all();
+}
+
+/// Does what a message of Cloud about alerts asks for. Returns false if it cannot be read. The name is the one that it has in Protocol
+/// Buffers, and ends with a NUL. The caller holds no lock and may wait for the database.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_cloud_asks(message: Bytes) -> bool {
+pub unsafe extern "C" fn netdata_health_cloud_asks(name: *const c_char, message: Bytes) -> bool {
     // SAFETY: the caller follows the rules above.
-    cloud::take(unsafe { message.get() })
+    unsafe { cloud::take(CStr::from_ptr(name), message.get()) }
+}
+
+/// `engine` is null for a host of a test.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_cloud_state(engine: *const Engine) -> CloudState {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.map_or_else(CloudState::default, |engine| engine.host.cloud.shown())
+}
+
+/// The sum of the versions of the alerts that Cloud has of a host, from the database. `engine` is null for a host of a test.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_cloud_version(engine: *const Engine) -> u64 {
+    // SAFETY: the caller follows the rules above.
+    let engine = unsafe { engine.as_ref() };
+    engine.map_or(0, |engine| cloud::version(&engine.host))
 }
 
 /// Does what the configuration page asks for. `alert` is empty for the place where people add alerts: then `added` is the name

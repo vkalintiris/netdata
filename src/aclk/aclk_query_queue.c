@@ -78,19 +78,11 @@ void aclk_query_free(aclk_query_t *query)
         case HTTP_API_V2:
             freez(query->data.http_api_v2.payload);
             break;
-        case ALERT_START_STREAMING:
-            freez(query->data.node_id);
-            break;
-        case ALERT_CHECKPOINT:
-            freez(query->data.node_id);
-            freez(query->claim_id);
-            break;
         case CREATE_NODE_INSTANCE:
             freez(query->data.node_id);
             freez(query->machine_guid);
             break;
         case ALERT_MESSAGE:
-        case ALARM_SNAPSHOT:
         case REGISTER_NODE:
         case NODE_STATE_UPDATE:
         case UPDATE_NODE_INFO:
@@ -125,4 +117,14 @@ void aclk_query_free(aclk_query_t *query)
     if (query->sync_completion)
         aclk_sync_completion_signal(query->sync_completion);
     return_query(query);
+}
+
+void aclk_add_alert_message(const char *name, const void *message, size_t size)
+{
+    aclk_query_t *query = aclk_query_new(ALERT_MESSAGE);
+    query->data.bin_payload.payload = mallocz(size + 1); // Cloud may send an empty one
+    memcpy(query->data.bin_payload.payload, message, size);
+    query->data.bin_payload.size = size;
+    query->data.bin_payload.msg_name = name;
+    aclk_add_job(query);
 }

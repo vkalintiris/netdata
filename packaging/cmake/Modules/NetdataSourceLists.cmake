@@ -325,6 +325,9 @@ set(HEALTH_PLUGIN_FILES
         src/health/health.h
         src/health/health-configuration.c
         src/health/health-configuration.h
+        src/health/health-cloud.c
+        src/health/health-cloud-unittest.c
+        src/health/health-cloud-unittest.h
         src/health/health-config-unittest.c
         src/health/health-config-unittest.h
         src/health/health-trace.c
@@ -449,8 +452,6 @@ set(RRD_PLUGIN_FILES
         src/database/sqlite/sqlite_health.h
         src/database/sqlite/sqlite_aclk_node.c
         src/database/sqlite/sqlite_aclk_node.h
-        src/database/sqlite/sqlite_aclk_alert.c
-        src/database/sqlite/sqlite_aclk_alert.h
         src/web/api/queries/KolmogorovSmirnovDist.c
         src/web/api/queries/KolmogorovSmirnovDist.h
         src/database/rrd-database-mode.h
@@ -890,8 +891,6 @@ set(ACLK_FILES
         src/aclk/aclk_tx_msgs.h
         src/aclk/aclk_rx_msgs.c
         src/aclk/aclk_rx_msgs.h
-        src/aclk/aclk_alarm_api.c
-        src/aclk/aclk_alarm_api.h
         src/aclk/aclk_contexts_api.c
         src/aclk/aclk_contexts_api.h
         src/aclk/schema-wrappers/connection.cc
@@ -900,8 +899,6 @@ set(ACLK_FILES
         src/aclk/schema-wrappers/node_connection.h
         src/aclk/schema-wrappers/node_creation.cc
         src/aclk/schema-wrappers/node_creation.h
-        src/aclk/schema-wrappers/alarm_stream.cc
-        src/aclk/schema-wrappers/alarm_stream.h
         src/aclk/schema-wrappers/node_info.cc
         src/aclk/schema-wrappers/node_info.h
         src/aclk/schema-wrappers/node_manifest.cc

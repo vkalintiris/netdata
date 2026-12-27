@@ -38,6 +38,8 @@ void metadata_scan_for_scenario(void);
 // Takes the place of the connection to Cloud. Frees the message, and says as the connection whether it was taken.
 int health_trace_to_cloud(const char *name, char *message, size_t size);
 bool health_trace_is_cloud_online(void);
+// Keeps a message that the engine wants to get again. False if it can have it at once.
+bool health_trace_ask_later(const char *name, netdata_health_bytes_t message);
 
 // where another thread may come between two steps of this one: in a scenario with threads it gets the time to do so
 void health_trace_pause(void);

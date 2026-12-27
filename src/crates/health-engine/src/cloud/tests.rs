@@ -40,12 +40,8 @@ fn messages_have_the_bytes_of_cpp() {
 
 #[test]
 fn requests_are_read_as_in_cpp() {
-    for kind in [
-        Kind::StartAlarmStreaming,
-        Kind::SendAlarmCheckpoint,
-        Kind::SendAlarmSnapshot,
-        Kind::SendAlarmConfiguration,
-    ] {
+    for kind in Kind::ALL {
+        assert_eq!(Kind::named(kind.name()), Some(kind));
         let stored = stored(&format!("{kind:?}"));
         assert!(stored.len() > 15, "{kind:?}");
         for line in stored {
@@ -105,4 +101,46 @@ fn ids_are_read_as_the_agent_does() {
     ] {
         assert_eq!(read_id(text), None, "{text}");
     }
+}
+
+#[test]
+fn statuses_of_the_database_are_those_of_cloud() {
+    let statuses = (-3..6).map(Status::of);
+    let expected = [
+        Status::Unknown,
+        Status::Removed,
+        Status::NotANumber,
+        Status::Unknown,
+        Status::Clear,
+        Status::Unknown,
+        Status::Warning,
+        Status::Critical,
+        Status::Unknown,
+    ];
+    assert!(statuses.eq(expected));
+}
+
+#[test]
+fn a_change_that_another_one_may_follow_waits() {
+    // from -3 to 5 both ways, as the C function of the Agent gave them
+    let expected = [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 600, 10, 0, 0, 0, 0],
+        [0, 600, 600, 600, 10, 0, 0, 0, 0],
+        [0, 600, 600, 600, 10, 0, 0, 0, 0],
+        [0, 600, 600, 600, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 10, 600, 600, 10, 0, 0, 0, 0],
+        [0, 10, 600, 600, 10, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    for (from, row) in (-3..6).zip(expected) {
+        assert!((-3..6).map(|to| delay(from, to)).eq(row), "from {from}");
+    }
+}
+
+#[test]
+fn values_are_numbers_that_cloud_can_store() {
+    let values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.5];
+    assert_eq!(values.map(sendable), [0.0, f64::MAX, f64::MIN, -1.5]);
 }

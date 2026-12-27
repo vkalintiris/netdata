@@ -3,10 +3,6 @@
 #ifndef NETDATA_SQLITE_ACLK_H
 #define NETDATA_SQLITE_ACLK_H
 
-// numeric first: the drain loops buffer one batch of consumed rows on the stack, and the SQL needs the
-// same value as a string literal
-#define ACLK_MAX_ALERT_UPDATES_N  50
-#define ACLK_MAX_ALERT_UPDATES    TOSTRING(ACLK_MAX_ALERT_UPDATES_N)
 #define ACLK_SYNC_QUERY_SIZE 512
 
 static inline int uuid_parse_fix(char *in, nd_uuid_t uuid)
@@ -36,12 +32,6 @@ enum aclk_database_opcode {
     ACLK_MAX_ENUMERATIONS_DEFINED
 };
 
-enum aclk_alert_snapshot_state {
-    ACLK_ALERT_SNAPSHOT_IDLE = 0,
-    ACLK_ALERT_SNAPSHOT_PENDING,
-    ACLK_ALERT_SNAPSHOT_READY,
-};
-
 typedef time_t aclk_send_timestamp_t __attribute__((aligned(8)));
 
 typedef struct aclk_sync_cfg_t {
@@ -59,11 +49,6 @@ typedef struct aclk_sync_cfg_t {
     uint64_t pending_ctx_version_hash;
     time_t pending_ctx_saved_monotonic_s;
 
-    int8_t send_snapshot; // atomic: shared by health, query, and alert-push workers
-    bool stream_alerts;   // atomic: published by query worker and read by alert-push/status threads
-    int alert_count;
-    int snapshot_count;
-    int checkpoint_count;
     aclk_send_timestamp_t node_info_send_time;     // atomic: event loop to alert-push worker
     aclk_send_timestamp_t node_collectors_send;    // atomic: node-info builders to alert-push worker
     aclk_send_timestamp_t node_manifest_send_time; // atomic: armed by collector/streaming/pluginsd
@@ -172,68 +157,6 @@ static inline bool aclk_send_timestamp_claim(aclk_send_timestamp_t *send_time, t
     // one after the claim remains pending instead of being cleared.
     return __atomic_compare_exchange_n(
         send_time, &expected, 0, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
-}
-
-static inline enum aclk_alert_snapshot_state aclk_alert_snapshot_state_get(aclk_sync_cfg_t *aclk_host_config)
-{
-    return (enum aclk_alert_snapshot_state)__atomic_load_n(&aclk_host_config->send_snapshot, __ATOMIC_ACQUIRE);
-}
-
-static inline void aclk_alert_snapshot_request(aclk_sync_cfg_t *aclk_host_config)
-{
-    // A request arriving while READY is covered by the full snapshot already scheduled from the frozen health state.
-    int8_t expected = ACLK_ALERT_SNAPSHOT_IDLE;
-    (void)__atomic_compare_exchange_n(
-        &aclk_host_config->send_snapshot,
-        &expected,
-        ACLK_ALERT_SNAPSHOT_PENDING,
-        false,
-        __ATOMIC_RELAXED,
-        __ATOMIC_RELAXED);
-}
-
-static inline bool aclk_alert_snapshot_mark_ready(aclk_sync_cfg_t *aclk_host_config)
-{
-    int8_t expected = __atomic_load_n(&aclk_host_config->send_snapshot, __ATOMIC_RELAXED);
-    if (expected != ACLK_ALERT_SNAPSHOT_PENDING)
-        return false;
-
-    return __atomic_compare_exchange_n(
-        &aclk_host_config->send_snapshot,
-        &expected,
-        ACLK_ALERT_SNAPSHOT_READY,
-        false,
-        __ATOMIC_RELEASE,
-        __ATOMIC_RELAXED);
-}
-
-// The snapshot could not be made. The alerts of the node are evaluated before the next attempt: nobody would hear of them
-// for as long as the tables cannot be written.
-static inline void aclk_alert_snapshot_postpone(aclk_sync_cfg_t *aclk_host_config)
-{
-    int8_t expected = ACLK_ALERT_SNAPSHOT_READY;
-    (void)__atomic_compare_exchange_n(
-        &aclk_host_config->send_snapshot,
-        &expected,
-        ACLK_ALERT_SNAPSHOT_PENDING,
-        false,
-        __ATOMIC_RELEASE,
-        __ATOMIC_RELAXED);
-}
-
-static inline void aclk_alert_snapshot_complete(aclk_sync_cfg_t *aclk_host_config)
-{
-    __atomic_store_n(&aclk_host_config->send_snapshot, ACLK_ALERT_SNAPSHOT_IDLE, __ATOMIC_RELEASE);
-}
-
-static inline bool aclk_alert_streaming_enabled(aclk_sync_cfg_t *aclk_host_config)
-{
-    return __atomic_load_n(&aclk_host_config->stream_alerts, __ATOMIC_ACQUIRE);
-}
-
-static inline void aclk_alert_streaming_set(aclk_sync_cfg_t *aclk_host_config, bool enabled)
-{
-    __atomic_store_n(&aclk_host_config->stream_alerts, enabled, __ATOMIC_RELEASE);
 }
 
 void create_aclk_config(RRDHOST *host, nd_uuid_t *host_uuid, nd_uuid_t *node_id);

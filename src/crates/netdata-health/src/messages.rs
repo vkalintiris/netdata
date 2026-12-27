@@ -11,7 +11,7 @@ use netdata_health_engine::log::{Entry, State, flags};
 use netdata_health_engine::message::{Command, edit_command};
 use uuid::Uuid;
 
-use crate::entry::{self, lock};
+use crate::entry::{self, Pinned, lock};
 use crate::interface as c;
 use crate::log::NodeLog;
 use crate::scripts::{self, Progress, STOPPED, Script};
@@ -75,15 +75,15 @@ impl Sender {
 
     /// Of the node with this id, or of the Agent itself when the node is not known any more.
     pub fn of_node(id: &Uuid) -> Option<Self> {
-        // SAFETY: the host is valid until it is unpinned.
-        unsafe {
-            let host = c::nd_health_pin(id.as_bytes());
-            let sender = Self::of(host);
-            if !host.is_null() {
-                c::nd_health_unpin(host);
-            }
-            sender
-        }
+        let host = entry::pin(id.as_bytes());
+        let host = host.as_ref().map(|host| host.node().host());
+        // SAFETY: the host is valid until it is dropped.
+        unsafe { Self::of(host.unwrap_or(std::ptr::null_mut())) }
+    }
+
+    pub(crate) fn of_host(node: Pinned<'_>) -> Option<Self> {
+        // SAFETY: the host is valid.
+        unsafe { Self::of(node.host()) }
     }
 }
 
@@ -275,13 +275,8 @@ impl Letter {
     }
 
     fn save(&self) {
-        // SAFETY: the host is valid until it is unpinned.
-        unsafe {
-            let host = c::nd_health_pin(&self.log.node);
-            if !host.is_null() {
-                self.log.save(host, &self.entry);
-                c::nd_health_unpin(host);
-            }
+        if let Some(host) = entry::pin(&self.log.node) {
+            self.log.save(Some(host.node()), &self.entry);
         }
     }
 

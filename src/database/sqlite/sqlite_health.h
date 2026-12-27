@@ -6,16 +6,9 @@
 #include "database/rrd.h"
 #include "sqlite3.h"
 
-#define ALERT_TRANSITION_DELAY_LONG  (600)
-#define ALERT_TRANSITION_DELAY_SHORT (10)
-#define ALERT_TRANSITION_DELAY_NONE  (0)
-
 struct sql_alert_transition_data;
 struct sql_alert_config_data;
 struct netdata_health_definition_t;
-// Cloud hears of the transition later, when the alert has not changed again meanwhile.
-void insert_alert_queue(RRDHOST *host, uint64_t health_log_id, int64_t unique_id, uint32_t alarm_id, nd_uuid_t *transition_id,
-                        RRDCALC_STATUS old_status, RRDCALC_STATUS new_status, time_t trigger_time);
 void sql_alert_store_config(const struct netdata_health_definition_t *d);
 void sql_health_alarm_log2json(RRDHOST *host, BUFFER *wb, time_t after, const char *chart);
 int health_migrate_old_health_log_table(char *table);

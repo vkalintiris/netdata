@@ -2,7 +2,6 @@
 
 #include "aclk_rx_msgs.h"
 
-#include "aclk_alarm_api.h"
 #include "aclk_query_queue.h"
 #include "aclk.h"
 #include "aclk_capas.h"
@@ -249,61 +248,31 @@ static int obsolete_msg(const char *msg __maybe_unused, size_t msg_len __maybe_u
     return 0;
 }
 
+// The worker reads it, and says so if it cannot. The name is never freed.
+static int alert_msg(const char *name, const char *msg, size_t msg_len)
+{
+    aclk_add_alert_message(name, msg, msg_len);
+    return 0;
+}
+
 int start_alarm_streaming(const char *msg, size_t msg_len)
 {
-    struct start_alarm_streaming res = parse_start_alarm_streaming(msg, msg_len);
-    if (!res.node_id) {
-        netdata_log_error("Error parsing StartAlarmStreaming");
-        return 1;
-    }
-    aclk_query_t *query = aclk_query_new(ALERT_START_STREAMING);
-    query->data.node_id = res.node_id;      // Will be freed on query free
-    query->version = res.version;
-    aclk_add_job(query);
-    return 0;
+    return alert_msg("StartAlarmStreaming", msg, msg_len);
 }
 
 int send_alarm_checkpoint(const char *msg, size_t msg_len)
 {
-    struct send_alarm_checkpoint sac = parse_send_alarm_checkpoint(msg, msg_len);
-    if (!sac.node_id || !sac.claim_id) {
-        netdata_log_error("Error parsing SendAlarmCheckpoint");
-        freez(sac.node_id);
-        freez(sac.claim_id);
-        return 1;
-    }
-    aclk_query_t *query = aclk_query_new(ALERT_CHECKPOINT);
-    query->data.node_id = sac.node_id;  // Will be freed on query free
-    query->claim_id = sac.claim_id;
-    query->version = sac.version;
-    aclk_add_job(query);
-    return 0;
+    return alert_msg("SendAlarmCheckpoint", msg, msg_len);
 }
 
 int send_alarm_configuration(const char *msg, size_t msg_len)
 {
-    // the worker reads it, and says so if it cannot
-    aclk_add_alert_message(msg, msg_len);
-    return 0;
+    return alert_msg("SendAlarmConfiguration", msg, msg_len);
 }
 
 int send_alarm_snapshot(const char *msg, size_t msg_len)
 {
-    struct send_alarm_snapshot *sas = parse_send_alarm_snapshot(msg, msg_len);
-    if (!sas || !sas->node_id || !sas->claim_id || !sas->snapshot_uuid) {
-        netdata_log_error("Error parsing SendAlarmSnapshot");
-        destroy_send_alarm_snapshot(sas);
-        return 1;
-    }
-    aclk_query_t *query = aclk_query_new(ALERT_CHECKPOINT);
-    query->data.node_id = sas->node_id;     // Will be freed on query free
-    query->claim_id = sas->claim_id;        // Will be freed on query free
-    sas->node_id = NULL;
-    sas->claim_id = NULL;
-    query->version = 0; // force snapshot
-    aclk_add_job(query);
-    destroy_send_alarm_snapshot(sas);
-    return 0;
+    return alert_msg("SendAlarmSnapshot", msg, msg_len);
 }
 
 int handle_disconnect_req(const char *msg, size_t msg_len)

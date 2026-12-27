@@ -71,6 +71,12 @@ pub(crate) fn of(counts: bool) -> &'static Settings {
     if counts { get() } else { &NONE }
 }
 
+/// For the alerts of a host that name none.
+pub(crate) fn script_of(counts: bool) -> &'static [u8] {
+    // SAFETY: nobody changes or frees the texts of `of`.
+    unsafe { of(counts).script.get() }
+}
+
 fn text_in(field: fn(&Settings) -> Bytes) -> &'static [u8] {
     // SAFETY: nobody changes or frees the texts of `get`.
     unsafe { field(get()).get() }

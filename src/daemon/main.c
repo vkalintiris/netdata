@@ -5,6 +5,7 @@
 #include "daemon-shutdown-watcher.h"
 #include "status-file.h"
 #include "static_threads.h"
+#include "health/health-cloud-unittest.h"
 #include "health/health-trace.h"
 #include "web/api/queries/backfill.h"
 #include "web/mcp/mcp.h"
@@ -679,7 +680,7 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "alertqueuetest") == 0) {
                             unittest_running = true;
-                            return alert_queue_unittest();
+                            return health_cloud_unittest();
                         }
                         else if(strcmp(optarg, "queryscopetest") == 0) {
                             unittest_running = true;
