@@ -7,6 +7,8 @@
 #include "web/api/queries/tg-expression.h"
 #include "database/sqlite/sqlite_health.h"
 
+#ifdef ENABLE_UNITTESTS
+
 // A condition the parser cannot read must leave the DEFAULT behind, never
 // the part of itself it managed to read. All public callers reject it, and
 // keeping a half-read `>=gap junk` would still be unsafe for an internal
@@ -585,3 +587,5 @@ int health_config_unittest(void) {
 
     return failed;
 }
+
+#endif // ENABLE_UNITTESTS
