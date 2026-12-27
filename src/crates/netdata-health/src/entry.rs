@@ -296,7 +296,7 @@ impl Host {
                 if !Arc::ptr_eq(&set, &lock(&RULES)) {
                     return false;
                 }
-                if self.is_open() {
+                if self.is_open() && self.life.is_on() {
                     agent.set_next(config, found);
                     engine.attach(id, &shared, &mut agent);
                 }

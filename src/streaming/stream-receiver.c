@@ -1508,8 +1508,11 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
                 stream_sender_signal_to_stop_and_wait(host, reason, false);
                 rrdcontext_host_child_disconnected(host);
 
-                if (rpt->config.health.enabled)
+                if (rpt->config.health.enabled) {
+                    // before its alerts end: from now on nobody can give it new ones, for example when a user edits a rule
+                    netdata_health_switch_host(host->health_engine, false);
                     health_rust_disconnected(host);
+                }
 
                 stream_parents_host_reset(host, reason);
 

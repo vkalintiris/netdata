@@ -17,7 +17,7 @@ pub(crate) fn begin_round() {
 
 #[derive(Default)]
 pub(crate) struct Life {
-    /// The host may have alerts.
+    /// The host may have alerts. Who sets it to false deletes them after that, so who attaches one asks under the lock of the engine.
     is_on: AtomicBool,
     /// The settings of the Agent count for it. The log is read next.
     has_settings: AtomicBool,

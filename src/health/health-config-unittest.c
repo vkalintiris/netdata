@@ -581,8 +581,15 @@ static int test_chart_deleted_during_evaluation(int *passed) {
 
     RRDSET *st = rrdset_create_localhost(type, id, NULL, "family", "unittest.deleted_chart", "title",
                                          "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    // an edit of a rule can come while the node goes offline
+    netdata_health_switch_host(localhost->health_engine, false);
     netdata_health_test_attach(localhost->health_engine, localhost, st);
     netdata_health_chart_counts_t counts = health_chart_counts(st);
+    bool had_none_while_off = !counts.other;
+
+    netdata_health_switch_host(localhost->health_engine, true);
+    netdata_health_test_attach(localhost->health_engine, localhost, st);
+    counts = health_chart_counts(st);
     bool had_alert = counts.other == 1;
 
     netdata_health_test_with_engine(localhost->health_engine, localhost, sweep_chart, st);
@@ -597,11 +604,11 @@ static int test_chart_deleted_during_evaluation(int *passed) {
                     dictionary_referenced_items(localhost->rrdset_root_index) == used;
 
     int failed = 0;
-    if(had_alert && is_deleted && !has_alert && is_freed)
+    if(had_none_while_off && had_alert && is_deleted && !has_alert && is_freed)
         (*passed)++;
     else {
-        fprintf(stderr, "FAILED [deleted chart]: had alert %d, deleted %d, still has alert %d, freed %d\n",
-                had_alert, is_deleted, has_alert, is_freed);
+        fprintf(stderr, "FAILED [deleted chart]: none while off %d, had alert %d, deleted %d, still has alert %d, freed %d\n",
+                had_none_while_off, had_alert, is_deleted, has_alert, is_freed);
         failed++;
     }
 
@@ -632,6 +639,9 @@ int health_config_unittest(void) {
     failed += test_expression_mixed_count_previous(&passed);
 
 #ifdef NETDATA_RUST_AGENT_TESTS
+    // the other unit tests want no alerts
+    netdata_health_switch_host(localhost->health_engine, true);
+
     failed += test_alarms_json_escapes_alert_text(&passed);
     failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
     failed += test_chart_deleted_during_evaluation(&passed);
@@ -642,6 +652,8 @@ int health_config_unittest(void) {
         fprintf(stderr, "FAILED [freeing]: a chart was freed while somebody used it, given out after that, or its memory was kept\n");
         failed++;
     }
+
+    netdata_health_switch_host(localhost->health_engine, false);
 #endif
 
     // counted BEFORE the summary, or a failure here
