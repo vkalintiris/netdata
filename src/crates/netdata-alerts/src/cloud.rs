@@ -10,7 +10,6 @@
 use crate::{
     db::{Db, Mode, Value},
     definition::text_of,
-    entry::for_c,
     interface::{self as c, DbResult},
     log::no_tag,
     nodes::Nodes,
@@ -22,10 +21,7 @@ use crate::{
 };
 use netdata_alert_rules::{query::Labels, settings::Level};
 use netdata_health::cloud as health;
-use std::{
-    collections::{HashMap, HashSet},
-    ffi::c_void,
-};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// How long the rest of an end waits before the queues are looked at again.
@@ -142,24 +138,6 @@ fn seconds(ms: i64) -> i64 {
     ms.div_euclid(1000)
 }
 
-/// What C writes with `write`.
-fn text_of_c(write: impl FnOnce(c::TextVisitor, *mut c_void)) -> String {
-    unsafe extern "C" fn take(context: *mut c_void, text: c::Bytes) {
-        // SAFETY: the context is `answer` below, and the text is valid for the call.
-        unsafe { *context.cast::<String>() = text.text() }
-    }
-    let mut answer = String::new();
-    write(take, (&raw mut answer).cast());
-    answer
-}
-
-pub(crate) fn info_of_transition(transition: &Transition) -> String {
-    // SAFETY: the texts are valid for the call, and `text_of_c` fits its context.
-    text_of_c(|write, context| unsafe {
-        c::nd_alerts_info_of_transition(&for_c(transition), write, context);
-    })
-}
-
 fn info_of_alert(one: &One) -> String {
     String::from_utf8_lossy(&readers::info(one)).into()
 }
@@ -176,7 +154,7 @@ fn entry_of(transition: &Transition, status: Status) -> Entry {
         value: transition.shown_value().unwrap_or(f64::NAN),
         old_value: transition.old_value.unwrap_or(f64::NAN),
         summary: text_of(&message.annotations, "summary").into(),
-        info: info_of_transition(transition),
+        info: transition.info(),
         no_data_s: 0,
     }
 }

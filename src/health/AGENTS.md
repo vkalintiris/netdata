@@ -9,6 +9,7 @@ Rust has:
 - the silencers, and the commands that change them;
 - the log of the alerts, in memory and in the database, and what each rule said. An event without the definition of its rule
   is not shown: definitions MUST be stored first;
+- the lines about events in the Agent's log ([told.rs](../crates/netdata-health/src/told.rs)), of both kinds of alerts;
 - the loop over all nodes, the settings of `netdata.conf`, and when a node has alerts;
 - the messages: the command that runs the notification script, and the wait for its end;
 - everything that tells Netdata Cloud about the alerts of both kinds: the messages

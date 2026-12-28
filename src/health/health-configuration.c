@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The C side of the configuration of the alerts, which is in Rust: the settings of netdata.conf, the configuration page
-// (DynCfg), and the log. The contract of each function that Rust calls (nd_health_*) is in
+// (DynCfg). The contract of each function that Rust calls (nd_health_*) is in
 // src/crates/netdata-health/src/interface.rs.
 
 #include "health.h"
@@ -15,18 +15,6 @@
 // free with freez()
 static char *text_of(netdata_health_bytes_t text) {
     return text.len ? strndupz((const char *)text.data, text.len) : strdupz("");
-}
-
-void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t severity, netdata_health_bytes_t text) {
-    static const ND_LOG_FIELD_PRIORITY priorities[] = {
-        [NETDATA_HEALTH_SEVERITY_DEBUG] = NDLP_DEBUG,
-        [NETDATA_HEALTH_SEVERITY_INFO] = NDLP_INFO,
-        [NETDATA_HEALTH_SEVERITY_NOTICE] = NDLP_NOTICE,
-        [NETDATA_HEALTH_SEVERITY_WARNING] = NDLP_WARNING,
-        [NETDATA_HEALTH_SEVERITY_ERROR] = NDLP_ERR,
-    };
-    nd_log(journal == NETDATA_HEALTH_JOURNAL_ACCESS ? NDLS_ACCESS : NDLS_DAEMON, priorities[severity],
-           "%.*s", (int)text.len, (const char *)text.data);
 }
 
 // ----------------------------------------------------------------------------

@@ -63,7 +63,7 @@ void health_trace_message(const netdata_health_message_t *message);
 #ifdef ENABLE_PROMQL
 void health_trace_rule_problem(const char *text);
 void health_trace_rule_message(netdata_alerts_bytes_t command);
-void health_trace_rule_transition(const netdata_alerts_transition_t *t, const char *because);
+void health_trace_rule_transition(const netdata_alerts_transition_t *t, netdata_alerts_bytes_t because);
 #endif
 #else
 #define HEALTH_TRACE(call) do { } while(0)

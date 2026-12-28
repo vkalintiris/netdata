@@ -171,13 +171,17 @@ impl Line {
         let _ = write!(self.0, " '{number}'");
     }
 
-    /// As C prints it, without decimals.
     fn value(&mut self, value: f64) {
-        match (value.is_nan(), value.is_sign_negative()) {
-            (true, true) => self.number("-nan"),
-            (true, false) => self.number("nan"),
-            _ => self.number(format_args!("{value:.0}")),
-        }
+        self.number(as_c_prints(value, 0));
+    }
+}
+
+/// The text of `%.*f`.
+pub fn as_c_prints(value: f64, decimals: usize) -> String {
+    match (value.is_nan(), value.is_sign_negative()) {
+        (true, true) => "-nan".into(),
+        (true, false) => "nan".into(),
+        _ => format!("{value:.decimals$}"),
     }
 }
 

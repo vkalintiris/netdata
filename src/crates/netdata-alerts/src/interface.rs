@@ -108,6 +108,7 @@ pub struct Chart {
     pub last_ms: i64,
 }
 
+#[cfg(feature = "agent-tests")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub enum Level {
@@ -116,22 +117,8 @@ pub enum Level {
     Critical,
 }
 
-/// Why the level of an alert changed.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Reason {
-    /// The value, or for how long it was so.
-    Value,
-    NoData,
-    /// The rule or an override is another one now, or is gone.
-    RuleChanged,
-    /// The rule has more alerts than its group allows.
-    Limit,
-    /// What it watched was taken away.
-    Removed,
-}
-
-/// What an alert is about, as it is shown.
+/// What an alert is about, for the trace of a test.
+#[cfg(feature = "agent-tests")]
 #[repr(C)]
 pub struct About {
     pub name: Bytes,
@@ -153,6 +140,7 @@ pub struct About {
 }
 
 /// The level of an alert changed.
+#[cfg(feature = "agent-tests")]
 #[repr(C)]
 pub struct Transition {
     pub about: About,
@@ -164,7 +152,6 @@ pub struct Transition {
     pub time_ms: i64,
     pub from: Level,
     pub to: Level,
-    pub reason: Reason,
     /// NaN when there is none.
     pub value: f64,
     /// The one at the change before, or NaN.
@@ -292,13 +279,15 @@ unsafe extern "C" {
     /// Something in the rules is wrong; a line for the log.
     pub fn nd_alerts_problem(text: Bytes);
 
-    pub fn nd_alerts_changed(transition: *const Transition);
-
-    /// Whether people do not want to hear of it now.
-    pub fn nd_alerts_is_silenced(transition: *const Transition) -> bool;
+    /// Whether people do not want to hear of an alert of a node now. `chart` and `context` say what it is about.
+    pub fn nd_alerts_is_silenced(node: Bytes, name: Bytes, chart: Bytes, context: Bytes) -> bool;
 
     /// A line for the log that nobody has to act on in the rules.
     pub fn nd_alerts_log_error(text: Bytes);
+
+    /// Writes a change to the trace of a test. `because` says why, unless that is the value.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_alerts_trace_transition(transition: *const Transition, because: Bytes);
 
     /// Writes the command of a message to the trace of a test.
     #[cfg_attr(
@@ -333,13 +322,6 @@ unsafe extern "C" {
 
     /// Gives the file another name, so that the next open makes a new one.
     pub fn nd_alerts_db_set_aside();
-
-    /// The info of a transition as Cloud and the dashboard show it: with the reason, when that is not the value.
-    pub fn nd_alerts_info_of_transition(
-        transition: *const Transition,
-        write: TextVisitor,
-        context: *mut c_void,
-    );
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the

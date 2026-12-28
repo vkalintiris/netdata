@@ -72,7 +72,6 @@ pub enum Job {
     Query,
     Evaluation,
     /// It writes an event to the logs of the Agent.
-    #[expect(dead_code, reason = "C says it")]
     Entry,
     /// It cleans the log of a host.
     Log,
@@ -255,6 +254,7 @@ pub enum Severity {
     Notice,
     Warning,
     Error,
+    Critical,
 }
 
 /// Whether an alert has a name.
@@ -472,19 +472,63 @@ pub struct AlertState {
     pub repeats: u32,
 }
 
-/// When an event of an alert happens.
+/// A line of the log of the alerts, with its fields. An empty text is no field.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum EventKind {
-    /// An alert is made or removed, on any thread: the row is saved later, by another thread.
-    Outside,
-    /// The status changes in a pass: the row is saved after it.
-    InPass,
-    /// One more message for an alert that stays raised, in a pass. It is no entry of the log.
-    Repetition,
+pub struct Line {
+    pub severity: Severity,
+    pub text: Bytes,
+    pub node: Bytes,
+    pub alert: u32,
+    pub transition: [u8; 16],
+    pub name: Bytes,
+    pub chart_name: Bytes,
+    pub context: Bytes,
+    pub class: Bytes,
+    pub component: Bytes,
+    pub r#type: Bytes,
+    pub recipient: Bytes,
+    pub units: Bytes,
+    pub summary: Bytes,
+    pub info: Bytes,
+    pub old_status: Bytes,
+    pub status: Bytes,
+    pub old_value: f64,
+    pub value: f64,
+    /// Seconds with the old status.
+    pub duration: i64,
+    /// Else there are no fields for the rest.
+    pub is_of_health_d: bool,
+    pub only_of_health_d: OnlyOfHealthD,
 }
 
-/// An entry of the log, or a repetition.
+#[repr(C)]
+pub struct OnlyOfHealthD {
+    pub number: u32,
+    /// Counts the events of the alert.
+    pub event: u32,
+    /// The identity of the rule.
+    pub hash: [u8; 16],
+    pub exec: Bytes,
+    pub exit_code: i32,
+    /// When the message is due.
+    pub due: i64,
+}
+
+impl Default for OnlyOfHealthD {
+    fn default() -> Self {
+        Self {
+            number: 0,
+            event: 0,
+            hash: [0; 16],
+            exec: Bytes::of(b""),
+            exit_code: 0,
+            due: 0,
+        }
+    }
+}
+
+/// An entry of the log, or a repetition, for a test.
+#[cfg(feature = "agent-tests")]
 #[repr(C)]
 pub struct Entry {
     pub number: u32,
@@ -1094,8 +1138,11 @@ unsafe extern "C" {
     /// The Agent ends: an alert that goes now is not gone.
     pub fn nd_health_agent_ends() -> bool;
 
-    /// Writes an event to the logs of the Agent.
-    pub fn nd_health_tell(host: *mut RRDHOST, kind: EventKind, entry: *const Entry);
+    /// Writes an event to the Agent's log of the alerts.
+    pub fn nd_health_log_event(line: *const Line);
+
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_trace_entry(entry: *const Entry);
 
     /// Runs a statement on the database of the Agent, and gives each row of the answer to the visitor. Returns false if it did
     /// not work, and writes to the Agent's log why, unless the database is closed already. The health thread prepares a
@@ -1998,7 +2045,7 @@ impl ListQuestion {
 }
 
 /// What C knows of the node with this GUID.
-fn node_of(guid: &[u8]) -> Option<written::history::Node> {
+pub(crate) fn node_of(guid: &[u8]) -> Option<written::history::Node> {
     unsafe extern "C" fn take(context: *mut c_void, name: Bytes, cloud_id: *const [u8; 16]) {
         // SAFETY: the context is `node` below, and the rest is valid for the call.
         unsafe {

@@ -6,6 +6,7 @@ use crate::{
     definition::{Definition, text_of},
     files::Files,
     interface as c,
+    log::status_of,
     mail::Mails,
     nodes::{Node, Nodes},
     place::{self, Chart, LOOK_BACK, Place},
@@ -17,11 +18,12 @@ use crate::{
 };
 use netdata_agent::Agent;
 use netdata_alert_rules::{
-    engine::{Alert, Data, Described, Engine, Message, Reason, Saved},
+    engine::{Alert, Data, Described, Engine, Message, Saved},
     file::Rule,
     query::{Labels, Query, Row},
     settings::Level,
 };
+use netdata_health::told;
 use netdata_promql::Settings;
 use netdata_promql_engine::{EngineOptions, storage::Control};
 use std::{
@@ -644,34 +646,71 @@ fn changes(transitions: &[Transition]) -> impl Iterator<Item = &Transition> {
 }
 
 fn tell(transition: &Transition) {
+    #[cfg(feature = "agent-tests")]
     // SAFETY: all texts live until the call returns.
-    unsafe { c::nd_alerts_changed(&for_c(transition)) };
+    unsafe {
+        let because = c::Bytes::of(transition.because());
+        c::nd_alerts_trace_transition(&for_c(transition), because);
+    }
+
+    let Transition { place, message, .. } = transition;
+    let label = |name| text_of(&message.labels, name).as_bytes();
+    let annotation = |name| text_of(&message.annotations, name).as_bytes();
+    let event = told::Event {
+        node: place.node.as_bytes(),
+        alert: message.alert,
+        transition: transition.uuid.into_bytes(),
+        name: label("alertname"),
+        chart_name: place.chart_name.as_bytes(),
+        context: place.context.as_bytes(),
+        class: label("class"),
+        component: label("component"),
+        kind: label("type"),
+        recipient: message.notify.as_deref().unwrap_or_default().as_bytes(),
+        units: message.unit.as_bytes(),
+        summary: annotation("summary"),
+        info: annotation("description"),
+        old_status: status_of(message.from),
+        status: status_of(message.to),
+        old_value: transition.old_value.unwrap_or(f64::NAN),
+        value: message.value.unwrap_or(f64::NAN),
+        duration: transition.duration_ms / 1000,
+    };
+    told::of_rule(&event, transition.because());
 }
 
 /// The texts in it are those of `transition`.
-pub(crate) fn for_c(transition: &Transition) -> c::Transition {
+#[cfg(feature = "agent-tests")]
+fn for_c(transition: &Transition) -> c::Transition {
     let Transition { place, message, .. } = transition;
-    let texts = (&message.labels, &message.annotations);
+    let level = |level| match level {
+        Level::Clear => c::Level::Clear,
+        Level::Warning => c::Level::Warning,
+        Level::Critical => c::Level::Critical,
+    };
+    let label = |name| c::Bytes::of(text_of(&message.labels, name));
+    let annotation = |name| c::Bytes::of(text_of(&message.annotations, name));
     c::Transition {
-        about: about(
-            place,
-            texts,
-            &message.unit,
-            message.notify.as_deref().unwrap_or_default(),
-        ),
+        about: c::About {
+            name: label("alertname"),
+            node: c::Bytes::of(&place.node),
+            context: c::Bytes::of(&place.context),
+            chart: c::Bytes::of(&place.chart),
+            chart_name: c::Bytes::of(&place.chart_name),
+            unit: c::Bytes::of(&message.unit),
+            summary: annotation("summary"),
+            info: annotation("description"),
+            recipient: c::Bytes::of(message.notify.as_deref().unwrap_or_default()),
+            class: label("class"),
+            component: label("component"),
+            r#type: label("type"),
+        },
         uuid: transition.uuid.into_bytes(),
         alert: message.alert,
         number: transition.number,
         time_ms: message.time_ms,
         from: level(message.from),
         to: level(message.to),
-        reason: match message.reason {
-            Reason::Value => c::Reason::Value,
-            Reason::NoData => c::Reason::NoData,
-            Reason::RuleChanged => c::Reason::RuleChanged,
-            Reason::Limit => c::Reason::Limit,
-            Reason::Removed => c::Reason::Removed,
-        },
         value: message.value.unwrap_or(f64::NAN),
         old_value: transition.old_value.unwrap_or(f64::NAN),
         duration_ms: transition.duration_ms,
@@ -679,43 +718,10 @@ pub(crate) fn for_c(transition: &Transition) -> c::Transition {
     }
 }
 
-/// `texts`: the labels and the annotations.
-pub(crate) fn about(
-    place: &Place,
-    texts: (&Labels, &Labels),
-    unit: &str,
-    recipient: &str,
-) -> c::About {
-    let (labels, annotations) = texts;
-    let label = |name: &str| c::Bytes::of(text_of(labels, name));
-    c::About {
-        name: label("alertname"),
-        node: c::Bytes::of(&place.node),
-        context: c::Bytes::of(&place.context),
-        chart: c::Bytes::of(&place.chart),
-        chart_name: c::Bytes::of(&place.chart_name),
-        unit: c::Bytes::of(unit),
-        summary: c::Bytes::of(text_of(annotations, "summary")),
-        info: c::Bytes::of(text_of(annotations, "description")),
-        recipient: c::Bytes::of(recipient),
-        class: label("class"),
-        component: label("component"),
-        r#type: label("type"),
-    }
-}
-
 fn alerts(engine: &Engine) -> impl Iterator<Item = (&Rule, &Alert)> {
     engine
         .alerts()
         .flat_map(|(rule, alerts, _)| alerts.values().map(move |alert| (rule, alert)))
-}
-
-pub(crate) fn level(level: Level) -> c::Level {
-    match level {
-        Level::Clear => c::Level::Clear,
-        Level::Warning => c::Level::Warning,
-        Level::Critical => c::Level::Critical,
-    }
 }
 
 /// The Agent stores 95 so that it reads 95.00000000000001, which is above 95 and looks bad in a message. It keeps about 7 digits

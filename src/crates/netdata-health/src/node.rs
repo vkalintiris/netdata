@@ -25,6 +25,7 @@ use crate::interface as c;
 use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
 use crate::shown::{self, Alerts, Picture};
+use crate::{round, told};
 
 /// The name of a host. Safety: it is valid.
 pub(crate) unsafe fn name_of(host: *mut c::RRDHOST) -> Vec<u8> {
@@ -51,6 +52,17 @@ pub(crate) fn chart_id(chart: *mut c::RRDSET) -> ChartId {
 
 fn chart_of(id: ChartId) -> *mut c::RRDSET {
     ptr::with_exposed_provenance_mut(id.0 as usize)
+}
+
+/// When an event of an alert happens.
+#[derive(Clone, Copy)]
+enum EventKind {
+    /// An alert is made or removed, on any thread: the row is saved later, by another thread.
+    Outside,
+    /// The status changes in a pass: the row is saved after it.
+    InPass,
+    /// One more message for an alert that stays raised, in a pass. It is no entry of the log.
+    Repetition,
 }
 
 /// A host during one call of C.
@@ -179,14 +191,45 @@ impl<'a> Agent<'a> {
         (entry, state)
     }
 
-    fn tell(&self, kind: c::EventKind, entry: &Entry) {
-        if !matches!(kind, c::EventKind::Repetition) {
+    fn tell(&self, kind: EventKind, entry: &Entry) {
+        if !matches!(kind, EventKind::Repetition) {
             self.alerts.note_event();
         }
-        // SAFETY: the host and the entry are valid.
-        c::Entry::with(entry, |entry| unsafe {
-            c::nd_health_tell(self.node.host(), kind, entry)
-        });
+        // the thread that makes or deletes a chart has no such jobs
+        let is_in_pass = !matches!(kind, EventKind::Outside);
+        if is_in_pass {
+            round::busy(c::Job::Entry);
+        }
+        #[cfg(feature = "agent-tests")]
+        // SAFETY: the entry is valid for the call.
+        c::Entry::with(entry, |entry| unsafe { c::nd_health_trace_entry(entry) });
+
+        let (event, state) = (&entry.event, entry.now());
+        // a child that connects again can change it meanwhile
+        let node = self.node.name();
+        told::of_entry(&node, event, &state);
+        if matches!(kind, EventKind::InPass) {
+            let units = state
+                .texts
+                .as_deref()
+                .map_or(&b""[..], |texts| &texts.units);
+            let parts: [&[u8]; 10] = [
+                b"[",
+                &node,
+                b"]: Alert event for [",
+                &event.chart,
+                b".",
+                &event.name,
+                b"], value [",
+                &messages::value_text(event.value, units),
+                b"], status [",
+                &[event.status.name().as_bytes(), b"]."].concat(),
+            ];
+            entry::log(c::Severity::Debug, &parts);
+        }
+        if is_in_pass {
+            round::busy(c::Job::Evaluation);
+        }
     }
 
     fn goes_on(&self) -> bool {
@@ -436,7 +479,7 @@ impl Node for Agent<'_> {
         let (entry, state) = self.entry_of(event);
         if event.repetition {
             let entry = self.log.repeat(entry, state);
-            self.tell(c::EventKind::Repetition, &entry);
+            self.tell(EventKind::Repetition, &entry);
             let number = entry.event.number;
             self.kept.insert(number, entry);
             return number;
@@ -449,10 +492,10 @@ impl Node for Agent<'_> {
         let added = self.log.add(entry, state);
         let number = added.entry.event.number;
         if self.is_in_pass {
-            self.tell(c::EventKind::InPass, &added.entry);
+            self.tell(EventKind::InPass, &added.entry);
             self.added.push(added);
         } else {
-            self.tell(c::EventKind::Outside, &added.entry);
+            self.tell(EventKind::Outside, &added.entry);
             self.log.save_later(self.node, added);
         }
         number
@@ -547,6 +590,7 @@ pub(crate) fn who<'a>(rule: &'a Shared, chart: &'a [u8]) -> Who<'a> {
     }
 }
 
+#[cfg(feature = "agent-tests")]
 impl c::Entry {
     pub(crate) fn with<T>(entry: &Entry, call: impl FnOnce(&Self) -> T) -> T {
         let state = entry.now();

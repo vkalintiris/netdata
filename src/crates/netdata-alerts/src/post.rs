@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sends the messages with `alarm-notify.sh`, or with the script of the user.
 use crate::{
-    cloud::info_of_transition,
     definition::text_of,
-    entry::for_c,
     files::DASHBOARD,
     interface as c,
     mail::{Post, Told},
@@ -98,8 +96,12 @@ impl Post for Script {
     type Letter = Letter;
 
     fn is_silenced(&self, transition: &Transition) -> bool {
+        let place = &transition.place;
+        let name = text_of(&transition.message.labels, "alertname");
+        let [node, name, chart, context] =
+            [&*place.node, name, &place.chart, &place.context].map(c::Bytes::of);
         // SAFETY: all texts live until the call returns.
-        unsafe { c::nd_alerts_is_silenced(&for_c(transition)) }
+        unsafe { c::nd_alerts_is_silenced(node, name, chart, context) }
     }
 
     fn send(
@@ -143,7 +145,7 @@ impl Post for Script {
         };
         // the script would say that it recovered
         let info = match message.to {
-            Level::Clear => info_of_transition(transition),
+            Level::Clear => transition.info(),
             _ => text_of(&message.annotations, "description").to_owned(),
         };
         let chart = match place.chart.is_empty() {

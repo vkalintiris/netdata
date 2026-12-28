@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reads the log of transitions for the API, with a connection of its own: a run of the rules goes on meanwhile.
 use crate::{
-    cloud::info_of_transition,
     db::{Db, Mode, Value},
     definition::{Definition, text_of},
     interface::DbResult,
@@ -127,13 +126,12 @@ fn name_of(transition: &Transition) -> &str {
     text_of(&transition.message.labels, "alertname")
 }
 
-pub(crate) fn status_of(level: Level) -> i32 {
-    let status = match level {
+pub(crate) fn status_of(level: Level) -> Status {
+    match level {
         Level::Clear => Status::Clear,
         Level::Warning => Status::Warning,
         Level::Critical => Status::Critical,
-    };
-    status as i32
+    }
 }
 
 /// A rule has labels for the class, the component and the type when its author wants it. The dashboard groups alerts by them.
@@ -174,14 +172,14 @@ fn shown<'a>(
         kind: label("type"),
         units: text(&message.unit),
         summary: text(text_of(&message.annotations, "summary")),
-        info: Cow::Owned(info_of_transition(transition).into_bytes()),
+        info: Cow::Owned(transition.info().into_bytes()),
         exec: Cow::default(),
         recipient: text(message.notify.as_deref().unwrap_or_default()),
         when,
         duration: transition.duration_ms / 1000,
         raised_for: transition.raised_for_ms / 1000,
-        status: status_of(message.to),
-        old_status: status_of(message.from),
+        status: status_of(message.to) as i32,
+        old_status: status_of(message.from) as i32,
         value: number(transition.shown_value()),
         old_value: number(transition.old_value),
         flags: is_set,

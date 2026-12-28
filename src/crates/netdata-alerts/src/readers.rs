@@ -124,7 +124,7 @@ pub(crate) fn alerts(node: &[u8; 16], visit: &mut dyn FnMut(&list::Alert<'_>)) {
             chart_name: shown.place.chart_name.as_bytes(),
             family: b"",
             module: b"",
-            status: status_of(alert.told),
+            status: status_of(alert.told) as i32,
             value: known(alert.value.filter(|_| alert.no_data_since_ms.is_none())),
             updated: seconds(alert.value_ms.or(shown.changed_ms)),
             last_id: shown.transition.unwrap_or_default() as u64,

@@ -294,7 +294,7 @@ void health_trace_rule_message(netdata_alerts_bytes_t command) {
     out_end();
 }
 
-void health_trace_rule_transition(const netdata_alerts_transition_t *t, const char *because) {
+void health_trace_rule_transition(const netdata_alerts_transition_t *t, netdata_alerts_bytes_t because) {
     if(!trace.has_first_rule_alert) {
         trace.has_first_rule_alert = true;
         trace.first_rule_alert = t->alert;
@@ -317,7 +317,7 @@ void health_trace_rule_transition(const netdata_alerts_transition_t *t, const ch
     out_bytes("chart_name", t->about.chart_name);
     out_text("from", level_name(t->from));
     out_text("to", level_name(t->to));
-    out_text("because", because);
+    out_bytes("because", because);
     out_double("value", t->value);
     out_double("old_value", t->old_value);
     out_int("duration", t->duration_ms / (int64_t)MSEC_PER_SEC);
@@ -697,7 +697,7 @@ static void out_string(const char *key, netdata_health_bytes_t text) {
 
 static void out_value(const char *key, NETDATA_DOUBLE value, netdata_health_bytes_t units) {
     CLEAN_STRING *string = health_string_of(units);
-    char text[HEALTH_VALUE_SIZE];
+    char text[101];
     out_text(key, format_value_and_unit(text, sizeof(text) - 1, value, string2str(string), -1));
 }
 

@@ -456,6 +456,10 @@ void nd_health_trace_expression(
     HEALTH_TRACE(expression(alert, part, value, error));
 }
 
+void nd_health_trace_entry(const netdata_health_entry_t *entry __maybe_unused) {
+    HEALTH_TRACE(entry(entry));
+}
+
 void nd_health_trace_notification(uint32_t entry __maybe_unused, const char *outcome __maybe_unused) {
     HEALTH_TRACE(notification(entry, outcome));
 }

@@ -16,9 +16,6 @@ static inline const char *health_setting(netdata_health_bytes_t text) {
     return (const char *)text.data;
 }
 
-// a value with its unit, as text
-#define HEALTH_VALUE_SIZE 101
-
 #ifdef ENABLE_UNITTESTS
 extern void (*health_sql_test_hook)(const char *sql);
 #endif

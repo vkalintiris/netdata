@@ -4,7 +4,6 @@
 // and the queue for Netdata Cloud. The contract of each function is in src/crates/netdata-health/src/interface.rs.
 
 #include "health_internals.h"
-#include "health-trace.h"
 #include "database/sqlite/sqlite_functions.h"
 #include "database/sqlite/sqlite_metadata.h"
 
@@ -25,150 +24,78 @@ bool nd_health_agent_ends(void) {
 // ----------------------------------------------------------------------------
 // the logs of the Agent
 
-static void log_transition(STRING *hostname, const netdata_health_entry_t *entry) {
-    CLEAN_STRING *name = health_string_of(entry->name);
-    CLEAN_STRING *chart = health_string_of(entry->chart);
-    CLEAN_STRING *chart_name = health_string_of(entry->chart_name);
-    CLEAN_STRING *context = health_string_of(entry->context);
-    CLEAN_STRING *class = health_string_of(entry->class_);
-    CLEAN_STRING *component = health_string_of(entry->component);
-    CLEAN_STRING *type = health_string_of(entry->type);
-    CLEAN_STRING *exec = health_string_of(entry->exec);
-    CLEAN_STRING *recipient = health_string_of(entry->recipient);
-    CLEAN_STRING *units = health_string_of(entry->units);
-    CLEAN_STRING *summary = health_string_of(entry->summary);
-    CLEAN_STRING *info = health_string_of(entry->info);
+static ND_LOG_FIELD_PRIORITY priority_of(netdata_health_severity_t severity) {
+    static const ND_LOG_FIELD_PRIORITY priorities[] = {
+        [NETDATA_HEALTH_SEVERITY_DEBUG] = NDLP_DEBUG,
+        [NETDATA_HEALTH_SEVERITY_INFO] = NDLP_INFO,
+        [NETDATA_HEALTH_SEVERITY_NOTICE] = NDLP_NOTICE,
+        [NETDATA_HEALTH_SEVERITY_WARNING] = NDLP_WARNING,
+        [NETDATA_HEALTH_SEVERITY_ERROR] = NDLP_ERR,
+        [NETDATA_HEALTH_SEVERITY_CRITICAL] = NDLP_CRIT,
+    };
+    return priorities[severity];
+}
 
-    nd_uuid_t hash, transition;
-    memcpy(hash, entry->hash, sizeof(hash));
-    memcpy(transition, entry->transition, sizeof(transition));
+void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t severity, netdata_health_bytes_t text) {
+    nd_log(journal == NETDATA_HEALTH_JOURNAL_ACCESS ? NDLS_ACCESS : NDLS_DAEMON, priority_of(severity),
+           "%.*s", (int)text.len, (const char *)text.data);
+}
+
+void nd_health_log_event(const netdata_health_line_t *line) {
+    CLEAN_STRING *node = health_string_of(line->node);
+    CLEAN_STRING *name = health_string_of(line->name);
+    CLEAN_STRING *chart_name = health_string_of(line->chart_name);
+    CLEAN_STRING *context = health_string_of(line->context);
+    CLEAN_STRING *class = health_string_of(line->class_);
+    CLEAN_STRING *component = health_string_of(line->component);
+    CLEAN_STRING *type = health_string_of(line->type);
+    CLEAN_STRING *recipient = health_string_of(line->recipient);
+    CLEAN_STRING *units = health_string_of(line->units);
+    CLEAN_STRING *summary = health_string_of(line->summary);
+    CLEAN_STRING *info = health_string_of(line->info);
+    CLEAN_STRING *status = health_string_of(line->status);
+    CLEAN_STRING *old_status = health_string_of(line->old_status);
+    const netdata_health_only_of_health_d_t *more = &line->only_of_health_d;
+    CLEAN_STRING *exec = health_string_of(more->exec);
+
+    nd_uuid_t transition, hash;
+    memcpy(transition, line->transition, sizeof(transition));
+    memcpy(hash, more->hash, sizeof(hash));
 
     ND_LOG_STACK lgs[] = {
         ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &health_alert_transition_msgid),
-        ND_LOG_FIELD_STR(NDF_NIDL_NODE, hostname),
+        ND_LOG_FIELD_STR(NDF_NIDL_NODE, node),
         ND_LOG_FIELD_STR(NDF_NIDL_INSTANCE, chart_name),
         ND_LOG_FIELD_STR(NDF_NIDL_CONTEXT, context),
-        ND_LOG_FIELD_U64(NDF_ALERT_ID, entry->alert),
-        ND_LOG_FIELD_U64(NDF_ALERT_UNIQUE_ID, entry->number),
-        ND_LOG_FIELD_U64(NDF_ALERT_EVENT_ID, entry->event),
-        ND_LOG_FIELD_UUID(NDF_ALERT_CONFIG_HASH, &hash),
+        ND_LOG_FIELD_U64(NDF_ALERT_ID, line->alert),
         ND_LOG_FIELD_UUID(NDF_ALERT_TRANSITION_ID, &transition),
         ND_LOG_FIELD_STR(NDF_ALERT_NAME, name),
         ND_LOG_FIELD_STR(NDF_ALERT_CLASS, class),
         ND_LOG_FIELD_STR(NDF_ALERT_COMPONENT, component),
         ND_LOG_FIELD_STR(NDF_ALERT_TYPE, type),
-        ND_LOG_FIELD_STR(NDF_ALERT_EXEC, exec),
         ND_LOG_FIELD_STR(NDF_ALERT_RECIPIENT, recipient),
-        ND_LOG_FIELD_STR(NDF_ALERT_SOURCE, exec),
         ND_LOG_FIELD_STR(NDF_ALERT_UNITS, units),
         ND_LOG_FIELD_STR(NDF_ALERT_SUMMARY, summary),
         ND_LOG_FIELD_STR(NDF_ALERT_INFO, info),
-        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE, entry->value),
-        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE_OLD, entry->old_value),
-        ND_LOG_FIELD_TXT(NDF_ALERT_STATUS, rrdcalc_status2string(entry->status)),
-        ND_LOG_FIELD_TXT(NDF_ALERT_STATUS_OLD, rrdcalc_status2string(entry->old_status)),
-        ND_LOG_FIELD_I64(NDF_ALERT_DURATION, entry->duration),
-        ND_LOG_FIELD_I64(NDF_RESPONSE_CODE, entry->exit_code),
-        ND_LOG_FIELD_U64(NDF_ALERT_NOTIFICATION_REALTIME_USEC, entry->due * USEC_PER_SEC),
+        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE, line->value),
+        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE_OLD, line->old_value),
+        ND_LOG_FIELD_STR(NDF_ALERT_STATUS, status),
+        ND_LOG_FIELD_STR(NDF_ALERT_STATUS_OLD, old_status),
+        ND_LOG_FIELD_I64(NDF_ALERT_DURATION, line->duration),
+        // a number is written whatever it is, so without the rest the list ends here
+        line->is_of_health_d ? ND_LOG_FIELD_U64(NDF_ALERT_UNIQUE_ID, more->number) : ND_LOG_FIELD_END(),
+        ND_LOG_FIELD_U64(NDF_ALERT_EVENT_ID, more->event),
+        ND_LOG_FIELD_UUID(NDF_ALERT_CONFIG_HASH, &hash),
+        ND_LOG_FIELD_STR(NDF_ALERT_EXEC, exec),
+        ND_LOG_FIELD_STR(NDF_ALERT_SOURCE, exec),
+        ND_LOG_FIELD_I64(NDF_RESPONSE_CODE, more->exit_code),
+        ND_LOG_FIELD_U64(NDF_ALERT_NOTIFICATION_REALTIME_USEC, more->due * USEC_PER_SEC),
         ND_LOG_FIELD_END(),
     };
     ND_LOG_STACK_PUSH(lgs);
 
     errno_clear();
-
-    ND_LOG_FIELD_PRIORITY priority = NDLP_INFO;
-    const char *emoji = "🌀";
-    const char *transitioned = (entry->old_status < entry->status) ? "raised" : "lowered";
-
-    switch(entry->status) {
-        case RRDCALC_STATUS_UNDEFINED:
-            emoji = "❓";
-            if(entry->old_status >= RRDCALC_STATUS_CLEAR)
-                priority = NDLP_NOTICE;
-            else
-                priority = NDLP_DEBUG;
-            break;
-
-        default:
-        case RRDCALC_STATUS_UNINITIALIZED:
-            emoji = "⏳";
-            priority = NDLP_DEBUG;
-            break;
-
-        case RRDCALC_STATUS_REMOVED:
-            emoji = "🚫";
-            priority = NDLP_DEBUG;
-            break;
-
-        case RRDCALC_STATUS_CLEAR:
-            if(entry->old_status == RRDCALC_STATUS_UNINITIALIZED) {
-                emoji = "💚";
-                priority = NDLP_DEBUG;
-            }
-            else if(entry->old_status <= RRDCALC_STATUS_CLEAR) {
-                emoji = "✅";
-                priority = NDLP_INFO;
-            }
-            else {
-                emoji = "💚";
-                priority = NDLP_NOTICE;
-            }
-            break;
-
-        case RRDCALC_STATUS_WARNING:
-            if(entry->old_status <= RRDCALC_STATUS_WARNING) {
-                emoji = "⚠️";
-                priority = NDLP_WARNING;
-            }
-            else {
-                emoji = "🔶";
-                priority = NDLP_INFO;
-            }
-            break;
-
-        case RRDCALC_STATUS_CRITICAL:
-            emoji = "🔴";
-            priority = NDLP_CRIT;
-            break;
-    }
-
-    netdata_logger(NDLS_HEALTH, priority, __FILE__, __FUNCTION__, __LINE__,
-                   "ALERT '%s' of '%s' on node '%s', %s from %s to %s.\n"
-                   "%s %s on %s.\n"
-                   "%s:%s:%s value got from %f %s, to %f %s.",
-                   string2str(name), string2str(chart), string2str(hostname),
-                   transitioned, rrdcalc_status2string(entry->old_status), rrdcalc_status2string(entry->status),
-                   emoji, string2str(info), string2str(hostname),
-                   string2str(hostname), string2str(chart), string2str(name),
-                   entry->old_value, string2str(units),
-                   entry->value, string2str(units));
-}
-
-void nd_health_tell(RRDHOST *host, netdata_health_event_kind_t kind, const netdata_health_entry_t *entry) {
-    // the thread that makes or deletes a chart has no such jobs
-    bool in_pass = kind != NETDATA_HEALTH_EVENT_KIND_OUTSIDE;
-    if(in_pass)
-        worker_is_busy(NETDATA_HEALTH_JOB_ENTRY);
-
-    HEALTH_TRACE(entry(entry));
-    // a child that connects again can change its name meanwhile
-    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-    log_transition(identity.hostname, entry);
-
-    if(kind == NETDATA_HEALTH_EVENT_KIND_IN_PASS) {
-        CLEAN_STRING *name = health_string_of(entry->name), *chart = health_string_of(entry->chart);
-        CLEAN_STRING *units = health_string_of(entry->units);
-        char value[HEALTH_VALUE_SIZE];
-        nd_log(NDLS_DAEMON, NDLP_DEBUG,
-               "[%s]: Alert event for [%s.%s], value [%s], status [%s].",
-               string2str(identity.hostname), string2str(chart), string2str(name),
-               format_value_and_unit(value, sizeof(value) - 1, entry->value, string2str(units), -1),
-               rrdcalc_status2string(entry->status));
-    }
-    rrdhost_identity_release(&identity);
-
-    if(in_pass)
-        worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
+    nd_log(NDLS_HEALTH, priority_of(line->severity), "%.*s", (int)line->text.len, (const char *)line->text.data);
 }
 
 // ----------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What is known of an alert besides its state in the engine, and of each change of its level.
-use crate::{files::DASHBOARD, place::Place};
+use crate::{definition::text_of, files::DASHBOARD, place::Place};
 use netdata_alert_rules::{
     engine::{Message, Reason, value_as_text},
     settings::Level,
@@ -113,6 +113,30 @@ impl Transition {
     pub(crate) fn shown_value(&self) -> Option<f64> {
         let value = self.message.value;
         value.filter(|_| self.message.reason != Reason::NoData)
+    }
+
+    /// Why, if not for its value: goes on with a sentence.
+    pub(crate) fn because(&self) -> &'static str {
+        match self.message.reason {
+            Reason::Value => "",
+            Reason::NoData => ", because its data is missing",
+            Reason::RuleChanged => ", because its rule was changed",
+            Reason::Limit => ", because its rule has more alerts than its limit",
+            Reason::Removed => ", because what it watched is gone",
+        }
+    }
+
+    /// The description as Cloud and the dashboard show it: with the reason, when that is not the value.
+    pub(crate) fn info(&self) -> String {
+        let info = text_of(&self.message.annotations, "description");
+        let what = match self.message.to {
+            Level::Clear => "alert ended",
+            _ => "status changed",
+        };
+        match self.because() {
+            "" => info.into(),
+            because => format!("The {what}{because}. {info}"),
+        }
     }
 
     /// The alert was not there before, and is well. Only the log has it: the dashboard opens an alert by its last transition.

@@ -107,102 +107,18 @@ void nd_alerts_problem(netdata_alerts_bytes_t text) {
     nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %s", line);
 }
 
-static RRDCALC_STATUS status_of(netdata_alerts_level_t level) {
-    switch(level) {
-        case NETDATA_ALERTS_LEVEL_WARNING:
-            return RRDCALC_STATUS_WARNING;
-        case NETDATA_ALERTS_LEVEL_CRITICAL:
-            return RRDCALC_STATUS_CRITICAL;
-        default:
-            return RRDCALC_STATUS_CLEAR;
-    }
-}
-
-static const char *because(netdata_alerts_reason_t reason) {
-    switch(reason) {
-        case NETDATA_ALERTS_REASON_NO_DATA:
-            return ", because its data is missing";
-        case NETDATA_ALERTS_REASON_RULE_CHANGED:
-            return ", because its rule was changed";
-        case NETDATA_ALERTS_REASON_LIMIT:
-            return ", because its rule has more alerts than its limit";
-        case NETDATA_ALERTS_REASON_REMOVED:
-            return ", because what it watched is gone";
-        default:
-            return "";
-    }
-}
-
-// free with freez()
-static char *info_with_reason(const netdata_alerts_transition_t *t) {
-    CLEAN_CHAR_P *info = text_of(t->about.info);
-    const char *why = because(t->reason);
-    CLEAN_BUFFER *wb = buffer_create(0, NULL);
-    if(*why)
-        buffer_sprintf(wb, "The %s%s. ", t->to == NETDATA_ALERTS_LEVEL_CLEAR ? "alert ended" : "status changed", why);
-    buffer_strcat(wb, info);
-    return strdupz(buffer_tostring(wb));
-}
-
-void nd_alerts_changed(const netdata_alerts_transition_t *t) {
-    HEALTH_TRACE(rule_transition(t, because(t->reason)));
-
-    CLEAN_CHAR_P *name = text_of(t->about.name), *context = text_of(t->about.context), *chart_name = text_of(t->about.chart_name),
-                 *unit = text_of(t->about.unit), *summary = text_of(t->about.summary), *info = text_of(t->about.info),
-                 *recipient = text_of(t->about.recipient), *classification = text_of(t->about.class_),
-                 *component = text_of(t->about.component), *type = text_of(t->about.type);
-    RRDCALC_STATUS from = status_of(t->from), to = status_of(t->to);
-
-    RRDHOST *host = pin_node(t->about.node);
-    CLEAN_CHAR_P *node = host ? hostname_of(host) : text_of(t->about.node);
-    if(host)
-        rrdhost_pin_release(host);
-
-    ND_LOG_STACK lgs[] = {
-        ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &health_alert_transition_msgid),
-        ND_LOG_FIELD_TXT(NDF_NIDL_NODE, node),
-        ND_LOG_FIELD_TXT(NDF_NIDL_INSTANCE, chart_name),
-        ND_LOG_FIELD_TXT(NDF_NIDL_CONTEXT, context),
-        ND_LOG_FIELD_U64(NDF_ALERT_ID, t->alert),
-        ND_LOG_FIELD_UUID(NDF_ALERT_TRANSITION_ID, (const nd_uuid_t *)&t->uuid),
-        ND_LOG_FIELD_TXT(NDF_ALERT_NAME, name),
-        ND_LOG_FIELD_TXT(NDF_ALERT_CLASS, classification),
-        ND_LOG_FIELD_TXT(NDF_ALERT_COMPONENT, component),
-        ND_LOG_FIELD_TXT(NDF_ALERT_TYPE, type),
-        ND_LOG_FIELD_TXT(NDF_ALERT_RECIPIENT, recipient),
-        ND_LOG_FIELD_TXT(NDF_ALERT_UNITS, unit),
-        ND_LOG_FIELD_TXT(NDF_ALERT_SUMMARY, summary),
-        ND_LOG_FIELD_TXT(NDF_ALERT_INFO, info),
-        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE, t->value),
-        ND_LOG_FIELD_DBL(NDF_ALERT_VALUE_OLD, t->old_value),
-        ND_LOG_FIELD_TXT(NDF_ALERT_STATUS, rrdcalc_status2string(to)),
-        ND_LOG_FIELD_TXT(NDF_ALERT_STATUS_OLD, rrdcalc_status2string(from)),
-        ND_LOG_FIELD_I64(NDF_ALERT_DURATION, t->duration_ms / (int64_t)MSEC_PER_SEC),
-        ND_LOG_FIELD_END(),
-    };
-    ND_LOG_STACK_PUSH(lgs);
-
-    ND_LOG_FIELD_PRIORITY priority = to == RRDCALC_STATUS_CRITICAL                   ? NDLP_CRIT
-                                     : to == RRDCALC_STATUS_WARNING && from < to     ? NDLP_WARNING
-                                     : to == RRDCALC_STATUS_WARNING                  ? NDLP_INFO
-                                                                                     : NDLP_NOTICE;
-    errno_clear();
-    nd_log(NDLS_HEALTH, priority, "ALERT '%s' of '%s' on node '%s', %s from %s to %s%s.\n%s",
-           name, chart_name, node, from < to ? "raised" : "lowered", rrdcalc_status2string(from),
-           rrdcalc_status2string(to), because(t->reason), summary);
-}
-
 // ----------------------------------------------------------------------------
 // messages
 
-bool nd_alerts_is_silenced(const netdata_alerts_transition_t *t) {
-    RRDHOST *pinned = pin_node(t->about.node), *host = pinned ? pinned : localhost;
+bool nd_alerts_is_silenced(netdata_alerts_bytes_t node, netdata_alerts_bytes_t name, netdata_alerts_bytes_t chart,
+                           netdata_alerts_bytes_t context) {
+    RRDHOST *pinned = pin_node(node), *host = pinned ? pinned : localhost;
     // To disable an alert of health.d stops it. A rule cannot leave out one of its alerts, so it is only silent.
     CLEAN_CHAR_P *hostname = hostname_of(host);
     bool is_silenced = netdata_health_is_silenced(
-        (netdata_health_bytes_t){ .data = t->about.name.data, .len = t->about.name.len },
-        (netdata_health_bytes_t){ .data = t->about.chart.data, .len = t->about.chart.len },
-        (netdata_health_bytes_t){ .data = t->about.context.data, .len = t->about.context.len },
+        (netdata_health_bytes_t){ .data = name.data, .len = name.len },
+        (netdata_health_bytes_t){ .data = chart.data, .len = chart.len },
+        (netdata_health_bytes_t){ .data = context.data, .len = context.len },
         (netdata_health_bytes_t){ .data = (const uint8_t *)hostname, .len = strlen(hostname) });
     if(pinned)
         rrdhost_pin_release(pinned);
@@ -214,6 +130,11 @@ void nd_alerts_log_error(netdata_alerts_bytes_t text) {
 }
 
 #ifdef NETDATA_RUST_AGENT_TESTS
+void nd_alerts_trace_transition(const netdata_alerts_transition_t *transition __maybe_unused,
+                                netdata_alerts_bytes_t because __maybe_unused) {
+    HEALTH_TRACE(rule_transition(transition, because));
+}
+
 void nd_alerts_trace_message(netdata_alerts_bytes_t command __maybe_unused) {
     HEALTH_TRACE(rule_message(command));
 }
@@ -383,15 +304,7 @@ netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql
     return result;
 }
 
-// ----------------------------------------------------------------------------
-// Netdata Cloud
-
 _Static_assert(NETDATA_ALERTS_FIRST_ALARM == ALERT_RULES_FIRST_NUMBER, "both number the same tables");
-
-void nd_alerts_info_of_transition(const netdata_alerts_transition_t *t, netdata_alerts_text_visitor_t write, void *context) {
-    CLEAN_CHAR_P *info = info_with_reason(t);
-    write(context, bytes_of(info));
-}
 
 // ----------------------------------------------------------------------------
 // runs
