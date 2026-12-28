@@ -1,25 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// What the log of the alert engine in Rust (src/crates/netdata-health/src/log.rs) needs of the Agent: its logs, its database,
-// and the queue for Netdata Cloud. The contract of each function is in src/crates/netdata-health/src/interface.rs.
+// What both kinds of alerts in Rust need of the Agent's logs and of SQLite. The contract of each function is in
+// src/crates/netdata-health/src/interface.rs.
 
 #include "health_internals.h"
 #include "database/sqlite/sqlite_functions.h"
 #include "database/sqlite/sqlite_metadata.h"
 
 extern __thread bool is_health_thread;
-
-int64_t nd_health_clock(void) {
-    return now_realtime_sec();
-}
-
-uint64_t nd_health_clock_us(void) {
-    return now_realtime_usec();
-}
-
-bool nd_health_agent_ends(void) {
-    return exit_initiated_get() || nd_thread_signaled_to_cancel();
-}
 
 // ----------------------------------------------------------------------------
 // the logs of the Agent
@@ -267,31 +255,4 @@ netdata_health_saves_t nd_health_saves(void) {
         return NETDATA_HEALTH_SAVES_LATER;
 
     return is_health_thread && service_running(SERVICE_HEALTH) ? NETDATA_HEALTH_SAVES_NOW : NETDATA_HEALTH_SAVES_NEVER;
-}
-
-netdata_health_pin_t nd_health_pin(const uint8_t (*id)[16], netdata_health_id_of_t whose, netdata_health_pinned_t *pinned) {
-    nd_uuid_t uuid;
-    memcpy(uuid, id, sizeof(uuid));
-    netdata_health_pin_t pin = NETDATA_HEALTH_PIN_NOWHERE;
-
-    // by the id, since a child may write its GUID in another way than we do
-    RRDHOST *host;
-    rrd_rdlock();
-    rrdhost_foreach_read(host) {
-        if(!uuid_eq(whose == NETDATA_HEALTH_ID_OF_CLOUD ? host->node_id.uuid : host->host_id.uuid, uuid))
-            continue;
-
-        if(rrdhost_pin_try(host)) {
-            *pinned = (netdata_health_pinned_t){ .host = host, .engine = host->health_engine };
-            pin = NETDATA_HEALTH_PIN_KEPT;
-            break;
-        }
-        pin = NETDATA_HEALTH_PIN_BUSY;
-    }
-    rrd_rdunlock();
-    return pin;
-}
-
-void nd_health_unpin(RRDHOST *host) {
-    rrdhost_pin_release(host);
 }

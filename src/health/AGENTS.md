@@ -22,7 +22,21 @@ Rust has:
   `health_alerts_of_host()`, or the numbers of `health_counts()`. An alert or its chart may be gone by then.
 
 [health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
-it with the Agent. Its C side is `health.c`, `health-rust.c`, `health-configuration.c`, `health_log.c` and `health-cloud.c`.
+it with the Agent.
+
+What is left in C reads or changes something that only C has. It decides nothing about alerts:
+
+| File | What it needs of C |
+|---|---|
+| `health.c` | the settings of `netdata.conf`; the thread, its service and its statistics; the walks over the nodes, which hold each node |
+| `health-rust.c` | `RRDHOST` and `RRDSET`: their locks, flags, labels and collected values; the query of a lookup; `BUFFER` for who reads the alerts in C; the clocks, which a test sets |
+| `health-configuration.c` | the registry of the dynamic configuration, which calls back with types of C |
+| `health_log.c` | the logs of the Agent and their fields; SQLite, with the connection that all threads share |
+| `health-cloud.c` | the connection to Netdata Cloud, and what the Agent keeps about a node for it |
+| `alert-rules.c` | only in builds with PromQL: the thread of the rules, the operations of PromQL, the connection of `alerts.db`, two answers of the API |
+| `health-trace.c`, `health-unittest.c` | only in builds with tests: they play collectors, streaming and threads |
+
+A new function there needs a reason of this kind. Its contract is a comment in `interface.rs` of the crate that calls it.
 
 - You MUST run [the tests of the engine](../../tests/health-engine/README.md) after a change of the engine or of what it reads.
   They hold it to what the engine in C did, which users' alerts rely on. If a change of behavior is intended, update the stored

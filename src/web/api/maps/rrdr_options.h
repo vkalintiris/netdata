@@ -48,7 +48,6 @@ typedef enum rrdr_options {
 
 static_assert(sizeof(RRDR_OPTIONS) == 8, "RRDR_OPTIONS must be 8 bytes");
 
-void rrdr_options_to_buffer(BUFFER *wb, RRDR_OPTIONS options);
 void rrdr_options_to_buffer_json_array(BUFFER *wb, const char *key, RRDR_OPTIONS options);
 void web_client_api_request_data_vX_options_to_string(char *buf, size_t size, RRDR_OPTIONS options);
 void rrdr_options_init(void);

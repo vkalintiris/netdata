@@ -166,8 +166,7 @@ impl<'a> Agent<'a> {
             alert: event.alert,
             event: event.number,
             transition: Uuid::new_v4().into_bytes(),
-            // SAFETY: it has no conditions.
-            global_id: unsafe { c::nd_health_clock_us() },
+            global_id: entry::clock_us(),
             name: event.rule.name.as_slice().into(),
             chart: chart.id,
             hash: event.source.hash,
@@ -233,8 +232,7 @@ impl<'a> Agent<'a> {
     }
 
     fn goes_on(&self) -> bool {
-        // SAFETY: the host is valid.
-        unsafe { c::nd_health_goes_on(self.node.host()) }
+        round::goes_on(self.node)
     }
 
     fn log_change_of_silence(&self, name: &[u8], old: u32, new: u32) {
@@ -305,8 +303,7 @@ impl Node for Agent<'_> {
     type Shown = Arc<Picture>;
 
     fn clock(&mut self) -> i64 {
-        // SAFETY: it has no conditions.
-        unsafe { c::nd_health_clock() }
+        entry::clock()
     }
 
     fn goes_on(&self) -> bool {

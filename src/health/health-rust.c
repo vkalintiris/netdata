@@ -103,22 +103,6 @@ netdata_health_chart_changes_t nd_health_take_changes(RRDSET *chart) {
     };
 }
 
-static void add_meaning(void *context, const netdata_health_meaning_t *meaning) {
-    BUFFER *wb = context;
-    CLEAN_STRING *source = health_string_of(meaning->source), *chart = health_string_of(meaning->chart), *of = health_string_of(meaning->context);
-
-    buffer_json_member_add_boolean(wb, "found", true);
-    buffer_json_member_add_double(wb, "value", meaning->value);
-    buffer_json_member_add_object(wb, "source");
-    {
-        buffer_json_member_add_string(wb, "description", string2str(source));
-        buffer_json_member_add_string(wb, "instance", string2str(chart));
-        buffer_json_member_add_string(wb, "context", string2str(of));
-        buffer_json_member_add_uint64(wb, "candidates", meaning->candidates);
-    }
-    buffer_json_object_close(wb); // source
-}
-
 void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_flush(wb);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
@@ -127,10 +111,8 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     CLEAN_STRING *chart_context = rrdset_text_dup(st, &st->context);
     buffer_json_member_add_string(wb, "context", string2str(chart_context));
 
-    size_t before = buffer_strlen(wb);
-    netdata_health_explain(st->rrdhost->health_engine, st->rrdhost, st, health_bytes_of(name), add_meaning, wb);
-    if(buffer_strlen(wb) == before)
-        buffer_json_member_add_boolean(wb, "found", false);
+    netdata_health_explain(
+        st->rrdhost->health_engine, st->rrdhost, st, health_bytes_of(name), health_place_in(wb), health_write_text, wb);
 
     buffer_json_finalize(wb);
 }
@@ -167,10 +149,49 @@ void nd_health_set_shown_chart(RRDSET *chart, const netdata_health_chart_t *show
 }
 
 // ----------------------------------------------------------------------------
-// what the engine asks of the host
+// what the engine asks of the Agent and its hosts
 
-bool nd_health_goes_on(RRDHOST *host) {
-    return service_running(SERVICE_HEALTH) && rrdhost_should_run_health(host);
+uint64_t nd_health_clock_us(void) {
+    return now_realtime_usec();
+}
+
+uint64_t nd_health_monotonic_us(void) {
+    return now_monotonic_usec();
+}
+
+bool nd_health_agent_ends(void) {
+    return exit_initiated_get() || nd_thread_signaled_to_cancel();
+}
+
+bool nd_health_is_online(RRDHOST *host) {
+    return rrdhost_should_run_health(host);
+}
+
+netdata_health_pin_t nd_health_pin(const uint8_t (*id)[16], netdata_health_id_of_t whose, netdata_health_pinned_t *pinned) {
+    nd_uuid_t uuid;
+    memcpy(uuid, id, sizeof(uuid));
+    netdata_health_pin_t pin = NETDATA_HEALTH_PIN_NOWHERE;
+
+    // by the id, since a child may write its GUID in another way than we do
+    RRDHOST *host;
+    rrd_rdlock();
+    rrdhost_foreach_read(host) {
+        if(!uuid_eq(whose == NETDATA_HEALTH_ID_OF_CLOUD ? host->node_id.uuid : host->host_id.uuid, uuid))
+            continue;
+
+        if(rrdhost_pin_try(host)) {
+            *pinned = (netdata_health_pinned_t){ .host = host, .engine = host->health_engine };
+            pin = NETDATA_HEALTH_PIN_KEPT;
+            break;
+        }
+        pin = NETDATA_HEALTH_PIN_BUSY;
+    }
+    rrd_rdunlock();
+    return pin;
+}
+
+void nd_health_unpin(RRDHOST *host) {
+    rrdhost_pin_release(host);
 }
 
 extern __thread bool is_health_thread;
@@ -399,45 +420,12 @@ void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_v
 
 // The query of the lookup of a rule. Returns 200 if it worked; what it does not write to answer stays.
 static int query_lookup(const netdata_health_lookup_t *lookup, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer) {
-    // the condition as the user wrote it; only the groupings
-    // that take a bare number still need formatting
-    char group_options_buf[100];
-    const char *group_options = *lookup->condition ? lookup->condition : NULL;
-    const RRDR_TIME_GROUPING time_group = time_grouping_txt2id(lookup->time_group);
-    if(!group_options) {
-        switch(time_group) {
-            case RRDR_GROUPING_PERCENTILE:
-            case RRDR_GROUPING_TRIMMED_MEAN:
-            case RRDR_GROUPING_TRIMMED_MEDIAN:
-                snprintfz(group_options_buf, sizeof(group_options_buf),
-                          NETDATA_DOUBLE_FORMAT_AUTO,
-                          lookup->operand);
-                group_options = group_options_buf;
-                break;
-
-            case RRDR_GROUPING_COUNTIF:
-            case RRDR_GROUPING_PERCENTAGE_OF_TIME:
-            case RRDR_GROUPING_NUMBER_OF_FLAPS:
-            case RRDR_GROUPING_NUMBER_OF_TIMES:
-                // an alert stored before the expression column
-                // existed carries only the condition/value pair
-                snprintfz(group_options_buf, sizeof(group_options_buf),
-                          "%s" NETDATA_DOUBLE_FORMAT_AUTO,
-                          lookup->comparison,
-                          lookup->operand);
-                group_options = group_options_buf;
-                break;
-
-            default:
-                break;
-        }
-    }
-
     int is_empty = 0;
     time_t after = answer->after, before = answer->before;
     int code = rrdset2value_api_v1_with_owa(owa,
                                   st, NULL, &answer->value, lookup->dimensions, 1,
-                                  lookup->after, lookup->before, time_group, group_options,
+                                  lookup->after, lookup->before,
+                                  time_grouping_txt2id(lookup->time_group), *lookup->condition ? lookup->condition : NULL,
                                   0, lookup->options | RRDR_OPTION_SELECTED_TIER,
                                   &after, &before,
                                   NULL, NULL, NULL,

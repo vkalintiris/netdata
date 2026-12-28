@@ -160,10 +160,6 @@ void health_plugin_reload(void) {
 
 __thread bool is_health_thread = false;
 
-uint64_t nd_health_monotonic_us(void) {
-    return now_monotonic_usec();
-}
-
 bool nd_health_may_run(void) {
     return service_running(SERVICE_HEALTH);
 }
@@ -279,10 +275,6 @@ void nd_health_charts(RRDHOST *host, netdata_health_chart_step_t visit, void *co
             break;
     }
     rrdset_foreach_done(st);
-}
-
-bool nd_health_is_online(RRDHOST *host) {
-    return rrdhost_should_run_health(host);
 }
 
 void nd_health_save_soon(void) {

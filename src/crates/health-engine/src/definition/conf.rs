@@ -119,8 +119,7 @@ fn lookup(definition: &Definition) -> Vec<u8> {
     }
     if lookup.options.0 != 0 {
         text.push(b' ');
-        let names: Vec<_> = lookup.options.names().collect();
-        text.extend_from_slice(names.join(" ").as_bytes());
+        text.extend_from_slice(lookup.options.text().as_bytes());
     }
     if !lookup.dimensions.is_empty() {
         text.extend_from_slice(b" of ");

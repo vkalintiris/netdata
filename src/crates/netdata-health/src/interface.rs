@@ -376,10 +376,8 @@ pub struct Lookup {
     /// A pattern, empty for all.
     pub dimensions: *const c_char,
     pub time_group: *const c_char,
-    /// What the time group does with the samples, as the rule has it. If it is empty, `comparison` and `operand` say it.
+    /// What the time group does with the samples. Empty for a group that needs nothing.
     pub condition: *const c_char,
-    pub comparison: *const c_char,
-    pub operand: f64,
     pub after: i32,
     pub before: i32,
     /// With the bits of `RRDR_OPTIONS`.
@@ -773,19 +771,6 @@ pub struct Message {
     pub criticals: Bytes,
 }
 
-/// What a name in an expression stands for. The texts are valid as long as the value.
-#[repr(C)]
-pub struct Meaning {
-    pub value: f64,
-    /// In words, for users.
-    pub source: Bytes,
-    /// The id and the context of the chart that has the value.
-    pub chart: Bytes,
-    pub context: Bytes,
-    /// How many values there were to choose from.
-    pub candidates: usize,
-}
-
 /// Where the members of a JSON object begin that C has begun, and ends.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -963,9 +948,6 @@ pub type IsOver = unsafe extern "C" fn(context: *mut c_void) -> bool;
 #[cfg(feature = "agent-tests")]
 pub type EntryVisitor = unsafe extern "C" fn(context: *mut c_void, entry: *const Entry);
 
-/// Takes the meaning of a name. `context` is what the caller of the function gave with it.
-pub type MeaningVisitor = unsafe extern "C" fn(context: *mut c_void, meaning: *const Meaning);
-
 /// Takes a chart, which is valid for the call. `context` is what the caller of the function gave with it.
 pub type ChartVisitor = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET);
 
@@ -1045,7 +1027,8 @@ unsafe extern "C" {
         why: Bytes,
     );
 
-    pub fn nd_health_clock() -> i64;
+    /// The time of day in microseconds.
+    pub fn nd_health_clock_us() -> u64;
 
     /// A clock in microseconds that nobody sets, and that stands still while the computer sleeps.
     pub fn nd_health_monotonic_us() -> u64;
@@ -1099,9 +1082,6 @@ unsafe extern "C" {
     /// name ends with a NUL and is never freed.
     pub fn nd_health_ask_later(name: *const c_char, message: Bytes);
 
-    /// Visits the names of the options of a lookup, once.
-    pub fn nd_health_lookup_options(options: i32, visit: TextVisitor, context: *mut c_void);
-
     /// The metadata thread calls `netdata_health_save_waiting` as soon as it can.
     pub fn nd_health_save_soon();
 
@@ -1119,9 +1099,6 @@ unsafe extern "C" {
     pub fn nd_health_trace_loaded(host: *mut RRDHOST);
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_trace_changed(chart: *mut RRDSET, is_relabeled: bool);
-
-    /// Returns false once a pass has to end: the Agent stops, or the host is not collected any more.
-    pub fn nd_health_goes_on(host: *mut RRDHOST) -> bool;
 
     /// Calls the visitor once. Without a host it is the Agent itself.
     pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
@@ -1207,9 +1184,6 @@ unsafe extern "C" {
     /// The chart keeps this for those who read its alerts, until `netdata_health_chart_goes`.
     #[expect(improper_ctypes, reason = "C only passes it on")]
     pub fn nd_health_set_shown_chart(chart: *mut RRDSET, shown: *const Chart);
-
-    /// The clock in microseconds.
-    pub fn nd_health_clock_us() -> u64;
 
     /// The Agent ends: an alert that goes now is not gone.
     pub fn nd_health_agent_ends() -> bool;
@@ -2450,6 +2424,33 @@ pub unsafe extern "C" fn netdata_health_chart_variables(
     }
 }
 
+/// The same for the members that say what a name would stand for in the expressions of a new alert of a chart. `engine` is null for a
+/// host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The caller holds a reference to the chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_explain(
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    chart: *mut RRDSET,
+    name: Bytes,
+    place: Place,
+    visit: TextVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    let explained = unsafe {
+        match engine.as_ref() {
+            Some(engine) => engine.host.explain(host, chart, name.get()),
+            None => entry::Host::default().explain(host, chart, name.get()),
+        }
+    };
+    // SAFETY: the caller gave the visitor what it expects.
+    let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
+    written::charts::explained(explained.as_ref(), place.into(), &mut sink);
+}
+
 /// `chart` is null for one that never had alerts.
 ///
 /// # Safety
@@ -2494,38 +2495,4 @@ pub unsafe extern "C" fn netdata_health_versions(
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_alert_memory() -> usize {
     shown::memory()
-}
-
-/// Tells what a name would stand for in the expressions of a new alert of a chart: calls the visitor once, or never if the name
-/// stands for nothing. No lock is held during its call. `engine` is null for a host that never had alerts.
-///
-/// # Safety
-/// The arguments must follow the rules of this file. The caller holds a reference to the chart.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_explain(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    chart: *mut RRDSET,
-    name: Bytes,
-    visit: MeaningVisitor,
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    let explained = unsafe {
-        match engine.as_ref() {
-            Some(engine) => engine.host.explain(host, chart, name.get()),
-            None => entry::Host::default().explain(host, chart, name.get()),
-        }
-    };
-    if let Some(explained) = explained {
-        let meaning = Meaning {
-            value: explained.resolved.value,
-            source: Bytes::of(explained.resolved.source.as_bytes()),
-            chart: Bytes::of(&explained.chart.id),
-            context: Bytes::of(&explained.chart.context),
-            candidates: explained.candidates,
-        };
-        // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
-        unsafe { visit(context, &meaning) }
-    }
 }

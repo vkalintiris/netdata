@@ -9,7 +9,7 @@ use netdata_health_engine::log::Texts;
 use netdata_health_engine::rule::Rule;
 
 use super::*;
-use crate::entry::Host;
+use crate::entry::{Host, clock};
 use crate::interface::Bytes;
 
 const RETENTION: u32 = 3600;
@@ -38,8 +38,7 @@ pub unsafe extern "C" fn netdata_health_test_saves(
         log: of.log.clone(),
         of,
         host,
-        // SAFETY: it has no conditions.
-        now: unsafe { c::nd_health_clock() },
+        now: clock(),
         report,
     };
     test.saves_out_of_order();

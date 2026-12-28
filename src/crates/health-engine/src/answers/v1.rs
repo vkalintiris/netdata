@@ -162,8 +162,7 @@ impl<'a> Alarms<'a> {
             json.text("lookup_method", lookup.group.name());
             json.integer("lookup_after", rule.after);
             json.integer("lookup_before", rule.before);
-            let options: Vec<_> = lookup.options.names().collect();
-            json.text("lookup_options", options.join(" "));
+            json.text("lookup_options", lookup.options.text());
         }
         let Printed {
             calculation,

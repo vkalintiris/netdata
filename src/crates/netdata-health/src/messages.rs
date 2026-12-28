@@ -11,7 +11,7 @@ use netdata_health_engine::log::{Entry, State, flags};
 use netdata_health_engine::message::{Command, edit_command};
 use uuid::Uuid;
 
-use crate::entry::{self, Pinned, lock};
+use crate::entry::{self, Pinned, clock, lock};
 use crate::interface as c;
 use crate::log::NodeLog;
 use crate::scripts::{self, Progress, STOPPED, Script};
@@ -281,8 +281,7 @@ impl Letter {
     }
 
     fn start(self, line: Vec<u8>) -> Option<Running> {
-        // SAFETY: it has no conditions.
-        let at = unsafe { c::nd_health_clock() };
+        let at = clock();
         let script = Script::start(line);
         if script.is_none() {
             entry::log(

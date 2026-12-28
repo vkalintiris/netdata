@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::cloud;
 use crate::definitions;
-use crate::entry::{self, Pinned, is_running, lock};
+use crate::entry::{self, Pinned, clock, is_running, lock};
 use crate::interface::{self as c, Severity};
 use crate::sql::{Often, Prepared, Row, Statement, Value};
 
@@ -303,8 +303,7 @@ impl NodeLog {
             "]: Table health_log, loaded {count} alarm entries, errors in {errors} entries."
         );
         entry::log(severity, &[b"[", name, text.as_bytes()]);
-        // SAFETY: it has no conditions.
-        let clock = unsafe { c::nd_health_clock() };
+        let clock = clock();
         let mut log = lock(&self.log);
         let undecided = log.load(entries, last, clock);
         log.forget_old(clock, retention.into());
@@ -345,8 +344,7 @@ impl NodeLog {
                 continue;
             }
             let transition = Uuid::new_v4().into_bytes();
-            // SAFETY: it has no conditions.
-            let now = unsafe { c::nd_health_clock() };
+            let now = clock();
             let values = [
                 Value::number(number),
                 Value::number(last.alert),
@@ -721,7 +719,6 @@ pub(crate) fn clean(node: &[u8; 16], log: &NodeLog, retention: u32) {
         return;
     }
     CLEAN.run_only(&[Value::uuid(node), Value::number(retention)]);
-    // SAFETY: it has no conditions.
-    let now = unsafe { c::nd_health_clock() };
+    let now = clock();
     lock(&log.log).forget_old(now, retention.into());
 }

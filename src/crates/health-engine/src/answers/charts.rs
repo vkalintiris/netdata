@@ -4,7 +4,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{Place, Sink};
-use crate::engine::Status;
+use crate::engine::{Explained, Status};
 use crate::json::Json;
 
 /// An alert of the chart.
@@ -106,6 +106,27 @@ impl<'a> Variables<'a> {
         json.close(b'}');
         json.end_members();
     }
+}
+
+/// What a name stands for in the expressions of an alert. `None`: nothing.
+pub fn explained<'a>(explained: Option<&Explained>, place: Place, sink: &'a mut Sink<'a>) {
+    let mut json = Json::inside(place, sink);
+    json.boolean("found", explained.is_some());
+    if let Some(Explained {
+        resolved,
+        chart,
+        candidates,
+    }) = explained
+    {
+        json.number("value", resolved.value);
+        json.open("source", b'{');
+        json.text("description", resolved.source);
+        json.text("instance", &chart.id);
+        json.text("context", &chart.context);
+        json.unsigned("candidates", *candidates as u64);
+        json.close(b'}');
+    }
+    json.end_members();
 }
 
 #[cfg(test)]

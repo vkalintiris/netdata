@@ -62,7 +62,6 @@ pub(crate) struct Config {
     /// For the queries. Each ends with a NUL.
     dimensions: Vec<u8>,
     time_group: Vec<u8>,
-    comparison: Vec<u8>,
     condition: Vec<u8>,
 }
 
@@ -74,8 +73,7 @@ impl Config {
             printed: Printed::of(&rule.definition.rule),
             dimensions: terminated(&lookup.dimensions),
             time_group: terminated(lookup.group.name().as_bytes()),
-            comparison: terminated(lookup.comparison.name().as_bytes()),
-            condition: terminated(&lookup.condition),
+            condition: terminated(&lookup.condition_of_query()),
         }
     }
 
@@ -86,8 +84,6 @@ impl Config {
             dimensions: self.dimensions.as_ptr().cast(),
             time_group: self.time_group.as_ptr().cast(),
             condition: self.condition.as_ptr().cast(),
-            comparison: self.comparison.as_ptr().cast(),
-            operand: lookup.operand,
             after: rule.after,
             before: rule.before,
             options: lookup.options.0,
@@ -102,16 +98,21 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn clock() -> i64 {
+/// The time of day in microseconds.
+pub(crate) fn clock_us() -> u64 {
     // SAFETY: it has no conditions.
-    unsafe { c::nd_health_clock() }
+    unsafe { c::nd_health_clock_us() }
+}
+
+pub(crate) fn clock() -> i64 {
+    (clock_us() / 1_000_000) as i64
 }
 
 /// In microseconds: the time of day, and one that never goes back, and stands still while the computer sleeps.
 #[must_use]
 pub fn clocks() -> (u64, u64) {
-    // SAFETY: they have no conditions.
-    unsafe { (c::nd_health_clock_us(), c::nd_health_monotonic_us()) }
+    // SAFETY: it has no conditions.
+    (clock_us(), unsafe { c::nd_health_monotonic_us() })
 }
 
 /// Nothing long may go on when the Agent ends.

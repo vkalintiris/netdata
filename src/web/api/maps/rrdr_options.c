@@ -147,20 +147,6 @@ void rrdr_options_to_buffer_json_array(BUFFER *wb, const char *key, RRDR_OPTIONS
     buffer_json_array_close(wb);
 }
 
-void rrdr_options_to_buffer(BUFFER *wb, RRDR_OPTIONS options) {
-    RRDR_OPTIONS used = 0; // to prevent adding duplicates
-    size_t added = 0;
-    for(int i = 0; rrdr_options[i].name ; i++) {
-        if (unlikely((rrdr_options[i].value & options) && !(rrdr_options[i].value & used))) {
-            const char *name = rrdr_options[i].name;
-            used |= rrdr_options[i].value;
-
-            if(added++) buffer_strcat(wb, " ");
-            buffer_strcat(wb, name);
-        }
-    }
-}
-
 void web_client_api_request_data_vX_options_to_string(char *buf, size_t size, RRDR_OPTIONS options) {
     if(unlikely(!buf || !size)) return;
 

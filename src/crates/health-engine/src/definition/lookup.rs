@@ -35,6 +35,22 @@ impl Default for Lookup {
     }
 }
 
+impl Lookup {
+    /// What the query has to know besides the group: a condition about the samples, or a number.
+    pub fn condition_of_query(&self) -> Vec<u8> {
+        if !self.condition.is_empty() {
+            return self.condition.clone();
+        }
+        let comparison = match self.group {
+            // a rule without a condition compares with a number all the same
+            group if group.has_condition() => self.comparison.name(),
+            group if group.has_operand() => "",
+            _ => return Vec::new(),
+        };
+        format!("{comparison}{:.6}", self.operand).into_bytes()
+    }
+}
+
 /// How the samples of a dimension become one number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeGroup(&'static str);
@@ -290,6 +306,10 @@ impl Options {
             .iter()
             .filter(move |(bit, _)| self.0 >> bit & 1 != 0)
             .map(|(_, names)| names[0])
+    }
+
+    pub fn text(self) -> String {
+        self.names().collect::<Vec<_>>().join(" ")
     }
 
     /// Without those that [`DimensionGroup`] and [`DataSource`] stand for.

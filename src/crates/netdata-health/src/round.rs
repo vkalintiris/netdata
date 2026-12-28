@@ -64,6 +64,11 @@ pub(crate) fn run() {
     messages::stop();
 }
 
+/// Whether a pass over a node goes on: the Agent does not end, and the node is still collected.
+pub(crate) fn goes_on(node: Pinned<'_>) -> bool {
+    may_run() && node.is_online()
+}
+
 fn may_run() -> bool {
     // SAFETY: it has no conditions.
     unsafe { c::nd_health_may_run() }
@@ -165,7 +170,7 @@ impl Round {
             if let Some(next) = of.pass(host, self.now, scratch) {
                 self.next = self.next.min(next);
             }
-            if !c::nd_health_goes_on(host) {
+            if !goes_on(node) {
                 return;
             }
 

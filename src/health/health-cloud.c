@@ -81,9 +81,3 @@ void nd_health_ask_later(const char *name, netdata_health_bytes_t message) {
 #endif
     aclk_add_alert_message(name, message.data, message.len);
 }
-
-void nd_health_lookup_options(int32_t options, netdata_health_text_visitor_t visit, void *context) {
-    CLEAN_BUFFER *names = buffer_create(0, &netdata_buffers_statistics.buffers_sqlite);
-    rrdr_options_to_buffer(names, options);
-    visit(context, (netdata_health_bytes_t){ .data = (const uint8_t *)buffer_tostring(names), .len = buffer_strlen(names) });
-}

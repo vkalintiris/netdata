@@ -245,9 +245,7 @@ struct rrdset {
     RRDSET_FLAGS *exporting_flags;                  // array of flags for exporting connector instances
 
     // ------------------------------------------------------------------------
-    // health monitoring members
-    // TODO - they should be managed by health
-    //        (RRDSET_HEALTH_STATE ptr to an undefined structure, and a call to clean this up during destruction)
+    // what the collector says about the chart, for its readers and for expressions of alerts
 
     NETDATA_DOUBLE green;                           // green threshold for this chart
     NETDATA_DOUBLE red;                             // red threshold for this chart

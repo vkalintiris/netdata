@@ -2,6 +2,7 @@
 //! Makes messages to Cloud from the tables.
 
 use netdata_health_engine::cloud::{Definition, Entry, Snapshot, Status, sendable};
+use netdata_health_engine::definition::Options;
 use netdata_health_engine::log::flags;
 use netdata_health_engine::message::edit_command;
 use uuid::Uuid;
@@ -11,7 +12,6 @@ use super::queues::Sent;
 use crate::entry::{self, Pinned};
 use crate::interface as c;
 use crate::messages::{Sender, value_text};
-use crate::node::copy_text;
 use crate::settings;
 use crate::sql::{Row, Statement, Value};
 
@@ -285,14 +285,7 @@ fn definition_of(row: &Row<'_>) -> Definition {
         definition.p_db_lookup_before = number(31);
         definition.p_db_lookup_dimensions = text(32);
         definition.p_db_lookup_method = text(33);
-        definition.p_db_lookup_options = names_of_options(number(34));
+        definition.p_db_lookup_options = Options(i64::from(number(34)) as u64).text().into();
     }
     definition
-}
-
-fn names_of_options(options: i32) -> Vec<u8> {
-    let mut names = Vec::new();
-    // SAFETY: the visitor gets what it expects.
-    unsafe { c::nd_health_lookup_options(options, copy_text, (&raw mut names).cast()) };
-    names
 }
