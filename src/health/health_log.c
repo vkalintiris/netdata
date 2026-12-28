@@ -238,10 +238,3 @@ void nd_health_end_sql(void *prepared) {
     sqlite3_stmt *res = prepared;
     SQLITE_FINALIZE(res);
 }
-
-netdata_health_saves_t nd_health_saves(void) {
-    if(metadata_is_running())
-        return NETDATA_HEALTH_SAVES_LATER;
-
-    return is_health_thread && service_running(SERVICE_HEALTH) ? NETDATA_HEALTH_SAVES_NOW : NETDATA_HEALTH_SAVES_NEVER;
-}

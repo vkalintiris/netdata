@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sends the messages with `alarm-notify.sh`, or with the script of the user.
+#[cfg(feature = "agent-tests")]
+use crate::trace;
 use crate::{
     definition::text_of,
     files::DASHBOARD,
     mail::{Post, Told},
     transition::Transition,
 };
-#[cfg(feature = "agent-tests")]
-use crate::{interface as c, trace};
 use netdata_alert_rules::{engine::Reason, settings::Level};
 use netdata_health::{
     messages::{Sender, time_limit, value_text},
@@ -239,10 +239,9 @@ impl Post for Script {
         #[cfg(not(feature = "agent-tests"))]
         let wait_ms = 0;
         #[cfg(feature = "agent-tests")]
-        // SAFETY: it has no conditions.
-        let wait_ms = match unsafe { c::nd_alerts_has_test_clock() } {
-            true => TEST_WAIT_MS,
-            false => 0,
+        let wait_ms = match netdata_health::has_real_time() {
+            true => 0,
+            false => TEST_WAIT_MS,
         };
         let code = match running.script.wait(wait_ms) {
             // a script that a signal ended has a negative code

@@ -2,14 +2,16 @@
 //! The health thread goes over all hosts, again and again. Here is also what is done to all of them when the rules change.
 
 use std::cell::Cell;
+use std::ffi::CStr;
 use std::thread;
 use std::time::Duration;
 
+use netdata_agent::services::{self, Service, Worker};
 use netdata_agent::{HostEntry, Scratch, Unavailable};
 
 use crate::cloud;
 use crate::entry::{Pinned, agent, clock, clocks, log};
-use crate::interface::{self as c, Job};
+use crate::interface as c;
 use crate::life::{self, Changes};
 use crate::messages;
 use crate::others;
@@ -21,21 +23,54 @@ thread_local! {
     static IS_HEALTH_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
+/// What the health thread is busy with, for the statistics of the Agent.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Job {
+    /// It goes over the hosts,
+    Hosts,
+    /// and prepares one.
+    Host,
+    /// It looks up data.
+    Query,
+    Evaluation,
+    /// It writes an event to the logs of the Agent.
+    Entry,
+    /// It cleans the log of a host.
+    Log,
+    /// It passes events on to Cloud.
+    Queue,
+    NewCharts,
+}
+
+/// Their names on the dashboard, in the same order.
+const JOBS: [&CStr; 8] = [
+    c"rrd lock",
+    c"host lock",
+    c"db lookup",
+    c"calc eval",
+    c"alert log entry",
+    c"alert log process",
+    c"alert log queue",
+    c"rrdset init",
+];
+
 pub(crate) fn is_health_thread() -> bool {
     IS_HEALTH_THREAD.get()
 }
 
+/// Between two looks whether the health thread may work.
+const WAIT: Duration = Duration::from_millis(15);
+
 /// The health thread runs this until the Agent ends.
 pub(crate) fn run() {
+    let _worker = Worker::new(c"HEALTH", &JOBS);
     IS_HEALTH_THREAD.set(true);
     let mut clocks = Clocks::default();
     let mut is_silence_logged = false;
     while may_run() {
-        // SAFETY: it has no conditions.
-        if unsafe { c::nd_health_must_wait() } {
-            idle();
-            // SAFETY: the same.
-            if !wait_until(clock().saturating_add(1), || unsafe { c::nd_health_wait() }) {
+        if services::alerts_have_to_wait() {
+            services::idle();
+            if !wait_until(clock().saturating_add(1), || thread::sleep(WAIT)) {
                 break;
             }
             continue;
@@ -51,8 +86,7 @@ pub(crate) fn run() {
             if let Some(others) = others::get() {
                 others.pause();
             }
-            // SAFETY: the same.
-            unsafe { c::nd_health_after_sleep() };
+            after_sleep();
         }
         #[cfg(feature = "agent-tests")]
         trace::pass(now, round.has_slept);
@@ -78,19 +112,22 @@ pub(crate) fn goes_on(node: Pinned<'_>) -> bool {
     may_run() && node.is_evaluated()
 }
 
-fn may_run() -> bool {
-    // SAFETY: it has no conditions.
-    unsafe { c::nd_health_may_run() }
+/// Only for the health thread.
+pub(crate) fn may_run() -> bool {
+    services::goes_on(Service::Health)
 }
 
 pub(crate) fn busy(job: Job) {
-    // SAFETY: this is the health thread, which is registered.
-    unsafe { c::nd_health_busy(job) }
+    services::busy(job as usize);
 }
 
-fn idle() {
-    // SAFETY: the same.
-    unsafe { c::nd_health_idle() }
+fn after_sleep() {
+    let pause = settings::get().pause_after_sleep;
+    let text = format!(
+        "Postponing alarm checks for {pause} seconds, because it seems that the system was just resumed from suspension."
+    );
+    log(c::Severity::Notice, &[text.as_bytes()]);
+    agent().own_host().tell_state(10);
 }
 
 /// Waits, or plays the scenario of a test instead. Returns false once that is over.
@@ -110,7 +147,7 @@ fn wait_until(time: i64, wait: impl FnOnce()) -> bool {
 
 fn sleep_until(time: i64) {
     if clock() < time {
-        idle();
+        services::idle();
         while clock() < time && may_run() {
             thread::sleep(messages::tend());
         }
@@ -188,14 +225,13 @@ impl Round {
         let node_log = &node.of.log;
         node_log.forget_finished(clock());
         if node_log.is_waiting() {
-            // SAFETY: it has no conditions.
-            unsafe { c::nd_health_save_soon() };
+            services::wake_metasync();
         }
         if !node_log.is_waiting() {
             // the snapshot for Cloud is made from the tables, which are complete now
             cloud::after_pass(node);
         }
-        idle();
+        services::idle();
     }
 
     /// All before the evaluation. Returns false if there is none now.
@@ -235,7 +271,7 @@ impl Round {
 }
 
 /// Not in a scenario that plays a second at once: its scripts end before the next one.
-fn has_real_time() -> bool {
+pub fn has_real_time() -> bool {
     #[cfg(feature = "agent-tests")]
     // SAFETY: it has no conditions.
     return unsafe { c::nd_health_play_has_real_time() };

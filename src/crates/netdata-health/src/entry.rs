@@ -2,10 +2,13 @@
 //! The engines of the hosts, and the rules that all of them share.
 
 use std::collections::HashMap;
+use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use netdata_agent::{ChartRef, ChartReference, IdOf, Scratch};
+use netdata_agent::{
+    ChartRef, ChartReference, IdOf, Lookup, Scratch, clock as agent_clock, services,
+};
 use netdata_health_engine::answers::v1::Printed;
 use netdata_health_engine::configuration::{Alert, Configuration, Identified};
 use netdata_health_engine::definition::Definition;
@@ -16,7 +19,7 @@ use crate::cloud;
 use crate::interface as c;
 use crate::life::Life;
 use crate::log::NodeLog;
-use crate::node::{Agent, Letters, chart_id, terminated, who};
+use crate::node::{Agent, Letters, chart_id, who};
 use crate::shown::{Alerts, Chart, Picture};
 use crate::silencers;
 
@@ -59,10 +62,10 @@ pub(crate) struct Config {
     pub(crate) rule: Arc<Identified>,
     /// For the API.
     pub(crate) printed: Printed,
-    /// For the queries. Each ends with a NUL.
-    dimensions: Vec<u8>,
-    time_group: Vec<u8>,
-    condition: Vec<u8>,
+    /// For the queries.
+    dimensions: CString,
+    time_group: CString,
+    condition: CString,
 }
 
 impl Config {
@@ -77,15 +80,14 @@ impl Config {
         }
     }
 
-    /// Valid as long as the value.
-    pub(crate) fn lookup(&self) -> c::Lookup {
+    pub(crate) fn lookup(&self) -> Lookup<'_> {
         let Definition { rule, lookup, .. } = &self.rule.definition;
-        c::Lookup {
-            dimensions: self.dimensions.as_ptr().cast(),
-            time_group: self.time_group.as_ptr().cast(),
-            condition: self.condition.as_ptr().cast(),
-            after: rule.after,
-            before: rule.before,
+        Lookup {
+            dimensions: &self.dimensions,
+            time_group: &self.time_group,
+            condition: &self.condition,
+            after: rule.after.into(),
+            before: rule.before.into(),
             options: lookup.options.0,
         }
     }
@@ -98,10 +100,15 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Up to the first NUL, as C reads it.
+fn terminated(text: &[u8]) -> CString {
+    let text = [text, b"\0"].concat();
+    CStr::from_bytes_until_nul(&text).map_or_else(|_| CString::default(), CStr::to_owned)
+}
+
 /// The time of day in microseconds.
 pub(crate) fn clock_us() -> u64 {
-    // SAFETY: it has no conditions.
-    unsafe { c::nd_health_clock_us() }
+    agent_clock::time_of_day_us()
 }
 
 pub(crate) fn clock() -> i64 {
@@ -111,14 +118,12 @@ pub(crate) fn clock() -> i64 {
 /// In microseconds: the time of day, and one that never goes back, and stands still while the computer sleeps.
 #[must_use]
 pub fn clocks() -> (u64, u64) {
-    // SAFETY: it has no conditions.
-    (clock_us(), unsafe { c::nd_health_monotonic_us() })
+    (clock_us(), agent_clock::monotonic_us())
 }
 
 /// Nothing long may go on when the Agent ends.
 pub(crate) fn is_running() -> bool {
-    // SAFETY: it has no conditions.
-    !unsafe { c::nd_health_agent_ends() }
+    !services::agent_ends()
 }
 
 pub(crate) fn log(severity: c::Severity, parts: &[&[u8]]) {

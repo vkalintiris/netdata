@@ -37,18 +37,7 @@ pub struct Options {
     pub cache: Bytes,
 }
 
-/// Work that `stop` ends: another thread sets it.
-pub type Work = unsafe extern "C" fn(context: *mut c_void, stop: *const bool);
-
 unsafe extern "C" {
-    /// Whether the clock is that of a test, which stands still while a script runs.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_alerts_has_test_clock() -> bool;
-
-    /// Calls `work` once as a query, which the end of the Agent waits for. Returns false without a call when the Agent ends already.
-    /// `is_run`: it is a run of the rules, on their thread.
-    pub fn nd_alerts_query(is_run: bool, work: Work, context: *mut c_void) -> bool;
-
     /// Opens a database, which a writer makes when there is none. When that is done, `connection` is one of SQLite for one thread at a
     /// time, else it is null.
     pub fn nd_alerts_db_open(

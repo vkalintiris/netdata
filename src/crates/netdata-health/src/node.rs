@@ -26,10 +26,11 @@ use crate::interface as c;
 use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
 use crate::page::OK;
+use crate::round::{self, Job};
 use crate::shown::{self, Alerts, Picture};
+use crate::told;
 #[cfg(feature = "agent-tests")]
 use crate::trace;
-use crate::{round, told};
 
 /// Copies a text to the `Vec<u8>` that `context` points to.
 pub(crate) unsafe extern "C" fn copy_text(context: *mut c_void, text: c::Bytes) {
@@ -59,6 +60,15 @@ fn labels_of(labels: &Labels) -> Vec<Label> {
 /// The engine knows a chart by its address.
 pub(crate) fn chart_id(chart: ChartRef<'_>) -> ChartId {
     ChartId(chart.as_ptr().expose_provenance() as u64)
+}
+
+/// The other way round.
+///
+/// # Safety
+/// The chart is not freed during `'a`.
+unsafe fn chart_with<'a>(id: ChartId) -> ChartRef<'a> {
+    // SAFETY: the caller promises it.
+    unsafe { ChartRef::from_ptr(ptr::with_exposed_provenance_mut(id.0 as usize)) }
 }
 
 /// When an event of an alert happens.
@@ -191,7 +201,7 @@ impl<'a> Agent<'a> {
         // the thread that makes or deletes a chart has no such jobs
         let is_in_pass = !matches!(kind, EventKind::Outside);
         if is_in_pass {
-            round::busy(c::Job::Entry);
+            round::busy(Job::Entry);
         }
         #[cfg(feature = "agent-tests")]
         trace::entry(entry);
@@ -220,7 +230,7 @@ impl<'a> Agent<'a> {
             entry::log(c::Severity::Debug, &parts);
         }
         if is_in_pass {
-            round::busy(c::Job::Evaluation);
+            round::busy(Job::Evaluation);
         }
     }
 
@@ -272,7 +282,7 @@ impl Agent<'_> {
     /// A chart that the engine names.
     fn chart_of(&self, id: ChartId) -> ChartRef<'_> {
         // SAFETY: the invariant of this type: the chart is valid as long as the engine is locked, or the caller of C has it.
-        unsafe { ChartRef::from_ptr(ptr::with_exposed_provenance_mut(id.0 as usize)) }
+        unsafe { chart_with(id) }
     }
 
     /// The charts of a context, in the order in which they were added to it.
@@ -359,20 +369,13 @@ impl Node for Agent<'_> {
     }
 
     fn query(&mut self, alert: &Arc<Picture>, chart: ChartId) -> Answer {
-        let mut answer = c::Answer {
-            status: i32::from(OK),
-            is_empty: false,
-            value: f64::NAN,
-            after: 0,
-            before: 0,
-        };
-        let (lookup, chart) = (alert.config.lookup(), self.chart_of(chart).as_ptr());
-        let scratch = self
-            .scratch
-            .as_mut()
-            .expect("there are queries only in a pass");
-        // SAFETY: the texts, the chart and the scratch are valid for the call.
-        unsafe { c::nd_health_query(&lookup, chart, scratch.as_ptr(), &mut answer) };
+        // SAFETY: as in `chart_of`.
+        let chart = unsafe { chart_with(chart) };
+        let scratch = self.scratch.as_mut();
+        let scratch = scratch.expect("there are queries only in a pass");
+        round::busy(Job::Query);
+        let answer = chart.lookup(&alert.config.lookup(), scratch);
+        round::busy(Job::Evaluation);
         #[cfg(feature = "agent-tests")]
         trace::lookup(alert.number, &answer);
         Answer {
@@ -436,8 +439,7 @@ impl Node for Agent<'_> {
 
     fn record(&mut self, event: &Event<'_, Arc<Picture>>) -> u32 {
         let is_outside = !self.is_in_pass() && !event.repetition;
-        // SAFETY: it has no conditions.
-        if is_outside && event.status == Status::Removed && unsafe { c::nd_health_agent_ends() } {
+        if is_outside && event.status == Status::Removed && !entry::is_running() {
             return 0;
         }
         let (entry, state) = self.entry_of(event);
@@ -534,10 +536,6 @@ pub(crate) fn who<'a>(rule: &'a Shared, chart: &'a [u8]) -> Who<'a> {
         chart,
         hash: rule.source.hash,
     }
-}
-
-pub(crate) fn terminated(text: &[u8]) -> Vec<u8> {
-    [text, b"\0"].concat()
 }
 
 /// Where the messages of a pass go.

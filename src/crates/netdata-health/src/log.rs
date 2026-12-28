@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use netdata_agent::services;
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::Status;
 use netdata_health_engine::log::{
@@ -16,6 +17,7 @@ use crate::cloud;
 use crate::definitions;
 use crate::entry::{self, Pinned, clock, is_running, lock};
 use crate::interface::{self as c, Severity};
+use crate::round;
 use crate::sql::{Often, Prepared, Row, Statement, Value};
 
 #[cfg(feature = "agent-tests")]
@@ -553,17 +555,15 @@ impl NodeLog {
 
     /// Has an event from outside a pass saved. Who makes or deletes a chart must not wait for the disk.
     pub(crate) fn save_later(self: &Arc<Self>, node: Pinned<'_>, added: Added) {
-        // SAFETY: it has no conditions.
-        match unsafe { c::nd_health_saves() } {
-            c::Saves::Later => {
-                // before METASYNC can take it
-                self.waiting.fetch_add(1, Ordering::Relaxed);
-                let log = self.clone();
-                lock(&WAITING).push(Waiting { log, added });
-            }
-            c::Saves::Now => self.save_both(Some(node), &added),
-            c::Saves::Never => {}
+        if services::metasync_runs() {
+            // before METASYNC can take it
+            self.waiting.fetch_add(1, Ordering::Relaxed);
+            let log = self.clone();
+            lock(&WAITING).push(Waiting { log, added });
+        } else if round::is_health_thread() && round::may_run() {
+            self.save_both(Some(node), &added);
         }
+        // else nobody does: health or the Agent stops
     }
 
     /// For a test: the newest first.

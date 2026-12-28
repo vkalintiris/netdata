@@ -83,7 +83,8 @@ A component that C calls, such as health, has its functions in one file `src/int
 ## To add an area
 
 1. Write the C functions in a `*-rust.c` file beside the C code of the area, and add the file to the build. An area that some
-   builds do not have gets a feature of this crate, as `storage` for the stored samples, which need DBengine.
+   builds do not have gets a feature of this crate, as `storage` for the stored samples, which need DBengine, and
+   `operations` for the limit of PromQL's operations.
 2. Declare them in a new file of `src/sys`. Its first line names the C files.
 3. Write the module with the safe types, and export them in `src/lib.rs`.
 4. Add the proof: the fake and the cases, or the test in the Agent.

@@ -15,9 +15,9 @@ use prost::Message;
 use uuid::Uuid;
 
 use crate::entry::{self, Host, Pinned, agent, clock, lock};
-use crate::interface::{self as c, Bytes, Delivery, Job, Outgoing};
+use crate::interface::{self as c, Bytes, Delivery, Outgoing};
 use crate::log;
-use crate::round::{self, busy};
+use crate::round::{self, Job, busy};
 use crate::sql::{Statement, Value};
 
 /// So many events of a node are sent, or taken as sent, at once.

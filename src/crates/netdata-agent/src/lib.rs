@@ -9,6 +9,9 @@
 //!
 //! Contexts, instances and metrics have a past: they stay as long as the database has samples of them. A [`Chart`] is what the
 //! Agent has in memory of an instance while something collects it, such as the last value. [`Host::charts`] walks all of them.
+//! [`ChartRef::lookup`] makes one value from its stored samples.
+//!
+//! [`services`] is for the threads that work in the Agent, and [`clock`] has its clocks.
 //!
 //! This prints all charts of all hosts with their labels:
 //! ```no_run
@@ -122,6 +125,8 @@
 #[cfg(any(test, feature = "agent-tests"))]
 pub mod cases;
 mod charts;
+pub mod clock;
+mod cloud;
 mod contexts;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -129,6 +134,9 @@ mod health;
 mod hosts;
 mod labels;
 mod lookup;
+#[cfg(feature = "operations")]
+mod operations;
+pub mod services;
 mod stop;
 #[cfg(feature = "storage")]
 mod storage;
@@ -146,7 +154,9 @@ pub use contexts::{
 };
 pub use hosts::{Host, HostEntry, HostIdentity, Hosts, Unavailable};
 pub use labels::{Label, Labels, LabelsError};
-pub use lookup::Scratch;
+pub use lookup::{Lookup, LookupAnswer, Scratch};
+#[cfg(feature = "operations")]
+pub use operations::Operation;
 pub use stop::{Interrupted, Stop};
 #[cfg(feature = "storage")]
 pub use storage::{

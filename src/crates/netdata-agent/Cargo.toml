@@ -18,6 +18,8 @@ fake = ["storage"]
 agent-tests = []
 # The stored samples of a metric. Needs an Agent with DBengine.
 storage = []
+# Work that the Agent waits for when it ends. Needs an Agent with PromQL.
+operations = []
 
 [build-dependencies]
 c-header.workspace = true

@@ -70,10 +70,15 @@ macro_rules! given_by_c {
 #[cfg(any(test, feature = "agent-tests"))]
 pub mod cases;
 pub mod charts;
+pub mod clock;
+pub mod cloud;
 pub mod contexts;
 pub mod health;
 pub mod hosts;
 pub mod lookup;
+#[cfg(feature = "operations")]
+pub mod operations;
+pub mod services;
 #[cfg(feature = "storage")]
 pub mod storage;
 pub mod text;

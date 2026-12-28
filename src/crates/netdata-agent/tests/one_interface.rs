@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, fs, path::Path};
 /// The files of other crates that still declare functions of C, and how many. They move here: the list MUST NOT grow.
 const LEFT: &[(&str, usize)] = &[
     ("netdata-alerts/src/db.rs", 1),
-    ("netdata-alerts/src/interface.rs", 4),
-    ("netdata-health/src/interface.rs", 36),
+    ("netdata-alerts/src/interface.rs", 2),
+    ("netdata-health/src/interface.rs", 24),
     ("netdata-health/src/messages.rs", 1),
     ("netdata-health/src/scripts.rs", 4),
     ("netdata-health/src/trace.rs", 1),
@@ -15,6 +15,9 @@ const LEFT: &[(&str, usize)] = &[
 /// The functions without a fake: a named test runs them in the real Agent.
 const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
     // tests/health-engine, each scenario
+    ("clock.rs", &["now_monotonic_usec", "now_realtime_usec"]),
+    // tests/health-engine, a scenario in which the computer sleeps
+    ("cloud.rs", &["schedule_node_state_update"]),
     (
         "health.rs",
         &[
@@ -26,7 +29,38 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "nd_agent_host_health",
         ],
     ),
-    ("lookup.rs", &["onewayalloc_create", "onewayalloc_destroy"]),
+    (
+        "lookup.rs",
+        &[
+            "nd_agent_chart_lookup",
+            "onewayalloc_create",
+            "onewayalloc_destroy",
+        ],
+    ),
+    // tests/health-engine, the tests of alerts.d
+    (
+        "operations.rs",
+        &[
+            "nd_agent_operation_begin",
+            "nd_agent_operation_end",
+            "nd_agent_operation_stop",
+        ],
+    ),
+    (
+        "services.rs",
+        &[
+            "commit_alert_transitions",
+            "metadata_is_running",
+            "nd_agent_ends",
+            "nd_agent_service_goes_on",
+            "stream_control_health_should_be_running",
+            "worker_is_busy",
+            "worker_is_idle",
+            "worker_register",
+            "worker_register_job_name",
+            "worker_unregister",
+        ],
+    ),
 ];
 
 /// The lines of one table of a `Cargo.toml`.

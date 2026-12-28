@@ -49,3 +49,5 @@ pub mod trace;
 pub use entry::{Pinned, clocks};
 pub use interface::{SqlEnd, TextVisitor};
 pub use round::each_node;
+#[cfg(feature = "agent-tests")]
+pub use round::has_real_time;

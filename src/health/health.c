@@ -156,48 +156,14 @@ void health_plugin_reload(void) {
 }
 
 // ----------------------------------------------------------------------------
-// The health thread. What it does is in Rust, see src/crates/netdata-health/src/round.rs. This is what that asks of the Agent; the
-// contracts are in interface.rs, beside it.
+// The health thread. What it does is in Rust, see src/crates/netdata-health/src/round.rs.
 
 __thread bool is_health_thread = false;
-
-bool nd_health_may_run(void) {
-    return service_running(SERVICE_HEALTH);
-}
-
-bool nd_health_must_wait(void) {
-    return !stream_control_health_should_be_running();
-}
-
-void nd_health_wait(void) {
-    stream_control_throttle();
-}
-
-void nd_health_after_sleep(void) {
-    nd_log(NDLS_DAEMON, NDLP_NOTICE,
-           "Postponing alarm checks for %"PRId32" seconds, "
-           "because it seems that the system was just resumed from suspension.",
-           netdata_health_settings()->pause_after_sleep);
-    schedule_node_state_update(localhost, 10);
-}
-
-void nd_health_busy(netdata_health_job_t job) {
-    worker_is_busy(job);
-}
-
-void nd_health_idle(void) {
-    worker_is_idle();
-}
-
-void nd_health_save_soon(void) {
-    commit_alert_transitions();
-}
 
 static void health_main_cleanup(void *pptr) {
     struct netdata_static_thread *static_thread = CLEANUP_FUNCTION_GET_PTR(pptr);
     if(!static_thread) return;
 
-    worker_unregister();
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITING;
     finalize_self_prepared_sql_statements();
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
@@ -205,16 +171,6 @@ static void health_main_cleanup(void *pptr) {
 }
 
 void health_main(void *ptr) {
-    worker_register("HEALTH");
-    worker_register_job_name(NETDATA_HEALTH_JOB_HOSTS, "rrd lock");
-    worker_register_job_name(NETDATA_HEALTH_JOB_HOST, "host lock");
-    worker_register_job_name(NETDATA_HEALTH_JOB_QUERY, "db lookup");
-    worker_register_job_name(NETDATA_HEALTH_JOB_EVALUATION, "calc eval");
-    worker_register_job_name(NETDATA_HEALTH_JOB_ENTRY, "alert log entry");
-    worker_register_job_name(NETDATA_HEALTH_JOB_LOG, "alert log process");
-    worker_register_job_name(NETDATA_HEALTH_JOB_QUEUE, "alert log queue");
-    worker_register_job_name(NETDATA_HEALTH_JOB_NEW_CHARTS, "rrdset init");
-
     CLEANUP_FUNCTION_REGISTER(health_main_cleanup) cleanup_ptr = ptr;
     is_health_thread = true;
     netdata_health_run();

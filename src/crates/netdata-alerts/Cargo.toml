@@ -16,7 +16,7 @@ agent-tests = []
 [dependencies]
 form_urlencoded = { workspace = true }
 go-std = { workspace = true }
-netdata-agent = { workspace = true }
+netdata-agent = { workspace = true, features = ["operations"] }
 netdata-alert-rules = { workspace = true }
 netdata-health = { workspace = true }
 netdata-health-engine = { workspace = true }

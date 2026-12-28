@@ -11,36 +11,6 @@
 #include "database/sqlite/sqlite_functions.h"
 #include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
-#include "web/api/promql/operations.h"
-
-#define WORKER_ALERT_RULES_RUN 0
-
-bool nd_alerts_query(bool is_run, netdata_alerts_work_t work, void *context) {
-    PROMQL_OPERATION operation;
-    if(!promql_operation_begin(&operation, -1))
-        return false;
-
-    if(is_run)
-        worker_is_busy(WORKER_ALERT_RULES_RUN);
-    work(context, &operation.stop);
-    promql_operation_end(&operation);
-    if(is_run)
-        worker_is_idle();
-    return true;
-}
-
-// ----------------------------------------------------------------------------
-// tests
-
-#ifdef NETDATA_RUST_AGENT_TESTS
-bool nd_alerts_has_test_clock(void) {
-#ifdef NETDATA_HEALTH_TRACE
-    return health_trace_enabled && !health_trace_is_real();
-#else
-    return false;
-#endif
-}
-#endif
 
 // ----------------------------------------------------------------------------
 // what the API shows
@@ -135,7 +105,7 @@ static void alert_rules_main_cleanup(void *pptr) {
 void alert_rules_main(void *ptr) {
     CLEANUP_FUNCTION_REGISTER(alert_rules_main_cleanup) cleanup_ptr = ptr;
     worker_register("ALERTRULES");
-    worker_register_job_name(WORKER_ALERT_RULES_RUN, "run");
+    worker_register_job_name(0, "run"); // `RUN` of entry.rs
 
     health_plugin_init();
     if(!netdata_health_is_on())

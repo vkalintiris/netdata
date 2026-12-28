@@ -55,13 +55,16 @@ set(_nd_agent_crate_files
     src/database/contexts/rrdcontext-rust-test.c
     src/database/contexts/rrdcontext-rust-test.h
     src/health/health-fields-rust.c
+    src/daemon/daemon-service-rust.c
+    src/web/api/queries/query-rust.c
 )
 if(ENABLE_PROMQL)
-    # Its feature `storage`: only PromQL reads stored samples in Rust.
+    # Its features `storage` and `operations`: only PromQL reads stored samples in Rust, and can be stopped by who asked.
     list(APPEND _nd_agent_crate_files
         src/database/engine/demand-rust.c
         src/database/engine/demand-rust-test.c
         src/database/engine/demand-rust-test.h
+        src/web/api/promql/operations-rust.c
     )
 endif()
 set_source_files_properties(${_nd_agent_crate_files} PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")

@@ -20,7 +20,7 @@ use crate::{
     store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
-use netdata_agent::{Agent, HostContexts};
+use netdata_agent::{Agent, HostContexts, Operation, services};
 use netdata_alert_rules::{
     engine::{Alert, Data, Described, Engine, Message, Saved},
     file::Rule,
@@ -39,8 +39,7 @@ use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
-    ffi::c_void,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     rc::Rc,
     sync::{
@@ -308,28 +307,13 @@ fn answer(id: &str, command: &Command<'_>) -> Answer {
     answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()))
 }
 
-/// Runs `work` as a query of the Agent, which can be stopped. `None` when the Agent ends already. `is_run`: see `nd_alerts_query`.
-/// A panic of `work` goes on here, past the C function in between.
-fn query<T, W: FnOnce(&'static AtomicBool) -> T>(is_run: bool, work: W) -> Option<T> {
-    unsafe extern "C" fn call<T, W: FnOnce(&'static AtomicBool) -> T>(
-        context: *mut c_void,
-        stop: *const bool,
-    ) {
-        // SAFETY: the flag is valid for the call, and changes only atomically. No value of the work outlives the call: what gets it
-        // only borrows it, and MUST NOT keep a clone of the control.
-        let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
-        // SAFETY: the context is `job` below, which nothing else uses during the call.
-        let (work, result) =
-            unsafe { &mut *context.cast::<(Option<W>, Option<thread::Result<T>>)>() };
-        *result = work
-            .take()
-            .map(|work| catch_unwind(AssertUnwindSafe(|| work(stop))));
-    }
-    let mut job: (_, Option<thread::Result<T>>) = (Some(work), None);
-    // SAFETY: the function gets what it expects.
-    unsafe { c::nd_alerts_query(is_run, call::<T, W>, (&raw mut job).cast()) };
-    job.1
-        .map(|result| result.unwrap_or_else(|panic| resume_unwind(panic)))
+/// Runs `work` as a query of the Agent, which can be stopped. `None` when the Agent ends already.
+fn query<T>(work: impl FnOnce(&'static AtomicBool) -> T) -> Option<T> {
+    let operation = Operation::begin()?;
+    // SAFETY: the flag is valid until the operation ends, after the work. No value of the work outlives that: what gets the flag
+    // only borrows it, and MUST NOT keep a clone of the control.
+    let stop = unsafe { &*std::ptr::from_ref(operation.stop()) };
+    Some(work(stop))
 }
 
 /// The nodes as they are now. `None` without the Agent's own: it ends.
@@ -357,6 +341,9 @@ fn read_nodes(time_ms: i64) -> Option<Nodes> {
     has_own.then(|| Nodes::new(nodes))
 }
 
+/// The job of their thread in the statistics of the Agent.
+const RUN: usize = 0;
+
 /// Runs the rules that are due.
 ///
 /// # Safety
@@ -377,13 +364,16 @@ pub(crate) unsafe fn tick() {
         return;
     }
     let work = |stop| {
+        services::busy(RUN);
         let nodes = read_nodes(time_ms);
         if let Some(nodes) = nodes.filter(|_| SCHEDULE.begin()) {
             // SAFETY: the caller follows the rules of `run`.
             SCHEDULE.end(unsafe { run(time_ms, &nodes, stop) });
         }
     };
-    if catch_unwind(AssertUnwindSafe(|| query(true, work))).is_err() {
+    let result = catch_unwind(AssertUnwindSafe(|| query(work)));
+    services::idle();
+    if result.is_err() {
         end_after_defect(&mut lock());
         if SCHEDULE.begin() {
             SCHEDULE.end(i64::MAX);
@@ -406,7 +396,7 @@ pub(crate) fn pause() {
 unsafe fn try_out(id: &str, json: &str) -> Answer {
     // SAFETY: the caller promises it.
     let work = |stop| unsafe { try_now(id, json, stop) };
-    match catch_unwind(AssertUnwindSafe(|| query(false, work))) {
+    match catch_unwind(AssertUnwindSafe(|| query(work))) {
         Ok(answer) => answer.unwrap_or((BUSY, String::new())),
         Err(_) => (REFUSED, "a defect ended the test".into()),
     }

@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::sync::Mutex;
 
-use netdata_agent::{ChartRef, RRDHOST, RRDSET, Reading};
+use netdata_agent::{ChartRef, LookupAnswer, RRDHOST, RRDSET, Reading};
 use netdata_health_engine::check;
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::definition::uuid;
@@ -703,7 +703,7 @@ pub(crate) fn changed(chart: ChartRef<'_>, is_relabeled: bool) {
     }
 }
 
-pub(crate) fn lookup(alert: u32, answer: &c::Answer) {
+pub(crate) fn lookup(alert: u32, answer: &LookupAnswer) {
     if let Some(mut record) = Record::new("lookup") {
         record.integer("a", alert_number(alert));
         if answer.status != i32::from(OK) {

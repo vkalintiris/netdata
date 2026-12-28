@@ -44,27 +44,6 @@ use netdata_health_engine::pattern::Pattern;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
 
-/// What the health thread is busy with.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Job {
-    /// It goes over the hosts,
-    Hosts,
-    /// and prepares one.
-    Host,
-    /// It looks up data.
-    #[expect(dead_code, reason = "C says it")]
-    Query,
-    Evaluation,
-    /// It writes an event to the logs of the Agent.
-    Entry,
-    /// It cleans the log of a host.
-    Log,
-    /// It passes events on to Cloud.
-    Queue,
-    NewCharts,
-}
-
 /// Whether the health thread waits, or a test plays its scenario instead.
 #[cfg(feature = "agent-tests")]
 #[repr(C)]
@@ -226,33 +205,6 @@ pub struct Counts {
     pub uninitialized: u32,
 }
 
-/// The `lookup` of a rule. The texts end with a NUL.
-#[repr(C)]
-pub struct Lookup {
-    /// A pattern, empty for all.
-    pub dimensions: *const c_char,
-    pub time_group: *const c_char,
-    /// What the time group does with the samples. Empty for a group that needs nothing.
-    pub condition: *const c_char,
-    pub after: i32,
-    pub before: i32,
-    /// With the bits of `RRDR_OPTIONS`.
-    pub options: u64,
-}
-
-/// The answer to the `lookup` of a rule. A query that fails may leave the last answer in it.
-#[repr(C)]
-pub struct Answer {
-    /// As the API gives it: 200 if the query worked.
-    pub status: i32,
-    /// There is no sample in the time asked for.
-    pub is_empty: bool,
-    pub value: f64,
-    /// The time that the value is about.
-    pub after: i64,
-    pub before: i64,
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub enum CellKind {
@@ -293,19 +245,6 @@ pub const MOST_COLUMNS: usize = 40;
 
 /// Statements that are kept have numbers from 1 to below this.
 pub const MOST_KEPT_STATEMENTS: usize = 16;
-
-/// Who saves an event from outside a pass.
-#[expect(dead_code, reason = "C makes the values")]
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Saves {
-    /// METASYNC.
-    Later,
-    /// This thread, at once.
-    Now,
-    /// Nobody: health or the Agent stops.
-    Never,
-}
 
 /// A message to Cloud, by its name in Protocol Buffers.
 #[repr(C)]
@@ -681,27 +620,6 @@ unsafe extern "C" {
     /// Shows an alert as on or off.
     pub fn nd_health_show(kind: Kind, name: Bytes, is_on: bool);
 
-    /// The time of day in microseconds.
-    pub fn nd_health_clock_us() -> u64;
-
-    /// A clock in microseconds that nobody sets, and that stands still while the computer sleeps.
-    pub fn nd_health_monotonic_us() -> u64;
-
-    /// Returns false once the health thread has to end.
-    pub fn nd_health_may_run() -> bool;
-
-    /// Whether the health thread has to leave the computer to others, as when many hosts are connecting.
-    pub fn nd_health_must_wait() -> bool;
-
-    /// Waits a moment until it is asked again.
-    pub fn nd_health_wait();
-
-    /// The computer has slept. Before the hosts have their turns: this also tells `alerts.d`, and Cloud.
-    pub fn nd_health_after_sleep();
-
-    pub fn nd_health_busy(job: Job);
-    pub fn nd_health_idle();
-
     /// Calls the visitor once.
     pub fn nd_health_cloud_node(host: *mut RRDHOST, visit: CloudNodeVisitor, context: *mut c_void);
 
@@ -717,9 +635,6 @@ unsafe extern "C" {
     /// Copies a message and gives it to `netdata_health_cloud_asks` on another thread within some seconds, as if Cloud had sent it. The
     /// name ends with a NUL and is never freed.
     pub fn nd_health_ask_later(name: *const c_char, message: Bytes);
-
-    /// The metadata thread calls `netdata_health_save_waiting` as soon as it can.
-    pub fn nd_health_save_soon();
 
     /// Plays the scenario of a test until this time.
     #[cfg(feature = "agent-tests")]
@@ -761,19 +676,8 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_test_failed_transaction(run: TestStep, context: *mut c_void);
 
-    /// Runs the `lookup` of a rule. `scratch` is a `ONEWAYALLOC`. `answer` is an empty one.
-    pub fn nd_health_query(
-        lookup: *const Lookup,
-        chart: *mut RRDSET,
-        scratch: *mut c_void,
-        answer: *mut Answer,
-    );
-
     /// Gives the text as the name of a label may be, which can be empty.
     pub fn nd_health_clean_label(text: Bytes, visit: TextVisitor, context: *mut c_void);
-
-    /// The Agent ends: an alert that goes now is not gone.
-    pub fn nd_health_agent_ends() -> bool;
 
     /// Writes an event to the Agent's log of the alerts.
     pub fn nd_health_log_event(line: *const Line);
@@ -805,8 +709,6 @@ unsafe extern "C" {
 
     /// Frees what `nd_health_sql` left at a place. It can be null.
     pub fn nd_health_end_sql(prepared: *mut c_void);
-
-    pub fn nd_health_saves() -> Saves;
 
 }
 

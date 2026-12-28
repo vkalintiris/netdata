@@ -126,48 +126,11 @@ netdata_health_versions_t health_versions(RRDHOST *host) {
 // ----------------------------------------------------------------------------
 // what the engine asks of the Agent
 
-uint64_t nd_health_clock_us(void) {
-    return now_realtime_usec();
-}
-
-uint64_t nd_health_monotonic_us(void) {
-    return now_monotonic_usec();
-}
-
-bool nd_health_agent_ends(void) {
-    return exit_initiated_get() || nd_thread_signaled_to_cancel();
-}
-
 void nd_health_clean_label(nd_agent_bytes_t text, netdata_health_text_visitor_t visit, void *context) {
     char clean[RRDLABELS_MAX_NAME_LENGTH];
     CLEAN_CHAR_P *name = strndupz((const char *)text.data, text.len);
     size_t length = rrdlabels_sanitize_name(clean, name, sizeof(clean));
     visit(context, nd_bytes_of(clean, length));
-}
-
-void nd_health_query(const netdata_health_lookup_t *lookup, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
-    worker_is_busy(NETDATA_HEALTH_JOB_QUERY);
-
-    // the result of the previous query is not used any more
-    onewayalloc_reset(scratch);
-
-    int is_empty = 0;
-    time_t after = answer->after, before = answer->before;
-    answer->status = rrdset2value_api_v1_with_owa(scratch,
-                                  chart, NULL, &answer->value, lookup->dimensions, 1,
-                                  lookup->after, lookup->before,
-                                  time_grouping_txt2id(lookup->time_group), *lookup->condition ? lookup->condition : NULL,
-                                  0, lookup->options | RRDR_OPTION_SELECTED_TIER,
-                                  &after, &before,
-                                  NULL, NULL, NULL,
-                                  &is_empty, NULL, 0, 0,
-                                  QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
-
-    answer->is_empty = is_empty;
-    answer->after = after;
-    answer->before = before;
-
-    worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
 }
 
 // ----------------------------------------------------------------------------
