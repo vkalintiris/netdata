@@ -362,7 +362,7 @@ mint flow).
 
 ### Multi-status alerts (preferred -- agent v3)
 
-`POST /api/v3/alerts`
+`GET /api/v3/alerts?options=summary,values,instances`
 
 ```bash
 source "$(git rev-parse --show-toplevel)/docs/netdata-ai/skills/query-netdata-agents/scripts/_lib.sh"
@@ -371,30 +371,24 @@ HOST="agent.example:19999"
 NODE="YOUR_NODE_UUID"
 MG="YOUR_MACHINE_GUID"
 
-PAYLOAD="$(cat <<'EOF'
-{
-  "options": ["summary", "values", "instances"]
-}
-EOF
-)"
-
 agents_query_agent --node "$NODE" --host "$HOST" --machine-guid "$MG" \
-  POST "/api/v3/alerts" \
-  "$PAYLOAD"
+  GET "/api/v3/alerts?options=summary,values,instances"
 ```
 
-Same body fields as the Cloud-proxied `/alerts` endpoint
-(`status[]`, `name`, time range, options). Response is a
-single-node alert table. The handler at
+The Agent reads the parameters from the URL and ignores a JSON body. It has
+`status` (`raised`, `active`, `warning`, `critical`, `clear`, ...), `alert`,
+`contexts`, `nodes` and `options`. A list has its words separated with a comma.
+The handler at
 `<repo>/src/web/api/v2/api_v2_alerts.c` is shared with `/api/v2/alerts`
 (use v2 only on older agents that lack v3).
 
 ### Alert transitions on a single agent (agent v3)
 
-`POST /api/v3/alert_transitions`
+`GET /api/v3/alert_transitions?after=-3600&last=100`
 
-Same body shape as the Cloud transitions endpoint; result is
-single-host. Shared handler with `/api/v2/alert_transitions`; use
+The parameters are in the URL here too. `after` and `before` are seconds; a
+negative number is relative to now. Without `last` the answer has only one
+transition. Shared handler with `/api/v2/alert_transitions`; use
 v3 by default.
 
 ### Single alert config on a single agent (agent v3)
@@ -415,9 +409,9 @@ agents_query_agent --node "$NODE" --host "$HOST" --machine-guid "$MG" \
 
 `config` is the hash UUID (the `cfg` field of an alert instance).
 The Cloud endpoint above points to the same data; use this only
-for direct-agent workflows. Response top-level keys verified live:
-`name`, `info`, `class`, `component`, `selectors`, `status`,
-`notification`, `config_hash_id`. Shared handler with v2; v3 is
+for direct-agent workflows. The answer has the keys
+`name`, `config_hash_id`, `selectors`, `value`, `status`, `notification`,
+`class`, `component`, `type`, `info` and `summary`. Shared handler with v2; v3 is
 the default.
 
 ### Legacy v1 alarm endpoints (use only on pre-v2 agents)
@@ -489,7 +483,9 @@ Migration: `/api/v1/alarms` -> `/api/v2/alerts`,
 - **`config_hash_id` is required for `/alert_config`** on both
   sides. Get it from the alert metadata (`/alerts` response,
   `config_hash_id` field, or `/alarms/metas` for templates).
-- **Agent-direct paths return single-host data.** For aggregated
+- **Agent-direct paths return the nodes that the Agent has.** A parent
+  answers for its children too, also with `/host/<node-uuid>` in the
+  path. Add `scope_nodes=<node-uuid>` for one node. For aggregated
   cross-room/cross-space queries, you must use Cloud or aggregate
   agent responses client-side.
 - **`alert_transitions` time bounds are seconds, NOT
