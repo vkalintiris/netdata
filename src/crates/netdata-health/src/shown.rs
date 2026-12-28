@@ -78,13 +78,13 @@ impl Chart {
         None
     }
 
-    /// Not if it is freed already.
-    pub(crate) fn has_context(&self, context: &[u8]) -> bool {
+    /// Whether its context is one of these. Not if it is freed already.
+    pub(crate) fn has_one_of(&self, contexts: &[&[u8]]) -> bool {
         self.hold().is_some_and(|chart| {
             // SAFETY: the chart is held.
             let texts = unsafe { texts_of(chart) };
             self.let_go();
-            *texts.context == *context
+            contexts.contains(&&*texts.context)
         })
     }
 

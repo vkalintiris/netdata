@@ -716,6 +716,15 @@ def test_all_show_the_same(pytestconfig, tmp_path):
         {"test.a": "CLEAR", "test.b": "WARNING"}
 
 
+def test_counted_once(pytestconfig, tmp_path):
+    """An alert counts once, however often the question has the context of its chart."""
+    steps = [chart(), chart("test.b", "test.other"), values(3, a=100, b=100),
+             *(count(None, f"context={words}") for words in ("test.context", "test.context|test.context", "test.context,test.other, test.context",
+                                                            "test.none|test.other|test.other", "test.none|test.none"))]
+    found = asked(agent_of(pytestconfig), tmp_path, steps, alert("one", "calc: $value", *LEVELS), alert("other", "calc: $value", *LEVELS, on="test.b"))
+    assert [json.loads(one) for one in found] == [[1], [1], [2], [1], [0]]
+
+
 def coming_and_going(rounds):
     """Charts, a node, statuses and rules that come and go."""
     for number in range(rounds):

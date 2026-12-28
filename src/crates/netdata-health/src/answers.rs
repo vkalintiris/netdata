@@ -69,29 +69,24 @@ pub(crate) fn alarms<'a>(
     alarms.end();
 }
 
-/// `/api/v1/alarm_count`: how many alerts have a status. `contexts` are words: an alert is counted once for each that is the
-/// context of its chart. Without any text, all contexts count.
+/// `/api/v1/alarm_count`: how many alerts have a status. `contexts` are words: only alerts whose charts have one of these contexts
+/// count. Without any text, all do.
 pub(crate) fn count_alarms(alerts: &Alerts, status: i32, contexts: &[u8]) -> usize {
     const RAISED: i32 = 2;
 
-    let count = |context: &[u8]| {
-        let mut alerts = alerts.list();
-        alerts.retain(|alert| {
-            let own = alert.now().state.status;
-            let is_wanted = if status == RAISED {
-                own >= WARNING
-            } else {
-                own == status
-            };
-            is_wanted && (context.is_empty() || alert.chart.has_context(context))
-        });
-        alerts.len()
-    };
-    if contexts.is_empty() {
-        return count(b"");
-    }
     let words = contexts.split(|byte| b", |".contains(byte));
-    words.filter(|word| !word.is_empty()).map(count).sum()
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let mut alerts = alerts.list();
+    alerts.retain(|alert| {
+        let own = alert.state().status;
+        let is_wanted = if status == RAISED {
+            own >= WARNING
+        } else {
+            own == status
+        };
+        is_wanted && (contexts.is_empty() || alert.chart.has_one_of(&words))
+    });
+    alerts.len()
 }
 
 /// The entries of a node from the database, the newest first.

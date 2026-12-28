@@ -2161,7 +2161,7 @@
 == 0 /api/v1/alarm_count?context=test.disk,test.net 200 application/json no_cache=1
 [4]
 == 0 /api/v1/alarm_count?context=test.disk|test.disk 200 application/json no_cache=1
-[8]
+[4]
 == 0 /api/v1/alarm_count?ctx=test.net&context=test.disk 200 application/json no_cache=1
 [4]
 == 0 /api/v1/alarm_count?context=none 200 application/json no_cache=1
