@@ -89,7 +89,7 @@ impl List {
                 name: &rule.name,
                 common_summary: &rule.summary,
                 summary: alert.summary(&now),
-                info: &rule.info,
+                info: alert.info(&now),
                 units: alert.units(),
                 class: &definition.class,
                 component: &definition.component,

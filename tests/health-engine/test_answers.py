@@ -740,6 +740,27 @@ def test_rule_is_gone(pytestconfig, tmp_path):
         [("", "Unknown", "Unknown"), (id_of(0xc1), "Unknown", "Unknown"), (id_of(0xc0), "Errors", "line=1,file=made.conf")]
 
 
+@pytest.mark.rules
+def test_info_with_labels(pytestconfig, tmp_path):
+    """The text about an alert has the labels of its chart in it, as in the messages and in its history, for each chart its own."""
+    rules = """
+groups:
+  - name: rules
+    interval: 2s
+    rules:
+      - {alert: rule, expr: 'max by (netdata_host_id, netdata_host_name, netdata_chart_id, device) (test_context)', warning: {above: 5},
+         annotations: {description: 'Space on {{ $labels.device }}'}}
+"""
+    one = alert("one", "calc: $value", *LEVELS, "info: Space on ${label:device} of ${family}", on="test.context", kind="template")
+    steps = [chart(labels={"device": "/var"}), chart("test.b", labels={"device": "/home"}), values(8, a=100, b=100), SAVE, alerts(KEYS),
+             history(f"{WINDOW}&last=100")]
+    shown, before = said(pytestconfig, tmp_path, steps, [one], {"a.yaml": rules})
+    texts = {("one", "test.a"): "Space on /var of family", ("one", "test.b"): "Space on /home of family",
+             ("rule", "test.a"): "Space on /var", ("rule", "test.b"): "Space on /home"}
+    assert {(one["nm"], one["ch"]): one["info"] for one in shown["alert_instances"]} == texts
+    assert {(one["alert"], one["instance"]): one["info"] for one in before["transitions"]} == texts
+
+
 # ----------------------------------------------------------------------------
 # random
 

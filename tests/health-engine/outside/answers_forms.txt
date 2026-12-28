@@ -11708,7 +11708,7 @@ This netdata does not maintain a database for host: child
 == 6 /api/v3/alerts?options=minify&transition=id46 200 application/json no_cache=1
 {"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 6 /api/v3/alerts?options=instances,minify&transition=id46 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"I of ${label:device}","sum":"S of sda","units":"%","tr_i":"id22","tr_v":0.3,"tr_t":1700100002,"cfg":"id4","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700100002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"I of sda","sum":"S of sda","units":"%","tr_i":"id22","tr_v":0.3,"tr_t":1700100002,"cfg":"id4","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"Disk","cl":"Errors"}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 6 /api/v3/alerts?options=values,minify&transition=id46 200 application/json no_cache=1
 {"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"nm":"one","ch":"test.a","ch_n":"test.a","v":0.3,"t":1700100006}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 6 /api/v3/alerts?options=summary,minify&transition=id46 200 application/json no_cache=1
