@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The alerts as the last run left them, for the threads that show them. A run can take long, and nobody waits for it here.
 use crate::{
-    entry, interface as c, prometheus,
+    definition::text_of,
+    interface as c,
+    log::{or_other, status_of},
+    post::words,
+    prometheus,
     published::{One, Published},
 };
 use netdata_alert_rules::settings::Level;
+use netdata_health_engine::{answers::list, time::rfc3339};
 use std::{
+    borrow::Cow,
     collections::HashMap,
-    ffi::c_void,
     sync::{Arc, Mutex, PoisonError},
 };
 use twox_hash::XxHash64;
+use uuid::Uuid;
 
 #[derive(Default)]
 struct Shelf {
     all: Arc<Published>,
     /// What the dashboard shows of each node.
-    nodes: HashMap<String, Node>,
+    nodes: HashMap<Uuid, Node>,
 }
 
 #[derive(Default)]
@@ -47,10 +53,12 @@ pub(crate) fn clear() {
 }
 
 pub(crate) fn publish(all: Arc<Published>) {
-    let mut nodes: HashMap<String, Node> = HashMap::new();
+    let mut nodes: HashMap<Uuid, Node> = HashMap::new();
     for one in all.alerts().filter(|one| one.is_on_dashboard()) {
-        let node = nodes.entry(one.shown.place.node.clone()).or_default();
-        node.alerts.push(one.clone());
+        let Ok(node) = Uuid::parse_str(&one.shown.place.node) else {
+            continue;
+        };
+        nodes.entry(node).or_default().alerts.push(one.clone());
     }
     for node in nodes.values_mut() {
         node.counts = count(&node.alerts);
@@ -81,19 +89,69 @@ fn count(alerts: &[Arc<One>]) -> c::Counts {
 
 pub(crate) fn counts(node: &str) -> c::Counts {
     let shelf = shelf();
-    let node = shelf.as_ref().and_then(|shelf| shelf.nodes.get(node));
+    let node = Uuid::parse_str(node).unwrap_or_default();
+    let node = shelf.as_ref().and_then(|shelf| shelf.nodes.get(&node));
     node.map_or_else(c::Counts::default, |node| node.counts)
 }
 
-/// # Safety
-/// `visit` must take the context.
-pub(crate) unsafe fn visit(node: &str, visit: c::AlertVisitor, context: *mut c_void) {
+/// Gives the alerts of a node to `visit`, as the dashboard shows them.
+pub(crate) fn alerts(node: &[u8; 16], visit: &mut dyn FnMut(&list::Alert<'_>)) {
     let shelf = shelf();
-    let node = shelf.as_ref().and_then(|shelf| shelf.nodes.get(node));
+    let node = shelf
+        .as_ref()
+        .and_then(|shelf| shelf.nodes.get(&Uuid::from_bytes(*node)));
     for one in node.iter().flat_map(|node| &node.alerts) {
-        // SAFETY: the texts live until the call returns; the caller promises the rest.
-        unsafe { visit(context, &for_c(one)) }
+        let One { alert, shown, .. } = &**one;
+        let label = |name| or_other(text_of(&alert.labels, name)).as_bytes();
+        let seconds = |ms: Option<i64>| ms.unwrap_or_default() / 1000;
+        let known = |value: Option<f64>| value.filter(|value| value.is_finite());
+        visit(&list::Alert {
+            number: alert.id.into(),
+            name: text_of(&alert.labels, "alertname").as_bytes(),
+            common_summary: one.summary_text.as_bytes(),
+            summary: text_of(&alert.annotations, "summary").as_bytes(),
+            info: &info(one),
+            units: alert.unit.as_bytes(),
+            class: label("class"),
+            component: label("component"),
+            kind: label("type"),
+            recipient: one.recipient.as_bytes(),
+            source: one.source.as_bytes(),
+            definition: shown.origin.definition.into_bytes(),
+            context: shown.place.context.as_bytes(),
+            chart: shown.place.chart.as_bytes(),
+            chart_name: shown.place.chart_name.as_bytes(),
+            family: b"",
+            module: b"",
+            status: status_of(alert.told),
+            value: known(alert.value.filter(|_| alert.no_data_since_ms.is_none())),
+            updated: seconds(alert.value_ms.or(shown.changed_ms)),
+            last_id: shown.transition.unwrap_or_default() as u64,
+            last_uuid: shown.transition_uuid.into_bytes(),
+            changed: seconds(shown.changed_ms),
+            changed_value: known(shown.value),
+        });
     }
+}
+
+/// The dashboard and Netdata Cloud have no status for missing data, so the text says it.
+pub(crate) fn info(one: &One) -> Cow<'_, [u8]> {
+    let One { alert, shown, .. } = one;
+    let info = text_of(&alert.annotations, "description").as_bytes();
+    if alert.no_data_since_ms.is_none() {
+        return info.into();
+    }
+    let mut text = b"No data".to_vec();
+    if let Some(value) = alert.value.filter(|value| !value.is_nan()) {
+        let since = alert.value_ms.or(shown.changed_ms).unwrap_or_default() / 1000;
+        // without the seconds
+        let since = rfc3339(since)[..16].replace('T', " ");
+        text.extend(format!(" since {since} UTC, last value ").as_bytes());
+        text.extend(words(value, alert.unit.as_bytes()));
+    }
+    text.extend_from_slice(if info.is_empty() { b"." } else { b". " });
+    text.extend_from_slice(info);
+    text.into()
 }
 
 /// An answer of the API of Prometheus: the HTTP status and the JSON.
@@ -106,25 +164,4 @@ pub(crate) fn respond(
     let nothing = Published::default();
     let all = shelf.as_ref().map_or(&nothing, |shelf| &shelf.all);
     prometheus::respond(all, endpoint, node, query)
-}
-
-/// The texts in it are those of `one`.
-pub(crate) fn for_c(one: &One) -> c::Alert {
-    let One { alert, shown, .. } = one;
-    let texts = (&alert.labels, &alert.annotations);
-    c::Alert {
-        about: entry::about(&shown.place, texts, &alert.unit, &one.recipient),
-        number: alert.id,
-        summary_text: c::Bytes::of(&one.summary_text),
-        level: entry::level(alert.told),
-        value: alert.value.unwrap_or(f64::NAN),
-        value_ms: alert.value_ms.or(shown.changed_ms).unwrap_or_default(),
-        lacks_data: alert.no_data_since_ms.is_some(),
-        transition_uuid: shown.transition_uuid.into_bytes(),
-        transition_id: shown.transition.unwrap_or_default(),
-        changed_ms: shown.changed_ms.unwrap_or_default(),
-        changed_value: shown.value.unwrap_or(f64::NAN),
-        definition: shown.origin.definition.into_bytes(),
-        source: c::Bytes::of(&one.source),
-    }
 }

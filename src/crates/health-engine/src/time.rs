@@ -2,7 +2,7 @@
 //! Times as people read them.
 
 /// A time after 1970 in UTC, as in `2024-02-29T12:00:00Z`. The last year is 9999.
-pub(crate) fn rfc3339(seconds: i64) -> String {
+pub fn rfc3339(seconds: i64) -> String {
     const DAY: i64 = 86_400;
     /// The calendar repeats after so many days, which are 400 years.
     const CYCLE: i64 = 146_097;

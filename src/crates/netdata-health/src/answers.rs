@@ -16,6 +16,7 @@ use crate::shown::Alerts;
 use crate::sql::{self, Row, Statement};
 
 pub(crate) mod history;
+pub(crate) mod list;
 
 const WARNING: i32 = Status::Warning as i32;
 const CRITICAL: i32 = Status::Critical as i32;

@@ -81,7 +81,7 @@ fn number(value: f64) -> f64 {
     if value.is_finite() { value } else { f64::NAN }
 }
 
-fn words(value: f64, unit: &[u8]) -> Vec<u8> {
+pub(crate) fn words(value: f64, unit: &[u8]) -> Vec<u8> {
     match value {
         f64::INFINITY => b"infinite".to_vec(),
         f64::NEG_INFINITY => b"-infinite".to_vec(),

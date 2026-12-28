@@ -148,9 +148,12 @@ def test_what_is_not_there(rules):
 
 def test_versions_change_with_the_alerts(rules):
     steps = [chart("disk.root", "/"), run(20, {"disk.root": 10}), get("/api/v3/versions"), run(20, {"disk.root": 10}), get("/api/v3/versions"),
-             run(20, {"disk.root": 95}), get("/api/v3/versions"), chart("disk.data", "/data"), run(20, {"disk.data": 10}), get("/api/v3/versions")]
-    first, same, raised, more = [(a["versions"]["alerts_hard_hash"], a["versions"]["alerts_soft_hash"]) for a in answers(rules(steps))]
+             run(20, {"disk.root": 95}), get("/api/v3/versions"), chart("disk.data", "/data"), run(20, {"disk.data": 10}), get("/api/v3/versions"),
+             {"do": "file", "in": "alerts.d", "name": "a.yaml", "text": USAGE.replace("clear: 70", "clear: 60")}, {"do": "reload"},
+             run(20, {"disk.root": 95}), get("/api/v3/versions")]
+    first, same, raised, more, edited = [(a["versions"]["alerts_hard_hash"], a["versions"]["alerts_soft_hash"]) for a in answers(rules(steps))]
     assert first == same and first[0] == raised[0] and first[1] != raised[1] and more[0] != raised[0]
+    assert edited[0] != more[0] and edited[1] == more[1]
 
 
 def test_rules_and_alerts_of_prometheus(rules):

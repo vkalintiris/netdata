@@ -161,10 +161,7 @@ pub(crate) fn info_of_transition(transition: &Transition) -> String {
 }
 
 fn info_of_alert(one: &One) -> String {
-    // SAFETY: as above.
-    text_of_c(|write, context| unsafe {
-        c::nd_alerts_info_of_alert(&readers::for_c(one), write, context);
-    })
+    String::from_utf8_lossy(&readers::info(one)).into()
 }
 
 /// What `transition` says, which made the alert what it is now.

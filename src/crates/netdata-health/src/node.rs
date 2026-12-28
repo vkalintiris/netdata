@@ -35,6 +35,15 @@ pub(crate) unsafe fn name_of(host: *mut c::RRDHOST) -> Vec<u8> {
     name
 }
 
+/// The texts of a chart as they are now. Safety: it is valid.
+pub(crate) unsafe fn texts_of(chart: *mut c::RRDSET) -> Chart {
+    let mut texts = Chart::default();
+    let context = (&raw mut texts).cast();
+    // SAFETY: the caller promises it, and the visitor gets what it expects.
+    unsafe { c::nd_health_chart_texts(chart, copy_chart_texts, context) };
+    texts
+}
+
 /// The engine knows a chart by its address.
 pub(crate) fn chart_id(chart: *mut c::RRDSET) -> ChartId {
     ChartId(chart.expose_provenance() as u64)
@@ -262,11 +271,8 @@ impl Node for Agent<'_> {
     }
 
     fn chart(&self, chart: ChartId) -> Chart {
-        let mut texts = Chart::default();
-        let context = (&raw mut texts).cast();
-        // SAFETY: the chart is valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_chart_texts(chart_of(chart), copy_chart_texts, context) };
-        texts
+        // SAFETY: the chart is valid.
+        unsafe { texts_of(chart_of(chart)) }
     }
 
     fn labels(&self, chart: ChartId) -> Vec<Label> {

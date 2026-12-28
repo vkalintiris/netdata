@@ -119,11 +119,6 @@ static RRDCALC_STATUS status_of(netdata_alerts_level_t level) {
     }
 }
 
-// A rule has labels for these when its author wants it. Dashboard and Cloud group alerts by them.
-static netdata_alerts_bytes_t class_of(netdata_alerts_bytes_t text) {
-    return text.len ? text : bytes_of("Other");
-}
-
 static const char *because(netdata_alerts_reason_t reason) {
     switch(reason) {
         case NETDATA_ALERTS_REASON_NO_DATA:
@@ -235,82 +230,6 @@ bool nd_alerts_has_test_clock(void) {
 
 // ----------------------------------------------------------------------------
 // what the API shows
-
-static STRING *string_of(netdata_alerts_bytes_t text) {
-    return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
-}
-
-static const char *value_text(char *buffer, size_t size, NETDATA_DOUBLE value, const char *unit) {
-    if(isinf(value))
-        return value < 0 ? "-infinite" : "infinite";
-    return format_value_and_unit(buffer, size, value, unit, -1);
-}
-
-// The dashboard has no status for missing data, so its text says it.
-static STRING *info_of(const netdata_alerts_alert_t *a) {
-    if(!a->lacks_data)
-        return string_of(a->about.info);
-
-    CLEAN_BUFFER *wb = buffer_create(0, NULL);
-    if(isnan(a->value))
-        buffer_strcat(wb, "No data");
-    else {
-        time_t since = (time_t)(a->value_ms / (int64_t)MSEC_PER_SEC);
-        struct tm tm;
-        char when[50], value[100];
-        gmtime_r(&since, &tm);
-        strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tm);
-        CLEAN_CHAR_P *unit = text_of(a->about.unit);
-        buffer_sprintf(wb, "No data since %s, last value %s", when, value_text(value, sizeof(value), a->value, unit));
-    }
-    buffer_strcat(wb, a->about.info.len ? ". " : ".");
-    buffer_memcat(wb, a->about.info.data, a->about.info.len);
-    return string_strdupz(buffer_tostring(wb));
-}
-
-struct shown_node {
-    RRDHOST *host;
-    alert_rules_show_t show;
-    void *data;
-};
-
-static void show_alert(void *context, const netdata_alerts_alert_t *a) {
-    struct shown_node *node = context;
-    struct sql_alert_instance_v2_entry entry = {
-        .context = string_of(a->about.context),
-        .chart_id = string_of(a->about.chart),
-        .chart_name = string_of(a->about.chart_name),
-        .name = string_of(a->about.name),
-        .units = string_of(a->about.unit),
-        .source = string_of(a->source),
-        .classification = string_of(class_of(a->about.class_)),
-        .type = string_of(class_of(a->about.type)),
-        .component = string_of(class_of(a->about.component)),
-        .recipient = string_of(a->about.recipient),
-        .status = status_of(a->level),
-        .info = info_of(a),
-        .summary = string_of(a->about.summary),
-        .value = a->lacks_data ? NAN : a->value,
-        .last_updated = (time_t)(a->value_ms / (int64_t)MSEC_PER_SEC),
-        .last_status_change = (time_t)(a->changed_ms / (int64_t)MSEC_PER_SEC),
-        .last_status_change_value = a->changed_value,
-        .global_id = (usec_t)a->transition_id,
-        .alarm_id = a->number,
-        .host = node->host,
-        .omits_missing_values = true,
-    };
-    memcpy(&entry.config_hash_id, a->definition, sizeof(entry.config_hash_id));
-    memcpy(&entry.last_transition_id, a->transition_uuid, sizeof(entry.last_transition_id));
-
-    STRING *summary = string_of(a->summary_text);
-    node->show(&entry, summary, node->data);
-    string_freez(summary);
-}
-
-void alert_rules_foreach(RRDHOST *host, alert_rules_show_t show, void *data) {
-    struct shown_node node = { .host = host, .show = show, .data = data };
-    netdata_alerts_visit(bytes_of(host->machine_guid), show_alert, &node);
-}
 
 netdata_health_counts_t alert_rules_counts(RRDHOST *host) {
     netdata_alerts_counts_t counts = netdata_alerts_counts(bytes_of(host->machine_guid));
@@ -482,12 +401,6 @@ _Static_assert(NETDATA_ALERTS_FIRST_ALARM == ALERT_RULES_FIRST_NUMBER, "both num
 void nd_alerts_info_of_transition(const netdata_alerts_transition_t *t, netdata_alerts_text_visitor_t write, void *context) {
     CLEAN_CHAR_P *info = info_with_reason(t);
     write(context, bytes_of(info));
-}
-
-void nd_alerts_info_of_alert(const netdata_alerts_alert_t *a, netdata_alerts_text_visitor_t write, void *context) {
-    STRING *info = info_of(a);
-    write(context, bytes_of(string2str(info)));
-    string_freez(info);
 }
 
 // ----------------------------------------------------------------------------

@@ -259,6 +259,13 @@ void nd_health_chart_texts(RRDSET *chart, netdata_health_chart_texts_visitor_t v
     string_freez(family);
 }
 
+void nd_health_clean_label(netdata_health_bytes_t text, netdata_health_text_visitor_t visit, void *context) {
+    char clean[RRDLABELS_MAX_NAME_LENGTH];
+    CLEAN_CHAR_P *name = strndupz((const char *)text.data, text.len);
+    size_t length = rrdlabels_sanitize_name(clean, name, sizeof(clean));
+    visit(context, (netdata_health_bytes_t){ .data = (const uint8_t *)clean, .len = length });
+}
+
 void nd_health_chart_units(RRDSET *chart, netdata_health_text_visitor_t visit, void *context) {
     CLEAN_STRING *units = rrdset_text_dup(chart, &chart->units);
     visit(context, bytes_of_string(units));

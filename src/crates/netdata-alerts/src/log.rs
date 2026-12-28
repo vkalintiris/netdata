@@ -5,13 +5,14 @@ use crate::{
     db::{Db, Mode, Value},
     definition::{Definition, text_of},
     interface::DbResult,
+    readers,
     store::is_readable,
     transition::Transition,
 };
 use netdata_alert_rules::settings::Level;
 use netdata_health::others::{OtherAlerts, Which};
 use netdata_health_engine::{
-    answers::{definition, history},
+    answers::{definition, history, list},
     engine::Status,
     log::flags,
 };
@@ -76,6 +77,10 @@ impl OtherAlerts for Log {
         );
         found
     }
+
+    fn alerts(&self, node: &[u8; 16], visit: &mut dyn FnMut(&list::Alert<'_>)) {
+        readers::alerts(node, visit);
+    }
 }
 
 /// None when there is no database yet, and so no alert.
@@ -112,7 +117,7 @@ fn name_of(transition: &Transition) -> &str {
     text_of(&transition.message.labels, "alertname")
 }
 
-fn status_of(level: Level) -> i32 {
+pub(crate) fn status_of(level: Level) -> i32 {
     let status = match level {
         Level::Clear => Status::Clear,
         Level::Warning => Status::Warning,
@@ -122,7 +127,7 @@ fn status_of(level: Level) -> i32 {
 }
 
 /// A rule has labels for the class, the component and the type when its author wants it. The dashboard groups alerts by them.
-fn or_other(text: &str) -> &str {
+pub(crate) fn or_other(text: &str) -> &str {
     if text.is_empty() { "Other" } else { text }
 }
 

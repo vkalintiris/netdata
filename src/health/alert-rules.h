@@ -6,11 +6,7 @@
 #include "database/rrd.h"
 #include "netdata-health-engine.h"
 
-struct sql_alert_instance_v2_entry;
 struct web_client;
-
-// Gets an alert, and its summary before the labels were put into it. The strings of the entry are the receiver's to free.
-typedef void (*alert_rules_show_t)(struct sql_alert_instance_v2_entry *entry, STRING *summary, void *data);
 
 // The alert rules of alerts.d, which src/crates/netdata-alerts runs on their own thread. The alerts of health.d are not
 // involved: the two kinds only MUST NOT share a name.
@@ -37,8 +33,7 @@ void alert_rules_pause(void);
 // Stores the state. No run comes after it.
 void alert_rules_stop(void);
 
-// The alerts of a node as the last run left them. These never wait for a run.
-void alert_rules_foreach(RRDHOST *host, alert_rules_show_t show, void *data);
+// The alerts of a node as the last run left them. It never waits for a run.
 netdata_health_counts_t alert_rules_counts(RRDHOST *host);
 
 // Adds numbers that change with the alerts of the node and with their transitions.
@@ -53,8 +48,6 @@ int api_v1_alerts(RRDHOST *host, struct web_client *w, char *url);
 static inline void alert_rules_load(void) { }
 static inline void alert_rules_pause(void) { }
 static inline void alert_rules_stop(void) { }
-static inline void alert_rules_foreach(RRDHOST *host __maybe_unused, alert_rules_show_t show __maybe_unused,
-                                       void *data __maybe_unused) { }
 static inline netdata_health_counts_t alert_rules_counts(RRDHOST *host __maybe_unused) {
     return (netdata_health_counts_t){ 0 };
 }

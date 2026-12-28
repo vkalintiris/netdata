@@ -4,6 +4,7 @@
 #define NETDATA_API_V2_CONTEXTS_H
 
 #include "rrdcontext-internal.h"
+#include "netdata-health-engine.h"
 
 typedef enum __attribute__ ((__packed__)) {
     FTS_MATCHED_NONE = 0,
@@ -54,21 +55,7 @@ struct rrdcontext_to_json_v2_data {
         DICTIONARY *dict; // the result set
     } contexts;
 
-    struct {
-        SIMPLE_PATTERN *alert_name_pattern;
-        time_t alarm_id_filter;
-
-        size_t ati;
-
-        DICTIONARY *summary;
-        DICTIONARY *alert_instances;
-
-        DICTIONARY *by_type;
-        DICTIONARY *by_component;
-        DICTIONARY *by_classification;
-        DICTIONARY *by_recipient;
-        DICTIONARY *by_module;
-    } alerts;
+    netdata_health_list_t *alerts;
 
     struct {
         char host_node_id_str[UUID_STR_LEN];

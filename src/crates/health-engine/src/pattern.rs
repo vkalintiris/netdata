@@ -37,12 +37,24 @@ impl Pattern {
         }
     }
 
-    /// A parameter of a request. Names can have a space there.
+    /// A parameter of a request. Names can have a space there. A single `*` is no condition: it fits an empty name too.
     pub fn of_request(list: &[u8]) -> Self {
         let is_between = |c: u8| matches!(c, b',' | b'|') || is_space(c) && c != b' ';
         Self {
-            words: words(&list.to_ascii_lowercase(), is_between),
+            words: if list == b"*" {
+                Vec::new()
+            } else {
+                words(list, is_between)
+            },
+            ignores_case: false,
+        }
+    }
+
+    /// The same, but a capital letter is like a small one.
+    pub fn of_request_without_case(list: &[u8]) -> Self {
+        Self {
             ignores_case: true,
+            ..Self::of_request(&list.to_ascii_lowercase())
         }
     }
 
@@ -251,6 +263,22 @@ mod tests {
             ("!one|*", "two", true),
             ("*Ä", "Ä", true),
             ("ä", "Ä", false),
+        ] {
+            let pattern = Pattern::of_request_without_case(list.as_bytes());
+            assert_eq!(pattern.accepts(name.as_bytes()), expected, "{list} {name}");
+        }
+    }
+
+    #[test]
+    fn of_a_request_with_case() {
+        for (list, name, expected) in [
+            ("one", "one", true),
+            ("One", "one", false),
+            ("a name|b", "a name", true),
+            ("*", "", true),
+            ("", "", true),
+            ("**", "", false),
+            ("one", "", false),
         ] {
             let pattern = Pattern::of_request(list.as_bytes());
             assert_eq!(pattern.accepts(name.as_bytes()), expected, "{list} {name}");

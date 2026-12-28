@@ -36,6 +36,7 @@ use crate::{
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
+use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{CStr, c_char, c_void};
 
@@ -687,6 +688,42 @@ pub struct Question {
     pub is_debug: bool,
 }
 
+/// Which statuses are wanted: all, unless one is named.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Statuses {
+    pub uninitialized: bool,
+    pub undefined: bool,
+    pub clear: bool,
+    /// A warning or worse.
+    pub raised: bool,
+    pub warning: bool,
+    pub critical: bool,
+}
+
+/// What `/api/v3/alerts` is asked, and belongs to it. The lists have `,` or `|` between two patterns, and are empty for all.
+#[repr(C)]
+pub struct ListQuestion {
+    /// The contexts, for the alerts of `alerts.d`. The others are of charts that C chooses.
+    pub contexts: Bytes,
+    /// The names of the alerts.
+    pub alerts: Bytes,
+    /// If it is not empty, only the alert is wanted that the transition with this id is about.
+    pub transition: Bytes,
+    pub statuses: Statuses,
+    /// The answer has the names of the alerts, each alert, and its last value.
+    pub has_names: bool,
+    pub has_alerts: bool,
+    pub has_values: bool,
+    pub is_mcp: bool,
+    pub is_rfc3339: bool,
+    pub has_long_names: bool,
+    /// Each member of the answer is in a line of its own.
+    pub has_lines: bool,
+    /// How many rows a table of an assistant has at most, 0 for all.
+    pub most: usize,
+}
+
 /// What became of the question for a rule.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -702,26 +739,16 @@ pub enum Found {
 pub type NodeVisitor =
     unsafe extern "C" fn(context: *mut c_void, name: Bytes, cloud_id: *const [u8; 16]);
 
-/// Takes the alert of a transition: the GUID of its node, its context and its number. `context` is what the caller of the function
-/// gave with it.
+/// Takes the GUID of a node and the context of a chart, which is empty if nobody knows it. `context` is what the caller of the
+/// function gave with it.
 pub type FoundAlertVisitor =
-    unsafe extern "C" fn(context: *mut c_void, node: Bytes, chart_context: Bytes, alert: i64);
+    unsafe extern "C" fn(context: *mut c_void, node: Bytes, chart_context: Bytes);
 
 /// Takes the name and the value of a label. `context` is what the caller of the function gave with it.
 pub type LabelVisitor = unsafe extern "C" fn(context: *mut c_void, name: Bytes, value: Bytes);
 
 /// Takes a text. `context` is what the caller of the function gave with it.
 pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
-
-/// Takes the type, the component, the class and the recipient of an alert. `context` is what the caller of the function gave
-/// with it.
-pub type AlertVisitor = unsafe extern "C" fn(
-    context: *mut c_void,
-    r#type: Bytes,
-    component: Bytes,
-    class: Bytes,
-    recipient: Bytes,
-);
 
 /// Takes a rule, for a test. `context` is what the caller of the function gave with it.
 #[cfg(feature = "agent-tests")]
@@ -784,6 +811,11 @@ pub struct Engine {
 /// A chart that has, or had, alerts. A pointer to it is one to `shown::Chart`.
 pub struct Chart {
     _opaque: [u8; 0],
+}
+
+/// The answer of `/api/v3/alerts` while C looks for the alerts. Only one thread uses it.
+pub struct List {
+    list: answers::list::List,
 }
 
 /// Goes over the alerts that there were when it began, in the order in which they were made.
@@ -989,6 +1021,9 @@ unsafe extern "C" {
 
     /// Gives back the reference that `netdata_health_chart_leaves` got.
     pub fn nd_health_let_go_of_chart(host: *mut RRDHOST, chart: *const DICTIONARY_ITEM);
+
+    /// Gives the text as the name of a label may be, which can be empty.
+    pub fn nd_health_clean_label(text: Bytes, visit: TextVisitor, context: *mut c_void);
 
     /// Calls the visitor once.
     pub fn nd_health_chart_units(chart: *mut RRDSET, visit: TextVisitor, context: *mut c_void);
@@ -1215,25 +1250,6 @@ pub unsafe extern "C" fn netdata_health_configure(
 pub unsafe extern "C" fn netdata_health_is_taken(name: Bytes) -> Taken {
     // SAFETY: the caller follows the rules above.
     configuration::is_taken(unsafe { name.get() })
-}
-
-/// Visits each alert, with the texts of its first rule. The visitor must not call a function of this file.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_alerts(visit: AlertVisitor, context: *mut c_void) {
-    configuration::each(|definition| {
-        let [kind, component, class, recipient] = [
-            &definition.kind,
-            &definition.component,
-            &definition.class,
-            &definition.recipient,
-        ]
-        .map(|text| Bytes::of(text));
-        // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
-        unsafe { visit(context, kind, component, class, recipient) }
-    });
 }
 
 /// For a test: visits each rule, in the order in which the names came first.
@@ -1675,25 +1691,123 @@ pub unsafe extern "C" fn netdata_health_definition(
     history::definition(id, recipient, place.into(), &mut sink)
 }
 
-/// Gives the alert that the transition with this id is about to the visitor, of either kind. Returns whether there is one.
+/// Begins the answer of `/api/v3/alerts`, about alerts of both kinds. With a transition the visitor gets its node and its context,
+/// and only these are for C to look at. Returns null if there is no such transition.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_alert_of_transition(
-    id: Bytes,
+pub unsafe extern "C" fn netdata_health_list_new(
+    question: *const ListQuestion,
     visit: FoundAlertVisitor,
     context: *mut c_void,
+) -> *mut List {
+    // SAFETY: the caller follows the rules above.
+    let (question, transition) = unsafe { (&*question, (*question).transition.get()) };
+    // SAFETY: as above.
+    let (mut wanted, contexts) = unsafe { (question.read(), question.contexts.get()) };
+    let mut contexts = contexts.to_vec();
+    if !transition.is_empty() {
+        let is_found = read_id(transition).is_some_and(|id| {
+            history::alert_of_transition(id, |node, chart_context, alert| {
+                wanted.number = alert;
+                if !chart_context.is_empty() {
+                    contexts = chart_context.to_vec();
+                }
+                let node = uuid(node);
+                // SAFETY: the caller gave the visitor what it expects, and the texts are valid for the call.
+                unsafe {
+                    visit(
+                        context,
+                        Bytes::of(node.as_bytes()),
+                        Bytes::of(chart_context),
+                    )
+                };
+            })
+        });
+        if !is_found {
+            return std::ptr::null_mut();
+        }
+    }
+    let list = answers::list::List::new(wanted, &contexts);
+    Box::into_raw(Box::new(List { list }))
+}
+
+/// The next alerts are of this host, whose GUID is `node` and whose place in the answer is `number`. Returns whether its charts can
+/// have an alert that is wanted: it is not worth a look at them otherwise. `engine` is null for a host that never had alerts.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The list is from `netdata_health_list_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_list_node(
+    list: *mut List,
+    engine: *const Engine,
+    host: *mut RRDHOST,
+    number: usize,
 ) -> bool {
     // SAFETY: the caller follows the rules above.
-    let Some(id) = read_id(unsafe { id.get() }) else {
-        return false;
-    };
-    history::alert_of_transition(id, |node, chart_context, alert| {
-        let (node, chart_context) = (uuid(node), Bytes::of(chart_context));
-        // SAFETY: the caller gave the visitor what it expects, and the texts are valid for the call.
-        unsafe { visit(context, Bytes::of(node.as_bytes()), chart_context, alert) };
-    })
+    unsafe {
+        let host_of = engine.as_ref().map(|engine| &engine.host);
+        (*list).list.begin_node(host, host_of, number)
+    }
+}
+
+/// Adds the alerts that a chart has. Returns whether one of them is wanted.
+///
+/// # Safety
+/// The same. The caller holds a reference to the chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_list_chart(list: *mut List, chart: *mut RRDSET) -> bool {
+    // SAFETY: the caller follows the rules above.
+    unsafe {
+        let shown = nd_health_shown_chart(chart).cast::<shown::Chart>();
+        shown
+            .as_ref()
+            .is_some_and(|shown| (*list).list.add_chart(chart, shown))
+    }
+}
+
+/// Adds the alerts of `alerts.d` that the node with this GUID has. Returns whether one of them is wanted.
+///
+/// # Safety
+/// The same.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_list_others(
+    list: *mut List,
+    node: *const [u8; 16],
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    unsafe { (*list).list.add_others(&*node) }
+}
+
+/// Gives the members of the answer to the visitor. The list is gone after it.
+///
+/// # Safety
+/// The same.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_list_write(
+    list: *mut List,
+    place: Place,
+    visit: TextVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller gave the visitor what it expects.
+    let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
+    // SAFETY: the caller follows the rules above.
+    let list = unsafe { Box::from_raw(list) };
+    list.list.write(place.into(), &mut sink);
+}
+
+/// For a list that is not written. It may be null.
+///
+/// # Safety
+/// The same.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_list_free(list: *mut List) {
+    if !list.is_null() {
+        // SAFETY: the caller follows the rules above.
+        drop(unsafe { Box::from_raw(list) });
+    }
 }
 
 impl From<Place> for written::Place {
@@ -1780,6 +1894,47 @@ impl Question {
                     is_debug: self.is_debug,
                 },
             }
+        }
+    }
+}
+
+impl ListQuestion {
+    /// Without the transition.
+    ///
+    /// # Safety
+    /// It follows the rules of this file.
+    unsafe fn read(&self) -> written::list::Question {
+        let Statuses {
+            uninitialized,
+            undefined,
+            clear,
+            raised,
+            warning,
+            critical,
+        } = self.statuses;
+        written::list::Question {
+            // SAFETY: the caller promises it.
+            names: Pattern::of_request(unsafe { self.alerts.get() }),
+            statuses: written::list::Statuses {
+                uninitialized,
+                undefined,
+                clear,
+                raised,
+                warning,
+                critical,
+            },
+            number: 0,
+            form: written::Form {
+                is_mcp: self.is_mcp,
+                is_rfc3339: self.is_rfc3339,
+                has_long_names: self.has_long_names,
+                ..written::Form::default()
+            },
+            has_names: self.has_names,
+            has_alerts: self.has_alerts,
+            has_values: self.has_values,
+            has_lines: self.has_lines,
+            most: self.most,
         }
     }
 }

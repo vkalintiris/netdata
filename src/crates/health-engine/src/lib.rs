@@ -22,4 +22,4 @@ pub mod pattern;
 pub mod rule;
 pub mod silencers;
 mod text;
-mod time;
+pub mod time;

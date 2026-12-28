@@ -7,9 +7,8 @@
 //!   way round.
 //! - There is one engine for all nodes, with one lock. Rust holds it when it calls `nd_alerts_*`, so these MUST NOT call
 //!   `netdata_alerts_*`, and who calls `netdata_alerts_*` MUST NOT hold a lock of the Agent.
-//! - Those that are for the threads that show alerts never wait for a run, and may be called with any lock: `netdata_alerts_visit`
-//!   and `netdata_alerts_counts` read a copy of what the last run left. The crate `netdata-health` gives the log to them, see
-//!   `log.rs`.
+//! - `netdata_alerts_counts` is for the threads that show alerts: it reads a copy of what the last run left, never waits for a run,
+//!   and may be called with any lock. The crate `netdata-health` gives them the alerts and the log, see `log.rs`.
 //! - `netdata_alerts_configure` never waits for a run either. `nd_alerts_list` calls it, by way of the dynamic configuration, and
 //!   is the only function that may do so.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text is UTF-8 without
@@ -176,33 +175,6 @@ pub struct Transition {
     /// For how long it has been raised, or was.
     pub raised_for_ms: i64,
 }
-
-/// An alert as the last run left it.
-#[repr(C)]
-pub struct Alert {
-    pub about: About,
-    pub number: u32,
-    /// The summary before the labels and the value were put into it, which is the same for all alerts of a rule.
-    pub summary_text: Bytes,
-    pub level: Level,
-    /// The last one that there was, or NaN.
-    pub value: f64,
-    pub value_ms: i64,
-    /// There is no new value.
-    pub lacks_data: bool,
-    /// The last transition: its two names, its time and the value then, or NaN.
-    pub transition_uuid: [u8; 16],
-    pub transition_id: i64,
-    pub changed_ms: i64,
-    pub changed_value: f64,
-    /// What the rule says about it.
-    pub definition: [u8; 16],
-    /// Where the rule is: `line=…,file=…`, or another text.
-    pub source: Bytes,
-}
-
-/// Gets each alert. It is valid for the call.
-pub type AlertVisitor = unsafe extern "C" fn(context: *mut c_void, alert: *const Alert);
 
 /// The alerts of a node.
 #[repr(C)]
@@ -382,9 +354,6 @@ unsafe extern "C" {
         write: TextVisitor,
         context: *mut c_void,
     );
-
-    /// The same for an alert as it is now: with the time since when there is no data.
-    pub fn nd_alerts_info_of_alert(alert: *const Alert, write: TextVisitor, context: *mut c_void);
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the
@@ -486,20 +455,6 @@ pub unsafe extern "C" fn netdata_alerts_try(
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_alerts_after_outage(time_ms: i64) {
     entry::after_outage(time_ms);
-}
-
-/// Shows the alerts of a node.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_visit(
-    node: Bytes,
-    visit: AlertVisitor,
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { readers::visit(&node.text(), visit, context) }
 }
 
 /// # Safety

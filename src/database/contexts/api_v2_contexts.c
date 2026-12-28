@@ -3,7 +3,6 @@
 #include "api_v2_contexts.h"
 #include "../rrdlabels-aggregated.h"
 #include "aclk/aclk_capas.h"
-#include "health/alert-rules.h"
 #include "health/health-rust.h"
 #include "web/mcp/mcp.h"
 #include "libnetdata/json/json-keys.h"
@@ -604,35 +603,6 @@ static void rrdcontext_to_json_v2_rrdhost(BUFFER *wb, RRDHOST *host, struct rrdc
     rrdhost_identity_release(&identity);
 }
 
-static inline bool rrdhost_alert_status_snapshot_matches_filter(
-    CONTEXTS_ALERT_STATUS filter,
-    const netdata_health_counts_t *snapshot) {
-
-    if(!(filter & CONTEXTS_ALERT_STATUSES))
-        return true;
-
-    if((filter & CONTEXT_ALERT_UNINITIALIZED) && snapshot->uninitialized)
-        return true;
-
-    if((filter & CONTEXT_ALERT_UNDEFINED) && snapshot->undefined)
-        return true;
-
-    if((filter & CONTEXT_ALERT_CLEAR) && snapshot->clear)
-        return true;
-
-    if((filter & CONTEXT_ALERT_WARNING) && snapshot->warning)
-        return true;
-
-    if((filter & CONTEXT_ALERT_CRITICAL) && snapshot->critical)
-        return true;
-
-    if((filter & CONTEXT_ALERT_RAISED) &&
-       (snapshot->warning || snapshot->critical))
-        return true;
-
-    return false;
-}
-
 static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool queryable_host) {
     if(!queryable_host || !host->rrdctx.contexts)
         // the host matches the 'scope_host' but does not match the 'host' patterns
@@ -654,12 +624,8 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
         return -1; // stop the query
 
     bool host_may_have_matching_alerts = true;
-    if((ctl->mode & CONTEXTS_V2_ALERTS) && (ctl->request->alerts.status & CONTEXTS_ALERT_STATUSES)) {
-        netdata_health_counts_t snapshot = { 0 };
-        if(netdata_health_counts(host->health_engine, &snapshot) &&
-           !rrdhost_alert_status_snapshot_matches_filter(ctl->request->alerts.status, &snapshot))
-            host_may_have_matching_alerts = false;
-    }
+    if(ctl->mode & CONTEXTS_V2_ALERTS)
+        host_may_have_matching_alerts = netdata_health_list_node(ctl->alerts, host->health_engine, host, ctl->nodes.ni);
 
     CONTEXTS_V2_MODE host_matched_modes = CONTEXTS_V2_NODES | CONTEXTS_V2_FUNCTIONS |
         (host_may_have_matching_alerts ? CONTEXTS_V2_ALERTS : 0);
@@ -690,12 +656,9 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
             host_matched = true;
     }
 
-    if(ctl->mode & CONTEXTS_V2_ALERTS) {
-        netdata_health_counts_t rules = alert_rules_counts(host);
-        if(rrdhost_alert_status_snapshot_matches_filter(ctl->request->alerts.status, &rules) &&
-           rrdcontexts_v2_add_alert_rules(ctl, host))
-            host_matched = true;
-    }
+    if((ctl->mode & CONTEXTS_V2_ALERTS) &&
+       netdata_health_list_others(ctl->alerts, (const uint8_t (*)[16])&host->host_id.uuid))
+        host_matched = true;
 
     if(!host_matched)
         return 0;
@@ -1337,7 +1300,6 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
             .contexts.pattern = string_to_simple_pattern(req->contexts),
             .contexts.scope_pattern = string_to_simple_pattern(req->scope_contexts),
             .q.pattern = string_to_simple_pattern_nocase_substring(req->q),
-            .alerts.alert_name_pattern = string_to_simple_pattern(req->alerts.alert),
             .window = {
                     .enabled = false,
                     .after = req->after,
@@ -1348,8 +1310,8 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
             }
     };
 
-    bool debug = ctl.options & CONTEXTS_OPTION_DEBUG;
-    
+    const bool is_minified = (req->options & CONTEXTS_OPTION_MINIFY) && !(req->options & CONTEXTS_OPTION_DEBUG);
+
     // Initialize JSON keys based on options
     json_keys_init((ctl.options & CONTEXTS_OPTION_JSON_LONG_KEYS) ? JSON_KEYS_OPTION_LONG_KEYS : 0);
 
@@ -1379,7 +1341,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
     }
 
     if(mode & CONTEXTS_V2_ALERTS) {
-        if(!rrdcontexts_v2_init_alert_dictionaries(&ctl, req)) {
+        if(!rrdcontexts_v2_alerts_begin(&ctl, !is_minified)) {
             resp = HTTP_RESP_NOT_FOUND;
             goto cleanup;
         }
@@ -1394,7 +1356,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
         ctl.now = now_realtime_sec();
 
     buffer_json_initialize(wb, "\"", "\"", 0, true,
-                           ((req->options & CONTEXTS_OPTION_MINIFY) && !(req->options & CONTEXTS_OPTION_DEBUG)) ? BUFFER_JSON_OPTIONS_MINIFY : BUFFER_JSON_OPTIONS_DEFAULT);
+                           is_minified ? BUFFER_JSON_OPTIONS_MINIFY : BUFFER_JSON_OPTIONS_DEFAULT);
 
     if(!(req->options & CONTEXTS_OPTION_MCP))
         buffer_json_member_add_uint64(wb, "api", 2);
@@ -1543,7 +1505,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
         }
 
         if (mode & CONTEXTS_V2_ALERTS)
-            contexts_v2_alerts_to_json(wb, &ctl, debug);
+            contexts_v2_alerts_to_json(wb, &ctl);
 
         if (mode & CONTEXTS_V2_SEARCH) {
             buffer_json_member_add_object(wb, "searches");
@@ -1571,13 +1533,12 @@ cleanup:
     dictionary_destroy(ctl.nodes.dict);
     dictionary_destroy(ctl.contexts.dict);
     dictionary_destroy(ctl.functions.dict);
-    rrdcontexts_v2_alerts_cleanup(&ctl);
+    netdata_health_list_free(ctl.alerts);
     simple_pattern_free(ctl.nodes.scope_pattern);
     simple_pattern_free(ctl.nodes.pattern);
     simple_pattern_free(ctl.contexts.pattern);
     simple_pattern_free(ctl.contexts.scope_pattern);
     simple_pattern_free(ctl.q.pattern);
-    simple_pattern_free(ctl.alerts.alert_name_pattern);
 
     json_keys_reset();
     return resp;

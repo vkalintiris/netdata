@@ -91,6 +91,11 @@ impl Chart {
         !lock(&self.alerts).is_empty()
     }
 
+    /// Its alerts, in the order in which they were made.
+    pub(crate) fn alerts(&self) -> Vec<Arc<Picture>> {
+        lock(&self.alerts).clone()
+    }
+
     pub(crate) fn let_go(&self) {
         self.users.fetch_sub(1, Ordering::Release);
     }
@@ -146,7 +151,7 @@ pub(crate) struct Picture {
 #[derive(Clone, Default)]
 pub(crate) struct Now {
     pub(crate) state: c::AlertState,
-    last: c::Recorded,
+    pub(crate) last: c::Recorded,
     /// Without labels in them, those of the rule are shown.
     summary: Option<Arc<[u8]>>,
     info: Option<Arc<[u8]>>,
@@ -317,7 +322,7 @@ impl Walk {
 
     /// The same.
     pub(crate) fn of_chart(chart: &Chart) -> Option<Self> {
-        Self::new(lock(&chart.alerts).clone())
+        Self::new(chart.alerts())
     }
 
     /// Valid until the next call.

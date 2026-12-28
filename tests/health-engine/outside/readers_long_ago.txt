@@ -1,0 +1,1236 @@
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000011,
+    "status":true,
+    "now":1700000003,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"other",
+            "chart":"test.b",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.d.disk":{
+            "id":1000000002,
+            "config_hash_id":"id2",
+            "name":"disk",
+            "chart":"test.d",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=17,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000011,
+    "status":true,
+    "now":1700000003,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"other",
+            "chart":"test.b",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.d.disk":{
+            "id":1000000002,
+            "config_hash_id":"id2",
+            "name":"disk",
+            "chart":"test.d",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=17,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000003,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.d.disk":{
+            "id":1000000002,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.d.disk":{
+            "id":1000000002,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# chart: test.b (name: test.b)
+NETDATA_TEST_B_VALUE="10"      # units
+NETDATA_TEST_B_LIMIT="100"      # units
+NETDATA_TEST_B_VISIBLETOTAL="110"      # units
+# chart: test.c (name: test.c)
+NETDATA_TEST_C_VALUE="10"      # units
+NETDATA_TEST_C_LIMIT="100"      # units
+NETDATA_TEST_C_VISIBLETOTAL="110"      # units
+# chart: test.d (name: test.d)
+NETDATA_TEST_D_VALUE="10"      # units
+NETDATA_TEST_D_LIMIT="100"      # units
+NETDATA_TEST_D_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+NETDATA_ALARM_TEST_B_OTHER_VALUE="10"      # units
+NETDATA_ALARM_TEST_B_OTHER_STATUS="WARNING"
+NETDATA_ALARM_TEST_D_DISK_VALUE="10"      # units
+NETDATA_ALARM_TEST_D_DISK_STATUS="WARNING"
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id3",
+    "hosts-available":1,
+    "mirrored_hosts":["unittest"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id3",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":3,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[3]
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        },
+        "test.d.disk":{
+            "id":1000000002,
+            "value":10,
+            "last_updated":1700000003,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000003},{"ni":0,"gi":1700000002,"nm":"other","ctx":"test.context","ch":"test.b","ch_n":"test.b","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id5","tr_v":10,"tr_t":1700000002,"cfg":"id1","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000003},{"ni":0,"gi":1700000002,"nm":"disk","ctx":"test.context","ch":"test.d","ch_n":"test.d","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id6","tr_v":10,"tr_t":1700000002,"cfg":"id2","src":"line=17,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000003}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":20,"contexts_soft_hash":0,"alerts_hard_hash":9,"alerts_soft_hash":12},"summary":{"nodes":[{"mg":"id3","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"wr":3},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"wr":3},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":25,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}},{"id":"test.b","ni":0,"con":25,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}},{"id":"test.c","ni":0,"con":25,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}},{"id":"test.d","ni":0,"con":25,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}}],"dimensions":[{"id":"value","ds":{"sl":4,"qr":4},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":4,"qr":4},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"other","wr":1},{"nm":"disk","wr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":4,"qr":4},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":3,"qr":3}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000002,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000003,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":8,"points":16,"update_every":1,"first_entry":1700000001,"last_entry":1700000003}]},"view":{"title":"title","update_every":5,"after":1699999998,"before":1700000002,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[4,4],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":3,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[3]
+== 0 /api/v1/alarm_count?status=CRITICAL 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?status=WARNING 200 application/json no_cache=1
+[3]
+== 0 /api/v1/alarm_count?status=CLEAR 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
+[0]
+== 0 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
+[0]
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":3,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/node_instances?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000003,"metrics":8,"instances":4,"contexts":1},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":3,"metrics":8,"instances":4,"contexts":1},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":3,"clear":0,"undefined":0,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":20,"contexts_soft_hash":0,"alerts_hard_hash":9,"alerts_soft_hash":12},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
+actors hostname {"codec": "values", "values": ["unittest"]}
+actors health_status {"codec": "values", "values": ["online"]}
+actors health_critical {"codec": "values", "values": [0]}
+actors health_warning {"codec": "values", "values": [3]}
+actors health_clear {"codec": "values", "values": [0]}
+inbound alerts_critical {"codec": "values", "values": []}
+inbound alerts_warning {"codec": "values", "values": []}
+== 0 /api/v3/alerts?options=summary,values,instances 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id3",
+            "nm":"unittest",
+            "ni":0
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0],
+            "nm":"one",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":1,
+            "ni":[0],
+            "nm":"other",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":2,
+            "ni":[0],
+            "nm":"disk",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        }],
+    "alerts_by_type":[],
+    "alerts_by_component":[],
+    "alerts_by_classification":[],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":3,
+            "cl":0,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":3
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "cr":0,
+            "wr":3,
+            "cl":0,
+            "er":0,
+            "running":3,
+            "running_silent":0
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"one",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id4",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id0",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000003
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"other",
+            "ctx":"test.context",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id5",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id1",
+            "src":"line=9,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000003
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"disk",
+            "ctx":"test.context",
+            "ch":"test.d",
+            "ch_n":"test.d",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id6",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id2",
+            "src":"line=17,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000003
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&options=details 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":20,"contexts_soft_hash":0,"alerts_hard_hash":9,"alerts_soft_hash":12},"summary":{"nodes":[{"mg":"id3","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"wr":3},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"wr":3},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":25,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}},{"id":"test.b","ni":0,"con":25,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}},{"id":"test.c","ni":0,"con":25,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}},{"id":"test.d","ni":0,"con":25,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":25}}],"dimensions":[{"id":"value","ds":{"sl":4,"qr":4},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":4,"qr":4},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"other","wr":1},{"nm":"disk","wr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":4,"qr":4},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":3,"qr":3}},"detailed":{"nodes":{"id3":{"ni":0,"nm":"unittest","contexts":{"test.context":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"one":{"st":"WARNING","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000003,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":2.2727273}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000003,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":22.7272727}}}},"test.b":{"nm":"test.b","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"other":{"st":"WARNING","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000003,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":2.2727273}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000003,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":22.7272727}}}},"test.c":{"nm":"test.c","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000003,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":2.2727273}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000003,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":22.7272727}}}},"test.d":{"nm":"test.d","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","kind":"disk"},"alerts":{"disk":{"st":"WARNING","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000003,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":2.2727273}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000003,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":22.7272727}}}}}}}}}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000002,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000003,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":8,"points":16,"update_every":1,"first_entry":1700000001,"last_entry":1700000003}]},"view":{"title":"title","update_every":5,"after":1699999998,"before":1700000002,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[4,4],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v1/chart?chart=test.b 200 application/json no_cache=1
+{
+    "id":"test.b",
+    "name":"test.b",
+    "type":"test",
+    "family":"family",
+    "context":"test.context",
+    "title":"title (test.b)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.b",
+    "chart_type":"line",
+    "duration":3,
+    "first_entry":1700000001,
+    "last_entry":1700000003,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "other":{
+            "id":"other",
+            "status":"WARNING",
+            "units":"units",
+            "duration":1
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 0 /api/v1/alarm_variables?chart=test.b 200 application/json no_cache=1
+{
+    "chart":"test.b",
+    "chart_name":"test.b",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000002,
+        "before":1700000003,
+        "now":1700000003,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000003,
+        "limit_last_collected_t":1700000003
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000003
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "one":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.context",
+            "score":2
+        },
+        "other":{
+            "value":10,
+            "instance":"test.b",
+            "context":"test.context",
+            "score":2
+        },
+        "disk":{
+            "value":10,
+            "instance":"test.d",
+            "context":"test.context",
+            "score":2
+        }
+    }
+}
+== 0 /api/v1/badge.svg?chart=test.b&alarm=other 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="94.28" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="94.28" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="39.02" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="39.02" width="55.26" height="20.00" fill="#fe7d37"/><rect class="bdge-ttl-width" width="94.28" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="19.51" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">other</text><text class="bdge-lbl-lbl" x="19.51" y="14" fill="#fff" clip-path="url(#lbl-rect)">other</text><text class="bdge-lbl-val" x="65.65" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">10 units</text><text class="bdge-lbl-val" x="65.65" y="14" fill="#fff" clip-path="url(#val-rect)">10 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 0 /api/v1/chart?chart=test.d 200 application/json no_cache=1
+{
+    "id":"test.d",
+    "name":"test.d",
+    "type":"test",
+    "family":"family",
+    "context":"test.context",
+    "title":"title (test.d)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.d",
+    "chart_type":"line",
+    "duration":3,
+    "first_entry":1700000001,
+    "last_entry":1700000003,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "disk":{
+            "id":"disk",
+            "status":"WARNING",
+            "units":"units",
+            "duration":1
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace",
+        "kind":"disk"
+    },
+    "functions":...
+}
+== 0 /api/v1/alarm_variables?chart=test.d 200 application/json no_cache=1
+{
+    "chart":"test.d",
+    "chart_name":"test.d",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000002,
+        "before":1700000003,
+        "now":1700000003,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000003,
+        "limit_last_collected_t":1700000003
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000003
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "one":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.context",
+            "score":2
+        },
+        "other":{
+            "value":10,
+            "instance":"test.b",
+            "context":"test.context",
+            "score":2
+        },
+        "disk":{
+            "value":10,
+            "instance":"test.d",
+            "context":"test.context",
+            "score":3
+        }
+    }
+}
+== 80 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000013,
+    "status":true,
+    "now":1700000083,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000083,
+            "next_update":1700000084,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 80 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000013,
+    "status":true,
+    "now":1700000083,
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"one",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000083,
+            "next_update":1700000084,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 80 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000083,
+            "status":"WARNING"
+        }
+    }
+}
+== 80 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000083,
+            "status":"WARNING"
+        }
+    }
+}
+== 80 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# chart: test.c (name: test.c)
+NETDATA_TEST_C_VALUE="10"      # units
+NETDATA_TEST_C_LIMIT="100"      # units
+NETDATA_TEST_C_VISIBLETOTAL="110"      # units
+# chart: test.d (name: test.d)
+NETDATA_TEST_D_VALUE="10"      # units
+NETDATA_TEST_D_LIMIT="100"      # units
+NETDATA_TEST_D_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_ONE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_ONE_STATUS="WARNING"
+NETDATA_ALARM_TEST_B_OTHER_VALUE=""      # units
+NETDATA_ALARM_TEST_B_OTHER_STATUS="REMOVED"
+== 80 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id3",
+    "hosts-available":1,
+    "mirrored_hosts":["unittest"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id3",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":1,
+        "warning":1,
+        "critical":0
+    },
+    ...
+== 80 /api/v1/alarm_count? 200 application/json no_cache=1
+[1]
+== 80 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000083,
+            "status":"WARNING"
+        }
+    }
+}
+== 80 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000083},{"ni":0,"gi":1700000064,"nm":"other","ctx":"test.context","ch":"test.b","ch_n":"test.b","st":"REMOVED","fami":"family","info":"","sum":"","units":"units","tr_i":"id7","tr_v":10,"tr_t":1700000064,"cfg":"id1","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":null,"t":1700000064}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 80 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":20,"contexts_soft_hash":0,"alerts_hard_hash":10,"alerts_soft_hash":14},"summary":{"nodes":[{"mg":"id3","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"wr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"wr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":33.3333333,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":33.3333333}},{"id":"test.c","ni":0,"con":33.3333333,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":33.3333333}},{"id":"test.d","ni":0,"con":33.3333333,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":33.3333333}}],"dimensions":[{"id":"value","ds":{"sl":3,"qr":3},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":3,"qr":3},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":3,"qr":3},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":3,"qr":3}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000082,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000083,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":6,"points":30,"update_every":1,"first_entry":1700000001,"last_entry":1700000083}]},"view":{"title":"title","update_every":5,"after":1700000078,"before":1700000082,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[3,3],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 80 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":1,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 80 /api/v1/alarm_count? 200 application/json no_cache=1
+[1]
+== 80 /api/v1/alarm_count?status=CRITICAL 200 application/json no_cache=1
+[0]
+== 80 /api/v1/alarm_count?status=WARNING 200 application/json no_cache=1
+[1]
+== 80 /api/v1/alarm_count?status=CLEAR 200 application/json no_cache=1
+[0]
+== 80 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
+[0]
+== 80 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
+[0]
+== 80 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
+[0]
+== 80 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":1,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 80 /api/v3/node_instances?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000083,"metrics":8,"instances":4,"contexts":1},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":83,"metrics":8,"instances":4,"contexts":1},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":1,"clear":0,"undefined":0,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":20,"contexts_soft_hash":0,"alerts_hard_hash":10,"alerts_soft_hash":14},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 80 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
+actors hostname {"codec": "values", "values": ["unittest"]}
+actors health_status {"codec": "values", "values": ["online"]}
+actors health_critical {"codec": "values", "values": [0]}
+actors health_warning {"codec": "values", "values": [1]}
+actors health_clear {"codec": "values", "values": [0]}
+inbound alerts_critical {"codec": "values", "values": []}
+inbound alerts_warning {"codec": "values", "values": []}
+== 80 /api/v3/alerts?options=summary,values,instances 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id3",
+            "nm":"unittest",
+            "ni":0
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0],
+            "nm":"one",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":1,
+            "ni":[0],
+            "nm":"other",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        }],
+    "alerts_by_type":[],
+    "alerts_by_component":[],
+    "alerts_by_classification":[],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "running":2,
+            "running_silent":0,
+            "available":3
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "cr":0,
+            "wr":1,
+            "cl":0,
+            "er":0,
+            "running":2,
+            "running_silent":0
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"one",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id4",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id0",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000083
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000064,
+            "nm":"other",
+            "ctx":"test.context",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"REMOVED",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id7",
+            "tr_v":10,
+            "tr_t":1700000064,
+            "cfg":"id1",
+            "src":"line=9,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":null,
+            "t":1700000064
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 80 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&options=details 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":20,"contexts_soft_hash":0,"alerts_hard_hash":10,"alerts_soft_hash":14},"summary":{"nodes":[{"mg":"id3","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"wr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"wr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":33.3333333,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":33.3333333}},{"id":"test.c","ni":0,"con":33.3333333,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":33.3333333}},{"id":"test.d","ni":0,"con":33.3333333,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":33.3333333}}],"dimensions":[{"id":"value","ds":{"sl":3,"qr":3},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":3,"qr":3},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":3,"qr":3},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":3,"qr":3}},"detailed":{"nodes":{"id3":{"ni":0,"nm":"unittest","contexts":{"test.context":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"one":{"st":"WARNING","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000083,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":3.030303}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000083,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":30.3030303}}}},"test.c":{"nm":"test.c","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000083,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":3.030303}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000083,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":30.3030303}}}},"test.d":{"nm":"test.d","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","kind":"net"},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000083,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":3.030303}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000083,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":30.3030303}}}}}}}}}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000082,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000083,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":6,"points":30,"update_every":1,"first_entry":1700000001,"last_entry":1700000083}]},"view":{"title":"title","update_every":5,"after":1700000078,"before":1700000082,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[3,3],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 80 /api/v1/chart?chart=test.b 404 text/plain no_cache=1
+Chart is not found: test.b
+== 80 /api/v1/alarm_variables?chart=test.b 404 text/plain no_cache=1
+Chart is not found: test.b
+== 80 /api/v1/badge.svg?chart=test.b&alarm=other 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="111.15" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="111.15" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="97.15" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="97.15" width="14.00" height="20.00" fill="#999"/><rect class="bdge-ttl-width" width="111.15" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="48.58" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">chart not found</text><text class="bdge-lbl-lbl" x="48.58" y="14" fill="#fff" clip-path="url(#lbl-rect)">chart not found</text><text class="bdge-lbl-val" x="103.15" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="103.15" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 80 /api/v1/chart?chart=test.d 200 application/json no_cache=1
+{
+    "id":"test.d",
+    "name":"test.d",
+    "type":"test",
+    "family":"family",
+    "context":"test.context",
+    "title":"title (test.d)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.d",
+    "chart_type":"line",
+    "duration":83,
+    "first_entry":1700000001,
+    "last_entry":1700000083,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace",
+        "kind":"net"
+    },
+    "functions":...
+}
+== 80 /api/v1/alarm_variables?chart=test.d 200 application/json no_cache=1
+{
+    "chart":"test.d",
+    "chart_name":"test.d",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000082,
+        "before":1700000083,
+        "now":1700000083,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000083,
+        "limit_last_collected_t":1700000083
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000083
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "one":{
+            "value":10,
+            "instance":"test.a",
+            "context":"test.context",
+            "score":2
+        },
+        "other":{
+            "value":null,
+            "instance":"test.b",
+            "context":"test.context",
+            "score":2
+        }
+    }
+}

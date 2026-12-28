@@ -233,6 +233,17 @@ def charts(root):
     return [steps], rules
 
 
+def long_ago(root):
+    """A chart without alerts beside some that have them, one that lost the only one that it had, and one that nothing collects for more
+    than a minute."""
+    rules = [ONE, alert("other", "calc: $value", *LEVELS, on="test.b"),
+             alert("disk", "calc: $value", *LEVELS, "chart labels: kind=disk", on="test.context", kind="template")]
+    asked = [*alarms(), *SHORT, *COUNTS, *NODES, alerts(), data("&options=details"), *of_chart("test.b", "other"), *of_chart("test.d")]
+    steps = [chart(), chart("test.b"), chart("test.c"), chart("test.d", labels={"kind": "disk"}), values(3, a=100, b=100, c=100, d=100), *asked,
+             chart("test.d", labels={"kind": "net"}), {"do": "obsolete", "chart": "test.b"}, values(80, a=100, c=100, d=100), *asked]
+    return [steps], rules
+
+
 def held(root):
     """A chart is deleted while a query still uses it, and made again after that."""
     rules = [ONE, TWO]
@@ -347,6 +358,29 @@ def names(root):
     return [steps], rules
 
 
+def groups(root):
+    """What the alerts have in common: recipients that begin like the silent one, long names of collectors, classes that are the same or
+    nothing as the name of a label, and rules that no chart has."""
+    classes = "A b", "A_b", "<A> b", "b" * 210, "b" * 201, "...", "_", "ä"
+    rules = [alert("same", "calc: $value", *LEVELS, f"class: {name}", f"type: {name[::-1]}", f"component: {number}",
+                   on=f"test.net{number}", kind="template").replace("sysadmin", f"{name} silent") for number, name in enumerate(classes)]
+    rules += [alert(f"to{number}", "calc: $value", *LEVELS, on="test.net0", kind="template").replace("sysadmin", to)
+              for number, to in enumerate(("silent", "silently", "silent other", "Silent", "other"))]
+    rules.append(alert("nowhere", "calc: $value", *LEVELS, "class: Nowhere", on="test.none"))
+    modules = "a" * 40, "b" * 126, "b" * 127, "b" * 128, "b" * 200, "[unset]", "c d", None
+    steps = [chart(f"test.{id}", f"test.net{number}", **({"module": module} if module else {}))
+             for number, (id, module) in enumerate(zip("abcdefgh", modules))]
+    steps += [values(4, **{id: 100 for id in "abcdefgh"}), alerts(), alerts(KEYS + ",long-keys,mcp"), alerts("options=summary,minify")]
+    return [steps], rules
+
+
+def by_transition(root):
+    """What each alert shows as its last transition finds this alert, and no other."""
+    shown = [r["answer"] for r in scenario.records(root / "trace.jsonl", "get") if "/alerts" in r["path"] and r["query"] == KEYS][0]
+    last = dict.fromkeys(one["tr_i"] for one in json.loads(shown)["alert_instances"])
+    return [alerts(f"{KEYS}&transition={one}") for one in last]
+
+
 def filters(root):
     """Alerts, charts and nodes by name, status, context and transition; patterns that match nothing, all but one, a name with its status;
     limits."""
@@ -391,12 +425,6 @@ def filters(root):
     looks = ("label=a_b", "units=x", "precision=2&multiply=3&divide=7", "divide=0", "refresh=auto", "refresh=9", "refresh=-1",
              "value_color=blue&label_color=red", "scale=200", "options=abs", "fixed_width_lbl=50&fixed_width_val=60", "dimension=value")
     badges = [get("/api/v1/badge.svg", f"chart=test.b&alarm=one&{look}") for look in looks]
-
-    def by_transition(root):
-        """What each alert shows as its last transition finds this alert, and no other."""
-        shown = [r["answer"] for r in scenario.records(root / "trace.jsonl", "get") if "/alerts" in r["path"] and r["query"] == KEYS][0]
-        last = dict.fromkeys(one["tr_i"] for one in json.loads(shown)["alert_instances"])
-        return [alerts(f"{KEYS}&transition={one}") for one in last]
 
     asked = [*(alerts(query) for query in v3 + mcp + plain_ones), alerts("options=summary,instances", 2), *queries, *counted,
              count("child", "context=test.net"), *weights, *badges]
@@ -451,19 +479,39 @@ groups:
          critical: {{above: 50}}, unit: "%", notify: other,
          annotations: {{summary: 'The "{{{{ $labels.device }}}}" has {{{{ $value }}}}'}}}}
       - {{alert: of_node, expr: 'sum by ({BY_NODE}) (test_context{{netdata_dimension_name="value"}})', warning: {{above: 50}}}}
+      - {{alert: of_low, expr: '100 * sum by ({BY_NODE}) (test_context{{netdata_dimension_name="value"}})', warning: {{above: 50}}}}
       - {{alert: of_all, expr: 'sum(test_context{{netdata_dimension_name="value"}})', critical: {{above: 500}}}}
 """
     asked = [*alarms(), *SHORT, alerts(), alerts(KEYS + ",mcp"), *(alerts(f"options=summary,instances,minify&{query}")
                                                                    for query in ("status=raised", "status=clear", "alert=of_*",
-                                                                                 "nodes=child", "scope_contexts=test.context")), *NODES[1:],
+                                                                                 "nodes=child", "scope_contexts=test.context",
+                                                                                 "contexts=none", "contexts=none&status=raised")), *NODES[1:],
              VERSIONS, *COUNTS,
              *of_chart("test.a", "one", "of_node"), data("&alerts=one"), data("&alerts=of_*"), count("child")]
     steps = [chart(labels={"device": "sda"}), chart("test.b", labels={"device": "sdb"}), connect(),
              chart(node="child", labels={"device": "sda"}), values(20, a=10, b=100, child__a=10), *asked,
+             # only alerts of alerts.d are raised
+             values(20, a=3, b=3, child__a=3), *asked,
              values(20, a=1000, b=1000, child__a=10000), *asked,
              free("test.b"), values(20, a=10, child__a=10), *asked, disconnect(), values(20, a=10), *asked,
              {"do": "file", "in": "alerts.d", "name": "a.yaml"}, {"do": "reload"}, values(4, a=10), *asked]
     return [steps], [ONE, TWO], "    postpone alarms during hibernation for = 0\n", {"a.yaml": text}
+
+
+def found(root):
+    """The last transitions of both kinds of alerts find their alerts, also when the other kind has one with this name."""
+    stream_conf(root)
+    text = f"""
+groups:
+  - name: found
+    interval: 2s
+    rules:
+      - {{alert: one, expr: 'max by ({BY_NODE}, device) (test_context{{netdata_dimension_name="value"}})', warning: {{above: 5}}}}
+      - {{alert: of_all, expr: 'sum(test_context{{netdata_dimension_name="value"}})', critical: {{above: 500}}}}
+"""
+    begin = [chart(labels={"device": "sda"}), chart("test.b", "test.net", labels={"device": "sdb"}), connect(),
+             chart(node="child", labels={"device": "sda"}), values(20, a=100, b=1000, child__a=1000)]
+    return [[*begin, alerts()], [*begin, by_transition, alerts()]], [ONE, TWO], "", {"a.yaml": text}
 
 
 def texts(root):
@@ -477,8 +525,8 @@ def texts(root):
     return [[chart(), values(3, a=70), *alarms(), alerts(), *counted]], rules
 
 
-CASES = [statuses, charts, held, nodes, connections, without_health, all_off, rules, names, texts, filters, same_name, same_number, told,
-         pytest.param(beside, marks=pytest.mark.rules)]
+CASES = [statuses, charts, long_ago, held, nodes, connections, without_health, all_off, rules, names, groups, texts, filters, same_name,
+         same_number, told, *(pytest.param(case, marks=pytest.mark.rules) for case in (beside, found))]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)
@@ -530,7 +578,9 @@ def question(draw):
         get(f"{host}/api/v1/badge.svg", f"chart={id}&alarm={name}&refresh=auto"),
         get(f"{host}/api/v1/charts"), alerts(v3), alerts(f"{v3}&alert={name}"), alerts(f"{v3}&status={status.lower()}"),
         alerts(f"{v3}&alert={name}&status=raised,{status.lower()}"), alerts(f"{v3}&scope_contexts={context}"),
-        alerts(f"{v3}&nodes={node or '*'}"), data(), data(f"&alerts={name}"), data(f"&alerts={name}:{status}"),
+        alerts(f"{v3}&nodes={node or '*'}"), alerts(f"{v3}&contexts={context}&status={status.lower()}"),
+        alerts(f"options=mcp,{draw.choice(['summary', 'instances', 'values', 'summary,values,rfc3339'])}&cardinality_limit={draw.randint(1, 9)}"),
+        data(), data(f"&alerts={name}"), data(f"&alerts={name}:{status}"),
         data(f"&alerts=!{name}:{status}|*"), data(f"&options=details&contexts={context}", draw.choice([2, 3])),
         data(f"&group_by=instance&nodes={node or '*'}"),
         get("/api/v3/weights", f"contexts=test.*&after=-10&method=value&options=minify&alerts={name}"),

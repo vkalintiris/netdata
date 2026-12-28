@@ -25,7 +25,6 @@ extern struct config cloud_config;
 void claim_config_free(void);
 void cgroup_netdev_link_destroy(void);
 void bearer_tokens_destroy(void);
-void alerts_by_x_cleanup(void);
 void websocket_threads_join(void);
 void mcp_functions_registry_cleanup(void);
 
@@ -552,7 +551,6 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
         fprintf(stderr, "Cleaning up worker utilization...\n");
         worker_utilization_cleanup();
 
-        alerts_by_x_cleanup();
         size_t strings_referenced = string_destroy();
         if(strings_referenced)
             fprintf(stderr, "WARNING: STRING has %zu strings still allocated.\n",

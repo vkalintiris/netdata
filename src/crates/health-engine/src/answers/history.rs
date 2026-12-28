@@ -130,7 +130,7 @@ struct Value {
 impl<'a> Facet<'a> {
     fn new(filter: Filter<'a>) -> Self {
         Self {
-            pattern: Pattern::of_request(filter.pattern),
+            pattern: Pattern::of_request_without_case(filter.pattern),
             filter,
             text_of: <[u8]>::to_vec,
             values: Vec::new(),

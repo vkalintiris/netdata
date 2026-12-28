@@ -11,7 +11,7 @@ use crate::time;
 pub type Sink<'a> = dyn FnMut(&[u8]) + 'a;
 
 /// The size of a piece, or a little more. In a test a piece can end at any place where one may.
-const PIECE: usize = if cfg!(test) { 1 } else { 64 * 1024 };
+pub(crate) const PIECE: usize = if cfg!(test) { 1 } else { 64 * 1024 };
 
 /// Where in a text of somebody else members of an object are written.
 #[derive(Clone, Copy)]
@@ -35,6 +35,8 @@ pub(crate) struct Json<'a> {
     depth: usize,
     /// Something is before `text` that the first member needs a comma after.
     has_members: bool,
+    /// How many were open when the outermost row began, which is open now, and that one.
+    row: Option<usize>,
 }
 
 impl<'a> Json<'a> {
@@ -62,6 +64,20 @@ impl<'a> Json<'a> {
             has_members: place.has_members,
             ..Self::default()
         }
+    }
+
+    /// Items of a list that is written later, see `take` and `written_items`.
+    pub(crate) fn part(place: Place) -> Self {
+        Self {
+            has_lines: place.has_lines,
+            depth: place.depth,
+            has_members: place.has_members,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.text.len()
     }
 
     /// Ends a text that went to a sink.
@@ -113,12 +129,43 @@ impl<'a> Json<'a> {
         self.begin(bracket);
     }
 
+    /// Begins a list in a list. All that is written until its end is without its key.
+    pub(crate) fn row(&mut self) {
+        self.comma();
+        self.line();
+        self.begin(b'[');
+        self.row.get_or_insert(self.depth);
+    }
+
     pub(crate) fn close(&mut self, bracket: u8) {
+        if self.row == Some(self.depth) {
+            self.row = None;
+        }
         self.depth -= 1;
         if bracket == b'}' {
             self.line();
         }
         self.text.push(bracket);
+    }
+
+    /// Gives away the text so far, and goes on as if it was still there.
+    pub(crate) fn take(&mut self) -> Vec<u8> {
+        self.has_members |= !self.text.is_empty();
+        std::mem::take(&mut self.text)
+    }
+
+    /// The items of the list that has just begun, as they were written. Each piece is freed when it is passed on.
+    pub(crate) fn written_items(&mut self, pieces: Vec<Vec<u8>>) {
+        for piece in pieces {
+            match &mut self.sink {
+                Some(sink) => {
+                    sink(&self.text);
+                    self.text.clear();
+                    sink(&piece);
+                }
+                None => self.text.extend(piece),
+            }
+        }
     }
 
     fn line(&mut self) {
@@ -144,6 +191,9 @@ impl<'a> Json<'a> {
 
     fn key(&mut self, key: impl AsRef<[u8]>) {
         self.comma();
+        if self.row.is_some() {
+            return;
+        }
         self.line();
         self.string(key.as_ref());
         self.text.push(b':');
@@ -173,11 +223,20 @@ impl<'a> Json<'a> {
         self.string(text.as_ref());
     }
 
-    pub(crate) fn texts(&mut self, key: &str, texts: impl Iterator<Item = &'static str>) {
+    pub(crate) fn texts(&mut self, key: &str, texts: impl Iterator<Item = impl AsRef<[u8]>>) {
         self.open(key, b'[');
         for text in texts {
             self.comma();
-            self.string(text.as_bytes());
+            self.string(text.as_ref());
+        }
+        self.close(b']');
+    }
+
+    pub(crate) fn unsigneds(&mut self, key: &str, numbers: &[usize]) {
+        self.open(key, b'[');
+        for number in numbers {
+            self.comma();
+            write!(self.text, "{number}").expect("a vector takes all");
         }
         self.close(b']');
     }
@@ -320,5 +379,48 @@ mod tests {
         }]
 "#;
         assert_eq!(json.into_text(), expected.as_bytes());
+    }
+
+    #[test]
+    fn rows() {
+        let row = |json: &mut Json<'_>, name| {
+            json.row();
+            json.text("name", name);
+            json.null("none");
+            json.row();
+            json.integer("one", 1);
+            json.close(b']');
+            json.unsigned("two", 2);
+            json.close(b']');
+        };
+        let place = Place {
+            depth: 2,
+            has_members: false,
+            has_lines: true,
+        };
+        let mut part = Json::part(place);
+        row(&mut part, "a");
+        let first = part.take();
+        assert_eq!(part.len(), 0);
+        row(&mut part, "b");
+
+        let mut json = Json::with_lines();
+        json.begin(b'{');
+        json.open("rows", b'[');
+        json.written_items(vec![first, part.take(), part.take()]);
+        json.close(b']');
+        json.integer("key", 3);
+        json.close(b'}');
+        let expected = r#"{
+    "rows":[
+        ["a",null,
+            [1],2],
+        ["b",null,
+            [1],2]],
+    "key":3
+}
+"#;
+        let text = json.into_text();
+        assert_eq!(String::from_utf8_lossy(&text), expected);
     }
 }

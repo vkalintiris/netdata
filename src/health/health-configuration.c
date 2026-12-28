@@ -89,22 +89,6 @@ void nd_health_store(const netdata_health_definition_t *definition) {
     sql_alert_store_config(definition);
 }
 
-struct metadata_visit {
-    prototype_metadata_cb_t visit;
-    void *data;
-};
-
-static void visit_metadata(void *context, netdata_health_bytes_t type, netdata_health_bytes_t component,
-                           netdata_health_bytes_t class, netdata_health_bytes_t recipient) {
-    struct metadata_visit *to = context;
-    CLEAN_STRING *t = string_of(type), *co = string_of(component), *cl = string_of(class), *r = string_of(recipient);
-    to->visit(to->data, t, co, cl, r);
-}
-
-void health_prototype_metadata_foreach(void *data, prototype_metadata_cb_t cb) {
-    netdata_health_alerts(visit_metadata, &(struct metadata_visit){ cb, data });
-}
-
 // ----------------------------------------------------------------------------
 // the configuration page
 

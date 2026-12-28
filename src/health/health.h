@@ -25,9 +25,6 @@ const char *health_stock_config_dir(void);
 
 #include "health_prototypes.h"
 
-typedef void (*prototype_metadata_cb_t)(void *data, STRING *type, STRING *component, STRING *classification, STRING *recipient);
-void health_prototype_metadata_foreach(void *data, prototype_metadata_cb_t cb);
-
 void health_load_config_defaults(void);
 
 // Nothing is silenced before the file is loaded, which health_plugin_init() does.

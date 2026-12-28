@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use netdata_health_engine::answers::definition::Definition;
 use netdata_health_engine::answers::history::Transition;
+use netdata_health_engine::answers::list::Alert;
 
 /// The transitions that a question is about.
 pub enum Which<'a> {
@@ -29,6 +30,9 @@ pub trait OtherAlerts: Send + Sync {
     fn transitions(&self, which: &Which<'_>, visit: &mut dyn FnMut(Transition<'_>));
 
     fn definition(&self, id: [u8; 16]) -> Option<Definition>;
+
+    /// The alerts of a node as they are now.
+    fn alerts(&self, node: &[u8; 16], visit: &mut dyn FnMut(&Alert<'_>));
 }
 
 static OTHERS: OnceLock<&'static dyn OtherAlerts> = OnceLock::new();

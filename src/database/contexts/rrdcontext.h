@@ -484,38 +484,6 @@ typedef struct query_target {
 
 int contexts_v2_alert_config_to_json(struct web_client *w, const char *config_hash_id);
 
-// an alert as the API shows it; owns its strings
-struct sql_alert_instance_v2_entry {
-    size_t ati;
-
-    STRING *context;
-    STRING *chart_id;
-    STRING *chart_name;
-    STRING *name;
-    STRING *family;
-    STRING *units;
-    STRING *source;
-    STRING *classification;
-    STRING *type;
-    STRING *component;
-    STRING *recipient;
-    RRDCALC_STATUS status;
-    RRDCALC_FLAGS flags;
-    STRING *info;
-    STRING *summary;
-    NETDATA_DOUBLE value;
-    time_t last_updated;
-    time_t last_status_change;
-    NETDATA_DOUBLE last_status_change_value;
-    nd_uuid_t config_hash_id;
-    usec_t global_id;
-    nd_uuid_t last_transition_id;
-    uint32_t alarm_id;
-    RRDHOST *host;
-    size_t ni;
-    bool omits_missing_values; // the dashboard shows null as 0
-};
-
 static inline NEVERNULL QUERY_NODE *query_node(QUERY_TARGET *qt, size_t id) {
     internal_fatal(id >= qt->nodes.used, "QUERY: invalid query host id");
     return &qt->nodes.array[id];
