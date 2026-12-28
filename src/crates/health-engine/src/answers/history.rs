@@ -56,27 +56,22 @@ pub struct Transition<'a> {
 }
 
 impl Transition<'_> {
-    /// A copy for the page, whose texts have at most so many bytes.
+    /// A copy for the page.
     fn keep(&self) -> Transition<'static> {
-        const SMALL: usize = 47;
-        const MEDIUM: usize = 95;
-        const BIG: usize = 511;
-        const CHART: usize = 1199;
-
-        let cut = |text: &[u8], most: usize| Cow::Owned(text[..text.len().min(most)].to_vec());
+        let copy = |text: &[u8]| Cow::Owned(text.to_vec());
         Transition {
-            name: cut(&self.name, SMALL),
-            chart: cut(&self.chart, CHART),
-            chart_name: self.chart_name.as_ref().map(|name| cut(name, CHART)),
-            context: cut(&self.context, MEDIUM),
-            class: cut(&self.class, SMALL),
-            component: cut(&self.component, SMALL),
-            kind: cut(&self.kind, SMALL),
-            units: cut(&self.units, SMALL),
-            summary: cut(&self.summary, BIG),
-            info: cut(&self.info, BIG),
-            exec: cut(&self.exec, BIG),
-            recipient: cut(&self.recipient, MEDIUM),
+            name: copy(&self.name),
+            chart: copy(&self.chart),
+            chart_name: self.chart_name.as_deref().map(copy),
+            context: copy(&self.context),
+            class: copy(&self.class),
+            component: copy(&self.component),
+            kind: copy(&self.kind),
+            units: copy(&self.units),
+            summary: copy(&self.summary),
+            info: copy(&self.info),
+            exec: copy(&self.exec),
+            recipient: copy(&self.recipient),
             ..*self
         }
     }
@@ -701,9 +696,8 @@ mod tests {
         history.write(&[], node, form, place, &mut |piece| {
             text.extend_from_slice(piece);
         });
-        // a text is cut at a byte, also in the middle of a letter
         let mut expected = br#","transitions":[{"gi":1152921504606846976,"alert":""#.to_vec();
-        expected.extend_from_slice(&name.as_bytes()[..47]);
+        expected.extend_from_slice(name.as_bytes());
         expected.extend_from_slice(
             br#"","config_hash_id":"03030303-0303-0303-0303-030303030303","hostname":"host","instance":"chart","context":"context","#,
         );

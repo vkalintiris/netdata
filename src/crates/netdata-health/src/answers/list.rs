@@ -151,14 +151,11 @@ impl List {
 /// # Safety
 /// The chart is valid.
 unsafe fn module_of(chart: *mut c::RRDSET) -> Vec<u8> {
-    const MOST: usize = 127;
-
     unsafe extern "C" fn take(context: *mut c_void, name: c::Bytes, value: c::Bytes) {
         // SAFETY: the texts are valid for the call, and the context is `module` below.
         unsafe {
             if name.get() == b"_collect_module" {
-                let value = value.get();
-                *context.cast::<Vec<u8>>() = value[..value.len().min(MOST)].to_vec();
+                *context.cast::<Vec<u8>>() = value.get().to_vec();
             }
         }
     }

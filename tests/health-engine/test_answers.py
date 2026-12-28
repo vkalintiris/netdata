@@ -761,6 +761,28 @@ groups:
     assert {(one["alert"], one["instance"]): one["info"] for one in before["transitions"]} == texts
 
 
+@pytest.mark.rules
+def test_whole_texts(pytestconfig, tmp_path):
+    """Long texts are complete, so that the name in the history finds the alert, also when a letter is where they were cut."""
+    name, text = "long_" * 12 + "ä" * 5, "größe " * 100 + "end"
+    fields = {"class": "class " * 10 + "end", "type": "type " * 12 + "end", "component": "component " * 6 + "end", "units": "units " * 10 + "end"}
+    one = alert(name, "calc: $value", *LEVELS, *(f"{key}: {value}" for key, value in fields.items()), f"info: {text}", f"summary: {text}").replace(
+        "sysadmin", "role " * 30 + "end")
+    rule = {"alert": f"rule_{name}", "expr": f"max by ({BY_NODE}, netdata_chart_id) (test_context)", "warning": {"above": 5}, "notify": "role" * 30,
+            "unit": fields["units"], "labels": {key: value for key, value in fields.items() if key != "units"},
+            "annotations": {"description": text, "summary": text}}
+    rules = json.dumps({"groups": [{"name": "rules", "interval": "2s", "rules": [rule]}]}, ensure_ascii=False)
+    module = "m" * 300
+    steps = [chart(module=module), values(8, a=100), SAVE, history(f"{WINDOW}&last=100"), alerts(KEYS)]
+    transitions, shown = said(pytestconfig, tmp_path, steps, [one], {"a.yaml": rules})
+    assert {one["alert"] for one in transitions["transitions"]} == {name, f"rule_{name}"}
+    for one in transitions["transitions"]:
+        assert (one["info"], one["summary"], one["units"]) == (text, text, fields["units"])
+        assert (one["classification"], one["type"], one["component"]) == (fields["class"], fields["type"], fields["component"])
+        assert one["notification"]["to"] in ("role " * 30 + "end", "role" * 30)
+    assert module in {one["name"] if "name" in one else one.get("nm") for one in shown["alerts_by_module"]}
+
+
 # ----------------------------------------------------------------------------
 # random
 
