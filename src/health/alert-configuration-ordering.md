@@ -148,7 +148,7 @@ The "only one alert per instance" rule applies only to alerts **with the same na
 
 ### What happens if I define the same alert name twice in my user config?
 
-The first one processed wins. Since file loading order within a directory is non-deterministic (depends on filesystem), keep all definitions for the same alert name in a single file to avoid surprises.
+The definition that Netdata reads first wins. Netdata reads the files of a directory in the order of their names. For example, `a.conf` comes before `b.conf`, and all uppercase letters come before the lowercase letters. We recommend that you keep only one definition for each alert name.
 
 ### How do I know which alert definition is currently active?
 
@@ -182,8 +182,6 @@ Templates use contexts. Alarms use chart IDs.
 ### Do user configs completely replace stock configs?
 
 No. User configs are processed **before** stock configs, but both are loaded (unless file shadowing applies). Your alert with the same name wins because it's processed first, but you're not deleting the stock definition—just preempting it.
-
-Netdata reads the files of a directory in the order of their names. If two of your files define the same alert, the definition in the first file wins. For example, `a.conf` comes before `b.conf`, and all uppercase letters come before the lowercase letters.
 
 ### What is file shadowing?
 

@@ -209,7 +209,6 @@ json
 -   "Health checks disabled for alarms matching the selectors" : Added to the response for a cmd=DISABLE
 -   "Alarm notifications silenced for alarms matching the selectors" : Added to the response for a cmd=SILENCE
 -   "Alarm selector added" : Added to the response when a new selector is added
--   "Invalid key. Ignoring it." : Wrong name of a parameter. Added to the response and ignored.
 -   "WARNING: Added alarm selector to silence/disable alarms without a SILENCE or DISABLE command." : Added to the response if a selector is added without a selector-specific command.
 -   "WARNING: SILENCE or DISABLE command is ineffective without defining any alarm selectors." : Added to the response if a selector-specific command is issued without a selector.
 

@@ -315,7 +315,7 @@ lookup: average -1m percentage of used
 
 | Line        | Purpose                                   | This Example                                          |
 |-------------|-------------------------------------------|-------------------------------------------------------|
-| `alarm`     | Entity name (alphanumeric, `.`, `_` only) | `ram_usage`                                           |
+| `alarm`     | Entity name (letters, digits, `.`, `_`, `-`) | `ram_usage`                                           |
 | `on`        | Chart to monitor                          | `system.ram`                                          |
 | `lookup`    | How to process metrics                    | Average last 1 minute, percentage of `used` dimension |
 | `units`     | Display units                             | Percentages (`%`)                                     |
@@ -412,7 +412,7 @@ template: ram_avail_now
 | [`lookup`](#alert-line-lookup)                      | yes             | The database lookup to find and process metrics for the chart specified through `on` |
 | [`calc`](#alert-line-calc)                          | yes (see above) | A calculation to apply to the value found via `lookup` or another variable           |
 | [`every`](#alert-line-every)                        | no              | The frequency of the alert                                                           |
-| [`green`/`red`](#alert-lines-green-and-red)         | no              | Set the green and red thresholds of a chart                                          |
+| [`green`/`red`](#alert-lines-green-and-red)         | no              | Set the values of `$green` and `$red` for the expressions of this alert              |
 | [`warn`/`crit`](#alert-lines-warn-and-crit)         | yes (see above) | Expressions evaluating to true or false, and when true, will trigger the alert       |
 | [`to`](#alert-line-to)                              | no              | A list of roles to send notifications to                                             |
 | [`exec`](#alert-line-exec)                          | no              | The script to execute when the alert changes status                                  |
@@ -444,8 +444,8 @@ template: NAME
 
 **Naming Rules:**
 
-- `NAME` can be any alphanumeric character
-- Only `.` (period) and `_` (underscore) symbols allowed
+- `NAME` can contain letters, digits, `.` (period), `_` (underscore), and `-` (hyphen)
+- Netdata replaces a space, and symbols such as `$`, `%`, `*`, and `+`, with `_`
 - Can’t be `chart name`, `dimension name`, `family name`, or `chart variable names`
 
 #### Alert Line `on`
@@ -738,7 +738,7 @@ every: DURATION
 
 #### Alert Lines `green` and `red`
 
-**Purpose:** Set the green and red thresholds of a chart for visualization.
+**Purpose:** Set two numbers that the expressions of this alert can use.
 
 ```text
 green: NUMBER
@@ -748,8 +748,7 @@ red: NUMBER
 **Important Notes:**
 
 - Both values are available as `$green` and `$red` in expressions
-- If multiple alerts define different thresholds, the first alert's values are used
-- For multiple threshold sets, use absolute numbers instead of variables
+- Each alert uses the values of its own `green` and `red` lines
 
 #### Alert Lines `warn` and `crit`
 
@@ -1211,11 +1210,11 @@ URL-encode the chart ID only in API query parameters. In alert expressions, use 
 | Constant         | Numeric Value | Usage                          |
 |------------------|---------------|--------------------------------|
 | `$REMOVED`       | -2            | Alert deleted (SIGUSR2 reload) |
-| `$UNINITIALIZED` | -1            | Alert not initialized          |
-| `$UNDEFINED`     | 0             | Calculation failed             |
+| `$UNDEFINED`     | -1            | No usable result               |
+| `$UNINITIALIZED` | 0             | Alert not initialized          |
 | `$CLEAR`         | 1             | Alert OK/not triggered         |
-| `$WARNING`       | 2             | Warning condition met          |
-| `$CRITICAL`      | 3             | Critical condition met         |
+| `$WARNING`       | 3             | Warning condition met          |
+| `$CRITICAL`      | 4             | Critical condition met         |
 
 **Status Comparison Examples:**
 
@@ -1241,7 +1240,7 @@ Status values increase with severity, so `$status > $CLEAR` will match both WARN
 
 - **`REMOVED`** - Alert deleted during configuration reload
 - **`UNINITIALIZED`** - Alert created but not yet calculated
-- **`UNDEFINED`** - Database lookup failed, division by zero, etc.
+- **`UNDEFINED`** - No `warn` or `crit` expression gives a usable result: there is none, or its result is not a number. If only `$this` is not a number, for example because the lookup failed, `$this > 5` is false and the alert is CLEAR
 - **`CLEAR`** - Alert conditions aren’t met (normal state)
 - **`WARNING`** - Warning expression returned true/non-zero
 - **`CRITICAL`** - Critical expression returned true/non-zero
@@ -1843,7 +1842,7 @@ warn: $this > (($status >= $WARNING) ? (75) : (80))
       on: system.ram
    lookup: average -1m percentage of used
     every: 10s
-     war: $this > 50  # Low threshold for testing
+    warn: $this > 50  # Low threshold for testing
      info: Test alert - safe to ignore
    ```
 

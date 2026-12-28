@@ -204,7 +204,7 @@ Your alerts exist in one of these states:
 | **CLEAR**         | Normal - conditions exist but not triggered | Warning and critical conditions evaluate to zero |
 | **WARNING**       | Warning threshold exceeded                  | Warning condition evaluates to non-zero          |
 | **CRITICAL**      | Critical threshold exceeded                 | Critical condition evaluates to non-zero         |
-| **UNDEFINED**     | Cannot evaluate                             | No conditions defined, or value is NaN/Inf       |
+| **UNDEFINED**     | Cannot evaluate                             | No condition gives a usable result               |
 | **UNINITIALIZED** | Never evaluated                             | Alert just created                               |
 | **REMOVED**       | Alert deleted                               | Child disconnected, agent exit, or health reload |
 
@@ -291,6 +291,8 @@ Final status:
 - Either CLEAR → **CLEAR**
 - Both missing/UNDEFINED → **UNDEFINED**
 
+A comparison with a value that is NaN is false. For example, if the database lookup fails, `$this` is NaN, `$this > 80` is zero, and the alert is CLEAR. To make the alert UNDEFINED, the condition itself must give NaN: `($this == nan) ? (nan) : ($this > 80)`.
+
 ### Evaluation Timing
 
 Alert evaluation runs independently from data collection:
@@ -376,13 +378,13 @@ Variables resolve in order (first match wins):
 | `$now`              | Current time             | Unix timestamp          |
 | `$last_collected_t` | Last collection time     | Unix timestamp          |
 | `$update_every`     | Collection frequency     | Seconds                 |
-| `$status`           | Current status code      | -2 to 3                 |
+| `$status`           | Current status code      | -2 to 4                 |
 | `$REMOVED`          | Status constant          | -2                      |
-| `$UNINITIALIZED`    | Status constant          | -1                      |
-| `$UNDEFINED`        | Status constant          | 0                       |
+| `$UNDEFINED`        | Status constant          | -1                      |
+| `$UNINITIALIZED`    | Status constant          | 0                       |
 | `$CLEAR`            | Status constant          | 1                       |
-| `$WARNING`          | Status constant          | 2                       |
-| `$CRITICAL`         | Status constant          | 3                       |
+| `$WARNING`          | Status constant          | 3                       |
+| `$CRITICAL`         | Status constant          | 4                       |
 
 #### 2. Dimension Values
 
