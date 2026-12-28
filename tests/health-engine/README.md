@@ -44,6 +44,7 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   so in real time (`real`). One test runs `alarm-notify.sh` with a custom sender that writes a file; nothing is sent.
   Tests with the mark `rules` need `alerts.d`: leave them out (`-m 'not rules'`) for an Agent without PromQL.
 - `test_nodes.py` plays alerts on several nodes.
+- `test_unit.py` runs the small tests that are inside the Agent: `-W rustagenttest`, `-W healthconfigtest`, `-W alertqueuetest`.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
   alert. With `--alert-replay src/crates/target/debug/alert-replay` it also gives random rules and data to the engine of these
   rules alone, which has to decide the same. `cargo build -p netdata-alert-rules --features fixtures` in `src/crates` makes it.

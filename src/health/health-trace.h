@@ -34,7 +34,7 @@ void metadata_scan_for_scenario(void);
 int health_trace_to_cloud(const char *name, char *message, size_t size);
 bool health_trace_is_cloud_online(void);
 // Keeps a message that the engine wants to get again. False if it can have it at once.
-bool health_trace_ask_later(const char *name, netdata_health_bytes_t message);
+bool health_trace_ask_later(const char *name, nd_agent_bytes_t message);
 
 #endif
 

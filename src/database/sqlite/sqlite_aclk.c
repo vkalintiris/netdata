@@ -14,6 +14,7 @@ void sanity_check(void) {
 #include "aclk/aclk_tx_msgs.h"
 #include "health/health-trace.h"
 #include "netdata-health-engine.h"
+#include "daemon/rust-bytes.h"
 
 static void create_node_instance_result_job(const char *machine_guid, const char *node_id)
 {
@@ -349,8 +350,7 @@ static void async_cb(uv_async_t *handle __maybe_unused)
 
 static void aclk_take_alert_message(const aclk_query_t *query)
 {
-    netdata_health_bytes_t message = {
-        .data = (const uint8_t *)query->data.bin_payload.payload, .len = query->data.bin_payload.size};
+    nd_agent_bytes_t message = nd_bytes_of(query->data.bin_payload.payload, query->data.bin_payload.size);
 
     if (!netdata_health_cloud_asks(query->data.bin_payload.msg_name, message)) {
         netdata_log_error("Error parsing %s", query->data.bin_payload.msg_name);

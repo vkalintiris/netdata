@@ -9,7 +9,7 @@
 #include "health-configuration.h"
 
 // free with freez()
-static char *text_of(netdata_health_bytes_t text) {
+static char *text_of(nd_agent_bytes_t text) {
     return text.len ? strndupz((const char *)text.data, text.len) : strdupz("");
 }
 
@@ -17,8 +17,8 @@ static char *text_of(netdata_health_bytes_t text) {
 // files
 
 void health_configuration_load(void) {
-    netdata_health_load(health_bytes_of(health_user_config_dir()),
-                        health_bytes_of(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL));
+    netdata_health_load(nd_bytes_of_text(health_user_config_dir()),
+                        nd_bytes_of_text(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL));
 }
 
 // ----------------------------------------------------------------------------
@@ -46,7 +46,7 @@ static const struct kind {
 };
 
 // free with freez()
-static char *dyncfg_id_of(netdata_health_kind_t kind, netdata_health_bytes_t name) {
+static char *dyncfg_id_of(netdata_health_kind_t kind, nd_agent_bytes_t name) {
     const char *root = kinds[kind].root;
     size_t size = strlen(root) + 1 + name.len + 1;
     char *id = mallocz(size);
@@ -113,18 +113,18 @@ int dyncfg_health_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, c
 
     bool is_saved = dyncfg_transaction_is_echo(transaction);
     if(cmd & (DYNCFG_CMD_ADD | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE) && !is_saved) {
-        CLEAN_CHAR_P *whole_id = dyncfg_id_of(kind, health_bytes_of(name ? name : add_name));
+        CLEAN_CHAR_P *whole_id = dyncfg_id_of(kind, nd_bytes_of_text(name ? name : add_name));
         if(!can_store(whole_id))
             return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "the name of the alert is too long");
     }
 
-    netdata_health_bytes_t json = { 0 };
+    nd_agent_bytes_t json = { 0 };
     if(payload)
-        json = (netdata_health_bytes_t){ .data = (const uint8_t *)buffer_tostring(payload), .len = buffer_strlen(payload) };
+        json = nd_bytes_of_buffer(payload);
 
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
     netdata_health_answered_t answered = netdata_health_configure(
-        kind, command_of(cmd), health_bytes_of(name), health_bytes_of(add_name), json, health_bytes_of(source), is_saved,
+        kind, command_of(cmd), nd_bytes_of_text(name), nd_bytes_of_text(add_name), json, nd_bytes_of_text(source), is_saved,
         health_write_text, answer);
     if(answered.form == NETDATA_HEALTH_FORM_MESSAGE)
         return dyncfg_default_response(result, answered.status, buffer_tostring(answer));
@@ -155,7 +155,7 @@ static void list(netdata_health_kind_t kind, const char *id, DYNCFG_TYPE type, D
     });
 }
 
-void nd_health_list(netdata_health_kind_t kind, netdata_health_bytes_t name, netdata_health_bytes_t source,
+void nd_health_list(netdata_health_kind_t kind, nd_agent_bytes_t name, nd_agent_bytes_t source,
                     netdata_health_author_t author, bool is_on) {
     CLEAN_CHAR_P *id = dyncfg_id_of(kind, name), *place = text_of(source);
     DYNCFG_SOURCE_TYPE source_type = author == NETDATA_HEALTH_AUTHOR_STOCK ? DYNCFG_SOURCE_TYPE_STOCK :
@@ -170,17 +170,17 @@ void nd_health_list_place(netdata_health_kind_t kind) {
          DYNCFG_CMD_ADD);
 }
 
-bool nd_health_is_listed(netdata_health_kind_t kind, netdata_health_bytes_t name) {
+bool nd_health_is_listed(netdata_health_kind_t kind, nd_agent_bytes_t name) {
     CLEAN_CHAR_P *id = dyncfg_id_of(kind, name);
     return dyncfg_exists(id);
 }
 
-void nd_health_unlist(netdata_health_kind_t kind, netdata_health_bytes_t name) {
+void nd_health_unlist(netdata_health_kind_t kind, nd_agent_bytes_t name) {
     CLEAN_CHAR_P *id = dyncfg_id_of(kind, name);
     dyncfg_del(localhost, id);
 }
 
-void nd_health_show(netdata_health_kind_t kind, netdata_health_bytes_t name, bool is_on) {
+void nd_health_show(netdata_health_kind_t kind, nd_agent_bytes_t name, bool is_on) {
     CLEAN_CHAR_P *id = dyncfg_id_of(kind, name);
     dyncfg_status(localhost, id, is_on ? kinds[kind].on : DYNCFG_STATUS_DISABLED);
 }

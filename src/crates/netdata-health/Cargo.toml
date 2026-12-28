@@ -12,12 +12,13 @@ workspace = true
 [features]
 # Writes each name and each expression that the engine evaluates to the trace of a test. Only debug builds of the Agent
 # with ENABLE_UNITTESTS turn it on.
-agent-tests = ["netdata-health-engine/fixtures"]
+agent-tests = ["netdata-agent/agent-tests", "netdata-health-engine/fixtures"]
 # The build has the alerts of `alerts.d`, which have rows in the same tables.
 promql = []
 
 [dependencies]
 indexmap = { workspace = true }
+netdata-agent = { workspace = true }
 netdata-health-engine = { workspace = true }
 prost = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

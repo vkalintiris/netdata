@@ -46,21 +46,27 @@ set_source_files_properties(
     src/health/health-rust.c
     PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
 
+# The C functions that the crate netdata-agent calls, and nothing else does. The crate declares them, and their prototypes
+# come from it, so a function that the crate no longer declares is an error.
+set(_nd_agent_crate_files
+    src/database/rrdhost-rust.c
+    src/database/contexts/rrdcontext-rust.c
+    src/database/contexts/rrdcontext-rust-test.c
+    src/database/contexts/rrdcontext-rust-test.h
+)
 if(ENABLE_PROMQL)
-    # The C functions that the crate netdata-agent calls, and nothing else does. The crate declares them, and their
-    # prototypes come from it, so a function that the crate no longer declares is an error.
-    set(_nd_agent_crate_files
-        src/database/rrdhost-rust.c
-        src/database/contexts/rrdcontext-rust.c
-        src/database/contexts/rrdcontext-rust-test.c
+    # Its feature `storage`: only PromQL reads stored samples in Rust.
+    list(APPEND _nd_agent_crate_files
         src/database/engine/demand-rust.c
         src/database/engine/demand-rust-test.c
         src/database/engine/demand-rust-test.h
     )
-    set_source_files_properties(${_nd_agent_crate_files} PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
-    list(APPEND RRD_PLUGIN_FILES ${_nd_agent_crate_files})
-    unset(_nd_agent_crate_files)
+endif()
+set_source_files_properties(${_nd_agent_crate_files} PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
+list(APPEND RRD_PLUGIN_FILES ${_nd_agent_crate_files})
+unset(_nd_agent_crate_files)
 
+if(ENABLE_PROMQL)
     # The same for the crate netdata-alerts, whose rules are PromQL queries.
     set_source_files_properties(src/health/alert-rules.c PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
     list(APPEND HEALTH_PLUGIN_FILES src/health/alert-rules.c)
@@ -270,9 +276,9 @@ netdata_add_protobuf(netdata)
 # keep their time when the content is the same, so that only a changed interface compiles C files again. The target
 # always runs, as Cargo's does, so no list of Rust files is needed here.
 set(_nd_rust_include "${CMAKE_BINARY_DIR}/rust-headers")
-set(_nd_rust_headers netdata-health-engine.h)
+set(_nd_rust_headers netdata-agent.h netdata-health-engine.h)
 if(ENABLE_PROMQL)
-    list(APPEND _nd_rust_headers netdata-agent.h netdata-alerts.h netdata-promql.h)
+    list(APPEND _nd_rust_headers netdata-alerts.h netdata-promql.h)
 endif()
 set(_nd_rust_header_copies "")
 foreach(_nd_header IN LISTS _nd_rust_headers)

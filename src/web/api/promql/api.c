@@ -4,6 +4,7 @@
 #include "body.h"
 #include "operations.h"
 #include "netdata-promql.h"
+#include "daemon/rust-bytes.h"
 #include "daemon/config/netdata-conf-profile.h"
 
 static int64_t configured_duration_ms(const char *name, time_t fallback) {
@@ -45,7 +46,7 @@ typedef struct {
     bool gzip;
 } RESPONSE_BODY;
 
-static bool response_write(void *context, netdata_promql_bytes_t text, const nd_agent_poll_t *poll) {
+static bool response_write(void *context, nd_agent_bytes_t text, const nd_agent_poll_t *poll) {
     RESPONSE_BODY *response = context;
     response->body = response->gzip ?
         promql_body_create_gzip(text.data, text.len, web_gzip_level, web_gzip_strategy, poll->go_on, poll->context) :
@@ -62,14 +63,6 @@ static uint64_t time_left(struct web_client *client) {
     return elapsed < limit ? limit - elapsed : 0;
 }
 
-static netdata_promql_bytes_t text_bytes(const char *text) {
-    return (netdata_promql_bytes_t){(const uint8_t *)text, text ? strlen(text) : 0};
-}
-
-static netdata_promql_bytes_t buffer_bytes(BUFFER *buffer) {
-    return (netdata_promql_bytes_t){(const uint8_t *)buffer_tostring(buffer), buffer_strlen(buffer)};
-}
-
 // Returns the HTTP status, also when there is no body.
 static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint, const bool *stop,
                   RESPONSE_BODY *response) {
@@ -77,11 +70,11 @@ static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint,
         .endpoint = endpoint,
         .method = client->mode == HTTP_REQUEST_MODE_GET ? NETDATA_PROMQL_METHOD_GET :
                   client->mode == HTTP_REQUEST_MODE_POST ? NETDATA_PROMQL_METHOD_POST : NETDATA_PROMQL_METHOD_OTHER,
-        .url = buffer_bytes(client->url_as_received),
-        .content_type = text_bytes(client->request_content_type),
-        .body = client->payload ? buffer_bytes(client->payload) : (netdata_promql_bytes_t){0},
+        .url = nd_bytes_of_buffer(client->url_as_received),
+        .content_type = nd_bytes_of_text(client->request_content_type),
+        .body = client->payload ? nd_bytes_of_buffer(client->payload) : (nd_agent_bytes_t){0},
         .settings = *promql_settings(),
-        .host = client->promql_scoped ? text_bytes(client->promql_host_guid) : (netdata_promql_bytes_t){0},
+        .host = client->promql_scoped ? nd_bytes_of_text(client->promql_host_guid) : (nd_agent_bytes_t){0},
         .tiers = (uint32_t)nd_profile.storage_tiers,
         .timeout_us = time_left(client),
         .stop = stop,

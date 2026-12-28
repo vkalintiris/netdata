@@ -7,7 +7,7 @@ fn main() {
         source: "src/interface.rs",
         prefix: "netdata_promql",
         includes: &["netdata-agent.h"],
-        known: &[("Poll", "nd_agent_poll_t")],
+        known: &[("Bytes", "nd_agent_bytes_t"), ("Poll", "nd_agent_poll_t")],
     }
     .write();
 }

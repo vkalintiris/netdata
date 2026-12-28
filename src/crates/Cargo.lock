@@ -2399,6 +2399,7 @@ version = "0.1.0"
 dependencies = [
  "c-header",
  "indexmap",
+ "netdata-agent",
  "netdata-health-engine",
  "prost",
  "uuid",

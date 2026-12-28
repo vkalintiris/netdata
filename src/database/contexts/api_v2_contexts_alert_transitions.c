@@ -71,10 +71,10 @@ struct alert_transitions_facets alert_transition_facets[] = {
 static netdata_health_filter_t filter_of(struct rrdcontext_to_json_v2_data *ctl, ALERT_TRANSITION_FACET which) {
     const struct alert_transitions_facets *facet = &alert_transition_facets[which];
     return (netdata_health_filter_t){
-        .id = health_bytes_of(facet->id),
-        .name = health_bytes_of(facet->name),
+        .id = nd_bytes_of_text(facet->id),
+        .name = nd_bytes_of_text(facet->name),
         .order = facet->order,
-        .pattern = health_bytes_of(ctl->request->alerts.facets[which]),
+        .pattern = nd_bytes_of_text(ctl->request->alerts.facets[which]),
     };
 }
 
@@ -92,10 +92,10 @@ ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_j
     netdata_health_question_t question = {
         .after = ctl->window.after,
         .before = ctl->window.before,
-        .scope_contexts = health_bytes_of(ctl->request->scope_contexts),
-        .contexts = health_bytes_of(ctl->request->contexts),
-        .alerts = health_bytes_of(ctl->request->alerts.alert),
-        .transition = health_bytes_of(ctl->request->alerts.transition),
+        .scope_contexts = nd_bytes_of_text(ctl->request->scope_contexts),
+        .contexts = nd_bytes_of_text(ctl->request->contexts),
+        .alerts = nd_bytes_of_text(ctl->request->alerts.alert),
+        .transition = nd_bytes_of_text(ctl->request->alerts.transition),
         .nodes = (const void *)buffer_tostring(nodes),
         .node_count = buffer_strlen(nodes) / sizeof(nd_uuid_t),
         .status = filter_of(ctl, ATF_STATUS),
@@ -108,10 +108,10 @@ ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_j
         .chart = filter_of(ctl, ATF_CHART_NAME),
         .chart_context = filter_of(ctl, ATF_CONTEXT),
         .anchor = ctl->request->alerts.global_id_anchor,
-        .cursor = health_bytes_of(ctl->request->alerts.cursor),
+        .cursor = nd_bytes_of_text(ctl->request->alerts.cursor),
         .most = ctl->request->alerts.last,
-        .default_script = health_bytes_of(health_script_of(localhost)),
-        .default_recipient = health_bytes_of(health_recipient_of(localhost)),
+        .default_script = nd_bytes_of_text(health_script_of(localhost)),
+        .default_recipient = nd_bytes_of_text(health_recipient_of(localhost)),
         .is_mcp = ctl->options & CONTEXTS_OPTION_MCP,
         .is_rfc3339 = ctl->options & CONTEXTS_OPTION_RFC3339,
         .has_long_names = ctl->options & CONTEXTS_OPTION_JSON_LONG_KEYS,

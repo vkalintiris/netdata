@@ -3,11 +3,15 @@
 // The data of the shared cases of the crate `netdata-agent`, made in the real Agent. The contract is in
 // src/crates/netdata-agent/src/sys/cases.rs, and the cases are in src/crates/netdata-agent/src/cases.rs.
 
+#include "rrdcontext-rust-test.h"
+#include "rrdcontext-internal.h"
+
 #ifdef NETDATA_RUST_AGENT_TESTS
 
-#include "rrdcontext-internal.h"
 #include "netdata-agent.h"
+#ifdef ENABLE_PROMQL
 #include "database/engine/demand-rust-test.h"
+#endif
 
 #define CASES_GUID "ca5e0000-0000-4000-8000-000000000001"
 
@@ -256,9 +260,34 @@ bool nd_agent_cases_step(nd_agent_cases_step_t step, uint32_t page) {
         case ND_AGENT_CASES_STEP_ADD_SAMPLES:
         case ND_AGENT_CASES_STEP_ADD_RING:
         case ND_AGENT_CASES_STEP_EVICT_PAGE:
+#ifdef ENABLE_PROMQL
             return nd_agent_cases_samples_step(host, step, page);
+#else
+            return false;
+#endif
     }
     return true;
+}
+
+static int failed_cases;
+
+static void report_case(nd_agent_bytes_t name, bool passed) {
+    failed_cases += !passed;
+    printf("{\"agent_case\":\"%.*s\",\"errors\":%d}\n", (int)name.len, (const char *)name.data, !passed);
+    fflush(stdout);
+}
+
+int nd_agent_cases_unittest(bool with_samples) {
+    failed_cases = 0;
+    nd_agent_cases_run(with_samples, report_case);
+    return failed_cases;
+}
+
+#else
+
+int nd_agent_cases_unittest(bool with_samples __maybe_unused) {
+    fprintf(stderr, "This build has no tests of the crate netdata-agent.\n");
+    return 1;
 }
 
 #endif

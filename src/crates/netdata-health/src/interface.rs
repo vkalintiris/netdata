@@ -35,6 +35,8 @@ use crate::{
     answers, cloud, configuration, entry, log, messages, others, page, round, settings, shown,
     silencers,
 };
+use netdata_agent::agent_types;
+pub use netdata_agent::{Bytes, RRDHOST};
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
@@ -42,21 +44,7 @@ use netdata_health_engine::engine;
 use netdata_health_engine::pattern::Pattern;
 use std::ffi::{CStr, c_char, c_void};
 
-/// Declares types of the Agent that Rust only passes on, with their names in C.
-macro_rules! agent_types {
-    ($($(#[$attribute:meta])* $name:ident = struct $tag:ident;)*) => {$(
-        $(#[$attribute])*
-        #[allow(clippy::upper_case_acronyms, non_camel_case_types)]
-        #[repr(C)]
-        pub struct $name {
-            _body: core::cell::UnsafeCell<[u8; 0]>,
-            _marker: core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
-        }
-    )*};
-}
-
 agent_types! {
-    RRDHOST = struct rrdhost;
     RRDSET = struct rrdset;
     DICTIONARY_ITEM = struct dictionary_item;
 }
@@ -103,35 +91,6 @@ pub struct ChartChanges {
     pub is_new: bool,
     /// Its labels or its name changed: its alerts are made anew.
     pub is_relabeled: bool,
-}
-
-/// Text without a terminator.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Bytes {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl Bytes {
-    #[must_use]
-    pub const fn of(value: &[u8]) -> Self {
-        Self {
-            data: value.as_ptr(),
-            len: value.len(),
-        }
-    }
-
-    /// # Safety
-    /// The bytes must stay valid and unchanged for `'a`.
-    #[must_use]
-    pub unsafe fn get<'a>(self) -> &'a [u8] {
-        if self.len == 0 {
-            return &[];
-        }
-        // SAFETY: the pointer may be null only when the length is 0; the caller has the rest.
-        unsafe { std::slice::from_raw_parts(self.data, self.len) }
-    }
 }
 
 /// What `netdata.conf` says about alerts, of both kinds. Whether there are any is not here, see `netdata_health_is_on`.

@@ -6,6 +6,7 @@
 #ifdef NETDATA_RUST_AGENT_TESTS
 
 #include "demand-rust-test.h"
+#include "database/contexts/rrdcontext-rust-test.h"
 #include "rrdengineapi.h"
 #include "database/rrddim-collection.h"
 

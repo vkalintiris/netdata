@@ -30,7 +30,7 @@ struct prometheus_output_options {
 // BASH
 // /api/v1/allmetrics?format=bash
 
-static inline size_t shell_name_copy(char *d, netdata_health_bytes_t text, size_t usable) {
+static inline size_t shell_name_copy(char *d, nd_agent_bytes_t text, size_t usable) {
     size_t n;
 
     for(n = 0; n < text.len && n < usable ; d++, n++) {
@@ -45,7 +45,7 @@ static inline size_t shell_name_copy(char *d, netdata_health_bytes_t text, size_
 }
 
 // Scripts run the answer: a line break in the text would begin a line that is not a comment any more.
-static void shell_comment(BUFFER *wb, netdata_health_bytes_t text) {
+static void shell_comment(BUFFER *wb, nd_agent_bytes_t text) {
     buffer_strcat(wb, "      # ");
     for(size_t i = 0; i < text.len; i++)
         buffer_putc(wb, iscntrl(text.data[i]) ? ' ' : (char)text.data[i]);
@@ -67,7 +67,7 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
             NETDATA_DOUBLE total = 0.0;
 
             char chart[SHELL_ELEMENT_MAX + 1];
-            shell_name_copy(chart, health_bytes_of(st->name ? rrdset_name(st) : rrdset_id(st)), SHELL_ELEMENT_MAX);
+            shell_name_copy(chart, nd_bytes_of_text(st->name ? rrdset_name(st) : rrdset_id(st)), SHELL_ELEMENT_MAX);
 
             buffer_sprintf(wb, "\n# chart: %s (name: %s)\n", rrdset_id(st), rrdset_name(st));
 
@@ -76,7 +76,7 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
             rrddim_foreach_read(rd, st) {
                 if(rd->collector.counter && !rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE)) {
                     char dimension[SHELL_ELEMENT_MAX + 1];
-                    shell_name_copy(dimension, health_bytes_of(rd->name?rrddim_name(rd):rrddim_id(rd)), SHELL_ELEMENT_MAX);
+                    shell_name_copy(dimension, nd_bytes_of_text(rd->name?rrddim_name(rd):rrddim_id(rd)), SHELL_ELEMENT_MAX);
 
                     NETDATA_DOUBLE n = rd->collector.last_stored_value;
 

@@ -19,13 +19,13 @@ bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT
     return matches;
 }
 
-static SIMPLE_PATTERN *pattern_of(netdata_health_bytes_t text) {
+static SIMPLE_PATTERN *pattern_of(nd_agent_bytes_t text) {
     CLEAN_CHAR_P *list = strndupz((const char *)text.data, text.len);
     return string_to_simple_pattern(list);
 }
 
 // Shows only the alert that a transition is about.
-static void select_alert(void *data, netdata_health_bytes_t node, netdata_health_bytes_t context) {
+static void select_alert(void *data, nd_agent_bytes_t node, nd_agent_bytes_t context) {
     struct rrdcontext_to_json_v2_data *ctl = data;
 
     simple_pattern_free(ctl->nodes.scope_pattern);
@@ -47,10 +47,10 @@ bool rrdcontexts_v2_alerts_begin(struct rrdcontext_to_json_v2_data *ctl, bool ha
     const CONTEXTS_ALERT_STATUS status = req->alerts.status;
 
     netdata_health_list_question_t question = {
-        .scope_contexts = health_bytes_of(req->scope_contexts),
-        .contexts = health_bytes_of(req->contexts),
-        .alerts = health_bytes_of(req->alerts.alert),
-        .transition = health_bytes_of(req->alerts.transition),
+        .scope_contexts = nd_bytes_of_text(req->scope_contexts),
+        .contexts = nd_bytes_of_text(req->contexts),
+        .alerts = nd_bytes_of_text(req->alerts.alert),
+        .transition = nd_bytes_of_text(req->alerts.transition),
         .statuses = {
             .uninitialized = status & CONTEXT_ALERT_UNINITIALIZED,
             .undefined = status & CONTEXT_ALERT_UNDEFINED,

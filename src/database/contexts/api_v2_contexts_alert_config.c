@@ -8,7 +8,7 @@ int contexts_v2_alert_config_to_json(struct web_client *w, const char *config_ha
     buffer_flush(wb);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
     netdata_health_found_t found = netdata_health_definition(
-        health_bytes_of(config_hash_id), health_bytes_of(health_recipient_of(localhost)), health_place_in(wb),
+        nd_bytes_of_text(config_hash_id), nd_bytes_of_text(health_recipient_of(localhost)), health_place_in(wb),
         health_write_text, wb);
     buffer_json_finalize(wb);
     if(found == NETDATA_HEALTH_FOUND_YES)

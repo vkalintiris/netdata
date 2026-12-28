@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the C tests run inside the Agent: the shared cases of the crate `netdata-agent`, and a search during which C
-//! changes the data. No request can show the second one, because nothing calls C in the middle of it.
-use crate::{agent::Data, entry::contain, interface::Bytes};
-use netdata_agent::{
-    Agent,
-    cases::{Outcome, names, run},
-};
+//! What the C tests run inside the Agent: a search during which C changes the data. No request can show it, because
+//! nothing calls C in the middle of it.
+use crate::{agent::Data, entry::contain};
+use netdata_agent::{Agent, Bytes};
 use netdata_promql_engine::{
     CompiledQuery, EngineOptions, Error, QueryTime, Timestamp, Value,
     storage::{
@@ -14,26 +11,6 @@ use netdata_promql_engine::{
     },
 };
 use std::{cell::RefCell, ffi::c_void};
-
-/// Runs each case, and gives its name and its result to `report`. Returns false when a panic ended the run.
-///
-/// # Safety
-/// The caller follows the rules of `Agent::attach`, and `report` returns normally.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_promql_agent_cases(
-    report: unsafe extern "C" fn(name: Bytes, passed: bool),
-) -> bool {
-    contain(|| {
-        // SAFETY: the caller follows the rules.
-        let agent = unsafe { Agent::attach() };
-        for name in names() {
-            let passed = run(agent, name) == Outcome::Passed;
-            // SAFETY: the name is valid for the call.
-            unsafe { report(Bytes::of(name.as_bytes()), passed) };
-        }
-    })
-    .is_some()
-}
 
 /// Evaluates one selector over a time, and gives the labels of each series that the query finds to `found`, as
 /// `"name":"value",` for each label, before it searches the next one. The query reads the samples after that. Returns the

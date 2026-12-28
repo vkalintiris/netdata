@@ -45,10 +45,10 @@ void health_load_config_defaults(void) {
         &netdata_config, CONFIG_SECTION_HEALTH, "health log retention", settings.log_retention);
 
     snprintfz(filename, FILENAME_MAX, "%s/alarm-notify.sh", netdata_configured_primary_plugins_dir);
-    settings.script = health_bytes_of(
+    settings.script = nd_bytes_of_text(
         inicfg_get_filename(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", filename));
 
-    settings.enabled_alerts = health_bytes_of(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
+    settings.enabled_alerts = nd_bytes_of_text(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
 
     settings.round_every = (int)inicfg_get_duration_seconds(
         &netdata_config, CONFIG_SECTION_HEALTH, "run at least every", settings.round_every);
@@ -61,7 +61,7 @@ void health_load_config_defaults(void) {
         &netdata_config, CONFIG_SECTION_HEALTH, "notification execution timeout", settings.script_time_limit);
     settings.script_time_limit = (int32_t)MIN(MAX(script_time_limit, 0), INT32_MAX);
 
-    settings.recipient = health_bytes_of("root");
+    settings.recipient = nd_bytes_of_text("root");
 
     // ------------------------------------------------------------------------
     // verify after loading
@@ -113,7 +113,7 @@ void health_set_silencers_file(void) {
     snprintfz(filename, FILENAME_MAX, "%s/health.silencers.json", netdata_configured_varlib_dir);
 
     const char *file = inicfg_get_filename(&netdata_config, CONFIG_SECTION_HEALTH, "silencers file", filename);
-    netdata_health_set_silencers_file(health_bytes_of(file));
+    netdata_health_set_silencers_file(nd_bytes_of_text(file));
 }
 
 void health_plugin_init(void) {

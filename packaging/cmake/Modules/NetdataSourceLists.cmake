@@ -42,6 +42,7 @@ set(DAEMON_FILES
         src/daemon/timezone.h
         src/daemon/main.c
         src/daemon/main.h
+        src/daemon/rust-bytes.h
         src/daemon/environment.c
         src/daemon/system-info.c
         src/daemon/win_system-info.c

@@ -24,7 +24,7 @@ static ND_LOG_FIELD_PRIORITY priority_of(netdata_health_severity_t severity) {
     return priorities[severity];
 }
 
-void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t severity, netdata_health_bytes_t text) {
+void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t severity, nd_agent_bytes_t text) {
     nd_log(journal == NETDATA_HEALTH_JOURNAL_ACCESS ? NDLS_ACCESS : NDLS_DAEMON, priority_of(severity),
            "%.*s", (int)text.len, (const char *)text.data);
 }
@@ -198,7 +198,7 @@ static netdata_health_sql_end_t run_statement(
 }
 
 netdata_health_sql_end_t nd_health_sql(
-    void *connection, netdata_health_bytes_t statement, size_t number, void **place, const netdata_health_cell_t *values,
+    void *connection, nd_agent_bytes_t statement, size_t number, void **place, const netdata_health_cell_t *values,
     size_t count, netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
     static __thread sqlite3_stmt *kept[NETDATA_HEALTH_MOST_KEPT_STATEMENTS] = { 0 };
 

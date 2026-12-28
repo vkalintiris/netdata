@@ -120,8 +120,8 @@ static void write_chart(size_t c) {
     struct trace_chart *tc = &trace.chart[c];
     netdata_health_dimension_t *dimensions = callocz(tc->dimensions ? tc->dimensions : 1, sizeof(*dimensions));
     for(size_t d = 0; d < tc->dimensions; d++) {
-        dimensions[d].id = health_bytes_of(rrddim_id(tc->dimension[d]));
-        dimensions[d].name = health_bytes_of(rrddim_name(tc->dimension[d]));
+        dimensions[d].id = nd_bytes_of_text(rrddim_id(tc->dimension[d]));
+        dimensions[d].name = nd_bytes_of_text(rrddim_name(tc->dimension[d]));
     }
     netdata_health_trace_chart(c, tc->node, tc->st, dimensions, tc->dimensions);
     freez(dimensions);
@@ -136,7 +136,7 @@ double nd_health_play_dimension(size_t chart, size_t dimension, netdata_health_r
     return health_read_dimension(trace.chart[chart].dimension[dimension], reading);
 }
 
-void nd_health_play_told(netdata_health_bytes_t alert) {
+void nd_health_play_told(nd_agent_bytes_t alert) {
     CLEAN_CHAR_P *name = strndupz(alert.len ? (const char *)alert.data : "", alert.len);
     if(trace.when_told && strcmp(name, member_text(trace.when_told, "alert", "")) == 0) {
         struct json_object *told = trace.when_told, *steps = member(told, "steps");
@@ -773,7 +773,7 @@ struct asked_message {
     struct asked_message *before;
 };
 
-bool health_trace_ask_later(const char *name, netdata_health_bytes_t message) {
+bool health_trace_ask_later(const char *name, nd_agent_bytes_t message) {
     if(!trace.is_busy)
         return false;
 
@@ -1173,7 +1173,7 @@ static void play_file(struct json_object *step) {
 
 static void write_json(const char *key, struct json_object *json) {
     if(json)
-        netdata_health_trace_json(key, health_bytes_of(json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN)));
+        netdata_health_trace_json(key, nd_bytes_of_text(json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN)));
 }
 
 // parses, prints and evaluates an expression that belongs to no alert
@@ -1182,13 +1182,13 @@ static void play_expression(struct json_object *step) {
     netdata_health_trace_text("text", member_text(step, "text", ""));
     write_json("constants", member(step, "constants"));
     write_json("values", member(step, "values"));
-    netdata_health_trace_expression(health_bytes_of(json_object_to_json_string_ext(step, JSON_C_TO_STRING_PLAIN)));
+    netdata_health_trace_expression(nd_bytes_of_text(json_object_to_json_string_ext(step, JSON_C_TO_STRING_PLAIN)));
     netdata_health_trace_end();
 }
 
 #ifdef ENABLE_PROMQL
-static bool write_promql_answer(void *context __maybe_unused, netdata_promql_bytes_t text, const nd_agent_poll_t *poll __maybe_unused) {
-    netdata_health_trace_json("answer", (netdata_health_bytes_t){ .data = text.data, .len = text.len });
+static bool write_promql_answer(void *context __maybe_unused, nd_agent_bytes_t text, const nd_agent_poll_t *poll __maybe_unused) {
+    netdata_health_trace_json("answer", nd_bytes_of(text.data, text.len));
     return true;
 }
 
@@ -1612,7 +1612,7 @@ int health_trace_run(void) {
     // until then the API refuses some questions
     netdata_ready_store(true);
 
-    if(!netdata_health_trace_open(health_bytes_of(trace.directory), member_int(trace.start, "same_numbers", 0))) {
+    if(!netdata_health_trace_open(nd_bytes_of_text(trace.directory), member_int(trace.start, "same_numbers", 0))) {
         fprintf(stderr, "cannot write %s/trace.jsonl\n", trace.directory);
         return 1;
     }

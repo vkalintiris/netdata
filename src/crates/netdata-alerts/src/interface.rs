@@ -15,7 +15,8 @@
 //! - A panic in a run, a trial, a load or the configuration page does not reach C. The rules stop then, until the files are loaded
 //!   again. A panic in a function that C calls for each row or node, or in a thread that shows alerts, ends the Agent.
 use crate::{entry, log::Log, prometheus::Endpoint, readers};
-use netdata_health::{Bytes, SqlEnd, TextVisitor, others};
+use netdata_agent::Bytes;
+use netdata_health::{SqlEnd, TextVisitor, others};
 use netdata_promql::Settings;
 use std::ffi::{c_char, c_void};
 

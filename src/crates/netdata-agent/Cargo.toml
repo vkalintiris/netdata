@@ -10,11 +10,14 @@ publish = false
 workspace = true
 
 [features]
+default = ["storage"]
 # A small Agent written in Rust, for the tests of this crate and of the crates that use it. It defines the C functions,
 # so it must never get into the daemon.
-fake = []
+fake = ["storage"]
 # The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
 agent-tests = []
+# The stored samples of a metric. Needs an Agent with DBengine.
+storage = []
 
 [build-dependencies]
 c-header.workspace = true

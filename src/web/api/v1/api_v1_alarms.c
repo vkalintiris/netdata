@@ -62,7 +62,7 @@ int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
     }
 
     size_t count = netdata_health_count_alarms(
-        host->health_engine, status, health_bytes_of(contexts ? buffer_tostring(contexts) : NULL));
+        host->health_engine, status, nd_bytes_of_text(contexts ? buffer_tostring(contexts) : NULL));
     buffer_sprintf(w->response.data, "[%zu]\n", count);
     w->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(w->response.data);
@@ -85,7 +85,7 @@ int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url) {
     w->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(w->response.data);
     if(netdata_health_alarm_log(
-           host->health_engine, host, after, health_bytes_of(chart), health_write_text, w->response.data))
+           host->health_engine, host, after, nd_bytes_of_text(chart), health_write_text, w->response.data))
         return HTTP_RESP_OK;
 
     buffer_flush(w->response.data);

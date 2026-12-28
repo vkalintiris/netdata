@@ -10,7 +10,7 @@
 
 #ifdef NETDATA_RUST_AGENT_TESTS
 
-RRDSET *nd_health_test_chart(netdata_health_bytes_t id) {
+RRDSET *nd_health_test_chart(nd_agent_bytes_t id) {
     CLEAN_CHAR_P *type = strndupz((const char *)id.data, id.len);
     char *name = strchr(type, '.');
     fatal_assert(name);
@@ -44,7 +44,7 @@ int health_unittest(void) {
     return (int)netdata_health_test_threads(localhost->health_engine, localhost, db_meta);
 }
 
-typedef void (*report_t)(netdata_health_bytes_t name, bool passed);
+typedef void (*report_t)(nd_agent_bytes_t name, bool passed);
 
 // src/crates/netdata-health/src/log/agent_tests.rs
 void netdata_health_test_saves(RRDHOST *host, const uint8_t (*node)[16], report_t report);
@@ -54,7 +54,7 @@ void netdata_health_test_cloud(
 
 static int failures = 0;
 
-static void report(netdata_health_bytes_t name, bool passed) {
+static void report(nd_agent_bytes_t name, bool passed) {
     if(!passed)
         failures++;
     netdata_log_info("ALERT QUEUE TEST %s: %.*s", passed ? "ok" : "FAILED", (int)name.len, (const char *)name.data);
@@ -87,8 +87,7 @@ int health_cloud_unittest(void) {
         netdata_health_test_saves(host, (const uint8_t (*)[16])&host->host_id.uuid, report);
         netdata_health_test_cloud(
             host, (const uint8_t (*)[16])&host->host_id.uuid, unknown, (const uint8_t (*)[16])&unknown->host_id.uuid, report);
-        static const char name[] = "no statement is left";
-        report((netdata_health_bytes_t){ .data = (const uint8_t *)name, .len = sizeof(name) - 1 }, !sqlite3_next_stmt(db_meta, NULL));
+        report(nd_bytes_of_text("no statement is left"), !sqlite3_next_stmt(db_meta, NULL));
         host_free(host);
         host_free(unknown);
     }

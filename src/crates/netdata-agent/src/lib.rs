@@ -124,6 +124,7 @@ pub mod fake;
 mod hosts;
 mod labels;
 mod stop;
+#[cfg(feature = "storage")]
 mod storage;
 #[expect(unreachable_pub, reason = "the module is private as a whole")]
 pub(crate) mod sys;
@@ -139,11 +140,14 @@ pub use contexts::{
 pub use hosts::{Host, HostEntry, Hosts, Unavailable};
 pub use labels::{Label, Labels, LabelsError};
 pub use stop::{Interrupted, Stop};
+#[cfg(feature = "storage")]
 pub use storage::{
     Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadError, ReadGroup, Resolution,
     Sample, Series, SeriesRequest, TIERS,
 };
-pub use sys::{Poll, storage::ReadCause};
+#[cfg(feature = "storage")]
+pub use sys::storage::ReadCause;
+pub use sys::{Bytes, Poll, hosts::RRDHOST};
 pub use text::{Text, prometheus_name};
 
 use std::marker::PhantomData;

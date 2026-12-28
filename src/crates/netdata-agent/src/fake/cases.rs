@@ -3,10 +3,10 @@
 use super::{FakeHost, HostState, LabelState, StoredPage, StoredSlot, c_string, with};
 use crate::{
     cases::{
-        GUID,
+        BASE, GUID,
         storage::{
-            BASE, COST_POINTS, PAGE, POINTS, RING_POINTS, TIERS_END, is_empty, ring_slot,
-            slow_value, starts_again,
+            COST_POINTS, PAGE, POINTS, RING_POINTS, TIERS_END, is_empty, ring_slot, slow_value,
+            starts_again,
         },
     },
     sys::cases::CasesStep,

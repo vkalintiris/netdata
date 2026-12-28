@@ -8,35 +8,8 @@
 //!   the pointer may be null.
 //! - An enum has only the values that its type lists. Rust does not check what C gives it.
 //! - `_ms` is milliseconds and `_us` is microseconds.
-use netdata_agent::Poll;
+use netdata_agent::{Bytes, Poll};
 use std::ffi::c_void;
-
-/// Bytes of any content, without a terminator.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Bytes {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl Bytes {
-    pub(super) fn of(value: &[u8]) -> Self {
-        Self {
-            data: value.as_ptr(),
-            len: value.len(),
-        }
-    }
-
-    /// # Safety
-    /// The bytes must stay valid and unchanged for `'a`.
-    pub(super) unsafe fn get<'a>(self) -> &'a [u8] {
-        if self.len == 0 {
-            return &[];
-        }
-        // SAFETY: the pointer may be null only when the length is 0; the caller has the rest.
-        unsafe { std::slice::from_raw_parts(self.data, self.len) }
-    }
-}
 
 /// What a request asks for. The names are those of the paths after `/api/v1/`.
 #[cfg_attr(not(test), expect(dead_code, reason = "C makes the values"))]

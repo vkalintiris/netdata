@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the cases of `src/cases.rs` need from the Agent, only for builds with the feature `agent-tests`: a C file with
 //! tests implements it over the real data, and the fake Agent over its own.
+#[cfg(feature = "agent-tests")]
+use {
+    super::Bytes,
+    crate::{Agent, cases},
+};
 
 /// One change of the Agent's data. Ids and names are complete here: the chart `live` of the type `cases` is
 /// `cases.live`.
+#[cfg_attr(
+    not(feature = "storage"),
+    expect(dead_code, reason = "the steps with samples")
+)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CasesStep {
@@ -121,4 +130,24 @@ unsafe extern "C" {
     /// The case may hold handles while it calls this, but no lock. `page` is for `EvictPage`, where 0 is the first
     /// one, and for `Arrive`.
     pub fn nd_agent_cases_step(step: CasesStep, page: u32) -> bool;
+}
+
+/// Runs the cases of `src/cases.rs`, and gives the name of each and whether it passed to `report`. Those of the stored
+/// samples only `with_samples`, which needs open storage tiers.
+///
+/// # Safety
+/// The caller follows the rules of `Agent::attach`, and `report` returns normally.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nd_agent_cases_run(
+    with_samples: bool,
+    report: unsafe extern "C" fn(name: Bytes, passed: bool),
+) {
+    // SAFETY: the caller promises it.
+    let agent = unsafe { Agent::attach() };
+    for name in cases::names(with_samples) {
+        let passed = cases::run(agent, name) == cases::Outcome::Passed;
+        // SAFETY: the name is valid for the call.
+        unsafe { report(Bytes::of(name.as_bytes()), passed) };
+    }
 }

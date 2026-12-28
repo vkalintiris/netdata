@@ -2,6 +2,7 @@
 
 #include "samples-test.h"
 #include "netdata-promql.h"
+#include "database/contexts/rrdcontext-rust-test.h"
 #include "body.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "web/server/web_client_cache.h"
@@ -41,22 +42,8 @@ static bool http_answers(const char *target, const char *expected) {
 
 #ifdef NETDATA_RUST_AGENT_TESTS
 // In src/crates/netdata-promql/src/agent_tests.rs.
-bool netdata_promql_agent_cases(void (*report)(netdata_promql_bytes_t name, bool passed));
-int64_t netdata_promql_agent_search(netdata_promql_bytes_t selector, int64_t start_ms, int64_t end_ms,
-                                    void (*found)(void *data, netdata_promql_bytes_t labels), void *data);
-
-static int agent_case_errors;
-
-static void agent_case(netdata_promql_bytes_t name, bool passed) {
-    agent_case_errors += !passed;
-    printf("{\"agent_case\":\"%.*s\",\"errors\":%d}\n", (int)name.len, (const char *)name.data, !passed);
-    fflush(stdout);
-}
-
-static int agent_cases_fixture(void) {
-    bool complete = netdata_promql_agent_cases(agent_case);
-    return agent_case_errors + !complete;
-}
+int64_t netdata_promql_agent_search(nd_agent_bytes_t selector, int64_t start_ms, int64_t end_ms,
+                                    void (*found)(void *data, nd_agent_bytes_t labels), void *data);
 
 typedef struct {
     RRDSET *chart;
@@ -68,7 +55,7 @@ typedef struct {
     int errors;
 } SEARCH;
 
-static void search_found(void *data, netdata_promql_bytes_t labels) {
+static void search_found(void *data, nd_agent_bytes_t labels) {
     SEARCH *search = data;
     char *text = strndupz((const char *)labels.data, labels.len);
     for(size_t i = 0; i < _countof(search->labels) && search->labels[i]; i++) {
@@ -82,7 +69,7 @@ static void search_found(void *data, netdata_promql_bytes_t labels) {
 
 // One search in the seconds 0 to 10, while the chart changes. All series that it found stay readable.
 static int search(SEARCH search, const char *selector, unsigned rows, int64_t samples) {
-    const netdata_promql_bytes_t text = {(const uint8_t *)selector, strlen(selector)};
+    const nd_agent_bytes_t text = {(const uint8_t *)selector, strlen(selector)};
     int64_t read = netdata_promql_agent_search(text, FIXTURE_BASE * MSEC_PER_SEC, (FIXTURE_BASE + 10) * MSEC_PER_SEC,
                                                search_found, &search);
     if(search.rows != rows || read != samples)
@@ -148,10 +135,6 @@ static int changed_labels_fixture(void) {
     return errors;
 }
 #else
-static int agent_cases_fixture(void) {
-    return 0;
-}
-
 static int live_chart_fixture(RRDSET *chart __maybe_unused) {
     return 0;
 }
@@ -566,5 +549,5 @@ int promql_metadata_reference_fixture(RRDSET *chart) {
     int errors = names_case("names-one-context", "{__name__=~\"fixture[._]provider\"}", "[\"fixture.provider\",\"fixture_provider\"]", 0);
     return errors + live_chart_fixture(chart) + archived_chart_fixture() + names_retention_fixture() + description_fixture() +
         changed_labels_fixture() + context_filter_fixture() + moved_chart_fixture() + flagged_chart_fixture() +
-        agent_cases_fixture();
+        nd_agent_cases_unittest(true);
 }

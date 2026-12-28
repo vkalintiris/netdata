@@ -6,6 +6,7 @@
 #include "status-file.h"
 #include "static_threads.h"
 #include "health/health-unittest.h"
+#include "database/contexts/rrdcontext-rust-test.h"
 #include "health/health-trace.h"
 #include "web/api/queries/backfill.h"
 #include "web/mcp/mcp.h"
@@ -364,6 +365,10 @@ static int health_unittest_with_dyncfg(void) {
     int rc = health_unittest();
     dyncfg_shutdown();
     return rc;
+}
+
+static int rust_agent_unittest(void) {
+    return nd_agent_cases_unittest(false);
 }
 #endif // ENABLE_UNITTESTS
 
@@ -894,6 +899,8 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return stream_sender_commit_unittest();
                         }
+                        else if(strcmp(optarg, "rustagenttest") == 0)
+                            return unittest_run_with_rrd(rust_agent_unittest) ? 1 : 0;
                         else if(strcmp(optarg, "healthconfigtest") == 0)
                             return unittest_run_with_rrd(health_unittest_with_dyncfg);
 #ifdef NETDATA_HEALTH_TRACE

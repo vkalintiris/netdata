@@ -18,7 +18,7 @@ fixtures = ["dep:serde_json", "netdata-promql-engine/fixtures"]
 [dependencies]
 go-regex = { workspace = true }
 go-std = { workspace = true }
-netdata-agent = { workspace = true }
+netdata-agent = { workspace = true, features = ["storage"] }
 netdata-promql-engine = { workspace = true }
 serde_json = { workspace = true, optional = true }
 

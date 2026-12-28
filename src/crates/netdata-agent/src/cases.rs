@@ -9,8 +9,6 @@
 //! A case fails with a panic, whose message goes to the standard error as for each panic. [`run`] catches it and
 //! returns the [`Outcome`], which the caller reports. During a panic the handles are given back, so the next case can
 //! run.
-pub(crate) mod storage;
-
 use crate::{
     Agent, Context, Host, Instance, Interrupted, Labels, LabelsError, Metric, Stop, Text,
     Unavailable, prometheus_name,
@@ -22,10 +20,12 @@ use std::{
     sync::atomic::AtomicBool,
     time::Instant,
 };
-use storage::*;
 
 /// The GUID of the host that the cases make.
 pub(crate) const GUID: &str = "ca5e0000-0000-4000-8000-000000000001";
+
+/// The second 0 of the samples.
+pub(crate) const BASE: i64 = 1_700_002_800;
 
 /// How a case ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,17 +42,15 @@ type Case = fn(Agent);
 
 macro_rules! cases {
     ($($(#[$about:meta])* $name:ident,)*) => {
-        const CASES: &[(&str, Case)] = &[$((stringify!($name), $name as Case),)*];
+        pub(super) const CASES: &[(&str, Case)] = &[$((stringify!($name), $name as Case),)*];
 
         /// One test for each case, on the fake Agent.
         #[cfg(test)]
         mod on_the_fake {
-            use super::*;
-
             $(#[test]
             fn $name() {
                 let fake = crate::fake::Fake::start();
-                assert_eq!(run(fake.agent(), stringify!($name)), Outcome::Passed);
+                assert_eq!($crate::cases::run(fake.agent(), stringify!($name)), $crate::cases::Outcome::Passed);
             })*
         }
     };
@@ -86,76 +84,31 @@ cases! {
     a_chart_ends_when_no_sample_arrives,
     the_flag_for_no_data_is_seen_at_each_level,
     names_of_the_prometheus_exporter,
-    a_new_counter_is_read_from_anywhere,
-    an_old_counter_is_read_from_anywhere,
-    a_series_has_two_cursors,
-    a_group_has_two_series,
-    cursors_of_a_new_counter_take_turns,
-    cursors_of_an_old_counter_take_turns,
-    a_cursor_of_a_new_counter_is_asked_far_then_near,
-    a_cursor_of_an_old_counter_is_asked_far_then_near,
-    a_new_counter_goes_on_after_a_skip,
-    an_old_counter_goes_on_after_a_skip,
-    a_counter_that_restarts_goes_on_after_a_skip,
-    a_late_cursor_of_a_new_counter,
-    a_late_cursor_of_an_old_counter,
-    a_late_cursor_of_a_counter_that_restarts,
-    a_late_cursor_of_a_counter_in_both_formats,
-    a_new_counter_is_released_to_each_place,
-    an_old_counter_is_released_to_each_place,
-    a_counter_that_goes_down_is_released_to_each_place,
-    a_counter_that_is_turned_up_is_released_to_each_place,
-    a_counter_in_both_formats_is_released_to_each_place,
-    a_counter_that_restarts_is_released_to_each_place,
-    cursors_side_by_side_do_not_disturb_each_other,
-    a_release_after_a_replay_goes_into_the_window,
-    a_release_after_a_replay_goes_to_the_next_page,
-    a_finer_tier_without_the_end_of_a_coarse_slot_keeps_its_interval,
-    two_releases_before_a_hole_lose_nothing,
-    a_page_goes_with_its_last_sample,
-    a_page_goes_with_its_last_sample_when_only_the_ends_are_kept,
-    samples_are_given_up_while_they_are_read,
-    samples_are_given_up_while_only_the_ends_are_kept,
-    a_stop_leaves_the_page_that_is_there,
-    a_new_counter_ends_at_a_damaged_slot,
-    an_old_counter_ends_at_a_damaged_slot,
-    the_cost_of_a_new_counter,
-    the_cost_of_an_old_counter,
-    the_cost_of_a_gauge,
-    one_tier_can_be_asked_for,
-    a_coarse_tier_is_chosen_when_it_is_fine_enough,
-    a_coarse_tier_is_chosen_until_it_is_too_old,
-    a_fine_tier_serves_the_end_of_a_coarse_one,
-    a_coarse_tier_with_another_cadence_before_is_not_chosen,
-    a_window_holds_its_pages,
-    a_window_holds_the_pages_of_its_ends,
-    a_replay_goes_on_after_a_hole,
-    a_hole_ends_a_value_also_when_the_read_ends_inside,
-    silence_at_the_end_is_a_hole_when_it_is_settled,
-    silence_after_the_ring_is_a_hole_when_it_is_settled,
-    an_empty_slot_ends_what_is_read_at_once,
-    a_replay_goes_over_the_end_of_a_coarse_slot,
-    a_counter_goes_over_three_tiers,
-    a_sum_of_no_samples_is_not_an_empty_slot,
-    random_calls_agree_with_one_plain_read,
-    a_ring_is_read_again,
-    a_ring_is_read_from_anywhere,
-    a_metric_has_no_samples_before_its_first_one,
-    a_ring_goes_on_after_a_coarse_tier,
-    a_counter_goes_on_after_the_ring_was_emptied,
-    a_ring_is_read_beside_pages,
-    a_series_without_samples_is_there,
-    random_calls_agree_with_one_plain_read_of_a_ring,
 }
 
-/// The names of all cases.
-pub fn names() -> impl Iterator<Item = &'static str> {
-    CASES.iter().map(|(name, _)| *name)
+#[cfg(feature = "storage")]
+pub(crate) mod storage;
+
+fn all() -> impl Iterator<Item = &'static (&'static str, Case)> {
+    let all = CASES.iter();
+    #[cfg(feature = "storage")]
+    let all = all.chain(storage::CASES);
+    all
+}
+
+/// The names of the cases, and of those that read stored samples if they are wanted.
+pub fn names(with_samples: bool) -> impl Iterator<Item = &'static str> {
+    let count = if with_samples {
+        usize::MAX
+    } else {
+        CASES.len()
+    };
+    all().take(count).map(|(name, _)| *name)
 }
 
 /// Runs one case. It makes its own data before, and removes it afterwards.
 pub fn run(agent: Agent, name: &str) -> Outcome {
-    let Some((_, case)) = CASES.iter().find(|(known, _)| *known == name) else {
+    let Some((_, case)) = all().find(|(known, _)| *known == name) else {
         return Outcome::Unknown;
     };
     let passed = catch_unwind(AssertUnwindSafe(|| {
@@ -182,12 +135,6 @@ fn can(step: Step) -> bool {
 fn arrive(seconds_ago: u32) {
     // SAFETY: as in `can`.
     assert!(unsafe { nd_agent_cases_step(Step::Arrive, seconds_ago) });
-}
-
-/// Takes a page of `native` out of the page cache, if no cursor holds it.
-fn can_evict(page: u32) -> bool {
-    // SAFETY: as in `can`.
-    unsafe { nd_agent_cases_step(Step::EvictPage, page) }
 }
 
 #[track_caller]

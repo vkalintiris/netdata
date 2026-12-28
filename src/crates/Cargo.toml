@@ -111,7 +111,7 @@ wal = { path = "wal" }
 
 # Internal crates: Rust code that is linked into the daemon.
 c-header = { path = "c-header" }
-netdata-agent = { path = "netdata-agent" }
+netdata-agent = { path = "netdata-agent", default-features = false }
 netdata-alert-rules = { path = "alert-rules" }
 netdata-alerts = { path = "netdata-alerts" }
 netdata-health = { path = "netdata-health" }

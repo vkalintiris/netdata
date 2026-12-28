@@ -36,10 +36,10 @@ void nd_health_cloud_node(RRDHOST *host, netdata_health_cloud_node_visitor_t vis
         .is_in_cloud = nd_health_is_in_cloud(host),
         .is_loading = rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD),
         .is_archived = rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED),
-        .id = health_bytes_of(id),
-        .claim = health_bytes_of(claim_id_is_set(claim_id) ? claim_id.str : NULL),
-        .name = health_bytes_of(string2str(identity.hostname)),
-        .timezone = health_bytes_of(tz.abbrev_timezone),
+        .id = nd_bytes_of_text(id),
+        .claim = nd_bytes_of_text(claim_id_is_set(claim_id) ? claim_id.str : NULL),
+        .name = nd_bytes_of_text(string2str(identity.hostname)),
+        .timezone = nd_bytes_of_text(tz.abbrev_timezone),
         .utc_offset = tz.utc_offset,
     };
     visit(context, &node);
@@ -47,13 +47,13 @@ void nd_health_cloud_node(RRDHOST *host, netdata_health_cloud_node_visitor_t vis
     rrdhost_tz_free(&tz);
 }
 
-static char *copy_of(netdata_health_bytes_t message) {
+static char *copy_of(nd_agent_bytes_t message) {
     char *copy = mallocz(message.len + 1); // Cloud may send an empty one
     memcpy(copy, message.data, message.len);
     return copy;
 }
 
-netdata_health_delivery_t nd_health_send_to_cloud(netdata_health_outgoing_t what, netdata_health_bytes_t message) {
+netdata_health_delivery_t nd_health_send_to_cloud(netdata_health_outgoing_t what, nd_agent_bytes_t message) {
     static const struct {
         const char *name;
         enum aclk_topics topic;
@@ -73,7 +73,7 @@ netdata_health_delivery_t nd_health_send_to_cloud(netdata_health_outgoing_t what
     }
 }
 
-void nd_health_ask_later(const char *name, netdata_health_bytes_t message) {
+void nd_health_ask_later(const char *name, nd_agent_bytes_t message) {
 #ifdef NETDATA_HEALTH_TRACE
     // here a job is done at once
     if(health_trace_enabled && health_trace_ask_later(name, message))

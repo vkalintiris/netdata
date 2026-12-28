@@ -4,7 +4,7 @@ use crate::{
     agent::{Description, Provider, Reading, Scope, Store, usage::Usage},
     http, interface as c,
 };
-use netdata_agent::{Agent, Interrupted, Stop};
+use netdata_agent::{Agent, Bytes, Interrupted, Stop};
 use netdata_promql_engine::storage::{Control, StorageError};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -77,7 +77,7 @@ pub(crate) unsafe fn respond(request: &c::Request, response: &c::Response) -> u3
 
         // The body has its own stop: the one of a read remembers its interruption, and an error must still be delivered.
         let stop = Stop::new(stop, answer.deadline);
-        let (text, poll) = (c::Bytes::of(&answer.text), stop.as_poll());
+        let (text, poll) = (Bytes::of(&answer.text), stop.as_poll());
         // SAFETY: the text and the stop live until `write` returns.
         if unsafe { (response.write)(response.context, text, &poll) } {
             return answer.code;

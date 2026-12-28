@@ -3,9 +3,9 @@
 use super::query::StoredMetric;
 use crate::{
     entry::contain,
-    interface::{Bytes, Endpoint, Method, Request, Response, Settings, netdata_promql_respond},
+    interface::{Endpoint, Method, Request, Response, Settings, netdata_promql_respond},
 };
-use netdata_agent::{Poll, fake::Fake};
+use netdata_agent::{Bytes, Poll, fake::Fake};
 use std::{
     cell::RefCell,
     ffi::c_void,

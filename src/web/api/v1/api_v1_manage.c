@@ -2,6 +2,7 @@
 
 #include "api_v1_calls.h"
 #include "netdata-health-engine.h"
+#include "daemon/rust-bytes.h"
 
 char *api_secret;
 
@@ -127,7 +128,7 @@ void api_v1_management_init(void) {
     api_secret = get_mgmt_api_key();
 }
 
-static void add_answer(void *context, netdata_health_bytes_t text) {
+static void add_answer(void *context, nd_agent_bytes_t text) {
     buffer_memcat(context, text.data, text.len);
 }
 
@@ -142,7 +143,7 @@ int api_v1_manage_health(struct web_client *w, char *url) {
         return HTTP_RESP_FORBIDDEN;
     }
 
-    netdata_health_bytes_t query = { .data = (const uint8_t *)url, .len = url ? strlen(url) : 0 };
+    nd_agent_bytes_t query = nd_bytes_of_text(url);
     if(netdata_health_manage(query, add_answer, wb))
         wb->content_type = CT_APPLICATION_JSON;
     return HTTP_RESP_OK;

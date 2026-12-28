@@ -5,14 +5,11 @@
 
 #include "health.h"
 #include "health-rust.h"
+#include "daemon/rust-bytes.h"
 #include "alert-rules.h"
 
-static inline netdata_health_bytes_t health_bytes_of(const char *text) {
-    return (netdata_health_bytes_t){ .data = (const uint8_t *)text, .len = text ? strlen(text) : 0 };
-}
-
 // a text of netdata_health_settings()
-static inline const char *health_setting(netdata_health_bytes_t text) {
+static inline const char *health_setting(nd_agent_bytes_t text) {
     return (const char *)text.data;
 }
 

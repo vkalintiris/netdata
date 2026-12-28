@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The cases of the stored samples. `Step::AddSamples` describes the data. Below, a second is one of that data: second 1
 //! is that of the first sample.
-use super::{Step, can_evict, open as open_host, step};
+use super::{BASE, Case, Step, open as open_host, step};
 use crate::{
     Agent, Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadCause, ReadGroup, Resolution,
-    Sample, Series, SeriesRequest, Stop,
+    Sample, Series, SeriesRequest, Stop, sys::cases::nd_agent_cases_step,
 };
 use std::{
     iter,
@@ -12,14 +12,81 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// The second 0 of the data.
-pub(crate) const BASE: i64 = 1_700_002_800;
 /// The number of samples in the metrics that are not made for one case.
 pub(crate) const POINTS: i64 = 1028;
 /// The last second of the metrics in the ring.
 pub(crate) const RING_POINTS: i64 = 5000;
 /// The number of slots on their pages.
 pub(crate) const PAGE: i64 = 4;
+
+cases! {
+    a_new_counter_is_read_from_anywhere,
+    an_old_counter_is_read_from_anywhere,
+    a_series_has_two_cursors,
+    a_group_has_two_series,
+    cursors_of_a_new_counter_take_turns,
+    cursors_of_an_old_counter_take_turns,
+    a_cursor_of_a_new_counter_is_asked_far_then_near,
+    a_cursor_of_an_old_counter_is_asked_far_then_near,
+    a_new_counter_goes_on_after_a_skip,
+    an_old_counter_goes_on_after_a_skip,
+    a_counter_that_restarts_goes_on_after_a_skip,
+    a_late_cursor_of_a_new_counter,
+    a_late_cursor_of_an_old_counter,
+    a_late_cursor_of_a_counter_that_restarts,
+    a_late_cursor_of_a_counter_in_both_formats,
+    a_new_counter_is_released_to_each_place,
+    an_old_counter_is_released_to_each_place,
+    a_counter_that_goes_down_is_released_to_each_place,
+    a_counter_that_is_turned_up_is_released_to_each_place,
+    a_counter_in_both_formats_is_released_to_each_place,
+    a_counter_that_restarts_is_released_to_each_place,
+    cursors_side_by_side_do_not_disturb_each_other,
+    a_release_after_a_replay_goes_into_the_window,
+    a_release_after_a_replay_goes_to_the_next_page,
+    a_finer_tier_without_the_end_of_a_coarse_slot_keeps_its_interval,
+    two_releases_before_a_hole_lose_nothing,
+    a_page_goes_with_its_last_sample,
+    a_page_goes_with_its_last_sample_when_only_the_ends_are_kept,
+    samples_are_given_up_while_they_are_read,
+    samples_are_given_up_while_only_the_ends_are_kept,
+    a_stop_leaves_the_page_that_is_there,
+    a_new_counter_ends_at_a_damaged_slot,
+    an_old_counter_ends_at_a_damaged_slot,
+    the_cost_of_a_new_counter,
+    the_cost_of_an_old_counter,
+    the_cost_of_a_gauge,
+    one_tier_can_be_asked_for,
+    a_coarse_tier_is_chosen_when_it_is_fine_enough,
+    a_coarse_tier_is_chosen_until_it_is_too_old,
+    a_fine_tier_serves_the_end_of_a_coarse_one,
+    a_coarse_tier_with_another_cadence_before_is_not_chosen,
+    a_window_holds_its_pages,
+    a_window_holds_the_pages_of_its_ends,
+    a_replay_goes_on_after_a_hole,
+    a_hole_ends_a_value_also_when_the_read_ends_inside,
+    silence_at_the_end_is_a_hole_when_it_is_settled,
+    silence_after_the_ring_is_a_hole_when_it_is_settled,
+    an_empty_slot_ends_what_is_read_at_once,
+    a_replay_goes_over_the_end_of_a_coarse_slot,
+    a_counter_goes_over_three_tiers,
+    a_sum_of_no_samples_is_not_an_empty_slot,
+    random_calls_agree_with_one_plain_read,
+    a_ring_is_read_again,
+    a_ring_is_read_from_anywhere,
+    a_metric_has_no_samples_before_its_first_one,
+    a_ring_goes_on_after_a_coarse_tier,
+    a_counter_goes_on_after_the_ring_was_emptied,
+    a_ring_is_read_beside_pages,
+    a_series_without_samples_is_there,
+    random_calls_agree_with_one_plain_read_of_a_ring,
+}
+
+/// Takes a page of `native` out of the page cache, if no cursor holds it.
+fn can_evict(page: u32) -> bool {
+    // SAFETY: the cases are called with an `Agent`, so this thread may work on its data and holds no lock.
+    unsafe { nd_agent_cases_step(Step::EvictPage, page) }
+}
 
 fn ms(second: i64) -> i64 {
     (BASE + second) * 1000
@@ -215,15 +282,15 @@ fn starts_anywhere(agent: Agent, name: &str) {
     }
 }
 
-pub(super) fn a_new_counter_is_read_from_anywhere(agent: Agent) {
+fn a_new_counter_is_read_from_anywhere(agent: Agent) {
     starts_anywhere(agent, "native");
 }
 
-pub(super) fn an_old_counter_is_read_from_anywhere(agent: Agent) {
+fn an_old_counter_is_read_from_anywhere(agent: Agent) {
     starts_anywhere(agent, "legacy");
 }
 
-pub(super) fn a_series_has_two_cursors(agent: Agent) {
+fn a_series_has_two_cursors(agent: Agent) {
     let samples = Samples::new(agent, "native", Shape::Rising);
     let mut first = samples.cursor(1);
     first.read(1, POINTS);
@@ -231,7 +298,7 @@ pub(super) fn a_series_has_two_cursors(agent: Agent) {
     second.read(1, POINTS);
 }
 
-pub(super) fn a_group_has_two_series(agent: Agent) {
+fn a_group_has_two_series(agent: Agent) {
     let mut samples = Samples::new(agent, "native", Shape::Rising);
     let mut first = samples.cursor(1);
     first.read(1, POINTS / 2);
@@ -265,11 +332,11 @@ fn takes_turns(agent: Agent, name: &str) {
     }
 }
 
-pub(super) fn cursors_of_a_new_counter_take_turns(agent: Agent) {
+fn cursors_of_a_new_counter_take_turns(agent: Agent) {
     takes_turns(agent, "native");
 }
 
-pub(super) fn cursors_of_an_old_counter_take_turns(agent: Agent) {
+fn cursors_of_an_old_counter_take_turns(agent: Agent) {
     takes_turns(agent, "legacy");
 }
 
@@ -297,11 +364,11 @@ fn asks_far_then_near(agent: Agent, name: &str) {
     }
 }
 
-pub(super) fn a_cursor_of_a_new_counter_is_asked_far_then_near(agent: Agent) {
+fn a_cursor_of_a_new_counter_is_asked_far_then_near(agent: Agent) {
     asks_far_then_near(agent, "native");
 }
 
-pub(super) fn a_cursor_of_an_old_counter_is_asked_far_then_near(agent: Agent) {
+fn a_cursor_of_an_old_counter_is_asked_far_then_near(agent: Agent) {
     asks_far_then_near(agent, "legacy");
 }
 
@@ -317,15 +384,15 @@ fn skips(agent: Agent, name: &str, shape: Shape) {
     assert!(usage.folds >= target as u64 && usage.points[0] >= usage.folds);
 }
 
-pub(super) fn a_new_counter_goes_on_after_a_skip(agent: Agent) {
+fn a_new_counter_goes_on_after_a_skip(agent: Agent) {
     skips(agent, "native", Shape::Rising);
 }
 
-pub(super) fn an_old_counter_goes_on_after_a_skip(agent: Agent) {
+fn an_old_counter_goes_on_after_a_skip(agent: Agent) {
     skips(agent, "legacy", Shape::Rising);
 }
 
-pub(super) fn a_counter_that_restarts_goes_on_after_a_skip(agent: Agent) {
+fn a_counter_that_restarts_goes_on_after_a_skip(agent: Agent) {
     skips(agent, "reset_gap", Shape::Restarts);
 }
 
@@ -339,19 +406,19 @@ fn starts_late(agent: Agent, name: &str, shape: Shape) {
     other.read(second, second);
 }
 
-pub(super) fn a_late_cursor_of_a_new_counter(agent: Agent) {
+fn a_late_cursor_of_a_new_counter(agent: Agent) {
     starts_late(agent, "native", Shape::Rising);
 }
 
-pub(super) fn a_late_cursor_of_an_old_counter(agent: Agent) {
+fn a_late_cursor_of_an_old_counter(agent: Agent) {
     starts_late(agent, "legacy", Shape::Rising);
 }
 
-pub(super) fn a_late_cursor_of_a_counter_that_restarts(agent: Agent) {
+fn a_late_cursor_of_a_counter_that_restarts(agent: Agent) {
     starts_late(agent, "reset_gap", Shape::Restarts);
 }
 
-pub(super) fn a_late_cursor_of_a_counter_in_both_formats(agent: Agent) {
+fn a_late_cursor_of_a_counter_in_both_formats(agent: Agent) {
     starts_late(agent, "mixed", Shape::Rising);
 }
 
@@ -385,33 +452,33 @@ fn releases_to_each_place(samples: &Samples) {
     }
 }
 
-pub(super) fn a_new_counter_is_released_to_each_place(agent: Agent) {
+fn a_new_counter_is_released_to_each_place(agent: Agent) {
     releases_to_each_place(&Samples::new(agent, "native", Shape::Rising));
 }
 
-pub(super) fn an_old_counter_is_released_to_each_place(agent: Agent) {
+fn an_old_counter_is_released_to_each_place(agent: Agent) {
     releases_to_each_place(&Samples::new(agent, "legacy", Shape::Rising));
 }
 
-pub(super) fn a_counter_that_goes_down_is_released_to_each_place(agent: Agent) {
+fn a_counter_that_goes_down_is_released_to_each_place(agent: Agent) {
     releases_to_each_place(&Samples::new(agent, "legacy_negative", Shape::Falling));
 }
 
-pub(super) fn a_counter_that_is_turned_up_is_released_to_each_place(agent: Agent) {
+fn a_counter_that_is_turned_up_is_released_to_each_place(agent: Agent) {
     let mut samples = Samples::new(agent, "legacy_negative", Shape::Rising);
     samples.absolute = true;
     releases_to_each_place(&samples);
 }
 
-pub(super) fn a_counter_in_both_formats_is_released_to_each_place(agent: Agent) {
+fn a_counter_in_both_formats_is_released_to_each_place(agent: Agent) {
     releases_to_each_place(&Samples::new(agent, "mixed", Shape::Rising));
 }
 
-pub(super) fn a_counter_that_restarts_is_released_to_each_place(agent: Agent) {
+fn a_counter_that_restarts_is_released_to_each_place(agent: Agent) {
     releases_to_each_place(&Samples::new(agent, "reset_gap", Shape::Restarts));
 }
 
-pub(super) fn cursors_side_by_side_do_not_disturb_each_other(agent: Agent) {
+fn cursors_side_by_side_do_not_disturb_each_other(agent: Agent) {
     let samples = Samples::new(agent, "native", Shape::Rising);
     let mut before = samples.cursor(2);
     before.release(ms(2));
@@ -445,11 +512,11 @@ fn releases_after_a_replay(agent: Agent, from: i64, last: i64) {
     cursor.read(last + 1, last + 1);
 }
 
-pub(super) fn a_release_after_a_replay_goes_into_the_window(agent: Agent) {
+fn a_release_after_a_replay_goes_into_the_window(agent: Agent) {
     releases_after_a_replay(agent, 3, 6);
 }
 
-pub(super) fn a_release_after_a_replay_goes_to_the_next_page(agent: Agent) {
+fn a_release_after_a_replay_goes_to_the_next_page(agent: Agent) {
     releases_after_a_replay(agent, 7, 12);
 }
 
@@ -463,7 +530,7 @@ fn rest(reading: &mut Reading, last: i64) -> Vec<(i64, Option<f64>)> {
     samples
 }
 
-pub(super) fn a_finer_tier_without_the_end_of_a_coarse_slot_keeps_its_interval(agent: Agent) {
+fn a_finer_tier_without_the_end_of_a_coarse_slot_keeps_its_interval(agent: Agent) {
     let samples = Samples::new(agent, "seam", Shape::Rising);
     // The slot at 60 covers the seconds 51 to 60, but no page of the finer tier has the second 60.
     let expected = [
@@ -479,7 +546,7 @@ pub(super) fn a_finer_tier_without_the_end_of_a_coarse_slot_keeps_its_interval(a
     assert_eq!(rest(&mut samples.cursor(45), 63), expected);
 }
 
-pub(super) fn two_releases_before_a_hole_lose_nothing(agent: Agent) {
+fn two_releases_before_a_hole_lose_nothing(agent: Agent) {
     let samples = Samples::new(agent, "seam", Shape::Rising);
     let mut cursor = samples.cursor(45);
     rest(&mut cursor, 63);
@@ -511,11 +578,11 @@ fn gives_up_one_by_one(agent: Agent, pin_window: bool) {
     cursor.read(PAGE + 1, PAGE + 1);
 }
 
-pub(super) fn a_page_goes_with_its_last_sample(agent: Agent) {
+fn a_page_goes_with_its_last_sample(agent: Agent) {
     gives_up_one_by_one(agent, true);
 }
 
-pub(super) fn a_page_goes_with_its_last_sample_when_only_the_ends_are_kept(agent: Agent) {
+fn a_page_goes_with_its_last_sample_when_only_the_ends_are_kept(agent: Agent) {
     gives_up_one_by_one(agent, false);
 }
 
@@ -548,17 +615,17 @@ fn gives_up_while_it_reads(agent: Agent, pin_window: bool) {
     }
 }
 
-pub(super) fn samples_are_given_up_while_they_are_read(agent: Agent) {
+fn samples_are_given_up_while_they_are_read(agent: Agent) {
     gives_up_while_it_reads(agent, true);
 }
 
-pub(super) fn samples_are_given_up_while_only_the_ends_are_kept(agent: Agent) {
+fn samples_are_given_up_while_only_the_ends_are_kept(agent: Agent) {
     gives_up_while_it_reads(agent, false);
 }
 
 // ---- failures
 
-pub(super) fn a_stop_leaves_the_page_that_is_there(agent: Agent) {
+fn a_stop_leaves_the_page_that_is_there(agent: Agent) {
     let samples = Samples::new(agent, "native", Shape::Rising);
     let mut cursor = samples.cursor(2);
     cursor.read(2, 2);
@@ -602,11 +669,11 @@ fn reads_up_to_a_damaged_slot(agent: Agent, name: &str, folds: u64) {
     }
 }
 
-pub(super) fn a_new_counter_ends_at_a_damaged_slot(agent: Agent) {
+fn a_new_counter_ends_at_a_damaged_slot(agent: Agent) {
     reads_up_to_a_damaged_slot(agent, "partial_native", 1);
 }
 
-pub(super) fn an_old_counter_ends_at_a_damaged_slot(agent: Agent) {
+fn an_old_counter_ends_at_a_damaged_slot(agent: Agent) {
     // The slot can be read, and then not be added.
     reads_up_to_a_damaged_slot(agent, "partial_legacy", 2);
 }
@@ -645,7 +712,7 @@ fn a_counter_costs(agent: Agent, name: &str) -> Samples {
     samples
 }
 
-pub(super) fn the_cost_of_a_new_counter(agent: Agent) {
+fn the_cost_of_a_new_counter(agent: Agent) {
     let mut samples = a_counter_costs(agent, "cost_native");
     // A series that starts later adds up what is before it on its first page, once.
     samples.series = open(agent, "cost_native", 127, 128);
@@ -655,11 +722,11 @@ pub(super) fn the_cost_of_a_new_counter(agent: Agent) {
     assert_eq!((usage.counter_prefix, usage.points[0]), (126, 2));
 }
 
-pub(super) fn the_cost_of_an_old_counter(agent: Agent) {
+fn the_cost_of_an_old_counter(agent: Agent) {
     a_counter_costs(agent, "cost_legacy");
 }
 
-pub(super) fn the_cost_of_a_gauge(agent: Agent) {
+fn the_cost_of_a_gauge(agent: Agent) {
     let samples = Samples::new(agent, "cost_gauge", Shape::Constant);
     assert_eq!(reads_pairs(&samples), (510, 0));
     let mut cursor = samples.cursor_before(1, 0, COST_POINTS);
@@ -732,7 +799,7 @@ fn at_most(max_cadence_s: u32, last: i64, fine_tail: bool) -> Option<Resolution>
 
 const TWO_TIERS: [&str; 2] = ["tiers_gauge", "tiers_counter"];
 
-pub(super) fn one_tier_can_be_asked_for(agent: Agent) {
+fn one_tier_can_be_asked_for(agent: Agent) {
     step(Step::AddSamples);
     reads_tiers(agent, TWO_TIERS, 1, Some(1), None, &[(30, 60, 10)]);
     reads_tiers(agent, TWO_TIERS, 1, Some(0), None, &[FINE]);
@@ -743,7 +810,7 @@ pub(super) fn one_tier_can_be_asked_for(agent: Agent) {
     }
 }
 
-pub(super) fn a_coarse_tier_is_chosen_when_it_is_fine_enough(agent: Agent) {
+fn a_coarse_tier_is_chosen_when_it_is_fine_enough(agent: Agent) {
     step(Step::AddSamples);
     let coarse = (30, 60, 10);
     // The first coarse slot begins after second 20, and the fine tier has what is before.
@@ -762,7 +829,7 @@ pub(super) fn a_coarse_tier_is_chosen_when_it_is_fine_enough(agent: Agent) {
     );
 }
 
-pub(super) fn a_coarse_tier_is_chosen_until_it_is_too_old(agent: Agent) {
+fn a_coarse_tier_is_chosen_until_it_is_too_old(agent: Agent) {
     step(Step::AddSamples);
     let chosen = [(1, 20, 1), (30, 60, 10)];
     // The slot at 70 can be late until second 80, and not any more after it.
@@ -770,7 +837,7 @@ pub(super) fn a_coarse_tier_is_chosen_until_it_is_too_old(agent: Agent) {
     reads_tiers(agent, TWO_TIERS, 1, None, at_most(10, 81, false), &[FINE]);
 }
 
-pub(super) fn a_fine_tier_serves_the_end_of_a_coarse_one(agent: Agent) {
+fn a_fine_tier_serves_the_end_of_a_coarse_one(agent: Agent) {
     step(Step::AddSamples);
     let chosen = [(1, 20, 1), (30, 60, 10), (61, 75, 1)];
     reads_tiers(agent, TWO_TIERS, 1, None, at_most(10, 75, true), &chosen);
@@ -779,7 +846,7 @@ pub(super) fn a_fine_tier_serves_the_end_of_a_coarse_one(agent: Agent) {
     reads_tiers(agent, TWO_TIERS, 1, None, at_most(10, 55, true), &chosen);
 }
 
-pub(super) fn a_coarse_tier_with_another_cadence_before_is_not_chosen(agent: Agent) {
+fn a_coarse_tier_with_another_cadence_before_is_not_chosen(agent: Agent) {
     step(Step::AddSamples);
     let names = ["changed_gauge", "changed_counter"];
     for fine_tail in [false, true] {
@@ -804,11 +871,11 @@ fn holds(agent: Agent, pin_window: bool, evicted: &[u32]) {
     cursor.read_again(1, 5 * PAGE);
 }
 
-pub(super) fn a_window_holds_its_pages(agent: Agent) {
+fn a_window_holds_its_pages(agent: Agent) {
     holds(agent, true, &[]);
 }
 
-pub(super) fn a_window_holds_the_pages_of_its_ends(agent: Agent) {
+fn a_window_holds_the_pages_of_its_ends(agent: Agent) {
     holds(agent, false, &[1, 2, 3]);
 }
 
@@ -881,7 +948,7 @@ fn reads_again(agent: Agent, name: &str, expected: &Values, firsts: &[i64]) {
     }
 }
 
-pub(super) fn a_replay_goes_on_after_a_hole(agent: Agent) {
+fn a_replay_goes_on_after_a_hole(agent: Agent) {
     let samples = Samples::new(agent, "seam", Shape::Rising);
     let stop = Stop::never();
     for pin_window in [true, false] {
@@ -916,7 +983,7 @@ pub(super) fn a_replay_goes_on_after_a_hole(agent: Agent) {
     }
 }
 
-pub(super) fn a_hole_ends_a_value_also_when_the_read_ends_inside(agent: Agent) {
+fn a_hole_ends_a_value_also_when_the_read_ends_inside(agent: Agent) {
     step(Step::AddSamples);
     for (first, hole) in [(1, 41), (60, 91), (101, 141), (151, 191)] {
         ends_in_a_hole(agent, first..hole, hole - 1, None);
@@ -964,14 +1031,14 @@ fn ends_in_a_hole(agent: Agent, values: Range<i64>, last: i64, hole: Option<i64>
     }
 }
 
-pub(super) fn silence_at_the_end_is_a_hole_when_it_is_settled(agent: Agent) {
+fn silence_at_the_end_is_a_hole_when_it_is_settled(agent: Agent) {
     step(Step::AddSamples);
     ends_when_settled(agent, "holes_gauge", 200, 201);
     // The Agent can keep a coarse slot for one more interval.
     ends_when_settled(agent, "mean_gauge", 400, 420);
 }
 
-pub(super) fn silence_after_the_ring_is_a_hole_when_it_is_settled(agent: Agent) {
+fn silence_after_the_ring_is_a_hole_when_it_is_settled(agent: Agent) {
     step(Step::AddRing);
     let end = RING_POINTS;
     ends_when_settled(agent, "ring_gauge", end, end + 1);
@@ -1020,7 +1087,7 @@ fn sums_with_empty_slots(is_new: bool) -> Vec<Option<u64>> {
 }
 
 /// Rust takes the sum after a run for a slot without a value, so such a slot has to be the last one of its run.
-pub(super) fn an_empty_slot_ends_what_is_read_at_once(agent: Agent) {
+fn an_empty_slot_ends_what_is_read_at_once(agent: Agent) {
     step(Step::AddSamples);
     let stop = Stop::never();
     for (name, is_new) in [("empty_native", true), ("empty_legacy", false)] {
@@ -1055,7 +1122,7 @@ pub(super) fn an_empty_slot_ends_what_is_read_at_once(agent: Agent) {
     }
 }
 
-pub(super) fn a_replay_goes_over_the_end_of_a_coarse_slot(agent: Agent) {
+fn a_replay_goes_over_the_end_of_a_coarse_slot(agent: Agent) {
     step(Step::AddSamples);
     // The slot at 60 has its complete interval, and the fine tier goes on after it.
     let coarse = (10..=60).step_by(10).map(|second| (second, 2 * second));
@@ -1068,7 +1135,7 @@ pub(super) fn a_replay_goes_over_the_end_of_a_coarse_slot(agent: Agent) {
     }
 }
 
-pub(super) fn a_counter_goes_over_three_tiers(agent: Agent) {
+fn a_counter_goes_over_three_tiers(agent: Agent) {
     step(Step::AddSamples);
     // The slot at 110 is the last one of tier 1, and tier 0 has its end. The counter falls after tier 2.
     let seconds = [30, 60].into_iter().chain((70..=110).step_by(10));
@@ -1080,7 +1147,7 @@ pub(super) fn a_counter_goes_over_three_tiers(agent: Agent) {
     reads_again(agent, "three_tiers", &expected, &[1, 65, 95, 105, 111]);
 }
 
-pub(super) fn a_sum_of_no_samples_is_not_an_empty_slot(agent: Agent) {
+fn a_sum_of_no_samples_is_not_an_empty_slot(agent: Agent) {
     step(Step::AddSamples);
     let expected = (10..=400).step_by(10).map(|second| match second {
         _ if second % 110 == 0 => (second, None),
@@ -1281,7 +1348,7 @@ fn ring_values(name: &str) -> Values {
         .collect()
 }
 
-pub(super) fn a_ring_is_read_again(agent: Agent) {
+fn a_ring_is_read_again(agent: Agent) {
     step(Step::AddRing);
     for name in RINGS {
         let series = open(agent, name, 1, RING_POINTS);
@@ -1296,7 +1363,7 @@ pub(super) fn a_ring_is_read_again(agent: Agent) {
     }
 }
 
-pub(super) fn a_ring_is_read_from_anywhere(agent: Agent) {
+fn a_ring_is_read_from_anywhere(agent: Agent) {
     step(Step::AddRing);
     let stop = Stop::never();
     for name in RINGS {
@@ -1320,7 +1387,7 @@ pub(super) fn a_ring_is_read_from_anywhere(agent: Agent) {
     }
 }
 
-pub(super) fn a_metric_has_no_samples_before_its_first_one(agent: Agent) {
+fn a_metric_has_no_samples_before_its_first_one(agent: Agent) {
     step(Step::AddRing);
     let late = (4901..=RING_POINTS).map(|second| (second, Some(42.0)));
     reads_again(agent, "ring_late_gauge", &late.collect(), &[1, 4901, 4950]);
@@ -1330,7 +1397,7 @@ pub(super) fn a_metric_has_no_samples_before_its_first_one(agent: Agent) {
     reads_again(agent, "ring_turned", &turned.collect(), &[1, 11, 15]);
 }
 
-pub(super) fn a_ring_goes_on_after_a_coarse_tier(agent: Agent) {
+fn a_ring_goes_on_after_a_coarse_tier(agent: Agent) {
     step(Step::AddRing);
     // The slot at 60 has its complete interval, and the ring goes on after it.
     let coarse = (10..=60).step_by(10).map(|second| (second, 2 * second));
@@ -1355,7 +1422,7 @@ pub(super) fn a_ring_goes_on_after_a_coarse_tier(agent: Agent) {
     }
 }
 
-pub(super) fn a_counter_goes_on_after_the_ring_was_emptied(agent: Agent) {
+fn a_counter_goes_on_after_the_ring_was_emptied(agent: Agent) {
     step(Step::AddRing);
     let values = |name, first, last| {
         let slots = (first..=last).step_by(2);
@@ -1377,7 +1444,7 @@ pub(super) fn a_counter_goes_on_after_the_ring_was_emptied(agent: Agent) {
 }
 
 /// When a page is read from the disk, C asks the other cursors of the group what they need next.
-pub(super) fn a_ring_is_read_beside_pages(agent: Agent) {
+fn a_ring_is_read_beside_pages(agent: Agent) {
     step(Step::AddRing);
     let (group, stop) = (ReadGroup::new(agent), Stop::never());
     let ring = open(agent, "ring_native", 4001, 4000 + POINTS);
@@ -1404,7 +1471,7 @@ pub(super) fn a_ring_is_read_beside_pages(agent: Agent) {
     }
 }
 
-pub(super) fn a_series_without_samples_is_there(agent: Agent) {
+fn a_series_without_samples_is_there(agent: Agent) {
     step(Step::AddRing);
     let host = open_host(agent);
     let context = host.context(b"cases.samples").expect("a context");
@@ -1437,7 +1504,7 @@ pub(super) fn a_series_without_samples_is_there(agent: Agent) {
     assert!(0 < there && there < opened);
 }
 
-pub(super) fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {
+fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {
     step(Step::AddRing);
     let metrics = [
         ("ring_native", RING_POINTS),
@@ -1453,7 +1520,7 @@ pub(super) fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {
     random_calls_agree(agent, &metrics, 1000);
 }
 
-pub(super) fn random_calls_agree_with_one_plain_read(agent: Agent) {
+fn random_calls_agree_with_one_plain_read(agent: Agent) {
     step(Step::AddSamples);
     let metrics = [
         ("native", 200),

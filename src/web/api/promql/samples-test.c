@@ -2,6 +2,7 @@
 
 #include "samples-test.h"
 #include "netdata-promql.h"
+#include "daemon/rust-bytes.h"
 #include "aclk/mqtt_websockets/mqtt_ng.h"
 
 #define PAGE_POINTS 4
@@ -22,7 +23,7 @@ typedef struct {
     struct { uint64_t points, fetched, queryable, replayed; } reads;
 } QUERY_CASE;
 
-static bool answer_write(void *context, netdata_promql_bytes_t text, const nd_agent_poll_t *poll __maybe_unused) {
+static bool answer_write(void *context, nd_agent_bytes_t text, const nd_agent_poll_t *poll __maybe_unused) {
     buffer_memcat(context, text.data, text.len);
     return true;
 }
@@ -30,10 +31,6 @@ static bool answer_write(void *context, netdata_promql_bytes_t text, const nd_ag
 static uint64_t answer_number(const char *answer, const char *key) {
     const char *found = strstr(answer, key);
     return found ? strtoull(found + strlen(key), NULL, 10) : UINT64_MAX;
-}
-
-static netdata_promql_bytes_t text_bytes(const char *text) {
-    return (netdata_promql_bytes_t){(const uint8_t *)text, strlen(text)};
 }
 
 // The whole way from the URL to the JSON.
@@ -59,7 +56,7 @@ static int query_case(const QUERY_CASE *test) {
     const bool stop = false;
     const netdata_promql_request_t request = {
         .endpoint = test->step ? NETDATA_PROMQL_ENDPOINT_QUERY_RANGE : NETDATA_PROMQL_ENDPOINT_QUERY, .method = NETDATA_PROMQL_METHOD_GET,
-        .url = text_bytes(url), .host = text_bytes(localhost->machine_guid),
+        .url = nd_bytes_of_text(url), .host = nd_bytes_of_text(localhost->machine_guid),
         .settings = {.lookback_ms = 1, .subquery_step_ms = 1, .pin_window_pages = !test->only_ends},
         .tiers = RRD_STORAGE_TIERS, .timeout_us = UINT64_MAX, .stop = &stop,
     };

@@ -6,8 +6,8 @@ fn main() {
         name: "netdata-health-engine", // `NETDATA_HEALTH_H` is the guard of the Agent's health.h
         source: "src/interface.rs",
         prefix: "netdata_health",
-        includes: &[],
-        known: &[],
+        includes: &["netdata-agent.h"],
+        known: &[("Bytes", "nd_agent_bytes_t"), ("RRDHOST", "RRDHOST")],
     }
     .write();
 }

@@ -19,12 +19,14 @@ use std::{
     ffi::{c_char, c_uint, c_void},
     marker::PhantomData,
     mem::MaybeUninit,
+    slice,
 };
 
 /// Declares types of the Agent that Rust only passes on, with their names in C.
 ///
 /// The cell says that C changes the object while Rust has a pointer to it. The marker keeps the type on its thread and
 /// in its place.
+#[macro_export]
 macro_rules! agent_types {
     ($($(#[$attribute:meta])* $name:ident = struct $tag:ident;)*) => {$(
         $(#[$attribute])*
@@ -68,8 +70,43 @@ macro_rules! given_by_c {
 pub mod cases;
 pub mod contexts;
 pub mod hosts;
+#[cfg(feature = "storage")]
 pub mod storage;
 pub mod text;
+
+/// Bytes of any content, without a terminator. Valid for the call that receives them, unless its comment says more.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Bytes {
+    /// May be null when the length is 0.
+    pub data: *const u8,
+    /// How many there are.
+    pub len: usize,
+}
+
+impl Bytes {
+    /// They are valid as long as `value` is.
+    #[must_use]
+    pub const fn of(value: &[u8]) -> Self {
+        Self {
+            data: value.as_ptr(),
+            len: value.len(),
+        }
+    }
+
+    /// The bytes themselves.
+    ///
+    /// # Safety
+    /// They must stay valid and unchanged for `'a`.
+    #[must_use]
+    pub const unsafe fn get<'a>(self) -> &'a [u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: the pointer may be null only when the length is 0; the caller has the rest.
+        unsafe { slice::from_raw_parts(self.data, self.len) }
+    }
+}
 
 /// Asks Rust whether long work goes on. It is valid for the call that receives it.
 #[repr(C)]

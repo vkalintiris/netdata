@@ -42,10 +42,10 @@ static inline const char *health_recipient_of(RRDHOST *host) {
 void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb);
 
 // NULL for an empty text
-STRING *health_string_of(netdata_health_bytes_t text);
+STRING *health_string_of(nd_agent_bytes_t text);
 
 // A netdata_health_text_visitor_t that appends to a BUFFER.
-void health_write_text(void *wb, netdata_health_bytes_t text);
+void health_write_text(void *wb, nd_agent_bytes_t text);
 
 // Where Rust writes members of the object that is open in a BUFFER, with the visitor above. It has to write at least one.
 netdata_health_place_t health_place_in(BUFFER *wb);

@@ -7,15 +7,11 @@
 #include "health_internals.h"
 #include "health-trace.h"
 
-static netdata_health_bytes_t bytes_of_string(STRING *string) {
-    return (netdata_health_bytes_t){ .data = (const uint8_t *)string2str(string), .len = string_strlen(string) };
-}
-
-STRING *health_string_of(netdata_health_bytes_t text) {
+STRING *health_string_of(nd_agent_bytes_t text) {
     return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
 }
 
-void health_write_text(void *wb, netdata_health_bytes_t text) {
+void health_write_text(void *wb, nd_agent_bytes_t text) {
     buffer_memcat(wb, text.data, text.len);
 }
 
@@ -112,7 +108,7 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_json_member_add_string(wb, "context", string2str(chart_context));
 
     netdata_health_explain(
-        st->rrdhost->health_engine, st->rrdhost, st, health_bytes_of(name), health_place_in(wb), health_write_text, wb);
+        st->rrdhost->health_engine, st->rrdhost, st, nd_bytes_of_text(name), health_place_in(wb), health_write_text, wb);
 
     buffer_json_finalize(wb);
 }
@@ -218,7 +214,7 @@ void nd_health_let_go_of_chart(RRDHOST *host, const DICTIONARY_ITEM *chart) {
 
 void nd_health_host_name(RRDHOST *host, netdata_health_text_visitor_t visit, void *context) {
     RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host ? host : localhost);
-    visit(context, bytes_of_string(identity.hostname));
+    visit(context, nd_bytes_of_string(identity.hostname));
     rrdhost_identity_release(&identity);
 }
 
@@ -229,12 +225,12 @@ struct label_visit {
 
 static int visit_label(STRING *name, STRING *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
     struct label_visit *to = data;
-    to->visit(to->context, bytes_of_string(name), bytes_of_string(value));
+    to->visit(to->context, nd_bytes_of_string(name), nd_bytes_of_string(value));
     return 1;
 }
 
 // The caller holds the lock of the hosts.
-static RRDHOST *find_node(netdata_health_bytes_t guid) {
+static RRDHOST *find_node(nd_agent_bytes_t guid) {
     char text[UUID_STR_LEN] = "";
     if(guid.len >= sizeof(text))
         return NULL;
@@ -243,7 +239,7 @@ static RRDHOST *find_node(netdata_health_bytes_t guid) {
     return rrdhost_find_by_guid(text);
 }
 
-void nd_health_node(netdata_health_bytes_t guid, netdata_health_node_visitor_t visit, void *context) {
+void nd_health_node(nd_agent_bytes_t guid, netdata_health_node_visitor_t visit, void *context) {
     rrd_rdlock();
     RRDHOST *host = find_node(guid);
     RRDHOST_IDENTITY identity = { 0 };
@@ -256,7 +252,7 @@ void nd_health_node(netdata_health_bytes_t guid, netdata_health_node_visitor_t v
     if(!host)
         return;
 
-    visit(context, health_bytes_of(string2str(identity.hostname)), &cloud_id.uuid);
+    visit(context, nd_bytes_of_text(string2str(identity.hostname)), &cloud_id.uuid);
     rrdhost_identity_release(&identity);
 }
 
@@ -278,10 +274,10 @@ void nd_health_chart_texts(RRDSET *chart, netdata_health_chart_texts_visitor_t v
     STRING *family = rrdset_text_dup(chart, &chart->family);
 
     visit(context, &(netdata_health_chart_texts_t){
-        .id = bytes_of_string(chart->id), // never changes
-        .name = bytes_of_string(name),
-        .context = bytes_of_string(chart_context),
-        .family = bytes_of_string(family),
+        .id = nd_bytes_of_string(chart->id), // never changes
+        .name = nd_bytes_of_string(name),
+        .context = nd_bytes_of_string(chart_context),
+        .family = nd_bytes_of_string(family),
     });
 
     string_freez(name);
@@ -289,16 +285,16 @@ void nd_health_chart_texts(RRDSET *chart, netdata_health_chart_texts_visitor_t v
     string_freez(family);
 }
 
-void nd_health_clean_label(netdata_health_bytes_t text, netdata_health_text_visitor_t visit, void *context) {
+void nd_health_clean_label(nd_agent_bytes_t text, netdata_health_text_visitor_t visit, void *context) {
     char clean[RRDLABELS_MAX_NAME_LENGTH];
     CLEAN_CHAR_P *name = strndupz((const char *)text.data, text.len);
     size_t length = rrdlabels_sanitize_name(clean, name, sizeof(clean));
-    visit(context, (netdata_health_bytes_t){ .data = (const uint8_t *)clean, .len = length });
+    visit(context, nd_bytes_of(clean, length));
 }
 
 void nd_health_chart_units(RRDSET *chart, netdata_health_text_visitor_t visit, void *context) {
     CLEAN_STRING *units = rrdset_text_dup(chart, &chart->units);
-    visit(context, bytes_of_string(units));
+    visit(context, nd_bytes_of_string(units));
 }
 
 netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
@@ -317,7 +313,7 @@ netdata_health_node_state_t nd_health_node_state(RRDHOST *host) {
     rrdhost_receiver_unlock(host);
 
     return (netdata_health_node_state_t){
-        .guid = health_bytes_of(host->machine_guid),
+        .guid = nd_bytes_of_text(host->machine_guid),
         .is_own = host == localhost,
         .is_online = rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) &&
                      !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN) &&
@@ -328,7 +324,7 @@ netdata_health_node_state_t nd_health_node_state(RRDHOST *host) {
     };
 }
 
-bool nd_health_chart(netdata_health_bytes_t guid, netdata_health_bytes_t id, netdata_health_chart_state_t *state) {
+bool nd_health_chart(nd_agent_bytes_t guid, nd_agent_bytes_t id, netdata_health_chart_state_t *state) {
     rrd_rdlock();
     RRDHOST *host = find_node(guid);
     if(host && !rrdhost_pin_try(host))
@@ -366,7 +362,7 @@ double health_read_dimension(RRDDIM *rd, netdata_health_reading_t reading) {
     return NAN;
 }
 
-bool nd_health_dimension(RRDSET *chart, netdata_health_bytes_t name, netdata_health_reading_t reading, double *value) {
+bool nd_health_dimension(RRDSET *chart, nd_agent_bytes_t name, netdata_health_reading_t reading, double *value) {
     STRING *wanted = health_string_of(name);
     bool found = false;
 
@@ -385,14 +381,14 @@ bool nd_health_dimension(RRDSET *chart, netdata_health_bytes_t name, netdata_hea
     return found;
 }
 
-bool nd_health_chart_variable(RRDSET *chart, netdata_health_bytes_t name, double *value) {
+bool nd_health_chart_variable(RRDSET *chart, nd_agent_bytes_t name, double *value) {
     STRING *variable = health_string_of(name);
     bool found = rrdvar_get_custom_chart_variable_value(chart, variable, value);
     string_freez(variable);
     return found;
 }
 
-bool nd_health_host_variable(RRDHOST *host, netdata_health_bytes_t name, double *value) {
+bool nd_health_host_variable(RRDHOST *host, nd_agent_bytes_t name, double *value) {
     STRING *variable = health_string_of(name);
     bool found = rrdvar_get_custom_host_variable_value(host, variable, value);
     string_freez(variable);
@@ -458,10 +454,10 @@ void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void
 
     RRDHOST_METADATA_IDENTITY identity = rrdhost_metadata_identity_acquire(host);
     netdata_health_sender_t sender = {
-        .registry_hostname = bytes_of_string(identity.registry_hostname),
-        .machine_guid = health_bytes_of(host->machine_guid),
-        .own_registry_hostname = health_bytes_of(rrdhost_registry_hostname(localhost)),
-        .user_directory = health_bytes_of(netdata_configured_user_config_dir),
+        .registry_hostname = nd_bytes_of_string(identity.registry_hostname),
+        .machine_guid = nd_bytes_of_text(host->machine_guid),
+        .own_registry_hostname = nd_bytes_of_text(rrdhost_registry_hostname(localhost)),
+        .user_directory = nd_bytes_of_text(netdata_configured_user_config_dir),
     };
     visit(context, &sender);
     rrdhost_metadata_identity_release(&identity);
@@ -478,7 +474,7 @@ void nd_health_play_charts_in(RRDHOST *host, const char *name, netdata_health_ch
 #ifndef NETDATA_HEALTH_TRACE
 void nd_health_play_pause(void) { }
 
-void nd_health_play_told(netdata_health_bytes_t alert __maybe_unused) { }
+void nd_health_play_told(nd_agent_bytes_t alert __maybe_unused) { }
 
 double nd_health_play_dimension(size_t chart __maybe_unused, size_t dimension __maybe_unused, netdata_health_reading_t reading __maybe_unused) {
     return NAN;
