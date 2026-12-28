@@ -28,7 +28,6 @@
 #include "netdata-promql.h"
 #endif
 
-void *health_main(void *ptr);
 
 bool health_trace_enabled = false;
 

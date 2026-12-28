@@ -168,48 +168,11 @@ pub struct Definition {
     /// `on` is the context of charts, not the id or the name of one chart.
     pub is_template: bool,
     pub on: Bytes,
-    pub host_labels: Bytes,
-    pub chart_labels: Bytes,
-    pub exec: Bytes,
-    pub recipient: Bytes,
-    pub class: Bytes,
-    pub component: Bytes,
-    pub r#type: Bytes,
-    /// The line and the file.
-    pub source: Bytes,
-    pub units: Bytes,
-    pub summary: Bytes,
-    pub info: Bytes,
-    /// Seconds between two evaluations.
-    pub every: i32,
-    /// The seconds of the query relative to `before`, 0 for no query. The next ones, up to `options`, say what it is.
-    pub after: i32,
-    pub before: i32,
-    pub dimensions: Bytes,
-    /// The names of C, such as `average`, `>=`, `min2max` and `samples`.
-    pub time_group: Bytes,
-    pub comparison: Bytes,
-    pub dimension_group: Bytes,
-    pub data_source: Bytes,
     /// What the condition of the group compares with, not a number if that is nothing, or something else.
     pub operand: f64,
-    /// The condition as it was written.
-    pub condition: Bytes,
     /// The bits of `RRDR_OPTIONS`.
     pub options: u64,
-    pub calculation: Bytes,
-    pub warning: Bytes,
-    pub critical: Bytes,
-    /// No message when the alert is clear again.
-    pub no_clear_notification: bool,
-    pub delay_up: i32,
-    pub delay_down: i32,
-    pub delay_max: i32,
     pub delay_multiplier: f32,
-    /// The rule says how often to repeat. The numbers are there without it, too: seconds, 0 for never.
-    pub has_own_repeat: bool,
-    pub repeat_warning: u32,
-    pub repeat_critical: u32,
 }
 
 /// Which alerts.

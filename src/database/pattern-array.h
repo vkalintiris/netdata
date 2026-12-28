@@ -20,8 +20,6 @@ bool pattern_array_label_match(
     char eq,
     size_t *searches);
 struct pattern_array *pattern_array_add_simple_pattern(struct pattern_array *pa, SIMPLE_PATTERN *pattern, char sep);
-struct pattern_array *
-pattern_array_add_key_simple_pattern(struct pattern_array *pa, const char *key, SIMPLE_PATTERN *pattern);
 void pattern_array_free(struct pattern_array *pa);
 
 #endif //NETDATA_PATTERN_ARRAY_H

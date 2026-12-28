@@ -36,9 +36,15 @@ if(ENABLE_DBENGINE)
     )
 endif()
 
-# The C functions that only the crate netdata-health calls. Their prototypes come from it.
-set_source_files_properties(src/health/health-rust.c PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
+# The crate netdata-health calls C functions of these files. Their prototypes come from it.
 list(APPEND HEALTH_PLUGIN_FILES src/health/health-rust.c)
+set_source_files_properties(
+    src/health/health.c
+    src/health/health-cloud.c
+    src/health/health-configuration.c
+    src/health/health_log.c
+    src/health/health-rust.c
+    PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
 
 if(ENABLE_PROMQL)
     # The C functions that the crate netdata-agent calls, and nothing else does. The crate declares them, and their

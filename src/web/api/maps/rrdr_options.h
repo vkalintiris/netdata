@@ -53,6 +53,5 @@ void web_client_api_request_data_vX_options_to_string(char *buf, size_t size, RR
 void rrdr_options_init(void);
 
 RRDR_OPTIONS rrdr_options_parse(const char *options_str);
-RRDR_OPTIONS rrdr_options_parse_one(const char *o);
 
 #endif //NETDATA_RRDR_OPTIONS_H

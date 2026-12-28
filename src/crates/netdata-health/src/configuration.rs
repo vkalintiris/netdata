@@ -5,8 +5,6 @@ use std::sync::{LazyLock, Mutex};
 
 use netdata_health_engine::configuration::{Author, Configuration, Defaults, Identified};
 use netdata_health_engine::definition::{self, Definition, Item, Need, Program};
-#[cfg(feature = "agent-tests")]
-use netdata_health_engine::expression::Expression;
 use netdata_health_engine::files::{self, Found};
 use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::Repeat;
@@ -395,58 +393,15 @@ pub(crate) fn each_rule(mut visit: impl FnMut(&c::Definition)) {
 #[cfg(feature = "agent-tests")]
 impl c::Definition {
     pub(crate) fn with<T>(from: &Identified, call: impl FnOnce(&Self) -> T) -> T {
-        let Definition {
-            rule,
-            line: _,
-            kind,
-            component,
-            class,
-            units,
-            lookup,
-            exec,
-            recipient,
-            custom_repeat,
-        } = &from.definition;
-        let [calculation, warning, critical] = [&rule.calculation, &rule.warning, &rule.critical]
-            .map(|expression| Bytes::of(expression.as_ref().map_or(b"", Expression::source)));
+        let Definition { rule, lookup, .. } = &from.definition;
         call(&Self {
             hash: from.hash,
             name: Bytes::of(&rule.name),
             is_template: rule.template,
             on: Bytes::of(&rule.on),
-            host_labels: Bytes::of(&rule.host_labels),
-            chart_labels: Bytes::of(&rule.chart_labels),
-            exec: Bytes::of(exec),
-            recipient: Bytes::of(recipient),
-            class: Bytes::of(class),
-            component: Bytes::of(component),
-            r#type: Bytes::of(kind),
-            source: Bytes::of(&from.place),
-            units: Bytes::of(units),
-            summary: Bytes::of(&rule.summary),
-            info: Bytes::of(&rule.info),
-            every: rule.every,
-            after: rule.after,
-            before: rule.before,
-            dimensions: Bytes::of(&lookup.dimensions),
-            time_group: Bytes::of(lookup.group.name().as_bytes()),
-            comparison: Bytes::of(lookup.comparison.name().as_bytes()),
-            dimension_group: Bytes::of(lookup.dimension_group.name().as_bytes()),
-            data_source: Bytes::of(lookup.source.name().as_bytes()),
             operand: lookup.operand,
-            condition: Bytes::of(&lookup.condition),
             options: lookup.options.0,
-            calculation,
-            warning,
-            critical,
-            no_clear_notification: rule.no_clear_notification,
-            delay_up: rule.delay.up,
-            delay_down: rule.delay.down,
-            delay_max: rule.delay.max,
             delay_multiplier: rule.delay.multiplier,
-            has_own_repeat: *custom_repeat,
-            repeat_warning: rule.repeat.warning,
-            repeat_critical: rule.repeat.critical,
         })
     }
 }

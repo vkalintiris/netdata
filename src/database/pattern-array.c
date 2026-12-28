@@ -78,18 +78,6 @@ bool pattern_array_label_match(
     return true;
 }
 
-struct pattern_array *pattern_array_add_key_simple_pattern(struct pattern_array *pa, const char *key, SIMPLE_PATTERN *pattern)
-{
-    if (unlikely(!pattern || !key))
-        return pa;
-
-    if (!pa)
-        pa = pattern_array_allocate();
-
-    pattern_array_add_lblkey_with_sp(pa, key, pattern);
-    return pa;
-}
-
 struct pattern_array *pattern_array_add_simple_pattern(struct pattern_array *pa, SIMPLE_PATTERN *pattern, char sep)
 {
     if (unlikely(!pattern))

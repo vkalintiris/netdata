@@ -9,7 +9,6 @@
 
 void aclk_main(void *ptr);
 void cpuidlejitter_main(void *ptr);
-void health_main(void *ptr);
 #ifdef ENABLE_PROMQL
 void alert_rules_main(void *ptr);
 #endif

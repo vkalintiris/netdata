@@ -48,15 +48,6 @@
         }                                                                                                              \
     } while (0)
 
-#define REQUIRE_DB(db)                                                                                                 \
-    ({                                                                                                                 \
-        if (unlikely(!(db))) {                                                                                         \
-            if (default_rrd_memory_mode == RRD_DB_MODE_DBENGINE)                                                       \
-                error_report("Database has not been initialized in %s", __FUNCTION__);                                 \
-        }                                                                                                              \
-        (db) != NULL;                                                                                                  \
-    })
-
 extern bool sqlite_databases_closed;
 #define REQUIRE_HEALTH_DB_OPEN()                                                                                       \
     (!__atomic_load_n(&sqlite_databases_closed, __ATOMIC_ACQUIRE))

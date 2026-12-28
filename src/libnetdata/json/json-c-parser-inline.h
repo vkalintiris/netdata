@@ -11,9 +11,6 @@
 #define JSONC_REQUIRED   (1 << 0)
 #define JSONC_STRICT     (1 << 1)
 
-// helper: convert a bool to JSONC_REQUIRED / JSONC_OPTIONAL
-#define JSONC_REQUIRE_IF(cond) ((cond) ? JSONC_REQUIRED : JSONC_OPTIONAL)
-
 static inline bool jsonc_string_has_embedded_nul(json_object *value) {
     if(!json_object_is_type(value, json_type_string))
         return false;
@@ -541,31 +538,6 @@ static inline bool jsonc_double_fits_integer_destination(double value, size_t si
         }                                                                                                       \
     } else if((flags) & JSONC_REQUIRED) {                                                                       \
         buffer_sprintf(error, "missing '%s.%s'", path, member);                                                 \
-        return false;                                                                                           \
-    }                                                                                                           \
-} while(0)
-
-#define JSONC_PARSE_SUBOBJECT_CB(jobj, path, member, dst, callback, error, flags) do { \
-    json_object *_j;                                                                                            \
-    if (json_object_object_get_ex(jobj, member, &_j)) {                                                         \
-        if (!json_object_is_type(_j, json_type_object)) {                                                       \
-            if ((flags) & (JSONC_REQUIRED | JSONC_STRICT)) {                                                    \
-                buffer_sprintf(error, "not an object '%s.%s'", path, member);                                   \
-                return false;                                                                                   \
-            }                                                                                                   \
-        }                                                                                                       \
-        else {                                                                                                  \
-            size_t _new_path_size = strlen(path) + strlen(member) + 2;                                          \
-            char *_new_path = mallocz(_new_path_size);                                                          \
-            snprintfz(_new_path, _new_path_size, "%s%s%s", path, *path?".":"", member);                        \
-            if (!callback(_j, _new_path, dst, error, flags)) {                                                  \
-                freez(_new_path);                                                                               \
-                return false;                                                                                   \
-            }                                                                                                   \
-            freez(_new_path);                                                                                   \
-        }                                                                                                       \
-    } else if((flags) & JSONC_REQUIRED) {                                                                       \
-        buffer_sprintf(error, "missing '%s.%s' object", path, member);                                          \
         return false;                                                                                           \
     }                                                                                                           \
 } while(0)

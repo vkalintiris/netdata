@@ -58,23 +58,6 @@ static struct {
     , {NULL                , 0    , 0}
 };
 
-RRDR_OPTIONS rrdr_options_parse_one(const char *o) {
-    RRDR_OPTIONS ret = 0;
-
-    if(!o || !*o) return ret;
-
-    uint32_t hash = simple_hash(o);
-    int i;
-    for(i = 0; rrdr_options[i].name ; i++) {
-        if (unlikely(hash == rrdr_options[i].hash && !strcmp(o, rrdr_options[i].name))) {
-            ret |= rrdr_options[i].value;
-            break;
-        }
-    }
-
-    return ret;
-}
-
 static inline bool rrdr_options_is_separator(char c) {
     return c == ',' || c == ' ' || c == '|';
 }

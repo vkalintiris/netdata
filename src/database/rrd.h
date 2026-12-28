@@ -85,10 +85,6 @@ STRING *rrd_string_strdupz(const char *s);
 #include "rrd-database-mode.h"
 long align_entries_to_pagesize(RRD_DB_MODE mode, long entries);
 
-static inline uint32_t get_uint32_id() {
-    return now_realtime_sec() & UINT32_MAX;
-}
-
 // --------------------------------------------------------------------------------------------------------------------
 
 #include "storage-engine.h"

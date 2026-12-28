@@ -114,36 +114,6 @@ char *read_by_filename(const char *filename, long *file_size)
     return contents;
 }
 
-char *find_and_replace(const char *src, const char *find, const char *replace, const char *where)
-{
-    size_t size = strlen(src) + 1;
-    size_t find_len = strlen(find);
-    size_t repl_len = strlen(replace);
-    char *value, *dst;
-
-    if (likely(where))
-        size += (repl_len - find_len);
-
-    value = mallocz(size);
-    dst = value;
-
-    if (likely(where)) {
-        size_t count = where - src;
-
-        memmove(dst, src, count);
-        src += count;
-        dst += count;
-
-        memmove(dst, replace, repl_len);
-        src += find_len;
-        dst += repl_len;
-    }
-
-    strcpy(dst, src);
-
-    return value;
-}
-
 static inline bool run_command_validate_max_line_length(const char *command, int max_line_length) {
     if (likely(max_line_length > 0))
         return true;

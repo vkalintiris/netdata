@@ -40,7 +40,6 @@ char *fgets_trim_len(char *buf, size_t buf_size, FILE *fp, size_t *len);
 int verify_netdata_host_prefix(bool log_msg);
 
 char *read_by_filename(const char *filename, long *file_size);
-char *find_and_replace(const char *src, const char *find, const char *replace, const char *where);
 
 #define BITS_IN_A_KILOBIT     1000
 #define KILOBITS_IN_A_MEGABIT 1000

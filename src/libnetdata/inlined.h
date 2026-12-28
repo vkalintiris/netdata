@@ -854,17 +854,6 @@ static bool strendswith(const char *string, const char *suffix) {
     return strcmp(string + string_len - suffix_len, suffix) == 0;
 }
 
-ALWAYS_INLINE
-static bool strendswith_lengths(const char *string, size_t string_len, const char *suffix, size_t suffix_len) {
-    if (string == NULL || suffix == NULL)
-        return false;
-
-    if (suffix_len > string_len)
-        return false;
-
-    return strcmp(string + string_len - suffix_len, suffix) == 0;
-}
-
 // compare a secret (api key, token) without leaking how many leading bytes match
 ALWAYS_INLINE
 static bool streq_constant_time(const char *a, const char *b) {

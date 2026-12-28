@@ -12,6 +12,8 @@ void health_plugin_destroy(void);
 
 void health_plugin_reload(void);
 
+void health_main(void *ptr);
+
 const char *health_user_config_dir(void);
 const char *health_stock_config_dir(void);
 

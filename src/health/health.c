@@ -219,7 +219,7 @@ void nd_health_round(netdata_health_host_visitor_t visit, void *context) {
         if(unlikely(!service_running(SERVICE_HEALTH)))
             break;
 
-        // for the whole pass, which waits for notifications with no alert dictionary lock held
+        // for the whole pass, which waits for notifications with no lock held
         if(unlikely(!pin_host(host_dfe.name, host)))
             continue;
 
@@ -292,7 +292,7 @@ static void health_main_cleanup(void *pptr) {
     nd_log(NDLS_DAEMON, NDLP_DEBUG, "Health thread ended.");
 }
 
-void *health_main(void *ptr) {
+void health_main(void *ptr) {
     worker_register("HEALTH");
     worker_register_job_name(NETDATA_HEALTH_JOB_HOSTS, "rrd lock");
     worker_register_job_name(NETDATA_HEALTH_JOB_HOST, "host lock");
@@ -306,5 +306,4 @@ void *health_main(void *ptr) {
     CLEANUP_FUNCTION_REGISTER(health_main_cleanup) cleanup_ptr = ptr;
     is_health_thread = true;
     netdata_health_run();
-    return NULL;
 }
