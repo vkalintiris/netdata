@@ -14,7 +14,7 @@ use crate::log::not_of_alerts_d;
 use crate::others::{self, Which};
 use crate::sql::{Prepared, Row, Statement, Value};
 
-/// The transitions of `health.d`.
+/// The transitions of `health.d`, also those of rules that are not known any more.
 macro_rules! transitions {
     ($condition:literal) => {
         concat!(
@@ -22,8 +22,8 @@ macro_rules! transitions {
              h.chart_context, d.when_key, d.duration, d.non_clear_duration, d.flags, d.delay_up_to_timestamp, d.info, \
              d.exec_code, d.new_status, d.old_status, d.delay, d.new_value, d.old_value, d.transition_id, d.global_id, \
              ah.class, ah.type, ah.component, d.exec_run_timestamp, d.summary \
-             FROM health_log h, health_log_detail d, alert_hash ah \
-             WHERE h.config_hash_id = ah.hash_id AND h.health_log_id = d.health_log_id",
+             FROM health_log h, health_log_detail d LEFT JOIN alert_hash ah ON ah.hash_id = h.config_hash_id \
+             WHERE h.health_log_id = d.health_log_id",
             not_of_alerts_d!("h"),
             $condition
         )
@@ -123,21 +123,17 @@ pub(crate) fn history<'a>(
 }
 
 fn every_transition(which: &Which, mut visit: impl FnMut(&Transition<'_>)) {
-    let (mut nodes, mut definitions, mut transitions) = (0, 0, 0);
+    let (mut nodes, mut transitions) = (0, 0);
     let visit = |row: &Row<'_>| {
         let Some(node) = row.uuid(0) else {
             nodes += 1;
-            return;
-        };
-        let Some(definition) = row.uuid(2) else {
-            definitions += 1;
             return;
         };
         let Some(uuid) = row.uuid(22) else {
             transitions += 1;
             return;
         };
-        visit(&transition_of(row, node, definition, uuid));
+        visit(&transition_of(row, node, uuid));
     };
     match which {
         Which::Of {
@@ -157,21 +153,15 @@ fn every_transition(which: &Which, mut visit: impl FnMut(&Transition<'_>)) {
         }
         Which::One(id) => ONE.run(&[Value::uuid(id)], visit),
     };
-    if nodes + definitions + transitions > 0 {
+    if nodes + transitions > 0 {
         let text = format!(
-            "HEALTH: Ignored invalid alert transition rows (host_id={nodes}, config_hash_id={definitions}, \
-             transition_id={transitions})."
+            "HEALTH: Ignored invalid alert transition rows (host_id={nodes}, transition_id={transitions})."
         );
         entry::log(Severity::Error, &[text.as_bytes()]);
     }
 }
 
-fn transition_of<'a>(
-    row: &'a Row<'_>,
-    node: [u8; 16],
-    definition: [u8; 16],
-    uuid: [u8; 16],
-) -> Transition<'a> {
+fn transition_of<'a>(row: &'a Row<'_>, node: [u8; 16], uuid: [u8; 16]) -> Transition<'a> {
     let text = |column| row.text(column).into();
     let number = |column| row.number(column) as i32;
     // no null in the answer: the dashboard shows it as 0
@@ -183,7 +173,7 @@ fn transition_of<'a>(
         id: row.number(23) as u64,
         uuid,
         node,
-        definition,
+        definition: row.uuid(2).unwrap_or_default(),
         alert: row.number(1),
         name: text(3),
         chart: text(4),

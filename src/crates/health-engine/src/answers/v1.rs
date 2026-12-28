@@ -219,7 +219,7 @@ pub struct Entry<'a> {
     pub alert: i64,
     /// Counts the events of the alert.
     pub event: i64,
-    pub hash: [u8; 16],
+    pub hash: Option<[u8; 16]>,
     pub transition: Option<[u8; 16]>,
     pub name: &'a [u8],
     pub chart: &'a [u8],
@@ -293,10 +293,14 @@ impl<'a> Log<'a> {
         json.integer("unique_id", entry.number);
         json.integer("alarm_id", entry.alert);
         json.integer("alarm_event_id", entry.event);
-        json.uuid("config_hash_id", entry.hash);
-        match entry.transition {
-            Some(id) => json.uuid("transition_id", id),
-            None => json.text("transition_id", ""),
+        for (name, id) in [
+            ("config_hash_id", entry.hash),
+            ("transition_id", entry.transition),
+        ] {
+            match id {
+                Some(id) => json.uuid(name, id),
+                None => json.text(name, ""),
+            }
         }
         json.text("name", entry.name);
         json.text("chart", entry.chart);

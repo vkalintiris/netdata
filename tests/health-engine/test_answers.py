@@ -720,6 +720,26 @@ def test_no_value(pytestconfig, tmp_path):
     assert [(old, new) for _, old, _, new in found[1]] == [("none", 0), (-1.5, "none")]
 
 
+def test_rule_is_gone(pytestconfig, tmp_path):
+    """The transitions of an alert are shown also when the database does not have its rule any more, or never had an id of it."""
+    gone = sql(f"DELETE FROM alert_hash WHERE hash_id = {in_sql(bytes_of(0xc1))}")
+    steps = [chart(), values(3, a=100), SAVE, made_definition(0xc0), made_definition(0xc1), *made(1, 1), *made(2, 2, config_hash_id=bytes_of(0xc1)),
+             *made(3, 3, config_hash_id=None), gone, history(OF_MADE), history(f"{OF_MADE}&f_class=unknown&options=config"),
+             history(f"transition={id_of(2)}"), log("chart=test.made")]
+    every, unknown, one, entries = said(pytestconfig, tmp_path, steps, [ONE])
+    without = (None, None, None)
+    ids = [None, id_of(0xc1), id_of(0xc0)]
+    assert [(one["config_hash_id"], one["classification"], one["type"], one["component"]) for one in every["transitions"]] == \
+        [(None, *without), (id_of(0xc1), *without), (id_of(0xc0), "Errors", "System", "Disk")]
+    assert {(option["id"], option["count"]) for facet in every["facets"] if facet["id"] == "f_class" for option in facet["options"]} == \
+        {("unknown", 2), ("Errors", 1)}
+    assert [one["config_hash_id"] for one in unknown["transitions"]] == ids[:2]
+    assert unknown["configurations"] == []
+    assert [one["config_hash_id"] for one in one["transitions"]] == ids[1:2]
+    assert [(one["config_hash_id"], one["class"], one["source"]) for one in entries] == \
+        [("", "Unknown", "Unknown"), (id_of(0xc1), "Unknown", "Unknown"), (id_of(0xc0), "Errors", "line=1,file=made.conf")]
+
+
 # ----------------------------------------------------------------------------
 # random
 

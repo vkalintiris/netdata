@@ -89,7 +89,7 @@ pub(crate) fn count_alarms(alerts: &Alerts, status: i32, contexts: &[u8]) -> usi
     alerts.len()
 }
 
-/// The entries of a node from the database, the newest first.
+/// The entries of a node from the database, the newest first, also those of rules that are not known any more.
 macro_rules! entries {
     ($condition:literal) => {
         concat!(
@@ -98,7 +98,7 @@ macro_rules! entries {
              hld.delay_up_to_timestamp, hl.name, hl.chart, hl.exec, hl.recipient, ah.source, \
              hl.units, hld.info, hld.exec_code, hld.new_status, hld.old_status, hld.delay, hld.new_value, hld.old_value, \
              hld.last_repeat, ah.class, ah.component, ah.type, hl.chart_context, hld.transition_id, hld.summary \
-             FROM health_log hl, alert_hash ah, health_log_detail hld WHERE hl.config_hash_id = ah.hash_id AND \
+             FROM health_log hl, health_log_detail hld LEFT JOIN alert_hash ah ON ah.hash_id = hl.config_hash_id WHERE \
              hl.health_log_id = hld.health_log_id AND hl.host_id = @host_id AND hld.unique_id > @after ",
             not_of_alerts_d!("hl"),
             $condition,
@@ -164,8 +164,6 @@ fn entry_of<'a>(row: &'a Row<'_>) -> Result<Entry<'a>, &'static str> {
             Value { number, text }
         })
     };
-    let hash = row.uuid(3);
-    let hash = hash.ok_or("invalid config hash id while exporting health log")?;
     let transition = row.uuid(30);
     if transition.is_none() && !row.is_null(30) {
         return Err("invalid transition id while exporting health log");
@@ -174,7 +172,7 @@ fn entry_of<'a>(row: &'a Row<'_>) -> Result<Entry<'a>, &'static str> {
         number: row.number(0),
         alert: row.number(1),
         event: row.number(2),
-        hash,
+        hash: row.uuid(3),
         transition,
         name: row.text(12),
         chart: row.text(13),

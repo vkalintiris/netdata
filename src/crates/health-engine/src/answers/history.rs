@@ -20,7 +20,7 @@ pub struct Transition<'a> {
     pub id: u64,
     pub uuid: [u8; 16],
     pub node: [u8; 16],
-    /// The id of the rule as it was then.
+    /// The id of the rule as it was then. Zeros if it is not known.
     pub definition: [u8; 16],
     /// The number of the alert.
     pub alert: i64,
