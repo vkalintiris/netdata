@@ -94,6 +94,15 @@ pub(crate) enum Command<'a> {
     ToFile(&'a str),
 }
 
+impl Command<'_> {
+    pub(crate) fn is_change(&self) -> bool {
+        match self {
+            Self::Change { .. } | Self::Remove | Self::Enable | Self::Disable => true,
+            Self::Schema | Self::Get | Self::State | Self::ToFile(_) => false,
+        }
+    }
+}
+
 /// As HTTP statuses. The dynamic configuration has some of its own.
 pub(crate) const DONE: u16 = 200;
 const DONE_BUT_OFF: u16 = 298;

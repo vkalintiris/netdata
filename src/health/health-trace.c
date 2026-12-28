@@ -1737,7 +1737,7 @@ static void push_again_and_again(void *data __maybe_unused) {
 #ifdef ENABLE_PROMQL
 static void evaluate_again_and_again(void *data __maybe_unused) {
     while(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE)) {
-        alert_rules_tick();
+        netdata_alerts_tick();
         sleep_usec(USEC_PER_MS);
     }
 }
@@ -2376,7 +2376,7 @@ static void play_second(void) {
 #ifdef ENABLE_PROMQL
     ask_promql();
     if(!trace.has_threads)
-        alert_rules_tick();
+        netdata_alerts_tick();
 #endif
     push_to_cloud();
 
@@ -2556,7 +2556,7 @@ int health_trace_run(void) {
     trace.has_metasync = metasync != NULL;
     trace.decides_scans = metasync && strcmp(metasync, "steps") == 0;
     bool restart = member_int(trace.start, "restart", 0);
-    bool pause = member_int(trace.start, "pause", 0);
+    bool pause __maybe_unused = member_int(trace.start, "pause", 0);
     trace.has_same_numbers = member_int(trace.start, "same_numbers", 0);
     json_object_put(trace.start);
 
@@ -2593,13 +2593,17 @@ int health_trace_run(void) {
     fprintf(stderr, "alert engine: rust\n");
     write_settings(restart);
     write_rules();
+#ifdef ENABLE_PROMQL
     alert_rules_load(NULL);
     if(pause)
-        alert_rules_pause();
+        netdata_alerts_pause();
+#endif
 
     health_main(NULL);
     run_threads(false);
-    alert_rules_stop();
+#ifdef ENABLE_PROMQL
+    netdata_alerts_stop();
+#endif
     nd_thread_join(trace.stop);
     if(trace.has_metasync)
         metadata_sync_shutdown();

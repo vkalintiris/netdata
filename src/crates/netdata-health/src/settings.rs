@@ -61,7 +61,7 @@ pub(crate) unsafe fn set(read: &Settings) {
     });
 }
 
-pub(crate) fn get() -> &'static Settings {
+pub fn get() -> &'static Settings {
     static UNREAD: Settings = DEFAULTS;
     READ.get().unwrap_or(&UNREAD)
 }
@@ -90,7 +90,7 @@ pub(crate) fn script() -> &'static [u8] {
     text_in(|settings| settings.script)
 }
 
-pub(crate) fn recipient() -> &'static [u8] {
+pub fn recipient() -> &'static [u8] {
     text_in(|settings| settings.recipient)
 }
 

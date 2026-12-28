@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! When the rules run. Their thread looks each second. The files can be loaded meanwhile, and the thread HEALTH can see first that
+//! the computer slept.
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicI64, AtomicU64, Ordering::SeqCst},
+};
+
+/// The computer slept when its clock went on by so much more than its uptime.
+const SLEPT_US: u64 = 10_000_000;
+/// In place of the time of the next run.
+const RUNS_NOW: i64 = -1;
+
+/// In microseconds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Clocks {
+    pub(crate) time_of_day: u64,
+    /// Never goes back, and stands still while the computer sleeps.
+    pub(crate) uptime: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Look {
+    /// No rule may run now.
+    Wait,
+    /// The rules that are due run.
+    Go,
+    /// The same, and they could not run for some time before.
+    GoAgain,
+}
+
+pub(crate) struct Schedule {
+    /// In milliseconds. Who loads files sets it to 0, and `RUNS_NOW` is there during a run, so that this is seen after it.
+    next_ms: AtomicI64,
+    /// A time of `Clocks::uptime`. 0: there is no pause.
+    paused_until: AtomicU64,
+    seen: Mutex<Option<Clocks>>,
+}
+
+impl Schedule {
+    pub(crate) const fn new() -> Self {
+        Self {
+            next_ms: AtomicI64::new(0),
+            paused_until: AtomicU64::new(0),
+            seen: Mutex::new(None),
+        }
+    }
+
+    /// There is something new, so all rules are looked at.
+    pub(crate) fn run_soon(&self) {
+        self.next_ms.store(0, SeqCst);
+    }
+
+    /// For some time there is no run, and it does not count.
+    pub(crate) fn pause(&self, uptime: u64, seconds: i32) {
+        let length = i64::from(seconds) * 1_000_000;
+        let until = uptime.wrapping_add_signed(length);
+        self.paused_until.store(until, SeqCst);
+    }
+
+    /// `pause`: how many seconds follow a sleep of the computer.
+    pub(crate) fn look(&self, now: Clocks, are_all_disabled: bool, pause: i32) -> Look {
+        let seen = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(now);
+        if let Some(seen) = seen {
+            let awake = now.uptime.saturating_sub(seen.uptime);
+            match now.time_of_day.checked_sub(seen.time_of_day) {
+                // it went back, and the time of the next run may be far away
+                None => self.run_soon(),
+                // the nodes come back first, also when no pause is wanted: not in this second
+                Some(passed) if passed > awake + SLEPT_US => self.pause(now.uptime + 1, pause),
+                Some(_) => {}
+            }
+        }
+
+        let until = self.paused_until.load(SeqCst);
+        let change = |new| {
+            let changed = self
+                .paused_until
+                .compare_exchange(until, new, SeqCst, SeqCst);
+            changed.is_ok()
+        };
+        if are_all_disabled {
+            // the time until they are allowed again does not count
+            if until < now.uptime {
+                change(now.uptime);
+            }
+            return Look::Wait;
+        }
+        match until {
+            0 => Look::Go,
+            // or there is another pause since then
+            _ if now.uptime < until || !change(0) => Look::Wait,
+            _ => Look::GoAgain,
+        }
+    }
+
+    pub(crate) fn is_due(&self, now_ms: i64) -> bool {
+        now_ms >= self.next_ms.load(SeqCst)
+    }
+
+    /// A run begins, unless there is a pause since the look. When HEALTH is the first to see that the computer slept, it pauses the
+    /// rules and then its nodes. So who has read before this that nodes are away does not use it.
+    pub(crate) fn begin(&self) -> bool {
+        let goes = self.paused_until.load(SeqCst) == 0;
+        if goes {
+            self.next_ms.store(RUNS_NOW, SeqCst);
+        }
+        goes
+    }
+
+    /// The run ended, and the next one is at this time, unless files were loaded meanwhile.
+    pub(crate) fn end(&self, next_ms: i64) {
+        let _ = self
+            .next_ms
+            .compare_exchange(RUNS_NOW, next_ms, SeqCst, SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: u64 = 1_000_000;
+
+    fn at(time_of_day: u64, uptime: u64) -> Clocks {
+        Clocks {
+            time_of_day: time_of_day * SECOND,
+            uptime: uptime * SECOND,
+        }
+    }
+
+    fn look(schedule: &Schedule, time_of_day: u64, uptime: u64) -> Look {
+        schedule.look(at(time_of_day, uptime), false, 60)
+    }
+
+    #[test]
+    fn a_run_comes_at_its_time_or_after_new_files() {
+        let schedule = Schedule::new();
+        assert_eq!(look(&schedule, 1000, 10), Look::Go);
+        assert!(schedule.is_due(1));
+        assert!(schedule.begin());
+        schedule.end(5000);
+        assert!(!schedule.is_due(4999) && schedule.is_due(5000));
+        schedule.run_soon();
+        assert!(schedule.is_due(1));
+
+        assert!(schedule.begin());
+        schedule.run_soon();
+        schedule.end(5000);
+        assert!(schedule.is_due(1), "files that were loaded during a run");
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_does_not_wait_for_the_old_time() {
+        let schedule = Schedule::new();
+        assert_eq!(look(&schedule, 1000, 10), Look::Go);
+        assert!(schedule.begin());
+        schedule.end(1_060_000);
+        assert_eq!(look(&schedule, 1001, 11), Look::Go);
+        assert!(!schedule.is_due(1_001_000));
+        assert_eq!(look(&schedule, 500, 12), Look::Go);
+        assert!(schedule.is_due(500_000));
+    }
+
+    #[test]
+    fn a_sleep_pauses() {
+        let schedule = Schedule::new();
+        assert_eq!(look(&schedule, 1000, 10), Look::Go);
+        assert_eq!(look(&schedule, 1011, 11), Look::Go, "ten seconds are none");
+        assert_eq!(look(&schedule, 1023, 12), Look::Wait);
+        assert!(!schedule.begin());
+        assert_eq!(look(&schedule, 1083, 72), Look::Wait);
+        assert_eq!(look(&schedule, 1084, 73), Look::GoAgain);
+        assert_eq!(look(&schedule, 1085, 74), Look::Go);
+        assert!(schedule.begin());
+    }
+
+    #[test]
+    fn a_sleep_without_a_pause_lets_one_look_wait() {
+        let schedule = Schedule::new();
+        assert_eq!(look(&schedule, 1000, 10), Look::Go);
+        assert_eq!(schedule.look(at(2000, 11), false, 0), Look::Wait);
+        assert_eq!(schedule.look(at(2001, 12), false, 0), Look::GoAgain);
+    }
+
+    #[test]
+    fn the_time_with_all_alerts_off_does_not_count() {
+        let schedule = Schedule::new();
+        assert_eq!(look(&schedule, 1000, 10), Look::Go);
+        assert_eq!(schedule.look(at(1001, 11), true, 60), Look::Wait);
+        assert_eq!(schedule.look(at(1002, 12), true, 60), Look::Wait);
+        assert_eq!(look(&schedule, 1003, 13), Look::GoAgain);
+
+        // a pause that is longer goes on
+        schedule.pause(20 * SECOND, 60);
+        assert_eq!(schedule.look(at(1011, 21), true, 60), Look::Wait);
+        assert_eq!(look(&schedule, 1012, 22), Look::Wait);
+        assert_eq!(look(&schedule, 1070, 80), Look::GoAgain);
+    }
+
+    #[test]
+    fn a_pause_can_come_between_the_look_and_the_run() {
+        let schedule = Schedule::new();
+        assert_eq!(look(&schedule, 1000, 10), Look::Go);
+        schedule.pause(10 * SECOND, 60);
+        assert!(!schedule.begin());
+        assert!(schedule.is_due(1));
+    }
+}

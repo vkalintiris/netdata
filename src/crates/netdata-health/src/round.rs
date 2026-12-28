@@ -5,11 +5,12 @@ use std::ffi::c_void;
 use std::thread;
 
 use crate::cloud;
-use crate::entry::{Host, Pinned, clock, log};
+use crate::entry::{Host, Pinned, clock, clocks, log};
 use crate::interface::{self as c, Job};
 use crate::life::{self, Changes};
 use crate::messages;
 use crate::node::name_of;
+use crate::others;
 use crate::{settings, silencers};
 
 /// The health thread runs this until the Agent ends.
@@ -34,6 +35,9 @@ pub(crate) fn run() {
             has_slept: clocks.have_slept(),
         };
         if round.has_slept {
+            if let Some(others) = others::get() {
+                others.pause();
+            }
             // SAFETY: the same.
             unsafe { c::nd_health_after_sleep() };
         }
@@ -42,7 +46,7 @@ pub(crate) fn run() {
         unsafe {
             c::nd_health_trace_pass(now, round.has_slept);
         }
-        if !is_silence_logged && silencers::in_use().disable_all() {
+        if !is_silence_logged && silencers::are_all_disabled() {
             is_silence_logged = true;
             let text = b"Skipping health checks, because all alarms are disabled via API command.";
             log(c::Severity::Debug, &[text]);
@@ -102,15 +106,13 @@ fn sleep_until(time: i64) {
 /// The clocks at the last look, to see that the computer has slept.
 #[derive(Default)]
 struct Clocks {
-    /// In microseconds: the time of day, and one that stands still while the computer sleeps.
     seen: Option<(u64, u64)>,
 }
 
 impl Clocks {
     /// The time of day went on more than twice as far as the other clock.
     fn have_slept(&mut self) -> bool {
-        // SAFETY: they have no conditions.
-        let now = unsafe { (c::nd_health_clock_us(), c::nd_health_monotonic_us()) };
+        let now = clocks();
         let Some(seen) = self.seen.replace(now) else {
             return false;
         };
@@ -334,7 +336,7 @@ unsafe fn each_chart(host: *mut c::RRDHOST, mut visit: ChartVisit<'_>) {
 }
 
 /// Visits all hosts, also those that are away. Each is kept during its call.
-pub(crate) fn each_node(mut visit: &mut dyn FnMut(Pinned<'_>)) {
+pub fn each_node(mut visit: &mut dyn FnMut(Pinned<'_>)) {
     unsafe extern "C" fn call(
         context: *mut c_void,
         host: *mut c::RRDHOST,

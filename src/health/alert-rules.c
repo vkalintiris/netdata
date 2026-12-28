@@ -9,7 +9,6 @@
 #include "health-trace.h"
 #include "netdata-alerts.h"
 #include "netdata-health-engine.h"
-#include "database/sqlite/sqlite_aclk.h"
 #include "database/sqlite/sqlite_functions.h"
 #include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
@@ -17,45 +16,23 @@
 
 #define WORKER_ALERT_RULES_RUN 0
 
-// A computer slept when its clock went on by so much more than its uptime.
-#define SLEPT_UT (10 * USEC_PER_SEC)
-
-// In milliseconds. Another thread that loads the files sets it to 0. RUNS_NOW during a run, so that this is seen after it.
-static int64_t next_run_ms = 0;
-#define RUNS_NOW (-1)
-
-// Of the monotonic clock, because the other one can go back. 0: the rules run. The thread HEALTH sets it too.
-static usec_t paused_until_ut = 0;
-
 // free with freez()
 static char *text_of(netdata_health_bytes_t text) {
     return text.len ? strndupz((const char *)text.data, text.len) : strdupz("");
 }
 
-// ----------------------------------------------------------------------------
-// what Rust asks
+bool nd_alerts_query(bool is_run, netdata_alerts_work_t work, void *context) {
+    PROMQL_OPERATION operation;
+    if(!promql_operation_begin(&operation, -1))
+        return false;
 
-// NULL when there is no such node, else release it with rrdhost_pin_release()
-static RRDHOST *pin_node(netdata_health_bytes_t guid) {
-    char text[UUID_STR_LEN] = "";
-    if(guid.len >= sizeof(text))
-        return NULL;
-    memcpy(text, guid.data, guid.len);
-
-    rrd_rdlock();
-    RRDHOST *host = rrdhost_find_by_guid(text);
-    if(host && !rrdhost_pin_try(host))
-        host = NULL;
-    rrd_rdunlock();
-    return host;
-}
-
-// A copy to be freed: a child that connects again can change its name meanwhile.
-static char *hostname_of(RRDHOST *host) {
-    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
-    char *hostname = strdupz(string2str(identity.hostname));
-    rrdhost_identity_release(&identity);
-    return hostname;
+    if(is_run)
+        worker_is_busy(WORKER_ALERT_RULES_RUN);
+    work(context, &operation.stop);
+    promql_operation_end(&operation);
+    if(is_run)
+        worker_is_idle();
+    return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -144,67 +121,6 @@ netdata_health_sql_end_t nd_alerts_db_open(const char *filename, bool is_reader,
 }
 
 // ----------------------------------------------------------------------------
-// runs
-
-struct nodes {
-    size_t used, size;
-    netdata_alerts_node_t *node;
-};
-
-static void add_node(struct nodes *nodes, RRDHOST *host, time_t now) {
-    rrdhost_receiver_lock(host);
-    time_t connected = host->stream.rcv.status.last_connected;
-    rrdhost_receiver_unlock(host);
-
-    bool online = rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) &&
-                  !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN) &&
-                  rrdhost_ingestion_status(host) == RRDHOST_INGEST_STATUS_ONLINE;
-
-    if(nodes->used == nodes->size) {
-        nodes->size = nodes->size ? nodes->size * 2 : 16;
-        nodes->node = reallocz(nodes->node, nodes->size * sizeof(*nodes->node));
-    }
-    nodes->node[nodes->used++] = (netdata_alerts_node_t){
-        .guid = health_bytes_of(strdupz(host->machine_guid)),
-        .name = health_bytes_of(hostname_of(host)),
-        .has_health = health_is_on(host),
-        .runs = online && health_is_on(host) && netdata_health_postponed_until(host->health_engine) <= now &&
-                __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,
-        .is_online = online,
-        .online_since_ms = (int64_t)(rrdhost_is_local(host) ? netdata_start_time : connected) * MSEC_PER_SEC,
-        .is_in_cloud = !UUIDiszero(host->node_id) && __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE),
-    };
-}
-
-static struct nodes read_nodes(time_t now) {
-    struct nodes nodes = { 0 };
-    add_node(&nodes, localhost, now);
-
-    RRDHOST *host;
-    dfe_start_reentrant(rrdhost_root_index, host) {
-        if(host == localhost)
-            continue;
-
-        // as in nd_health_round(): the index does not keep the memory of a host
-        RRDHOST *pinned = pin_node(health_bytes_of(host_dfe.name));
-        if(!pinned)
-            continue;
-        add_node(&nodes, pinned, now);
-        rrdhost_pin_release(pinned);
-    }
-    dfe_done(host);
-    return nodes;
-}
-
-static void free_nodes(struct nodes *nodes) {
-    for(size_t i = 0; i < nodes->used; i++) {
-        freez((void *)nodes->node[i].guid.data);
-        freez((void *)nodes->node[i].name.data);
-    }
-    freez(nodes->node);
-}
-
-// ----------------------------------------------------------------------------
 // dynamic configuration
 
 #define DYNCFG_ALERT_RULES "health:alert:rule"
@@ -215,21 +131,6 @@ static char *dyncfg_id_of(const char *alert) {
     char *id = mallocz(size);
     snprintfz(id, size, DYNCFG_ALERT_RULES ":%s", alert);
     return id;
-}
-
-// what a change would have done
-static uint16_t try_change(netdata_health_bytes_t id, netdata_health_bytes_t json, BUFFER *answer) {
-    PROMQL_OPERATION operation;
-    if(!promql_operation_begin(&operation, -1))
-        return HTTP_RESP_SERVICE_UNAVAILABLE;
-
-    usec_t now_ut = now_realtime_usec();
-    struct nodes nodes = read_nodes((time_t)(now_ut / USEC_PER_SEC));
-    uint16_t status = netdata_alerts_try(id, json, (int64_t)(now_ut / USEC_PER_MS), nodes.node, nodes.used,
-                                         &operation.stop, promql_settings(), health_write_text, answer);
-    free_nodes(&nodes);
-    promql_operation_end(&operation);
-    return status;
 }
 
 static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, const char *add_name,
@@ -307,12 +208,9 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
     }
 
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
-    int status = cmd == DYNCFG_CMD_TEST ? try_change(name, json, answer)
+    int status = cmd == DYNCFG_CMD_TEST ? netdata_alerts_try(name, json, health_write_text, answer)
                                         : netdata_alerts_configure(command, name, json, health_write_text, answer);
     if(is_change || !DYNCFG_RESP_SUCCESS(status)) {
-        // the next run takes it into use
-        if(cmd != DYNCFG_CMD_TEST && DYNCFG_RESP_SUCCESS(status))
-            __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
         if(cmd == DYNCFG_CMD_ADD && DYNCFG_RESP_SUCCESS(status)) {
             list_alert(alert, source, DYNCFG_SOURCE_TYPE_DYNCFG);
             // DynCfg has switched it off meanwhile, when the user wants that for this one or for all
@@ -382,86 +280,13 @@ void alert_rules_load(BUFFER *problems) {
     char user[FILENAME_MAX + 1], stock[FILENAME_MAX + 1];
     snprintfz(user, FILENAME_MAX, "%s/alerts.d", netdata_configured_user_config_dir);
     snprintfz(stock, FILENAME_MAX, "%s/alerts.d", netdata_configured_stock_config_dir);
-    const netdata_health_settings_t *settings = netdata_health_settings();
     netdata_alerts_options_t options = {
         .user = health_bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
+        .stock = health_bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock alerts config", stock)),
         .cache = health_bytes_of(netdata_configured_cache_dir),
-        .retention_ms = (int64_t)settings->log_retention * MSEC_PER_SEC,
-        // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
-        .first_number = NETDATA_HEALTH_FIRST_OF_ALERTS_D | (os_random32() >> 2),
-        .default_recipient = health_bytes_of(health_setting(settings->recipient)),
     };
-    const char *stock_directory =
-        inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock alerts config", stock);
-    if(settings->is_stock_used)
-        options.stock = health_bytes_of(stock_directory);
 
     netdata_alerts_load(&options, promql_settings(), problems ? health_write_text : forget_text, problems);
-    __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
-}
-
-void alert_rules_pause(void) {
-    usec_t until_ut = now_monotonic_usec() + netdata_health_settings()->pause_after_sleep * USEC_PER_SEC;
-    __atomic_store_n(&paused_until_ut, until_ut, __ATOMIC_SEQ_CST);
-}
-
-void alert_rules_tick(void) {
-    static usec_t last_ut = 0, last_monotonic_ut = 0;
-
-    usec_t now_ut = now_realtime_usec(), monotonic_ut = now_monotonic_usec();
-    if(now_ut < last_ut)
-        __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
-    else if(last_ut && now_ut - last_ut > monotonic_ut - last_monotonic_ut + SLEPT_UT)
-        alert_rules_pause();
-    last_ut = now_ut;
-    last_monotonic_ut = monotonic_ut;
-
-    usec_t until_ut = __atomic_load_n(&paused_until_ut, __ATOMIC_SEQ_CST);
-    if(netdata_health_is_all_disabled()) {
-        // the time until they are allowed again does not count
-        if(until_ut < monotonic_ut)
-            __atomic_compare_exchange_n(
-                &paused_until_ut, &until_ut, monotonic_ut, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-        return;
-    }
-    if(monotonic_ut < until_ut)
-        return;
-
-    int64_t now_ms = (int64_t)(now_ut / USEC_PER_MS);
-    if(until_ut) {
-        if(!__atomic_compare_exchange_n(&paused_until_ut, &until_ut, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-            return;
-        netdata_alerts_after_outage(now_ms);
-    }
-
-    if(now_ms < __atomic_load_n(&next_run_ms, __ATOMIC_ACQUIRE))
-        return;
-
-    PROMQL_OPERATION operation;
-    if(!promql_operation_begin(&operation, -1))
-        return;
-
-    worker_is_busy(WORKER_ALERT_RULES_RUN);
-    struct nodes nodes = read_nodes((time_t)(now_ut / USEC_PER_SEC));
-    // When HEALTH is the first to see that the computer slept, it pauses the rules and then its nodes. These are not away.
-    bool runs = !__atomic_load_n(&paused_until_ut, __ATOMIC_SEQ_CST);
-    int64_t next_ms = 0;
-    if(runs) {
-        __atomic_store_n(&next_run_ms, RUNS_NOW, __ATOMIC_RELEASE);
-        next_ms = netdata_alerts_run(now_ms, nodes.node, nodes.used, &operation.stop);
-    }
-    free_nodes(&nodes);
-    promql_operation_end(&operation);
-    worker_is_idle();
-
-    // not when the files were loaded meanwhile
-    int64_t expected = RUNS_NOW;
-    if(runs)
-        __atomic_compare_exchange_n(&next_run_ms, &expected, next_ms, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-
-void alert_rules_stop(void) {
-    netdata_alerts_stop((int64_t)now_realtime_msec());
 }
 
 static void alert_rules_main_cleanup(void *pptr) {
@@ -469,7 +294,7 @@ static void alert_rules_main_cleanup(void *pptr) {
     if(!static_thread)
         return;
 
-    alert_rules_stop();
+    netdata_alerts_stop();
     worker_unregister();
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
 }
@@ -485,7 +310,7 @@ void alert_rules_main(void *ptr) {
 
     alert_rules_load(NULL);
     // until the collectors run and the nodes are back, missing data says nothing
-    alert_rules_pause();
+    netdata_alerts_pause();
 
     heartbeat_t hb;
     heartbeat_init(&hb, USEC_PER_SEC);
@@ -496,6 +321,6 @@ void alert_rules_main(void *ptr) {
         }
 
         heartbeat_next(&hb);
-        alert_rules_tick();
+        netdata_alerts_tick();
     }
 }

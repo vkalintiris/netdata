@@ -142,7 +142,6 @@ void health_plugin_destroy(void) {
 
     spinlock_lock(&initialization.spinlock);
 
-    alert_rules_stop();
     netdata_health_unload();
     initialization.done = false;
 
@@ -178,8 +177,6 @@ void nd_health_wait(void) {
 }
 
 void nd_health_after_sleep(void) {
-    alert_rules_pause();
-
     nd_log(NDLS_DAEMON, NDLP_NOTICE,
            "Postponing alarm checks for %"PRId32" seconds, "
            "because it seems that the system was just resumed from suspension.",

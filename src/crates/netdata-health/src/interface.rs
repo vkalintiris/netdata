@@ -31,7 +31,7 @@ use crate::life::Changes;
 use crate::log::NodeLog;
 use crate::others::Which;
 use crate::{
-    answers, cloud, configuration, entry, log, messages, round, settings, shown, silencers,
+    answers, cloud, configuration, entry, log, messages, others, round, settings, shown, silencers,
 };
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
@@ -312,6 +312,22 @@ pub struct ChartState {
     pub samples: u64,
     /// The chart is not collected any more.
     pub is_obsolete: bool,
+}
+
+/// What a node does now, for the alerts of `alerts.d`.
+#[repr(C)]
+pub struct NodeState {
+    /// Valid as long as the host.
+    pub guid: Bytes,
+    /// It is the Agent itself.
+    pub is_own: bool,
+    pub is_online: bool,
+    /// Says nothing about one that is not online.
+    pub online_since: i64,
+    /// Its contexts are complete: at the start they are read from the database.
+    pub is_loaded: bool,
+    /// Cloud has given it an id.
+    pub has_cloud_id: bool,
 }
 
 /// Which number of a dimension.
@@ -1082,6 +1098,8 @@ unsafe extern "C" {
     /// Calls the visitor once if there is a node with this GUID.
     pub fn nd_health_node(guid: Bytes, visit: NodeVisitor, context: *mut c_void);
 
+    pub fn nd_health_node_state(host: *mut RRDHOST) -> NodeState;
+
     /// Returns false if there is no node with this GUID, or it has no chart with this id in memory.
     pub fn nd_health_chart(guid: Bytes, id: Bytes, state: *mut ChartState) -> bool;
 
@@ -1306,9 +1324,12 @@ pub extern "C" fn netdata_health_run() {
     round::run();
 }
 
-/// There are no rules any more. The Agent ends.
+/// There are no rules any more, of both kinds. The Agent ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_unload() {
+    if let Some(others) = others::get() {
+        others.stop();
+    }
     configuration::unload();
 }
 
@@ -1459,11 +1480,6 @@ pub unsafe extern "C" fn netdata_health_manage(
     answer.is_json
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_is_all_disabled() -> bool {
-    silencers::in_use().disable_all()
-}
-
 /// For a test: calls the visitor once with what the file of the silencers would have.
 ///
 /// # Safety
@@ -1599,17 +1615,6 @@ pub unsafe extern "C" fn netdata_health_postpone(engine: *const Engine, until: i
     if let Some(engine) = unsafe { engine.as_ref() } {
         engine.host.life.postpone(until);
     }
-}
-
-/// When the delay of `netdata_health_postpone` ends, or that after a sleep of the computer. 0 if there is none.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_postponed_until(engine: *const Engine) -> i64 {
-    // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.map_or(0, |engine| engine.host.life.postponed_until())
 }
 
 /// Counts the rounds for `netdata_health_rounds_since` from now on. A round does it itself for a host that is online.

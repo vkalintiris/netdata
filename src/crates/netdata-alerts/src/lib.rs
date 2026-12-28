@@ -46,6 +46,7 @@ mod prometheus;
 mod published;
 #[cfg(not(test))]
 mod readers;
+mod schedule;
 #[cfg(not(test))]
 mod store;
 mod transition;

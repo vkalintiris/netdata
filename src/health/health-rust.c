@@ -290,6 +290,23 @@ netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
     };
 }
 
+netdata_health_node_state_t nd_health_node_state(RRDHOST *host) {
+    rrdhost_receiver_lock(host);
+    time_t connected = host->stream.rcv.status.last_connected;
+    rrdhost_receiver_unlock(host);
+
+    return (netdata_health_node_state_t){
+        .guid = health_bytes_of(host->machine_guid),
+        .is_own = host == localhost,
+        .is_online = rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) &&
+                     !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN) &&
+                     rrdhost_ingestion_status(host) == RRDHOST_INGEST_STATUS_ONLINE,
+        .online_since = rrdhost_is_local(host) ? netdata_start_time : connected,
+        .is_loaded = __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,
+        .has_cloud_id = !UUIDiszero(host->node_id),
+    };
+}
+
 bool nd_health_chart(netdata_health_bytes_t guid, netdata_health_bytes_t id, netdata_health_chart_state_t *state) {
     rrd_rdlock();
     RRDHOST *host = find_node(guid);

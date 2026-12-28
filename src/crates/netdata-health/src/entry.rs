@@ -107,6 +107,13 @@ pub(crate) fn clock() -> i64 {
     unsafe { c::nd_health_clock() }
 }
 
+/// In microseconds: the time of day, and one that never goes back, and stands still while the computer sleeps.
+#[must_use]
+pub fn clocks() -> (u64, u64) {
+    // SAFETY: they have no conditions.
+    unsafe { (c::nd_health_clock_us(), c::nd_health_monotonic_us()) }
+}
+
 /// Nothing long may go on when the Agent ends.
 pub(crate) fn is_running() -> bool {
     // SAFETY: it has no conditions.
@@ -166,7 +173,7 @@ pub(crate) struct Host {
 
 /// A host that C keeps as long as the value, with what Rust has of it.
 #[derive(Clone, Copy)]
-pub(crate) struct Pinned<'a> {
+pub struct Pinned<'a> {
     host: *mut c::RRDHOST,
     pub(crate) of: &'a Host,
 }
@@ -188,7 +195,8 @@ impl<'a> Pinned<'a> {
         &self.of.log.node
     }
 
-    pub(crate) fn name(self) -> Vec<u8> {
+    #[must_use]
+    pub fn name(self) -> Vec<u8> {
         // SAFETY: the host is valid.
         unsafe { name_of(self.host) }
     }
@@ -200,9 +208,28 @@ impl<'a> Pinned<'a> {
     }
 
     /// Whether Cloud knows it.
-    pub(crate) fn is_in_cloud(self) -> bool {
+    #[must_use]
+    pub fn is_in_cloud(self) -> bool {
         // SAFETY: the host is valid.
         unsafe { c::nd_health_is_in_cloud(self.host) }
+    }
+
+    /// Whether alerts are not switched off for it.
+    #[must_use]
+    pub fn is_on(self) -> bool {
+        self.of.life.is_on()
+    }
+
+    /// Before this time no alert is evaluated. 0 if there is no delay.
+    #[must_use]
+    pub fn postponed_until(self) -> i64 {
+        self.of.life.postponed_until()
+    }
+
+    #[must_use]
+    pub fn state(self) -> c::NodeState {
+        // SAFETY: the host is valid.
+        unsafe { c::nd_health_node_state(self.host) }
     }
 }
 

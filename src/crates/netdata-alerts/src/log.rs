@@ -3,7 +3,7 @@
 use crate::{
     db::{Db, Mode, Trouble, text},
     definition::{Definition, text_of},
-    readers,
+    entry, readers,
     store::is_readable,
     transition::Transition,
 };
@@ -79,6 +79,14 @@ impl OtherAlerts for Log {
 
     fn sums(&self, node: &[u8; 16]) -> Sums {
         readers::sums(node)
+    }
+
+    fn pause(&self) {
+        entry::pause();
+    }
+
+    fn stop(&self) {
+        entry::stop();
     }
 }
 

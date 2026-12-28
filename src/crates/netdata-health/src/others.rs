@@ -33,7 +33,8 @@ pub struct Sums {
     pub transitions: u32,
 }
 
-/// Who answers for the alerts of `alerts.d`. It is called while C may hold any lock, and does not wait for a run of the rules.
+/// Who answers for the alerts of `alerts.d`. But for `stop`, it is called while C may hold any lock, and does not wait for a run
+/// of the rules.
 pub trait OtherAlerts: Send + Sync {
     /// Without a recipient if the rule names none. `goes_on` is asked after each row of the log, and ends it with `false`.
     fn transitions(
@@ -50,6 +51,12 @@ pub trait OtherAlerts: Send + Sync {
 
     /// How many of them there are, and numbers that change with them.
     fn sums(&self, node: &[u8; 16]) -> Sums;
+
+    /// The computer slept: for some time there is no run, and it does not count.
+    fn pause(&self);
+
+    /// Stores the state. No run comes after it. It waits for the one that goes on.
+    fn stop(&self);
 }
 
 static OTHERS: OnceLock<&'static dyn OtherAlerts> = OnceLock::new();

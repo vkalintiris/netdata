@@ -30,31 +30,10 @@ pub(crate) unsafe fn string(text: Bytes) -> String {
 pub struct Options {
     /// The directory with the rule files of the user.
     pub user: Bytes,
-    /// That of the package. Empty when its rules are not wanted.
+    /// That of the package.
     pub stock: Bytes,
     /// The directory for `alerts.db`.
     pub cache: Bytes,
-    /// How long the log of transitions is kept.
-    pub retention_ms: i64,
-    /// The number of the first alert, when there was none before.
-    pub first_number: u32,
-    /// Who gets the messages of a rule without `notify`.
-    pub default_recipient: Bytes,
-}
-
-/// A node, when the rules run.
-#[repr(C)]
-pub struct Node {
-    pub guid: Bytes,
-    pub name: Bytes,
-    /// Alerts are not switched off for it. Says nothing about a node that is offline.
-    pub has_health: bool,
-    /// Its alerts are evaluated now: it is online, and its data is complete.
-    pub runs: bool,
-    pub is_online: bool,
-    pub online_since_ms: i64,
-    /// Netdata Cloud knows it, and gets its alerts.
-    pub is_in_cloud: bool,
 }
 
 #[cfg(feature = "agent-tests")]
@@ -125,6 +104,9 @@ pub enum Listing {
     Dashboard,
 }
 
+/// Work that `stop` ends: another thread sets it.
+pub type Work = unsafe extern "C" fn(context: *mut c_void, stop: *const bool);
+
 /// What a person wants of an alert on the dashboard, see `netdata_alerts_configure`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -174,6 +156,10 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_has_test_clock() -> bool;
 
+    /// Calls `work` once as a query, which the end of the Agent waits for. Returns false without a call when the Agent ends already.
+    /// `is_run`: it is a run of the rules, on their thread.
+    pub fn nd_alerts_query(is_run: bool, work: Work, context: *mut c_void) -> bool;
+
     /// Opens a database, which a writer makes when there is none. When that is done, `connection` is one of SQLite for one thread at a
     /// time, else it is null.
     pub fn nd_alerts_db_open(
@@ -206,23 +192,21 @@ pub unsafe extern "C" fn netdata_alerts_load(
     unsafe { write(context, Bytes::of(problems.join("\n").as_bytes())) };
 }
 
-/// Evaluates the rules that are due. Returns the time at which the next one is, or the largest value when there is none.
-///
-/// The first node is the Agent's own. `stop` is set by another thread to end the run; what it found is then not used.
+/// Evaluates the rules that are due. Their thread calls it each second.
 ///
 /// # Safety
-/// - The arguments must follow the rules of this file.
 /// - The hosts and the storage engine are initialised, and neither is torn down before the call returns.
 /// - The caller may wait for the lock of the hosts and for SQLite.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_run(
-    time_ms: i64,
-    nodes: *const Node,
-    count: usize,
-    stop: *const bool,
-) -> i64 {
+pub unsafe extern "C" fn netdata_alerts_tick() {
     // SAFETY: the caller follows the rules above.
-    unsafe { entry::run(time_ms, std::slice::from_raw_parts(nodes, count), stop) }
+    unsafe { entry::tick() }
+}
+
+/// As after a sleep of the computer: for some time there is no run, and it does not count.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_alerts_pause() {
+    entry::pause();
 }
 
 /// Does what a person wants of an alert, by the last part of its id in the dynamic configuration. Returns a status of that, and
@@ -266,33 +250,19 @@ pub unsafe extern "C" fn netdata_alerts_configure(
 /// some seconds.
 ///
 /// # Safety
-/// As for `netdata_alerts_run`.
+/// As for `netdata_alerts_tick`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_alerts_try(
     id: Bytes,
     json: Bytes,
-    time_ms: i64,
-    nodes: *const Node,
-    count: usize,
-    stop: *const bool,
-    settings: *const Settings,
     write: TextVisitor,
     context: *mut c_void,
 ) -> u16 {
     // SAFETY: the caller follows the rules above.
-    let (status, answer) = unsafe {
-        let nodes = std::slice::from_raw_parts(nodes, count);
-        entry::try_out(&string(id), &string(json), time_ms, nodes, stop, *settings)
-    };
+    let (status, answer) = unsafe { entry::try_out(&string(id), &string(json)) };
     // SAFETY: as above.
     unsafe { write(context, Bytes::of(answer.as_bytes())) };
     status
-}
-
-/// The rules did not run for some time, because the computer slept. That time does not count for them.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_alerts_after_outage(time_ms: i64) {
-    entry::after_outage(time_ms);
 }
 
 /// The answer to `/api/v1/rules` or `/api/v1/alerts`, as Prometheus gives it: the HTTP status, and to `write` the JSON.
@@ -323,6 +293,6 @@ pub unsafe extern "C" fn netdata_alerts_respond(
 
 /// Stores and frees everything, at the end of the Agent.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_alerts_stop(time_ms: i64) {
-    entry::stop(time_ms);
+pub extern "C" fn netdata_alerts_stop() {
+    entry::stop();
 }

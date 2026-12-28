@@ -29,6 +29,11 @@ pub(crate) fn in_use() -> Arc<Silencers> {
     lock(&STATE).silencers.clone()
 }
 
+#[must_use]
+pub fn are_all_disabled() -> bool {
+    in_use().disable_all()
+}
+
 /// Whether nothing is to be sent for an alert of `alerts.d`, on the node with this GUID. To disable an alert of `health.d` stops
 /// it, but a rule cannot leave out one of its alerts: that is only silent.
 pub fn is_silenced(node: &[u8], alert: &[u8], chart: &[u8], context: &[u8]) -> bool {

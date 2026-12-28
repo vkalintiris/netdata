@@ -14,6 +14,7 @@ use crate::{
     post::{Raised, Script},
     published::{Published, refusal},
     readers,
+    schedule::{Clocks, Look, Schedule},
     store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
@@ -24,22 +25,25 @@ use netdata_alert_rules::{
     query::{Labels, Query, Row},
     settings::Level,
 };
-use netdata_health::{Bytes, configuration, told};
+use netdata_health::{Bytes, clocks, configuration, each_node, silencers, told};
+use netdata_health_engine::log::FIRST_OF_ALERTS_D;
 use netdata_promql::Settings;
 use netdata_promql_engine::{EngineOptions, storage::Control};
 use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
+    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     rc::Rc,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 
 /// The longest time of one query. All rules wait for it.
 const QUERY_TIME: Duration = Duration::from_secs(30);
@@ -53,8 +57,12 @@ const SAVE_AGAIN_MS: i64 = 10_000;
 
 static ALERTS: Mutex<Option<Alerts>> = Mutex::new(None);
 
+static SCHEDULE: Schedule = Schedule::new();
+
+/// They do not change while the Agent runs.
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
 struct Alerts {
-    settings: Settings,
     files: Files,
     engine: Engine,
     store: Store,
@@ -105,6 +113,19 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
     result.ok()
 }
 
+fn settings() -> Settings {
+    *SETTINGS.get().expect("the files were loaded")
+}
+
+/// Now, in milliseconds.
+fn now_ms() -> i64 {
+    ms_of(clocks().0)
+}
+
+fn ms_of(us: u64) -> i64 {
+    (us / 1000).cast_signed()
+}
+
 /// Returns what is wrong, which is told already.
 ///
 /// # Safety
@@ -112,8 +133,9 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
 pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<String> {
     // SAFETY: the caller promises it.
     let (user, stock) = unsafe { (c::string(options.user), c::string(options.stock)) };
-    // SAFETY: as above.
-    let default_recipient = unsafe { c::string(options.default_recipient) };
+    let health = netdata_health::settings::get();
+    let default_recipient = String::from_utf8_lossy(netdata_health::settings::recipient());
+    SETTINGS.get_or_init(|| settings);
     // SAFETY: as above.
     set_directory(unsafe { options.cache.get() });
     let problems = RefCell::default();
@@ -132,7 +154,6 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
                 let mut store = Store::default();
                 let past = store.load(tell);
                 let alerts = Alerts {
-                    settings,
                     files: Files::restore(past.files, engine_options),
                     engine: Engine::new(
                         Vec::new(),
@@ -151,14 +172,16 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
                     published: Arc::default(),
                     cloud: Cloud::default(),
                 };
-                let new = Saved::starting_at(options.first_number);
+                // any of the first quarter of its numbers
+                let (random, _) = Uuid::new_v4().as_u64_pair();
+                let new = Saved::starting_at(FIRST_OF_ALERTS_D | (random >> 34) as u32);
                 (alerts, past.saved.unwrap_or(new))
             }
         };
-        alerts.store.retention_ms = options.retention_ms;
-        alerts.default_recipient = default_recipient;
+        alerts.store.retention_ms = i64::from(health.log_retention) * 1000;
+        alerts.default_recipient = default_recipient.into();
         alerts.store.has_files = false;
-        let stock = (!stock.is_empty()).then(|| Path::new(&stock));
+        let stock = health.is_stock_used.then(|| Path::new(&stock));
         for problem in alerts.files.load(Path::new(&user), stock, engine_options) {
             tell(&problem);
         }
@@ -177,6 +200,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
     if is_done.is_none() {
         problems.push(DEFECT.into());
     }
+    SCHEDULE.run_soon();
     problems
 }
 
@@ -226,21 +250,106 @@ pub(crate) fn configure(id: &str, command: &Command<'_>) -> Answer {
         }
     }
     let answer = catch_unwind(AssertUnwindSafe(|| config::lock().answer(&name, command)));
-    answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()))
+    let answer = answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()));
+    if command.is_change() && (200..300).contains(&answer.0) {
+        SCHEDULE.run_soon();
+    }
+    answer
+}
+
+/// Runs `work` as a query of the Agent, which can be stopped. `None` when the Agent ends already. `is_run`: see `nd_alerts_query`.
+fn query<T, W: FnOnce(&'static AtomicBool) -> T>(is_run: bool, work: W) -> Option<T> {
+    unsafe extern "C" fn call<T, W: FnOnce(&'static AtomicBool) -> T>(
+        context: *mut c_void,
+        stop: *const bool,
+    ) {
+        // SAFETY: the flag is valid for the call, and changes only atomically. No value of the work outlives the call: what gets it
+        // only borrows it, and MUST NOT keep a clone of the control.
+        let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
+        // SAFETY: the context is `job` below, which nothing else uses during the call.
+        let (work, result) = unsafe { &mut *context.cast::<(Option<W>, Option<T>)>() };
+        *result = work.take().map(|work| work(stop));
+    }
+    let mut job = (Some(work), None);
+    // SAFETY: the function gets what it expects.
+    unsafe { c::nd_alerts_query(is_run, call::<T, W>, (&raw mut job).cast()) };
+    job.1
+}
+
+/// The nodes as they are now. `None` without the Agent's own: it ends.
+fn read_nodes(time_ms: i64) -> Option<Nodes> {
+    let mut nodes = Vec::new();
+    let mut has_own = false;
+    each_node(&mut |node| {
+        let state = node.state();
+        // SAFETY: the host is there during the call.
+        let guid = unsafe { c::string(state.guid) };
+        let has_health = node.is_on();
+        let is_ready = state.is_loaded && node.postponed_until() <= time_ms / 1000;
+        let read = Node {
+            guid,
+            name: String::from_utf8_lossy(&node.name()).into_owned(),
+            has_health,
+            runs: state.is_online && has_health && is_ready,
+            online_since_ms: state.is_online.then_some(state.online_since * 1000),
+            is_in_cloud: state.has_cloud_id && node.is_in_cloud(),
+        };
+        // the first one is the own
+        nodes.insert(if state.is_own { 0 } else { nodes.len() }, read);
+        has_own |= state.is_own;
+    });
+    has_own.then(|| Nodes::new(nodes))
+}
+
+/// Runs the rules that are due.
+///
+/// # Safety
+/// The caller must follow the rules of `netdata_alerts_tick`.
+pub(crate) unsafe fn tick() {
+    let (time_of_day, uptime) = clocks();
+    let now = Clocks {
+        time_of_day,
+        uptime,
+    };
+    let time_ms = ms_of(time_of_day);
+    match SCHEDULE.look(now, silencers::are_all_disabled(), pause_after_sleep()) {
+        Look::Wait => return,
+        Look::Go => {}
+        Look::GoAgain => after_outage(time_ms),
+    }
+    if !SCHEDULE.is_due(time_ms) {
+        return;
+    }
+    query(true, |stop| {
+        let nodes = read_nodes(time_ms);
+        if let Some(nodes) = nodes.filter(|_| SCHEDULE.begin()) {
+            // SAFETY: the caller follows the rules of `run`.
+            SCHEDULE.end(unsafe { run(time_ms, &nodes, stop) });
+        }
+    });
+}
+
+fn pause_after_sleep() -> i32 {
+    netdata_health::settings::get().pause_after_sleep
+}
+
+pub(crate) fn pause() {
+    SCHEDULE.pause(clocks().1, pause_after_sleep());
 }
 
 /// What a change would have done, without the lock of the alerts: they go on meanwhile.
 ///
 /// # Safety
-/// The caller must follow the rules of `netdata_alerts_run`.
-pub(crate) unsafe fn try_out(
-    id: &str,
-    json: &str,
-    time_ms: i64,
-    nodes: &[c::Node],
-    stop: *const bool,
-    settings: Settings,
-) -> Answer {
+/// The caller must follow the rules of `netdata_alerts_tick`.
+pub(crate) unsafe fn try_out(id: &str, json: &str) -> Answer {
+    // SAFETY: the caller promises it.
+    let answer = query(false, |stop| unsafe { try_now(id, json, stop) });
+    answer.unwrap_or((BUSY, String::new()))
+}
+
+/// # Safety
+/// The same.
+unsafe fn try_now(id: &str, json: &str, stop: &'static AtomicBool) -> Answer {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = match ONE.try_lock() {
         Ok(one) => one,
@@ -252,11 +361,11 @@ pub(crate) unsafe fn try_out(
         Ok(trial) => trial,
         Err(problem) => return (REFUSED, problem),
     };
-    // SAFETY: as in `run`.
-    let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
-    // SAFETY: the texts are valid for the call.
-    let nodes = unsafe { read_nodes(nodes) };
-    // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
+    let time_ms = now_ms();
+    let Some(nodes) = read_nodes(time_ms) else {
+        return (BUSY, String::new());
+    };
+    // SAFETY: the caller follows the rules of `netdata_alerts_tick`, which are those of `attach`.
     let agent = unsafe { Agent::attach() };
     let start = Instant::now();
     let spent = || match stop.load(Ordering::Relaxed) {
@@ -264,7 +373,7 @@ pub(crate) unsafe fn try_out(
         false => start.elapsed().as_secs_f64() / TRIAL_TIME.as_secs_f64(),
     };
     let reads = |guid: &[u8]| nodes.runs(guid);
-    let mut world = World::new(agent, &reads, &nodes, stop, settings);
+    let mut world = World::new(agent, &reads, &nodes, stop);
     world.end = Some(start + 2 * TRIAL_TIME);
     let told = catch_unwind(AssertUnwindSafe(|| trial.run(&world, time_ms, spent)));
     match told {
@@ -273,19 +382,16 @@ pub(crate) unsafe fn try_out(
     }
 }
 
+/// Returns when the next rule is due, or the largest value when there is none.
+///
 /// # Safety
-/// The caller must follow the rules of `netdata_alerts_run`.
-pub(crate) unsafe fn run(time_ms: i64, nodes: &[c::Node], stop: *const bool) -> i64 {
+/// The caller must follow the rules of `netdata_alerts_tick`.
+unsafe fn run(time_ms: i64, nodes: &Nodes, stop: &'static AtomicBool) -> i64 {
     let next = contain(|current| {
         let alerts = current.as_mut()?;
-        // SAFETY: the flag is valid for the call, and changes only atomically. No value below outlives the call: what gets it only
-        // borrows it, and MUST NOT keep a clone of the control.
-        let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
-        // SAFETY: the texts are valid for the call.
-        let nodes = unsafe { read_nodes(nodes) };
-        // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
+        // SAFETY: the caller follows the rules of `netdata_alerts_tick`, which are those of `attach`.
         let agent = unsafe { Agent::attach() };
-        let next = alerts.run(time_ms, &nodes, agent, stop);
+        let next = alerts.run(time_ms, nodes, agent, stop);
         // Queries that were stopped look like queries that failed. The Agent ends, and the next one goes on from the run before.
         if stop.load(Ordering::Relaxed) {
             *current = None;
@@ -295,7 +401,7 @@ pub(crate) unsafe fn run(time_ms: i64, nodes: &[c::Node], stop: *const bool) -> 
     next.flatten().unwrap_or(i64::MAX)
 }
 
-pub(crate) fn after_outage(time_ms: i64) {
+fn after_outage(time_ms: i64) {
     contain(|alerts| {
         if let Some(alerts) = alerts {
             alerts.engine.after_outage(time_ms);
@@ -303,8 +409,9 @@ pub(crate) fn after_outage(time_ms: i64) {
     });
 }
 
-pub(crate) fn stop(time_ms: i64) {
+pub(crate) fn stop() {
     contain(|current| {
+        let time_ms = now_ms();
         let Some(mut alerts) = current.take() else {
             return;
         };
@@ -325,29 +432,6 @@ pub(crate) fn stop(time_ms: i64) {
         }
         alerts.mails.stop();
     });
-}
-
-/// # Safety
-/// The texts must be valid.
-unsafe fn read_nodes(nodes: &[c::Node]) -> Nodes {
-    // SAFETY: the caller promises it.
-    let nodes = nodes.iter().map(|node| unsafe { read_node(node) });
-    Nodes::new(nodes.collect())
-}
-
-/// # Safety
-/// The texts must be valid.
-unsafe fn read_node(node: &c::Node) -> Node {
-    Node {
-        // SAFETY: the caller promises it.
-        guid: unsafe { c::string(node.guid) },
-        // SAFETY: as above.
-        name: unsafe { c::string(node.name) },
-        has_health: node.has_health,
-        runs: node.runs,
-        online_since_ms: node.is_online.then_some(node.online_since_ms),
-        is_in_cloud: node.is_in_cloud,
-    }
 }
 
 impl Alerts {
@@ -518,7 +602,7 @@ impl Alerts {
         stop: &'static AtomicBool,
     ) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
-        let world = World::new(agent, &reads, nodes, stop, self.settings);
+        let world = World::new(agent, &reads, nodes, stop);
         let mut messages = self.engine.run(time_ms, &world);
         if stop.load(Ordering::Relaxed) {
             return None;
@@ -770,8 +854,8 @@ impl<'a> World<'a> {
         reads: &'a dyn Fn(&[u8]) -> bool,
         nodes: &'a Nodes,
         stop: &'static AtomicBool,
-        settings: Settings,
     ) -> Self {
+        let settings = settings();
         Self {
             data: netdata_promql::Data::new(agent, reads, settings.pin_window_pages),
             nodes,
