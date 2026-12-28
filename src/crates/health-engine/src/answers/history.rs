@@ -453,7 +453,7 @@ impl<'a> History<'a> {
         json.time("delay_up_to_time", transition.delay_until, form.is_rfc3339);
         json.texts("flags", names_of_flags(transition.flags));
         json.text("exec", or(&transition.exec, self.script));
-        json.unsigned("exec_code", transition.exit_code as u64);
+        json.integer("exec_code", transition.exit_code);
         json.text("to", or(&transition.recipient, self.recipient));
         json.close(b'}');
     }
@@ -711,7 +711,7 @@ mod tests {
             br#""notification":{"when":null,"delay":0,"delay_up_to_time":60,"flags":["PROCESSED","EXEC_FAILED","NO_CLEAR_NOTIFICATION"],"#,
         );
         expected.extend_from_slice(
-            br#""exec":"script","exec_code":18446744073709551615,"to":"admin"}}],"configurations":[],"#,
+            br#""exec":"script","exec_code":-1,"to":"admin"}}],"configurations":[],"#,
         );
         expected.extend_from_slice(
             br#""items":{"evaluated":1,"matched":1,"returned":1,"max_to_return":10,"before":0,"after":0}"#,

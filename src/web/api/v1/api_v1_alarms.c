@@ -83,9 +83,15 @@ int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
     w->response.data->content_type = CT_APPLICATION_JSON;
-    netdata_health_alarm_log(host->health_engine, host, after, health_bytes_of(chart), health_write_text, w->response.data);
     buffer_no_cacheable(w->response.data);
-    return HTTP_RESP_OK;
+    if(netdata_health_alarm_log(
+           host->health_engine, host, after, health_bytes_of(chart), health_write_text, w->response.data))
+        return HTTP_RESP_OK;
+
+    buffer_flush(w->response.data);
+    w->response.data->content_type = CT_TEXT_PLAIN;
+    buffer_strcat(w->response.data, "Failed to execute SQL query.");
+    return HTTP_RESP_INTERNAL_SERVER_ERROR;
 }
 
 int api_v1_variable(RRDHOST *host, struct web_client *w, char *url) {

@@ -11,9 +11,9 @@ use crate::number;
 pub struct Definition {
     pub id: [u8; 16],
     pub name: Option<Vec<u8>>,
-    /// The context that a template is for. Without one, the rule is for the chart `chart`.
-    pub context: Option<Vec<u8>>,
-    pub chart: Option<Vec<u8>>,
+    /// The rule is for all charts of the context `on`, or else for the chart `on`.
+    pub is_template: bool,
+    pub on: Option<Vec<u8>>,
     pub families: Option<Vec<u8>>,
     pub host_labels: Option<Vec<u8>>,
     pub chart_labels: Option<Vec<u8>>,
@@ -79,14 +79,13 @@ impl Definition {
         json.uuid_or_null("config_hash_id", self.id);
 
         json.open("selectors", b'{');
-        let context = self.context.as_ref().filter(|context| !context.is_empty());
-        let kind = if context.is_some() {
+        let kind = if self.is_template {
             "template"
         } else {
             "alarm"
         };
         json.text("type", kind);
-        json.text_or_null("on", context.or(self.chart.as_ref()));
+        json.text_or_null("on", self.on.as_ref());
         json.text_or_null("families", self.families.as_ref());
         json.text_or_null("host_labels", self.host_labels.as_ref());
         json.text_or_null("chart_labels", self.chart_labels.as_ref());
@@ -94,7 +93,7 @@ impl Definition {
 
         json.open("value", b'{');
         json.text_or_null("units", self.units.as_ref());
-        json.unsigned("update_every", self.every as u64);
+        json.integer("update_every", self.every);
         if self.lookup.after != 0 || form.is_debug {
             self.lookup.write(json, form);
         }
@@ -184,8 +183,7 @@ mod tests {
     fn texts() {
         let some = |text: &str| Some(text.into());
         let mut definition = Definition {
-            context: some(""),
-            chart: some("chart"),
+            on: some("chart"),
             units: some(""),
             every: -1,
             green: some("5x"),
@@ -205,15 +203,13 @@ mod tests {
         let selectors = r#""config_hash_id":null,"selectors":{"type":"alarm","on":"chart","families":null,"host_labels":null,"chart_labels":null}"#;
         let lookup = r#""db":{"after":-60,"before":0,"time_group_condition":"=","time_group_value":null,"dims_group":"min2max","data_source":"samples","method":null,"dimensions":null,"options":["absolute","unaligned"]}"#;
         let expected = format!(
-            r#""name":null,{selectors},"value":{{"units":"","update_every":18446744073709551615,{lookup}}},"status":{{"green":5,"crit":"$this > 1"}},{end}"#
+            r#""name":null,{selectors},"value":{{"units":"","update_every":-1,{lookup}}},"status":{{"green":5,"crit":"$this > 1"}},{end}"#
         );
         assert_eq!(text(&definition, Form::default()), expected);
 
         definition.lookup = Lookup::default();
         definition.critical = None;
-        let expected = format!(
-            r#"{selectors},"value":{{"units":"","update_every":18446744073709551615}},{end}"#
-        );
+        let expected = format!(r#"{selectors},"value":{{"units":"","update_every":-1}},{end}"#);
         let form = Form {
             is_mcp: true,
             ..Form::default()

@@ -1886,11 +1886,11 @@
             }
         }],
     "configurations":[{
-            "name":null,
+            "name":"one",
             "config_hash_id":"id0",
             "selectors":{
                 "type":"template",
-                "on":"one",
+                "on":"test.context",
                 "families":null,
                 "host_labels":null,
                 "chart_labels":null
@@ -4556,11 +4556,11 @@ NETDATA_ALARM_TEST_A_TWO_STATUS="UNINITIALIZED"
             }
         }],
     "configurations":[{
-            "name":null,
+            "name":"one",
             "config_hash_id":"id0",
             "selectors":{
                 "type":"template",
-                "on":"one",
+                "on":"test.context",
                 "families":null,
                 "host_labels":null,
                 "chart_labels":null
@@ -5255,11 +5255,11 @@ NETDATA_ALARM_TEST_B_PLAIN_STATUS="CLEAR"
 }
 == 4 /api/v3/alert_config?config=id0 200 application/json no_cache=1
 {
-    "name":null,
+    "name":"one",
     "config_hash_id":"id0",
     "selectors":{
         "type":"template",
-        "on":"one",
+        "on":"test.context",
         "families":null,
         "host_labels":null,
         "chart_labels":null

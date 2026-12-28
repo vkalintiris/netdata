@@ -132,50 +132,7 @@ static void query_scope_versions_add(struct query_versions *versions, RRDHOST *h
     versions->alerts_soft_hash += alerts.events;
 }
 
-ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
-                                  foreach_host_cb_t cb, void *data,
-                                  struct query_versions *versions,
-                                  char *host_node_id_str) {
-    char uuid[UUID_STR_LEN];
-    if(!host_node_id_str) host_node_id_str = uuid;
-    host_node_id_str[0] = '\0';
-
-    size_t entries = dictionary_entries(rrdhost_root_index);
-    QUERY_SCOPE_HOSTS_FILTER scope_hosts, hosts;
-    query_scope_hosts_filter_init(&scope_hosts, scope_hosts_sp, entries);
-    query_scope_hosts_filter_init(&hosts, hosts_sp, entries);
-
-    RRDHOST *host;
-    ssize_t added = 0;
-    struct query_versions v = { 0 };
-
-    dfe_start_read(rrdhost_root_index, host) {
-        QUERY_SCOPE_HOST_MATCH match = query_scope_host_match(host, &scope_hosts, &hosts, host_node_id_str);
-        if(match == QUERY_SCOPE_HOST_OUT_OF_SCOPE)
-            continue;
-
-        dfe_unlock(host);
-
-        query_scope_versions_add(&v, host);
-        ssize_t ret = cb(data, host, match == QUERY_SCOPE_HOST_QUERYABLE);
-        if(ret < 0) {
-            added = ret;
-            break;
-        }
-        added += ret;
-    }
-    dfe_done(host);
-
-    query_scope_hosts_filter_cleanup(&scope_hosts);
-    query_scope_hosts_filter_cleanup(&hosts);
-
-    if(versions)
-        *versions = v;
-
-    return added;
-}
-
-// query_scope_foreach_host() for a caller that keeps the hosts after the walk: each host is pinned (see
+// Walks the hosts in scope, until the callback returns a negative number. Each host is pinned (see
 // metadata_lifetime_lock in rrdhost.h) just before it is matched and visited, so the callback can use it, and keep it
 // past the walk by setting *keep_pin (it then owns the pin, to be released with rrdhost_pin_release()). The walk
 // releases the pins nobody keeps right after each visit, so a host is pinned only while it is visited or kept: a
@@ -248,7 +205,7 @@ ssize_t query_scope_foreach_host_pinned(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_P
 // using them after the walk - from other threads too - until query_scope_hosts_unpin(). A host that
 // cannot be pinned is left out: a removal holds it, or is trying to take it at that moment (an attempt
 // that fails when the host is already pinned elsewhere). The versions cover every host in scope, as
-// query_scope_foreach_host() computes them.
+// query_scope_foreach_host_pinned() computes them.
 //
 // It waits for rrd_rdlock(): call it only from a thread that no rrd_wrlock() holder waits on (see
 // rrdhost_apply_by_machine_guid()). The pins MUST be released on the same thread.

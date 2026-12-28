@@ -673,9 +673,9 @@ def test_answers(pytestconfig, tmp_path, case):
     check_all(pytestconfig, f"answers_{case.__name__}", play, digests if case is many else lambda lines: lines)
 
 
-def said(config, root, steps, rules, alert_rules=None):
+def said(config, root, steps, rules, alert_rules=None, start=STEPS):
     """The answers to the questions among the steps, read."""
-    trace = outside.play(agent_of(config), root, [STEPS, *steps], {"a.conf": "".join(rules)}, OFTEN + SETTINGS, rules=alert_rules)
+    trace = outside.play(agent_of(config), root, [start, *steps], {"a.conf": "".join(rules)}, OFTEN + SETTINGS, rules=alert_rules)
     return [json.loads(r["answer"]) for r in scenario.records(trace, "get")]
 
 
@@ -781,6 +781,76 @@ def test_whole_texts(pytestconfig, tmp_path):
         assert (one["classification"], one["type"], one["component"]) == (fields["class"], fields["type"], fields["component"])
         assert one["notification"]["to"] in ("role " * 30 + "end", "role" * 30)
     assert module in {one["name"] if "name" in one else one.get("nm") for one in shown["alerts_by_module"]}
+
+
+@pytest.mark.rules
+def test_what_a_rule_is_for(pytestconfig, tmp_path):
+    """A rule for a context has a name too, and what it is for is the context, not the name again."""
+    of_template = {"alarm": None, "template": "made", "on_key": "test.context"}
+    steps = [chart(), chart("test.b", "test.other"), values(8, a=100, b=100), SAVE, made_definition(1, **of_template),
+             made_definition(2, alarm="made", template=None, on_key="test.b"), definition(id_of(1)), definition(id_of(2)),
+             history(f"{WINDOW}&last=100&options=config")]
+    *made_ones, asked = said(pytestconfig, tmp_path, steps, [ONE, PLAIN], {"a.yaml": RULES})
+    found = [(one["name"], one["selectors"]["type"], one["selectors"]["on"]) for one in (*made_ones, *asked["configurations"])]
+    assert found[:2] == [("made", "template", "test.context"), ("made", "alarm", "test.b")]
+    assert set(found[2:]) == {("one", "template", "test.context"), ("plain", "alarm", "test.b"), ("rule", "template", "test.context")}
+
+
+@pytest.mark.rules
+def test_numbers_below_zero(pytestconfig, tmp_path):
+    """A script that could not run has the exit code -1."""
+    steps = [chart(), values(8, a=100), SAVE, made_definition(0xc0, p_update_every=-1), *made(1, 1, exec_code=-1), made_by_rule(2, 2, exit_code=-1),
+             history(f"{OF_MADE}&options=config")]
+    answer, = said(pytestconfig, tmp_path, steps, [ONE], {"a.yaml": RULES})
+    assert [one["notification"]["exec_code"] for one in answer["transitions"]] == [-1, -1]
+    assert answer["configurations"][0]["value"]["update_every"] == -1
+
+
+@pytest.mark.rules
+def test_alert_of_a_transition(pytestconfig, tmp_path):
+    """Who asks for the alert of a transition sees that alert, whatever the options are."""
+    steps = [chart(), chart("test.b"), values(8, a=100, b=100), SAVE, made_definition(0xc0),
+             *made(1, 1, alarm_id=1_000_000_000, chart_context="test.context"), made_by_rule(2, 2),
+             *(alerts(f"transition={id_of(id)}{more}") for id in (1, 2) for more in ("", "&options=minify", "&options=values", "&options=summary"))]
+    answers = said(pytestconfig, tmp_path, steps, [ONE], {"a.yaml": RULES})
+    for name, of_a_kind in ("one", answers[:4]), ("rule", answers[4:]):
+        for answer in of_a_kind:
+            one, = answer["alert_instances"]
+            assert (one["nm"], one["ch"], one["st"], one["ctx"]) == (name, "test.a", "WARNING", "test.context")
+        assert ["v" in answer["alert_instances"][0] for answer in of_a_kind] == [False, False, True, False]
+        assert ["alerts" in answer for answer in of_a_kind] == [False, False, False, True]
+
+
+def test_log_of_a_node(pytestconfig, tmp_path):
+    """The log of a node is there while the node is not. If the database does not answer, it is an error, not a node without a log."""
+    stream_conf(tmp_path)
+    steps = [chart(), *CHILD_COMES, values(4, a=100, child__a=100), SAVE, log(node="child"), disconnect(), values(1, a=100), SAVE, log(node="child")]
+    alerts_of_child = [ONE.replace("to: sysadmin", "")]
+    before, after = said(pytestconfig, tmp_path, steps, alerts_of_child)
+    ids = [[one["unique_id"] for one in log] for log in (before, after)]
+    assert before and ids[1][-len(before):] == ids[0]
+    restart = {"do": "start", "at": 1_700_100_000, "restart": True, "metasync": "steps"}
+    restarted, = said(pytestconfig, tmp_path, [chart(), {"do": "load_nodes"}, log(node="child")], alerts_of_child, start=restart)
+    assert restarted == after
+    assert {(one["exec"], one["recipient"]) for one in restarted} == {("./tell", "root")}
+
+    away = [chart(), values(4, a=100), SAVE, log(), sql("ALTER TABLE health_log RENAME TO away"), log(), log("chart=test.a"),
+            sql("ALTER TABLE away RENAME TO health_log")]
+    trace = outside.play(agent_of(pytestconfig), tmp_path / "away", [STEPS, *away], {"a.conf": ONE}, OFTEN + SETTINGS)
+    there, *failed = scenario.records(trace, "get")
+    assert (there["code"], len(json.loads(there["answer"])) > 0) == (200, True)
+    for one in failed:
+        assert (one["code"], one["type"], one["answer"]) == (500, "text/plain", "Failed to execute SQL query.")
+
+
+def test_nodes_stay_for_an_answer(pytestconfig, tmp_path):
+    """The nodes of an answer cannot be removed while it is written, and after it they can. One that is being removed is not in it."""
+    questions = alerts(KEYS), history(), get("/api/v3/nodes"), get("/api/v3/contexts"), get("/api/v3/functions")
+    steps = [chart(), values(4, a=100), SAVE, *questions, {"do": "cloud", "what": "busy"}, *questions[:3], {"do": "cloud", "what": "busy", "on": 0}, *questions[:3]]
+    answers = said(pytestconfig, tmp_path, steps, [ONE])
+    before, busy, after = answers[:3], answers[5:8], answers[8:]
+    for shown, count in (before, 1), (busy, 0), (after, 1):
+        assert [len(shown[0]["nodes"]), len(shown[1]["transitions"]), len(shown[2]["nodes"])] == [count] * 3
 
 
 # ----------------------------------------------------------------------------

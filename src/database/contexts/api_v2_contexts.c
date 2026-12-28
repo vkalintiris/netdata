@@ -603,7 +603,7 @@ static void rrdcontext_to_json_v2_rrdhost(BUFFER *wb, RRDHOST *host, struct rrdc
     rrdhost_identity_release(&identity);
 }
 
-static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool queryable_host) {
+static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool queryable_host, bool *keep_pin) {
     if(!queryable_host || !host->rrdctx.contexts)
         // the host matches the 'scope_host' but does not match the 'host' patterns
         // or the host does not have any contexts
@@ -682,10 +682,17 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
             .host = host,
         };
 
+        // the answer has the node after the walk too
         dictionary_set(ctl->nodes.dict, host->machine_guid, &t, sizeof(struct contexts_v2_node));
+        *keep_pin = true;
     }
 
     return 1;
+}
+
+static void nodes_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
+    struct contexts_v2_node *t = value;
+    rrdhost_pin_release(t->host);
 }
 
 static void buffer_json_contexts_v2_mode_to_array(BUFFER *wb, const char *key, CONTEXTS_V2_MODE mode) {
@@ -1282,6 +1289,10 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
 
     if(mode & CONTEXTS_V2_ALERTS) {
         req->options &= ~CONTEXTS_OPTION_CONFIGURATIONS;
+
+        // who asks for the alert of a transition wants to see that alert
+        if(req->alerts.transition && *req->alerts.transition)
+            req->options |= CONTEXTS_OPTION_INSTANCES;
     }
 
     if(mode & CONTEXTS_V2_ALERT_TRANSITIONS) {
@@ -1318,6 +1329,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
     if(mode & (CONTEXTS_V2_NODES | CONTEXTS_V2_FUNCTIONS | CONTEXTS_V2_ALERTS)) {
         ctl.nodes.dict = dictionary_create_advanced(DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE,
                                                     NULL, sizeof(struct contexts_v2_node));
+        dictionary_register_delete_callback(ctl.nodes.dict, nodes_delete_callback, NULL);
     }
 
     if(mode & (CONTEXTS_V2_CONTEXTS | CONTEXTS_V2_SEARCH)) {
@@ -1426,7 +1438,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
 
     ssize_t ret = 0;
     if(run)
-        ret = query_scope_foreach_host(ctl.nodes.scope_pattern, ctl.nodes.pattern,
+        ret = query_scope_foreach_host_pinned(ctl.nodes.scope_pattern, ctl.nodes.pattern,
                              rrdcontext_to_json_v2_add_host, &ctl,
                              &ctl.versions, ctl.q.host_node_id_str);
 

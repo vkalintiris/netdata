@@ -37,6 +37,8 @@ The API call retrieves all entries of the alert log:
 
 `http://NODE:19999/api/v1/alarm_log`
 
+On a parent, `http://NODE:19999/host/CHILD/api/v1/alarm_log` returns the log of a child. The child does not have to be connected.
+
 ### Alert Log Incremental Updates
 
 `http://NODE:19999/api/v1/alarm_log?after=UNIQUEID`

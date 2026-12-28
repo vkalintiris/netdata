@@ -101,9 +101,8 @@ def test_events(rules):
     one, = some["transitions"]
     assert (one["old"]["value"], one["new"]["value"], one["old"]["duration"], one["units"]) == (10, 85, 30, "%")
     assert {facet["id"]: facet["options"] for facet in whole["facets"]}["f_alert"] != []
-    # a template of health.d has its name in the other place
     assert {(config["name"], config["selectors"]["on"]) for config in configs["configurations"]} == {
-        ("disk_usage", "context.disk"), (None, "old_usage")}
+        ("disk_usage", "context.disk"), ("old_usage", "context.disk")}
     assert none["transitions"] == []
 
 

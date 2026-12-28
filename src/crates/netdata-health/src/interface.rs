@@ -1654,7 +1654,8 @@ pub unsafe extern "C" fn netdata_health_count_alarms(
 }
 
 /// Gives the parts of `/api/v1/alarm_log` to the visitor: the entries of a host after a number, only those of a chart if there is one.
-/// Nothing if the database does not answer. `engine` is null for a host that never had alerts.
+/// Returns false if the database does not answer; what the visitor got is of no use then. `engine` is null for a host that never had
+/// alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
@@ -1666,14 +1667,14 @@ pub unsafe extern "C" fn netdata_health_alarm_log(
     chart: Bytes,
     visit: TextVisitor,
     context: *mut c_void,
-) {
+) -> bool {
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
     unsafe {
         with_host(engine, host, |node| {
-            answers::alarm_log(node, after, chart.get(), &mut sink);
-        });
+            answers::alarm_log(node, after, chart.get(), &mut sink)
+        })
     }
 }
 

@@ -627,12 +627,6 @@ void buffer_json_agent_status_id(BUFFER *wb, size_t ai, usec_t duration_ut);
 // ----------------------------------------------------------------------------
 // scope
 
-typedef ssize_t (*foreach_host_cb_t)(void *data, RRDHOST *host, bool queryable);
-ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
-                                  foreach_host_cb_t cb, void *data,
-                                  struct query_versions *versions,
-                                  char *host_node_id_str);
-
 typedef ssize_t (*foreach_host_pinned_cb_t)(void *data, RRDHOST *host, bool queryable, bool *keep_pin);
 ssize_t query_scope_foreach_host_pinned(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,
                                         foreach_host_pinned_cb_t cb, void *data,

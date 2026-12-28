@@ -110,13 +110,19 @@ macro_rules! entries {
 const ENTRIES: Statement = Statement::new(entries!(""));
 const ENTRIES_OF_CHART: Statement = Statement::new(entries!("AND hl.chart = @chart"));
 
-/// `/api/v1/alarm_log`: the last entries of a node, those of one chart if there is one. Nothing if the database does not answer.
-pub(crate) fn alarm_log<'a>(node: Pinned<'_>, after: i64, chart: &[u8], sink: &'a mut Sink<'a>) {
+/// `/api/v1/alarm_log`: the last entries of a node, those of one chart if there is one. `false` if the database does not answer.
+pub(crate) fn alarm_log<'a>(
+    node: Pinned<'_>,
+    after: i64,
+    chart: &[u8],
+    sink: &'a mut Sink<'a>,
+) -> bool {
     let known = Known::of(node);
     let Some(sender) = Sender::of_host(node) else {
-        return;
+        return false;
     };
-    let settings = settings::of(node.of.life.has_settings());
+    // also those of a node whose alerts do not run, as they do not while it is not connected
+    let settings = settings::get();
     // SAFETY: nobody changes or frees the texts of the settings.
     let (script, recipient) = unsafe { (settings.script.get(), settings.recipient.get()) };
     let head = Node {
@@ -129,25 +135,20 @@ pub(crate) fn alarm_log<'a>(node: Pinned<'_>, after: i64, chart: &[u8], sink: &'
         registry_hostname: &sender.own_registry_hostname,
     };
     let mut log = Log::begin(&head, sink);
-    let mut is_any = false;
-    let visit = |row: &Row<'_>| {
-        is_any = true;
-        match entry_of(row) {
-            Ok(entry) => log.add(&entry),
-            Err(what) => problem(&known.name, what),
-        }
+    let visit = |row: &Row<'_>| match entry_of(row) {
+        Ok(entry) => log.add(&entry),
+        Err(what) => problem(&known.name, what),
     };
     let host = sql::Value::uuid(node.id());
     let after = sql::Value::number(after);
     let limit = sql::Value::number(settings.log_entries);
-    let is_complete = if chart.is_empty() {
+    let is_answered = if chart.is_empty() {
         ENTRIES.run(&[host, after, limit], visit)
     } else {
         ENTRIES_OF_CHART.run(&[host, after, sql::Value::text(chart), limit], visit)
     };
-    if is_complete || is_any {
-        log.end();
-    }
+    log.end();
+    is_answered
 }
 
 /// `Err` says what is wrong with the row.

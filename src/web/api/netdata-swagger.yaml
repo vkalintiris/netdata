@@ -3161,7 +3161,7 @@ paths:
         - name: transition
           in: query
           description: |
-            Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); request it together with `options=instances` or `options=values`, or the response has no alert instances. An unknown or malformed ID returns HTTP 404.
+            Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`). The response always has the alert instance, as with `options=instances`. An unknown or malformed ID returns HTTP 404.
           required: false
           schema:
             type: string
@@ -3169,7 +3169,7 @@ paths:
         - name: options
           in: query
           description: |
-            Comma, pipe or space separated list of options to control response content. Without `summary`, `instances` or `values` the response carries no alert data. The list below describes the ordinary JSON output; with `mcp` the response uses a different, compact representation.
+            Comma, pipe or space separated list of options to control response content. Without `summary`, `instances`, `values` or a `transition` the response carries no alert data. The list below describes the ordinary JSON output; with `mcp` the response uses a different, compact representation.
 
             - `summary` - Include the `alerts` summary array and the counters by type, component, classification, recipient and module
             - `instances` - Include `alert_instances`
@@ -3949,7 +3949,8 @@ paths:
             **Core Configuration:**
             - `name`: Alert name/identifier
             - `type`: Alert classification type
-            - `on`: Metric expression being monitored
+            - `selectors.type`: `template` if the alert is for a context, `alarm` if it is for a chart
+            - `selectors.on`: The context or the chart that the alert is for
             - `class`: Alert classification category
             - `component`: System component being monitored
             - `lookup`: Metric lookup parameters (method, duration, dimensions)
@@ -7658,7 +7659,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Filter current alerts by transition ID (UUID). Request `options=instances` or `options=values` to receive the matching alert instance. An unknown or malformed ID returns HTTP 404.
+          description: Filter current alerts by transition ID (UUID). The response always has the matching alert instance, as with `options=instances`. An unknown or malformed ID returns HTTP 404.
         - $ref: '#/components/parameters/contextsQueryOptions'
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/before'
@@ -8484,7 +8485,7 @@ paths:
         - alerts
       summary: Retrieves the entries of the alarm log
       description: |
-        Returns an array of alarm_log entries, with historical information on raised and cleared alarms.
+        Returns an array of alarm_log entries, with historical information on raised and cleared alarms. A node that is not connected has a log too.
 
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply
@@ -8512,6 +8513,8 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/alarm_log_entry"
+        "500":
+          description: The database of the Agent does not answer.
   /api/v1/alarm_count:
     get:
       deprecated: true

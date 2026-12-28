@@ -3941,7 +3941,7 @@
           {
             "name": "transition",
             "in": "query",
-            "description": "Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`); request it together with `options=instances` or `options=values`, or the response has no alert instances. An unknown or malformed ID returns HTTP 404.\n",
+            "description": "Return only the alert that produced the transition with this ID (a UUID, as returned by `alert_transitions`). The response always has the alert instance, as with `options=instances`. An unknown or malformed ID returns HTTP 404.\n",
             "required": false,
             "schema": {
               "type": "string",
@@ -3951,7 +3951,7 @@
           {
             "name": "options",
             "in": "query",
-            "description": "Comma, pipe or space separated list of options to control response content. Without `summary`, `instances` or `values` the response carries no alert data. The list below describes the ordinary JSON output; with `mcp` the response uses a different, compact representation.\n\n- `summary` - Include the `alerts` summary array and the counters by type, component, classification, recipient and module\n- `instances` - Include `alert_instances`\n- `values` - Include `alert_instances` with current values\n- `minify`, `debug`, `mcp`, `rfc3339`, `long-json-keys` (alias `long-keys`) - Output formatting\n\n`config` is ignored by this endpoint. Other values accepted by the contexts options parser are listed in the shared contexts options.\n\n**Examples:**\n- `options=summary` - Alert summaries\n- `options=summary,values` - Summaries and alert instances with current values\n",
+            "description": "Comma, pipe or space separated list of options to control response content. Without `summary`, `instances`, `values` or a `transition` the response carries no alert data. The list below describes the ordinary JSON output; with `mcp` the response uses a different, compact representation.\n\n- `summary` - Include the `alerts` summary array and the counters by type, component, classification, recipient and module\n- `instances` - Include `alert_instances`\n- `values` - Include `alert_instances` with current values\n- `minify`, `debug`, `mcp`, `rfc3339`, `long-json-keys` (alias `long-keys`) - Output formatting\n\n`config` is ignored by this endpoint. Other values accepted by the contexts options parser are listed in the shared contexts options.\n\n**Examples:**\n- `options=summary` - Alert summaries\n- `options=summary,values` - Summaries and alert instances with current values\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -4295,7 +4295,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Success. Returns the complete alert configuration.\n\n**Response Format:**\nThe response contains the alert configuration in a structured format, typically including:\n\n**Core Configuration:**\n- `name`: Alert name/identifier\n- `type`: Alert classification type\n- `on`: Metric expression being monitored\n- `class`: Alert classification category\n- `component`: System component being monitored\n- `lookup`: Metric lookup parameters (method, duration, dimensions)\n\n**Thresholds:**\n- `warn`: Warning threshold expression\n- `crit`: Critical threshold expression\n- `units`: Unit of measurement for values\n\n**Evaluation:**\n- `every`: How often the alert is evaluated\n- `green` / `red`: Hysteresis settings (when to clear/trigger)\n- `calc`: Calculation expression (if any)\n\n**Notifications:**\n- `to`: Notification recipients\n- `exec`: Script to execute on alert\n- `delay`: Notification delay settings\n- `repeat`: Repeat notification settings\n\n**Metadata:**\n- `info`: Detailed alert description\n- `summary`: Brief alert summary\n- `host_labels`: Labels for host filtering\n\n**Response Characteristics:**\n- Content-Type: Typically `text/plain` or `application/json` depending on format\n- Not cacheable (configurations may change)\n- Complete configuration as it exists in the system\n\n**Example Response Structure (JSON format):**\n```json\n{\n  \"name\": \"disk_space_usage\",\n  \"on\": \"disk.space\",\n  \"class\": \"Utilization\",\n  \"type\": \"System\",\n  \"component\": \"Disk\",\n  \"lookup\": \"average -1m percentage of used\",\n  \"units\": \"%\",\n  \"warn\": \"$this > 80\",\n  \"crit\": \"$this > 95\",\n  \"info\": \"Disk space utilization is high\",\n  \"to\": \"sysadmin\"\n}\n```\n\nThe exact format and fields depend on the alert configuration and may vary between different alert types.\n",
+            "description": "Success. Returns the complete alert configuration.\n\n**Response Format:**\nThe response contains the alert configuration in a structured format, typically including:\n\n**Core Configuration:**\n- `name`: Alert name/identifier\n- `type`: Alert classification type\n- `selectors.type`: `template` if the alert is for a context, `alarm` if it is for a chart\n- `selectors.on`: The context or the chart that the alert is for\n- `class`: Alert classification category\n- `component`: System component being monitored\n- `lookup`: Metric lookup parameters (method, duration, dimensions)\n\n**Thresholds:**\n- `warn`: Warning threshold expression\n- `crit`: Critical threshold expression\n- `units`: Unit of measurement for values\n\n**Evaluation:**\n- `every`: How often the alert is evaluated\n- `green` / `red`: Hysteresis settings (when to clear/trigger)\n- `calc`: Calculation expression (if any)\n\n**Notifications:**\n- `to`: Notification recipients\n- `exec`: Script to execute on alert\n- `delay`: Notification delay settings\n- `repeat`: Repeat notification settings\n\n**Metadata:**\n- `info`: Detailed alert description\n- `summary`: Brief alert summary\n- `host_labels`: Labels for host filtering\n\n**Response Characteristics:**\n- Content-Type: Typically `text/plain` or `application/json` depending on format\n- Not cacheable (configurations may change)\n- Complete configuration as it exists in the system\n\n**Example Response Structure (JSON format):**\n```json\n{\n  \"name\": \"disk_space_usage\",\n  \"on\": \"disk.space\",\n  \"class\": \"Utilization\",\n  \"type\": \"System\",\n  \"component\": \"Disk\",\n  \"lookup\": \"average -1m percentage of used\",\n  \"units\": \"%\",\n  \"warn\": \"$this > 80\",\n  \"crit\": \"$this > 95\",\n  \"info\": \"Disk space utilization is high\",\n  \"to\": \"sysadmin\"\n}\n```\n\nThe exact format and fields depend on the alert configuration and may vary between different alert types.\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -6512,7 +6512,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Filter current alerts by transition ID (UUID). Request `options=instances` or `options=values` to receive the matching alert instance. An unknown or malformed ID returns HTTP 404."
+            "description": "Filter current alerts by transition ID (UUID). The response always has the matching alert instance, as with `options=instances`. An unknown or malformed ID returns HTTP 404."
           },
           {
             "$ref": "#/components/parameters/contextsQueryOptions"
@@ -7598,7 +7598,7 @@
           "alerts"
         ],
         "summary": "Retrieves the entries of the alarm log",
-        "description": "Returns an array of alarm_log entries, with historical information on raised and cleared alarms.\n\n**Security & Access Control:**\n- 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply\n- **Default Access:** Public (no authentication required)\n- **Bearer Protection:** When enabled via `/api/v3/bearer_protection`, requires bearer token\n- **IP Restrictions:** Subject to `allow dashboard from` in netdata.conf\n- **Access Methods:** Direct HTTP/HTTPS, Netdata Cloud, external tools\n",
+        "description": "Returns an array of alarm_log entries, with historical information on raised and cleared alarms. A node that is not connected has a log too.\n\n**Security & Access Control:**\n- 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply\n- **Default Access:** Public (no authentication required)\n- **Bearer Protection:** When enabled via `/api/v3/bearer_protection`, requires bearer token\n- **IP Restrictions:** Subject to `allow dashboard from` in netdata.conf\n- **Access Methods:** Direct HTTP/HTTPS, Netdata Cloud, external tools\n",
         "security": [
           {},
           {
@@ -7629,6 +7629,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The database of the Agent does not answer."
           }
         }
       }

@@ -190,7 +190,8 @@ fn shown_definition(definition: &Definition, id: [u8; 16]) -> definition::Defini
     definition::Definition {
         id,
         name: some(&definition.name),
-        context: some(&definition.context),
+        is_template: true,
+        on: some(&definition.context),
         units: some(&definition.unit),
         every: (definition.every_ms / 1000) as i32,
         calculation: some(&no_tag(&definition.expr)),

@@ -220,11 +220,13 @@ fn definitions(ids: &[[u8; 16]]) -> Vec<Definition> {
 fn definition_of(row: &Row<'_>) -> Option<Definition> {
     let text = |column| (!row.is_null(column)).then(|| row.text(column).to_vec());
     let number = |column| row.number(column) as i32;
+    let template = text(2).filter(|name| !name.is_empty());
     Some(Definition {
         id: row.uuid(0)?,
-        name: text(1),
-        context: text(2),
-        chart: text(3),
+        is_template: template.is_some(),
+        // that of a template is in a column of its own
+        name: text(1).or(template),
+        on: text(3),
         class: text(4),
         component: text(5),
         kind: text(6),

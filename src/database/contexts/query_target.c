@@ -1204,7 +1204,7 @@ static ssize_t query_node_add(void *data, RRDHOST *host, bool queryable_host) {
     QUERY_TARGET_LOCALS *qtl = data;
     QUERY_TARGET *qt = qtl->qt;
 
-    // a negative return stops query_scope_foreach_host()
+    // a negative return stops query_scope_foreach_host_pinned()
     if(query_target_build_cancelled(qtl, true))
         return -1;
 

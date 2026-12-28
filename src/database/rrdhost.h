@@ -368,7 +368,8 @@ struct rrdhost {
     // - A weights query pins the hosts it queries for the whole call (query_scope_hosts_pin()), because
     //   its worker threads and its results use them after the host walk. A host it cannot pin is left
     //   out of the query. A query target over many hosts pins each host it keeps until it is released
-    //   (query_scope_foreach_host_pinned()), and the others only while it visits them.
+    //   (query_scope_foreach_host_pinned()), and the others only while it visits them. So does
+    //   rrdcontext_to_json_v2() for the nodes of its answer.
     // Nobody ever waits for the write side, so holding a pin cannot block anyone; failing to take a
     // pin means a removal is in progress, and the attacher refuses and retries later. Every pin MUST
     // be released with rrdhost_pin_release() on the thread that took it: a leaked pin makes the host
