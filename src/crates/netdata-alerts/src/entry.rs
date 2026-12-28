@@ -38,13 +38,14 @@ use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
     ffi::c_void,
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
     rc::Rc,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -110,11 +111,15 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
     let mut alerts = lock();
     let result = catch_unwind(AssertUnwindSafe(|| operation(&mut alerts)));
     if result.is_err() {
-        *alerts = None;
-        readers::clear();
-        tell_problem(DEFECT);
+        end_after_defect(&mut alerts);
     }
     result.ok()
+}
+
+fn end_after_defect(alerts: &mut Option<Alerts>) {
+    *alerts = None;
+    readers::clear();
+    tell_problem(DEFECT);
 }
 
 fn settings() -> Settings {
@@ -176,7 +181,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
                     published: Arc::default(),
                     cloud: Cloud::default(),
                 };
-                // any of the first quarter of its numbers
+                // any of the first half of its numbers
                 let (random, _) = Uuid::new_v4().as_u64_pair();
                 let new = Saved::starting_at(FIRST_OF_ALERTS_D | (random >> 34) as u32);
                 (alerts, past.saved.unwrap_or(new))
@@ -305,6 +310,7 @@ fn answer(id: &str, command: &Command<'_>) -> Answer {
 }
 
 /// Runs `work` as a query of the Agent, which can be stopped. `None` when the Agent ends already. `is_run`: see `nd_alerts_query`.
+/// A panic of `work` goes on here, past the C function in between.
 fn query<T, W: FnOnce(&'static AtomicBool) -> T>(is_run: bool, work: W) -> Option<T> {
     unsafe extern "C" fn call<T, W: FnOnce(&'static AtomicBool) -> T>(
         context: *mut c_void,
@@ -314,13 +320,17 @@ fn query<T, W: FnOnce(&'static AtomicBool) -> T>(is_run: bool, work: W) -> Optio
         // only borrows it, and MUST NOT keep a clone of the control.
         let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
         // SAFETY: the context is `job` below, which nothing else uses during the call.
-        let (work, result) = unsafe { &mut *context.cast::<(Option<W>, Option<T>)>() };
-        *result = work.take().map(|work| work(stop));
+        let (work, result) =
+            unsafe { &mut *context.cast::<(Option<W>, Option<thread::Result<T>>)>() };
+        *result = work
+            .take()
+            .map(|work| catch_unwind(AssertUnwindSafe(|| work(stop))));
     }
-    let mut job = (Some(work), None);
+    let mut job: (_, Option<thread::Result<T>>) = (Some(work), None);
     // SAFETY: the function gets what it expects.
     unsafe { c::nd_alerts_query(is_run, call::<T, W>, (&raw mut job).cast()) };
     job.1
+        .map(|result| result.unwrap_or_else(|panic| resume_unwind(panic)))
 }
 
 /// The nodes as they are now. `None` without the Agent's own: it ends.
@@ -367,13 +377,19 @@ pub(crate) unsafe fn tick() {
     if !SCHEDULE.is_due(time_ms) {
         return;
     }
-    query(true, |stop| {
+    let work = |stop| {
         let nodes = read_nodes(time_ms);
         if let Some(nodes) = nodes.filter(|_| SCHEDULE.begin()) {
             // SAFETY: the caller follows the rules of `run`.
             SCHEDULE.end(unsafe { run(time_ms, &nodes, stop) });
         }
-    });
+    };
+    if catch_unwind(AssertUnwindSafe(|| query(true, work))).is_err() {
+        end_after_defect(&mut lock());
+        if SCHEDULE.begin() {
+            SCHEDULE.end(i64::MAX);
+        }
+    }
 }
 
 fn pause_after_sleep() -> i32 {
@@ -390,8 +406,11 @@ pub(crate) fn pause() {
 /// The caller must follow the rules of `netdata_alerts_tick`.
 unsafe fn try_out(id: &str, json: &str) -> Answer {
     // SAFETY: the caller promises it.
-    let answer = query(false, |stop| unsafe { try_now(id, json, stop) });
-    answer.unwrap_or((BUSY, String::new()))
+    let work = |stop| unsafe { try_now(id, json, stop) };
+    match catch_unwind(AssertUnwindSafe(|| query(false, work))) {
+        Ok(answer) => answer.unwrap_or((BUSY, String::new())),
+        Err(_) => (REFUSED, "a defect ended the test".into()),
+    }
 }
 
 /// # Safety
@@ -422,11 +441,7 @@ unsafe fn try_now(id: &str, json: &str, stop: &'static AtomicBool) -> Answer {
     let reads = |guid: &[u8]| nodes.runs(guid);
     let mut world = World::new(agent, &reads, &nodes, stop);
     world.end = Some(start + 2 * TRIAL_TIME);
-    let told = catch_unwind(AssertUnwindSafe(|| trial.run(&world, time_ms, spent)));
-    match told {
-        Ok(text) => (OK, text),
-        Err(_) => (REFUSED, "a defect ended the test".into()),
-    }
+    (OK, trial.run(&world, time_ms, spent))
 }
 
 /// Returns when the next rule is due, or the largest value when there is none.
@@ -469,7 +484,7 @@ pub(crate) fn stop() {
                 ..News::default()
             };
             alerts.save(time_ms, &mut news, false);
-            std::thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
         }
         readers::clear();
         end_readers();
@@ -866,7 +881,6 @@ fn for_c(transition: &Transition) -> c::Transition {
         value: message.value.unwrap_or(f64::NAN),
         old_value: transition.old_value.unwrap_or(f64::NAN),
         duration_ms: transition.duration_ms,
-        raised_for_ms: transition.raised_for_ms,
     }
 }
 

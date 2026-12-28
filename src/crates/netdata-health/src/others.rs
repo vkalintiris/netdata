@@ -35,8 +35,8 @@ pub struct Sums {
     pub transitions: u32,
 }
 
-/// Who answers for the alerts of `alerts.d`. But for `stop`, it is called while C may hold any lock, and does not wait for a run
-/// of the rules.
+/// Who answers for the alerts of `alerts.d`. But for `stop` and `configure`, it is called while C may hold any lock. But for `stop`,
+/// it does not wait for a run of the rules.
 pub trait OtherAlerts: Send + Sync {
     /// Without a recipient if the rule names none. `goes_on` is asked after each row of the log, and ends it with `false`.
     fn transitions(

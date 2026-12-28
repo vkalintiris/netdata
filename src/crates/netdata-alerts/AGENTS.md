@@ -13,7 +13,7 @@ This crate runs the alert rules of `alerts.d` in the Agent. They are not the ale
   not work, people are told all the same. An Agent reads what an older one stored: a new field needs a default.
 - `log.rs` is what `netdata-health` calls: it gets the alerts, their history and the rules, because it writes the answers of
   the API for both kinds of alerts, and passes on the requests of the configuration page. It is called under locks of the
-  Agent, and only `stop` may wait for a run.
+  Agent, except `stop` and `configure`, and only `stop` may wait for a run.
 - `schedule.rs` says when the rules run: after a sleep of the computer, or while all alerts are switched off, they do not, and
   that time does not count.
 - `mail.rs` decides what people are told, and `post.rs` sends it with `alarm-notify.sh`, the script of the alerts of `health.d`.

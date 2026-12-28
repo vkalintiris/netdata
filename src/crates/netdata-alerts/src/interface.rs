@@ -12,7 +12,8 @@
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text is UTF-8 without
 //!   a terminator. The pointer of `Bytes` may be null when the length is 0.
 //! - `_ms` is milliseconds. A time is counted from 1970.
-//! - A panic never reaches C. The rules stop then, until the files are loaded again.
+//! - A panic never reaches C. The rules stop then, until the files are loaded again. Only a panic in a function that C calls for each
+//!   row or node ends the Agent: these MUST NOT do more than take what they get.
 use crate::{entry, log::Log, prometheus::Endpoint, readers};
 use netdata_health::{Bytes, SqlEnd, TextVisitor, others};
 use netdata_promql::Settings;
@@ -85,8 +86,6 @@ pub struct Transition {
     pub old_value: f64,
     /// For how long the alert had the old level, 0 when it is new.
     pub duration_ms: i64,
-    /// For how long it has been raised, or was.
-    pub raised_for_ms: i64,
 }
 
 /// Work that `stop` ends: another thread sets it.
