@@ -33,6 +33,7 @@ pub mod messages;
 mod node;
 pub mod nodes;
 pub mod others;
+pub mod page;
 mod round;
 pub mod scripts;
 pub mod settings;

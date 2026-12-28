@@ -7,14 +7,13 @@
 //!   way round.
 //! - There is one engine for all nodes, with one lock. Rust holds it when it calls `nd_alerts_*`, so these MUST NOT call
 //!   `netdata_alerts_*`, and who calls `netdata_alerts_*` MUST NOT hold a lock of the Agent.
-//! - The threads that show alerts get them, and the log, from the crate `netdata-health`, see `log.rs`.
-//! - `netdata_alerts_configure` never waits for a run either. `nd_alerts_list` calls it, by way of the dynamic configuration, and
-//!   is the only function that may do so.
+//! - What `health.d` needs too is asked through the crate `netdata-health`, whose border has rules of its own. The threads that show
+//!   alerts come from there, and the configuration page, see `log.rs`: they do not wait for the lock.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text is UTF-8 without
 //!   a terminator. The pointer of `Bytes` may be null when the length is 0.
 //! - `_ms` is milliseconds. A time is counted from 1970.
 //! - A panic never reaches C. The rules stop then, until the files are loaded again.
-use crate::{config, entry, log::Log, prometheus::Endpoint, readers};
+use crate::{entry, log::Log, prometheus::Endpoint, readers};
 use netdata_health::{Bytes, SqlEnd, TextVisitor, others};
 use netdata_promql::Settings;
 use std::ffi::{c_char, c_void};
@@ -90,56 +89,10 @@ pub struct Transition {
     pub raised_for_ms: i64,
 }
 
-/// Where an alert comes from, for the dynamic configuration.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Listing {
-    /// Not an alert, but the place where they are, and where a new one can be added.
-    All,
-    /// A file of the package.
-    Stock,
-    /// A file of the user.
-    User,
-    /// A file, but a person changed the alert on the dashboard.
-    Dashboard,
-}
-
 /// Work that `stop` ends: another thread sets it.
 pub type Work = unsafe extern "C" fn(context: *mut c_void, stop: *const bool);
 
-/// What a person wants of an alert on the dashboard, see `netdata_alerts_configure`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-#[expect(dead_code, reason = "C makes these values")]
-pub enum Command {
-    /// Answers with the JSON of the form.
-    Schema,
-    /// Answers with the JSON of the values.
-    Get,
-    /// Takes the values.
-    Change,
-    /// The same, but nobody is there who could correct them: they were stored earlier.
-    Restore,
-    /// Back to the file. An alert that is in no file is gone.
-    Remove,
-    Enable,
-    Disable,
-    /// Whether the alert is on, as the answer to a change says it.
-    State,
-    /// Answers with the YAML of the values, for a file.
-    ToFile,
-}
-
 unsafe extern "C" {
-    /// Tells the dynamic configuration of an alert, and `source`, the place of the rule. `id` is the last part of its id there.
-    pub fn nd_alerts_list(id: Bytes, source: Bytes, listing: Listing);
-
-    /// Whether the dynamic configuration has the alert. It forgets one that a person removes only after that is answered.
-    pub fn nd_alerts_is_listed(id: Bytes) -> bool;
-
-    /// The alert is in no file any more.
-    pub fn nd_alerts_unlist(id: Bytes);
-
     /// Writes what is wrong in the rules to the trace of a test.
     #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_trace_problem(text: Bytes);
@@ -207,62 +160,6 @@ pub unsafe extern "C" fn netdata_alerts_tick() {
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_alerts_pause() {
     entry::pause();
-}
-
-/// Does what a person wants of an alert, by the last part of its id in the dynamic configuration. Returns a status of that, and
-/// gives `write` the answer: what the command says, or a message. `id`: empty for the schema of a new alert. `json`: the values,
-/// for the commands that need some. A change is used from the next run, which should come soon.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_configure(
-    command: Command,
-    id: Bytes,
-    json: Bytes,
-    write: TextVisitor,
-    context: *mut c_void,
-) -> u16 {
-    // SAFETY: the caller follows the rules above.
-    let (id, json) = unsafe { (string(id), string(json)) };
-    let change = |is_new| config::Command::Change {
-        json: &json,
-        is_new,
-    };
-    let command = match command {
-        Command::Schema => config::Command::Schema,
-        Command::Get => config::Command::Get,
-        Command::Change => change(true),
-        Command::Restore => change(false),
-        Command::Remove => config::Command::Remove,
-        Command::Enable => config::Command::Enable,
-        Command::Disable => config::Command::Disable,
-        Command::State => config::Command::State,
-        Command::ToFile => config::Command::ToFile(&json),
-    };
-    let (status, answer) = entry::configure(&id, &command);
-    // SAFETY: as above.
-    unsafe { write(context, Bytes::of(answer.as_bytes())) };
-    status
-}
-
-/// Tells what a change of an alert would have done in the last days. As `netdata_alerts_configure`, but nothing is changed. Can take
-/// some seconds.
-///
-/// # Safety
-/// As for `netdata_alerts_tick`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_try(
-    id: Bytes,
-    json: Bytes,
-    write: TextVisitor,
-    context: *mut c_void,
-) -> u16 {
-    // SAFETY: the caller follows the rules above.
-    let (status, answer) = unsafe { entry::try_out(&string(id), &string(json)) };
-    // SAFETY: as above.
-    unsafe { write(context, Bytes::of(answer.as_bytes())) };
-    status
 }
 
 /// The answer to `/api/v1/rules` or `/api/v1/alerts`, as Prometheus gives it: the HTTP status, and to `write` the JSON.

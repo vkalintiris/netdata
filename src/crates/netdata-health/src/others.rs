@@ -9,6 +9,8 @@ use netdata_health_engine::answers::definition::Definition;
 use netdata_health_engine::answers::history::Transition;
 use netdata_health_engine::answers::list::Alert;
 
+use crate::page::{Answer, Request};
+
 /// The transitions that a question is about.
 pub enum Which {
     /// All of some nodes and of a time in seconds, both ends included, the newest first.
@@ -51,6 +53,9 @@ pub trait OtherAlerts: Send + Sync {
 
     /// How many of them there are, and numbers that change with them.
     fn sums(&self, node: &[u8; 16]) -> Sums;
+
+    /// Does what somebody wants on the configuration page.
+    fn configure(&self, request: &Request<'_>) -> Answer;
 
     /// The computer slept: for some time there is no run, and it does not count.
     fn pause(&self);

@@ -7,11 +7,13 @@ This crate runs the alert rules of `alerts.d` in the Agent. They are not the ale
 
 - What a rule means belongs into [alert-rules](../alert-rules), which MUST NOT know the Agent, a clock or files.
 - `interface.rs` is the border to C; its C side is `src/health/alert-rules.c`. The build makes the C header from it: never
-  write or edit the header.
+  write or edit the header. What the alerts of `health.d` need of C too, as the nodes, SQL and the configuration page, comes
+  from `netdata-health`: do not add a second function for it.
 - `store.rs` keeps the state in `alerts.db`. A change of level MUST be stored before anybody is told; only when the disk does
   not work, people are told all the same. An Agent reads what an older one stored: a new field needs a default.
-- `log.rs` gives the alerts, their history and the rules to `netdata-health`, which writes the answers of the API for both kinds
-  of alerts. It is called under locks of the Agent, and MUST NOT wait for a run.
+- `log.rs` is what `netdata-health` calls: it gets the alerts, their history and the rules, because it writes the answers of
+  the API for both kinds of alerts, and passes on the requests of the configuration page. It is called under locks of the
+  Agent, and only `stop` may wait for a run.
 - `schedule.rs` says when the rules run: after a sleep of the computer, or while all alerts are switched off, they do not, and
   that time does not count.
 - `mail.rs` decides what people are told, and `post.rs` sends it with `alarm-notify.sh`, the script of the alerts of `health.d`.

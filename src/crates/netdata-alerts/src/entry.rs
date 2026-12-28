@@ -2,7 +2,7 @@
 //! The one engine of the Agent, and what the Agent gives it.
 use crate::{
     cloud::Cloud,
-    config::{self, Answer, BUSY, Changes, Command, DEFAULT_INTERVAL_MS, Listed, REFUSED},
+    config::{self, Answer, Changes, Command, DEFAULT_INTERVAL_MS, Listed},
     db::set_directory,
     definition::{Definition, text_of},
     files::Files,
@@ -25,7 +25,11 @@ use netdata_alert_rules::{
     query::{Labels, Query, Row},
     settings::Level,
 };
-use netdata_health::{Bytes, clocks, configuration, each_node, silencers, told};
+use netdata_health::{
+    clocks, configuration, each_node,
+    page::{self, ACCEPTED_BUT_OFF, Author, BUSY, Form, Kind, OK, REFUSED},
+    silencers, told,
+};
 use netdata_health_engine::log::FIRST_OF_ALERTS_D;
 use netdata_promql::Settings;
 use netdata_promql_engine::{EngineOptions, storage::Control};
@@ -93,7 +97,7 @@ fn tell_problem(text: &str) {
     #[cfg(feature = "agent-tests")]
     // SAFETY: the text is valid for the call.
     unsafe {
-        c::nd_alerts_trace_problem(Bytes::of(text.as_bytes()));
+        c::nd_alerts_trace_problem(netdata_health::Bytes::of(text.as_bytes()));
     }
     told::error_of_rules(text);
 }
@@ -209,11 +213,9 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
 fn list_all(files: &Files, options: EngineOptions) {
     let gone = config::lock().set_files(files, options);
     for name in gone {
-        // SAFETY: the text is valid.
-        unsafe { c::nd_alerts_unlist(Bytes::of(config::to_id(&name).as_bytes())) };
+        page::unlist(Kind::AlertsD, config::to_id(&name).as_bytes());
     }
-    // SAFETY: the texts are valid.
-    unsafe { c::nd_alerts_list(Bytes::of(b""), Bytes::of(b""), c::Listing::All) };
+    page::list_place(Kind::AlertsD);
     let listed = config::lock().listed();
     for one in &listed {
         list(one);
@@ -222,23 +224,72 @@ fn list_all(files: &Files, options: EngineOptions) {
 
 fn list(one: &Listed) {
     let id = config::to_id(&one.name);
-    let listing = match one.origin {
-        config::Origin::Stock => c::Listing::Stock,
-        config::Origin::User => c::Listing::User,
-        config::Origin::Dashboard => c::Listing::Dashboard,
-    };
-    // SAFETY: the texts are valid.
-    unsafe {
-        c::nd_alerts_list(
-            Bytes::of(id.as_bytes()),
-            Bytes::of(one.source.as_bytes()),
-            listing,
-        )
-    };
+    list_as(id.as_bytes(), one.source.as_bytes(), one.author);
 }
 
-/// Never waits for a run. `id` is the last part of the one of the dynamic configuration.
-pub(crate) fn configure(id: &str, command: &Command<'_>) -> Answer {
+fn list_as(id: &[u8], source: &[u8], author: Author) {
+    // also one that is off: the dynamic configuration would take that for the user's wish at the next start
+    page::list(Kind::AlertsD, id, source, author, true);
+}
+
+/// Never waits for a run.
+pub(crate) fn configure(request: &page::Request<'_>) -> page::Answer {
+    // the last part of the id in the dynamic configuration
+    let id = match request.alert {
+        [] => request.added,
+        id => id,
+    };
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    let (name, json) = (text(id), text(request.payload));
+    let (command, form) = match request.command {
+        page::Command::Add | page::Command::Update => {
+            let is_new = !request.is_saved;
+            (
+                Command::Change {
+                    json: &json,
+                    is_new,
+                },
+                Form::Message,
+            )
+        }
+        page::Command::Remove => (Command::Remove, Form::Message),
+        page::Command::Enable => (Command::Enable, Form::Message),
+        page::Command::Disable => (Command::Disable, Form::Message),
+        page::Command::Schema => (Command::Schema, Form::Json),
+        page::Command::Get => (Command::Get, Form::Json),
+        page::Command::ToFile => (Command::ToFile(&json), Form::Yaml),
+        page::Command::Test => {
+            // SAFETY: the caller of the page follows the rules of `netdata_alerts_tick` for this command.
+            let (status, text) = unsafe { try_out(&name, &json) };
+            return page::Answer::message(status, text);
+        }
+        page::Command::Restart => {
+            return page::Answer::message(REFUSED, "alerts do not have this command");
+        }
+    };
+    let (mut status, mut text) = answer(&name, &command);
+    if !(200..300).contains(&status) {
+        return page::Answer::message(status, text);
+    }
+    if form == Form::Message {
+        SCHEDULE.run_soon();
+    }
+    match request.command {
+        page::Command::Add => {
+            list_as(id, request.source, Author::Dashboard);
+            // it was switched off meanwhile, when the user wants that for this one or for all
+            (status, text) = answer(&name, &Command::State);
+        }
+        page::Command::Enable | page::Command::Disable => {
+            page::show(Kind::AlertsD, id, status != ACCEPTED_BUT_OFF);
+        }
+        _ => {}
+    }
+    let text = text.into();
+    page::Answer { status, form, text }
+}
+
+fn answer(id: &str, command: &Command<'_>) -> Answer {
     let name = config::from_id(id);
     if matches!(command, Command::Change { is_new: true, .. }) {
         if configuration::is_taken(name.as_bytes()) == Some(true) {
@@ -250,11 +301,7 @@ pub(crate) fn configure(id: &str, command: &Command<'_>) -> Answer {
         }
     }
     let answer = catch_unwind(AssertUnwindSafe(|| config::lock().answer(&name, command)));
-    let answer = answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()));
-    if command.is_change() && (200..300).contains(&answer.0) {
-        SCHEDULE.run_soon();
-    }
-    answer
+    answer.unwrap_or_else(|_| (REFUSED, "a defect ended the command".into()))
 }
 
 /// Runs `work` as a query of the Agent, which can be stopped. `None` when the Agent ends already. `is_run`: see `nd_alerts_query`.
@@ -341,7 +388,7 @@ pub(crate) fn pause() {
 ///
 /// # Safety
 /// The caller must follow the rules of `netdata_alerts_tick`.
-pub(crate) unsafe fn try_out(id: &str, json: &str) -> Answer {
+unsafe fn try_out(id: &str, json: &str) -> Answer {
     // SAFETY: the caller promises it.
     let answer = query(false, |stop| unsafe { try_now(id, json, stop) });
     answer.unwrap_or((BUSY, String::new()))
@@ -377,7 +424,7 @@ unsafe fn try_now(id: &str, json: &str, stop: &'static AtomicBool) -> Answer {
     world.end = Some(start + 2 * TRIAL_TIME);
     let told = catch_unwind(AssertUnwindSafe(|| trial.run(&world, time_ms, spent)));
     match told {
-        Ok(text) => (config::DONE, text),
+        Ok(text) => (OK, text),
         Err(_) => (REFUSED, "a defect ended the test".into()),
     }
 }
@@ -447,8 +494,7 @@ impl Alerts {
         let mut is_done = true;
         for one in &unlisted {
             let id = config::to_id(&one.name);
-            // SAFETY: the text is valid.
-            if unsafe { c::nd_alerts_is_listed(Bytes::of(id.as_bytes())) } {
+            if page::is_listed(Kind::AlertsD, id.as_bytes()) {
                 is_done = false;
                 continue;
             }
@@ -754,7 +800,7 @@ fn tell(transition: &Transition) {
     #[cfg(feature = "agent-tests")]
     // SAFETY: all texts live until the call returns.
     unsafe {
-        let because = Bytes::of(transition.because().as_bytes());
+        let because = netdata_health::Bytes::of(transition.because().as_bytes());
         c::nd_alerts_trace_transition(&for_c(transition), because);
     }
 
@@ -787,7 +833,7 @@ fn tell(transition: &Transition) {
 /// The texts in it are those of `transition`.
 #[cfg(feature = "agent-tests")]
 fn for_c(transition: &Transition) -> c::Transition {
-    let text = |text: &str| Bytes::of(text.as_bytes());
+    let text = |text: &str| netdata_health::Bytes::of(text.as_bytes());
     let Transition { place, message, .. } = transition;
     let level = |level| match level {
         Level::Clear => c::Level::Clear,

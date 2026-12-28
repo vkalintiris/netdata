@@ -11,6 +11,7 @@ use netdata_alert_rules::{
     file::{File, Group, Rule},
     settings::{Override, Overrides, Settings},
 };
+use netdata_health::page::{ACCEPTED_BUT_OFF, Author, OK, REFUSED, UNKNOWN};
 use netdata_promql_engine::EngineOptions;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use serde_json::Value;
@@ -56,15 +57,7 @@ struct Found {
 pub(crate) struct Listed {
     pub(crate) name: String,
     pub(crate) source: String,
-    pub(crate) origin: Origin,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Origin {
-    Stock,
-    User,
-    /// Changed on the dashboard.
-    Dashboard,
+    pub(crate) author: Author,
 }
 
 /// What the engine needs of the changes.
@@ -93,22 +86,6 @@ pub(crate) enum Command<'a> {
     /// The same as [`Command::Change`], as a text for a file.
     ToFile(&'a str),
 }
-
-impl Command<'_> {
-    pub(crate) fn is_change(&self) -> bool {
-        match self {
-            Self::Change { .. } | Self::Remove | Self::Enable | Self::Disable => true,
-            Self::Schema | Self::Get | Self::State | Self::ToFile(_) => false,
-        }
-    }
-}
-
-/// As HTTP statuses. The dynamic configuration has some of its own.
-pub(crate) const DONE: u16 = 200;
-const DONE_BUT_OFF: u16 = 298;
-pub(crate) const REFUSED: u16 = 400;
-const UNKNOWN: u16 = 404;
-pub(crate) const BUSY: u16 = 503;
 
 /// The answer is a schema, a form, a file, or a message for people.
 pub(crate) type Answer = (u16, String);
@@ -194,10 +171,10 @@ impl Config {
         Some(Listed {
             name: name.into(),
             source: format!("file={},line={}", found.path, found.rule.line),
-            origin: match (edit, found.is_stock) {
-                (Some(_), _) => Origin::Dashboard,
-                (None, true) => Origin::Stock,
-                (None, false) => Origin::User,
+            author: match (edit, found.is_stock) {
+                (Some(_), _) => Author::Dashboard,
+                (None, true) => Author::Stock,
+                (None, false) => Author::User,
             },
         })
     }
@@ -397,15 +374,15 @@ impl Config {
     fn state(&self, name: &str) -> Answer {
         match (self.is_on(name), self.off.contains(name)) {
             (true, _) => (
-                DONE,
+                OK,
                 "The change is used from the next run of the alert.".into(),
             ),
             (false, true) => (
-                DONE_BUT_OFF,
+                ACCEPTED_BUT_OFF,
                 "The change is stored. The alert is disabled.".into(),
             ),
             (false, false) => (
-                DONE_BUT_OFF,
+                ACCEPTED_BUT_OFF,
                 "The change is stored. The alert is disabled by the field `enabled`.".into(),
             ),
         }
@@ -438,11 +415,11 @@ impl Config {
         if let Command::ToFile(json) = command {
             return match self.read(name, json) {
                 Err(problem) => refused(problem),
-                Ok(edit) => (DONE, edit.yaml()),
+                Ok(edit) => (OK, edit.yaml()),
             };
         }
         if matches!(command, Command::Schema) && (name.is_empty() || own_rule.is_some()) {
-            return (DONE, form::rule_schema().to_string());
+            return (OK, form::rule_schema().to_string());
         }
         let Some(settings) = self.settings(name, edit) else {
             return (UNKNOWN, format!("there is no alert {name}"));
@@ -450,13 +427,13 @@ impl Config {
         match command {
             Command::Schema | Command::Get => {
                 if let Some(edit) = own_rule {
-                    return (DONE, Value::Object(edit.form().clone()).to_string());
+                    return (OK, Value::Object(edit.form().clone()).to_string());
                 }
                 let file = self.settings(name, None).expect("it is in a file");
                 let file = form::fields(&file);
                 if matches!(command, Command::Schema) {
                     let schema = form::schema(&self.describe(name), &file);
-                    return (DONE, schema.to_string());
+                    return (OK, schema.to_string());
                 }
                 let mut fields = form::fields(&settings);
                 fields.insert(
@@ -464,7 +441,7 @@ impl Config {
                     edit.map_or_else(|| Value::Array(Vec::new()), Edit::exceptions),
                 );
                 fields.insert(form::FILE.into(), form::file_text(&file).into());
-                (DONE, Value::Object(fields).to_string())
+                (OK, Value::Object(fields).to_string())
             }
             Command::Remove => {
                 self.edits.remove(name);
@@ -478,7 +455,7 @@ impl Config {
                     true => "The alert is as in its file again.",
                     false => "The alert is removed.",
                 };
-                (DONE, message.into())
+                (OK, message.into())
             }
             Command::Enable | Command::Disable => {
                 let is_changed = match command {
@@ -487,7 +464,7 @@ impl Config {
                 };
                 match is_changed || !self.is_on(name) {
                     true => self.done(name),
-                    false => (DONE, "The alert is enabled.".into()),
+                    false => (OK, "The alert is enabled.".into()),
                 }
             }
             Command::State => self.state(name),

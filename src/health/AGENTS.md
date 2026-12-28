@@ -5,7 +5,8 @@ This directory is part of the Netdata repository. Follow the root [AGENTS.md](..
 Rust has:
 
 - the engine, which decides what alerts exist, what status they have and what is sent;
-- the configuration: alert files, the identity of a rule, and what people do on the configuration page;
+- the configuration: alert files, the identity of a rule, and what people do on the configuration page, with both kinds of
+  alerts ([page.rs](../crates/netdata-health/src/page.rs));
 - the silencers, and the commands that change them;
 - the log of the alerts, in memory and in the database, and what each rule said. Netdata Cloud gets an event, and the next start
   reads it, only with the definition of its rule: definitions MUST be stored first, unless the database refuses them;
@@ -37,8 +38,8 @@ it with the Agent. Its C side is `health.c`, `health-rust.c`, `health-configurat
 
 The rules of `alerts.d` are another kind of alert, with the language and the meaning of the rules of Prometheus:
 [alert-rules](../crates/alert-rules) is their engine, [netdata-alerts](../crates/netdata-alerts) joins it with the Agent, and
-`alert-rules.c` is its C side. Only builds with PromQL have them, because their rules are PromQL queries. An alert of one
-kind MUST NOT have the name of one of the other.
+`alert-rules.c` is what only they need of C: their thread, queries and database. Only builds with PromQL have them, because
+their rules are PromQL queries. An alert of one kind MUST NOT have the name of one of the other.
 [alert-rules.md](alert-rules.md) is their guide for users: a change of what a rule can say or does MUST change it too.
 
 For the text of alerts, use the skill [health-alert-authoring](../../.agents/skills/health-alert-authoring/SKILL.md).

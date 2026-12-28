@@ -12,7 +12,13 @@ use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::Repeat;
 
 use crate::entry::{lock, log, set_rules, set_rules_of};
-use crate::interface::{self as c, Bytes, Command};
+use crate::interface as c;
+#[cfg(feature = "agent-tests")]
+use crate::interface::Bytes;
+use crate::page::{
+    self, ACCEPTED, ACCEPTED_BUT_OFF, Answer, Command, Form, Kind, NOT_IMPLEMENTED, OK, REFUSED,
+    Request, UNKNOWN,
+};
 use crate::{cloud, definitions, round, settings};
 
 #[derive(Default)]
@@ -28,19 +34,8 @@ struct State {
 /// that can call back.
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
-/// The status and the text of an answer.
-type Answer = (u16, Vec<u8>);
-
-/// As HTTP statuses. The dynamic configuration has some of its own.
-const OK: u16 = 200;
-const ACCEPTED: u16 = 202;
-const ACCEPTED_BUT_OFF: u16 = 298;
-const REFUSED: u16 = 400;
-const UNKNOWN: u16 = 404;
-const NOT_IMPLEMENTED: u16 = 501;
-
 fn message(status: u16, text: &str) -> Answer {
-    (status, text.into())
+    Answer::message(status, text)
 }
 
 /// As `netdata_health_load`.
@@ -95,14 +90,12 @@ fn unlist_all() {
         alerts.map(|(name, _)| name.to_vec()).collect()
     };
     for name in names.iter().map(|name| &name[..]).chain([&b""[..]]) {
-        // SAFETY: the name is valid for the call.
-        unsafe { c::nd_health_unlist(Bytes::of(name)) }
+        page::unlist(Kind::HealthD, name);
     }
 }
 
 fn list_all() {
-    // SAFETY: nothing is asked of the caller.
-    unsafe { c::nd_health_list_place() };
+    page::list_place(Kind::HealthD);
     // Those that people have made are listed by now. A file can have the name of one: that is not listed yet.
     let names: Vec<Vec<u8>> = {
         let state = lock(&STATE);
@@ -129,8 +122,7 @@ fn list(name: &[u8]) {
         Author::User => c::Author::User,
         Author::Dashboard => c::Author::Dashboard,
     };
-    // SAFETY: the texts are valid for the call.
-    unsafe { c::nd_health_list(Bytes::of(name), Bytes::of(&place), author, is_on) }
+    page::list(Kind::HealthD, name, &place, author, is_on);
 }
 
 fn read_file(path: &[u8], author: Author, repeat: Repeat, configuration: &mut Configuration) {
@@ -210,13 +202,15 @@ fn trace(rule: &Identified, why: &str) {
     });
 }
 
-pub(crate) fn configure(
-    command: Command,
-    alert: &[u8],
-    added: &[u8],
-    payload: &[u8],
-    is_saved: bool,
-) -> Answer {
+pub(crate) fn configure(request: &Request<'_>) -> Answer {
+    let Request {
+        command,
+        alert,
+        added,
+        payload,
+        source: _,
+        is_saved,
+    } = *request;
     if alert.is_empty() {
         return match command {
             Command::Add => add(added, payload, is_saved),
@@ -236,14 +230,14 @@ pub(crate) fn configure(
         };
     }
 
-    let (page, is_on, can_be_on) = match lock(&STATE).configuration.get(alert) {
+    let (form, is_on, can_be_on) = match lock(&STATE).configuration.get(alert) {
         Some(found) => (found.json(), found.is_on, found.has_rule_that_is_on()),
         None => {
             return message(UNKNOWN, "no alert prototype is available by the name given");
         }
     };
     match command {
-        Command::Get => (OK, page),
+        Command::Get => Answer::of_form(Form::Json, form),
         Command::Schema => message(NOT_IMPLEMENTED, "schema not implemented yet"),
         Command::ToFile => to_file(alert, payload),
         Command::Update => match replace(alert, payload, is_saved, "update") {
@@ -266,8 +260,7 @@ pub(crate) fn configure(
         }
         Command::Remove => {
             change(alert, |configuration| configuration.remove(alert));
-            // SAFETY: the name is valid for the call.
-            unsafe { c::nd_health_unlist(Bytes::of(alert)) };
+            page::unlist(Kind::HealthD, alert);
             message(OK, "deleted")
         }
         Command::Test | Command::Add | Command::Restart => message(
@@ -301,8 +294,7 @@ fn switch(name: &[u8], is_on: bool) {
             alert.is_on = is_on;
         }
     });
-    // SAFETY: the name is valid for the call.
-    unsafe { c::nd_health_show(Bytes::of(name), is_on) };
+    page::show(Kind::HealthD, name, is_on);
 }
 
 /// Changes the alert with this name, and then renews its alerts on all hosts.
@@ -331,7 +323,7 @@ fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<
                 b"'",
             ],
         );
-        (REFUSED, error)
+        Answer::message(REFUSED, error)
     })?;
     for (number, rule) in definitions.iter().enumerate() {
         check(rule, number, b"").map_err(|why| message(REFUSED, why))?;
@@ -370,8 +362,8 @@ fn read_payload(
 
 fn to_file(name: &[u8], payload: &[u8]) -> Answer {
     match read_payload(name, payload, Need::Optional, false) {
-        Ok(definitions) => (OK, definition::write_file(&definitions)),
-        Err(error) => (REFUSED, error),
+        Ok(definitions) => Answer::of_form(Form::Text, definition::write_file(&definitions)),
+        Err(error) => Answer::message(REFUSED, error),
     }
 }
 

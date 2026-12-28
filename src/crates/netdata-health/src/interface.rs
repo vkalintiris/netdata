@@ -31,7 +31,8 @@ use crate::life::Changes;
 use crate::log::NodeLog;
 use crate::others::Which;
 use crate::{
-    answers, cloud, configuration, entry, log, messages, others, round, settings, shown, silencers,
+    answers, cloud, configuration, entry, log, messages, others, page, round, settings, shown,
+    silencers,
 };
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
@@ -211,9 +212,18 @@ pub struct Definition {
     pub repeat_critical: u32,
 }
 
-/// Who wrote a rule.
+/// Which alerts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    HealthD,
+    /// Only in a build with PromQL.
+    AlertsD,
+}
+
+/// Who wrote a rule.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Author {
     Stock,
     User,
@@ -222,7 +232,6 @@ pub enum Author {
 }
 
 /// What the configuration page asks for, as `DYNCFG_CMDS`.
-#[expect(dead_code, reason = "C makes the values")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
@@ -237,6 +246,25 @@ pub enum Command {
     /// The payload as the text of a file.
     ToFile,
     Restart,
+}
+
+/// What the text of an answer to the configuration page is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Form {
+    /// For a person.
+    Message,
+    Json,
+    Text,
+    Yaml,
+}
+
+/// An answer to the configuration page, without its text.
+#[repr(C)]
+pub struct Answered {
+    /// An HTTP status, or one of the dynamic configuration.
+    pub status: u16,
+    pub form: Form,
 }
 
 /// Which log of the Agent.
@@ -979,16 +1007,19 @@ unsafe extern "C" {
 
     /// Adds an alert to the configuration page. If somebody has changed it there, this calls `netdata_health_configure` with
     /// the change.
-    pub fn nd_health_list(name: Bytes, source: Bytes, author: Author, is_on: bool);
+    pub fn nd_health_list(kind: Kind, name: Bytes, source: Bytes, author: Author, is_on: bool);
 
     /// Adds the place where people make new alerts, and calls `netdata_health_configure` for each one that they have made.
-    pub fn nd_health_list_place();
+    pub fn nd_health_list_place(kind: Kind);
+
+    /// Whether the page has an alert. It forgets one that a person removes only after that is answered.
+    pub fn nd_health_is_listed(kind: Kind, name: Bytes) -> bool;
 
     /// Takes an alert, or without a name that place, from the page.
-    pub fn nd_health_unlist(name: Bytes);
+    pub fn nd_health_unlist(kind: Kind, name: Bytes);
 
     /// Shows an alert as on or off.
-    pub fn nd_health_show(name: Bytes, is_on: bool);
+    pub fn nd_health_show(kind: Kind, name: Bytes, is_on: bool);
 
     /// Writes to the trace of a test which file is read now.
     #[cfg_attr(
@@ -1374,27 +1405,38 @@ pub unsafe extern "C" fn netdata_health_cloud_version(engine: *const Engine) -> 
 }
 
 /// Does what the configuration page asks for. `alert` is empty for the place where people add alerts: then `added` is the name
-/// of the new one, which is never empty for `ADD`. `is_saved`: the change comes from the disk, not from a person. Calls the visitor once, and returns the
-/// status of the answer. After a success of `GET` and `TO_FILE` the text is what was asked for, else a message.
+/// of the new one, which is never empty for `ADD`. `source`: who asks, in words. `is_saved`: the change comes from the disk, not
+/// from a person. Calls the visitor once.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file.
+/// The arguments must follow the rules of this file. For `TEST`, the hosts and the storage engine are there until the call returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_configure(
+    kind: Kind,
     command: Command,
     alert: Bytes,
     added: Bytes,
     payload: Bytes,
+    source: Bytes,
     is_saved: bool,
     visit: TextVisitor,
     context: *mut c_void,
-) -> u16 {
+) -> Answered {
     // SAFETY: the caller follows the rules above.
-    let (alert, added, payload) = unsafe { (alert.get(), added.get(), payload.get()) };
-    let (status, text) = configuration::configure(command, alert, added, payload, is_saved);
+    let request = unsafe {
+        page::Request {
+            command,
+            alert: alert.get(),
+            added: added.get(),
+            payload: payload.get(),
+            source: source.get(),
+            is_saved,
+        }
+    };
+    let page::Answer { status, form, text } = page::answer(kind, &request);
     // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
     unsafe { visit(context, Bytes::of(&text)) };
-    status
+    Answered { status, form }
 }
 
 /// For a test: visits each rule, in the order in which the names came first.
