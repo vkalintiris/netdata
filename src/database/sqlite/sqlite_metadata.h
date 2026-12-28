@@ -71,6 +71,8 @@ void commit_alert_transitions(void);
 // that returns rows can run others for them.
 void metadata_write_apart_begin(void);
 void metadata_write_apart_end(void);
+// The same around one step of a statement that writes.
+int metadata_step_apart(sqlite3_stmt *res);
 
 //void metadata_sync_shutdown_background(void);
 //void metadata_sync_shutdown_background_wait(void);

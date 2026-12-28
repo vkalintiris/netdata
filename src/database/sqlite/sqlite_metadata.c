@@ -481,7 +481,7 @@ bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *l
     SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, label_value, -1, SQLITE_STATIC));
 
     param = 0;
-    int rc = sqlite3_step_monitored(res);
+    int rc = metadata_step_apart(res);
     status = (rc == SQLITE_DONE);
     if (false == status)
         error_report("Failed to store node instance information, rc = %d", rc);
@@ -517,7 +517,7 @@ void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id)
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
 
     param = 0;
-    int rc = sqlite3_step_monitored(res);
+    int rc = metadata_step_apart(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to store node instance information, rc = %d", rc);
 
@@ -546,7 +546,7 @@ void invalidate_node_instances(nd_uuid_t *host_id, nd_uuid_t *claim_id)
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
 
     param = 0;
-    int rc = sqlite3_step_monitored(res);
+    int rc = metadata_step_apart(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to invalidate node instance information, rc = %d", rc);
 
@@ -1133,7 +1133,7 @@ static int store_claim_id(nd_uuid_t *host_id, nd_uuid_t *claim_id)
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
 
     param = 0;
-    rc = sqlite3_step_monitored(res);
+    rc = metadata_step_apart(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to store host claim id rc = %d", rc);
 
@@ -1997,7 +1997,8 @@ void run_metadata_cleanup(struct meta_config_s *config)
 
     vacuum_database(db_meta, "METADATA", DATABASE_FREE_PAGES_THRESHOLD_PC, DATABASE_FREE_PAGES_VACUUM_PC, &next_vacuum_run);
 
-    (void) sqlite3_wal_checkpoint(db_meta, NULL);
+    if (likely(db_meta))
+        (void) sqlite3_wal_checkpoint(db_meta, NULL);
 }
 
 struct host_context_load_thread {
@@ -2471,6 +2472,14 @@ void metadata_write_apart_end(void)
     netdata_mutex_unlock(&charts_transaction.mutex);
 }
 
+int metadata_step_apart(sqlite3_stmt *res)
+{
+    metadata_write_apart_begin();
+    int rc = sqlite3_step_monitored(res);
+    metadata_write_apart_end();
+    return rc;
+}
+
 static bool charts_transaction_must_end(void)
 {
     return __atomic_load_n(&charts_transaction.waiting, __ATOMIC_ACQUIRE) != 0;
@@ -2537,6 +2546,10 @@ void metadata_unittest_failed_transaction(void (*run)(void))
 
 static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool is_worker, bool final, BUFFER *work_buffer)
 {
+    // the Agent runs without the database when it cannot be opened and the metrics are not in dbengine
+    if (unlikely(!db_meta))
+        return;
+
     static bool skip_models = false;
     RRDSET *st;
     int rc;
@@ -3398,7 +3411,7 @@ void add_agent_event(event_log_type_t event_id, int64_t value)
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, value));
 
     param = 0;
-    int rc = execute_insert(res);
+    int rc = metadata_step_apart(res);
     if (rc != SQLITE_DONE)
         error_report("Failed to store agent event information, rc = %d", rc);
 done:

@@ -151,7 +151,7 @@ static bool test_chart_deleted_during_evaluation(void) {
     return remove_alert(name) && ok;
 }
 
-// What health writes while METASYNC stores charts stays, even if METASYNC's transaction fails.
+// What others write while METASYNC stores charts stays, even if METASYNC's transaction fails.
 static struct {
     ND_THREAD *writer;
     void *connection;
@@ -169,12 +169,16 @@ static void row_probe_writer(void *arg __maybe_unused) {
     __atomic_store_n(&row_probe.is_written, true, __ATOMIC_RELEASE);
 }
 
-static void row_probe_write(void) {
-    row_probe.writer = nd_thread_create("HLTEST_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, row_probe_writer, NULL);
+static void row_probe_start(void (*writer)(void *)) {
+    row_probe.writer = nd_thread_create("HLTEST_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, writer, NULL);
 
     // one that does not wait for the transaction is done long before
     for(size_t i = 0; i < 200 && !__atomic_load_n(&row_probe.is_written, __ATOMIC_ACQUIRE); i++)
         sleep_usec(USEC_PER_MS);
+}
+
+static void row_probe_write(void) {
+    row_probe_start(row_probe_writer);
 }
 
 static bool count_row(void *rows, const netdata_health_cell_t *cells __maybe_unused, size_t count __maybe_unused) {
@@ -195,6 +199,28 @@ static bool test_row_stays_when_transaction_fails(void *connection) {
     if(!ok)
         fprintf(stderr, "FAILED [row beside a transaction]: written %d, rows %zu\n", row_probe.ok, rows);
     return run_sql("DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'", NULL, NULL) && ok;
+}
+
+static void label_probe_writer(void *arg __maybe_unused) {
+    row_probe.ok = sql_set_host_label(&localhost->host_id.uuid, "unittest_health_label", "yes");
+    __atomic_store_n(&row_probe.is_written, true, __ATOMIC_RELEASE);
+}
+
+static void label_probe_write(void) {
+    row_probe_start(label_probe_writer);
+}
+
+static bool test_label_stays_when_transaction_fails(void) {
+    memset(&row_probe, 0, sizeof(row_probe));
+    metadata_unittest_failed_transaction(label_probe_write);
+    if(row_probe.writer)
+        nd_thread_join(row_probe.writer);
+
+    size_t rows = 0;
+    bool ok = run_sql("SELECT 1 FROM host_label WHERE label_key = 'unittest_health_label'", count_row, &rows) && row_probe.ok && rows == 1;
+    if(!ok)
+        fprintf(stderr, "FAILED [label of a node beside a transaction]: written %d, rows %zu\n", row_probe.ok, rows);
+    return run_sql("DELETE FROM host_label WHERE label_key = 'unittest_health_label'", NULL, NULL) && ok;
 }
 
 static bool test_refused_commit(void) {
@@ -222,6 +248,7 @@ int health_unittest(void) {
     failed += !test_chart_deleted_during_evaluation();
     failed += !test_row_stays_when_transaction_fails(NULL);
     failed += !test_row_stays_when_transaction_fails(db_meta);
+    failed += !test_label_stays_when_transaction_fails();
     failed += !test_refused_commit();
     if(!netdata_health_test_freeing()) {
         fprintf(stderr, "FAILED [freeing]: a chart was freed while somebody used it, given out after that, or its memory was kept\n");
@@ -229,7 +256,7 @@ int health_unittest(void) {
     }
 
     netdata_health_switch_host(localhost->health_engine, false);
-    fprintf(stderr, "Tests of health: %d of 6 failed\n", failed);
+    fprintf(stderr, "Tests of health: %d of 7 failed\n", failed);
     return failed;
 }
 
