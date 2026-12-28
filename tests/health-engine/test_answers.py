@@ -938,6 +938,19 @@ def test_nodes_stay_for_an_answer(pytestconfig, tmp_path):
     assert seen == [(200, 2, 2)] * 5
 
 
+def test_a_node_that_goes_during_a_request(pytestconfig, tmp_path):
+    """The node of a request stays until it is answered. One that is being removed is not found."""
+    stream_conf(tmp_path)
+    asked = [{**get(f"/{name}/child/api/v1/{call}"), "gone": 100} for name in ("host", "node") for call in ("alarms", "data")]
+    asked[1]["query"] = asked[3]["query"] = "chart=test.a"
+    steps = [chart(), *CHILD_COMES, values(4, a=100, child__a=100), *asked, {"do": "cloud", "what": "busy"}, *asked, {"do": "cloud", "what": "busy", "on": 0}, *asked,
+             {"do": "disconnect", "node": "child"}, {"do": "remove_node", "node": "child"}, *asked]
+    trace = outside.play(agent_of(pytestconfig), tmp_path, [STEPS, *steps], {"a.conf": ONE}, OFTEN + SETTINGS)
+    # only the query for data looks whether its client is gone, and then it is seen that the node is held
+    seen = [(record["code"], record["held"]) for record in scenario.records(trace, "get")]
+    assert seen == ([(200, 0), (200, 1)] * 2 + [(404, 0)] * 4) * 2
+
+
 @pytest.mark.rules
 def test_history_ends(pytestconfig, tmp_path):
     """The history is not read to its end when the time for the answer is over, or its client is gone."""

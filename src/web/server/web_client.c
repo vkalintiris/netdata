@@ -1269,9 +1269,7 @@ static inline int web_client_switch_host(RRDHOST *host, struct web_client *w, ch
     char *tok = strsep_skip_consecutive_separators(&url, "/");
     if(tok && *tok) {
 
-#ifdef ENABLE_PROMQL
         rrd_rdlock();
-#endif
         if(nodeid) {
             host = rrdhost_find_by_node_id(tok);
             if(!host) {
@@ -1300,17 +1298,23 @@ static inline int web_client_switch_host(RRDHOST *host, struct web_client *w, ch
             }
         }
 
+        // nobody can free the host before it is answered (see metadata_lifetime_lock); without the pin it is being removed
+        if(host && !rrdhost_pin_try(host))
+            host = NULL;
+
 #ifdef ENABLE_PROMQL
         if(host) {
             memcpy(w->promql_host_guid, host->machine_guid, sizeof(w->promql_host_guid));
             w->promql_scoped = true;
         }
-        rrd_rdunlock();
 #endif
+        rrd_rdunlock();
         if (host) {
-            if(!url)
+            if(!url) {
                 //no delim found
+                rrdhost_pin_release(host);
                 return append_slash_to_url_and_redirect(w);
+            }
 
             buffer_flush(w->url_path_decoded);
             buffer_strcat(w->url_path_decoded, "/");
@@ -1318,6 +1322,7 @@ static inline int web_client_switch_host(RRDHOST *host, struct web_client *w, ch
             char *mutable_path = strdupz(buffer_tostring(w->url_path_decoded));
             int rc = func(host, w, mutable_path);
             freez(mutable_path);
+            rrdhost_pin_release(host);
             return rc;
         }
     }

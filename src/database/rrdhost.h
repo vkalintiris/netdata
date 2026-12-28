@@ -114,7 +114,6 @@ typedef enum __attribute__ ((__packed__)) rrdhost_flags {
 #define rrdhost_flag_check(host, flag)                 atomic_flags_check(&((host)->flags), flag)
 #define rrdhost_flag_set(host, flag)                   atomic_flags_set(&((host)->flags), flag)
 #define rrdhost_flag_clear(host, flag)                 atomic_flags_clear(&((host)->flags), flag)
-#define rrdhost_flag_set_and_clear(host, set, clear)   atomic_flags_set_and_clear(&((host)->flags), set, clear)
 
 typedef enum __attribute__ ((__packed__)) {
     // Streaming configuration
@@ -369,7 +368,8 @@ struct rrdhost {
     //   its worker threads and its results use them after the host walk. A host it cannot pin is left
     //   out of the query. A query target over many hosts pins each host it keeps until it is released
     //   (query_scope_foreach_host_pinned()), and the others only while it visits them. So does
-    //   rrdcontext_to_json_v2() for the nodes of its answer.
+    //   rrdcontext_to_json_v2() for the nodes of its answer, and a web request for one node until it is
+    //   answered (web_client_switch_host()).
     // Nobody ever waits for the write side, so holding a pin cannot block anyone; failing to take a
     // pin means a removal is in progress, and the attacher refuses and retries later. Every pin MUST
     // be released with rrdhost_pin_release() on the thread that took it: a leaked pin makes the host
