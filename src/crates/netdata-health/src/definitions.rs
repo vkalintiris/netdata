@@ -2,8 +2,9 @@
 //! The definitions of the rules in the database, by hash. Who reads the history of an alert, and Netdata Cloud, look there for what
 //! the rule said then, so a definition stays when its rule goes.
 //!
-//! An event is shown, and its log is read at the next start, only with its definition. So who saves an event saves the definitions
-//! that wait first, whether that is METASYNC or the health thread. So does who sends a definition to Cloud.
+//! Netdata Cloud gets an event, and the next start reads it, only with its definition. So who saves an event saves the definitions
+//! that wait first, whether that is METASYNC or the health thread. So does who sends a definition to Cloud. An event does not wait
+//! for a definition that the database refuses.
 
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -26,8 +27,10 @@ static STORE: Statement = Statement::new(
      @time_group_condition,@time_group_value,@time_group_options,@dims_group,@data_source)",
 );
 
-/// After the database refused one, all wait so many seconds, or until there is a new one: each try is a line in the log.
+/// Those that the database refused wait so many seconds, or until there is a new one: each try is a line in the log.
 const RETRY: u64 = 60;
+/// After so many refusals in a row, as on a full disk, the others are not tried.
+const MOST_REFUSED: usize = 3;
 
 /// Those that the database does not have yet, the oldest first. They wait until it takes them, or the Agent ends: then the next start
 /// has them again. Many edits while the disk is full are no more than the different rules that people made.
@@ -61,18 +64,28 @@ pub(crate) fn save(_saving: &MutexGuard<'_, ()>) {
         std::mem::take(&mut waiting.rules).into_iter()
     };
     let statement = Prepared::new(&STORE);
-    while let Some((hash, rule)) = rules.next() {
+    let (mut refused, mut in_a_row) = (Vec::new(), 0);
+    while in_a_row < MOST_REFUSED
+        && let Some((hash, rule)) = rules.next()
+    {
         if store(&statement, &rule) {
-            continue;
+            in_a_row = 0;
+        } else {
+            in_a_row += 1;
+            refused.push((hash, rule));
         }
-        let mut waiting = lock(&WAITING);
-        let newer = std::mem::take(&mut waiting.rules);
-        waiting.rules = rules.chain(newer).collect();
-        // behind the others, which may be fine
-        waiting.rules.entry(hash).or_insert(rule);
-        waiting.refused_at = Some(clock());
+    }
+    if refused.is_empty() {
         return;
     }
+    let mut waiting = lock(&WAITING);
+    let newer = std::mem::take(&mut waiting.rules);
+    waiting.rules = rules.chain(newer).collect();
+    // behind those that were not tried, which may be fine
+    for (hash, rule) in refused {
+        waiting.rules.entry(hash).or_insert(rule);
+    }
+    waiting.refused_at = Some(clock());
 }
 
 fn store(statement: &Prepared, rule: &Identified) -> bool {

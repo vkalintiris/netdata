@@ -534,8 +534,8 @@ def test_definition_first_in_a_pass(pytestconfig, tmp_path):
 
 
 def test_definition_refused(pytestconfig, tmp_path):
-    """The database refuses a definition. It gets it with the next one that is new, then a minute later, again and again. The others are stored, and events do
-    not wait."""
+    """The database refuses a definition. It gets it with the next one that is new, then a minute later, again and again. The others are stored at once, and events
+    do not wait."""
     agent = pytestconfig.getoption("--agent")
     if not agent:
         pytest.skip("no --agent given")
@@ -550,7 +550,7 @@ def test_definition_refused(pytestconfig, tmp_path):
     steps = [STEPS, {"do": "database", "sql": refuse_bad}, chart(), *some(4), edit("add", "bad", "1"), edit("add", "good", "2"), *some(4), note("soon"), edit("add", "next", "3"), SAVE, note("new"), *some(12), note("later"), *some(24), note("last"),
              {"do": "database", "sql": "DROP TRIGGER no"}, *some(13), note("after"), *some(30)]
     left(agent, tmp_path, "rust", [steps], [ONE, TWO], KINDS)
-    assert [query(tmp_path, f"SELECT name FROM {when}") for when in ("soon", "new", "later", "last", "after")] == [[], [("good",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",), ("bad",)]]
+    assert [query(tmp_path, f"SELECT name FROM {when}") for when in ("soon", "new", "later", "last", "after")] == [[("good",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",), ("bad",)]]
     assert ("bad",) in query(tmp_path, "SELECT name FROM events_soon")
     lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "INTO alert_hash" in line and "Failed" in line]
     times = [int(line[line.index("T22:") + 4:][:2]) * 60 + int(line[line.index("T22:") + 7:][:2]) for line in lines]

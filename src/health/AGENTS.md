@@ -7,8 +7,8 @@ Rust has:
 - the engine, which decides what alerts exist, what status they have and what is sent;
 - the configuration: alert files, the identity of a rule, and what people do on the configuration page;
 - the silencers, and the commands that change them;
-- the log of the alerts, in memory and in the database, and what each rule said. An event without the definition of its rule
-  is not shown: definitions MUST be stored first;
+- the log of the alerts, in memory and in the database, and what each rule said. Netdata Cloud gets an event, and the next start
+  reads it, only with the definition of its rule: definitions MUST be stored first, unless the database refuses them;
 - the lines about events in the Agent's log ([told.rs](../crates/netdata-health/src/told.rs)), of both kinds of alerts;
 - the loop over all nodes, the settings of `netdata.conf`, and when a node has alerts;
 - the messages: the command that runs the notification script, and the wait for its end;
