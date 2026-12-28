@@ -1,13 +1,13 @@
 # Netdata API Permissions and Access Control Analysis
 
 **Verified:** 2026-07-16
-**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 71
+**Purpose:** Document the route ACL and `HTTP_ACCESS` requirements for the 73
 API route registrations in a normal production build with PromQL enabled.
 
-The count covers 26 v3, 16 v2, and 29 v1 route-table entries. Six of the v1
-entries are the PromQL routes, compiled only with `ENABLE_PROMQL`; without them
+The count covers 26 v3, 16 v2, and 31 v1 route-table entries. Eight of the v1
+entries are the PromQL routes with `rules` and `alerts`, compiled only with `ENABLE_PROMQL`; without them
 the inventory is 65. The v1 count was checked against the route table on
-2026-12-22. Root routes and the `/host/<id>/...` and `/node/<id>/...` aliases are
+2026-12-28. Root routes and the `/host/<id>/...` and `/node/<id>/...` aliases are
 dispatch paths, not additional API registrations.
 
 ## Permission System Overview
