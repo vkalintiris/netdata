@@ -296,8 +296,8 @@ static int do_migration_v7_v8(sqlite3 *database)
 #define SQL_UPDATE_HEALTH_LOG_DETAIL_HEALTH_LOG_ID "update health_log_detail set health_log_id = (select health_log_id from health_log where host_id = ?1 and alarm_id = health_log_detail.alarm_id) where health_log_id is null and host_id = ?2"
 #define SQL_UPDATE_HEALTH_LOG_LAST_TRANSITION_ID "update health_log set last_transition_id = (select transition_id from health_log_detail where health_log_id = health_log.health_log_id and alarm_id = health_log.alarm_id group by (alarm_id) having max(alarm_event_id)) where host_id = ?1"
 
-// Gives each parameter of the statement the node. The caller goes on after one that `can_fail`, unless SQLite does not take it at all.
-static bool run_for_node(sqlite3 *database, const char *sql, const nd_uuid_t *node, const char *what, bool can_fail)
+// Gives each parameter of the statement the node.
+static bool run_for_node(sqlite3 *database, const char *sql, const nd_uuid_t *node, const char *what)
 {
     sqlite3_stmt *res = NULL;
     int rc = sqlite3_prepare_v2(database, sql, -1, &res, 0);
@@ -318,7 +318,7 @@ static bool run_for_node(sqlite3 *database, const char *sql, const nd_uuid_t *no
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to execute statement to %s, rc = %d", what, rc);
     SQLITE_FINALIZE(res);
-    return rc == SQLITE_DONE || can_fail;
+    return rc == SQLITE_DONE;
 }
 
 // Moves the events of a node from its table, health_log_XXXXXXXX_XXXX_XXXX_XXXX_XXXXXXXXXXXX, to those that all nodes share.
@@ -337,14 +337,14 @@ static bool move_old_health_log_table(sqlite3 *database, const char *table)
     snprintfz(copy_alerts, sizeof(copy_alerts) - 1, SQL_COPY_HEALTH_LOG(table));
     snprintfz(copy_events, sizeof(copy_events) - 1, SQL_COPY_HEALTH_LOG_DETAIL(table));
 
-    return run_for_node(database, copy_alerts, &node, "copy health log", true) &&
-           run_for_node(database, copy_events, &node, "copy health log detail", false) &&
+    return run_for_node(database, copy_alerts, &node, "copy health log") &&
+           run_for_node(database, copy_events, &node, "copy health log detail") &&
            run_for_node(database, SQL_UPDATE_HEALTH_LOG_DETAIL_TRANSITION_ID, &node,
-                        "update health log detail with transition ids", false) &&
+                        "update health log detail with transition ids") &&
            run_for_node(database, SQL_UPDATE_HEALTH_LOG_DETAIL_HEALTH_LOG_ID, &node,
-                        "update health log detail with health log ids", true) &&
+                        "update health log detail with health log ids") &&
            run_for_node(database, SQL_UPDATE_HEALTH_LOG_LAST_TRANSITION_ID, &node,
-                        "update health log with last transition id", true);
+                        "update health log with last transition id");
 }
 
 static int do_migration_v8_v9(sqlite3 *database)
@@ -409,7 +409,9 @@ static int do_migration_v8_v9(sqlite3 *database)
         bool is_moved = move_old_health_log_table(database, table_dfe.name);
         if (is_moved)
             sql_drop_table(table_dfe.name);
-        (void)db_execute(database, is_moved ? "COMMIT TRANSACTION" : "ROLLBACK TRANSACTION", NULL);
+        // a transaction that cannot be committed stays open
+        if (!is_moved || db_execute(database, "COMMIT TRANSACTION", NULL))
+            (void)db_execute(database, "ROLLBACK TRANSACTION", NULL);
     }
     dfe_done(table);
     dictionary_destroy(dict_tables);

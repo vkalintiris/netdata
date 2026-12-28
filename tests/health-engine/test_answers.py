@@ -658,6 +658,11 @@ SECOND = "health_log_00000000_0000_4000_8000_000000000002"
 UNREADABLE = "health_log_00000000_0000_4000_8000_000000000003"
 
 
+def make_unreadable(db, column):
+    db.execute(f"ALTER TABLE {UNREADABLE} DROP COLUMN {column}")
+    db.execute(f"ALTER TABLE {UNREADABLE} ADD COLUMN {column} AS (json(name))")  # no JSON: who reads it gets an error
+
+
 def make_old_tables(root):
     """As `make_old`, with a second node, with one whose events cannot be read, and with tables that are not of a node."""
     make_old(root)
@@ -667,8 +672,7 @@ def make_old_tables(root):
         db.execute(f"CREATE TABLE {SECOND} AS SELECT * FROM {first} WHERE unique_id % 2")
         db.execute(f"UPDATE {SECOND} SET recipient = 'of the second', alarm_id = alarm_id + 7")
         db.execute(f"CREATE TABLE {UNREADABLE} AS SELECT * FROM {SECOND}")
-        db.execute(f"ALTER TABLE {UNREADABLE} DROP COLUMN info")
-        db.execute(f"ALTER TABLE {UNREADABLE} ADD COLUMN info AS (json(name))")  # no JSON: who reads it gets an error
+        make_unreadable(db, "info")
         db.execute(f"CREATE TABLE health_log_short AS SELECT * FROM {first}")
         db.execute(f"CREATE TABLE health_log_no_guid_{'x' * 40} AS SELECT * FROM {first}")
         db.execute("INSERT INTO host (host_id, hostname, registry_hostname, update_every, os, timezone, tags) VALUES (?, 'second', 'parent', 1, 'linux', 'UTC', '')", (node,))
@@ -700,6 +704,30 @@ def test_old_tables(pytestconfig, tmp_path):
         return [f"{line}\n" for line in (*tables, *rows)]
 
     check_all(pytestconfig, "old_tables", play)
+
+
+@pytest.mark.parametrize("column", ["units", "info"])
+def test_old_table_stays(pytestconfig, tmp_path, column):
+    """The alerts of a node (they have the units) or its events (they have the info) cannot be copied: its table stays, and nothing of it is in the shared ones.
+    C removed the table when only the alerts could not be copied."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+
+    def make(root):
+        make_old(root)
+        with sqlite3.connect(root / "cache/netdata-meta.db") as db:
+            first, = db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'health_log_%'").fetchone()
+            db.execute(f"CREATE TABLE {UNREADABLE} AS SELECT * FROM {first}")
+            make_unreadable(db, column)
+        db.close()
+        return []
+
+    left(pytestconfig.getoption("--agent"), tmp_path, "rust", [[chart(), values(4, a=100), values(4, a=3)], [make, chart(), values(1, a=3)]], [ONE], "", None, {"file": 1})
+    with sqlite3.connect(tmp_path / "cache/netdata-meta.db") as db:
+        nodes = [len(rows) for rows in (db.execute("SELECT DISTINCT host_id FROM health_log").fetchall(), db.execute(f"SELECT unique_id FROM {UNREADABLE}").fetchall(),
+                                        db.execute("SELECT 1 FROM health_log_detail WHERE health_log_id IS NULL").fetchall())]
+    db.close()
+    assert nodes[0] == 1 and nodes[1] > 0 and nodes[2] == 0, nodes
 
 
 RULES_NEEDED = forms, kinds, copies, odd_rows_of_rules, same_time, same_id, pages, facets, definitions, tools, who_asks, broken
