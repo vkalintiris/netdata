@@ -562,14 +562,17 @@ def test_definition_refused(pytestconfig, tmp_path):
     def some(times):
         return [step for n in range(times) for step in (values(5, a=(10, 100)[n % 2]), SAVE)]
 
-    refuse_bad = "CREATE TRIGGER no BEFORE INSERT ON alert_hash WHEN NEW.template = 'bad' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    # FAIL keeps the note of the try, whose time is that of the newest event: there is one every 5 seconds
+    refuse_bad = "CREATE TABLE tries (time INT); CREATE TRIGGER no BEFORE INSERT ON alert_hash WHEN NEW.template = 'bad' BEGIN " \
+                 "INSERT INTO tries SELECT MAX(when_key) FROM health_log_detail; SELECT RAISE(FAIL, 'refused by the test'); END"
     steps = [STEPS, {"do": "database", "sql": refuse_bad}, chart(), *some(4), edit("add", "bad", "1"), edit("add", "good", "2"), *some(4), note("soon"), edit("add", "next", "3"), SAVE, note("new"), *some(12), note("later"), *some(24), note("last"),
              {"do": "database", "sql": "DROP TRIGGER no"}, *some(13), note("after"), *some(30)]
     left(agent, tmp_path, "rust", [steps], [ONE, TWO], KINDS)
     assert [query(tmp_path, f"SELECT name FROM {when}") for when in ("soon", "new", "later", "last", "after")] == [[("good",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",), ("bad",)]]
     assert ("bad",) in query(tmp_path, "SELECT name FROM events_soon")
-    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "INTO alert_hash" in line and "Failed" in line]
-    times = [int(line[line.index("T22:") + 4:][:2]) * 60 + int(line[line.index("T22:") + 7:][:2]) for line in lines]
+    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "SQL: " in line and "INTO alert_hash" in line]
+    assert lines and all("refused by the test" in line for line in lines), lines
+    times = [time for time, in query(tmp_path, "SELECT time FROM tries ORDER BY rowid")]
     assert len(times) in (4, 5) and all(60 <= later - sooner <= 75 for sooner, later in itertools.pairwise(times[1:])), times
 
 

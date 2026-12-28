@@ -44,15 +44,13 @@ static Pvoid_t JudyL_thread_stmt_pool = NULL;
 // running, teardown is suppressed entirely and nothing is finalized out from under it.
 //
 // THE OWNER SET IS AN ENUMERATED INVARIANT, NOT ONE THIS CODE ENFORCES. Today the only threads
-// that register here are HEALTH (the SQLITE_ACQUIRE_STATEMENT site in health_log.c
-// caches only when is_health_thread is set) and the ML threads - both the TRAIN[N]
+// that register here are HEALTH (KeptStatements in src/crates/netdata-agent/src/sql.rs, which
+// frees them before the thread ends) and the ML threads - both the TRAIN[N]
 // workers and the detection thread reach the direct prepare_statement() sites in ml.cc, which
 // is why both call finalize_self_prepared_sql_statements() at the end of their loops. Every ML
-// thread is joined by ml_stop_threads() before teardown; health cleans up from a
-// CLEANUP_FUNCTION handler.
+// thread is joined by ml_stop_threads() before teardown.
 // So in a correct shutdown finalize_all_prepared_sql_statements() finds NOTHING and is a
-// pure diagnostic. IF YOU ADD A PREPARE_COMPILED_STATEMENT CALLER (DIRECTLY OR THROUGH
-// SQLITE_ACQUIRE_STATEMENT WITH cached=true) ON A THREAD THAT IS
+// pure diagnostic. IF YOU ADD A prepare_statement() CALLER ON A THREAD THAT IS
 // NEITHER JOINED BEFORE TEARDOWN NOR GUARANTEED TO RUN
 // finalize_self_prepared_sql_statements(), you MUST extend the liveness check that sets
 // sqlite_teardown_unsafe, or you reintroduce the use-after-free.
@@ -356,23 +354,23 @@ static void mark_database_to_recover_once(sqlite3_stmt *stmt, int rc)
 
 // a connection has one handler for all threads that use it
 static __thread struct {
-    sqlite_is_over_t is_over;
+    sqlite_go_on_t go_on;
     void *data;
 } asked = { 0 };
 
-static int ask_whether_it_is_over(void *data __maybe_unused) {
-    return asked.is_over && asked.is_over(asked.data);
+static int ask_whether_to_end(void *data __maybe_unused) {
+    return asked.go_on && !asked.go_on(asked.data);
 }
 
-void sqlite_ask_while_running(sqlite_is_over_t is_over, void *data) {
-    asked.is_over = is_over;
+void sqlite_ask_while_running(sqlite_go_on_t go_on, void *data) {
+    asked.go_on = go_on;
     asked.data = data;
 }
 
 void sqlite_let_statements_end(sqlite3 *database) {
     // less than a millisecond
     const int steps_of_sqlite = 10000;
-    sqlite3_progress_handler(database, steps_of_sqlite, ask_whether_it_is_over, NULL);
+    sqlite3_progress_handler(database, steps_of_sqlite, ask_whether_to_end, NULL);
 }
 
 SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
@@ -546,8 +544,8 @@ void finalize_self_prepared_sql_statements()
 //
 // In a correct shutdown this finds NOTHING: every pool owner either was joined before we got
 // here (the ML TRAIN workers, via ml_stop_threads()) or ran
-// finalize_self_prepared_sql_statements() from its own cleanup handler (HEALTH, and the main
-// thread just above). So the normal path walks an empty array and changes nothing.
+// finalize_self_prepared_sql_statements() itself (HEALTH, and the main thread just above). So the
+// normal path walks an empty array and changes nothing.
 //
 // If it DOES find a pool, we cannot safely finalize it. We would be finalizing statements
 // that a thread may still hold cached, and rule 4 forbids clearing that thread's slot, so

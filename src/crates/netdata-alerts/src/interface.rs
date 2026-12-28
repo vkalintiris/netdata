@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the alert rules in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-alerts.h` from
+//! What the Agent's C code calls of the alert rules in Rust. `build.rs` makes `netdata-alerts.h` from
 //! `src/interface.rs`, with all of its comments. The C side is `src/health/alert-rules.c`.
 //!
 //! The rules for both sides:
-//! - A function that is named `netdata_alerts_*` is written in Rust and called by C, one that is named `nd_alerts_*` the other
-//!   way round.
-//! - There is one engine for all nodes, with one lock. Rust holds it when it calls `nd_alerts_*`, so these MUST NOT call
-//!   `netdata_alerts_*`, and who calls `netdata_alerts_*` MUST NOT hold a lock of the Agent.
-//! - What `health.d` needs too is asked through the crate `netdata-health`, whose border has rules of its own. The threads that show
-//!   alerts come from there, and the configuration page, see `log.rs`: they do not wait for the lock.
+//! - A function that is named `netdata_alerts_*` is written in Rust and called by C. The other way round goes through the crates
+//!   `netdata-agent` and `netdata-health`, whose borders have rules of their own.
+//! - There is one engine for all nodes, with one lock. Rust holds it when it calls C, so who calls `netdata_alerts_*` MUST NOT hold a
+//!   lock of the Agent.
+//! - The threads that show alerts come from the crate `netdata-health`, and so does the configuration page, see `log.rs`: they do
+//!   not wait for the lock.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text is UTF-8 without
 //!   a terminator. The pointer of `Bytes` may be null when the length is 0.
 //! - `_ms` is milliseconds. A time is counted from 1970.
@@ -16,9 +16,9 @@
 //!   again. A panic in a function that C calls for each row or node, or in a thread that shows alerts, ends the Agent.
 use crate::{entry, log::Log, prometheus::Endpoint, readers};
 use netdata_agent::Bytes;
-use netdata_health::{SqlEnd, TextVisitor, others};
+use netdata_health::{TextVisitor, others};
 use netdata_promql::Settings;
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 
 /// # Safety
 /// The text must be valid.
@@ -35,20 +35,6 @@ pub struct Options {
     pub stock: Bytes,
     /// The directory for `alerts.db`.
     pub cache: Bytes,
-}
-
-unsafe extern "C" {
-    /// Opens a database, which a writer makes when there is none. When that is done, `connection` is one of SQLite for one thread at a
-    /// time, else it is null.
-    pub fn nd_alerts_db_open(
-        filename: *const c_char,
-        is_reader: bool,
-        connection: *mut *mut c_void,
-    ) -> SqlEnd;
-
-    /// The connection to the database of the Agent, with the tables of the alerts of `health.d`. All threads share it, so there MUST
-    /// NOT be a transaction. Null when there is none.
-    pub fn nd_alerts_db_of_agent() -> *mut c_void;
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the

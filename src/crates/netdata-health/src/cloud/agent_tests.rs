@@ -2,6 +2,7 @@
 //! What `-W alertqueuetest` of the Agent runs on a database in memory: the queues when an event comes at a moment that no scenario
 //! can choose, writes that the database refuses, and when the queues are read at all.
 
+use netdata_agent::sql::{KeptStatements, Prepared, Row, SqlError};
 use netdata_health_engine::engine::Status;
 
 use super::queues::{REAP_AGE, Sent, Tables, Which, pass_on, reap, submit_entry};
@@ -55,6 +56,7 @@ pub unsafe extern "C" fn netdata_health_test_cloud(
         Test::row_that_stays,
         Test::event_that_is_refused,
         Test::values_of_tables,
+        Test::statement_in_its_own_rows,
         Test::id_of_a_node,
     ];
     for case in cases {
@@ -65,7 +67,7 @@ pub unsafe extern "C" fn netdata_health_test_cloud(
 }
 
 fn change(sql: &'static str) {
-    assert!(Statement::new(sql).run_only(&[]), "{sql}");
+    assert!(Statement::new(sql).run_only(&[]).is_ok(), "{sql}");
 }
 
 impl Test {
@@ -122,11 +124,13 @@ impl Test {
              VALUES (@id, @host_id, @id, zeroblob(16), 'alert', 'chart', @transition)",
         )
         .run_only(&row)
+        .is_ok()
             && Statement::new(
                 "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, transition_id, new_status, old_status, \
                  when_key) VALUES (@id, @entry, @id, @transition, @status, 1, UNIXEPOCH())",
             )
-            .run_only(&detail);
+            .run_only(&detail)
+            .is_ok();
         assert!(is_done, "an alert for a test");
     }
 
@@ -143,7 +147,8 @@ impl Test {
             Value::number(status as i32),
             Value::number(seconds),
         ];
-        assert!(Statement::new(sql).run_only(&values), "an event for a test");
+        let is_done = Statement::new(sql).run_only(&values);
+        assert!(is_done.is_ok(), "an event for a test");
     }
 
     /// The events in the first queue.
@@ -164,7 +169,8 @@ impl Test {
 
     fn events(&self, node: Pinned<'_>, sql: &'static str) -> Vec<i64> {
         let mut events = Vec::new();
-        Statement::new(sql).run(&[Value::uuid(node.id())], |row| events.push(row.number(0)));
+        let _ =
+            Statement::new(sql).run(&[Value::uuid(node.id())], |row| events.push(row.number(0)));
         events
     }
 
@@ -172,7 +178,7 @@ impl Test {
     fn sent(&self) -> Sent {
         let mut sent = None;
         let sql = "SELECT sequence_id, unique_id, health_log_id FROM aclk_queue WHERE host_id = @host_id LIMIT 1";
-        Statement::new(sql).run(&[Value::uuid(self.node().id())], |row| {
+        let _ = Statement::new(sql).run(&[Value::uuid(self.node().id())], |row| {
             sent = Some(Sent {
                 place: row.number(0),
                 entry: row.number(1),
@@ -303,7 +309,7 @@ impl Test {
             submit_entry(self.node(), alert, 5000 + alert as u32);
         }
         let mut read = Vec::new();
-        messages::SUBMITTED.run(&[Value::uuid(self.node().id())], |row| {
+        let _ = messages::SUBMITTED.run(&[Value::uuid(self.node().id())], |row| {
             read.push(row.number(0));
         });
         self.check(
@@ -401,13 +407,40 @@ impl Test {
         let read =
             "SELECT new_value, old_value, info FROM health_log_detail WHERE health_log_id = -1";
         let (mut has_sign, mut text) = (true, Vec::new());
-        let ok = insert.run_only(&[Value::real(-0.0)])
-            && Statement::new(read).run(&[], |row| {
-                has_sign = row.real(0).is_sign_negative() || row.real(1).is_sign_negative();
-                text = row.text(2).to_vec();
-            });
+        let is_written = insert.run_only(&[Value::real(-0.0)]);
+        let ok = is_written
+            .and_then(|()| {
+                Statement::new(read).run(&[], |row| {
+                    has_sign = row.real(0).is_sign_negative() || row.real(1).is_sign_negative();
+                    text = row.text(2).to_vec();
+                })
+            })
+            .is_ok();
         self.check("a zero of the tables has no sign", ok && !has_sign);
         self.check("a text of the tables ends at a NUL", ok && text == b"a");
+    }
+
+    /// The rows of the first run would be lost, or read when they are gone.
+    fn statement_in_its_own_rows(&self) {
+        const TWO: Statement = Statement::often("SELECT 1 UNION ALL SELECT 2");
+
+        let expected = [(1, 1), (1, 2), (2, 1), (2, 2)];
+        let all_twice = |run: &dyn Fn(&mut dyn FnMut(&Row<'_>)) -> Result<(), SqlError>| {
+            (0..2).all(|_| {
+                let (mut rows, mut is_done) = (Vec::new(), true);
+                let outer = run(&mut |outer| {
+                    let inner = run(&mut |inner| rows.push((outer.number(0), inner.number(0))));
+                    is_done &= inner.is_ok();
+                });
+                outer.is_ok() && is_done && rows == expected
+            })
+        };
+        let prepared = Prepared::new(&TWO);
+        let _kept = KeptStatements::new();
+        self.check(
+            "a statement can run for each of its own rows",
+            all_twice(&|visit| TWO.run(&[], visit)) && all_twice(&|visit| prepared.run(&[], visit)),
+        );
     }
 
     fn id_of_a_node(&self) {

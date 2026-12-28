@@ -9,11 +9,11 @@ use crate::{
     mail::{Mail, Sent},
     transition::{Shown, Transition},
 };
+use netdata_agent::sql::Value;
 use netdata_alert_rules::{
     engine::{Alert, Engine, Saved},
     settings::Level,
 };
-use netdata_health::sql::Value;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -303,7 +303,7 @@ impl Store {
                 "INSERT OR REPLACE INTO alert (id, rule, transition_id, definition, state) VALUES (?, ?, ?, ?, ?)",
             );
             for (rule, alert, shown) in changed {
-                put.run(&[
+                put.run_only(&[
                     Value::number(alert.id),
                     Value::number(rule.cast_signed()),
                     Value::number(shown.transition.unwrap_or_default()),
@@ -313,12 +313,12 @@ impl Store {
             }
             let delete = db.prepare("DELETE FROM alert WHERE id = ?");
             for id in gone {
-                delete.run(&[Value::number(id)])?;
+                delete.run_only(&[Value::number(id)])?;
             }
             let put = db.prepare("INSERT OR IGNORE INTO definition (uuid, record) VALUES (?, ?)");
             for (uuid, record) in &self.definitions {
                 if !self.stored_definitions.contains(uuid) {
-                    put.run(&[text(&uuid.to_string()), text(record)])?;
+                    put.run_only(&[text(&uuid.to_string()), text(record)])?;
                 }
             }
             // A commit that failed can be in the file all the same, and is repeated.
@@ -326,7 +326,7 @@ impl Store {
                 "INSERT OR REPLACE INTO transition (id, uuid, alert, node, definition, record) VALUES (?, ?, ?, ?, ?, ?)",
             );
             for transition in &self.waiting {
-                put.run(&[
+                put.run_only(&[
                     Value::number(transition.id),
                     text(&transition.uuid.to_string()),
                     Value::number(transition.message.alert),
@@ -337,7 +337,7 @@ impl Store {
             }
             let note = db.prepare("UPDATE transition SET sent_ms = ?, exit_code = ? WHERE id = ?");
             for (time_ms, sent) in &self.sent {
-                note.run(&[
+                note.run_only(&[
                     Value::number(*time_ms),
                     Value::number(sent.code),
                     Value::number(sent.transition),
@@ -345,17 +345,17 @@ impl Store {
             }
             let put = db.prepare("INSERT OR REPLACE INTO mail (alert, state) VALUES (?, ?)");
             for (alert, mail) in mails {
-                put.run(&[Value::number(*alert), text(&json(mail))])?;
+                put.run_only(&[Value::number(*alert), text(&json(mail))])?;
             }
             let delete = db.prepare("DELETE FROM mail WHERE alert = ?");
             for alert in ended {
-                delete.run(&[Value::number(alert)])?;
+                delete.run_only(&[Value::number(alert)])?;
             }
             if !self.has_files {
                 db.run("DELETE FROM file", &[])?;
                 let put = db.prepare("INSERT INTO file (name, text) VALUES (?, ?)");
                 for (name, content) in state.files.texts() {
-                    put.run(&[text(name), text(content)])?;
+                    put.run_only(&[text(name), text(content)])?;
                 }
             }
             db.run(

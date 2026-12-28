@@ -9,7 +9,7 @@
 //! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
 //! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` or a function
 //!   of the crate `netdata-agent` takes, but that of the charts. One thread at a time saves events and definitions: it holds a
-//!   lock during `nd_health_sql` and `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
+//!   lock during statements of SQL and `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
 //!   during most functions that are about Cloud or the database, and the second one also while it pins a host. So nobody
 //!   waits for that lock with that of the hosts.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
@@ -204,47 +204,6 @@ pub struct Counts {
     pub undefined: u32,
     pub uninitialized: u32,
 }
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum CellKind {
-    Null,
-    Number,
-    /// In a statement, a value that is not a number is NULL.
-    Real,
-    Text,
-    Bytes,
-}
-
-/// A value of the database. What its kind does not say is 0 or empty, but a text or bytes from the database have the number that they
-/// begin with, too.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Cell {
-    pub kind: CellKind,
-    pub number: i64,
-    pub real: f64,
-    /// Also bytes.
-    pub text: Bytes,
-}
-
-/// How a statement ended.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SqlEnd {
-    Done,
-    /// The content of the file is broken, and no repetition helps.
-    Damaged,
-    /// It may work later, for example when the disk has space again.
-    Failed,
-}
-
-/// No answer of the database has more.
-#[expect(dead_code, reason = "C has the array")]
-pub const MOST_COLUMNS: usize = 40;
-
-/// Statements that are kept have numbers from 1 to below this.
-pub const MOST_KEPT_STATEMENTS: usize = 16;
 
 /// A message to Cloud, by its name in Protocol Buffers.
 #[repr(C)]
@@ -573,11 +532,6 @@ pub type FoundAlertVisitor =
 /// Takes a text. `context` is what the caller of the function gave with it.
 pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
 
-/// Takes a row of the answer to a statement, and says whether it wants more. `context` is what the caller of the function gave
-/// with it.
-pub type RowVisitor =
-    unsafe extern "C" fn(context: *mut c_void, cells: *const Cell, count: usize) -> bool;
-
 /// Says whether nobody waits for the answer any more. `context` is what the caller of the function gave with it.
 pub type IsOver = unsafe extern "C" fn(context: *mut c_void) -> bool;
 
@@ -681,35 +635,6 @@ unsafe extern "C" {
 
     /// Writes an event to the Agent's log of the alerts.
     pub fn nd_health_log_event(line: *const Line);
-
-    /// Runs a statement, and gives each row of the answer to the visitor until it returns false. If it does not work, that is in
-    /// the Agent's log, unless the database is closed already.
-    ///
-    /// `connection`: null for the alerts of `health.d`, whose tables are in the database of the Agent. Those of `alerts.d` say which
-    /// one, and use it on one thread at a time.
-    ///
-    /// The health thread prepares a statement with a number above 0 once: the number always stands for the same text, and for
-    /// `connection` null.
-    ///
-    /// `is_over` can be null. Else it is asked from time to time while the statement runs, and ends it, which is no failure.
-    ///
-    /// `place` can be null. Else the number is 0, and the prepared statement stays there for the next call with the same text, on
-    /// the same thread. There is null before the first one. In the end the caller gives it to `nd_health_end_sql`.
-    pub fn nd_health_sql(
-        connection: *mut c_void,
-        statement: Bytes,
-        number: usize,
-        place: *mut *mut c_void,
-        values: *const Cell,
-        count: usize,
-        visit: RowVisitor,
-        is_over: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
-        context: *mut c_void,
-    ) -> SqlEnd;
-
-    /// Frees what `nd_health_sql` left at a place. It can be null.
-    pub fn nd_health_end_sql(prepared: *mut c_void);
-
 }
 
 /// Keeps a copy of what was read from `netdata.conf`. Only the first call counts.
@@ -1479,18 +1404,15 @@ pub extern "C" fn netdata_health_log_memory() -> usize {
     netdata_health_engine::log::memory()
 }
 
-/// Runs the tests of health beside other threads. Returns how many failed. `database` is the connection to the database of the Agent.
+/// Runs the tests of health beside other threads. Returns how many failed.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The engine is that of the Agent itself.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_threads(
-    engine: *const Engine,
-    database: *mut c_void,
-) -> usize {
+pub unsafe extern "C" fn netdata_health_test_threads(engine: *const Engine) -> usize {
     // SAFETY: the caller follows the rules above, and that host is never freed.
-    unsafe { agent_tests::run(&(*engine).host, database) }
+    agent_tests::run(unsafe { &(*engine).host })
 }
 
 /// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.

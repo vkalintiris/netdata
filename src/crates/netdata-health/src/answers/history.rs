@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 
+use netdata_agent::sql::{Prepared, Row, Statement, Value};
 use netdata_health_engine::answers::definition::{self, Definition, Lookup};
 use netdata_health_engine::answers::history::{Cursor, Filters, History, Node, Transition};
 use netdata_health_engine::answers::{Form, Place, Sink};
@@ -14,7 +15,6 @@ use crate::entry;
 use crate::interface::{Found, Severity};
 use crate::log::not_of_alerts_d;
 use crate::others::{self, Which};
-use crate::sql::{Prepared, Row, Statement, Value};
 
 /// The transitions of `health.d`, also those of rules that are not known any more.
 macro_rules! transitions {
@@ -173,7 +173,8 @@ fn every_transition(
         };
         visit(&transition_of(row, node, uuid));
     };
-    match which {
+    // what went wrong is in the log, and what was found before that is shown
+    let _ = match which {
         Which::Of {
             nodes,
             after,
@@ -247,7 +248,7 @@ fn definitions(ids: &[[u8; 16]]) -> Vec<Definition> {
     let statement = Prepared::new(&DEFINITION);
     let mut found = Vec::new();
     for id in ids {
-        statement.run(&[Value::uuid(id)], |row| {
+        let _ = statement.run(&[Value::uuid(id)], |row| {
             found.extend(definition_of(row));
         });
     }
@@ -319,14 +320,14 @@ pub(crate) fn definition<'a>(
         return Found::No;
     };
     let mut found = None;
-    let is_answered = DEFINITION.run(&[Value::uuid(&id)], |row| found = definition_of(row));
+    let answered = DEFINITION.run(&[Value::uuid(&id)], |row| found = definition_of(row));
     let found = found.or_else(|| others::get()?.definition(id));
     match found {
         Some(found) => {
             definition::write(&found, recipient, place, sink);
             Found::Yes
         }
-        None if is_answered => Found::No,
+        None if answered.is_ok() => Found::No,
         None => Found::Failed,
     }
 }
@@ -338,7 +339,7 @@ pub(crate) fn alert_of_transition(
     mut found: impl FnMut([u8; 16], &[u8], i64),
 ) -> bool {
     let mut is_found = false;
-    ALERT_OF_TRANSITION.run(&[Value::uuid(&id)], |row| match row.uuid(1) {
+    let _ = ALERT_OF_TRANSITION.run(&[Value::uuid(&id)], |row| match row.uuid(1) {
         Some(node) => {
             found(node, row.text(2), i64::from(row.number(0) as i32));
             is_found = true;

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use netdata_agent::services;
+use netdata_agent::sql::{Prepared, Row, Statement, Value};
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::Status;
 use netdata_health_engine::log::{
@@ -18,7 +19,6 @@ use crate::definitions;
 use crate::entry::{self, Pinned, clock, is_running, lock};
 use crate::interface::{self as c, Severity};
 use crate::round;
-use crate::sql::{Often, Prepared, Row, Statement, Value};
 
 #[cfg(feature = "agent-tests")]
 mod agent_tests;
@@ -43,7 +43,6 @@ pub(crate) use not_of_alerts_d;
 const UPDATE: Statement = Statement::often(
     "UPDATE health_log_detail SET updated_by_id = @updated_by, flags = @flags, exec_run_timestamp = @exec_time, \
      exec_code = @exec_code WHERE unique_id = @unique_id AND alarm_id = @alarm_id AND transition_id = @transaction",
-    Often::Update,
 );
 
 /// A new alert starts without a latest transition: `SET_LATEST` names it once its detail is saved.
@@ -53,7 +52,6 @@ const INSERT: Statement = Statement::often(
      VALUES (@host_id,@alarm_id, @config_hash_id,@name,@chart,@exec,@recipient,@units,@chart_context,\
      @chart_name) ON CONFLICT (host_id, alarm_id) DO UPDATE \
      SET alarm_id = excluded.alarm_id RETURNING health_log_id",
-    Often::Insert,
 );
 
 const INSERT_DETAIL: Statement = Statement::often(
@@ -63,7 +61,6 @@ const INSERT_DETAIL: Statement = Statement::often(
      VALUES (@health_log_id,@unique_id,@alarm_id,@alarm_event_id,@updated_by_id,@updates_id,@when_key,@duration,\
      @non_clear_duration,@flags,@exec_run_timestamp,@delay_up_to_timestamp, @info,@exec_code,@new_status,@old_status,\
      @delay,@new_value,@old_value,@last_repeat,@transition_id,@global_id,@summary)",
-    Often::InsertDetail,
 );
 
 /// The latest transition of an alert only moves forward. Its transitions can be saved out of order, since METASYNC saves those
@@ -75,14 +72,12 @@ const SET_LATEST: Statement = Statement::often(
      config_hash_id = @config_hash_id WHERE health_log_id = @health_log_id \
      AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld \
      WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id",
-    Often::SetLatest,
 );
 
 const LAST_SENT: Statement = Statement::often(
     "SELECT hld.new_status FROM health_log hl, health_log_detail hld \
      WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags \
      AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1",
-    Often::LastSent,
 );
 
 /// The latest transitions stay, however old they are. An alert whose first transition is not saved yet has none, and a NULL
@@ -277,7 +272,7 @@ impl NodeLog {
         save_definitions();
         self.end_alerts(node, name);
         let (mut entries, mut errors) = (Vec::new(), 0_usize);
-        LOAD.run_while(&[Value::uuid(&self.node)], |row| {
+        let _ = LOAD.run_while(&[Value::uuid(&self.node)], |row| {
             match loaded(row) {
                 Ok(entry) => entries.push(entry),
                 Err(what) => {
@@ -294,7 +289,7 @@ impl NodeLog {
         };
         let mut last = Last::default();
         let values = [Value::uuid(&self.node), Value::number(FIRST_OF_ALERTS_D)];
-        LAST_NUMBERS.run(&values, |row| {
+        let _ = LAST_NUMBERS.run(&values, |row| {
             last = Last {
                 alert: row.number(0) as u32,
                 entry: row.number(1) as u32,
@@ -320,7 +315,7 @@ impl NodeLog {
             transition: [u8; 16],
         }
         let mut alerts = Vec::new();
-        LAST_STATUSES.run_while(&[Value::uuid(&self.node)], |row| {
+        let _ = LAST_STATUSES.run_while(&[Value::uuid(&self.node)], |row| {
             let Some(transition) = row.uuid(4) else {
                 problem(name, "invalid transition id while checking removed alerts");
                 return is_running();
@@ -339,7 +334,7 @@ impl NodeLog {
             return;
         }
         let mut number = 0;
-        LAST_NUMBER.run(&[Value::uuid(&self.node)], |row| number = row.number(0));
+        let _ = LAST_NUMBER.run(&[Value::uuid(&self.node)], |row| number = row.number(0));
         for last in alerts {
             number += 1;
             if last.alert == 0 || last.event == 0 || last.entry == 0 {
@@ -355,14 +350,14 @@ impl NodeLog {
                 Value::uuid(&transition),
                 Value::uuid(&last.transition),
             ];
-            REMOVE.run(&values, |row| {
-                REPLACE_REMOVED.run_only(&[
+            let _ = REMOVE.run(&values, |row| {
+                let _ = REPLACE_REMOVED.run_only(&[
                     Value::number(flags::UPDATED),
                     Value::number(number),
                     Value::number(last.entry),
                     Value::uuid(&last.transition),
                 ]);
-                SET_REMOVED.run_only(&[
+                let _ = SET_REMOVED.run_only(&[
                     Value::uuid(&transition),
                     Value::number(last.alert),
                     Value::uuid(&last.transition),
@@ -392,7 +387,7 @@ impl NodeLog {
             Value::text(who.chart),
             Value::text(who.name),
         ];
-        FIND.run(&values, |found| {
+        let _ = FIND.run(&values, |found| {
             (alert, row) = (found.number(0), found.number(1))
         });
         if alert == 0 {
@@ -400,7 +395,7 @@ impl NodeLog {
         }
         // as in C, the number of the alert if there is no event of it
         let mut next_event = alert;
-        NEXT_EVENT.run(&[Value::number(row), Value::number(alert)], |found| {
+        let _ = NEXT_EVENT.run(&[Value::number(row), Value::number(alert)], |found| {
             if !found.is_null(0) {
                 next_event = found.number(0);
             }
@@ -449,7 +444,7 @@ impl NodeLog {
             Value::number(flags::EXEC_RUN),
         ];
         let has_answered = LAST_SENT.run(&values, |row| status = Some(status_of(row.number(0))));
-        has_answered.then_some(status).ok_or(())
+        has_answered.map(|()| status).map_err(|_| ())
     }
 
     /// Saves an entry, or what has changed of it. If the database refuses it, `save_refused` does it later. `node` has the log. Once
@@ -487,7 +482,7 @@ impl NodeLog {
         definitions::save(&saving);
         let (event, state) = (&entry.event, entry.now());
         if state.flags & flags::SAVED != 0 {
-            return UPDATE.run_only(&[
+            let is_done = UPDATE.run_only(&[
                 Value::number(state.updated_by),
                 Value::number(state.flags),
                 Value::number(state.sent_at),
@@ -496,6 +491,7 @@ impl NodeLog {
                 Value::number(event.alert),
                 Value::uuid(&event.transition),
             ]);
+            return is_done.is_ok();
         }
         let Some(texts) = &state.texts else {
             return true;
@@ -520,7 +516,7 @@ impl NodeLog {
             if !has_detail {
                 return;
             }
-            SET_LATEST.run_only(&[
+            let _ = SET_LATEST.run_only(&[
                 Value::uuid(&event.transition),
                 Value::text(&texts.chart_name),
                 Value::uuid(&event.hash),
@@ -541,10 +537,11 @@ impl NodeLog {
                 cloud::queue(node, &queued);
             }
         });
-        if is_done && has_detail {
+        let is_saved = is_done.is_ok() && has_detail;
+        if is_saved {
             entry.set(flags::SAVED);
         }
-        is_done && has_detail
+        is_saved
     }
 
     pub(crate) fn save_both(&self, node: Option<Pinned<'_>>, added: &Added) {
@@ -584,31 +581,33 @@ fn insert_detail(row: i64, event: &Event, state: &State) -> bool {
         .texts
         .as_ref()
         .map_or((no_text, no_text), |texts| (&texts.summary, &texts.info));
-    INSERT_DETAIL.run_only(&[
-        Value::number(row),
-        Value::number(event.number),
-        Value::number(event.alert),
-        Value::number(event.event),
-        Value::number(state.updated_by),
-        Value::number(event.replaces),
-        Value::number(event.when),
-        Value::number(event.duration),
-        Value::number(event.raised_for),
-        Value::number(state.flags),
-        Value::number(state.sent_at),
-        Value::number(event.due),
-        Value::text(info),
-        Value::number(state.exit_code),
-        Value::number(event.status as i32),
-        Value::number(event.old_status as i32),
-        Value::number(event.delay),
-        Value::real(event.value),
-        Value::real(event.old_value),
-        Value::number(event.last_repeat),
-        Value::uuid(&event.transition),
-        Value::number(event.global_id as i64),
-        Value::text(summary),
-    ])
+    INSERT_DETAIL
+        .run_only(&[
+            Value::number(row),
+            Value::number(event.number),
+            Value::number(event.alert),
+            Value::number(event.event),
+            Value::number(state.updated_by),
+            Value::number(event.replaces),
+            Value::number(event.when),
+            Value::number(event.duration),
+            Value::number(event.raised_for),
+            Value::number(state.flags),
+            Value::number(state.sent_at),
+            Value::number(event.due),
+            Value::text(info),
+            Value::number(state.exit_code),
+            Value::number(event.status as i32),
+            Value::number(event.old_status as i32),
+            Value::number(event.delay),
+            Value::real(event.value),
+            Value::real(event.old_value),
+            Value::number(event.last_repeat),
+            Value::uuid(&event.transition),
+            Value::number(event.global_id as i64),
+            Value::text(summary),
+        ])
+        .is_ok()
 }
 
 /// An entry from a row of `LOAD`, or what is wrong with it.
@@ -703,9 +702,9 @@ pub(crate) fn end_deleted_charts() {
         };
         let line = [b"Checking host ", guid.as_bytes(), b" (", name, b")"];
         entry::log(Severity::Info, &line);
-        end_charts.run(&[Value::uuid(&node)], |_| {});
+        let _ = end_charts.run_only(&[Value::uuid(&node)]);
     });
-    let (severity, end): (_, &[u8]) = if is_read {
+    let (severity, end): (_, &[u8]) = if is_read.is_ok() {
         (Severity::Info, b"Alert cleanup done")
     } else {
         (Severity::Error, b"Failed to check host alerts")
@@ -718,7 +717,7 @@ pub(crate) fn clean(node: &[u8; 16], log: &NodeLog, retention: u32) {
     if retention == 0 {
         return;
     }
-    CLEAN.run_only(&[Value::uuid(node), Value::number(retention)]);
+    let _ = CLEAN.run_only(&[Value::uuid(node), Value::number(retention)]);
     let now = clock();
     lock(&log.log).forget_old(now, retention.into());
 }

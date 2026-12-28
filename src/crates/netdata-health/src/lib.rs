@@ -41,13 +41,12 @@ pub mod scripts;
 pub mod settings;
 mod shown;
 pub mod silencers;
-pub mod sql;
 pub mod told;
 #[cfg(feature = "agent-tests")]
 pub mod trace;
 
 pub use entry::{Pinned, clocks};
-pub use interface::{SqlEnd, TextVisitor};
+pub use interface::TextVisitor;
 pub use round::each_node;
 #[cfg(feature = "agent-tests")]
 pub use round::has_real_time;

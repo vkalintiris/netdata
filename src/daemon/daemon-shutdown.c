@@ -400,8 +400,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // still be using it - and where we cannot establish that, say so and let the teardown
     // suppress itself rather than free memory out from under a running thread.
     //
-    // HEALTH is the thread that matters here. It caches prepared statements (the
-    // SQLITE_ACQUIRE_STATEMENT site in health_log.c) and nothing above
+    // HEALTH is the thread that matters here. It caches prepared statements
+    // (KeptStatements in src/crates/netdata-agent/src/sql.rs) and nothing above
     // joins it: service_wait_exit() at the top of this function is bounded and proceeds
     // regardless, and nd_thread_join_threads() only drains threads that have ALREADY exited.
     // Ask the service registry directly - a thread leaves it from its per-thread cleanup,

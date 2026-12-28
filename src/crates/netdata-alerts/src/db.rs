@@ -1,26 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `alerts.db`, through the SQLite of the Agent. `store.rs` writes it, and `log.rs` reads it for the API. And the database of the
 //! Agent, for `cloud.rs`.
-use crate::interface as c;
-use netdata_health::{
-    SqlEnd,
-    sql::{Prepared, Row, Value},
-    told::error_of_rules,
-};
+use netdata_agent::sql::{Connection, Prepared, Row, SqlError, Statement, Value};
+use netdata_health::told::error_of_rules;
 use netdata_health_engine::files::as_path;
 use std::{
-    ffi::{CString, c_int, c_void},
+    ffi::CString,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    ptr::null_mut,
     sync::OnceLock,
 };
-
-unsafe extern "C" {
-    /// Of SQLite. Takes back what is not committed.
-    fn sqlite3_close_v2(connection: *mut c_void) -> c_int;
-}
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
@@ -44,11 +34,12 @@ pub(crate) enum Trouble {
     Failed,
 }
 
-fn done(end: SqlEnd) -> Result<(), Trouble> {
-    match end {
-        SqlEnd::Done => Ok(()),
-        SqlEnd::Damaged => Err(Trouble::Damaged),
-        SqlEnd::Failed => Err(Trouble::Failed),
+impl From<SqlError> for Trouble {
+    fn from(error: SqlError) -> Self {
+        match error {
+            SqlError::Damaged => Self::Damaged,
+            SqlError::Failed => Self::Failed,
+        }
     }
 }
 
@@ -61,31 +52,12 @@ pub(crate) enum Mode {
     Create,
 }
 
-/// A connection, for one thread at a time.
-pub(crate) struct Db {
-    connection: *mut c_void,
-    is_of_agent: bool,
-}
-
-// SAFETY: SQLite does not care which thread uses it, and one at a time does.
-unsafe impl Send for Db {}
-
-impl Drop for Db {
-    fn drop(&mut self) {
-        if !self.is_of_agent {
-            // SAFETY: it is open, and not used again.
-            unsafe { sqlite3_close_v2(self.connection) };
-        }
-    }
-}
-
-/// A statement that can run several times.
-pub(crate) struct Statement<'a>(Prepared<'a>);
-
-impl Statement<'_> {
-    pub(crate) fn run(&self, values: &[Value<'_>]) -> Result<(), Trouble> {
-        done(self.0.run_while(values, |_| true))
-    }
+/// A database, for one thread at a time.
+pub(crate) enum Db {
+    /// `alerts.db`.
+    Own(Connection),
+    /// That of the Agent. All threads share it, so there MUST NOT be a transaction.
+    OfAgent,
 }
 
 impl Db {
@@ -100,35 +72,22 @@ impl Db {
         }
         let name = CString::new(file.as_os_str().as_encoded_bytes());
         let name = name.map_err(|_| Trouble::Failed)?;
-        let mut connection = null_mut();
-        // SAFETY: the name and the place for the answer are valid for the call.
-        done(unsafe { c::nd_alerts_db_open(name.as_ptr(), mode == Mode::Read, &mut connection) })?;
-        Ok(Self {
-            connection,
-            is_of_agent: false,
-        })
+        let connection = match mode {
+            Mode::Read => Connection::read(&name),
+            Mode::Write | Mode::Create => Connection::write(&name),
+        };
+        Ok(Self::Own(connection?))
     }
 
-    /// Not `alerts.db`, but the database of the Agent. All threads share it, so there MUST NOT be a transaction.
-    pub(crate) fn of_agent() -> Result<Self, Trouble> {
-        // SAFETY: it has no conditions.
-        let connection = unsafe { c::nd_alerts_db_of_agent() };
-        if connection.is_null() {
-            return Err(Trouble::Failed);
+    pub(crate) fn prepare(&self, sql: &'static str) -> Prepared<'_> {
+        match self {
+            Self::Own(connection) => connection.prepare(sql),
+            Self::OfAgent => Prepared::new(&Statement::new(sql)),
         }
-        Ok(Self {
-            connection,
-            is_of_agent: true,
-        })
-    }
-
-    pub(crate) fn prepare(&self, sql: &'static str) -> Statement<'_> {
-        // SAFETY: the connection is open as long as the value, which one thread at a time uses.
-        Statement(unsafe { Prepared::on(self.connection, sql) })
     }
 
     pub(crate) fn run(&self, sql: &'static str, values: &[Value<'_>]) -> Result<(), Trouble> {
-        self.prepare(sql).run(values)
+        Ok(self.prepare(sql).run_only(values)?)
     }
 
     /// Gives each row of the answer to `visit`.
@@ -151,7 +110,7 @@ impl Db {
         values: &[Value<'_>],
         visit: impl FnMut(&Row<'_>) -> bool,
     ) -> Result<(), Trouble> {
-        done(self.prepare(sql).0.run_while(values, visit))
+        Ok(self.prepare(sql).run_while(values, visit)?)
     }
 }
 

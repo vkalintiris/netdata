@@ -7,11 +7,11 @@ use crate::{
     store::is_readable,
     transition::Transition,
 };
+use netdata_agent::sql::{Row, Value};
 use netdata_alert_rules::settings::Level;
 use netdata_health::{
     others::{OtherAlerts, Sums, Which},
     page::{Answer, Request},
-    sql::{Row, Value},
 };
 use netdata_health_engine::{
     answers::{definition, history, list},

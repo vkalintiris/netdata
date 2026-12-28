@@ -79,6 +79,7 @@ pub mod lookup;
 #[cfg(feature = "operations")]
 pub mod operations;
 pub mod services;
+pub mod sql;
 #[cfg(feature = "storage")]
 pub mod storage;
 pub mod text;

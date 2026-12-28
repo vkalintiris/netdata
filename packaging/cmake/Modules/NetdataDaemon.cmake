@@ -57,6 +57,7 @@ set(_nd_agent_crate_files
     src/health/health-fields-rust.c
     src/daemon/daemon-service-rust.c
     src/web/api/queries/query-rust.c
+    src/database/sqlite/sqlite-rust.c
 )
 if(ENABLE_PROMQL)
     # Its features `storage` and `operations`: only PromQL reads stored samples in Rust, and can be stopped by who asked.

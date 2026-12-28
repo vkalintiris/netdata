@@ -13,7 +13,4 @@ static inline const char *health_setting(nd_agent_bytes_t text) {
     return (const char *)text.data;
 }
 
-// Writes to the log what is wrong with a database that the alerts of alerts.d use. It is a sqlite3 *, or NULL if there is none.
-netdata_health_sql_end_t health_sql_failed(struct sqlite3 *db, int rc);
-
 #endif //NETDATA_HEALTH_INTERNALS_H

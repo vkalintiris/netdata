@@ -31,9 +31,9 @@ What is left in C reads or changes something that only C has. It decides nothing
 | `health.c` | the settings of `netdata.conf`; the thread, its service and its statistics; the walks over the nodes, which hold each node |
 | `health-rust.c` | `RRDHOST` and `RRDSET`: their locks, flags, labels and collected values; the query of a lookup; `BUFFER` for who reads the alerts in C; the clocks, which a test sets |
 | `health-configuration.c` | the registry of the dynamic configuration, which calls back with types of C |
-| `health_log.c` | the logs of the Agent and their fields; SQLite, with the connection that all threads share |
+| `health_log.c` | the logs of the Agent and their fields |
 | `health-cloud.c` | the connection to Netdata Cloud, and what the Agent keeps about a node for it |
-| `alert-rules.c` | only in builds with PromQL: the thread of the rules, the operations of PromQL, the connection of `alerts.db`, two answers of the API |
+| `alert-rules.c` | only in builds with PromQL: the thread of the rules, two answers of the API |
 | `health-trace.c`, `health-unittest.c` | only in builds with tests: they play what other parts of the Agent do, such as collectors and streaming. Rust writes the trace (`trace.rs` of [netdata-health](../crates/netdata-health)) and has the tests (`agent_tests.rs`) |
 
 A new function there needs a reason of this kind. Its contract is a comment in `interface.rs` of the crate that calls it.

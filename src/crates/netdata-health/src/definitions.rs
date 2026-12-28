@@ -9,11 +9,11 @@
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use indexmap::IndexMap;
+use netdata_agent::sql::{Prepared, Statement, Value};
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::expression::Expression;
 
 use crate::entry::{clock, lock};
-use crate::sql::{Prepared, Statement, Value};
 
 /// The table has more columns, which older Agents wrote.
 static STORE: Statement = Statement::new(
@@ -27,7 +27,7 @@ static STORE: Statement = Statement::new(
      @time_group_condition,@time_group_value,@time_group_options,@dims_group,@data_source)",
 );
 
-/// Those that the database refused wait so many seconds, or until there is a new one: each try is a line in the log.
+/// Those that the database refused wait so many seconds, or until there is a new one.
 const RETRY: u64 = 60;
 /// After so many refusals in a row, as on a full disk, the others are not tried.
 const MOST_REFUSED: usize = 3;
@@ -150,7 +150,7 @@ fn store(statement: &Prepared<'_>, rule: &Identified) -> bool {
         Value::number(lookup.dimension_group.number()),
         Value::number(lookup.source.number()),
     ];
-    statement.run(&values, |_| {})
+    statement.run_only(&values).is_ok()
 }
 
 /// Else nothing, which is NULL in the table.

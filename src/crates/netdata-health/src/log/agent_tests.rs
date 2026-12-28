@@ -53,12 +53,12 @@ pub unsafe extern "C" fn netdata_health_test_saves(
 
 fn number(sql: &'static str, values: &[Value<'_>]) -> i64 {
     let mut number = 0;
-    Statement::new(sql).run(values, |row| number = row.number(0));
+    let _ = Statement::new(sql).run(values, |row| number = row.number(0));
     number
 }
 
 fn change(sql: &'static str) {
-    assert!(Statement::new(sql).run_only(&[]), "{sql}");
+    assert!(Statement::new(sql).run_only(&[]).is_ok(), "{sql}");
 }
 
 impl Test {
@@ -142,7 +142,7 @@ impl Test {
         let sql = "SELECT unique_id, status FROM alert_queue WHERE host_id = @host_id AND alarm_id = @alarm_id";
         let values = [Value::uuid(&self.log.node), Value::number(alert)];
         let mut rows = Vec::new();
-        Statement::new(sql).run(&values, |row| rows.push((row.number(0), row.number(1))));
+        let _ = Statement::new(sql).run(&values, |row| rows.push((row.number(0), row.number(1))));
         rows
     }
 
@@ -333,7 +333,7 @@ impl Test {
             // the parameters have the order in which the statement names them
             let [transition, flags] = values;
             let mut rows = (0, 0);
-            Statement::new(sql).run(&[flags, transition], |row| {
+            let _ = Statement::new(sql).run(&[flags, transition], |row| {
                 rows = (row.number(0), row.number(1))
             });
             rows == (1, 1)

@@ -9,6 +9,7 @@
 use std::ffi::{CStr, c_void};
 use std::sync::{Mutex, MutexGuard};
 
+use netdata_agent::sql::{Statement, Value};
 use netdata_agent::{IdOf, Unavailable};
 use netdata_health_engine::cloud::{Kind, Provided, Request, read_id};
 use prost::Message;
@@ -18,7 +19,6 @@ use crate::entry::{self, Host, Pinned, agent, clock, lock};
 use crate::interface::{self as c, Bytes, Delivery, Outgoing};
 use crate::log;
 use crate::round::{self, Job, busy};
-use crate::sql::{Statement, Value};
 
 /// So many events of a node are sent, or taken as sent, at once.
 macro_rules! most_events {
@@ -369,7 +369,7 @@ fn send_events(node: Pinned<'_>, known: &Known) {
         if let Some(definition) = submitted.definition
             && !definitions.contains(&definition)
         {
-            MARK_SENT.run_only(&[Value::uuid(&definition)]);
+            let _ = MARK_SENT.run_only(&[Value::uuid(&definition)]);
             definitions.push(definition);
         }
         tables.note(&submitted.event);
@@ -627,7 +627,7 @@ fn log_access(severity: c::Severity, parts: &[&[u8]]) {
 /// Asks for a definition in the place of Cloud, unless Cloud has it.
 pub(crate) fn tell_of(hash: &[u8; 16]) {
     let mut is_sent = false;
-    IS_SENT.run(&[Value::uuid(hash)], |_| is_sent = true);
+    let _ = IS_SENT.run(&[Value::uuid(hash)], |_| is_sent = true);
     if is_sent || Known::of_agent().is_none() {
         return;
     }
@@ -665,6 +665,6 @@ fn provide(hash: &str) {
         deliver(Outgoing::Definition, &message.encode_to_vec()),
         Delivery::Taken
     ) {
-        MARK_SENT.run_only(&[Value::uuid(&id)]);
+        let _ = MARK_SENT.run_only(&[Value::uuid(&id)]);
     }
 }

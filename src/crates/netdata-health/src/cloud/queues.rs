@@ -5,12 +5,12 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use netdata_agent::sql::{Prepared, Statement, Value};
 use netdata_health_engine::cloud::delay;
 
 use super::Event;
 use crate::entry::{self, Pinned, clock};
 use crate::interface as c;
-use crate::sql::{Often, Prepared, Statement, Value};
 
 /// One that failed, or left an event, looks at the queue again after so many seconds.
 const RETRY: i64 = 10;
@@ -29,14 +29,12 @@ const QUEUE: Statement = Statement::often(
      ON CONFLICT (host_id, health_log_id, alarm_id) \
      DO UPDATE SET status = excluded.status, unique_id = excluded.unique_id, \
      date_scheduled = MIN(date_scheduled, excluded.date_scheduled)",
-    Often::Queue,
 );
 
 const DUE: Statement = Statement::often(
     "SELECT health_log_id, unique_id, status, rowid \
      FROM alert_queue WHERE host_id = @host_id AND date_scheduled <= UNIXEPOCH() \
      AND (alarm_id = 0 OR NOT @only_alerts_d) ORDER BY rowid ASC",
-    Often::Due,
 );
 
 /// What waits in `aclk_queue` will change what Cloud knows. Without a connection an alert can be raised and be well again: Cloud
@@ -44,19 +42,16 @@ const DUE: Statement = Statement::often(
 const KNOWN: Statement = Statement::often(
     "SELECT status FROM alert_version WHERE health_log_id = @health_log_id AND NOT EXISTS \
      (SELECT 1 FROM aclk_queue q WHERE q.host_id = @host_id AND q.health_log_id = alert_version.health_log_id)",
-    Often::Known,
 );
 
 const HAS_NO_CONDITION: Statement = Statement::often(
     "SELECT hld.unique_id FROM health_log hl, alert_hash ah, health_log_detail hld \
      WHERE hld.unique_id = @unique_id AND hl.config_hash_id = ah.hash_id AND hld.health_log_id = hl.health_log_id \
      AND hl.health_log_id = @health_log_id AND hl.host_id = @host_id AND ah.warn IS NULL AND ah.crit IS NULL",
-    Often::HasNoCondition,
 );
 
 const MOVE_KNOWN: Statement = Statement::often(
     "UPDATE alert_version SET unique_id = @unique_id WHERE health_log_id = @health_log_id",
-    Often::MoveKnown,
 );
 
 /// Only an event that still waits: the health thread and the push both read `alert_queue`, and while one of them is at an event the
@@ -67,7 +62,6 @@ const SUBMIT_WAITING: Statement = Statement::often(
      WHERE host_id = @host_id AND rowid = @row AND unique_id = @unique_id \
      ON CONFLICT(host_id, health_log_id) DO UPDATE SET unique_id=excluded.unique_id, \
      date_created=excluded.date_created",
-    Often::Submit,
 );
 
 const SUBMIT: Statement = Statement::new(
@@ -79,13 +73,10 @@ const SUBMIT: Statement = Statement::new(
 
 const TAKE_OFF_QUEUE: Statement = Statement::often(
     "DELETE FROM alert_queue WHERE host_id = @host_id AND rowid = @row AND unique_id = @unique_id",
-    Often::TakeOffQueue,
 );
 
-const NEXT_DUE: Statement = Statement::often(
-    "SELECT MIN(date_scheduled) FROM alert_queue WHERE host_id = @host_id",
-    Often::NextDue,
-);
+const NEXT_DUE: Statement =
+    Statement::often("SELECT MIN(date_scheduled) FROM alert_queue WHERE host_id = @host_id");
 
 const SUBMITTED: Statement = Statement::new(concat!(
     "SELECT aq.sequence_id, hld.unique_id, hld.when_key, hld.new_status, hld.health_log_id \
@@ -183,7 +174,7 @@ pub(crate) fn queue(node: Pinned<'_>, event: &Event) {
         Value::uuid(&event.transition),
     ]);
     // also if it is not the latest event: then somebody looks once for nothing
-    if is_done {
+    if is_done.is_ok() {
         node.of.cloud.lower_due(due);
     }
 }
@@ -220,7 +211,7 @@ pub(super) fn pass_on(node: Pinned<'_>, which: Which) -> bool {
             continue;
         };
         queued += usize::from(is_queued);
-        TAKE_OFF_QUEUE.run_only(&[
+        let _ = TAKE_OFF_QUEUE.run_only(&[
             Value::uuid(node.id()),
             Value::number(event.row),
             Value::number(event.entry),
@@ -235,7 +226,9 @@ pub(super) fn pass_on(node: Pinned<'_>, which: Which) -> bool {
     }
 
     // one that is still there is due, so the next call takes it
-    let next = (is_read && kept == 0).then(|| next_due(node)).flatten();
+    let next = (is_read.is_ok() && kept == 0)
+        .then(|| next_due(node))
+        .flatten();
     let retry = now.saturating_add(RETRY);
     node.of.cloud.lower_due(next.unwrap_or(retry));
     queued > 0
@@ -245,13 +238,16 @@ pub(super) fn pass_on(node: Pinned<'_>, which: Which) -> bool {
 fn submit(node: Pinned<'_>, event: &Due) -> Result<bool, ()> {
     let mut is_known = false;
     let values = [Value::number(event.alert_row), Value::uuid(node.id())];
-    if !KNOWN.run(&values, |row| {
-        is_known = row.number(0) as i32 == event.status;
-    }) {
+    if KNOWN
+        .run(&values, |row| {
+            is_known = row.number(0) as i32 == event.status;
+        })
+        .is_err()
+    {
         return Err(());
     }
     if is_known {
-        MOVE_KNOWN.run_only(&[Value::number(event.entry), Value::number(event.alert_row)]);
+        let _ = MOVE_KNOWN.run_only(&[Value::number(event.entry), Value::number(event.alert_row)]);
         return Ok(false);
     }
 
@@ -261,7 +257,7 @@ fn submit(node: Pinned<'_>, event: &Due) -> Result<bool, ()> {
         Value::number(event.alert_row),
         Value::uuid(node.id()),
     ];
-    HAS_NO_CONDITION.run(&values, |_| has_no_condition = true);
+    let _ = HAS_NO_CONDITION.run(&values, |_| has_no_condition = true);
     if has_no_condition {
         return Ok(false);
     }
@@ -270,21 +266,23 @@ fn submit(node: Pinned<'_>, event: &Due) -> Result<bool, ()> {
         Value::number(event.row),
         Value::number(event.entry),
     ]);
-    is_done.then_some(true).ok_or(())
+    is_done.map(|()| true).map_err(|_| ())
 }
 
 pub(super) fn submit_entry(node: Pinned<'_>, alert_row: i64, entry: u32) -> bool {
-    SUBMIT.run_only(&[
-        Value::uuid(node.id()),
-        Value::number(alert_row),
-        Value::number(entry),
-    ])
+    SUBMIT
+        .run_only(&[
+            Value::uuid(node.id()),
+            Value::number(alert_row),
+            Value::number(entry),
+        ])
+        .is_ok()
 }
 
 /// The time at which the next event is due. `None` if the database did not say.
 fn next_due(node: Pinned<'_>) -> Option<i64> {
     let mut next = None;
-    NEXT_DUE.run(&[Value::uuid(node.id())], |row| {
+    let _ = NEXT_DUE.run(&[Value::uuid(node.id())], |row| {
         next = Some(if row.is_null(0) {
             i64::MAX
         } else {
@@ -312,7 +310,7 @@ pub(super) fn take_as_sent(node: Pinned<'_>) -> bool {
 /// `Err` if an event is still there because it could not be noted: Cloud would never hear of it, and the sums would not differ.
 fn take_batch_as_sent(node: Pinned<'_>) -> Result<bool, ()> {
     let mut events = Vec::new();
-    SUBMITTED.run(&[Value::uuid(node.id())], |row| {
+    let _ = SUBMITTED.run(&[Value::uuid(node.id())], |row| {
         let sent = Sent {
             place: row.number(0),
             entry: row.number(1),
@@ -367,7 +365,7 @@ impl Tables {
             Value::number(event.status),
             Value::number(event.version),
         ];
-        self.note.run(&values, |_| {})
+        self.note.run_only(&values).is_ok()
     }
 
     /// `false` if the row has a newer event by now.
@@ -378,21 +376,21 @@ impl Tables {
             Value::number(event.place),
             Value::number(event.entry),
         ];
-        self.take_off.run(&values, |_| is_gone = true);
+        let _ = self.take_off.run(&values, |_| is_gone = true);
         is_gone
     }
 }
 
 /// Makes what Cloud has equal to the last events of the alerts, for a snapshot.
 pub(super) fn rebuild(node: Pinned<'_>) -> bool {
-    REBUILD.run_only(&[Value::uuid(node.id())])
-        && REBUILD_WITHOUT_EVENT.run_only(&[Value::uuid(node.id())])
+    let node = [Value::uuid(node.id())];
+    REBUILD.run_only(&node).is_ok() && REBUILD_WITHOUT_EVENT.run_only(&node).is_ok()
 }
 
 /// The sum of the versions that Cloud has, as far as we know.
 pub(super) fn sum(id: &[u8; 16]) -> u64 {
     let mut sum = 0;
-    SUM.run(&[Value::uuid(id)], |row| sum = row.number(0) as u64);
+    let _ = SUM.run(&[Value::uuid(id)], |row| sum = row.number(0) as u64);
     sum
 }
 
@@ -422,5 +420,5 @@ pub(super) fn reap(age: u32) -> Option<usize> {
         );
         entry::log(c::Severity::Notice, &[text.as_bytes()]);
     }
-    is_done.then_some(count)
+    is_done.ok().map(|()| count)
 }

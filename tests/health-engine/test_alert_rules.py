@@ -578,7 +578,7 @@ def test_what_is_kept_of_a_damaged_database(rules, tmp_path, why):
     reader.close()
     assert len(problems(trace)) == 1 and problems(trace)[0].startswith("alerts.db is damaged.")
     assert bad.read_bytes() == content and log.exists() == bool(first_page) and (not log.exists() or log.read_bytes() != b"old")
-    assert f"ALERT RULES: alerts.db: {why}: " in (tmp_path / "agent.log").read_text()
+    assert f"SQL: alerts.db: {why}: " in (tmp_path / "agent.log").read_text()
     assert database(tmp_path, "SELECT COUNT(*) FROM transition") == [(1,)]
 
 

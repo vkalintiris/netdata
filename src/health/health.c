@@ -158,20 +158,16 @@ void health_plugin_reload(void) {
 // ----------------------------------------------------------------------------
 // The health thread. What it does is in Rust, see src/crates/netdata-health/src/round.rs.
 
-__thread bool is_health_thread = false;
-
 static void health_main_cleanup(void *pptr) {
     struct netdata_static_thread *static_thread = CLEANUP_FUNCTION_GET_PTR(pptr);
     if(!static_thread) return;
 
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITING;
-    finalize_self_prepared_sql_statements();
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
     nd_log(NDLS_DAEMON, NDLP_DEBUG, "Health thread ended.");
 }
 
 void health_main(void *ptr) {
     CLEANUP_FUNCTION_REGISTER(health_main_cleanup) cleanup_ptr = ptr;
-    is_health_thread = true;
     netdata_health_run();
 }

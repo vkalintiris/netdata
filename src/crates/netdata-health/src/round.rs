@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use netdata_agent::services::{self, Service, Worker};
+use netdata_agent::sql::KeptStatements;
 use netdata_agent::{HostEntry, Scratch, Unavailable};
 
 use crate::cloud;
@@ -63,6 +64,7 @@ const WAIT: Duration = Duration::from_millis(15);
 
 /// The health thread runs this until the Agent ends.
 pub(crate) fn run() {
+    let _kept = KeptStatements::new();
     let _worker = Worker::new(c"HEALTH", &JOBS);
     IS_HEALTH_THREAD.set(true);
     let mut clocks = Clocks::default();

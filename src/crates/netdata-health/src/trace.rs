@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::sync::Mutex;
 
+use netdata_agent::sql::Statement;
 use netdata_agent::{ChartRef, LookupAnswer, RRDHOST, RRDSET, Reading};
 use netdata_health_engine::check;
 use netdata_health_engine::configuration::Identified;
@@ -27,7 +28,6 @@ use crate::messages::value_text;
 use crate::node::{Agent, chart_id, shown_chart_of};
 use crate::page::OK;
 use crate::shown::Picture;
-use crate::sql::Statement;
 use crate::{configuration, settings, silencers};
 
 /// The numbers of the alerts and entries of each further node start here: in the Agent those of a node start from the clock.
@@ -1078,7 +1078,7 @@ pub(crate) fn saved() {
             record.end();
         }
     });
-    assert!(is_read, "the log is read");
+    assert!(is_read.is_ok(), "the log is read");
 }
 
 /// Parses, prints and evaluates an expression that belongs to no alert. `step` is a JSON object with its `text`, `constants` and

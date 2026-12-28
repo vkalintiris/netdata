@@ -18,8 +18,9 @@ use crate::{
     store::Store,
     transition::{Origin, Transition},
 };
+use netdata_agent::sql::Value;
 use netdata_alert_rules::{query::Labels, settings::Level};
-use netdata_health::{cloud as health, sql::Value};
+use netdata_health::cloud as health;
 use netdata_health_engine::log::FIRST_OF_ALERTS_D;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -220,8 +221,7 @@ impl Cloud {
         }
         // a snapshot for Cloud has all of the change or nothing
         let _held = health::hold();
-        let result =
-            Db::of_agent().and_then(|db| self.compare(&db, time_ms, published, transitions, store));
+        let result = self.compare(&Db::OfAgent, time_ms, published, transitions, store);
         // C has told what is wrong.
         if result.is_err() {
             self.rows = None;

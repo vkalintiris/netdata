@@ -52,20 +52,6 @@ extern bool sqlite_databases_closed;
 #define REQUIRE_HEALTH_DB_OPEN()                                                                                       \
     (!__atomic_load_n(&sqlite_databases_closed, __ATOMIC_ACQUIRE))
 
-#define PREPARE_COMPILED_STATEMENT(db, sql, stmt_ptr)                                                                  \
-    ({                                                                                                                 \
-        bool _ret = true;                                                                                              \
-        if ((!*(stmt_ptr))) {                                                                                          \
-            int _rc = prepare_statement((db), (sql), stmt_ptr);                                                        \
-            if (_rc != SQLITE_OK) {                                                                                    \
-                internal_error(true, "Failed to prepare statement \"%s\", rc=%d in %s", (sql), _rc, __FUNCTION__);     \
-                nd_log(NDLS_DAEMON, NDLP_ERR, "Failed to prepare statement, rc=%d in %s", _rc, __FUNCTION__);          \
-            }                                                                                                          \
-            _ret = (_rc == SQLITE_OK);                                                                                 \
-        }                                                                                                              \
-        _ret;                                                                                                          \
-    })
-
 #define PREPARE_STATEMENT(db, sql, stmt_ptr)                                                                           \
     ({                                                                                                                 \
         int _rc = simple_prepare_statement((db), (sql), stmt_ptr);                                                     \
@@ -76,40 +62,18 @@ extern bool sqlite_databases_closed;
         _rc == SQLITE_OK;                                                                                              \
     })
 
-// Acquire a statement either from the caller's per-thread compiled slot (cached: prepared once, registered in the
-// thread's statement pool, reset on release) or as a one-shot statement (finalized on release). The caller owns the
-// `static __thread sqlite3_stmt *` slot and MUST pass the same `cached` value to SQLITE_RELEASE_STATEMENT.
-#define SQLITE_ACQUIRE_STATEMENT(cached, db, sql, compiled_ptr, stmt_ptr)                                              \
-    ({                                                                                                                 \
-        bool _ok;                                                                                                      \
-        if ((cached)) {                                                                                                \
-            _ok = PREPARE_COMPILED_STATEMENT(db, sql, compiled_ptr);                                                   \
-            *(stmt_ptr) = _ok ? *(compiled_ptr) : NULL;                                                                \
-        } else                                                                                                         \
-            _ok = PREPARE_STATEMENT(db, sql, stmt_ptr);                                                                \
-        _ok;                                                                                                           \
-    })
-
-#define SQLITE_RELEASE_STATEMENT(cached, res)                                                                          \
-    do {                                                                                                               \
-        if ((cached))                                                                                                  \
-            SQLITE_RESET(res);                                                                                         \
-        else                                                                                                           \
-            SQLITE_FINALIZE(res);                                                                                      \
-    } while (0)
-
 #define SQL_MAX_RETRY (100)
 #define SQLITE_INSERT_DELAY (10)        // Insert delay in case of lock
 #define SQLITE_BUSY_DELAY_MS (30)          // Busy timeout delay
 
 SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt);
 
-// Whether nobody waits for what a statement finds any more.
-typedef bool (*sqlite_is_over_t)(void *data);
+// Whether somebody still waits for what a statement finds.
+typedef bool (*sqlite_go_on_t)(void *data);
 
 // The statements that this thread runs on a connection of sqlite_let_statements_end() ask from time to time, also while they give no row.
 // They end with SQLITE_INTERRUPT. With NULL they run to their end.
-void sqlite_ask_while_running(sqlite_is_over_t is_over, void *data);
+void sqlite_ask_while_running(sqlite_go_on_t go_on, void *data);
 void sqlite_let_statements_end(sqlite3 *database);
 SQLITE_API int sqlite3_exec_monitored(
     sqlite3 *db,                               /* An open database */

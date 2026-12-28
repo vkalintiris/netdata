@@ -13,7 +13,7 @@ use crate::entry::{self, Pinned};
 use crate::interface as c;
 use crate::messages::{Sender, value_text};
 use crate::settings;
-use crate::sql::{Row, Statement, Value};
+use netdata_agent::sql::{Row, Statement, Value};
 
 /// So many alerts are in one message of a snapshot, if there are as many.
 const MOST_ALERTS: usize = 1000;
@@ -75,7 +75,7 @@ pub(super) struct Submitted {
 pub(super) fn submitted(node: Pinned<'_>, known: &Known) -> Vec<Submitted> {
     let writer = Writer::new(node, known);
     let mut events = Vec::new();
-    SUBMITTED.run(&[Value::uuid(node.id())], |row| {
+    let _ = SUBMITTED.run(&[Value::uuid(node.id())], |row| {
         events.push(Submitted {
             event: Sent {
                 place: row.number(27),
@@ -125,6 +125,7 @@ pub(super) fn snapshot(
         }
         is_taken
     });
+    let is_read = is_read.is_ok();
     let is_empty = message.chunk == 1 && message.alarms.is_empty();
     if is_read && is_taken && (is_empty || !message.alarms.is_empty()) {
         is_taken = send(&mut message);
@@ -238,7 +239,7 @@ fn value_of(row: &Row<'_>, column: usize) -> Vec<u8> {
 
 pub(super) fn definition(hash: &[u8; 16]) -> Option<Definition> {
     let mut definition = None;
-    DEFINITION.run(&[Value::uuid(hash)], |row| {
+    let _ = DEFINITION.run(&[Value::uuid(hash)], |row| {
         definition = Some(definition_of(row));
     });
     definition

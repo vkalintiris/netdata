@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The C side of the alert rules. The contract of each function that Rust calls (nd_alerts_*) is in
-// src/crates/netdata-alerts/src/interface.rs.
+// The C side of the alert rules, which are in src/crates/netdata-alerts.
 
 #include "alert-rules.h"
 #include "health_internals.h"
 #include "health-trace.h"
 #include "netdata-alerts.h"
 #include "netdata-health-engine.h"
-#include "database/sqlite/sqlite_functions.h"
 #include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
 
@@ -32,40 +30,6 @@ int api_v1_rules(RRDHOST *host __maybe_unused, struct web_client *w, char *url _
 
 int api_v1_alerts(RRDHOST *host __maybe_unused, struct web_client *w, char *url __maybe_unused) {
     return respond(w, false);
-}
-
-// ----------------------------------------------------------------------------
-// the database
-
-void *nd_alerts_db_of_agent(void) {
-    return db_meta;
-}
-
-netdata_health_sql_end_t nd_alerts_db_open(const char *filename, bool is_reader, void **connection) {
-    sqlite3 *db = NULL;
-    int rc;
-    if(is_reader) {
-        rc = sqlite3_open_v2(filename, &db, SQLITE_OPEN_READONLY, NULL);
-        if(rc == SQLITE_OK)
-            rc = sqlite3_busy_timeout(db, SQLITE_BUSY_DELAY_MS);
-    }
-    else {
-        rc = sqlite3_open(filename, &db);
-        if(rc == SQLITE_OK && configure_sqlite_database(db, 1, "alert_rules") != 0)
-            rc = sqlite3_errcode(db) == SQLITE_OK ? SQLITE_ERROR : sqlite3_errcode(db);
-        // a power cut must not take back what was told
-        if(rc == SQLITE_OK)
-            rc = sqlite3_exec(db, "PRAGMA synchronous=FULL", NULL, NULL, NULL);
-    }
-
-    *connection = NULL;
-    if(rc != SQLITE_OK) {
-        netdata_health_sql_end_t end = health_sql_failed(db, rc);
-        sqlite3_close_v2(db);
-        return end;
-    }
-    *connection = db;
-    return NETDATA_HEALTH_SQL_END_DONE;
 }
 
 // ----------------------------------------------------------------------------

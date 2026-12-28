@@ -8,11 +8,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use netdata_agent::ChartRef;
+use netdata_agent::sql::{Prepared, Statement, before_each};
 
 use crate::entry::{Host, Pinned, agent, clock, lock};
-use crate::interface::{self as c, Bytes, ChartCounts, Command, Kind, SqlEnd};
+use crate::interface::{self as c, Bytes, ChartCounts, Command, Kind};
 use crate::node::shown_chart_of;
-use crate::sql::{self, Prepared, Statement};
 use crate::{answers, page, shown};
 
 /// A thread that is not blocked is done long before. The limit only bounds a blocked one.
@@ -24,18 +24,8 @@ struct Test {
     of: &'static Host,
 }
 
-/// A connection to the database of the Agent, or null: then the statement finds it.
-#[derive(Clone, Copy)]
-struct Connection(*mut c_void);
-
-// SAFETY: any thread may use the database of the Agent.
-unsafe impl Send for Connection {}
-
-/// Returns how many tests failed, and says which.
-///
-/// # Safety
-/// `of` is what health has of the Agent's own host, and `database` is the connection to the database of the Agent.
-pub(crate) unsafe fn run(of: &'static Host, database: *mut c_void) -> usize {
+/// Returns how many tests failed, and says which. `of` is what health has of the Agent's own host.
+pub(crate) fn run(of: &'static Host) -> usize {
     let test = Test { of };
     // the other tests of the Agent want no alerts
     of.life.switch(true);
@@ -49,12 +39,8 @@ pub(crate) unsafe fn run(of: &'static Host, database: *mut c_void) -> usize {
             test.chart_is_deleted_during_evaluation(),
         ),
         (
-            "a row of health.d stays when the transaction of METASYNC fails",
-            row_stays(Connection(std::ptr::null_mut())),
-        ),
-        (
-            "a row of alerts.d stays when the transaction of METASYNC fails",
-            row_stays(Connection(database)),
+            "a row stays when the transaction of METASYNC fails",
+            row_stays(),
         ),
         (
             "who frees a chart waits for who uses it",
@@ -144,9 +130,9 @@ impl Test {
                 lock(&result).push(is_done.recv_timeout(LIMIT).is_ok());
             }
         };
-        *lock(&sql::BEFORE_EACH) = Some(Arc::new(look));
+        before_each::set(Some(Arc::new(look)));
         Self::attach(chart);
-        *lock(&sql::BEFORE_EACH) = None;
+        before_each::set(None);
 
         let has_alert = counts(chart).other == 1;
         // SAFETY: nobody uses the chart after this.
@@ -196,16 +182,14 @@ impl Test {
 }
 
 /// What others write while METASYNC stores charts stays, also if the transaction of METASYNC fails.
-fn row_stays(connection: Connection) -> bool {
+fn row_stays() -> bool {
     const COUNT: Statement =
         Statement::new("SELECT 1 FROM alert_hash WHERE alarm = 'unittest_health_row'");
     const DELETE: Statement =
         Statement::new("DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'");
 
-    struct Writer {
-        connection: Connection,
-        thread: Option<JoinHandle<bool>>,
-    }
+    /// The thread that writes.
+    type Writer = Option<JoinHandle<bool>>;
 
     /// Lets another thread write a row. `context` points to a `Writer`.
     unsafe extern "C" fn start(context: *mut c_void) {
@@ -213,10 +197,9 @@ fn row_stays(connection: Connection) -> bool {
 
         // SAFETY: the caller gave it, and does not use it meanwhile.
         let writer = unsafe { &mut *context.cast::<Writer>() };
-        let connection = writer.connection;
         IS_WRITTEN.store(false, Ordering::Release);
-        writer.thread = Some(thread::spawn(move || {
-            let is_written = write(connection);
+        *writer = Some(thread::spawn(|| {
+            let is_written = write();
             IS_WRITTEN.store(true, Ordering::Release);
             is_written
         }));
@@ -229,27 +212,19 @@ fn row_stays(connection: Connection) -> bool {
         }
     }
 
-    fn write(connection: Connection) -> bool {
-        const INSERT: &str =
-            "INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')";
-
-        if connection.0.is_null() {
-            return Statement::new(INSERT).run_only(&[]);
-        }
-        // SAFETY: it is the connection to the database of the Agent, which stays open.
-        let insert = unsafe { Prepared::on(connection.0, INSERT) };
-        insert.run_while(&[], |_| true) == SqlEnd::Done
+    fn write() -> bool {
+        const INSERT: Statement = Statement::new(
+            "INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')",
+        );
+        Prepared::new(&INSERT).run_only(&[]).is_ok()
     }
 
-    let mut writer = Writer {
-        connection,
-        thread: None,
-    };
+    let mut writer: Writer = None;
     // SAFETY: the function gets what it expects, during the call.
     unsafe { c::nd_health_test_failed_transaction(start, (&raw mut writer).cast()) };
-    let is_written = writer.thread.is_some_and(|it| it.join().unwrap_or(false));
+    let is_written = writer.is_some_and(|it| it.join().unwrap_or(false));
 
     let mut rows = 0;
     let is_read = COUNT.run(&[], |_| rows += 1);
-    DELETE.run_only(&[]) && is_written && is_read && rows == 1
+    DELETE.run_only(&[]).is_ok() && is_written && is_read.is_ok() && rows == 1
 }

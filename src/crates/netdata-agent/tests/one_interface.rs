@@ -4,9 +4,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 /// The files of other crates that still declare functions of C, and how many. They move here: the list MUST NOT grow.
 const LEFT: &[(&str, usize)] = &[
-    ("netdata-alerts/src/db.rs", 1),
-    ("netdata-alerts/src/interface.rs", 2),
-    ("netdata-health/src/interface.rs", 24),
+    ("netdata-health/src/interface.rs", 22),
     ("netdata-health/src/messages.rs", 1),
     ("netdata-health/src/scripts.rs", 4),
     ("netdata-health/src/trace.rs", 1),
@@ -59,6 +57,18 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "worker_register",
             "worker_register_job_name",
             "worker_unregister",
+        ],
+    ),
+    // -W alertqueuetest and healthconfigtest; tests/health-engine, the database of alerts.d
+    (
+        "sql.rs",
+        &[
+            "finalize_self_prepared_sql_statements",
+            "nd_agent_sql_free",
+            "nd_agent_sql_of_agent",
+            "nd_agent_sql_open",
+            "nd_agent_sql_run",
+            "sqlite3_close_v2",
         ],
     ),
 ];

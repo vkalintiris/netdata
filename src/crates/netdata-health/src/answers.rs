@@ -3,6 +3,7 @@
 //!
 //! No lock is held while C takes a part of an answer: who asks may be slow.
 
+use netdata_agent::sql::{self, Row, Statement};
 use netdata_health_engine::answers::Sink;
 use netdata_health_engine::answers::v1::{Alarms, Alert, Entry, Head, Log, Node, Value};
 use netdata_health_engine::engine::{Flags, Status};
@@ -13,7 +14,6 @@ use crate::log::{not_of_alerts_d, problem};
 use crate::messages::{Sender, value_text};
 use crate::settings;
 use crate::shown::Alerts;
-use crate::sql::{self, Row, Statement};
 
 pub(crate) mod charts;
 pub(crate) mod history;
@@ -140,13 +140,13 @@ pub(crate) fn alarm_log<'a>(
     let host = sql::Value::uuid(node.id());
     let after = sql::Value::number(after);
     let limit = sql::Value::number(settings.log_entries);
-    let is_answered = if chart.is_empty() {
+    let answered = if chart.is_empty() {
         ENTRIES.run(&[host, after, limit], visit)
     } else {
         ENTRIES_OF_CHART.run(&[host, after, sql::Value::text(chart), limit], visit)
     };
     log.end();
-    is_answered
+    answered.is_ok()
 }
 
 /// `Err` says what is wrong with the row.
