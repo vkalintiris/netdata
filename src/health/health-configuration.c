@@ -6,7 +6,6 @@
 
 #include "health.h"
 #include "health_internals.h"
-#include "health-trace.h"
 #include "health-configuration.h"
 
 // free with freez()
@@ -184,29 +183,4 @@ void nd_health_unlist(netdata_health_kind_t kind, netdata_health_bytes_t name) {
 void nd_health_show(netdata_health_kind_t kind, netdata_health_bytes_t name, bool is_on) {
     CLEAN_CHAR_P *id = dyncfg_id_of(kind, name);
     dyncfg_status(localhost, id, is_on ? kinds[kind].on : DYNCFG_STATUS_DISABLED);
-}
-
-// ----------------------------------------------------------------------------
-// the trace of a test
-
-void nd_health_trace_file(netdata_health_bytes_t path __maybe_unused) {
-#ifdef NETDATA_HEALTH_TRACE
-    CLEAN_CHAR_P *filename = text_of(path);
-    HEALTH_TRACE(file(filename));
-#endif
-}
-
-void nd_health_trace_problem(netdata_health_bytes_t text __maybe_unused) {
-#ifdef NETDATA_HEALTH_TRACE
-    CLEAN_CHAR_P *message = text_of(text);
-    HEALTH_TRACE(problem(message));
-#endif
-}
-
-void nd_health_trace_definition(const netdata_health_definition_t *definition __maybe_unused, size_t line __maybe_unused,
-                                netdata_health_bytes_t hashed __maybe_unused, netdata_health_bytes_t why __maybe_unused) {
-#ifdef NETDATA_HEALTH_TRACE
-    CLEAN_CHAR_P *text = text_of(hashed), *reason = text_of(why);
-    HEALTH_TRACE(definition(definition, line, text, why.len ? reason : NULL));
-#endif
 }

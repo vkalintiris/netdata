@@ -21,6 +21,8 @@
     unsafe_op_in_unsafe_fn
 )]
 
+#[cfg(feature = "agent-tests")]
+mod agent_tests;
 mod answers;
 pub mod cloud;
 pub mod configuration;
@@ -41,6 +43,8 @@ mod shown;
 pub mod silencers;
 pub mod sql;
 pub mod told;
+#[cfg(feature = "agent-tests")]
+pub mod trace;
 
 pub use entry::{Pinned, clocks};
 pub use interface::{Bytes, ChartState, NodeState, SqlEnd, TextVisitor};

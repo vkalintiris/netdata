@@ -2535,10 +2535,10 @@ static void charts_store_again(RRDHOST *host)
 }
 
 #ifdef ENABLE_UNITTESTS
-void metadata_unittest_failed_transaction(void (*run)(void))
+void metadata_unittest_failed_transaction(void (*run)(void *), void *context)
 {
     charts_transaction_begin();
-    run();
+    run(context);
     (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
     netdata_mutex_unlock(&charts_transaction.mutex);
 }
@@ -2674,10 +2674,25 @@ static int refuse_commit(void *data __maybe_unused, int action, const char *oper
     return action == SQLITE_TRANSACTION && !strcmp(operation, "COMMIT") ? SQLITE_DENY : SQLITE_OK;
 }
 
-// A chart of a transaction that cannot end is stored by the next scan, and nothing is left open.
-bool metadata_unittest_refused_commit(RRDSET *st)
+static size_t unittest_rows(const char *sql)
 {
-    RRDHOST *host = st->rrdhost;
+    sqlite3_stmt *res = NULL;
+    if (!PREPARE_STATEMENT(db_meta, sql, &res))
+        return 0;
+
+    size_t rows = 0;
+    while (sqlite3_step_monitored(res) == SQLITE_ROW)
+        rows++;
+    SQLITE_FINALIZE(res);
+    return rows;
+}
+
+// A chart of a transaction that cannot end is stored by the next scan, and nothing is left open.
+static bool unittest_refused_commit(void)
+{
+    RRDHOST *host = localhost;
+    RRDSET *st = rrdset_create_localhost("unittest", "refused_commit", NULL, "family", "unittest.metadata", "title", "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    rrddim_add(st, "a", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
     CLEAN_BUFFER *work_buffer = buffer_create(0, NULL);
 
     sqlite3_set_authorizer(db_meta, refuse_commit, NULL);
@@ -2688,7 +2703,56 @@ bool metadata_unittest_refused_commit(RRDSET *st)
               rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_UPDATE);
 
     metadata_scan_host(NULL, host, false, true, work_buffer);
-    return ok && !rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE);
+    return ok && !rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE) &&
+           unittest_rows("SELECT 1 FROM chart JOIN dimension USING (chart_id) WHERE chart.id = 'refused_commit' AND chart.type = 'unittest'") == 1;
+}
+
+static struct {
+    ND_THREAD *writer;
+    bool is_written;
+    bool ok;
+} label_probe;
+
+static void label_probe_writer(void *arg __maybe_unused)
+{
+    label_probe.ok = sql_set_host_label(&localhost->host_id.uuid, "unittest_metadata_label", "yes");
+    __atomic_store_n(&label_probe.is_written, true, __ATOMIC_RELEASE);
+}
+
+static void label_probe_write(void *context __maybe_unused)
+{
+    label_probe.writer = nd_thread_create("META_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, label_probe_writer, NULL);
+
+    // one that does not wait for the transaction is done long before
+    for (size_t i = 0; i < 200 && !__atomic_load_n(&label_probe.is_written, __ATOMIC_ACQUIRE); i++)
+        sleep_usec(USEC_PER_MS);
+}
+
+// What others write while METASYNC stores charts stays, even if METASYNC's transaction fails.
+static bool unittest_label_beside_transaction(void)
+{
+    memset(&label_probe, 0, sizeof(label_probe));
+    metadata_unittest_failed_transaction(label_probe_write, NULL);
+    if (label_probe.writer)
+        nd_thread_join(label_probe.writer);
+
+    bool ok = label_probe.ok && unittest_rows("SELECT 1 FROM host_label WHERE label_key = 'unittest_metadata_label'") == 1;
+    return !db_execute(db_meta, "DELETE FROM host_label WHERE label_key = 'unittest_metadata_label'", NULL) && ok;
+}
+
+int metadata_transaction_unittest(void)
+{
+    int failed = 0;
+    if (!unittest_label_beside_transaction()) {
+        fprintf(stderr, "FAILED [metadata]: a label of a node is lost with the transaction of METASYNC\n");
+        failed++;
+    }
+    if (!unittest_refused_commit()) {
+        fprintf(stderr, "FAILED [metadata]: a chart is not stored again after a COMMIT that was refused\n");
+        failed++;
+    }
+    fprintf(stderr, "Tests of the transaction of METASYNC: %d of 2 failed\n", failed);
+    return failed;
 }
 #endif
 

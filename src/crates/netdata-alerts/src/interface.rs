@@ -36,74 +36,10 @@ pub struct Options {
     pub cache: Bytes,
 }
 
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Level {
-    Clear,
-    Warning,
-    Critical,
-}
-
-/// What an alert is about, for the trace of a test.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct About {
-    pub name: Bytes,
-    /// The GUID of the node.
-    pub node: Bytes,
-    pub context: Bytes,
-    /// A chart or a text that no chart has. Empty when all charts of the context on the node are meant.
-    pub chart: Bytes,
-    pub chart_name: Bytes,
-    pub unit: Bytes,
-    /// Both can be empty.
-    pub summary: Bytes,
-    pub info: Bytes,
-    /// Who is told. Empty for the default.
-    pub recipient: Bytes,
-    pub class: Bytes,
-    pub component: Bytes,
-    pub r#type: Bytes,
-}
-
-/// The level of an alert changed.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Transition {
-    pub about: About,
-    pub uuid: [u8; 16],
-    /// The number of the alert, which no other one of this kind has.
-    pub alert: u32,
-    /// 1 for the first transition of the alert.
-    pub number: u32,
-    pub time_ms: i64,
-    pub from: Level,
-    pub to: Level,
-    /// NaN when there is none.
-    pub value: f64,
-    /// The one at the change before, or NaN.
-    pub old_value: f64,
-    /// For how long the alert had the old level, 0 when it is new.
-    pub duration_ms: i64,
-}
-
 /// Work that `stop` ends: another thread sets it.
 pub type Work = unsafe extern "C" fn(context: *mut c_void, stop: *const bool);
 
 unsafe extern "C" {
-    /// Writes what is wrong in the rules to the trace of a test.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_alerts_trace_problem(text: Bytes);
-
-    /// Writes a change to the trace of a test. `because` says why, unless that is the value.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_alerts_trace_transition(transition: *const Transition, because: Bytes);
-
-    /// Writes the command of a message to the trace of a test.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_alerts_trace_message(command: Bytes);
-
     /// Whether the clock is that of a test, which stands still while a script runs.
     #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_has_test_clock() -> bool;

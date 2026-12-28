@@ -89,11 +89,6 @@ void nd_health_log_event(const netdata_health_line_t *line) {
 // ----------------------------------------------------------------------------
 // SQL
 
-#ifdef ENABLE_UNITTESTS
-// called before each statement
-void (*health_sql_test_hook)(const char *sql) = NULL;
-#endif
-
 static int bind_cell(sqlite3_stmt *res, int param, const netdata_health_cell_t *cell) {
     switch(cell->kind) {
         case NETDATA_HEALTH_CELL_KIND_NUMBER:
@@ -211,12 +206,6 @@ netdata_health_sql_end_t nd_health_sql(
         return NETDATA_HEALTH_SQL_END_FAILED;
 
     CLEAN_CHAR_P *sql = strndupz((const char *)statement.data, statement.len);
-
-#ifdef ENABLE_UNITTESTS
-    void (*hook)(const char *) = __atomic_load_n(&health_sql_test_hook, __ATOMIC_ACQUIRE);
-    if(unlikely(hook))
-        hook(sql);
-#endif
 
     bool is_kept = is_health_thread && number;
     sqlite3_stmt *res = place ? *place : NULL;

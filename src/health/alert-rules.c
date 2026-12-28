@@ -33,22 +33,6 @@ bool nd_alerts_query(bool is_run, netdata_alerts_work_t work, void *context) {
 // tests
 
 #ifdef NETDATA_RUST_AGENT_TESTS
-void nd_alerts_trace_problem(netdata_health_bytes_t text __maybe_unused) {
-#ifdef NETDATA_HEALTH_TRACE
-    CLEAN_CHAR_P *line = strndupz((const char *)text.data, text.len);
-    HEALTH_TRACE(rule_problem(line));
-#endif
-}
-
-void nd_alerts_trace_transition(const netdata_alerts_transition_t *transition __maybe_unused,
-                                netdata_health_bytes_t because __maybe_unused) {
-    HEALTH_TRACE(rule_transition(transition, because));
-}
-
-void nd_alerts_trace_message(netdata_health_bytes_t command __maybe_unused) {
-    HEALTH_TRACE(rule_message(command));
-}
-
 bool nd_alerts_has_test_clock(void) {
 #ifdef NETDATA_HEALTH_TRACE
     return health_trace_enabled && !health_trace_is_real();

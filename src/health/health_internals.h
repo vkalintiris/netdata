@@ -16,11 +16,10 @@ static inline const char *health_setting(netdata_health_bytes_t text) {
     return (const char *)text.data;
 }
 
+// a number of a dimension
+double health_read_dimension(RRDDIM *rd, netdata_health_reading_t reading);
+
 // Writes to the log what is wrong with a database that the alerts of alerts.d use. It is a sqlite3 *, or NULL if there is none.
 netdata_health_sql_end_t health_sql_failed(struct sqlite3 *db, int rc);
-
-#ifdef ENABLE_UNITTESTS
-extern void (*health_sql_test_hook)(const char *sql);
-#endif
 
 #endif //NETDATA_HEALTH_INTERNALS_H

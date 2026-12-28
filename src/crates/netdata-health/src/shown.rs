@@ -292,7 +292,7 @@ impl Alerts {
     }
 }
 
-/// For `-W healthconfigtest` of the Agent: whoever frees a chart waits for who uses it. A scenario has only one thread.
+/// A test, see `agent_tests`: whoever frees a chart waits for who uses it. A scenario has only one thread.
 #[cfg(feature = "agent-tests")]
 pub(crate) fn does_who_frees_wait() -> bool {
     let before = memory();

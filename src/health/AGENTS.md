@@ -34,7 +34,7 @@ What is left in C reads or changes something that only C has. It decides nothing
 | `health_log.c` | the logs of the Agent and their fields; SQLite, with the connection that all threads share |
 | `health-cloud.c` | the connection to Netdata Cloud, and what the Agent keeps about a node for it |
 | `alert-rules.c` | only in builds with PromQL: the thread of the rules, the operations of PromQL, the connection of `alerts.db`, two answers of the API |
-| `health-trace.c`, `health-unittest.c` | only in builds with tests: they play collectors, streaming and threads |
+| `health-trace.c`, `health-unittest.c` | only in builds with tests: they play what other parts of the Agent do, such as collectors and streaming. Rust writes the trace (`trace.rs` of [netdata-health](../crates/netdata-health)) and has the tests (`agent_tests.rs`) |
 
 A new function there needs a reason of this kind. Its contract is a comment in `interface.rs` of the crate that calls it.
 

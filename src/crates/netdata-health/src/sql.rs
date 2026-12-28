@@ -5,8 +5,19 @@ use std::cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ptr::null_mut;
+#[cfg(feature = "agent-tests")]
+use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "agent-tests")]
+use crate::entry::lock;
 use crate::interface::{self as c, Bytes, Cell, CellKind, SqlEnd};
+
+/// Called with each statement, before it runs.
+#[cfg(feature = "agent-tests")]
+pub(crate) type Hook = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(feature = "agent-tests")]
+pub(crate) static BEFORE_EACH: Mutex<Option<Hook>> = Mutex::new(None);
 
 /// A statement that runs for each event: the health thread prepares it once.
 #[derive(Clone, Copy)]
@@ -84,6 +95,12 @@ impl Statement {
         visit: &mut dyn FnMut(&Row<'_>) -> bool,
         is_over: Option<&dyn Fn() -> bool>,
     ) -> SqlEnd {
+        #[cfg(feature = "agent-tests")]
+        {
+            let hook = lock(&BEFORE_EACH).clone();
+            hook.inspect(|hook| hook(self.text));
+        }
+
         let ask = is_over.map(|_| is_nobody_waiting as c::IsOver);
         let mut asked = Asked {
             visit,

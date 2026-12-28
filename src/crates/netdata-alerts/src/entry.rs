@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one engine of the Agent, and what the Agent gives it.
+#[cfg(feature = "agent-tests")]
+use crate::trace;
 use crate::{
     cloud::Cloud,
     config::{self, Answer, Changes, Command, DEFAULT_INTERVAL_MS, Listed},
@@ -96,10 +98,7 @@ fn lock() -> MutexGuard<'static, Option<Alerts>> {
 /// Something in the rules is wrong.
 fn tell_problem(text: &str) {
     #[cfg(feature = "agent-tests")]
-    // SAFETY: the text is valid for the call.
-    unsafe {
-        c::nd_alerts_trace_problem(netdata_health::Bytes::of(text.as_bytes()));
-    }
+    trace::problem(text);
     told::error_of_rules(text);
 }
 
@@ -813,11 +812,7 @@ fn changes(transitions: &[Transition]) -> impl Iterator<Item = &Transition> {
 
 fn tell(transition: &Transition) {
     #[cfg(feature = "agent-tests")]
-    // SAFETY: all texts live until the call returns.
-    unsafe {
-        let because = netdata_health::Bytes::of(transition.because().as_bytes());
-        c::nd_alerts_trace_transition(&for_c(transition), because);
-    }
+    trace::transition(transition);
 
     let Transition { place, message, .. } = transition;
     let label = |name| text_of(&message.labels, name).as_bytes();
@@ -843,45 +838,6 @@ fn tell(transition: &Transition) {
         duration: transition.duration_ms / 1000,
     };
     told::of_rule(&event, transition.because());
-}
-
-/// The texts in it are those of `transition`.
-#[cfg(feature = "agent-tests")]
-fn for_c(transition: &Transition) -> c::Transition {
-    let text = |text: &str| netdata_health::Bytes::of(text.as_bytes());
-    let Transition { place, message, .. } = transition;
-    let level = |level| match level {
-        Level::Clear => c::Level::Clear,
-        Level::Warning => c::Level::Warning,
-        Level::Critical => c::Level::Critical,
-    };
-    let label = |name| text(text_of(&message.labels, name));
-    let annotation = |name| text(text_of(&message.annotations, name));
-    c::Transition {
-        about: c::About {
-            name: label("alertname"),
-            node: text(&place.node),
-            context: text(&place.context),
-            chart: text(&place.chart),
-            chart_name: text(&place.chart_name),
-            unit: text(&message.unit),
-            summary: annotation("summary"),
-            info: annotation("description"),
-            recipient: text(message.notify.as_deref().unwrap_or_default()),
-            class: label("class"),
-            component: label("component"),
-            r#type: label("type"),
-        },
-        uuid: transition.uuid.into_bytes(),
-        alert: message.alert,
-        number: transition.number,
-        time_ms: message.time_ms,
-        from: level(message.from),
-        to: level(message.to),
-        value: message.value.unwrap_or(f64::NAN),
-        old_value: transition.old_value.unwrap_or(f64::NAN),
-        duration_ms: transition.duration_ms,
-    }
 }
 
 fn alerts(engine: &Engine) -> impl Iterator<Item = (&Rule, &Alert)> {

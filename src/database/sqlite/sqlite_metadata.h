@@ -83,8 +83,9 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 
 // UNIT TEST
 int metadata_unittest(void);
+// Those of the transaction with the charts, as a part of -W unittest. Returns how many failed.
+int metadata_transaction_unittest(void);
 
 // Calls `run` during a transaction of METASYNC that fails.
-void metadata_unittest_failed_transaction(void (*run)(void));
-bool metadata_unittest_refused_commit(RRDSET *st);
+void metadata_unittest_failed_transaction(void (*run)(void *), void *context);
 #endif //NETDATA_SQLITE_METADATA_H

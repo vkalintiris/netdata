@@ -70,7 +70,7 @@ program. `cargo test -p netdata-health-engine` does the same with the stored tra
 ## How it works
 
 `netdata -c <netdata.conf> -W health-trace=DIR` (`src/health/health-trace.c`) reads `DIR/scenario.jsonl` and the alerts in
-`DIR/health.d`, runs the real loop of the health thread, and writes `DIR/trace.jsonl`. If there is a directory `DIR/stock.d`, it has the stock alerts. Where the loop would sleep, the driver
+`DIR/health.d`, runs the real loop of the health thread, and has Rust write `DIR/trace.jsonl` (`src/crates/netdata-health/src/trace.rs`). If there is a directory `DIR/stock.d`, it has the stock alerts. Where the loop would sleep, the driver
 plays the scenario until the time of the next pass. Notifications run `/bin/true`, unless `netdata.conf` names a script.
 
 ## Scenario

@@ -11,12 +11,12 @@ use netdata_health_engine::rule::Repeat;
 
 use crate::entry::{lock, log, set_rules, set_rules_of};
 use crate::interface as c;
-#[cfg(feature = "agent-tests")]
-use crate::interface::Bytes;
 use crate::page::{
     self, ACCEPTED, ACCEPTED_BUT_OFF, Answer, Command, Form, Kind, NOT_IMPLEMENTED, OK, REFUSED,
     Request, UNKNOWN,
 };
+#[cfg(feature = "agent-tests")]
+use crate::trace;
 use crate::{cloud, definitions, round, settings};
 
 #[derive(Default)]
@@ -127,20 +127,14 @@ fn read_file(path: &[u8], author: Author, repeat: Repeat, configuration: &mut Co
     let problem = |text: &[u8]| {
         log(c::Severity::Error, &[text]);
         #[cfg(feature = "agent-tests")]
-        // SAFETY: the text is valid for the call.
-        unsafe {
-            c::nd_health_trace_problem(Bytes::of(text));
-        }
+        trace::problem(text);
     };
     let Ok(text) = files::read(path) else {
         problem(&[b"Health configuration cannot read file '", path, b"'."].concat());
         return;
     };
     #[cfg(feature = "agent-tests")]
-    // SAFETY: the path is valid for the call.
-    unsafe {
-        c::nd_health_trace_file(Bytes::of(path));
-    }
+    trace::file(path, &text);
     for item in definition::read_file(&text, path, repeat) {
         match item {
             Item::Problem(text) => problem(&text),
@@ -173,7 +167,7 @@ fn check(rule: &Definition, number: usize, place: &[u8]) -> Result<(), &'static 
             ],
         );
         #[cfg(feature = "agent-tests")]
-        trace(
+        trace::refused_rule(
             &Identified::new(rule.clone(), Author::User, place.to_vec()),
             why,
         );
@@ -185,19 +179,9 @@ fn check(rule: &Definition, number: usize, place: &[u8]) -> Result<(), &'static 
 fn identify(rule: Definition, author: Author, place: Vec<u8>) -> Identified {
     let rule = Identified::new(rule, author, place);
     #[cfg(feature = "agent-tests")]
-    trace(&rule, "");
+    trace::rule(&rule);
     definitions::add(rule.clone());
     rule
-}
-
-#[cfg(feature = "agent-tests")]
-fn trace(rule: &Identified, why: &str) {
-    let hashed = rule.definition.json();
-    c::Definition::with(rule, |definition| {
-        let (hashed, why) = (Bytes::of(&hashed), Bytes::of(why.as_bytes()));
-        // SAFETY: the texts are valid for the call.
-        unsafe { c::nd_health_trace_definition(definition, rule.definition.line, hashed, why) }
-    });
 }
 
 pub(crate) fn configure(request: &Request<'_>) -> Answer {
@@ -382,26 +366,10 @@ pub(crate) fn each(mut visit: impl FnMut(&Definition)) {
 }
 
 #[cfg(feature = "agent-tests")]
-pub(crate) fn each_rule(mut visit: impl FnMut(&c::Definition)) {
+pub(crate) fn each_rule(mut visit: impl FnMut(&Identified)) {
     for (_, alert) in lock(&STATE).configuration.alerts() {
         for rule in alert.rules() {
-            c::Definition::with(rule, &mut visit);
+            visit(rule);
         }
-    }
-}
-
-#[cfg(feature = "agent-tests")]
-impl c::Definition {
-    pub(crate) fn with<T>(from: &Identified, call: impl FnOnce(&Self) -> T) -> T {
-        let Definition { rule, lookup, .. } = &from.definition;
-        call(&Self {
-            hash: from.hash,
-            name: Bytes::of(&rule.name),
-            is_template: rule.template,
-            on: Bytes::of(&rule.on),
-            operand: lookup.operand,
-            options: lookup.options.0,
-            delay_multiplier: rule.delay.multiplier,
-        })
     }
 }

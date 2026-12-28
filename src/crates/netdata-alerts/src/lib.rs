@@ -49,5 +49,7 @@ mod readers;
 mod schedule;
 #[cfg(not(test))]
 mod store;
+#[cfg(all(feature = "agent-tests", not(test)))]
+mod trace;
 mod transition;
 mod trial;

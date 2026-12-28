@@ -16,6 +16,8 @@ use crate::interface as c;
 use crate::log::NodeLog;
 use crate::scripts::{self, Progress, STOPPED, Script};
 use crate::settings;
+#[cfg(feature = "agent-tests")]
+use crate::trace;
 
 /// So many scripts run at once. More messages wait, the first one first.
 const AT_ONCE: usize = 64;
@@ -224,7 +226,7 @@ pub(crate) unsafe fn send(
     };
     let line = command.line();
     #[cfg(feature = "agent-tests")]
-    trace(&command, line.is_some());
+    trace::message(&command, line.is_some());
     let Some(mut line) = line else {
         entry::log(c::Severity::Error, &[b"Failed to format command arguments"]);
         return Sent::Impossible;
@@ -239,34 +241,6 @@ pub(crate) unsafe fn send(
     scripts.waiting.push_back((letter, line));
     scripts.start();
     Sent::Yes
-}
-
-#[cfg(feature = "agent-tests")]
-fn trace(command: &Command<'_>, is_sent: bool) {
-    let outcome = match is_sent {
-        true => c"sent",
-        false => c"an argument of the command is too long",
-    };
-    let message = c::Message {
-        entry: command.entry,
-        name: c::Bytes::of(command.name),
-        script: c::Bytes::of(command.script),
-        recipient: c::Bytes::of(command.recipient),
-        summary: c::Bytes::of(command.summary),
-        info: c::Bytes::of(command.info),
-        expression: c::Bytes::of(command.expression),
-        details: c::Bytes::of(command.details),
-        raised_for: command.raised_for,
-        warning_count: command.warning_count,
-        critical_count: command.critical_count,
-        warnings: c::Bytes::of(command.warnings),
-        criticals: c::Bytes::of(command.criticals),
-    };
-    // SAFETY: the texts are valid for the calls.
-    unsafe {
-        c::nd_health_trace_notification(command.entry, outcome.as_ptr());
-        c::nd_health_trace_message(&message);
-    }
 }
 
 impl Letter {

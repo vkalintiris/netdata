@@ -30,6 +30,8 @@ use crate::answers::history;
 use crate::life::Changes;
 use crate::log::NodeLog;
 use crate::others::Which;
+#[cfg(feature = "agent-tests")]
+use crate::{agent_tests, trace};
 use crate::{
     answers, cloud, configuration, entry, log, messages, others, page, round, settings, shown,
     silencers,
@@ -158,23 +160,6 @@ pub struct Settings {
     pub log_entries: u32,
 }
 
-/// A rule of a file or of the dashboard, for the trace of a test. A text that is not given is empty.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Definition {
-    /// Its identity in the database and in Cloud.
-    pub hash: [u8; 16],
-    pub name: Bytes,
-    /// `on` is the context of charts, not the id or the name of one chart.
-    pub is_template: bool,
-    pub on: Bytes,
-    /// What the condition of the group compares with, not a number if that is nothing, or something else.
-    pub operand: f64,
-    /// The bits of `RRDR_OPTIONS`.
-    pub options: u64,
-    pub delay_multiplier: f32,
-}
-
 /// Which alerts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +255,20 @@ pub const FIRST_OF_ALERTS_D: u32 = 0x8000_0000;
 
 const _: () = assert!(FIRST_OF_ALERTS_D == netdata_health_engine::log::FIRST_OF_ALERTS_D);
 
+/// How many charts of the Agent a test finds in memory.
+#[cfg(feature = "agent-tests")]
+#[repr(C)]
+pub struct Charts {
+    /// How many times somebody uses one.
+    pub used: usize,
+    /// Those that are deleted and not freed yet.
+    pub deleted: usize,
+}
+
+/// A part of a test.
+#[cfg(feature = "agent-tests")]
+pub type TestStep = unsafe extern "C" fn(context: *mut c_void);
+
 /// How many alerts of a host have each status.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -350,7 +349,8 @@ pub struct Lookup {
 /// The answer to the `lookup` of a rule. A query that fails may leave the last answer in it.
 #[repr(C)]
 pub struct Answer {
-    pub has_failed: bool,
+    /// As the API gives it: 200 if the query worked.
+    pub status: i32,
     /// There is no sample in the time asked for.
     pub is_empty: bool,
     pub value: f64,
@@ -556,57 +556,6 @@ impl Default for OnlyOfHealthD {
     }
 }
 
-/// An entry of the log, or a repetition, for a test.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Entry {
-    pub number: u32,
-    pub alert: u32,
-    /// Counts the events of the alert.
-    pub event: u32,
-    /// Microseconds since 1970.
-    pub global_id: u64,
-    pub transition: [u8; 16],
-    /// The identity of the rule.
-    pub hash: [u8; 16],
-    pub name: Bytes,
-    /// The id of the chart.
-    pub chart: Bytes,
-    pub when: i64,
-    pub old_status: i32,
-    pub status: i32,
-    pub old_value: f64,
-    pub value: f64,
-    /// Seconds with the old status, and since the alert was raised.
-    pub duration: i64,
-    pub raised_for: i64,
-    /// Seconds that the message waits, and when it is due.
-    pub delay: i32,
-    pub due: i64,
-    /// The numbers of the entries before and after it of the same alert, 0 for none.
-    pub replaces: u32,
-    pub replaced_by: u32,
-    /// The time of a repetition, for one.
-    pub last_repeat: i64,
-    /// See `flags` in `netdata_health_engine::log`.
-    pub flags: u32,
-    /// When the script was started, and how it ended.
-    pub sent_at: i64,
-    pub exit_code: i32,
-    /// An entry from before a restart does not have what follows.
-    pub chart_name: Bytes,
-    pub context: Bytes,
-    pub units: Bytes,
-    pub summary: Bytes,
-    pub info: Bytes,
-    pub class: Bytes,
-    pub component: Bytes,
-    pub r#type: Bytes,
-    pub exec: Bytes,
-    pub recipient: Bytes,
-    pub source: Bytes,
-}
-
 /// What others know an event by.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -635,19 +584,6 @@ pub struct Alerts {
     pub all: *const Alert,
     pub count: usize,
     pub owner: *mut AlertsOwner,
-}
-
-/// All that others see of an alert, for a test.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct WholeAlert {
-    pub number: u32,
-    /// With the labels of the chart in them.
-    pub summary: Bytes,
-    pub info: Bytes,
-    pub state: AlertState,
-    /// Its last event.
-    pub last: Recorded,
 }
 
 /// How many alerts a node has.
@@ -714,25 +650,6 @@ pub struct CloudNode {
 
 /// Takes a node. `context` is what the caller of the function gave with it.
 pub type CloudNodeVisitor = unsafe extern "C" fn(context: *mut c_void, node: *const CloudNode);
-
-/// A message, for the trace of a test.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Message {
-    pub entry: u32,
-    pub name: Bytes,
-    pub script: Bytes,
-    pub recipient: Bytes,
-    pub summary: Bytes,
-    pub info: Bytes,
-    pub expression: Bytes,
-    pub details: Bytes,
-    pub raised_for: u32,
-    pub warning_count: u32,
-    pub critical_count: u32,
-    pub warnings: Bytes,
-    pub criticals: Bytes,
-}
 
 /// Where the members of a JSON object begin that C has begun, and ends.
 #[repr(C)]
@@ -864,37 +781,11 @@ pub type NodeVisitor =
 pub type FoundAlertVisitor =
     unsafe extern "C" fn(context: *mut c_void, node: Bytes, chart_context: Bytes);
 
-/// Takes an alert, for a test. `context` is what the caller of the function gave with it.
-#[cfg(feature = "agent-tests")]
-pub type WholeAlertVisitor = unsafe extern "C" fn(context: *mut c_void, alert: *const WholeAlert);
-
 /// Takes the name and the value of a label. `context` is what the caller of the function gave with it.
 pub type LabelVisitor = unsafe extern "C" fn(context: *mut c_void, name: Bytes, value: Bytes);
 
 /// Takes a text. `context` is what the caller of the function gave with it.
 pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
-
-/// Takes a rule, for a test. `context` is what the caller of the function gave with it.
-#[cfg(feature = "agent-tests")]
-pub type RuleVisitor = unsafe extern "C" fn(context: *mut c_void, definition: *const Definition);
-
-/// What became of an expression, for a test.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Played {
-    /// Without an expression there is only the place where the parser stopped.
-    pub is_expression: bool,
-    pub stopped_at: usize,
-    pub source: Bytes,
-    pub printed: Bytes,
-    pub has_value: bool,
-    pub value: f64,
-    pub log: Bytes,
-}
-
-/// Takes what became of an expression, for a test. `context` is what the caller of the function gave with it.
-#[cfg(feature = "agent-tests")]
-pub type PlayedVisitor = unsafe extern "C" fn(context: *mut c_void, played: *const Played);
 
 /// Takes the texts of a chart. `context` is what the caller of the function gave with it.
 pub type ChartTextsVisitor = unsafe extern "C" fn(context: *mut c_void, texts: *const ChartTexts);
@@ -906,10 +797,6 @@ pub type RowVisitor =
 
 /// Says whether nobody waits for the answer any more. `context` is what the caller of the function gave with it.
 pub type IsOver = unsafe extern "C" fn(context: *mut c_void) -> bool;
-
-/// Takes an entry of the log, for a test. `context` is what the caller of the function gave with it.
-#[cfg(feature = "agent-tests")]
-pub type EntryVisitor = unsafe extern "C" fn(context: *mut c_void, entry: *const Entry);
 
 /// Takes a chart, which is valid for the call. `context` is what the caller of the function gave with it.
 pub type ChartVisitor = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET);
@@ -965,30 +852,6 @@ unsafe extern "C" {
 
     /// Shows an alert as on or off.
     pub fn nd_health_show(kind: Kind, name: Bytes, is_on: bool);
-
-    /// Writes to the trace of a test which file is read now.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
-    pub fn nd_health_trace_file(path: Bytes);
-
-    /// Writes to the trace of a test what is wrong with a file.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
-    pub fn nd_health_trace_problem(text: Bytes);
-
-    /// Writes a rule to the trace of a test: the text that its hash is computed from, or `why` it is not used. `line` is 0 for
-    /// one of the dashboard.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_definition(
-        definition: *const Definition,
-        line: usize,
-        hashed: Bytes,
-        why: Bytes,
-    );
 
     /// The time of day in microseconds.
     pub fn nd_health_clock_us() -> u64;
@@ -1052,16 +915,33 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_play_until(time: i64) -> Scenario;
 
-    /// Write to the trace of a test that a round begins, that the log of a host was read, and that a chart gets its alerts.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_pass(now: i64, has_slept: bool);
     /// Gives other threads the time to do something, in a test with threads.
     #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_pause();
+    pub fn nd_health_play_pause();
+
+    /// The message of an alert with this name goes out: plays the steps of the scenario that wait for it.
     #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_loaded(host: *mut RRDHOST);
+    pub fn nd_health_play_told(name: Bytes);
+
+    /// Reads a number of a dimension, by its place in what `netdata_health_trace_chart` got. An id can also be the name of another one.
     #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_changed(chart: *mut RRDSET, is_relabeled: bool);
+    pub fn nd_health_play_dimension(chart: usize, dimension: usize, reading: Reading) -> f64;
+
+    /// Makes a chart of the Agent for a test. The id has one dot.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_test_chart(id: Bytes) -> *mut RRDSET;
+
+    /// Deletes a chart of the Agent, as the service thread does with one that is obsolete.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_test_delete_chart(chart: *mut RRDSET);
+
+    /// Frees the charts of the Agent that are deleted and that nobody uses any more, and counts the others.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_test_charts() -> Charts;
+
+    /// Calls `run` in a transaction of METASYNC, which fails after that.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_test_failed_transaction(run: TestStep, context: *mut c_void);
 
     /// Calls the visitor once. Without a host it is the Agent itself.
     pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
@@ -1117,10 +997,8 @@ unsafe extern "C" {
         context: *mut c_void,
     );
 
-    /// Runs the `lookup` of a rule. `scratch` is what the visitor of `nd_health_round` got. `answer` is an empty one. The number of
-    /// the alert is for the trace of a test.
+    /// Runs the `lookup` of a rule. `scratch` is what the visitor of `nd_health_round` got. `answer` is an empty one.
     pub fn nd_health_query(
-        alert: u32,
         lookup: *const Lookup,
         chart: *mut RRDSET,
         scratch: *mut c_void,
@@ -1153,9 +1031,6 @@ unsafe extern "C" {
 
     /// Writes an event to the Agent's log of the alerts.
     pub fn nd_health_log_event(line: *const Line);
-
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_entry(entry: *const Entry);
 
     /// Runs a statement, and gives each row of the answer to the visitor until it returns false. If it does not work, that is in
     /// the Agent's log, unless the database is closed already.
@@ -1195,49 +1070,6 @@ unsafe extern "C" {
     /// What the messages about a host say of it and of the Agent. Without a host it is the Agent itself.
     pub fn nd_health_sender(host: *mut RRDHOST, visit: SenderVisitor, context: *mut c_void);
 
-    /// Writes to the trace of a test what became of a message. The text ends with a NUL.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
-    pub fn nd_health_trace_notification(entry: u32, outcome: *const c_char);
-
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_trace_message(message: *const Message);
-
-    /// Writes to the trace of a test what the database said about the last message before an entry.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
-    pub fn nd_health_trace_last_sent(entry: u32, has_failed: bool, is_found: bool, status: i32);
-
-    /// Writes a name of an expression to the trace of a test. The texts end with a NUL. `value` and `chart` say nothing if
-    /// `source` is null: the name stands for nothing.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
-    pub fn nd_health_trace_variable(
-        alert: u32,
-        name: *const c_char,
-        value: f64,
-        source: *const c_char,
-        chart: *mut RRDSET,
-    );
-
-    /// Writes the result of `calc`, `warn` or `crit` to the trace of a test. The texts end with a NUL. `error` is null if there
-    /// is a value.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
-    pub fn nd_health_trace_expression(
-        alert: u32,
-        part: *const c_char,
-        value: f64,
-        error: *const c_char,
-    );
 }
 
 /// Keeps a copy of what was read from `netdata.conf`. Only the first call counts.
@@ -1376,56 +1208,6 @@ pub unsafe extern "C" fn netdata_health_configure(
     Answered { status, form }
 }
 
-/// For a test: visits each rule, in the order in which the names came first.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_rules(visit: RuleVisitor, context: *mut c_void) {
-    // SAFETY: the definition lives until the end of the call; the caller gave the visitor what it expects.
-    configuration::each_rule(|definition| unsafe { visit(context, definition) });
-}
-
-/// For a test: parses, prints and evaluates an expression, and calls the visitor once. `step` is a JSON object with its `text`,
-/// `constants` and `values`.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_expression(
-    step: Bytes,
-    visit: PlayedVisitor,
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    let result = netdata_health_engine::check::play_expression(unsafe { step.get() });
-    let nothing = Bytes::of(b"");
-    let played = match &result {
-        Err(at) => Played {
-            is_expression: false,
-            stopped_at: *at,
-            source: nothing,
-            printed: nothing,
-            has_value: false,
-            value: 0.0,
-            log: nothing,
-        },
-        Ok(played) => Played {
-            is_expression: true,
-            stopped_at: 0,
-            source: Bytes::of(&played.source),
-            printed: Bytes::of(&played.printed),
-            has_value: played.value.is_some(),
-            value: played.value.unwrap_or_default(),
-            log: Bytes::of(&played.log),
-        },
-    };
-    // SAFETY: the texts live until the end of the call; the caller gave the visitor what it expects.
-    unsafe { visit(context, &played) }
-}
-
 /// Says where the silencers are kept: what users silenced, or disabled, with the API. Nothing is, until they are loaded.
 ///
 /// # Safety
@@ -1457,18 +1239,6 @@ pub unsafe extern "C" fn netdata_health_manage(
     // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
     unsafe { visit(context, Bytes::of(&answer.text)) };
     answer.is_json
-}
-
-/// For a test: calls the visitor once with what the file of the silencers would have.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_silencers(visit: TextVisitor, context: *mut c_void) {
-    let text = silencers::in_use().to_json();
-    // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
-    unsafe { visit(context, Bytes::of(&text)) }
 }
 
 /// Makes the engine of a host, which has this id in the database. It has no alerts, and gets none before `netdata_health_open`.
@@ -2081,27 +1851,19 @@ pub extern "C" fn netdata_health_tend_scripts() -> u64 {
     messages::tend().as_micros() as u64
 }
 
-/// For a test: whether who frees a chart waits for who uses it.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_test_freeing() -> bool {
-    shown::does_who_frees_wait()
-}
-
-/// For a test: calls `run` while the engine is locked, as during an evaluation.
+/// Runs the tests of health beside other threads. Returns how many failed. `database` is the connection to the database of the Agent.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file.
+/// The arguments must follow the rules of this file. The host is that of the Agent.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_with_engine(
+pub unsafe extern "C" fn netdata_health_test_threads(
     engine: *const Engine,
     host: *mut RRDHOST,
-    run: unsafe extern "C" fn(context: *mut c_void),
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.with_engine(host, |_| run(context)) }
+    database: *mut c_void,
+) -> usize {
+    // SAFETY: the caller follows the rules above, and that host is never freed.
+    unsafe { agent_tests::run(host, &(*engine).host, database) }
 }
 
 /// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
@@ -2120,110 +1882,6 @@ pub unsafe extern "C" fn netdata_health_is_open(engine: *const Engine) -> bool {
     // SAFETY: the caller follows the rules above.
     let engine = unsafe { engine.as_ref() };
     engine.is_some_and(|engine| engine.host.is_open())
-}
-
-/// For a test: visits the entries that are in memory, the newest first.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_log(
-    engine: *const Engine,
-    visit: EntryVisitor,
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    for entry in unsafe { (*engine).host.log.entries() } {
-        // SAFETY: the entry lives until the end of the call; the caller gave the visitor what it expects.
-        Entry::with(&entry, |entry| unsafe { visit(context, entry) });
-    }
-}
-
-/// For a test: the alerts of a host. `engine` is null for one that never had any.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_alerts(
-    engine: *const Engine,
-    visit: WholeAlertVisitor,
-    context: *mut c_void,
-) {
-    // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    let alerts = engine.map(|engine| engine.host.alerts.list());
-    for alert in alerts.unwrap_or_default() {
-        let now = alert.now();
-        let whole = WholeAlert {
-            number: alert.number,
-            summary: Bytes::of(alert.summary(&now)),
-            info: Bytes::of(alert.info(&now)),
-            state: now.state,
-            last: now.last,
-        };
-        // SAFETY: the caller gave the visitor what it expects.
-        unsafe { visit(context, &whole) };
-    }
-}
-
-/// For a test: how many alerts of `health.d` had each status in the last pass, 0 before the first one.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_counts(engine: *const Engine) -> Counts {
-    // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    let counts = engine.and_then(|engine| engine.host.life.counts());
-    counts.unwrap_or_default()
-}
-
-/// For a test: the next numbers of an entry and of an alert are at least `first` and below `first + count`.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_set_numbers(
-    engine: *const Engine,
-    first: u32,
-    count: u32,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.log.set_numbers(first, count) }
-}
-
-/// For a test: gives a chart its alerts, as the health thread does.
-///
-/// # Safety
-/// The arguments must follow the rules of this file. The caller holds a reference to the chart.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_attach(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    chart: *mut RRDSET,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.attach(host, chart, b"") }
-}
-
-/// For a test: deletes the alerts of a chart.
-///
-/// # Safety
-/// The same.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_detach(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    chart: *mut RRDSET,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.detach_chart(host, chart) }
 }
 
 /// The chart is about to leave the index of its host: `nd_health_gets_alerts` says false for it already. `reference` keeps the chart
@@ -2458,4 +2116,203 @@ pub unsafe extern "C" fn netdata_health_versions(
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_alert_memory() -> usize {
     shown::memory()
+}
+
+// The player of a scenario (`src/health/health-trace.c`) writes the trace with these. They do nothing without a trace.
+
+/// Begins the file `trace.jsonl` in a directory, and returns false if it cannot. `has_same_numbers`: the numbers of the alerts and
+/// entries of each node begin at the same one.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_open(
+    directory: Bytes,
+    has_same_numbers: bool,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    trace::open(unsafe { directory.get() }, has_same_numbers)
+}
+
+/// Writes the last record.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_close() {
+    trace::close();
+}
+
+/// Begins a record of the player. All texts for it end with a NUL.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_begin(kind: *const c_char) {
+    // SAFETY: the caller follows the rules above.
+    trace::begin_played(unsafe { CStr::from_ptr(kind) });
+}
+
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_text(key: *const c_char, text: *const c_char) {
+    // SAFETY: the caller follows the rules above.
+    let (key, text) = unsafe { (CStr::from_ptr(key), CStr::from_ptr(text)) };
+    trace::with_played(|record| record.text(&key.to_string_lossy(), text.to_bytes()));
+}
+
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_integer(key: *const c_char, number: i64) {
+    // SAFETY: the caller follows the rules above.
+    let key = unsafe { CStr::from_ptr(key) };
+    trace::with_played(|record| record.integer(&key.to_string_lossy(), number));
+}
+
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_real(key: *const c_char, number: f64) {
+    // SAFETY: the caller follows the rules above.
+    let key = unsafe { CStr::from_ptr(key) };
+    trace::with_played(|record| record.real(&key.to_string_lossy(), number));
+}
+
+/// `json` is written as it is.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_json(key: *const c_char, json: Bytes) {
+    // SAFETY: the caller follows the rules above.
+    let (key, json) = unsafe { (CStr::from_ptr(key), json.get()) };
+    trace::with_played(|record| record.json(&key.to_string_lossy(), json));
+}
+
+/// Parses, prints and evaluates an expression, and writes to the record what became of it. `step` is a JSON object with its `text`,
+/// `constants` and `values`.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_expression(step: Bytes) {
+    // SAFETY: the caller follows the rules above.
+    let step = unsafe { step.get() };
+    trace::with_played(|record| trace::write_expression(record, step));
+}
+
+/// Writes the record.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_end() {
+    trace::end_played();
+}
+
+/// Writes the settings. `is_restart`: the log has entries of the run before.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_settings(is_restart: bool) {
+    trace::settings(is_restart);
+}
+
+/// Writes the rules in use, in the order in which the names came first.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_rules() {
+    trace::rules();
+}
+
+/// Writes a node, which is new, is back, or has other labels. The Agent itself has the number 0, the others count from there.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The host is valid until `netdata_health_trace_node_gone`.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_node(
+    number: usize,
+    host: *mut RRDHOST,
+    engine: *const Engine,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { trace::node(number, host, engine) }
+}
+
+/// Writes that a node was freed.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_node_gone(number: usize) {
+    trace::node_gone(number);
+}
+
+/// The id and the name of a dimension, for the trace of a test.
+#[cfg(feature = "agent-tests")]
+#[repr(C)]
+pub struct Dimension {
+    pub id: Bytes,
+    pub name: Bytes,
+}
+
+/// Writes a chart of a node, which is new or has changed. The numbers count from 0, over all nodes.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. The chart is valid until `netdata_health_trace_chart_gone`.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_chart(
+    number: usize,
+    node: usize,
+    chart: *mut RRDSET,
+    dimensions: *const Dimension,
+    count: usize,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe {
+        let dimensions = std::slice::from_raw_parts(dimensions, count).iter();
+        let dimensions: Vec<_> = dimensions
+            .map(|one| (one.id.get(), one.name.get()))
+            .collect();
+        trace::chart(number, node, chart, &dimensions);
+    }
+}
+
+/// The chart is freed.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_chart_gone(number: usize) {
+    trace::chart_gone(number);
+}
+
+/// Writes what is new of the data of the charts.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_data() {
+    trace::data();
+}
+
+/// Writes what is new of the alerts.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_states() {
+    trace::states();
+}
+
+/// Writes the log as it is in memory and in the database.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_log() {
+    trace::log();
+}
+
+/// Writes the log as it is in the database.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_trace_saved() {
+    trace::saved();
 }

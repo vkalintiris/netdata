@@ -6,7 +6,7 @@
 // netdata -W healthconfigtest, and a part of -W unittest: health beside other threads.
 int health_unittest(void);
 
-// netdata -W alertqueuetest: what is saved of the alerts, and what Netdata Cloud is told. The tests are in Rust.
+// netdata -W alertqueuetest: what is saved of the alerts, and what Netdata Cloud is told. Both are in Rust.
 int health_cloud_unittest(void);
 
 #endif // NETDATA_HEALTH_UNITTEST_H

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sends the messages with `alarm-notify.sh`, or with the script of the user.
-#[cfg(feature = "agent-tests")]
-use crate::interface as c;
 use crate::{
     definition::text_of,
     files::DASHBOARD,
     mail::{Post, Told},
     transition::Transition,
 };
+#[cfg(feature = "agent-tests")]
+use crate::{interface as c, trace};
 use netdata_alert_rules::{engine::Reason, settings::Level};
 use netdata_health::{
     messages::{Sender, time_limit, value_text},
@@ -217,10 +217,7 @@ impl Post for Script {
             return Some(Letter(None));
         };
         #[cfg(feature = "agent-tests")]
-        // SAFETY: the text is valid for the call.
-        unsafe {
-            c::nd_alerts_trace_message(netdata_health::Bytes::of(&line));
-        }
+        trace::message(&line);
         let Some(script) = scripts::Script::start(line) else {
             error_of_rules(&format!(
                 "cannot start the notification script, and tries again later, for the alert '{alert}'"

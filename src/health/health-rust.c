@@ -352,6 +352,20 @@ void nd_health_chart_stored(RRDSET *chart, int64_t *first, int64_t *last) {
     *last = rrdset_last_entry_s(chart);
 }
 
+double health_read_dimension(RRDDIM *rd, netdata_health_reading_t reading) {
+    switch(reading) {
+        case NETDATA_HEALTH_READING_STORED:
+            return (NETDATA_DOUBLE)rd->collector.last_stored_value;
+
+        case NETDATA_HEALTH_READING_COLLECTED:
+            return rrddim_last_collected_as_double(rd);
+
+        case NETDATA_HEALTH_READING_COLLECTED_AT:
+            return (NETDATA_DOUBLE)rd->collector.last_collected_time.tv_sec;
+    }
+    return NAN;
+}
+
 bool nd_health_dimension(RRDSET *chart, netdata_health_bytes_t name, netdata_health_reading_t reading, double *value) {
     STRING *wanted = health_string_of(name);
     bool found = false;
@@ -361,19 +375,7 @@ bool nd_health_dimension(RRDSET *chart, netdata_health_bytes_t name, netdata_hea
         if(rd->id != wanted && rd->name != wanted)
             continue;
 
-        switch(reading) {
-            case NETDATA_HEALTH_READING_STORED:
-                *value = (NETDATA_DOUBLE)rd->collector.last_stored_value;
-                break;
-
-            case NETDATA_HEALTH_READING_COLLECTED:
-                *value = rrddim_last_collected_as_double(rd);
-                break;
-
-            case NETDATA_HEALTH_READING_COLLECTED_AT:
-                *value = (NETDATA_DOUBLE)rd->collector.last_collected_time.tv_sec;
-                break;
-        }
+        *value = health_read_dimension(rd, reading);
         found = true;
         break;
     }
@@ -418,12 +420,16 @@ void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_v
     rrdcontext_foreach_instance_with_rrdset_in_context(host, name, visit_chart, &(struct chart_visit){ visit, context });
 }
 
-// The query of the lookup of a rule. Returns 200 if it worked; what it does not write to answer stays.
-static int query_lookup(const netdata_health_lookup_t *lookup, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer) {
+void nd_health_query(const netdata_health_lookup_t *lookup, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
+    worker_is_busy(NETDATA_HEALTH_JOB_QUERY);
+
+    // the result of the previous query is not used any more
+    onewayalloc_reset(scratch);
+
     int is_empty = 0;
     time_t after = answer->after, before = answer->before;
-    int code = rrdset2value_api_v1_with_owa(owa,
-                                  st, NULL, &answer->value, lookup->dimensions, 1,
+    answer->status = rrdset2value_api_v1_with_owa(scratch,
+                                  chart, NULL, &answer->value, lookup->dimensions, 1,
                                   lookup->after, lookup->before,
                                   time_grouping_txt2id(lookup->time_group), *lookup->condition ? lookup->condition : NULL,
                                   0, lookup->options | RRDR_OPTION_SELECTED_TIER,
@@ -432,21 +438,9 @@ static int query_lookup(const netdata_health_lookup_t *lookup, RRDSET *st, ONEWA
                                   &is_empty, NULL, 0, 0,
                                   QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
 
-    answer->has_failed = code != HTTP_RESP_OK;
     answer->is_empty = is_empty;
     answer->after = after;
     answer->before = before;
-    return code;
-}
-
-void nd_health_query(uint32_t alert __maybe_unused, const netdata_health_lookup_t *lookup, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
-    worker_is_busy(NETDATA_HEALTH_JOB_QUERY);
-
-    // the result of the previous query is not used any more
-    onewayalloc_reset(scratch);
-
-    int code __maybe_unused = query_lookup(lookup, chart, scratch, answer);
-    HEALTH_TRACE(lookup(alert, code, answer));
 
     worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
 }
@@ -470,53 +464,18 @@ void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void
 }
 
 // ----------------------------------------------------------------------------
-// the trace of a test
+// the scenario of a test
 
 #ifdef NETDATA_RUST_AGENT_TESTS
-void nd_health_trace_variable(
-    uint32_t alert __maybe_unused, const char *name __maybe_unused, double value __maybe_unused,
-    const char *source __maybe_unused, RRDSET *chart __maybe_unused) {
-    HEALTH_TRACE(variable(alert, name, value, source, chart));
-}
+#ifndef NETDATA_HEALTH_TRACE
+void nd_health_play_pause(void) { }
 
-void nd_health_trace_expression(
-    uint32_t alert __maybe_unused, const char *part __maybe_unused, double value __maybe_unused,
-    const char *error __maybe_unused) {
-    HEALTH_TRACE(expression(alert, part, value, error));
-}
+void nd_health_play_told(netdata_health_bytes_t alert __maybe_unused) { }
 
-void nd_health_trace_entry(const netdata_health_entry_t *entry __maybe_unused) {
-    HEALTH_TRACE(entry(entry));
+double nd_health_play_dimension(size_t chart __maybe_unused, size_t dimension __maybe_unused, netdata_health_reading_t reading __maybe_unused) {
+    return NAN;
 }
-
-void nd_health_trace_notification(uint32_t entry __maybe_unused, const char *outcome __maybe_unused) {
-    HEALTH_TRACE(notification(entry, outcome));
-}
-
-void nd_health_trace_message(const netdata_health_message_t *message __maybe_unused) {
-    HEALTH_TRACE(message(message));
-}
-
-void nd_health_trace_last_sent(
-    uint32_t entry __maybe_unused, bool has_failed __maybe_unused, bool is_found __maybe_unused, int32_t status __maybe_unused) {
-    HEALTH_TRACE(last_sent(entry, has_failed, is_found, status));
-}
-
-void nd_health_trace_pass(int64_t now __maybe_unused, bool has_slept __maybe_unused) {
-    HEALTH_TRACE(pass(now, has_slept));
-}
-
-void nd_health_trace_loaded(RRDHOST *host __maybe_unused) {
-    HEALTH_TRACE(loaded(host));
-}
-
-void nd_health_trace_pause(void) {
-    HEALTH_TRACE(pause());
-}
-
-void nd_health_trace_changed(RRDSET *chart __maybe_unused, bool is_relabeled __maybe_unused) {
-    HEALTH_TRACE(changed(chart, is_relabeled));
-}
+#endif
 
 netdata_health_scenario_t nd_health_play_until(int64_t time __maybe_unused) {
 #ifdef NETDATA_HEALTH_TRACE

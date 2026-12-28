@@ -25,77 +25,31 @@
 #include "web/mcp/mcp-tools.h"
 #include "web/server/web_client.h"
 #ifdef ENABLE_PROMQL
+#include "netdata-alerts.h"
 #include "netdata-promql.h"
 #endif
 
-
 bool health_trace_enabled = false;
-
-struct trace_dimension {
-    RRDDIM *rd;
-    NETDATA_DOUBLE stored;
-    NETDATA_DOUBLE raw;
-    time_t collected;
-};
 
 struct trace_chart {
     RRDSET *st;                     // NULL after it was freed
     char *id;
     size_t node;
-    char *context;                  // the last record of its context, kept at the first chart of it
-    bool written;                   // the data below has been written once
-
-    time_t collected;
-    uint32_t collections;
-    time_t first;
-    time_t last;
-    bool obsolete;
-
     size_t dimensions;
-    struct trace_dimension *dimension;
-
-    char *alerts;                   // the last record of them
+    RRDDIM **dimension;
 };
-
-// what a state record shows, as of the last record of the alert
-struct trace_alert {
-    bool written;
-    size_t pass;                    // the last one that saw it
-    int32_t status, old_status;
-    NETDATA_DOUBLE value, old_value, change_value;
-    time_t updated, next, change, delay_until, last_repeat, after, before;
-    int delay_up, delay_down, delay_last;
-    uint32_t repeats;
-    uint32_t flags;
-    int64_t transition;             // the entry of the log that its readers are told about, -1 for none
-    usec_t transition_at;
-    STRING *summary, *info;
-};
-
-// The numbers of the alerts and entries of each further node start here: the ids of a node start from a random number.
-#define NUMBERS_PER_NODE 1000000
-// The ids that localhost begins with. The Agent takes them from the clock, which is later than this. Fixed, so that a run after a
-// restart knows the numbers of the run before.
-#define FIRST_ID 1000000000U
 
 struct trace_node {
     RRDHOST *host;                  // NULL after it was freed
     char *name;
     struct receiver_state *receiver; // of a child that is connected
-    netdata_health_counts_t counts;
-    size_t alerts;
-    struct trace_alert *alert;
 };
 
 static struct {
     char directory[FILENAME_MAX + 1];
     FILE *scenario;
-    FILE *trace;
     size_t line;
-    BUFFER *wb;
     struct json_object *start;
-    char alert_file[FILENAME_MAX + 1];  // the one being read
-
     usec_t realtime_ut;
     usec_t monotonic_ut;
 
@@ -120,11 +74,6 @@ static struct {
     size_t charts;
     struct trace_chart *chart;
 
-    // ids start from a random number: they are written relative to the first one seen
-    bool has_first_rule_alert;
-    uint32_t first_rule_alert;
-
-    size_t passes;
     size_t nodes;
     struct trace_node node[4];      // the first one is localhost
 
@@ -143,113 +92,9 @@ static struct {
     bool is_busy;                   // the nodes are about to be removed: nobody can keep one
     struct asked_message *asked_later;  // the messages of Cloud that wait for that, the last one first
 
-    netdata_mutex_t writing;        // from the begin to the end of a record, since threads write some
     bool has_threads;               // the push to Cloud and the rules of alerts.d run beside health, as in the Agent
     ND_THREAD *thread[2];
-    bool has_same_numbers;          // the alerts of all nodes
 } trace;
-
-// ----------------------------------------------------------------------------
-// writing
-
-static void out_key(const char *key) {
-    if(buffer_tostring(trace.wb)[buffer_strlen(trace.wb) - 1] != '{')
-        buffer_putc(trace.wb, ',');
-    buffer_sprintf(trace.wb, "\"%s\":", key);
-}
-
-static void out_begin(const char *record) {
-    netdata_mutex_lock(&trace.writing);
-    buffer_flush(trace.wb);
-    buffer_sprintf(trace.wb, "{\"r\":\"%s\"", record);
-}
-
-static void out_end(void) {
-    buffer_strcat(trace.wb, "}\n");
-    if(fputs(buffer_tostring(trace.wb), trace.trace) == EOF)
-        fatal("HEALTH TRACE: cannot write the trace");
-    netdata_mutex_unlock(&trace.writing);
-}
-
-// a byte that is no UTF-8, or the start of one of the characters that stand for such bytes (U+F780 to U+F7FF)
-static const char *next_byte_to_escape(const char *text) {
-    const char *bad = (const char *)utf8_check((unsigned char *)text);
-    for(const char *s = text; *s && s != bad; s++)
-        if(s[0] == '\xef' && (s[1] == '\x9e' || s[1] == '\x9f'))
-            return s;
-
-    return bad;
-}
-
-// JSON is UTF-8, an alert file may be anything: a byte B that does not fit is written as the character U+F700 + B
-static void out_characters(const char *text) {
-    const char *bad;
-    while((bad = next_byte_to_escape(text))) {
-        char *good = strndupz(text, bad - text);
-        buffer_json_strcat(trace.wb, good);
-        freez(good);
-        buffer_sprintf(trace.wb, "\\uf7%02x", (unsigned char)*bad);
-        text = bad + 1;
-    }
-    buffer_json_strcat(trace.wb, text);
-}
-
-static void out_text_value(const char *text) {
-    if(!text) {
-        buffer_strcat(trace.wb, "null");
-        return;
-    }
-    buffer_putc(trace.wb, '"');
-    out_characters(text);
-    buffer_putc(trace.wb, '"');
-}
-
-static void out_text(const char *key, const char *text) {
-    out_key(key);
-    out_text_value(text);
-}
-
-static void out_int(const char *key, int64_t n) {
-    out_key(key);
-    buffer_sprintf(trace.wb, "%" PRId64, n);
-}
-
-static void out_double_value(NETDATA_DOUBLE n) {
-    if(isnan(n))
-        buffer_strcat(trace.wb, "\"nan\"");
-    else if(isinf(n))
-        buffer_strcat(trace.wb, n > 0 ? "\"inf\"" : "\"-inf\"");
-    else
-        buffer_sprintf(trace.wb, "%.17g", (double)n);
-}
-
-static void out_double(const char *key, NETDATA_DOUBLE n) {
-    out_key(key);
-    out_double_value(n);
-}
-
-static bool same_double(NETDATA_DOUBLE a, NETDATA_DOUBLE b) {
-    return (isnan(a) && isnan(b)) || (a == b && signbit(a) == signbit(b));
-}
-
-// ----------------------------------------------------------------------------
-// ids
-
-static uint32_t first_number(size_t node) {
-    return trace.has_same_numbers ? 0 : node * NUMBERS_PER_NODE;
-}
-
-static uint32_t alert_number(uint32_t id) {
-    // from an Agent that went on with the numbers of the alerts of alerts.d
-    if(id > NETDATA_HEALTH_FIRST_OF_ALERTS_D)
-        return NUMBERS_PER_NODE / 100 + (id - NETDATA_HEALTH_FIRST_OF_ALERTS_D);
-
-    return id - FIRST_ID;
-}
-
-static uint32_t entry_number(uint32_t id) {
-    return id - FIRST_ID;
-}
 
 static size_t node_number(RRDHOST *host) {
     for(size_t i = 0; i < trace.nodes; i++)
@@ -259,76 +104,6 @@ static size_t node_number(RRDHOST *host) {
     fatal("HEALTH TRACE: unknown node '%s'", rrdhost_hostname(host));
 }
 
-// only if it is not the first one
-static void out_node(size_t node) {
-    if(node)
-        out_text("node", rrdhost_hostname(trace.node[node].host));
-}
-
-#ifdef ENABLE_PROMQL
-static void out_bytes(const char *key, netdata_health_bytes_t text) {
-    CLEAN_CHAR_P *copy = strndupz(text.len ? (const char *)text.data : "", text.len);
-    out_text(key, copy);
-}
-
-static const char *level_name(netdata_alerts_level_t level) {
-    return level == NETDATA_ALERTS_LEVEL_CRITICAL ? "critical" : level == NETDATA_ALERTS_LEVEL_WARNING ? "warning" : "clear";
-}
-
-void health_trace_rule_problem(const char *text) {
-    // without the directory, which is another one in each run
-    size_t len = strlen(trace.directory);
-    if(strncmp(text, trace.directory, len) == 0 && text[len] == '/')
-        text += len + 1;
-
-    out_begin("alert_rule_problem");
-    out_text("text", text);
-    out_end();
-}
-
-// the shell command that runs the notification script
-void health_trace_rule_message(netdata_health_bytes_t command) {
-    out_begin("alert_rule_message");
-    out_int("now", now_realtime_sec());
-    out_bytes("command", command);
-    out_end();
-}
-
-void health_trace_rule_transition(const netdata_alerts_transition_t *t, netdata_health_bytes_t because) {
-    if(!trace.has_first_rule_alert) {
-        trace.has_first_rule_alert = true;
-        trace.first_rule_alert = t->alert;
-    }
-
-    out_begin("alert_rule");
-    out_int("now", t->time_ms / (int64_t)MSEC_PER_SEC);
-    out_int("a", t->alert - trace.first_rule_alert);
-    out_bytes("name", t->about.name);
-    // the own node has another GUID in each run
-    char own[UUID_STR_LEN];
-    strncpyz(own, localhost->machine_guid, sizeof(own) - 1);
-    if(t->about.node.len != strlen(own) || memcmp(t->about.node.data, own, t->about.node.len) != 0) {
-        CLEAN_CHAR_P *guid = strndupz((const char *)t->about.node.data, t->about.node.len);
-        RRDHOST *host = rrdhost_find_by_guid(guid);
-        out_text("node", host ? rrdhost_hostname(host) : guid);
-    }
-    out_bytes("context", t->about.context);
-    out_bytes("chart", t->about.chart);
-    out_bytes("chart_name", t->about.chart_name);
-    out_text("from", level_name(t->from));
-    out_text("to", level_name(t->to));
-    out_bytes("because", because);
-    out_double("value", t->value);
-    out_double("old_value", t->old_value);
-    out_int("duration", t->duration_ms / (int64_t)MSEC_PER_SEC);
-    out_bytes("unit", t->about.unit);
-    out_bytes("summary", t->about.summary);
-    out_bytes("info", t->about.info);
-    out_bytes("recipient", t->about.recipient);
-    out_end();
-}
-#endif
-
 static int64_t chart_number(RRDSET *st) {
     for(size_t i = 0; i < trace.charts; i++)
         if(trace.chart[i].st == st)
@@ -337,471 +112,33 @@ static int64_t chart_number(RRDSET *st) {
     return -1;
 }
 
-// ----------------------------------------------------------------------------
-// what the engine reads
-
-struct label_list {
-    size_t used, size;
-    struct label { const char *name, *value; } *label;
-};
-
-static int collect_label_cb(const char *name, const char *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
-    struct label_list *list = data;
-    if(list->used == list->size) {
-        list->size = list->size ? list->size * 2 : 16;
-        list->label = reallocz(list->label, list->size * sizeof(*list->label));
-    }
-    list->label[list->used++] = (struct label){ strdupz(name), strdupz(value) };
-    return 1;
-}
-
-static int compare_labels(const void *a, const void *b) {
-    const struct label *la = a, *lb = b;
-    int by_name = strcmp(la->name, lb->name);
-    return by_name ? by_name : strcmp(la->value, lb->value);
-}
-
-// Sorted: the order of the labels in memory changes from run to run, and the engine does not depend on it.
-static void out_labels(RRDLABELS *labels) {
-    struct label_list list = { 0 };
-    rrdlabels_walkthrough_read(labels, collect_label_cb, &list);
-    if(list.used)
-        qsort(list.label, list.used, sizeof(*list.label), compare_labels);
-
-    out_key("labels");
-    buffer_putc(trace.wb, '{');
-    for(size_t i = 0; i < list.used; i++) {
-        if(i)
-            buffer_putc(trace.wb, ',');
-        out_text_value(list.label[i].name);
-        buffer_putc(trace.wb, ':');
-        out_text_value(list.label[i].value);
-        freez((void *)list.label[i].name);
-        freez((void *)list.label[i].value);
-    }
-    buffer_putc(trace.wb, '}');
-    freez(list.label);
-}
-
-static void write_host(RRDHOST *host) {
-    out_begin("host");
-    out_text("name", rrdhost_hostname(host));
-    out_labels(host->rrdlabels);
-    out_end();
+static void write_node(size_t node) {
+    netdata_health_trace_node(node, trace.node[node].host, trace.node[node].host->health_engine);
 }
 
 static void write_chart(size_t c) {
-    RRDSET *st = trace.chart[c].st;
-
-    out_begin("chart");
-    out_int("c", (int64_t)c);
-    out_node(node_number(st->rrdhost));
-    out_text("id", rrdset_id(st));
-    out_text("name", rrdset_name(st));
-    out_text("context", rrdset_context(st));
-    out_text("family", rrdset_family(st));
-    out_text("units", rrdset_units(st));
-    out_int("every", st->update_every);
-    out_int("labels_version", rrdlabels_version(st->rrdlabels));
-    out_labels(st->rrdlabels);
-    out_key("dims");
-    buffer_putc(trace.wb, '[');
-    for(size_t d = 0; d < trace.chart[c].dimensions; d++) {
-        RRDDIM *rd = trace.chart[c].dimension[d].rd;
-        buffer_strcat(trace.wb, d ? ",[" : "[");
-        out_text_value(rrddim_id(rd));
-        buffer_putc(trace.wb, ',');
-        out_text_value(rrddim_name(rd));
-        buffer_putc(trace.wb, ']');
+    struct trace_chart *tc = &trace.chart[c];
+    netdata_health_dimension_t *dimensions = callocz(tc->dimensions ? tc->dimensions : 1, sizeof(*dimensions));
+    for(size_t d = 0; d < tc->dimensions; d++) {
+        dimensions[d].id = health_bytes_of(rrddim_id(tc->dimension[d]));
+        dimensions[d].name = health_bytes_of(rrddim_name(tc->dimension[d]));
     }
-    buffer_putc(trace.wb, ']');
-    out_end();
+    netdata_health_trace_chart(c, tc->node, tc->st, dimensions, tc->dimensions);
+    freez(dimensions);
 }
 
-static const char *name_of_file(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
-void health_trace_file(const char *filename) {
-    snprintfz(trace.alert_file, FILENAME_MAX, "%s", filename);
-
-    struct stat st;
-    FILE *fp = fopen(filename, "r");
-    if(!fp || fstat(fileno(fp), &st) != 0)
-        fatal("HEALTH TRACE: cannot read '%s'", filename);
-    char *text = callocz(1, (size_t)st.st_size + 1);
-    size_t size = fread(text, 1, (size_t)st.st_size, fp);
-    fclose(fp);
-
-    out_begin("file");
-    out_text("name", name_of_file(filename));
-    out_key("text");
-    buffer_putc(trace.wb, '"');
-    for(const char *s = text; ; ) {
-        out_characters(s);
-        s += strlen(s);
-        if(s >= &text[size])
-            break;
-        buffer_strcat(trace.wb, "\\u0000");
-        s++;
-    }
-    buffer_putc(trace.wb, '"');
-    out_end();
-    freez(text);
-}
-
-// a message about an alert file, with the name of the file instead of its path
-void health_trace_problem(const char *text) {
-    CLEAN_CHAR_P *message = strdupz(text);
-    char *path = strstr(message, trace.alert_file);
-    if(path) {
-        const char *name = name_of_file(trace.alert_file);
-        memmove(path, &path[name - trace.alert_file], strlen(&path[name - trace.alert_file]) + 1);
-    }
-
-    out_begin("problem");
-    out_text("text", message);
-    out_end();
-}
-
-static void out_health_bytes(const char *key, netdata_health_bytes_t text) {
-    CLEAN_CHAR_P *copy = strndupz(text.len ? (const char *)text.data : "", text.len);
-    out_text(key, copy);
-}
-
-static void out_hash(const netdata_health_definition_t *d) {
-    nd_uuid_t hash_id;
-    memcpy(hash_id, d->hash, sizeof(hash_id));
-    char hash[UUID_STR_LEN];
-    uuid_unparse_lower(hash_id, hash);
-    out_text("hash", hash);
-}
-
-// a rule as it was read, before the defaults are filled in
-void health_trace_definition(const netdata_health_definition_t *d, size_t line, const char *hashed_text, const char *why) {
-    out_begin(why ? "rejected" : "config");
-    if(line)
-        out_int("line", (int64_t)line);
-
-    if(why) {
-        out_health_bytes("name", d->name);
-        out_text("why", why);
-    }
-    else {
-        out_hash(d);
-        out_text("text", hashed_text);
-        // what the text does not say, or not with all digits
-        out_int("options", (int64_t)d->options);
-        out_double("operand", d->operand);
-        out_double("multiplier", d->delay_multiplier);
-    }
-    out_end();
-}
-
-static void write_settings(bool restart) {
-    BUFFER *silencers = buffer_create(0, NULL);
-    netdata_health_test_silencers(health_write_text, silencers);
-    struct json_object *json = json_tokener_parse(buffer_tostring(silencers));
-
-    const netdata_health_settings_t *settings = netdata_health_settings();
-    out_begin("settings");
-    out_int("run_at_least_every", settings->round_every);
-    out_int("postpone_after_suspend", settings->pause_after_sleep);
-    out_int("repeat_warning", settings->repeat_warning);
-    out_int("repeat_critical", settings->repeat_critical);
-    out_text("enabled_alarms", inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
-    out_text("exec", health_setting(settings->script));
-    out_text("recipient", health_setting(settings->recipient));
-    out_int("use_summary", settings->is_summary_used);
-    if(restart)
-        out_int("restart", 1); // the log has entries of the run before
-    out_key("silencers");
-    buffer_strcat(trace.wb, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN));
-    out_end();
-
-    json_object_put(json);
-    buffer_free(silencers);
-}
-
-static void write_rule(void *context __maybe_unused, const netdata_health_definition_t *d) {
-    out_begin("rule");
-    out_health_bytes("name", d->name);
-    out_text("kind", d->is_template ? "template" : "alarm");
-    out_health_bytes("on", d->on);
-    out_hash(d);
-    out_end();
-}
-
-static void write_rules(void) {
-    out_begin("rules");
-    out_end();
-    netdata_health_test_rules(write_rule, NULL);
-}
-
-static int add_chart_of_context(RRDSET *st, void *data) {
-    BUFFER *numbers = data;
-    buffer_sprintf(numbers, "%s%" PRId64, buffer_strlen(numbers) ? "," : "", chart_number(st));
-    return 1;
-}
-
-// The charts of a context in the order in which an expression sees them: that of joining it.
-static void write_changed_context(size_t c) {
-    RRDSET *st = trace.chart[c].st;
-    for(size_t i = 0; i < c; i++)
-        if(trace.chart[i].st && trace.chart[i].st->context == st->context && trace.chart[i].st->rrdhost == st->rrdhost)
-            return;
-
-    CLEAN_BUFFER *numbers = buffer_create(0, NULL);
-    rrdcontext_foreach_instance_with_rrdset_in_context(st->rrdhost, rrdset_context(st), add_chart_of_context, numbers);
-
-    // with its name: the first chart of a context may move to another one
-    CLEAN_BUFFER *context = buffer_create(0, NULL);
-    buffer_sprintf(context, "%s %s", rrdset_context(st), buffer_tostring(numbers));
-    if(trace.chart[c].context && strcmp(trace.chart[c].context, buffer_tostring(context)) == 0)
-        return;
-
-    freez(trace.chart[c].context);
-    trace.chart[c].context = strdupz(buffer_tostring(context));
-
-    out_begin("context");
-    out_node(node_number(st->rrdhost));
-    out_text("name", rrdset_context(st));
-    out_key("charts");
-    buffer_sprintf(trace.wb, "[%s]", buffer_tostring(numbers));
-    out_end();
-}
-
-// The chart state that the coming pass will see. Nothing else changes it during the pass.
-static void write_changed_data(void) {
-    for(size_t c = 0; c < trace.charts; c++) {
-        struct trace_chart *tc = &trace.chart[c];
-        RRDSET *st = tc->st;
-        if(!st)
-            continue;
-
-        write_changed_context(c);
-
-        time_t collected = st->last_collected_time.tv_sec;
-        time_t first = rrdset_first_entry_s(st), last = rrdset_last_entry_s(st);
-        bool obsolete = rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE);
-
-        bool changed = !tc->written || collected != tc->collected || st->counter_done != tc->collections ||
-                       first != tc->first || last != tc->last || obsolete != tc->obsolete;
-
-        for(size_t d = 0; d < tc->dimensions; d++) {
-            struct trace_dimension *td = &tc->dimension[d];
-            NETDATA_DOUBLE stored = td->rd->collector.last_stored_value;
-            NETDATA_DOUBLE raw = rrddim_last_collected_as_double(td->rd);
-            time_t t = td->rd->collector.last_collected_time.tv_sec;
-
-            if(!same_double(stored, td->stored) || !same_double(raw, td->raw) || t != td->collected)
-                changed = true;
-
-            td->stored = stored;
-            td->raw = raw;
-            td->collected = t;
-        }
-
-        if(!changed)
-            continue;
-
-        tc->written = true;
-        tc->collected = collected;
-        tc->collections = st->counter_done;
-        tc->first = first;
-        tc->last = last;
-        tc->obsolete = obsolete;
-
-        out_begin("data");
-        out_int("c", (int64_t)c);
-        out_int("collected", collected);
-        out_int("collections", st->counter_done);
-        out_int("first", first);
-        out_int("last", last);
-        if(obsolete)
-            out_int("obsolete", 1);
-        out_key("dims");
-        buffer_putc(trace.wb, '[');
-        for(size_t d = 0; d < tc->dimensions; d++) {
-            buffer_strcat(trace.wb, d ? ",[" : "[");
-            out_double_value(tc->dimension[d].stored);
-            buffer_putc(trace.wb, ',');
-            out_double_value(tc->dimension[d].raw);
-            buffer_sprintf(trace.wb, ",%" PRId64 "]", (int64_t)tc->dimension[d].collected);
-        }
-        buffer_putc(trace.wb, ']');
-        out_end();
-    }
-}
-
-void health_trace_pass(time_t now, bool resumed) {
-    out_begin("pass");
-    out_int("now", now);
-    if(resumed)
-        out_int("resumed", 1);
-    out_end();
-}
-
-void health_trace_changed(RRDSET *st, bool labels) {
-    out_begin("changed");
-    out_int("c", chart_number(st));
-    if(labels)
-        out_int("labels", 1);
-    out_end();
-}
-
-void health_trace_lookup(uint32_t alert, int code, const netdata_health_answer_t *answer) {
-    out_begin("lookup");
-    out_int("a", alert_number(alert));
-    if(code != 200)
-        out_int("code", code);
-    if(answer->is_empty)
-        out_int("null", 1);
-    out_double("v", answer->value);
-    out_int("after", answer->after);
-    out_int("before", answer->before);
-    out_end();
-}
-
-// ----------------------------------------------------------------------------
-// what the engine decides
-
-void health_trace_variable(uint32_t alert, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st) {
-    out_begin("var");
-    out_int("a", alert_number(alert));
-    out_text("name", name);
-    if(source) {
-        out_double("v", value);
-        out_text("from", source);
-        out_int("c", chart_number(st));
-    }
-    out_end();
-}
-
-void health_trace_expression(uint32_t alert, const char *part, NETDATA_DOUBLE value, const char *error) {
-    out_begin("eval");
-    out_int("a", alert_number(alert));
-    out_text("x", part);
-    if(error)
-        out_text("error", error);
-    else
-        out_double("v", value);
-    out_end();
-}
-
-static void out_string(const char *key, netdata_health_bytes_t text) {
-    CLEAN_STRING *string = health_string_of(text);
-    out_text(key, string2str(string));
-}
-
-static void out_value(const char *key, NETDATA_DOUBLE value, netdata_health_bytes_t units) {
-    CLEAN_STRING *string = health_string_of(units);
-    char text[101];
-    out_text(key, format_value_and_unit(text, sizeof(text) - 1, value, string2str(string), -1));
-}
-
-void health_trace_entry(const netdata_health_entry_t *entry) {
-    out_begin("entry");
-    out_int("e", entry_number(entry->number));
-    out_int("a", alert_number(entry->alert));
-    out_int("event", entry->event);
-    if(entry->old_status == NETDATA_HEALTH_STATUS_REMOVED) {
-        nd_uuid_t uuid;
-        memcpy(uuid, entry->hash, sizeof(uuid));
-        char hash[UUID_STR_LEN];
-        uuid_unparse_lower(uuid, hash);
-        out_string("name", entry->name);
-        out_string("chart", entry->chart);
-        out_text("hash", hash);
-    }
-    out_int("when", entry->when);
-    out_string("from", netdata_health_status_name(entry->old_status));
-    out_string("to", netdata_health_status_name(entry->status));
-    out_double("old", entry->old_value);
-    out_double("new", entry->value);
-    out_value("old_text", entry->old_value, entry->units);
-    out_value("new_text", entry->value, entry->units);
-    out_int("delay", entry->delay);
-    out_int("delay_until", entry->due);
-    out_int("duration", entry->duration);
-    out_int("raised_for", entry->raised_for);
-    if(entry->replaces)
-        out_int("replaces", entry_number(entry->replaces));
-    out_int("flags", entry->flags);
-    out_end();
-}
-
-static void write_loaded_entry(void *context __maybe_unused, const netdata_health_entry_t *entry) {
-    out_begin("loaded");
-    out_int("e", entry_number(entry->number));
-    out_int("a", alert_number(entry->alert));
-    out_int("event", entry->event);
-    out_string("name", entry->name);
-    out_string("chart", entry->chart);
-    out_int("when", entry->when);
-    out_string("from", netdata_health_status_name(entry->old_status));
-    out_string("to", netdata_health_status_name(entry->status));
-    out_int("delay_until", entry->due);
-    out_int("sent", entry->sent_at);
-    out_int("last_repeat", entry->last_repeat);
-    out_int("flags", entry->flags);
-    out_end();
-}
-
-// the engine begins with the host: the log that it starts with, newest first
-void health_trace_loaded(RRDHOST *host) {
-    size_t node = node_number(host);
-    // after a restart it goes on where its log ends
-    netdata_health_test_set_numbers(host->health_engine, FIRST_ID + first_number(node), NUMBERS_PER_NODE);
-
-    out_begin("begin");
-    out_node(node);
-    out_end();
-    netdata_health_test_log(host->health_engine, write_loaded_entry, NULL);
-}
-
-void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, int32_t status) {
-    out_begin("last_notified");
-    out_int("e", entry_number(entry));
-    if(is_found)
-        out_string("status", netdata_health_status_name(status));
-    else if(has_failed)
-        out_int("failed", 1);
-    out_end();
-}
-
-void health_trace_notification(uint32_t entry, const char *outcome) {
-    out_begin("notify");
-    out_int("e", entry_number(entry));
-    out_text("outcome", outcome);
-    out_end();
-}
-
-static const char *member_text(struct json_object *step, const char *key, const char *fallback);
 static struct json_object *member(struct json_object *step, const char *key);
+static const char *member_text(struct json_object *step, const char *key, const char *fallback);
 static void play_free(struct json_object *step);
 static void play_step(struct json_object *step);
-static void write_saved_entries(void);
 
-void health_trace_message(const netdata_health_message_t *message) {
-    out_begin("message");
-    out_int("e", entry_number(message->entry));
-    out_health_bytes("exec", message->script);
-    out_health_bytes("to", message->recipient);
-    out_health_bytes("summary", message->summary);
-    out_string("info", message->info);
-    out_health_bytes("expression", message->expression);
-    out_health_bytes("error", message->details);
-    out_int("raised_for", message->raised_for);
-    out_int("warning_count", message->warning_count);
-    out_int("critical_count", message->critical_count);
-    out_health_bytes("warnings", message->warnings);
-    out_health_bytes("criticals", message->criticals);
-    out_end();
+double nd_health_play_dimension(size_t chart, size_t dimension, netdata_health_reading_t reading) {
+    return health_read_dimension(trace.chart[chart].dimension[dimension], reading);
+}
 
-    CLEAN_STRING *name = health_string_of(message->name);
-    if(trace.when_told && strcmp(string2str(name), member_text(trace.when_told, "alert", "")) == 0) {
+void nd_health_play_told(netdata_health_bytes_t alert) {
+    CLEAN_CHAR_P *name = strndupz(alert.len ? (const char *)alert.data : "", alert.len);
+    if(trace.when_told && strcmp(name, member_text(trace.when_told, "alert", "")) == 0) {
         struct json_object *told = trace.when_told, *steps = member(told, "steps");
         trace.when_told = NULL;
         for(size_t i = 0; steps && i < json_object_array_length(steps); i++)
@@ -809,187 +146,12 @@ void health_trace_message(const netdata_health_message_t *message) {
         json_object_put(told);
     }
 
-    if(trace.free_when_told && strcmp(string2str(name), member_text(trace.free_when_told, "alert", "")) == 0) {
+    if(trace.free_when_told && strcmp(name, member_text(trace.free_when_told, "alert", "")) == 0) {
         struct json_object *step = trace.free_when_told;
         trace.free_when_told = NULL;
         play_free(step);
         json_object_put(step);
     }
-}
-
-struct wanted_transition {
-    const netdata_health_recorded_t *seen;
-    int64_t number;
-};
-
-static void find_transition(void *context, const netdata_health_entry_t *entry) {
-    struct wanted_transition *wanted = context;
-    if(wanted->number < 0 && entry->global_id == wanted->seen->global_id &&
-       memcmp(entry->transition, wanted->seen->transition, sizeof(entry->transition)) == 0)
-        wanted->number = entry_number(entry->number);
-}
-
-// The entry of the log with the transition that the readers of an alert are told about, -1 for none.
-static int64_t published_transition(RRDHOST *host, const netdata_health_recorded_t *seen) {
-    struct wanted_transition wanted = { .seen = seen, .number = -1 };
-    netdata_health_test_log(host->health_engine, find_transition, &wanted);
-    return wanted.number;
-}
-
-static void write_changed_state(void *data, const netdata_health_whole_alert_t *alert) {
-    struct trace_node *tn = data;
-    size_t node = tn - trace.node;
-    size_t n = alert_number(alert->number) - first_number(node);
-
-    if(n >= tn->alerts) {
-        size_t alerts = MAX(n + 1, tn->alerts * 2);
-        tn->alert = reallocz(tn->alert, alerts * sizeof(*tn->alert));
-        memset(&tn->alert[tn->alerts], 0, (alerts - tn->alerts) * sizeof(*tn->alert));
-        tn->alerts = alerts;
-    }
-
-    const netdata_health_alert_state_t *seen = &alert->state;
-    struct trace_alert *old = &tn->alert[n];
-    struct trace_alert now = {
-        .written = true,
-        .pass = trace.passes,
-        .status = seen->status,
-        .old_status = seen->old_status,
-        .value = seen->value,
-        .old_value = seen->old_value,
-        .change_value = seen->changed_value,
-        .updated = seen->updated,
-        .next = seen->next,
-        .change = seen->changed,
-        .delay_until = seen->delay_until,
-        .last_repeat = seen->last_repeat,
-        .after = seen->after,
-        .before = seen->before,
-        .delay_up = seen->delay_up,
-        .delay_down = seen->delay_down,
-        .delay_last = seen->last_delay,
-        .repeats = seen->repeats,
-        .flags = seen->flags,
-        .transition = old->transition,
-        .transition_at = alert->last.global_id,
-        .summary = health_string_of(alert->summary),
-        .info = health_string_of(alert->info),
-    };
-    // later the log may not have it any more
-    if(!old->written || now.transition_at != old->transition_at)
-        now.transition = published_transition(tn->host, &alert->last);
-
-    bool all = !old->written, begun = false;
-
-#define BEGIN_STATE() do { if(!begun) { begun = true; out_begin("state"); out_int("a", (int64_t)(n + node * NUMBERS_PER_NODE)); } } while(0)
-#define STATE_INT(field) do { if(all || now.field != old->field) { BEGIN_STATE(); out_int(#field, now.field); } } while(0)
-#define STATE_DOUBLE(field) \
-    do { if(all || !same_double(now.field, old->field)) { BEGIN_STATE(); out_double(#field, now.field); } } while(0)
-#define STATE_STATUS(field) \
-    do { if(all || now.field != old->field) { BEGIN_STATE(); out_string(#field, netdata_health_status_name(now.field)); } } while(0)
-#define STATE_STRING(field) \
-    do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, string2str(now.field)); } } while(0)
-
-    STATE_STATUS(status);
-    STATE_STATUS(old_status);
-    STATE_DOUBLE(value);
-    STATE_DOUBLE(old_value);
-    STATE_DOUBLE(change_value);
-    STATE_INT(change);
-    STATE_INT(updated);
-    STATE_INT(next);
-    STATE_INT(after);
-    STATE_INT(before);
-    STATE_INT(delay_until);
-    STATE_INT(delay_up);
-    STATE_INT(delay_down);
-    STATE_INT(delay_last);
-    STATE_INT(last_repeat);
-    STATE_INT(repeats);
-    STATE_INT(flags);
-    STATE_INT(transition);
-    STATE_STRING(summary);
-    STATE_STRING(info);
-
-#undef STATE_STRING
-#undef STATE_STATUS
-#undef STATE_DOUBLE
-#undef STATE_INT
-#undef BEGIN_STATE
-
-    if(begun)
-        out_end();
-
-    string_freez(old->summary);
-    string_freez(old->info);
-    *old = now;
-}
-
-static void write_changed_states_of(size_t node) {
-    struct trace_node *tn = &trace.node[node];
-    if(!tn->host)
-        return;
-
-    netdata_health_test_alerts(tn->host->health_engine, write_changed_state, tn);
-
-    for(size_t n = 0; n < tn->alerts; n++) {
-        if(tn->alert[n].written && tn->alert[n].pass != trace.passes) {
-            tn->alert[n].written = false;
-            out_begin("gone");
-            out_int("a", (int64_t)(n + node * NUMBERS_PER_NODE));
-            out_end();
-        }
-    }
-
-    netdata_health_counts_t counts = netdata_health_test_counts(tn->host->health_engine);
-    if(memcmp(&counts, &tn->counts, sizeof(counts)) != 0) {
-        tn->counts = counts;
-        out_begin("counts");
-        out_node(node);
-        out_int("clear", counts.clear);
-        out_int("warning", counts.warning);
-        out_int("critical", counts.critical);
-        out_int("undefined", counts.undefined);
-        out_int("uninitialized", counts.uninitialized);
-        out_end();
-    }
-}
-
-// the alerts of each chart, as its readers find them
-static void write_changed_lists(void) {
-    CLEAN_BUFFER *names = buffer_create(0, NULL);
-
-    for(size_t c = 0; c < trace.charts; c++) {
-        struct trace_chart *tc = &trace.chart[c];
-        if(!tc->st)
-            continue;
-
-        buffer_flush(names);
-        buffer_strcat(names, tc->st->health ? "linked:" : "");
-        CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(tc->st);
-        health_foreach_alert(alerts, alert) {
-            buffer_strcat(names, " ");
-            health_write_text(names, alert->name);
-        }
-
-        if(strcmp(buffer_tostring(names), tc->alerts ? tc->alerts : "") == 0)
-            continue;
-
-        freez(tc->alerts);
-        tc->alerts = strdupz(buffer_tostring(names));
-        out_begin("alerts");
-        out_int("c", (int64_t)c);
-        out_text("names", tc->alerts);
-        out_end();
-    }
-}
-
-static void write_changed_states(void) {
-    trace.passes++;
-    for(size_t node = 0; node < trace.nodes; node++)
-        write_changed_states_of(node);
-
-    write_changed_lists();
 }
 
 // ----------------------------------------------------------------------------
@@ -1061,10 +223,10 @@ static size_t find_chart(const char *id) {
     scenario_fatal("unknown chart '%s'", id ? id : "");
 }
 
-static struct trace_dimension *find_dimension(struct trace_chart *tc, const char *id) {
+static RRDDIM *find_dimension(struct trace_chart *tc, const char *id) {
     for(size_t d = 0; d < tc->dimensions; d++)
-        if(strcmp(rrddim_id(tc->dimension[d].rd), id) == 0)
-            return &tc->dimension[d];
+        if(strcmp(rrddim_id(tc->dimension[d]), id) == 0)
+            return tc->dimension[d];
 
     scenario_fatal("unknown dimension '%s' of chart '%s'", id, rrdset_id(tc->st));
 }
@@ -1079,12 +241,13 @@ static RRDLABELS *labels_from_json(struct json_object *members) {
 }
 
 static void play_host_labels(struct json_object *step) {
-    RRDHOST *host = trace.node[find_node(member_text(step, "node", NULL))].host;
+    size_t node = find_node(member_text(step, "node", NULL));
+    RRDHOST *host = trace.node[node].host;
     RRDLABELS *labels = labels_from_json(member(step, "labels"));
     rrdlabels_migrate_to_these(host->rrdlabels, labels);
     rrdlabels_destroy(labels);
     netdata_health_host_relabeled(host->health_engine);
-    write_host(host);
+    write_node(node);
 }
 
 // where the node is, as it says when it connects
@@ -1188,19 +351,18 @@ static void play_disconnect(struct json_object *step) {
     else
         health_rust_disconnected(localhost);
 
-    out_begin("disconnected");
+    netdata_health_trace_begin("disconnected");
     if(name)
-        out_text("node", name);
-    out_int("now", now_realtime_sec());
-    out_end();
+        netdata_health_trace_text("node", name);
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_end();
 }
 
 static void forget_chart(struct trace_chart *tc) {
     freez(tc->id);
     freez(tc->dimension);
-    freez(tc->context);
-    freez(tc->alerts);
     *tc = (struct trace_chart){ 0 };
+    netdata_health_trace_chart_gone(tc - trace.chart);
 }
 
 // Nodes and charts that others freed meanwhile, as the metadata thread does it with those that are away for long.
@@ -1211,12 +373,7 @@ static void forget_what_is_gone(void) {
         struct trace_node *tn = &trace.node[node];
         if(node && tn->host && rrdhost_find_by_guid(guid) != tn->host) {
             tn->host = NULL;
-            tn->alerts = 0;
-            freez(tn->alert);
-            tn->alert = NULL;
-            out_begin("gone_node");
-            out_text("node", tn->name);
-            out_end();
+            netdata_health_trace_node_gone(node);
         }
     }
 
@@ -1233,9 +390,9 @@ static void play_metasync(void) {
     if(!trace.has_metasync)
         scenario_fatal("this run has no metadata thread");
 
-    out_begin("metasync");
-    out_int("now", now_realtime_sec());
-    out_end();
+    netdata_health_trace_begin("metasync");
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_end();
     metadata_scan_for_scenario();
     forget_what_is_gone();
 }
@@ -1309,37 +466,6 @@ static void play_database(struct json_object *step) {
     run_sql(strcmp(refuses, "writes") == 0 ? "PRAGMA query_only = 1" : "PRAGMA query_only = 0");
 }
 
-static void write_entry_in_memory(void *context __maybe_unused, const netdata_health_entry_t *entry) {
-    out_begin("in_memory");
-    out_int("e", entry_number(entry->number));
-    out_int("a", alert_number(entry->alert));
-    out_string("status", netdata_health_status_name(entry->status));
-    out_int("when", entry->when);
-    if(entry->replaced_by)
-        out_int("replaced_by", entry_number(entry->replaced_by));
-    out_int("flags", entry->flags);
-    out_end();
-}
-
-// the entries that are in memory, newest first, and the rows of the tables
-static void play_log(void) {
-    out_begin("log");
-    out_int("now", now_realtime_sec());
-    out_end();
-
-    for(size_t node = 0; node < trace.nodes; node++) {
-        RRDHOST *host = trace.node[node].host;
-        if(!host)
-            continue;
-
-        netdata_health_test_log(host->health_engine, write_entry_in_memory, NULL);
-    }
-
-    write_saved_entries();
-    out_begin("log_ends");
-    out_end();
-}
-
 static void play_chart(struct json_object *step) {
     char type[RRD_ID_LENGTH_MAX + 1];
     strncpyz(type, member_text(step, "id", ""), sizeof(type) - 1);
@@ -1366,10 +492,10 @@ static void play_chart(struct json_object *step) {
         struct json_object *dims = member(step, "dims");
         size_t used = dims ? json_object_array_length(dims) : 0;
         trace.chart[c].dimensions = used;
-        trace.chart[c].dimension = callocz(used ? used : 1, sizeof(struct trace_dimension));
+        trace.chart[c].dimension = callocz(used ? used : 1, sizeof(*trace.chart[c].dimension));
         for(size_t d = 0; d < used; d++) {
             struct json_object *dim = json_object_array_get_idx(dims, d);
-            trace.chart[c].dimension[d].rd = rrddim_add(
+            trace.chart[c].dimension[d] = rrddim_add(
                 st, member_text(dim, "id", ""), member_text(dim, "name", NULL),
                 (collected_number)member_int(dim, "mul", 1), (collected_number)member_int(dim, "div", 1),
                 rrd_algorithm_id(member_text(dim, "algo", "absolute")));
@@ -1398,10 +524,10 @@ static void play_free(struct json_object *step) {
     dictionary_garbage_collect(host->rrdset_root_index);
     forget_chart(tc);
 
-    out_begin("freed");
-    out_int("c", (int64_t)c);
-    out_int("now", now_realtime_sec());
-    out_end();
+    netdata_health_trace_begin("freed");
+    netdata_health_trace_integer("c", (int64_t)c);
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_end();
 }
 
 // Somebody uses a chart, as a query does: when it is deleted now, it stays in memory until the step let_go.
@@ -1435,20 +561,20 @@ static void play_switch(struct json_object *step) {
     int code = dyncfg_health_cb("health-trace", id, on ? DYNCFG_CMD_ENABLE : DYNCFG_CMD_DISABLE, NULL, NULL,
                                 NULL, NULL, result, HTTP_ACCESS_ALL, "health-trace", NULL);
 
-    out_begin("switched");
-    out_text("alert", name);
+    netdata_health_trace_begin("switched");
+    netdata_health_trace_text("alert", name);
     // refused for an alert that does not exist, or has no rule to switch on
     if(DYNCFG_RESP_SUCCESS(code))
-        out_int("on", on);
-    out_int("now", now_realtime_sec());
-    out_end();
+        netdata_health_trace_integer("on", on);
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_end();
 }
 
 static void play_variable(struct json_object *step) {
     const char *name = member_text(step, "name", ""), *chart = member_text(step, "chart", NULL);
     NETDATA_DOUBLE value = json_object_get_double(member(step, "value"));
 
-    out_begin("setvar");
+    netdata_health_trace_begin("setvar");
 
     if(chart) {
         size_t c = find_chart(chart);
@@ -1456,7 +582,7 @@ static void play_variable(struct json_object *step) {
         const RRDVAR_ACQUIRED *rva = rrdvar_chart_variable_add_and_acquire(st, name);
         rrdvar_chart_variable_set(st, rva, value);
         rrdvar_chart_variable_release(st, rva);
-        out_int("c", (int64_t)c);
+        netdata_health_trace_integer("c", (int64_t)c);
     }
     else {
         size_t node = find_node(member_text(step, "node", NULL));
@@ -1464,12 +590,13 @@ static void play_variable(struct json_object *step) {
         const RRDVAR_ACQUIRED *rva = rrdvar_host_variable_add_and_acquire(host, name);
         rrdvar_host_variable_set(host, rva, value);
         rrdvar_host_variable_release(host, rva);
-        out_node(node);
+        if(node)
+            netdata_health_trace_text("node", rrdhost_hostname(host));
     }
 
-    out_text("name", name);
-    out_double("v", value);
-    out_end();
+    netdata_health_trace_text("name", name);
+    netdata_health_trace_real("v", value);
+    netdata_health_trace_end();
 }
 
 // what users have to know to silence alerts
@@ -1496,9 +623,9 @@ static void play_silence(struct json_object *step) {
     freez(w);
     freez(url);
 
-    out_begin("silence");
-    out_text("query", query);
-    out_end();
+    netdata_health_trace_begin("silence");
+    netdata_health_trace_text("query", query);
+    netdata_health_trace_end();
 }
 
 // ----------------------------------------------------------------------------
@@ -1532,19 +659,18 @@ int health_trace_to_cloud(const char *name, char *message, size_t size) {
 
     int error = error_of_message();
 
-    out_begin(error ? "cloud_refused" : "cloud");
-    out_int("now", now_realtime_sec());
-    out_text("name", name);
+    netdata_health_trace_begin(error ? "cloud_refused" : "cloud");
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_text("name", name);
     if(error)
-        out_int("error", error);
+        netdata_health_trace_integer("error", error);
     else {
-        out_key("hex");
-        buffer_putc(trace.wb, '"');
+        CLEAN_BUFFER *hex = buffer_create(2 * size, NULL);
         for(size_t i = 0; i < size; i++)
-            buffer_sprintf(trace.wb, "%02x", (unsigned char)message[i]);
-        buffer_putc(trace.wb, '"');
+            buffer_sprintf(hex, "%02x", (unsigned char)message[i]);
+        netdata_health_trace_text("hex", buffer_tostring(hex));
     }
-    out_end();
+    netdata_health_trace_end();
     freez(message);
 
     if(!error && trace.at_message.what && trace.at_message.after > 0 && --trace.at_message.after == 0) {
@@ -1557,7 +683,7 @@ int health_trace_to_cloud(const char *name, char *message, size_t size) {
         }
     }
     // the other threads go on while a message is on its way
-    health_trace_pause();
+    nd_health_play_pause();
     return error;
 }
 
@@ -1636,9 +762,9 @@ static void play_message(struct json_object *step) {
 // what `netdatacli aclk-state json` says
 static void write_state(void) {
     CLEAN_CHAR_P *state = aclk_state_json();
-    out_begin("cloud_state");
-    out_text("answer", state);
-    out_end();
+    netdata_health_trace_begin("cloud_state");
+    netdata_health_trace_text("answer", state);
+    netdata_health_trace_end();
 }
 
 struct asked_message {
@@ -1658,9 +784,9 @@ bool health_trace_ask_later(const char *name, netdata_health_bytes_t message) {
     later->before = trace.asked_later;
     trace.asked_later = later;
 
-    out_begin("cloud_later");
-    out_text("name", name);
-    out_end();
+    netdata_health_trace_begin("cloud_later");
+    netdata_health_trace_text("name", name);
+    netdata_health_trace_end();
     return true;
 }
 
@@ -1693,7 +819,7 @@ static void play_busy(bool is_busy) {
     }
 }
 
-void health_trace_pause(void) {
+void nd_health_play_pause(void) {
     if(__atomic_load_n(&trace.has_threads, __ATOMIC_ACQUIRE))
         sleep_usec(USEC_PER_MS / 2);
 }
@@ -1718,10 +844,10 @@ static void write_late(void) {
         sleep_usec(10 * USEC_PER_MS);
         count = count_late();
     }
-    out_begin("cloud_late");
-    out_int("now", now_realtime_sec());
-    out_int("events", count);
-    out_end();
+    netdata_health_trace_begin("cloud_late");
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_integer("events", count);
+    netdata_health_trace_end();
 }
 
 static void push_again_and_again(void *data __maybe_unused) {
@@ -1812,11 +938,11 @@ static void play_cloud(struct json_object *step) {
             uuid_copy(host->node_id.uuid, node);
         else if(strcmp(what, "know") == 0) {
             create_aclk_config(host, &host->host_id.uuid, &node);
-            out_begin("cloud_node");
-            out_text("node", rrdhost_hostname(host));
-            out_text("guid", host->machine_guid);
-            out_text("id", node_id);
-            out_end();
+            netdata_health_trace_begin("cloud_node");
+            netdata_health_trace_text("node", rrdhost_hostname(host));
+            netdata_health_trace_text("guid", host->machine_guid);
+            netdata_health_trace_text("id", node_id);
+            netdata_health_trace_end();
         }
         else if(strcmp(what, "stream") == 0) {
             put_number(message, 5, asked);
@@ -1833,11 +959,11 @@ static void play_cloud(struct json_object *step) {
             take_from_cloud("SendAlarmSnapshot", message);
         }
         else if(strcmp(what, "version") == 0) {
-            out_begin("cloud_version");
-            out_int("now", now_realtime_sec());
-            out_text("id", node_id);
-            out_int("version", (int64_t)own);
-            out_end();
+            netdata_health_trace_begin("cloud_version");
+            netdata_health_trace_integer("now", now_realtime_sec());
+            netdata_health_trace_text("id", node_id);
+            netdata_health_trace_integer("version", (int64_t)own);
+            netdata_health_trace_end();
         }
     }
 }
@@ -1936,24 +1062,24 @@ static void play_get(struct json_object *step) {
     normal_clock(step, begin_ut);
     netdata_bearer_protection_set_enabled(was_protected);
 
-    out_begin("get");
-    out_int("now", now_realtime_sec());
-    out_text("path", member_text(step, "path", ""));
-    out_text("query", member_text(step, "query", ""));
-    out_int("code", code);
-    out_text("type", content_type_id2string(w->response.data->content_type));
+    netdata_health_trace_begin("get");
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_text("path", member_text(step, "path", ""));
+    netdata_health_trace_text("query", member_text(step, "query", ""));
+    netdata_health_trace_integer("code", code);
+    netdata_health_trace_text("type", content_type_id2string(w->response.data->content_type));
     if(w->response.data->expires) // else the web server decides
-        out_int("expires_in", w->response.data->expires - now_realtime_sec());
+        netdata_health_trace_integer("expires_in", w->response.data->expires - now_realtime_sec());
     if(w->response.data->options & WB_CONTENT_NO_CACHEABLE)
-        out_int("no_cache", 1);
+        netdata_health_trace_integer("no_cache", 1);
     if(buffer_strlen(w->response.header))
-        out_text("header", buffer_tostring(w->response.header));
-    out_text("answer", buffer_tostring(w->response.data));
+        netdata_health_trace_text("header", buffer_tostring(w->response.header));
+    netdata_health_trace_text("answer", buffer_tostring(w->response.data));
     if(client.gone) {
-        out_int("looks", client.looks);
-        out_int("held", client.held);
+        netdata_health_trace_integer("looks", client.looks);
+        netdata_health_trace_integer("held", client.held);
     }
-    out_end();
+    netdata_health_trace_end();
     web_client_free(w);
 }
 
@@ -1965,15 +1091,15 @@ static void play_tool(struct json_object *step) {
     MCP_RETURN_CODE code = mcp_tools_route(client, "call", step, 0);
     normal_clock(step, begin_ut);
 
-    out_begin("tool");
-    out_int("now", now_realtime_sec());
-    out_text("name", member_text(step, "name", ""));
+    netdata_health_trace_begin("tool");
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_text("name", member_text(step, "name", ""));
     struct json_object *arguments = member(step, "arguments");
-    out_text("arguments", arguments ? json_object_to_json_string_ext(arguments, JSON_C_TO_STRING_PLAIN) : "");
-    out_int("code", code);
-    out_text("error", buffer_tostring(client->error));
-    out_text("answer", client->result ? buffer_tostring(client->result) : "");
-    out_end();
+    netdata_health_trace_text("arguments", arguments ? json_object_to_json_string_ext(arguments, JSON_C_TO_STRING_PLAIN) : "");
+    netdata_health_trace_integer("code", code);
+    netdata_health_trace_text("error", buffer_tostring(client->error));
+    netdata_health_trace_text("answer", client->result ? buffer_tostring(client->result) : "");
+    netdata_health_trace_end();
     mcp_free_client(client);
 }
 
@@ -2021,10 +1147,10 @@ static void play_memory(void) {
     size_t users = 0;
     string_statistics(NULL, NULL, NULL, NULL, &users, NULL, NULL, NULL, NULL);
 
-    out_begin("memory");
-    out_int("bytes", (int64_t)(resident * (unsigned long long)sysconf(_SC_PAGESIZE)));
-    out_int("users_of_texts", (int64_t)users);
-    out_end();
+    netdata_health_trace_begin("memory");
+    netdata_health_trace_integer("bytes", (int64_t)(resident * (unsigned long long)sysconf(_SC_PAGESIZE)));
+    netdata_health_trace_integer("users_of_texts", (int64_t)users);
+    netdata_health_trace_end();
 }
 
 // changes a file, or without a text deletes it; the engine sees that of an alert file at the next reload
@@ -2045,44 +1171,24 @@ static void play_file(struct json_object *step) {
         scenario_fatal("cannot write '%s'", filename);
 }
 
-static void write_played(void *context __maybe_unused, const netdata_health_played_t *played) {
-    if(!played->is_expression) {
-        out_int("at", (int64_t)played->stopped_at);
-        return;
-    }
-
-    out_health_bytes("source", played->source);
-    out_health_bytes("printed", played->printed);
-    if(played->has_value)
-        out_double("v", played->value);
-    out_health_bytes("log", played->log);
+static void write_json(const char *key, struct json_object *json) {
+    if(json)
+        netdata_health_trace_json(key, health_bytes_of(json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN)));
 }
 
 // parses, prints and evaluates an expression that belongs to no alert
 static void play_expression(struct json_object *step) {
-    struct json_object *constants = member(step, "constants"), *values = member(step, "values");
-
-    out_begin("expression");
-    out_text("text", member_text(step, "text", ""));
-    if(constants) {
-        out_key("constants");
-        buffer_strcat(trace.wb, json_object_to_json_string_ext(constants, JSON_C_TO_STRING_PLAIN));
-    }
-    if(values) {
-        out_key("values");
-        buffer_strcat(trace.wb, json_object_to_json_string_ext(values, JSON_C_TO_STRING_PLAIN));
-    }
-
-    const char *text = json_object_to_json_string_ext(step, JSON_C_TO_STRING_PLAIN);
-    netdata_health_test_expression((netdata_health_bytes_t){ .data = (const uint8_t *)text, .len = strlen(text) },
-                                   write_played, NULL);
-    out_end();
+    netdata_health_trace_begin("expression");
+    netdata_health_trace_text("text", member_text(step, "text", ""));
+    write_json("constants", member(step, "constants"));
+    write_json("values", member(step, "values"));
+    netdata_health_trace_expression(health_bytes_of(json_object_to_json_string_ext(step, JSON_C_TO_STRING_PLAIN)));
+    netdata_health_trace_end();
 }
 
 #ifdef ENABLE_PROMQL
 static bool write_promql_answer(void *context __maybe_unused, netdata_promql_bytes_t text, const nd_agent_poll_t *poll __maybe_unused) {
-    out_key("answer");
-    buffer_memcat(trace.wb, text.data, text.len);
+    netdata_health_trace_json("answer", (netdata_health_bytes_t){ .data = text.data, .len = text.len });
     return true;
 }
 
@@ -2106,11 +1212,11 @@ static void ask_promql(void) {
             .tiers = nd_profile.storage_tiers, .timeout_us = UINT64_MAX, .stop = &stop,
         };
         const netdata_promql_response_t response = {.write = write_promql_answer};
-        out_begin("promql");
-        out_int("now", now);
-        out_int("query", (int64_t)i);
+        netdata_health_trace_begin("promql");
+        netdata_health_trace_integer("now", now);
+        netdata_health_trace_integer("query", (int64_t)i);
         netdata_promql_respond(&request, &response);
-        out_end();
+        netdata_health_trace_end();
     }
 }
 #endif
@@ -2138,7 +1244,6 @@ static bool copy_database(bool save) {
 static void crash(void) {
     if(trace.save)
         copy_database(true);
-    fclose(trace.trace);
     _exit(0);
 }
 
@@ -2166,10 +1271,10 @@ static void play_stop(struct json_object *step) {
 static void play_reload_alerts(void) {
     CLEAN_BUFFER *problems = buffer_create(0, NULL);
     alert_rules_load(problems);
-    out_begin("reload_alerts");
-    out_int("now", now_realtime_sec());
-    out_text("problems", buffer_tostring(problems));
-    out_end();
+    netdata_health_trace_begin("reload_alerts");
+    netdata_health_trace_integer("now", now_realtime_sec());
+    netdata_health_trace_text("problems", buffer_tostring(problems));
+    netdata_health_trace_end();
 }
 #endif
 
@@ -2248,7 +1353,7 @@ static void play_step(struct json_object *step) {
         play_database(step);
 
     else if(strcmp(what, "log") == 0)
-        play_log();
+        netdata_health_trace_log();
 
     // other work of the Agent makes health wait
     else if(strcmp(what, "busy") == 0) {
@@ -2279,11 +1384,11 @@ static void play_step(struct json_object *step) {
         promql_operations_shutdown();
 #endif
     else if(strcmp(what, "reload") == 0) {
-        out_begin("reload");
-        out_int("now", now_realtime_sec());
-        out_end();
+        netdata_health_trace_begin("reload");
+        netdata_health_trace_integer("now", now_realtime_sec());
+        netdata_health_trace_end();
         health_plugin_reload();
-        write_rules();
+        netdata_health_trace_rules();
     }
     else if(strcmp(what, "suspend") == 0) {
         int64_t seconds = member_int(step, "seconds", 0);
@@ -2339,7 +1444,7 @@ static void collect(struct trace_chart *tc, struct json_object *values, time_t n
         }
 
         if(value) {
-            rrddim_set_by_pointer(tc->st, find_dimension(tc, id)->rd, (collected_number)json_object_get_int64(value));
+            rrddim_set_by_pointer(tc->st, find_dimension(tc, id), (collected_number)json_object_get_int64(value));
             any = true;
         }
     }
@@ -2401,11 +1506,11 @@ static void save_waiting(void) {
 }
 
 bool health_trace_wait(time_t next_run) {
-    write_changed_states();
+    netdata_health_trace_states();
 
-    out_begin("sleep");
-    out_int("until", next_run);
-    out_end();
+    netdata_health_trace_begin("sleep");
+    netdata_health_trace_integer("until", next_run);
+    netdata_health_trace_end();
 
     while((time_t)(trace.realtime_ut / USEC_PER_SEC) < next_run) {
         if(trace.run && !exit_initiated_get()) {
@@ -2415,7 +1520,7 @@ bool health_trace_wait(time_t next_run) {
 
         struct json_object *step = exit_initiated_get() ? NULL : read_step();
         if(!step) {
-            write_changed_data();
+            netdata_health_trace_data();
             return false;
         }
 
@@ -2424,7 +1529,7 @@ bool health_trace_wait(time_t next_run) {
         json_object_put(step);
     }
 
-    write_changed_data();
+    netdata_health_trace_data();
     return true;
 }
 
@@ -2439,13 +1544,6 @@ bool health_trace_open(const char *directory) {
     trace.scenario = fopen(filename, "r");
     if(!trace.scenario) {
         fprintf(stderr, "cannot read %s\n", filename);
-        return false;
-    }
-
-    snprintfz(filename, FILENAME_MAX, "%s/trace.jsonl", directory);
-    trace.trace = fopen(filename, "w");
-    if(!trace.trace) {
-        fprintf(stderr, "cannot write %s\n", filename);
         return false;
     }
 
@@ -2466,34 +1564,6 @@ bool health_trace_open(const char *directory) {
 // SQLite reads the clock of the system
 static void sql_unixepoch(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv __maybe_unused) {
     sqlite3_result_int64(context, now_realtime_sec());
-}
-
-// what the run leaves for the next start: the log as it is in the database
-static void write_saved_entries(void) {
-    sqlite3_stmt *res = NULL;
-    if(sqlite3_prepare_v2(db_meta,
-                          "SELECT unique_id, alarm_id, new_status, when_key, updated_by_id, flags, exec_run_timestamp, "
-                          "exec_code, delay_up_to_timestamp, last_repeat FROM health_log_detail WHERE health_log_id NOT IN "
-                          "(SELECT health_log_id FROM health_log WHERE kind IS 1) ORDER BY unique_id, rowid",
-                          -1, &res, NULL) != SQLITE_OK)
-        fatal("HEALTH TRACE: cannot read the log: %s", sqlite3_errmsg(db_meta));
-
-    while(sqlite3_step(res) == SQLITE_ROW) {
-        out_begin("saved");
-        out_int("e", entry_number((uint32_t)sqlite3_column_int64(res, 0)));
-        out_int("a", alert_number((uint32_t)sqlite3_column_int64(res, 1)));
-        out_string("status", netdata_health_status_name(sqlite3_column_int(res, 2)));
-        out_int("when", sqlite3_column_int64(res, 3));
-        if(sqlite3_column_int64(res, 4))
-            out_int("replaced_by", entry_number((uint32_t)sqlite3_column_int64(res, 4)));
-        out_int("flags", sqlite3_column_int64(res, 5));
-        out_int("sent", sqlite3_column_int64(res, 6));
-        out_int("exit_code", sqlite3_column_int64(res, 7));
-        out_int("delay_until", sqlite3_column_int64(res, 8));
-        out_int("last_repeat", sqlite3_column_int64(res, 9));
-        out_end();
-    }
-    sqlite3_finalize(res);
 }
 
 // The end of the Agent: the alerts go, and that is no event. An entry that something still holds would never leave memory.
@@ -2542,8 +1612,11 @@ int health_trace_run(void) {
     // until then the API refuses some questions
     netdata_ready_store(true);
 
-    trace.wb = buffer_create(0, NULL);
-    netdata_mutex_init(&trace.writing);
+    if(!netdata_health_trace_open(health_bytes_of(trace.directory), member_int(trace.start, "same_numbers", 0))) {
+        fprintf(stderr, "cannot write %s/trace.jsonl\n", trace.directory);
+        return 1;
+    }
+
     aclk_init_rx_msg_handlers();
     trace.node[trace.nodes++].host = localhost;
     health_trace_enabled = true;
@@ -2556,7 +1629,6 @@ int health_trace_run(void) {
     trace.decides_scans = metasync && strcmp(metasync, "steps") == 0;
     bool restart = member_int(trace.start, "restart", 0);
     bool pause __maybe_unused = member_int(trace.start, "pause", 0);
-    trace.has_same_numbers = member_int(trace.start, "same_numbers", 0);
     json_object_put(trace.start);
 
     if(is_file) {
@@ -2590,8 +1662,8 @@ int health_trace_run(void) {
     save_waiting();
     // for the tests; not in the trace, which is the same as that of the C engine
     fprintf(stderr, "alert engine: rust\n");
-    write_settings(restart);
-    write_rules();
+    netdata_health_trace_settings(restart);
+    netdata_health_trace_rules();
 #ifdef ENABLE_PROMQL
     alert_rules_load(NULL);
     if(pause)
@@ -2607,20 +1679,13 @@ int health_trace_run(void) {
     if(trace.has_metasync)
         metadata_sync_shutdown();
 
-    write_saved_entries();
+    netdata_health_trace_saved();
     play_exit();
     health_trace_enabled = false;
     if(trace.save && !copy_database(true))
         return 1;
 
-    // without this, a trace that was cut off looks like a shorter one
-    out_begin("end");
-    out_end();
-    if(fclose(trace.trace) != 0) {
-        fprintf(stderr, "cannot write %s/trace.jsonl\n", trace.directory);
-        return 1;
-    }
-
+    netdata_health_trace_close();
     fclose(trace.scenario);
     dyncfg_shutdown();
     unittest_running = true;

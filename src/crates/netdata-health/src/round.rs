@@ -11,6 +11,8 @@ use crate::life::{self, Changes};
 use crate::messages;
 use crate::node::name_of;
 use crate::others;
+#[cfg(feature = "agent-tests")]
+use crate::trace;
 use crate::{settings, silencers};
 
 /// The health thread runs this until the Agent ends.
@@ -42,10 +44,7 @@ pub(crate) fn run() {
             unsafe { c::nd_health_after_sleep() };
         }
         #[cfg(feature = "agent-tests")]
-        // SAFETY: the same.
-        unsafe {
-            c::nd_health_trace_pass(now, round.has_slept);
-        }
+        trace::pass(now, round.has_slept);
         if !is_silence_logged && silencers::are_all_disabled() {
             is_silence_logged = true;
             let text = b"Skipping health checks, because all alarms are disabled via API command.";
@@ -244,7 +243,7 @@ unsafe fn begin(host: *mut c::RRDHOST, of: &Host) {
     unsafe {
         of.load_log(host, of.life.take_settings());
         #[cfg(feature = "agent-tests")]
-        c::nd_health_trace_loaded(host);
+        trace::begin(host, of);
         of.life.begin();
         if may_run() && of.life.is_on() {
             make_anew(host, of, may_run);
@@ -269,7 +268,7 @@ unsafe fn take_changes(host: *mut c::RRDHOST, of: &Host) {
             }
             busy(Job::NewCharts);
             #[cfg(feature = "agent-tests")]
-            c::nd_health_trace_changed(chart, is_relabeled);
+            trace::changed(chart, is_relabeled);
             if is_relabeled {
                 of.detach_chart(host, chart);
             }

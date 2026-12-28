@@ -2,7 +2,7 @@
 //! A host of the Agent as the engine sees it, and the place where its messages go.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::Arc;
 
@@ -24,7 +24,10 @@ use crate::entry::{self, Config, Host, Pinned};
 use crate::interface as c;
 use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
+use crate::page::OK;
 use crate::shown::{self, Alerts, Picture};
+#[cfg(feature = "agent-tests")]
+use crate::trace;
 use crate::{round, told};
 
 /// The name of a host. Safety: it is valid, or null for the Agent itself.
@@ -43,6 +46,14 @@ pub(crate) unsafe fn texts_of(chart: *mut c::RRDSET) -> Chart {
     // SAFETY: the caller promises it, and the visitor gets what it expects.
     unsafe { c::nd_health_chart_texts(chart, copy_chart_texts, context) };
     texts
+}
+
+/// Safety: the same.
+pub(crate) unsafe fn units_of(chart: *mut c::RRDSET) -> Vec<u8> {
+    let mut units: Vec<u8> = Vec::new();
+    // SAFETY: the caller promises it, and the visitor gets what it expects.
+    unsafe { c::nd_health_chart_units(chart, copy_text, (&raw mut units).cast()) };
+    units
 }
 
 /// The engine knows a chart by its address.
@@ -200,8 +211,7 @@ impl<'a> Agent<'a> {
             round::busy(c::Job::Entry);
         }
         #[cfg(feature = "agent-tests")]
-        // SAFETY: the entry is valid for the call.
-        c::Entry::with(entry, |entry| unsafe { c::nd_health_trace_entry(entry) });
+        trace::entry(entry);
 
         let (event, state) = (&entry.event, entry.now());
         // a child that connects again can change it meanwhile
@@ -393,7 +403,7 @@ impl Node for Agent<'_> {
 
     fn query(&mut self, alert: &Arc<Picture>, chart: ChartId) -> Answer {
         let mut answer = c::Answer {
-            has_failed: false,
+            status: i32::from(OK),
             is_empty: false,
             value: f64::NAN,
             after: 0,
@@ -401,9 +411,11 @@ impl Node for Agent<'_> {
         };
         let (lookup, chart) = (alert.config.lookup(), chart_of(chart));
         // SAFETY: the texts and the chart are valid, and there are queries only in a pass, which has the scratch.
-        unsafe { c::nd_health_query(alert.number, &lookup, chart, self.scratch, &mut answer) };
+        unsafe { c::nd_health_query(&lookup, chart, self.scratch, &mut answer) };
+        #[cfg(feature = "agent-tests")]
+        trace::lookup(alert.number, &answer);
         Answer {
-            value: (!answer.has_failed).then_some(answer.value),
+            value: (answer.status == i32::from(OK)).then_some(answer.value),
             empty: answer.is_empty,
             after: answer.after,
             before: answer.before,
@@ -422,14 +434,9 @@ impl Node for Agent<'_> {
         if is_new {
             self.log.take_number();
         }
-        let own_units = config.rule.definition.units.is_empty().then(|| {
-            let mut units = Vec::new();
-            // SAFETY: the chart is valid, and the visitor gets what it expects.
-            unsafe {
-                c::nd_health_chart_units(chart_of(chart), copy_text, (&raw mut units).cast())
-            };
-            units.into()
-        });
+        let has_no_units = config.rule.definition.units.is_empty();
+        // SAFETY: the chart is valid.
+        let own_units = has_no_units.then(|| unsafe { units_of(chart_of(chart)) }.into());
         let shown = shown_chart(chart_of(chart), &id);
         let place = self.alerts.next_place();
         Some(Made {
@@ -500,21 +507,7 @@ impl Node for Agent<'_> {
 
     #[cfg(feature = "agent-tests")]
     fn resolved(&mut self, alert: &Arc<Picture>, name: &[u8], value: Option<Resolved>) {
-        let name = terminated(name);
-        let source = value.map(|resolved| terminated(resolved.source.as_bytes()));
-        let source = source.as_ref().map_or(ptr::null(), Vec::as_ptr);
-        let number = value.map_or(f64::NAN, |resolved| resolved.value);
-        let chart = value.map_or(ptr::null_mut(), |resolved| chart_of(resolved.chart));
-        // SAFETY: the texts are valid, and so is the chart: in a test nobody deletes it meanwhile.
-        unsafe {
-            c::nd_health_trace_variable(
-                alert.number,
-                name.as_ptr().cast(),
-                number,
-                source.cast(),
-                chart,
-            );
-        }
+        trace::variable(alert.number, name, value);
     }
 
     #[cfg(feature = "agent-tests")]
@@ -525,16 +518,7 @@ impl Node for Agent<'_> {
         result: Result<f64, expression::Error>,
         log: &[u8],
     ) {
-        let part = match part {
-            Part::Calculation => c"calc",
-            Part::Warning => c"warn",
-            Part::Critical => c"crit",
-        };
-        let log = terminated(log);
-        let error = result.map_or(log.as_ptr().cast(), |_| ptr::null());
-        let value = result.unwrap_or(f64::NAN);
-        // SAFETY: the texts are valid.
-        unsafe { c::nd_health_trace_expression(alert.number, part.as_ptr(), value, error) }
+        trace::expression(alert.number, part, result.ok(), log);
     }
 }
 
@@ -565,17 +549,23 @@ impl c::AlertState {
 /// What others see of a chart: made with its first alert. Only who has the lock of the engine calls it.
 fn shown_chart(chart: *mut c::RRDSET, id: &[u8]) -> Arc<shown::Chart> {
     // SAFETY: the chart is valid.
-    let known: *const shown::Chart = unsafe { c::nd_health_shown_chart(chart) }.cast();
-    if known.is_null() {
+    unsafe { shown_chart_of(chart) }.unwrap_or_else(|| {
         let new = Arc::new(shown::Chart::new(id, chart));
         // SAFETY: the chart is valid, and gets a count of its own, which `Host::forget_chart` takes back.
         unsafe { c::nd_health_set_shown_chart(chart, Arc::into_raw(new.clone()).cast()) };
-        return new;
-    }
-    // SAFETY: the chart owns a count as long as it exists.
+        new
+    })
+}
+
+/// `None` if the chart never had an alert. Safety: it is valid.
+pub(crate) unsafe fn shown_chart_of(chart: *mut c::RRDSET) -> Option<Arc<shown::Chart>> {
+    // SAFETY: the caller promises it, and the chart owns a count as long as it exists.
     unsafe {
-        Arc::increment_strong_count(known);
-        Arc::from_raw(known)
+        let known: *const shown::Chart = c::nd_health_shown_chart(chart).cast();
+        (!known.is_null()).then(|| {
+            Arc::increment_strong_count(known);
+            Arc::from_raw(known)
+        })
     }
 }
 
@@ -584,56 +574,6 @@ pub(crate) fn who<'a>(rule: &'a Shared, chart: &'a [u8]) -> Who<'a> {
         name: &rule.source.definition.rule.name,
         chart,
         hash: rule.source.hash,
-    }
-}
-
-#[cfg(feature = "agent-tests")]
-impl c::Entry {
-    pub(crate) fn with<T>(entry: &Entry, call: impl FnOnce(&Self) -> T) -> T {
-        let state = entry.now();
-        call(&Self::of(&entry.event, &state))
-    }
-
-    /// Valid as long as the arguments.
-    fn of(event: &log::Event, state: &State) -> Self {
-        let texts = state.texts.as_deref();
-        let text = |get: for<'a> fn(&'a Texts) -> &'a [u8]| c::Bytes::of(texts.map_or(&[], get));
-        Self {
-            number: event.number,
-            alert: event.alert,
-            event: event.event,
-            global_id: event.global_id,
-            transition: event.transition,
-            hash: event.hash,
-            name: c::Bytes::of(&event.name),
-            chart: c::Bytes::of(&event.chart),
-            when: event.when,
-            old_status: event.old_status as i32,
-            status: event.status as i32,
-            old_value: event.old_value,
-            value: event.value,
-            duration: event.duration,
-            raised_for: event.raised_for,
-            delay: event.delay,
-            due: event.due,
-            replaces: event.replaces,
-            replaced_by: state.updated_by,
-            last_repeat: event.last_repeat,
-            flags: state.flags,
-            sent_at: state.sent_at,
-            exit_code: state.exit_code,
-            chart_name: text(|texts| &texts.chart_name),
-            context: text(|texts| &texts.context),
-            units: text(|texts| &texts.units),
-            summary: text(|texts| &texts.summary),
-            info: text(|texts| &texts.info),
-            class: text(|texts| &texts.rule.definition.class),
-            component: text(|texts| &texts.rule.definition.component),
-            r#type: text(|texts| &texts.rule.definition.kind),
-            exec: text(|texts| &texts.rule.definition.exec),
-            recipient: text(|texts| &texts.rule.definition.recipient),
-            source: text(|texts| &texts.rule.place),
-        }
     }
 }
 
@@ -685,14 +625,7 @@ impl Outbox for Letters<'_> {
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
         let status = self.agent.log.last_sent(self.agent.kept.get(&entry)?);
         #[cfg(feature = "agent-tests")]
-        {
-            let found = status.unwrap_or_default();
-            let number = found.map_or(0, |status| status as i32);
-            // SAFETY: it has no conditions.
-            unsafe {
-                c::nd_health_trace_last_sent(entry, status.is_err(), found.is_some(), number)
-            };
-        }
+        trace::last_sent(entry, status);
         status.unwrap_or_default()
     }
 
@@ -700,21 +633,18 @@ impl Outbox for Letters<'_> {
         let Some(entry) = self.agent.kept.get(&entry) else {
             return;
         };
-        let reason: &CStr = match why {
-            Unsent::InternalStatus => c"internal status",
-            Unsent::NoClearNotification => c"no-clear-notification",
-            Unsent::SameAsLastSent => c"same as the last one sent",
-            Unsent::NothingToClear => c"clear, and nothing sent before",
-            Unsent::Silenced => c"silenced",
+        let reason = match why {
+            Unsent::InternalStatus => "internal status",
+            Unsent::NoClearNotification => "no-clear-notification",
+            Unsent::SameAsLastSent => "same as the last one sent",
+            Unsent::NothingToClear => "clear, and nothing sent before",
+            Unsent::Silenced => "silenced",
         };
         entry.set(flags::PROCESSED);
-        let end = format!(" ({})", reason.to_string_lossy());
+        let end = format!(" ({reason})");
         self.log(entry, "Health not sending", &end);
         #[cfg(feature = "agent-tests")]
-        // SAFETY: the text is valid for the call.
-        unsafe {
-            c::nd_health_trace_notification(entry.event.number, reason.as_ptr());
-        }
+        trace::notification(entry.event.number, reason);
         self.save(entry);
     }
 

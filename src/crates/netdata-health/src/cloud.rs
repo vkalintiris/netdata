@@ -57,7 +57,7 @@ fn pause() {
     #[cfg(feature = "agent-tests")]
     // SAFETY: it has no conditions.
     unsafe {
-        c::nd_health_trace_pause();
+        c::nd_health_play_pause();
     }
 }
 
