@@ -2026,6 +2026,12 @@ pub unsafe extern "C" fn netdata_health_clean_log(engine: *const Engine, node: *
     log::clean(node, &host.log, host.life.log_retention());
 }
 
+/// Deletes the alerts of the charts that the database does not have any more. Nothing else of the engine runs.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_end_deleted_charts() {
+    log::end_deleted_charts();
+}
+
 /// The bytes that the logs of all hosts have in memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_log_memory() -> usize {

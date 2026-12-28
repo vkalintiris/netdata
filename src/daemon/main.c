@@ -501,7 +501,11 @@ int netdata_main(int argc, char **argv) {
                         }
 
                         if(strcmp(optarg, "sqlite-alert-cleanup") == 0) {
-                            sql_alert_cleanup(true);
+                            errno_clear();
+                            if(sql_init_meta_database(DB_CHECK_NONE, 0))
+                                netdata_log_error("Failed to open database");
+                            else
+                                netdata_health_end_deleted_charts();
                             return 0;
                         }
 

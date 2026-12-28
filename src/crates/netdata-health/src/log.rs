@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::Status;
 use netdata_health_engine::log::{
     Added, Entry, Event, FIRST_OF_ALERTS_D, Last, Log, Numbers, State, Who, flags,
@@ -14,8 +15,8 @@ use uuid::Uuid;
 use crate::cloud;
 use crate::definitions;
 use crate::entry::{self, Pinned, is_running, lock};
-use crate::interface as c;
-use crate::sql::{Often, Row, Statement, Value};
+use crate::interface::{self as c, Severity};
+use crate::sql::{Often, Prepared, Row, Statement, Value};
 
 #[cfg(feature = "agent-tests")]
 mod agent_tests;
@@ -91,6 +92,15 @@ const CLEAN: Statement = Statement::new(
      AND (updated_by_id <> 0 OR last_repeat <> 0) AND transition_id NOT IN \
      (SELECT last_transition_id FROM health_log hl WHERE hl.host_id = @host_id AND hl.last_transition_id IS NOT NULL)",
 );
+
+const NODES: Statement = Statement::new("SELECT host_id, hostname FROM host");
+
+/// A chart without a name leaves all alerts of its node: `NOT IN` a list with a NULL is never true.
+static END_CHARTS: Statement = Statement::new(concat!(
+    "DELETE FROM health_log WHERE host_id = @host_id AND chart NOT IN \
+     (SELECT type||'.'||id FROM chart WHERE host_id = @host_id)",
+    not_of_alerts_d!("health_log")
+));
 
 const LAST_STATUSES: Statement = Statement::new(concat!(
     "SELECT hld.new_status, hld.unique_id, hld.alarm_id, hld.alarm_event_id, hld.transition_id FROM health_log hl, ",
@@ -676,6 +686,33 @@ pub(crate) fn save_waiting(is_dropped: bool) -> usize {
         log.waiting.fetch_sub(1, Ordering::Release);
     }
     waiting.len()
+}
+
+/// Deletes the alerts of the charts that the database does not have any more, for `netdata -W sqlite-alert-cleanup`.
+pub(crate) fn end_deleted_charts() {
+    entry::log(Severity::Info, &[b"Alert cleanup running ..."]);
+    let end_charts = Prepared::new(&END_CHARTS);
+    let is_read = NODES.run(&[], |row| {
+        let Some(node) = row.uuid(0) else {
+            let text = b"Alert cleanup: skipping host with invalid host_id";
+            return entry::log(Severity::Error, &[text]);
+        };
+        let guid = uuid(node);
+        let name = if row.is_null(1) {
+            b"unknown"
+        } else {
+            row.text(1)
+        };
+        let line = [b"Checking host ", guid.as_bytes(), b" (", name, b")"];
+        entry::log(Severity::Info, &line);
+        end_charts.run(&[Value::uuid(&node)], |_| {});
+    });
+    let (severity, end): (_, &[u8]) = if is_read {
+        (Severity::Info, b"Alert cleanup done")
+    } else {
+        (Severity::Error, b"Failed to check host alerts")
+    };
+    entry::log(severity, &[end]);
 }
 
 /// Deletes the entries of a node that are older than the history that the user wants, or none when that is 0, not known yet.
