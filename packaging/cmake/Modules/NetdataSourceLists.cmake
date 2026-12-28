@@ -258,6 +258,7 @@ set(API_PLUGIN_FILES
         src/web/api/queries/extremes/extremes.h
         src/web/api/queries/latest/latest.c
         src/web/api/queries/latest/latest.h
+        src/web/api/queries/tg-expression-unittest.c
         src/web/api/queries/tg-expression.h
         src/web/api/queries/percentage_of_time/percentage_of_time.c
         src/web/api/queries/percentage_of_time/percentage_of_time.h
@@ -326,13 +327,11 @@ set(HEALTH_PLUGIN_FILES
         src/health/health-configuration.c
         src/health/health-configuration.h
         src/health/health-cloud.c
-        src/health/health-cloud-unittest.c
-        src/health/health-cloud-unittest.h
-        src/health/health-config-unittest.c
-        src/health/health-config-unittest.h
         src/health/health-trace.c
         src/health/health-trace.h
         src/health/health-rust.h
+        src/health/health-unittest.c
+        src/health/health-unittest.h
         src/health/alert-rules.h
         src/health/health_log.c
         src/health/health_internals.h

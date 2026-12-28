@@ -339,8 +339,8 @@ def rules(root):
 
 
 def names(root):
-    """Names, units, texts and labels with everything that JSON, SVG and a shell do not like, bytes that are no UTF-8, and long
-    names."""
+    """Names, units, texts, labels, who is told and a node with everything that JSON, SVG and a shell do not like, bytes that are no
+    UTF-8, and long names."""
     odd = ['quo"te', "back\\slash", "a b", "<tag>&amp;", "dotted.name", "colon:WARNING", "größe", "bad\udcffbyte", "$dollar`tick'",
            "per%cent%s", "x" * 300, "y" * 1000]
     rules = [alert(name, "calc: $value", *LEVELS, f"units: {units}", f"info: {name[:40]} \"${{label:device}}\" \\ \udcfe",
@@ -348,14 +348,16 @@ def names(root):
                    on="test.context", kind="template") for name, units in zip(odd,
                                                                               ['"', "\\", "<b>", "%", "'", "é", "\udcfd", "a b", "", "$(x)",
                                                                                "u" * 200, "y"])]
-    rules.append(alert("on.pretty", "calc: $value", *LEVELS, "units: %", on="test.b"))
+    rules.append(alert("on.pretty", "calc: $value", *LEVELS, "units: %", on="test.b").replace("sysadmin", 'to"\\<é>\'\udcff'))
+    node, guid = 'q"b\\s</>&\'é', "00000000-0000-4000-8000-000000000001"
     steps = [chart(labels={"device": 's"d\\a <1>'}, family='f"a\\m'), chart("test.b", name='pre"tty na/me', units='"\\<'),
              values(4, a=100, b=10), *alarms(), get("/api/v1/chart", "chart=test.a"), get("/api/v1/alarm_variables", "chart=test.a"),
              *of_chart("test.b", "on.pretty"), *(get("/api/v1/badge.svg", f"chart=test.a&alarm={name}") for name in odd[:11]
                                                  if "&" not in name and "%" not in name), alerts(), alerts(KEYS + ",mcp"), data(),
              data("&options=details"),
              *(alerts(f"options=instances,minify&alert={name}") for name in ("dotted.*", "colon:WARNING", "a b", "gr*")),
-             *(data(f"&alerts={name}") for name in ("colon:WARNING", "colon:WARNING:WARNING", "dotted.name", "a b", "quo*"))]
+             *(data(f"&alerts={name}") for name in ("colon:WARNING", "colon:WARNING:WARNING", "dotted.name", "a b", "quo*")),
+             {"do": "node", "node": node}, chart(node=node), values(3, **{f"{node}__a": 100}), *alarms(guid), alerts(KEYS + ",mcp")]
     return [steps], rules
 
 

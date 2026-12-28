@@ -5,7 +5,7 @@
 #include "daemon-shutdown-watcher.h"
 #include "status-file.h"
 #include "static_threads.h"
-#include "health/health-cloud-unittest.h"
+#include "health/health-unittest.h"
 #include "health/health-trace.h"
 #include "web/api/queries/backfill.h"
 #include "web/mcp/mcp.h"
@@ -267,7 +267,7 @@ int mcp_jsonrpc_batch_unittest(void);
 int mcp_execute_function_payload_unittest(void);
 int duration_unittest(void);
 int statistical_unittest(void);
-int health_config_unittest(void);
+int tg_expression_unittest(void);
 int utf8_sanitizer_unittest(void);
 int yaml_unittest(void);
 int json_c_parser_unittest(void);
@@ -358,10 +358,10 @@ static int unittest_run_with_rrd(int (*test_fn)(void)) {
     return rc;
 }
 
-static int health_config_unittest_with_dyncfg(void) {
+static int health_unittest_with_dyncfg(void) {
     nrpc_inflight_calls_create();
     dyncfg_init(false);
-    int rc = health_config_unittest();
+    int rc = health_unittest();
     dyncfg_shutdown();
     return rc;
 }
@@ -650,7 +650,8 @@ int netdata_main(int argc, char **argv) {
                             if (duration_unittest()) return 1;
                             if (statistical_unittest()) return 1;
                             if (utf8_sanitizer_unittest()) return 1;
-                            if (health_config_unittest()) return 1;
+                            if (tg_expression_unittest()) return 1;
+                            if (health_unittest()) return 1;
                             if (yaml_unittest()) return 1;
                             if (json_c_parser_unittest()) return 1;
                             if (stream_path_json_unittest())
@@ -891,7 +892,7 @@ int netdata_main(int argc, char **argv) {
                             return stream_sender_commit_unittest();
                         }
                         else if(strcmp(optarg, "healthconfigtest") == 0)
-                            return unittest_run_with_rrd(health_config_unittest_with_dyncfg);
+                            return unittest_run_with_rrd(health_unittest_with_dyncfg);
 #ifdef NETDATA_HEALTH_TRACE
                         else if(strncmp(optarg, "health-trace=", 13) == 0) {
                             if(!health_trace_open(&optarg[13]))

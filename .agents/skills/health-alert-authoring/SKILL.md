@@ -394,18 +394,15 @@ not expose, and never declare fidelity from the look of an expression alone.
 Run the smallest relevant tests first, then the full affected suite. A complete alert change normally needs all applicable
 items below:
 
-1. Run the rebuilt binary's built-in health parser and lookup suite with private state:
-
-   Set `AGENT_BIN` to the rebuilt executable and `CASE_DIR` to an owned scratch directory containing `netdata.conf`.
+1. Play the stock alerts in the engine of a test build, without a daemon and without waiting:
 
    ```sh
-   NETDATA_RUN_DIR="$CASE_DIR/run" TMPDIR="$CASE_DIR/tmp" \
-       "$AGENT_BIN" -c "$CASE_DIR/netdata.conf" -W healthconfigtest
+   python3 -m pytest tests/health-engine/test_stock_alerts.py tests/health-engine/test_stock_statuses.py --agent "$AGENT_BIN" -n 6
    ```
 
-   Pre-create private run/temp directories and configure private cache, lib, log and registry paths, including DynCfg's
-   `lib/config`. `-c` MUST precede `-W`: `main` in `src/daemon/main.c` returns during option parsing for this selector.
-   The tests can create GUID/lock and DynCfg files, so MUST NOT use production state directories.
+   `tests/health-engine/README.md` says which builds have the driver, and how to write a scenario for the new alert: its
+   charts, samples, gaps and restarts, second by second. `test_stock_statuses.py` drives every stock alert through all its
+   statuses. A file that the parser refuses makes an alert miss there.
 2. Verify the shipped alert against an independent oracle: exercise the signal's behavior, or compare independently
    owned artifacts with the `collecttest` health checks named in
    `.agents/skills/collectors-go-framework-v2/chart-template.md#tests`. A test MUST NOT copy the definition's lookup,
@@ -416,7 +413,8 @@ items below:
    `windowComplete` flag or label skipped NULLs as continuous evaluation. Cover startup, active transition, normal zero
    recovery, a true all-null query, partial-null behavior, stale non-runnable behavior, collection resumption, known
    disappearance/`REMOVED`, and label identity.
-   A scripted producer gives that runtime controlled inputs: an Agent with the private state of item 1, `db = ram`,
+   A scripted producer gives that runtime controlled inputs: an Agent with private directories (cache, lib with DynCfg's
+   `lib/config`, log, registry and run), `db = ram`,
    `stock health config` pointing at the changed `health.d`, and `enable running new plugins = no` plus one script
    that speaks `src/plugins.d/README.md` (`HOST_DEFINE`/`HOST_LABEL` for host-label filters, real or job-prefixed
    chart IDs, `BEGIN`/`SET`/`END` in timed phases). `/host/<node>/api/v1/alarm_log` records status changes only; a
@@ -445,9 +443,8 @@ items below:
    particular, a job referencing `vnode:` is incomplete unless the example defines or clearly links the required vnode.
 9. Run `git diff --check` and the project-required validation/review gate before claiming completion.
 
-`healthconfigtest` runs built-in health parser and lookup cases. It does not load every stock health template, prove that a
-template attaches to the intended chart, or prove the runtime lifecycle. Cover those separately with source-aware contract
-and transition tests.
+These tests give an alert charts that are made from its own text. They do not prove that a template attaches to the charts that
+a collector sends. Cover that separately with source-aware contract and transition tests.
 
 ## Completion Check
 
