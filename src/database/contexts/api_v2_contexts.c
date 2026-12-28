@@ -1462,6 +1462,10 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
             buffer_strcat(wb, "query timeout");
             resp = HTTP_RESP_GATEWAY_TIMEOUT;
         }
+        else if(ret == -3) {
+            buffer_strcat(wb, "Invalid cursor value");
+            resp = HTTP_RESP_BAD_REQUEST;
+        }
         else {
             buffer_strcat(wb, "query interrupted");
             resp = HTTP_RESP_CLIENT_CLOSED_REQUEST;

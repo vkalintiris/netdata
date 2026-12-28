@@ -3785,7 +3785,7 @@ paths:
             Success. Returns alert transition history records.
 
             **Response Structure:**
-            - Array of transition records, ordered by time (newest first by default)
+            - Array of transition records, the newest first. Records with the same `gi` are in the order of their `transition_id`
             - Each record includes:
               - `global_id` (`gi`): wall-clock microseconds of the transition, not guaranteed unique; see `anchor_gi` for polling
               - `transition_id`: UUID of this specific transition

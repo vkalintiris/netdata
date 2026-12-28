@@ -721,6 +721,8 @@ pub struct Question {
     pub chart_context: Filter,
     /// Transitions with this id and with smaller ones are only counted.
     pub anchor: u64,
+    /// `nextCursor` of the page before the one that is wanted. Empty for the first one. What it says of the time counts, not `after`.
+    pub cursor: Bytes,
     /// How many transitions the answer has at most.
     pub most: u32,
     /// For the transitions and rules that name none.
@@ -769,6 +771,16 @@ pub struct ListQuestion {
     pub has_lines: bool,
     /// How many rows a table of an assistant has at most, 0 for all.
     pub most: usize,
+}
+
+/// What became of the question for the history.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub enum Page {
+    Done,
+    /// Nobody waits for the answer any more.
+    Over,
+    BadCursor,
 }
 
 /// What became of the question for a rule.
@@ -1679,7 +1691,7 @@ pub unsafe extern "C" fn netdata_health_alarm_log(
 }
 
 /// Gives the members of the answer of `/api/v3/alert_transitions` to the visitor, about alerts of both kinds. `is_over` is asked from
-/// time to time, with `context_of_is_over`: if nobody waits for the answer any more, the visitor gets nothing, and it returns false.
+/// time to time, with `context_of_is_over`: if nobody waits for the answer any more, the visitor gets nothing.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
@@ -1691,14 +1703,19 @@ pub unsafe extern "C" fn netdata_health_history(
     place: Place,
     visit: TextVisitor,
     context: *mut c_void,
-) -> bool {
+) -> Page {
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
-    let question = unsafe { (*question).read() };
+    let Some(question) = (unsafe { (*question).read() }) else {
+        return Page::BadCursor;
+    };
     // SAFETY: the caller gave the function what it expects.
     let is_over = || unsafe { is_over(context_of_is_over) };
-    history::history(question, is_over, node_of, place.into(), &mut sink)
+    match history::history(question, is_over, node_of, place.into(), &mut sink) {
+        true => Page::Done,
+        false => Page::Over,
+    }
 }
 
 /// Gives the members of the answer of `/api/v3/alert_config` to the visitor: what the rule with this id says, of either kind.
@@ -1869,9 +1886,16 @@ impl Filter {
 }
 
 impl Question {
+    /// `None` if the cursor is none.
+    ///
     /// # Safety
     /// It follows the rules of this file.
-    unsafe fn read(&self) -> history::Question<'_> {
+    unsafe fn read(&self) -> Option<history::Question<'_>> {
+        // SAFETY: the caller promises it.
+        let cursor = match unsafe { self.cursor.get() } {
+            b"" => None,
+            text => Some(written::history::Cursor::read(text)?),
+        };
         // SAFETY: the caller promises it.
         let transition = unsafe { self.transition.get() };
         let which = if transition.is_empty() {
@@ -1896,7 +1920,7 @@ impl Question {
             );
         }
         // SAFETY: as above.
-        unsafe {
+        let question = unsafe {
             history::Question {
                 which,
                 contexts: [self.scope_contexts.get(), self.contexts.get()].map(Pattern::of_request),
@@ -1913,6 +1937,7 @@ impl Question {
                     context: self.chart_context.read(),
                 },
                 anchor: self.anchor,
+                cursor,
                 most: self.most,
                 script: self.default_script.get(),
                 recipient: self.default_recipient.get(),
@@ -1924,7 +1949,8 @@ impl Question {
                     is_debug: self.is_debug,
                 },
             }
-        }
+        };
+        Some(question)
     }
 }
 

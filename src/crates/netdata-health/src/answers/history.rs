@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use netdata_health_engine::answers::definition::{self, Definition, Lookup};
-use netdata_health_engine::answers::history::{Filters, History, Node, Transition};
+use netdata_health_engine::answers::history::{Cursor, Filters, History, Node, Transition};
 use netdata_health_engine::answers::{Form, Place, Sink};
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
@@ -68,6 +68,7 @@ pub(crate) struct Question<'a> {
     pub(crate) alerts: Pattern,
     pub(crate) filters: Filters<'a>,
     pub(crate) anchor: u64,
+    pub(crate) cursor: Option<Cursor>,
     pub(crate) most: u32,
     /// For the transitions and rules that name none.
     pub(crate) script: &'a [u8],
@@ -88,17 +89,21 @@ pub(crate) fn history<'a>(
     const ROWS: usize = 256;
 
     let Question {
-        which,
+        mut which,
         contexts,
         alerts,
         filters,
         anchor,
+        cursor,
         most,
         script,
         recipient,
         form,
     } = question;
-    let mut history = History::new(filters, script, recipient, anchor, most);
+    if let (Some(Which::Of { after, .. }), Some(cursor)) = (&mut which, &cursor) {
+        *after = cursor.after;
+    }
+    let mut history = History::new(filters, script, recipient, anchor, cursor, most);
     // without a node there is none, and the time asked for can be long
     let is_empty = |which: &Which| matches!(which, Which::Of { nodes, .. } if nodes.is_empty());
     if let Some(which) = which.as_ref().filter(|which| !is_empty(which)) {
@@ -120,7 +125,6 @@ pub(crate) fn history<'a>(
                 history.add(transition);
             }
         });
-        history.end_of_health_d();
         if !has_ended.get()
             && let Some(others) = others::get()
         {
@@ -139,7 +143,11 @@ pub(crate) fn history<'a>(
     } else {
         Vec::new()
     };
-    history.write(&definitions, node_of, form, place, sink);
+    let after = match which {
+        Some(Which::Of { after, .. }) => after,
+        _ => 0,
+    };
+    history.write(&definitions, node_of, after, form, place, sink);
     true
 }
 

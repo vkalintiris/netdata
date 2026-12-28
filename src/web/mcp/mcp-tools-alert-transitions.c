@@ -140,12 +140,13 @@ void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
         "Number of most recent alert transitions to return",
         MCP_ALERTS_CARDINALITY_LIMIT,  // default value
         1,  // minimum
-        MAX(MCP_ALERTS_CARDINALITY_LIMIT, MCP_ALERTS_CARDINALITY_LIMIT_MAX));  // max value
+        MCP_ALERTS_CARDINALITY_LIMIT_MAX);
 
     // Pagination cursor
     mcp_schema_add_string_param(buffer, "cursor",
         "Pagination cursor",
-        "Pagination cursor from previous response. Use the 'nextCursor' value from the previous response to get the next page of results.",
+        "Use the 'nextCursor' value of a response to get the next page, which has older alert transitions. "
+        "Keep the other parameters as they are. A response without 'nextCursor' is the last page.",
         NULL, false);
     
     // Timeout parameter
@@ -185,23 +186,10 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
     }
     
     // Extract cardinality limit
-    size_t cardinality_limit = mcp_params_extract_size(params, "cardinality_limit", 1, 1, 100, mcpc->error);
+    size_t cardinality_limit = mcp_params_extract_size(
+        params, "cardinality_limit", MCP_ALERTS_CARDINALITY_LIMIT, 1, MCP_ALERTS_CARDINALITY_LIMIT_MAX, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
         return MCP_RC_BAD_REQUEST;
-    }
-    
-    // Extract pagination cursor (global_id_anchor)
-    usec_t global_id_anchor = 0;
-    const char *cursor = mcp_params_extract_string(params, "cursor", NULL);
-    if (cursor) {
-        // Parse cursor as usec_t
-        char *endptr;
-        unsigned long long value = strtoull(cursor, &endptr, 10);
-        if (*endptr != '\0' || endptr == cursor) {
-            buffer_sprintf(mcpc->error, "Invalid cursor value");
-            return MCP_RC_BAD_REQUEST;
-        }
-        global_id_anchor = (usec_t)value;
     }
     
     // Extract status array (required parameter)
@@ -280,7 +268,7 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
         .cardinality_limit = cardinality_limit,
         .alerts = {
             .last = cardinality_limit,
-            .global_id_anchor = global_id_anchor,
+            .cursor = mcp_params_extract_string(params, "cursor", NULL),
             .facets = {
                 [ATF_STATUS] = buffer_tostring(status_buffer),
                 [ATF_CLASS] = buffer_tostring(classifications_buffer),
@@ -300,6 +288,11 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
     CLEAN_BUFFER *t = buffer_create(0, NULL);
     int response = rrdcontext_to_json_v2(t, &req, mode);
     
+    if (response == HTTP_RESP_BAD_REQUEST) {
+        buffer_strcat(mcpc->error, buffer_tostring(t));
+        return MCP_RC_BAD_REQUEST;
+    }
+
     if (response != HTTP_RESP_OK) {
         buffer_sprintf(mcpc->error, "Query failed with response code %d", response);
         return MCP_RC_ERROR;

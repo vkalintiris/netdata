@@ -78,7 +78,7 @@ static netdata_health_filter_t filter_of(struct rrdcontext_to_json_v2_data *ctl,
     };
 }
 
-// Returns a negative number if nobody waits for the answer any more.
+// Returns a negative number if nobody waits for the answer any more, or if there is no such page (-3).
 ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json_v2_data *ctl) {
     CLEAN_BUFFER *nodes = buffer_create(0, NULL);
     void *t;
@@ -108,6 +108,7 @@ ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_j
         .chart = filter_of(ctl, ATF_CHART_NAME),
         .chart_context = filter_of(ctl, ATF_CONTEXT),
         .anchor = ctl->request->alerts.global_id_anchor,
+        .cursor = health_bytes_of(ctl->request->alerts.cursor),
         .most = ctl->request->alerts.last,
         .default_script = health_bytes_of(health_script_of(localhost)),
         .default_recipient = health_bytes_of(health_recipient_of(localhost)),
@@ -117,7 +118,13 @@ ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_j
         .has_definitions = ctl->options & CONTEXTS_OPTION_CONFIGURATIONS,
         .is_debug = ctl->options & CONTEXTS_OPTION_DEBUG,
     };
-    bool is_complete = netdata_health_history(
-        &question, rrdcontext_to_json_v2_is_over, ctl, health_place_in(wb), health_write_text, wb);
-    return is_complete ? 0 : ctl->stopped;
+    switch(netdata_health_history(
+        &question, rrdcontext_to_json_v2_is_over, ctl, health_place_in(wb), health_write_text, wb)) {
+        case NETDATA_HEALTH_PAGE_OVER:
+            return ctl->stopped;
+        case NETDATA_HEALTH_PAGE_BAD_CURSOR:
+            return -3;
+        default:
+            return 0;
+    }
 }

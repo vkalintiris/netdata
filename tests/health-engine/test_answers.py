@@ -554,7 +554,7 @@ def tools(root):
             {"nodes": ["child"]}, {"alerts": ["one"]}, {"alerts": ["on*"]}, {"alerts": ["one", "rule"]}, {"metrics": ["test.other"]}, {"metrics": ["test.other", "test.context"]},
             {"instances": ["test.b"]},
             {"classifications": ["Errors"]}, {"types": ["System"]}, {"components": ["none"]}, {"roles": ["sysadmin"]}, {"roles": ["root"]},
-            {"cursor": "1700000015000000"}, {"cursor": "0"}, {"cursor": "x"}, {"cursor": ""}, {"cursor": 5}, {"after": -5}, {"before": -15}, {"timeout": 0},
+            {"cursor": f"1699999000.1700000015000000.{id_of(1)}"}, {"cursor": "0"}, {"cursor": "x"}, {"cursor": ""}, {"cursor": 5}, {"after": -5}, {"before": -15}, {"timeout": 0},
             {"timeout": 1})))]
     return [[*begin, *asked, tool("none"), tool(transitions), {"do": "tool", "name": raised}, {"do": "tool"}, *alarms()[:1]]], \
         [ONE, TWO, PLAIN], SETTINGS, {"a.yaml": RULES}
@@ -903,6 +903,80 @@ def test_history_ends(pytestconfig, tmp_path):
     assert [record["error"] for record in scenario.records(trace, "tool")] == ["Query failed with response code 504", ""]
 
 
+EVERY = {"status": ["CRITICAL", "WARNING", "CLEAR", "UNDEFINED", "UNINITIALIZED", "REMOVED"]}
+
+
+def transitions(**arguments):
+    return tool("list_alert_transitions", **{**EVERY, "after": MADE_AT, "before": MADE_AT + 100, **arguments})
+
+
+def cursor_of(time, number, after=MADE_AT):
+    return f"{after}.{at(time)}.{id_of(number)}"
+
+
+def pages(config, root, steps):
+    """What the tool says to each question: its answer with only the numbers of the transitions, which `numbered` has given them, or why there is none."""
+    trace = outside.play(agent_of(config), root, [STEPS, chart(), values(8, a=100), SAVE, *steps], {"a.conf": ONE}, OFTEN + SETTINGS, rules={"a.yaml": RULES})
+    for record in scenario.records(trace, "tool"):
+        if not record["answer"]:
+            yield record["error"]
+            continue
+        page = json.loads(json.loads(record["answer"])["content"][0]["text"])
+        yield [int(one["summary"]) for one in page["transitions"]], page.get("nextCursor"), page["items"]
+
+
+def numbered(time, number, is_rule=False):
+    of_rule = {"$.message.annotations": Sql(f"""json('[["summary", "{number}"]]')""")}
+    return [made_by_rule(number, time, **of_rule)] if is_rule else made(number, time, summary=str(number))
+
+
+@pytest.mark.rules
+def test_pages_of_the_tool(pytestconfig, tmp_path):
+    """The tool gives what its description promises. Its pages together have each transition once, wherever they end between those with the same id,
+    and whatever comes between two pages."""
+    of_health_d = [(5, 9), (5, 3), (5, 4), (5, 8), (4, 1), (2, 15), (2, 10), (0, 6)]
+    of_alerts_d = [(5, 5), (2, 12), (1, 11)]
+    rows = [made_definition(0xc0), *itertools.chain(*(numbered(*row) for row in of_health_d), *(numbered(*row, True) for row in of_alerts_d))]
+    ordered = sorted(of_health_d + of_alerts_d, key=lambda row: (-row[0], row[1]))
+    numbers = [number for _, number in ordered]
+    parts = [(most, begin) for most in range(1, len(ordered) + 2) for begin in range(0, len(ordered), most)]
+    cursors = [{"cursor": cursor_of(*ordered[begin - 1])} if begin else {} for _, begin in parts]
+    third = {"cursor": cursor_of(*ordered[2])}
+    # as if they came after the first page: one with the same id that is before the end of that page, one that is after it, and a newer one
+    late = [*numbered(5, 2), *numbered(5, 7), *numbered(6, 13)]
+    first, most, *wrong = pages(pytestconfig, tmp_path / "first", [
+        *rows, transitions(), transitions(cardinality_limit=500), transitions(cardinality_limit=501), transitions(cardinality_limit=0),
+        *(transitions(cursor=cursor) for cursor in ("x", str(at(5)), cursor_of(5, 3)[:-1]))])
+    assert first[:2] == most[:2] == (numbers, None)
+    assert [first[2]["max_to_return"], most[2]["max_to_return"]] == [100, 500]
+    assert wrong == ["cardinality_limit must be between 1 and 500"] * 2 + ["Invalid cursor value"] * 3
+
+    answers = pages(pytestconfig, tmp_path / "pages", [
+        *rows, *(transitions(cardinality_limit=most, **cursor) for (most, _), cursor in zip(parts, cursors)), *late, transitions(**third)])
+    *answers, after_late = answers
+    for (most, begin), (found, cursor, items) in zip(parts, answers):
+        end = begin + most
+        assert found == numbers[begin:end]
+        assert cursor == (cursor_of(*ordered[end - 1]) if end < len(ordered) else None)
+        assert (items["matched"], items["before"], items["after"]) == (len(ordered), begin, max(len(ordered) - end, 0))
+    assert after_late[0] == [7, *numbers[3:]]
+
+
+@pytest.mark.rules
+def test_pages_of_the_last_minutes(pytestconfig, tmp_path):
+    """With a time like `the last 30 seconds` each page is asked later. The pages are nevertheless about the time of the first one."""
+    begin = 1_700_000_000 - MADE_AT
+    rows = [made_definition(0xc0), *itertools.chain(*(numbered(1_000_000 * (begin + time), number) for number, time in enumerate((1, 3, 5, 7))))]
+    question = {"after": -30, "before": 0, "cardinality_limit": 2, "alerts": [f"made{number}" for number in range(4)]}
+    steps = [*rows, transitions(**question)]
+    (found, cursor, _), = pages(pytestconfig, tmp_path / "first", steps)
+    assert found == [3, 2]
+    steps += [values(40, a=100), transitions(**question), transitions(**question, cursor=cursor)]
+    _, now, second = pages(pytestconfig, tmp_path / "second", steps)
+    assert now[0] == []
+    assert second[:2] == ([1, 0], None)
+
+
 # ----------------------------------------------------------------------------
 # random
 
@@ -928,12 +1002,19 @@ def random_rows(draw):
                                        "$.message.from": draw.choice(["Clear", "Warning", "Critical"])})
 
 
+def random_page(draw):
+    more = {"cursor": cursor_of(draw.randrange(20) * draw.choice([1, 1_000_000]), draw.randrange(120), MADE_AT + draw.choice([0, 0, 1]))} if draw.random() < 0.8 else {}
+    return transitions(cardinality_limit=draw.choice([1, 2, 3, 10, 100, 500]), **more)
+
+
 def random_question(draw):
     value = {
         "f_status": ["WARNING", "critical", "CLEAR", "RAISED", "UNDEFINED", "REMOVED", "UNINITIALIZED", "UNKNOWN"], "f_class": ["Errors", "Latency", "a b", "a|b", "unknown"],
         "f_type": ["errors", "Latency", "a b", "unknown"], "f_component": ["Errors", "LATENCY", "unknown"], "f_role": ["root", "sysadmin", "SYSADMIN"],
         "f_node": ["unittest", "child", str(uuid.UUID("00000000-0000-4000-8000-000000000001"))], "f_alert": ["one", "ONE", "two", "x" * 47, "rule"],
         "f_instance": ["test.a", "test.b", "test.pretty"], "f_context": ["test.made", "test.context"]}
+    if draw.random() < 0.15:
+        return random_page(draw)
     parts = [f"after={MADE_AT + draw.choice([-1, 0, 0, 0, 1, 5])}", f"before={MADE_AT + draw.choice([0, 1, 2, 10, 100, 100])}",
              f"options={','.join(draw.sample(OPTIONS, draw.randint(0, 3)))},minify", f"last={draw.choice([1, 2, 3, 5, 10, 50, 200])}"]
     for name in draw.sample(list(value), draw.choice([0, 1, 1, 2, 3])):

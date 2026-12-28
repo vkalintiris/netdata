@@ -15,6 +15,7 @@ import scenario
 VERSION = re.compile(r"v\d+\.\d+\.\d+-\d+-\w+")
 # The size of a chart in memory, and what only a build with DBengine says.
 OF_THE_BUILD = "rrd_memory_bytes", "multidb-disk-quota", "page-cache-size"
+CURSOR = re.compile(r"(-?\d+\.\d+)\d{6}\.[0-9a-f-]{36}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CONFIG = "/api/v1/config"
 SILENCE = "/api/v1/manage/health"
@@ -64,6 +65,8 @@ def steady(value):
                 value.sort(key=lambda event: (-event[time], UUID.sub("", json.dumps(event, sort_keys=True))))
     if isinstance(value, str) and VERSION.fullmatch(value):
         return "VERSION"
+    if isinstance(value, str) and (cursor := CURSOR.fullmatch(value)):
+        return cursor[1]
     return value
 
 

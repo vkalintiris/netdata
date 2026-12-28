@@ -589,6 +589,7 @@ struct api_v2_contexts_request {
 
         const char *facets[ATF_TOTAL_ENTRIES];
         usec_t global_id_anchor;
+        const char *cursor;                 // nextCursor of the page before
     } alerts;
 
     time_t after;

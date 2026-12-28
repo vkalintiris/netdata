@@ -40,6 +40,7 @@ MACHINE = re.compile(r'"os_name":.*', re.DOTALL)
 VARIES = [(re.compile(pattern), text) for pattern, text in (
     # the microseconds say how often the clock was read; those of rows that a test made are of one moment, and stay
     (r'("(?:gi|global_id|alert_global_id)":(?!16000000)1[6-9]\d{8})\d{6}(?!\d)', r"\1"),
+    (r'("nextCursor":"-?\d+\.(?!16000000)1[6-9]\d{8})\d{6}(?!\d)', r"\1"),
     (r'("(?:\w+_)?ms":)[\d.]+', r"\1T"),
     (r'("(?:v|version|agent_version|rrd_memory_bytes|mem-available)":)(?:"v[^"]*"|"?\d{4,}"?)', r"\1V"),
 )]

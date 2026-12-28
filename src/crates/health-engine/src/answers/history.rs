@@ -9,6 +9,7 @@ use rustc_hash::FxHashMap;
 
 use super::definition::Definition;
 use super::{Form, Place, Sink};
+use crate::cloud::read_id;
 use crate::definition::uuid;
 use crate::engine::Status;
 use crate::json::Json;
@@ -154,15 +155,36 @@ impl<'a> Facet<'a> {
     }
 }
 
-/// The order of the page: the newest first. Of several with the same id, those of `alerts.d` are before those of `health.d`, but
-/// the newest ones of `alerts.d` after them. It has always been like that, without a reason.
-type Order = (Reverse<u64>, AmongEqual);
+/// The order of the page: the newest first. Several can have the same id, of both kinds and of several nodes, and only their UUIDs
+/// tell them apart. No other transition changes the order of two.
+type Order = (Reverse<u64>, [u8; 16]);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum AmongEqual {
-    OfAlertsD,
-    OfHealthD,
-    NewestOfAlertsD,
+fn order(transition: &Transition<'_>) -> Order {
+    (Reverse(transition.id), transition.uuid)
+}
+
+/// Where a page ended, and so where the next one begins. A user gets it as a text, and gives it back.
+pub struct Cursor {
+    /// The first second that the pages are about. "The last hour" is another one for each page.
+    pub after: i64,
+    last: Order,
+}
+
+impl Cursor {
+    pub fn read(text: &[u8]) -> Option<Self> {
+        let mut parts = std::str::from_utf8(text).ok()?.splitn(3, '.');
+        let mut part = || parts.next();
+        let after = part()?.parse().ok()?;
+        let id = part()?.parse().ok()?;
+        let uuid = read_id(part()?.as_bytes())?;
+        let last = (Reverse(id), uuid);
+        Some(Self { after, last })
+    }
+
+    fn write(&self) -> String {
+        let (Reverse(id), last) = self.last;
+        format!("{}.{id}.{}", self.after, uuid(last))
+    }
 }
 
 /// The first transitions in that order, at most so many.
@@ -171,29 +193,13 @@ struct Page {
     kept: Vec<(Order, Transition<'static>)>,
     /// The last one of a full page. Nothing after it is kept.
     last: Option<Order>,
-    /// Those of `health.d` are complete.
-    is_second_kind: bool,
-    /// The id of the first one of `alerts.d` that was kept.
-    newest: Option<u64>,
 }
 
 impl Page {
-    /// Those of a kind come with the newest first, unless there is only one.
     fn add(&mut self, transition: &Transition<'_>) {
-        let id = transition.id;
-        let among_equal = if !self.is_second_kind {
-            AmongEqual::OfHealthD
-        } else if self.newest.is_none_or(|newest| newest == id) {
-            AmongEqual::NewestOfAlertsD
-        } else {
-            AmongEqual::OfAlertsD
-        };
-        let order = (Reverse(id), among_equal);
+        let order = order(transition);
         if self.last.is_some_and(|last| order >= last) {
             return;
-        }
-        if self.is_second_kind {
-            self.newest.get_or_insert(id);
         }
         self.kept.push((order, transition.keep()));
         // not each time: that would be slow for a long page
@@ -217,7 +223,7 @@ pub struct Node {
     pub cloud_id: [u8; 16],
 }
 
-/// The answer, while the transitions come: first those of `health.d`, then those of `alerts.d`.
+/// The answer, while the transitions come. It is fast when they come with the newest first.
 pub struct History<'a> {
     facets: [Facet<'a>; FILTERS],
     /// For the alerts that name none.
@@ -225,6 +231,8 @@ pub struct History<'a> {
     recipient: &'a [u8],
     /// Transitions with this id and with smaller ones are only counted.
     anchor: u64,
+    /// And those up to here, which the pages before this one had.
+    cursor: Option<Cursor>,
     page: Page,
     evaluated: u32,
     matched: u32,
@@ -238,6 +246,7 @@ impl<'a> History<'a> {
         script: &'a [u8],
         recipient: &'a [u8],
         anchor: u64,
+        cursor: Option<Cursor>,
         most: u32,
     ) -> Self {
         let Filters {
@@ -261,12 +270,11 @@ impl<'a> History<'a> {
             script,
             recipient,
             anchor,
+            cursor,
             page: Page {
                 most: most as usize,
                 kept: Vec::new(),
                 last: None,
-                is_second_kind: false,
-                newest: None,
             },
             evaluated: 0,
             matched: 0,
@@ -309,16 +317,12 @@ impl<'a> History<'a> {
         }
 
         self.matched += 1;
-        if transition.id <= self.anchor {
+        let is_given = |cursor: &Cursor| order(transition) <= cursor.last;
+        if transition.id <= self.anchor || self.cursor.as_ref().is_some_and(is_given) {
             self.before += 1;
         } else {
             self.page.add(transition);
         }
-    }
-
-    /// Those that are added from now on are of `alerts.d`.
-    pub fn end_of_health_d(&mut self) {
-        self.page.is_second_kind = true;
     }
 
     /// The transitions of the answer are complete. Gives the ids of their rules, each one once.
@@ -329,11 +333,13 @@ impl<'a> History<'a> {
         ids.filter(|id| seen.insert(*id)).collect()
     }
 
-    /// Writes the members of the answer. `node_of` says what is known of the node with this GUID.
+    /// Writes the members of the answer. `node_of` says what is known of the node with this GUID, and `after` is the first second that
+    /// the transitions are of.
     pub fn write<'s>(
         mut self,
         definitions: &[Definition],
         node_of: impl Fn(&[u8]) -> Option<Node>,
+        after: i64,
         form: Form,
         place: Place,
         sink: &'s mut Sink<'s>,
@@ -374,13 +380,21 @@ impl<'a> History<'a> {
         }
 
         let returned = self.page.kept.len() as u32;
+        let older = self.matched - self.before - returned;
+        if form.is_mcp
+            && older > 0
+            && let Some((last, _)) = self.page.kept.last()
+        {
+            let last = *last;
+            json.text("nextCursor", Cursor { after, last }.write());
+        }
         json.open("items", b'{');
         json.integer("evaluated", self.evaluated);
         json.integer("matched", self.matched);
         json.integer("returned", returned);
         json.integer("max_to_return", self.page.most as u32);
         json.integer("before", self.before);
-        json.integer("after", self.matched - self.before - returned);
+        json.integer("after", older);
         json.close(b'}');
         json.end_members();
     }
@@ -564,76 +578,102 @@ mod tests {
         }
     }
 
-    fn ids(history: &mut History<'_>) -> Vec<(u64, &'static str)> {
+    fn numbered(id: u64, uuid: u8) -> Transition<'static> {
+        Transition {
+            uuid: [uuid; 16],
+            ..transition(id, "a", Status::Warning)
+        }
+    }
+
+    fn ids(history: &mut History<'_>) -> Vec<(u64, u8)> {
         history.page.sort();
-        let kept = &history.page.kept;
-        let name = |among| match among {
-            AmongEqual::OfHealthD => "health.d",
-            _ => "alerts.d",
-        };
-        kept.iter()
-            .map(|((id, among), _)| (id.0, name(*among)))
-            .collect()
+        let kept = history.page.kept.iter();
+        kept.map(|((id, uuid), _)| (id.0, uuid[0])).collect()
     }
 
     /// Whatever the size of the page is, it begins like the one that has all.
     #[test]
     fn pages() {
-        let history = |most: u32, anchor: u64| {
-            let mut history = History::new(filters("", ""), b"", b"", anchor, most);
-            for id in [9, 8, 8, 6, 5, 3] {
-                history.add(&transition(id, "a", Status::Warning));
-            }
-            history.end_of_health_d();
-            for id in [8, 7, 6, 6, 1] {
-                history.add(&transition(id, "a", Status::Warning));
+        let history = |most: u32, anchor: u64, cursor| {
+            let mut history = History::new(filters("", ""), b"", b"", anchor, cursor, most);
+            // those of `health.d`, then those of `alerts.d`
+            let first = [(9, 1), (8, 5), (8, 3), (6, 3), (5, 1), (3, 1)];
+            for (id, uuid) in first.into_iter().chain([(8, 4), (7, 1), (6, 1), (1, 1)]) {
+                history.add(&numbered(id, uuid));
             }
             history
         };
-        let all = ids(&mut history(100, 0));
-        let (health, alerts) = ("health.d", "alerts.d");
+        let all = ids(&mut history(100, 0, None));
         let expected = [
-            (9, health),
-            (8, health),
-            (8, health),
-            (8, alerts),
-            (7, alerts),
-            (6, alerts),
-            (6, alerts),
-            (6, health),
-            (5, health),
-            (3, health),
-            (1, alerts),
+            (9, 1),
+            (8, 3),
+            (8, 4),
+            (8, 5),
+            (7, 1),
+            (6, 1),
+            (6, 3),
+            (5, 1),
+            (3, 1),
+            (1, 1),
         ];
         assert_eq!(all, expected);
-        for most in 1..12 {
-            let mut history = history(most, 0);
-            assert_eq!(ids(&mut history), all[..(most as usize).min(11)], "{most}");
-            assert_eq!((history.evaluated, history.matched), (11, 11));
+        for most in 1..11 {
+            let mut first = history(most, 0, None);
+            assert_eq!(ids(&mut first), all[..(most as usize).min(10)], "{most}");
+            assert_eq!((first.evaluated, first.matched), (10, 10));
+
+            // the pages after it have the rest
+            let mut pages = ids(&mut first);
+            while let Some((id, uuid)) = pages.last() {
+                let last = (Reverse(*id), [*uuid; 16]);
+                let mut next = history(most, 0, Some(Cursor { after: 0, last }));
+                assert_eq!((next.matched, next.before as usize), (10, pages.len()));
+                let next = ids(&mut next);
+                if next.is_empty() {
+                    break;
+                }
+                pages.extend(next);
+            }
+            assert_eq!(pages, all, "{most}");
         }
-        let mut history = history(100, 6);
+        let mut history = history(100, 6, None);
         assert_eq!(ids(&mut history), all[..5]);
-        assert_eq!(history.before, 6);
+        assert_eq!(history.before, 5);
+    }
+
+    #[test]
+    fn cursors() {
+        let text = "-5.1700000000000001.01010101-0101-0101-0101-010101010101";
+        let cursor = Cursor::read(text.as_bytes()).expect("it is one");
+        assert_eq!(cursor.after, -5);
+        assert_eq!(cursor.last, (Reverse(1_700_000_000_000_001), [1; 16]));
+        assert_eq!(cursor.write(), text);
+        for wrong in [
+            "",
+            "x",
+            "1700000000000001",
+            "1.2",
+            "1.2.3",
+            "1.-2.01010101-0101-0101-0101-010101010101",
+        ] {
+            assert!(Cursor::read(wrong.as_bytes()).is_none(), "{wrong}");
+        }
     }
 
     /// However many newer ones come after a full page.
     #[test]
     fn a_page_does_not_grow() {
-        let mut history = History::new(filters("", ""), b"", b"", 0, 2);
-        for id in [2, 1] {
-            history.add(&transition(id, "a", Status::Warning));
-        }
-        history.end_of_health_d();
-        for id in (3..100).rev() {
-            history.add(&transition(id, "a", Status::Warning));
+        let mut history = History::new(filters("", ""), b"", b"", 0, None, 2);
+        for id in [2, 1].into_iter().chain((3..100).rev()) {
+            history.add(&numbered(id, 1));
             assert!(history.page.kept.len() < 4);
         }
-        assert_eq!(ids(&mut history), [(99, "alerts.d"), (98, "alerts.d")]);
+        assert_eq!(ids(&mut history), [(99, 1), (98, 1)]);
     }
 
     #[test]
     fn a_value_counts_what_the_other_filters_want() {
-        let mut history = History::new(filters("WARNING", "A|c*"), b"", b"", 0, 10);
+        let mut history = History::new(filters("WARNING", "A|c*"), b"", b"", 0, None, 10);
         for (id, (name, status)) in [
             ("a", Status::Warning),
             ("b", Status::Warning),
@@ -671,9 +711,10 @@ mod tests {
 
     #[test]
     fn texts() {
-        let mut history = History::new(filters("", ""), b"script", b"admin", 0, 10);
+        let mut history = History::new(filters("", ""), b"script", b"admin", 0, None, 1);
         let name = "ä".repeat(30);
         history.add(&transition(1 << 60, &name, Status::Warning));
+        history.add(&transition(1, "older", Status::Warning));
         let form = Form {
             is_mcp: true,
             is_rfc3339: true,
@@ -693,7 +734,7 @@ mod tests {
         };
         assert_eq!(history.definitions(), [[3; 16]]);
         let mut text = Vec::new();
-        history.write(&[], node, form, place, &mut |piece| {
+        history.write(&[], node, 7, form, place, &mut |piece| {
             text.extend_from_slice(piece);
         });
         let mut expected = br#","transitions":[{"gi":1152921504606846976,"alert":""#.to_vec();
@@ -714,7 +755,10 @@ mod tests {
             br#""exec":"script","exec_code":-1,"to":"admin"}}],"configurations":[],"#,
         );
         expected.extend_from_slice(
-            br#""items":{"evaluated":1,"matched":1,"returned":1,"max_to_return":10,"before":0,"after":0}"#,
+            br#""nextCursor":"7.1152921504606846976.01010101-0101-0101-0101-010101010101","#,
+        );
+        expected.extend_from_slice(
+            br#""items":{"evaluated":2,"matched":2,"returned":1,"max_to_return":1,"before":0,"after":1}"#,
         );
         assert_eq!(
             String::from_utf8_lossy(&text),
