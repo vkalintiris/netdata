@@ -102,10 +102,7 @@ pub(crate) fn counts(alerts: Option<&Alerts>, node: &[u8; 16]) -> c::NodeCounts 
     };
     for alert in alerts.map(Alerts::list).unwrap_or_default() {
         counts.all += 1;
-        if alert.chart.is_collected() {
-            counts.collected += 1;
-            counts.of_health_d.add(alert.state().status);
-        }
+        counts.of_health_d.add(alert.state().status);
     }
     counts
 }

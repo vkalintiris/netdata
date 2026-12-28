@@ -582,9 +582,7 @@ pub struct WholeAlert {
 pub struct NodeCounts {
     /// Those of `health.d`.
     pub all: usize,
-    /// Those of charts that were collected at least once. One of a chart that is obsolete has none of the statuses below.
-    pub collected: usize,
-    /// The same with their statuses.
+    /// The same by their statuses.
     pub of_health_d: Counts,
     pub of_alerts_d: Counts,
 }
@@ -1019,9 +1017,6 @@ unsafe extern "C" {
     );
 
     pub fn nd_health_chart_state(chart: *mut RRDSET) -> ChartState;
-
-    /// Whether a chart was collected and is not obsolete, and, with a context, whether it has that one.
-    pub fn nd_health_is_active(chart: *mut RRDSET, context: Bytes) -> bool;
 
     /// Writes the times of the first and of the last sample in the database.
     pub fn nd_health_chart_stored(chart: *mut RRDSET, first: *mut i64, last: *mut i64);

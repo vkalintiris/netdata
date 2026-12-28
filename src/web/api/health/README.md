@@ -10,6 +10,13 @@ more alerts are configured, only the useful ones are enabled.
 To get the list of all enabled alerts, open your browser and navigate to `http://NODE:19999/api/v1/alarms?all`,
 replacing `NODE` with the IP address or hostname for your Agent dashboard.
 
+An alert is in this list until Netdata removes its chart from memory:
+
+- An alert of a chart that no longer collects data stays in the list. It keeps its last status, or its status becomes `REMOVED`.
+- An alert of a chart that has no data yet has the status `UNINITIALIZED`.
+
+The requests that count alerts use the same alerts: `/api/v1/alarm_count`, `/api/v1/info`, `/api/v1/charts` and `/api/v3/nodes`.
+
 ### Raised Alerts
 
 This API call will return the alerts currently in WARNING or CRITICAL state.

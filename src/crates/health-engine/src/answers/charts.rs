@@ -37,7 +37,7 @@ pub fn alarms<'a, 'b>(
     json.end_members();
 }
 
-/// `alerts` of an instance in the details of a query: those that have a status.
+/// `alerts` of an instance in the details of a query.
 pub fn details<'a, 'b>(
     alerts: impl Iterator<Item = Alert<'b>>,
     has_long_names: bool,
@@ -51,7 +51,7 @@ pub fn details<'a, 'b>(
     };
     let mut json = Json::inside(place, sink);
     json.open("alerts", b'{');
-    for alert in alerts.filter(|alert| alert.status >= Status::Clear as i32) {
+    for alert in alerts {
         json.open(alert.name, b'{');
         json.text(status, Status::name_of(alert.status));
         json.number(value, alert.value);
@@ -140,10 +140,10 @@ mod tests {
         );
         assert_eq!(
             text(|sink| details(alerts(), false, PLACE, &mut |piece| sink(piece))),
-            r#","alerts":{"b\"":{"st":"CLEAR","vl":0.5,"un":"\""}}"#
+            r#","alerts":{"a":{"st":"UNINITIALIZED","vl":0.5,"un":"\""},"b\"":{"st":"CLEAR","vl":0.5,"un":"\""}}"#
         );
         assert_eq!(
-            text(|sink| details(alerts().take(1), true, PLACE, &mut |piece| sink(piece))),
+            text(|sink| details(alerts().take(0), true, PLACE, &mut |piece| sink(piece))),
             r#","alerts":{}"#
         );
     }

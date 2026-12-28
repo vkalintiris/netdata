@@ -8414,6 +8414,8 @@ paths:
       description: |
         The alarms endpoint returns the list of all raised or enabled alarms on the netdata server. Called without any parameters, the raised alarms in state WARNING or CRITICAL are returned. By passing "?all", all the enabled alarms are returned.
 
+        The answer contains each alarm that exists. An alarm exists until Netdata removes its chart from memory. Thus the answer can contain an alarm of a chart that no longer collects data (the alarm keeps its last status, or its status becomes REMOVED), and an alarm of a chart that has no data yet (its status is UNINITIALIZED).
+
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply
         - **Default Access:** Public (no authentication required)
@@ -8453,7 +8455,7 @@ paths:
         - alerts
       summary: Get a list of active or raised alarms on the server
       description: |
-        The alarms_values endpoint returns the list of all raised or enabled alarms on the netdata server. Called without any parameters, the raised alarms in state WARNING or CRITICAL are returned. By passing '?all', all the enabled alarms are returned. This option output differs from `/alarms` in the number of variables delivered. This endpoint gives to user `id`, `value`, `last_updated` time, and alarm `status`.
+        The alarms_values endpoint returns the list of all raised or enabled alarms on the netdata server. Called without any parameters, the raised alarms in state WARNING or CRITICAL are returned. By passing '?all', all the enabled alarms are returned. This option output differs from `/alarms` in the number of variables delivered. This endpoint gives to user `id`, `value`, `last_updated` time, and alarm `status`. It contains the same alarms as `/api/v1/alarms`.
 
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply
@@ -8530,7 +8532,7 @@ paths:
         - alerts
       summary: Get an overall status of the chart
       description: |
-        Checks multiple charts with the same context and counts number of alarms with given status.
+        Checks multiple charts with the same context and counts number of alarms with given status. It counts the alarms that `/api/v1/alarms?all` shows.
 
         **Security & Access Control:**
         - 📊 **Public Data API** - Bearer token optional, IP-based ACL restrictions apply

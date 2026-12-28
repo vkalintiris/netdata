@@ -12,6 +12,7 @@ use netdata_health_engine::engine::Status;
 
 use crate::entry::{Config, lock};
 use crate::interface as c;
+use crate::node::texts_of;
 
 /// The bytes of all pictures and charts, without their texts.
 static MEMORY: AtomicUsize = AtomicUsize::new(0);
@@ -77,23 +78,13 @@ impl Chart {
         None
     }
 
-    /// Whether it was collected and is not obsolete, and, with a context, whether it has that one.
-    pub(crate) fn is_active(&self, context: &[u8]) -> bool {
+    /// Not if it is freed already.
+    pub(crate) fn has_context(&self, context: &[u8]) -> bool {
         self.hold().is_some_and(|chart| {
             // SAFETY: the chart is held.
-            let is_active = unsafe { c::nd_health_is_active(chart, c::Bytes::of(context)) };
+            let texts = unsafe { texts_of(chart) };
             self.let_go();
-            is_active
-        })
-    }
-
-    /// Whether it was ever collected. Not if it is freed already.
-    pub(crate) fn is_collected(&self) -> bool {
-        self.hold().is_some_and(|chart| {
-            // SAFETY: the chart is held.
-            let state = unsafe { c::nd_health_chart_state(chart) };
-            self.let_go();
-            state.last != 0
+            *texts.context == *context
         })
     }
 

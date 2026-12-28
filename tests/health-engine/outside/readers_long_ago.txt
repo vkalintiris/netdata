@@ -849,6 +849,49 @@ inbound alerts_warning {"codec": "values", "values": []}
             "green":null,
             "red":null,
             "value":10
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"other",
+            "chart":"test.b",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"REMOVED",
+            "last_status_change":1700000064,
+            "last_updated":1700000064,
+            "next_update":1700000004,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":null
         }
     }
 }
@@ -913,6 +956,12 @@ inbound alerts_warning {"codec": "values", "values": []}
             "value":10,
             "last_updated":1700000083,
             "status":"WARNING"
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "value":null,
+            "last_updated":1700000064,
+            "status":"REMOVED"
         }
     }
 }
@@ -977,6 +1026,12 @@ NETDATA_ALARM_TEST_B_OTHER_STATUS="REMOVED"
             "value":10,
             "last_updated":1700000083,
             "status":"WARNING"
+        },
+        "test.b.other":{
+            "id":1000000001,
+            "value":null,
+            "last_updated":1700000064,
+            "status":"REMOVED"
         }
     }
 }
@@ -999,7 +1054,7 @@ NETDATA_ALARM_TEST_B_OTHER_STATUS="REMOVED"
 == 80 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
 [0]
 == 80 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
-[0]
+[1]
 == 80 /api/v3/nodes?options=minify 200 application/json no_cache=1
 {"api":2,"nodes":[{"mg":"id3","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":1,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 80 /api/v3/node_instances?options=minify 200 application/json no_cache=1

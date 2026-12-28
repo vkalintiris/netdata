@@ -285,17 +285,6 @@ netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
     };
 }
 
-bool nd_health_is_active(RRDSET *chart, netdata_health_bytes_t context) {
-    if(!chart->last_collected_time.tv_sec || !rrdset_is_available_for_exporting_and_alarms(chart))
-        return false;
-
-    if(!context.len)
-        return true;
-
-    CLEAN_STRING *own = rrdset_text_dup(chart, &chart->context);
-    return string_strlen(own) == context.len && memcmp(string2str(own), context.data, context.len) == 0;
-}
-
 void nd_health_chart_stored(RRDSET *chart, int64_t *first, int64_t *last) {
     *first = rrdset_first_entry_s(chart);
     *last = rrdset_last_entry_s(chart);

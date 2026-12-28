@@ -40,7 +40,7 @@ pub(crate) fn alarms<'a>(
         let now = alert.now();
         let state = now.state;
         let is_wanted = is_all || matches!(state.status, WARNING | CRITICAL);
-        if !is_wanted || !alert.chart.is_active(b"") {
+        if !is_wanted {
             continue;
         }
         let shown = Alert {
@@ -83,7 +83,7 @@ pub(crate) fn count_alarms(alerts: &Alerts, status: i32, contexts: &[u8]) -> usi
             } else {
                 own == status
             };
-            is_wanted && alert.chart.is_active(context)
+            is_wanted && (context.is_empty() || alert.chart.has_context(context))
         });
         alerts.len()
     };

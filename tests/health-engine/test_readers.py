@@ -689,6 +689,33 @@ def test_status_while_told(pytestconfig, tmp_path):
     assert [one["nm"] for one in json.loads(shown["answer"])["alert_instances"]] == ["one"]
 
 
+def test_all_show_the_same(pytestconfig, tmp_path):
+    """An alert is in each list and in each count as long as it exists: also a raised one whose chart became obsolete, and one whose
+    chart was never collected."""
+    rules = [alert("one", "calc: $value", *LEVELS, on="test.context", kind="template")]
+    asked_for = [get("/api/v1/alarms", "all"), get("/api/v1/alarms", ""), get("/api/v1/alarms_values", "all"), alerts("options=instances"),
+                 count(), count(None, "status=CLEAR"), count(None, "status=UNINITIALIZED"), count(None, "context=test.context&status=WARNING"),
+                 get("/api/v1/info", ""), get("/api/v1/charts", ""), get("/api/v3/nodes", ""), data(), data("&options=details")]
+    steps = [chart(), chart("test.b"), chart("test.never"), values(6, a=10, b=100), {"do": "obsolete", "chart": "test.b"}, values(3, a=10),
+             *asked_for]
+    (everything, raised, only_values, shown, how_many, clear, uninitialized, of_context, info, every_chart, nodes_, summary,
+     details) = map(json.loads, asked(agent_of(pytestconfig), tmp_path, steps, *rules))
+    statuses = {"test.a": "CLEAR", "test.b": "WARNING", "test.never": "UNINITIALIZED"}
+    for alarms_ in everything, only_values:
+        assert {name.removesuffix(".one"): one["status"] for name, one in alarms_["alarms"].items()} == statuses
+    assert list(raised["alarms"]) == ["test.b.one"]
+    assert {one["ch"]: one["st"] for one in shown["alert_instances"]} == statuses
+    assert how_many == clear == uninitialized == of_context == [1]
+    assert info["alarms"] == {"normal": 2, "warning": 1, "critical": 0}
+    assert every_chart["alarms_count"] == 3
+    assert nodes_["nodes"][0]["health"]["alerts"] == {"critical": 0, "warning": 1, "clear": 1, "undefined": 0, "uninitialized": 1}
+    # a data query is only about the charts with samples
+    assert summary["summary"]["alerts"] == [{"nm": "one", "cl": 1, "wr": 1}]
+    (of_node,) = details["detailed"]["nodes"].values()
+    assert {name: one["alerts"]["one"]["st"] for name, one in of_node["contexts"]["test.context"]["instances"].items()} == \
+        {"test.a": "CLEAR", "test.b": "WARNING"}
+
+
 def coming_and_going(rounds):
     """Charts, a node, statuses and rules that come and go."""
     for number in range(rounds):

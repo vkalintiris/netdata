@@ -153,6 +153,24 @@ NETDATA_TEST_A_VISIBLETOTAL="0"      # units
             "value":null,
             "last_updated":1700000002,
             "status":"CLEAR"
+        },
+        "test.never.low":{
+            "id":1000000014,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.level":{
+            "id":1000000015,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.missing":{
+            "id":1000000016,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
         }
     }
 }
@@ -161,7 +179,7 @@ NETDATA_TEST_A_VISIBLETOTAL="0"      # units
 == 3 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
 {"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":82},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":6,"wr":1,"cr":2,"ot":5},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":6,"wr":1,"cr":1,"ot":12},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":2,"wr":1,"cr":1,"ot":3},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":2,"ot":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":2,"ot":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","ot":4},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","ot":2},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000002,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000003,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":20,"update_every":1,"first_entry":1700000001,"last_entry":1700000003}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1699999998,"before":1700000002,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 3 /api/v3/nodes?options=minify 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":1,"clear":6,"undefined":1,"uninitialized":4}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":1,"clear":6,"undefined":1,"uninitialized":7}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 3 /api/v3/alerts?options=instances,minify&nodes=child&status=uninitialized 200 application/json no_cache=1
 {"api":2,"nodes":[{"mg":"id1","nm":"child","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"low","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"The device ${label:device} of $family is low","sum":"Low on ${label:device}","units":"%","tr_i":"id27","tr_v":null,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"System","cm":"CPU","cl":"Utilization"},{"ni":0,"gi":1700000002,"nm":"level","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id28","tr_v":null,"tr_t":1700000002,"cfg":"id5","src":"line=15,file=ROOT/health.d/a.conf","to":"silent","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"missing","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id29","tr_v":null,"tr_t":1700000002,"cfg":"id7","src":"line=27,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"infinite","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id30","tr_v":null,"tr_t":1700000002,"cfg":"id9","src":"line=34,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"empty","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id31","tr_v":null,"tr_t":1700000002,"cfg":"id11","src":"line=41,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"number","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id32","tr_v":null,"tr_t":1700000002,"cfg":"id13","src":"line=48,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"rare","ctx":"test.disk","ch":"test.a","ch_n":"test.a","st":"UNINITIALIZED","fami":"family","info":"","sum":"","units":"units","tr_i":"id33","tr_v":null,"tr_t":1700000002,"cfg":"id15","src":"line=54,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 3 /api/v3/alerts?options=instances,minify&nodes=child&status=clear 200 application/json no_cache=1
@@ -177,7 +195,7 @@ NETDATA_TEST_A_VISIBLETOTAL="0"      # units
 == 3 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
 [1]
 == 3 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
-[4]
+[7]
 == 3 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
 [0]
 == 15 /api/v1/alarms?all 200 application/json no_cache=1
@@ -795,6 +813,139 @@ NETDATA_TEST_A_VISIBLETOTAL="0"      # units
             "green":null,
             "red":null,
             "value":null
+        },
+        "test.never.low":{
+            "id":1000000014,
+            "config_hash_id":"id3",
+            "name":"low",
+            "chart":"test.never",
+            "class":"Utilization",
+            "component":"CPU",
+            "type":"System",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"Low on ${label:device}",
+            "info":"The device ${label:device} of $family is low",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.never.level":{
+            "id":1000000015,
+            "config_hash_id":"id5",
+            "name":"level",
+            "chart":"test.never",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./other",
+            "recipient":"silent",
+            "source":"line=15,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":1,
+            "delay_up_duration":1,
+            "delay_down_duration":120,
+            "delay_max_duration":3600,
+            "delay_multiplier":1.500000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"3600",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "no_clear_notification":true,
+            "lookup_dimensions":"value,!x",
+            "db_after":0,
+            "db_before":0,
+            "lookup_method":"max",
+            "lookup_after":-10,
+            "lookup_before":-2,
+            "lookup_options":"absolute unaligned",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":null
+        },
+        "test.never.missing":{
+            "id":1000000016,
+            "config_hash_id":"id7",
+            "name":"missing",
+            "chart":"test.never",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=27,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"UNINITIALIZED",
+            "last_status_change":1700000002,
+            "last_updated":0,
+            "next_update":0,
+            "update_every":2,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":0,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"-",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$none",
+            "calc_parsed":"${none}",
+            "warn":"$this > 1",
+            "warn_parsed":"(${this} > 1)",
+            "green":null,
+            "red":null,
+            "value":null
         }
     }
 }
@@ -1070,6 +1221,24 @@ NETDATA_TEST_A_VISIBLETOTAL="0"      # units
             "value":null,
             "last_updated":1700000014,
             "status":"CLEAR"
+        },
+        "test.never.low":{
+            "id":1000000014,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.level":{
+            "id":1000000015,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.missing":{
+            "id":1000000016,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
         }
     }
 }
@@ -1179,7 +1348,7 @@ NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
             "claim_id":null
         }],
     "alarms":{
-        "normal":10,
+        "normal":13,
         "warning":2,
         "critical":2
     },
@@ -1197,11 +1366,11 @@ NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
 == 15 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
 [1]
 == 15 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
-[0]
+[3]
 == 15 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
 [0]
 == 15 /api/v1/alarm_count?context=test.disk&status=UNINITIALIZED 200 application/json no_cache=1
-[0]
+[3]
 == 15 /api/v1/alarm_count?context=test.disk&status=UNDEFINED 200 application/json no_cache=1
 [1]
 == 15 /api/v1/alarm_count?context=test.disk&status=CLEAR 200 application/json no_cache=1
@@ -2162,11 +2331,11 @@ NETDATA_ALARM_TEST_NEVER_MISSING_STATUS="UNINITIALIZED"
 == 15 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
 {"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned&options=details 200 application/json no_cache=1
-{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"detailed":{"nodes":{"id0":{"ni":0,"nm":"unittest","contexts":{"test.disk":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda"},"alerts":{"low":{"st":"WARNING","vl":10,"un":"%"},"level":{"st":"WARNING","vl":10,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"},"infinite":{"st":"CLEAR","vl":null,"un":"units"},"empty":{"st":"CLEAR","vl":null,"un":"units"},"rare":{"st":"CRITICAL","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":1.4044944}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}},"test.b":{"nm":"test.b","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"CLEAR","vl":1,"un":"%"},"level":{"st":"CLEAR","vl":1,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.1404494}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}},"test.d":{"nm":"test.d","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"CLEAR","vl":1,"un":"%"},"level":{"st":"CLEAR","vl":1,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.1404494}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}},"test.net":{"instances":{"test.c":{"nm":"test.c","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"eth0"},"alerts":{"low":{"st":"CRITICAL","vl":100,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}}}},"id1":{"ni":1,"nm":"child","contexts":{"test.disk":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}}}}}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"detailed":{"nodes":{"id0":{"ni":0,"nm":"unittest","contexts":{"test.disk":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda"},"alerts":{"low":{"st":"WARNING","vl":10,"un":"%"},"level":{"st":"WARNING","vl":10,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"},"infinite":{"st":"CLEAR","vl":null,"un":"units"},"empty":{"st":"CLEAR","vl":null,"un":"units"},"number":{"st":"UNDEFINED","vl":25,"un":"units"},"rare":{"st":"CRITICAL","vl":10,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":10,"max":10,"avg":10,"arp":0,"con":1.4044944}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}},"test.b":{"nm":"test.b","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"CLEAR","vl":1,"un":"%"},"level":{"st":"CLEAR","vl":1,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.1404494}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}},"test.d":{"nm":"test.d","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"CLEAR","vl":1,"un":"%"},"level":{"st":"CLEAR","vl":1,"un":"units"},"missing":{"st":"CLEAR","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.1404494}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}},"test.net":{"instances":{"test.c":{"nm":"test.c","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"eth0"},"alerts":{"low":{"st":"CRITICAL","vl":100,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}}}},"id1":{"ni":1,"nm":"child","contexts":{"test.disk":{"instances":{"test.a":{"nm":"test.a","ue":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"alerts":{"low":{"st":"UNINITIALIZED","vl":null,"un":"%"},"level":{"st":"UNINITIALIZED","vl":null,"un":"units"},"missing":{"st":"UNINITIALIZED","vl":null,"un":"units"},"infinite":{"st":"UNINITIALIZED","vl":null,"un":"units"},"empty":{"st":"UNINITIALIZED","vl":null,"un":"units"},"number":{"st":"UNINITIALIZED","vl":null,"un":"units"},"rare":{"st":"UNINITIALIZED","vl":null,"un":"units"}},"dimensions":{"value":{"nm":"value","qr":1,"fe":1700000001,"le":1700000015,"as":"value","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}},"limit":{"nm":"limit","qr":1,"fe":1700000001,"le":1700000015,"as":"limit","sts":{"min":100,"max":100,"avg":100,"arp":0,"con":14.0449438}}}}}}}}}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/nodes?options=minify 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":3}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/node_instances?options=minify 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":10,"instances":5,"contexts":2},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":15,"metrics":8,"instances":4,"contexts":2},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":1,"type":"child","status":"online","since":1700000000,"age":15,"metrics":2,"instances":1,"contexts":1,"source":{"local":"[not connected]:0","remote":"[not connected]:0","capabilities":...}},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":10,"instances":5,"contexts":2},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":15,"metrics":8,"instances":4,"contexts":2},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":3}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000015,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":1,"type":"child","status":"online","since":1700000000,"age":15,"metrics":2,"instances":1,"contexts":1,"source":{"local":"[not connected]:0","remote":"[not connected]:0","capabilities":...}},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":30,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
 actors hostname {"codec": "values", "values": ["unittest", "child"]}
 actors health_status {"codec": "values", "values": ["online", "online"]}
@@ -3147,6 +3316,42 @@ NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
             "value":100,
             "last_updated":1700000015,
             "status":"CRITICAL"
+        },
+        "test.d.low":{
+            "id":1000000011,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.d.level":{
+            "id":1000000012,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.d.missing":{
+            "id":1000000013,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.never.low":{
+            "id":1000000014,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.level":{
+            "id":1000000015,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.missing":{
+            "id":1000000016,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
         }
     }
 }
@@ -3155,7 +3360,7 @@ NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
 == 15 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
 {"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":31,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":86},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":2,"ot":1},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"contexts":[{"id":"test.disk","is":{"sl":4,"qr":4},"ds":{"sl":8,"qr":8},"al":{"cl":9,"wr":2,"cr":1,"ot":8},"sts":{"min":1,"max":100,"avg":64,"arp":0,"con":71.9101124}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"instances":[{"id":"test.a","ni":0,"con":15.4494382,"ds":{"sl":2,"qr":2},"al":{"cl":3,"wr":2,"cr":1,"ot":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":15.4494382}},{"id":"test.b","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.d","ni":0,"con":14.1853933,"ds":{"sl":2,"qr":2},"al":{"cl":3},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":14.1853933}},{"id":"test.c","ni":0,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}},{"id":"test.a","ni":1,"con":28.0898876,"ds":{"sl":2,"qr":2},"al":{"ot":7},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.0898876}}],"dimensions":[{"id":"value","ds":{"sl":5,"qr":5},"sts":{"min":1,"max":100,"avg":42.4,"arp":0,"con":29.7752809},"pri":0},{"id":"limit","ds":{"sl":5,"qr":5},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":70.2247191},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":2,"wr":1,"cr":1,"ot":1},{"nm":"level","cl":2,"wr":1,"ot":1},{"nm":"missing","cl":3,"ot":1},{"nm":"infinite","cl":1,"ot":1},{"nm":"empty","cl":1,"ot":1},{"nm":"number","ot":2},{"nm":"rare","cr":1,"ot":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":5,"qr":5},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000014,[42.4,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000015,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"per_tier":[{"tier":0,"queries":10,"points":50,"update_every":1,"first_entry":1700000001,"last_entry":1700000015}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000010,"before":1700000014,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[5,5],"sts":{"min":[42.4,100],"max":[42.4,100],"avg":[42.4,100],"arp":[0,0],"con":[29.7752809,70.2247191]}},"min":42.4,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 15 /api/v3/nodes?options=minify 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":2,"clear":9,"undefined":1,"uninitialized":3}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":0,"undefined":0,"uninitialized":7}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 27 /api/v1/alarms_values?all 200 application/json no_cache=1
 {
     "hostname":"unittest",
@@ -3225,6 +3430,42 @@ NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
             "value":10,
             "last_updated":1700000027,
             "status":"WARNING"
+        },
+        "test.d.low":{
+            "id":1000000011,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.d.level":{
+            "id":1000000012,
+            "value":1,
+            "last_updated":1700000015,
+            "status":"CLEAR"
+        },
+        "test.d.missing":{
+            "id":1000000013,
+            "value":null,
+            "last_updated":1700000014,
+            "status":"CLEAR"
+        },
+        "test.never.low":{
+            "id":1000000014,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.level":{
+            "id":1000000015,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
+        },
+        "test.never.missing":{
+            "id":1000000016,
+            "value":null,
+            "last_updated":0,
+            "status":"UNINITIALIZED"
         }
     }
 }
@@ -3233,7 +3474,7 @@ NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
 == 27 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
 {"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":31,"contexts_soft_hash":0,"alerts_hard_hash":72,"alerts_soft_hash":97},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"cl":8,"wr":2,"cr":3,"ot":1},"sts":{"min":1,"max":100,"avg":68.5,"arp":0,"con":67.2667758}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cl":3,"cr":3,"ot":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":32.7332242}}],"contexts":[{"id":"test.disk","is":{"sl":3,"qr":3},"ds":{"sl":6,"qr":6},"al":{"cl":11,"wr":1,"cr":6,"ot":2},"sts":{"min":1,"max":100,"avg":83.5,"arp":0,"con":81.9967267}},{"id":"test.net","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":18.0032733}}],"instances":[{"id":"test.a","ni":0,"con":16.5302782,"ds":{"sl":2,"qr":2},"al":{"cl":4,"wr":1,"cr":1,"ot":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":16.5302782}},{"id":"test.b","ni":0,"con":32.7332242,"ds":{"sl":2,"qr":2},"al":{"cl":1,"cr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":32.7332242}},{"id":"test.c","ni":0,"con":18.0032733,"ds":{"sl":2,"qr":2},"al":{"wr":1},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":18.0032733}},{"id":"test.a","ni":1,"con":32.7332242,"ds":{"sl":2,"qr":2},"al":{"cl":3,"cr":3,"ot":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":32.7332242}}],"dimensions":[{"id":"value","ds":{"sl":4,"qr":4},"sts":{"min":1,"max":100,"avg":52.75,"arp":0,"con":34.5335516},"pri":0},{"id":"limit","ds":{"sl":4,"qr":4},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":65.4664484},"pri":1}],"labels":...,"alerts":[{"nm":"low","cl":1,"wr":1,"cr":2},{"nm":"level","wr":1,"cr":2},{"nm":"missing","cl":3},{"nm":"infinite","cl":2},{"nm":"empty","cl":2},{"nm":"number","ot":2},{"nm":"rare","cr":2}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":2,"qr":2},"instances":{"sl":4,"qr":4},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":3,"qr":3},"label_key_values":{"sl":4,"qr":4}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000026,[52.75,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000027,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[100,100],"avg":[52.75,100],"arp":[0,0],"con":[34.5335516,65.4664484]}},"per_tier":[{"tier":0,"queries":8,"points":40,"update_every":1,"first_entry":1700000001,"last_entry":1700000027}]},"view":{"title":"Chart for contexts: test.disk, test.net","update_every":5,"after":1700000022,"before":1700000026,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[4,4],"sts":{"min":[52.75,100],"max":[52.75,100],"avg":[52.75,100],"arp":[0,0],"con":[34.5335516,65.4664484]}},"min":52.75,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 27 /api/v3/nodes?options=minify 200 application/json no_cache=1
-{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":3,"warning":2,"clear":8,"undefined":1,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":3,"warning":0,"clear":3,"undefined":1,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":3,"warning":2,"clear":8,"undefined":1,"uninitialized":3}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":3,"warning":0,"clear":3,"undefined":1,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
 == 27 /api/v1/alarm_count? 200 application/json no_cache=1
 [5]
 == 27 /api/v1/alarm_count?status=CRITICAL 200 application/json no_cache=1
@@ -3241,19 +3482,19 @@ NETDATA_ALARM_TEST_A_RARE_STATUS="UNINITIALIZED"
 == 27 /api/v1/alarm_count?status=WARNING 200 application/json no_cache=1
 [2]
 == 27 /api/v1/alarm_count?status=CLEAR 200 application/json no_cache=1
-[5]
+[8]
 == 27 /api/v1/alarm_count?status=UNDEFINED 200 application/json no_cache=1
 [1]
 == 27 /api/v1/alarm_count?status=UNINITIALIZED 200 application/json no_cache=1
-[0]
+[3]
 == 27 /api/v1/alarm_count?status=REMOVED 200 application/json no_cache=1
 [0]
 == 27 /api/v1/alarm_count?context=test.disk&status=UNINITIALIZED 200 application/json no_cache=1
-[0]
+[3]
 == 27 /api/v1/alarm_count?context=test.disk&status=UNDEFINED 200 application/json no_cache=1
 [1]
 == 27 /api/v1/alarm_count?context=test.disk&status=CLEAR 200 application/json no_cache=1
-[5]
+[8]
 == 27 /api/v1/alarm_count?context=test.disk&status=WARNING 200 application/json no_cache=1
 [1]
 == 27 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
