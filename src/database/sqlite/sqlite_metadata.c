@@ -2486,10 +2486,43 @@ static void charts_transaction_begin(void)
     (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
 }
 
-static void charts_transaction_end(void)
+// Returns false if nothing of it is stored.
+static bool charts_transaction_end(void)
 {
-    (void)db_execute(db_meta, "COMMIT TRANSACTION", NULL);
+    bool is_stored = !db_execute(db_meta, "COMMIT TRANSACTION", NULL);
+
+    // SQLite keeps it open, for example while another program reads the file; what others write now would be a part of it
+    if (!is_stored && !sqlite3_get_autocommit(db_meta))
+        (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
+
     netdata_mutex_unlock(&charts_transaction.mutex);
+    return is_stored;
+}
+
+static bool charts_transaction_offer(void)
+{
+    if (likely(!charts_transaction_must_end()))
+        return true;
+
+    bool is_stored = charts_transaction_end();
+    charts_transaction_begin();
+    return is_stored;
+}
+
+// A transaction was lost, and nobody knows any more which charts were in it.
+static void charts_store_again(RRDHOST *host)
+{
+    RRDSET *st;
+    rrdset_foreach_reentrant(st, host) {
+        st->rrdlabels_last_saved_version = rrdlabels_version(st->rrdlabels) - 1;
+        rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
+
+        RRDDIM *rd;
+        rrddim_foreach_read(rd, st)
+            rrddim_flag_set(rd, RRDDIM_FLAG_METADATA_UPDATE);
+        rrddim_foreach_done(rd);
+    }
+    rrdset_foreach_done(st);
 }
 
 #ifdef ENABLE_UNITTESTS
@@ -2515,14 +2548,12 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     bool load_ml_models = is_worker;
 
     bool host_need_recheck = false;
+    bool is_stored = true;
     charts_transaction_begin();
 
     rrdset_foreach_reentrant(st, host) {
 
-        if (charts_transaction_must_end()) {
-            charts_transaction_end();
-            charts_transaction_begin();
-        }
+        is_stored &= charts_transaction_offer();
 
         // when a normal scan is interrupted by shutdown, re-mark the host
         // as pending (the caller cleared its flag) so the final shutdown
@@ -2561,6 +2592,8 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
 
         RRDDIM *rd;
         rrddim_foreach_read(rd, st) {
+            is_stored &= charts_transaction_offer();
+
             if (load_ml_models) {
                 if (rrddim_flag_check(rd, RRDDIM_FLAG_ML_MODEL_LOAD)) {
                     rrddim_flag_clear(rd, RRDDIM_FLAG_ML_MODEL_LOAD);
@@ -2607,7 +2640,12 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     }
     rrdset_foreach_done(st);
 
-    charts_transaction_end();
+    is_stored &= charts_transaction_end();
+    if (unlikely(!is_stored)) {
+        host_need_recheck = true;
+        charts_store_again(host);
+        error_report("METADATA: 'host:%s': Failed to store its charts, they are stored again", rrdhost_hostname(host));
+    }
     if (host_need_recheck)
         rrdhost_flag_set(host,RRDHOST_FLAG_METADATA_UPDATE);
 
@@ -2616,6 +2654,30 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     SQLITE_FINALIZE(store_chart);
 }
 
+
+#ifdef ENABLE_UNITTESTS
+static int refuse_commit(void *data __maybe_unused, int action, const char *operation, const char *b __maybe_unused, const char *c __maybe_unused, const char *d __maybe_unused)
+{
+    return action == SQLITE_TRANSACTION && !strcmp(operation, "COMMIT") ? SQLITE_DENY : SQLITE_OK;
+}
+
+// A chart of a transaction that cannot end is stored by the next scan, and nothing is left open.
+bool metadata_unittest_refused_commit(RRDSET *st)
+{
+    RRDHOST *host = st->rrdhost;
+    CLEAN_BUFFER *work_buffer = buffer_create(0, NULL);
+
+    sqlite3_set_authorizer(db_meta, refuse_commit, NULL);
+    metadata_scan_host(NULL, host, false, true, work_buffer);
+    sqlite3_set_authorizer(db_meta, NULL, NULL);
+
+    bool ok = sqlite3_get_autocommit(db_meta) && rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE) &&
+              rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_UPDATE);
+
+    metadata_scan_host(NULL, host, false, true, work_buffer);
+    return ok && !rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE);
+}
+#endif
 
 static void store_host_and_system_info(RRDHOST *host)
 {

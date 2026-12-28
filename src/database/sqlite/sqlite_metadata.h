@@ -84,4 +84,5 @@ int metadata_unittest(void);
 
 // Calls `run` during a transaction of METASYNC that fails.
 void metadata_unittest_failed_transaction(void (*run)(void));
+bool metadata_unittest_refused_commit(RRDSET *st);
 #endif //NETDATA_SQLITE_METADATA_H

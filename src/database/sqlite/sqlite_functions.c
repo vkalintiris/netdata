@@ -723,6 +723,21 @@ static void init_statement_id(char *dst, size_t dst_size, const char *sql, int i
     snprintfz(dst, dst_size - 1, "#%d", index);
 }
 
+// alerts.db is opened again and again when the disk is full, which would fill the log
+static bool is_init_failure_new(const char *description)
+{
+    static __thread const char *last_description = NULL;
+    static __thread time_t last_time = 0;
+
+    time_t now = now_monotonic_sec();
+    if (last_description == description && now - last_time < 60)
+        return false;
+
+    last_description = description;
+    last_time = now;
+    return true;
+}
+
 int init_database_batch(sqlite3 *database, const char *batch[], const char *description)
 {
     int rc;
@@ -734,8 +749,10 @@ int init_database_batch(sqlite3 *database, const char *batch[], const char *desc
             init_statement_id(statement, sizeof(statement), batch[i], i);
             sqlite_init_failure_record(database, description, statement, rc);
 
-            error_report("SQLite error during database initialization, rc = %d (%s)", rc, err_msg);
-            error_report("SQLite failed statement %s", batch[i]);
+            if (is_init_failure_new(description)) {
+                error_report("SQLite error during database initialization, rc = %d (%s)", rc, err_msg);
+                error_report("SQLite failed statement %s", batch[i]);
+            }
             sqlite3_free(err_msg);
             if (SQLITE_CORRUPT == rc || SQLITE_NOTADB == rc) {
                 bool marked = mark_database_to_recover(NULL, database, rc);

@@ -651,7 +651,9 @@ int netdata_main(int argc, char **argv) {
                             if (statistical_unittest()) return 1;
                             if (utf8_sanitizer_unittest()) return 1;
                             if (tg_expression_unittest()) return 1;
+#ifdef NETDATA_RUST_AGENT_TESTS
                             if (health_unittest()) return 1;
+#endif
                             if (yaml_unittest()) return 1;
                             if (json_c_parser_unittest()) return 1;
                             if (stream_path_json_unittest())

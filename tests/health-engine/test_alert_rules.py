@@ -614,6 +614,22 @@ def test_a_disk_that_works_again(rules, tmp_path):
     assert [r["message"]["to"] for r in rows] == ["Critical", "Clear"]
 
 
+def test_a_statement_that_fails_while_it_runs(rules, tmp_path):
+    """As on a full disk. The alert is in the database before its transition, so this goes on until the alert is clear."""
+    root, high, low = chart("disk.root", "/"), run(60, {"disk.root": 95}), run(60, {"disk.root": 10})
+    rules([root, low], root=tmp_path)
+    connection = sqlite3.connect(tmp_path / "cache/alerts.db")
+    connection.execute("CREATE TRIGGER full BEFORE INSERT ON transition WHEN EXISTS "
+                       "(SELECT 1 FROM alert WHERE json_extract(state, '$.alert.level') = 'Critical') BEGIN SELECT RAISE(ABORT, 'full'); END")
+    connection.commit()
+    connection.close()
+    trace = rules([root, high, low], root=tmp_path, start={"at": BEGIN + 100})
+    assert [change[4] for change in changes(trace)] == ["critical", "clear"]
+    assert len(problems(trace)) == 2 and problems(trace)[1] == "alerts.db works again, and has all changes"
+    rows = [json.loads(record) for record, in database(tmp_path, "SELECT record FROM transition ORDER BY id")]
+    assert [r["message"]["to"] for r in rows] == ["Clear", "Critical", "Clear"]
+
+
 def test_a_disk_that_works_again_has_an_old_database(rules, tmp_path):
     high, low = run(60, {"disk.root": 95}), run(60, {"disk.root": 10})
     rules([chart("disk.root", "/"), high], root=tmp_path)

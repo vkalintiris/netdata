@@ -154,6 +154,7 @@ static bool test_chart_deleted_during_evaluation(void) {
 // What health writes while METASYNC stores charts stays, even if METASYNC's transaction fails.
 static struct {
     ND_THREAD *writer;
+    void *connection;
     bool is_written;
     bool ok;
 } row_probe;
@@ -163,7 +164,8 @@ static bool run_sql(const char *sql, netdata_health_row_visitor_t visit, void *c
 }
 
 static void row_probe_writer(void *arg __maybe_unused) {
-    row_probe.ok = run_sql("INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')", NULL, NULL);
+    netdata_health_bytes_t insert = health_bytes_of("INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')");
+    row_probe.ok = nd_health_sql(row_probe.connection, insert, 0, NULL, NULL, 0, NULL, NULL, NULL) == NETDATA_HEALTH_SQL_END_DONE;
     __atomic_store_n(&row_probe.is_written, true, __ATOMIC_RELEASE);
 }
 
@@ -180,8 +182,10 @@ static bool count_row(void *rows, const netdata_health_cell_t *cells __maybe_unu
     return true;
 }
 
-static bool test_row_stays_when_transaction_fails(void) {
+// connection: NULL for the alerts of health.d; those of alerts.d name it when they write what Netdata Cloud gets
+static bool test_row_stays_when_transaction_fails(void *connection) {
     memset(&row_probe, 0, sizeof(row_probe));
+    row_probe.connection = connection;
     metadata_unittest_failed_transaction(row_probe_write);
     if(row_probe.writer)
         nd_thread_join(row_probe.writer);
@@ -191,6 +195,18 @@ static bool test_row_stays_when_transaction_fails(void) {
     if(!ok)
         fprintf(stderr, "FAILED [row beside a transaction]: written %d, rows %zu\n", row_probe.ok, rows);
     return run_sql("DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'", NULL, NULL) && ok;
+}
+
+static bool test_refused_commit(void) {
+    RRDSET *st = chart_new("unittest", "refused_commit");
+    rrddim_add(st, "a", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    bool ok = metadata_unittest_refused_commit(st);
+
+    size_t rows = 0;
+    ok = run_sql("SELECT 1 FROM chart JOIN dimension USING (chart_id) WHERE chart.id = 'refused_commit' AND chart.type = 'unittest'", count_row, &rows) && ok && rows == 1;
+    if(!ok)
+        fprintf(stderr, "FAILED [refused COMMIT]: the chart is not stored again, rows %zu\n", rows);
+    return ok;
 }
 
 int health_unittest(void) {
@@ -204,14 +220,16 @@ int health_unittest(void) {
 
     int failed = !test_reader_does_not_wait_for_database();
     failed += !test_chart_deleted_during_evaluation();
-    failed += !test_row_stays_when_transaction_fails();
+    failed += !test_row_stays_when_transaction_fails(NULL);
+    failed += !test_row_stays_when_transaction_fails(db_meta);
+    failed += !test_refused_commit();
     if(!netdata_health_test_freeing()) {
         fprintf(stderr, "FAILED [freeing]: a chart was freed while somebody used it, given out after that, or its memory was kept\n");
         failed++;
     }
 
     netdata_health_switch_host(localhost->health_engine, false);
-    fprintf(stderr, "Tests of health: %d of 4 failed\n", failed);
+    fprintf(stderr, "Tests of health: %d of 6 failed\n", failed);
     return failed;
 }
 
@@ -278,7 +296,7 @@ int health_cloud_unittest(void) {
 
 int health_unittest(void) {
     fprintf(stderr, "This build has no tests of health.\n");
-    return 0;
+    return 1;
 }
 
 int health_cloud_unittest(void) {
