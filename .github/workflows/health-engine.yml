@@ -20,7 +20,9 @@ on:
       - 'src/crates/Cargo.lock'
       - 'src/aclk/**'
       - 'src/daemon/dyncfg/**'
+      - 'src/daemon/rust-bytes.h'
       - 'src/database/contexts/api_v2_contexts*'
+      - 'src/database/contexts/rrdcontext*'
       - 'src/database/rrdhost*'
       - 'src/database/rrdlabels.*'
       - 'src/database/rrdset*'
@@ -61,7 +63,9 @@ on:
       - 'src/crates/Cargo.lock'
       - 'src/aclk/**'
       - 'src/daemon/dyncfg/**'
+      - 'src/daemon/rust-bytes.h'
       - 'src/database/contexts/api_v2_contexts*'
+      - 'src/database/contexts/rrdcontext*'
       - 'src/database/rrdhost*'
       - 'src/database/rrdlabels.*'
       - 'src/database/rrdset*'
@@ -100,10 +104,12 @@ jobs:
           - build: all alerts
             promql: 'On'
             ignore: ''
+            tests: not reference
           # Neither PromQL nor DBengine, and so without alerts.d.
           - build: only health.d
             promql: 'Off'
             ignore: --ignore-glob=*alert_rules*
+            tests: not reference and not rules
     env:
       CARGO_INCREMENTAL: 0
     defaults:
@@ -150,7 +156,7 @@ jobs:
       - name: Play the scenarios
         run: |
           set -f # the pattern is for pytest
-          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -m 'not reference' -n auto --agent build/netdata \
+          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -m '${{ matrix.tests }}' -n auto --agent build/netdata \
             --health-check src/crates/target/debug/health-check \
             --alert-replay src/crates/target/debug/alert-replay --junitxml="${RUNNER_TEMP}/health-engine.xml"
       - name: Fail on skipped tests
