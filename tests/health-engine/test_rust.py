@@ -204,11 +204,37 @@ def test_random_engines(play, health_check, pytestconfig, part):
     for number in range(part, count, 8):
         name = f"{seed} {number}"
         runs, alerts, conf = random_engine.scenario(random.Random(name))
+        trace = None
         for steps in runs:
+            compare = trace is None or not waiting(trace, steps[0]["at"])
             try:
-                play(steps, alerts, conf, replay=random_engine.is_replayed(steps), place=str(number))
+                trace = play(steps, alerts, conf, replay=random_engine.is_replayed(steps), place=str(number), compare=compare)
             except (AssertionError, RuntimeError) as error:
                 pytest.fail(f"scenario '{name}': {error}")
+
+
+def waiting(trace, start):
+    """The messages that still wait at the next start, because the clock was set back. The C engine could lose one, see below."""
+    entries = list(scenario.records(trace, "entry"))
+    done = {r["e"] for r in scenario.records(trace, "notify")} | {r.get("replaces") for r in entries}
+    return {r["e"] for r in entries if r["to"] == "REMOVED" and r["delay_until"] > start} - done
+
+
+def test_waiting_after_the_clock_is_set_back(play):
+    """Two charts are deleted right before the Agent ends, and the messages about their alerts are due only after the next start. Both are sent. The C engine
+    looked for them only up to the first entry that is older than both, here that of `test.b`, and lost one."""
+    def values(n, **charts):
+        return {"do": "run", "n": n, "set": {f"test.{id}": {"value": value} for id, value in charts.items()}}
+
+    def free(ids):
+        return [{"do": "free", "chart": f"test.{id}"} for id in ids]
+
+    charts = [{"do": "chart", "id": f"test.{id}", "context": "test.context", "dims": [{"id": "value"}]} for id in "abc"]
+    rule = {"a.conf": "template: one\non: test.context\ncalc: $value\nevery: 10s\nwarn: $this > 50\n"}
+    first = play([{"do": "start", "at": 1_700_001_000, "save": True}, *charts, values(30, a=100, b=100, c=100), *free("b"), values(30, a=100, c=100), *free("ac")], rule, replay=False, compare=False)
+    expected = waiting(first, 1_700_000_900)
+    second = play([{"do": "start", "at": 1_700_000_900, "restart": True}, {**charts[0], "id": "test.d", "context": "test.other"}, values(300, d=1)], rule, replay=False, compare=False)
+    assert len(expected) == 2 and {r["e"] for r in scenario.records(second, "notify")} == expected
 
 
 STORED = random_engine.stored()
