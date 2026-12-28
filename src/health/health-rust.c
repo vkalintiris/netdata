@@ -480,7 +480,7 @@ void nd_health_trace_last_sent(
     HEALTH_TRACE(last_sent(entry, has_failed, is_found, status));
 }
 
-void nd_health_trace_pass(time_t now __maybe_unused, bool has_slept __maybe_unused) {
+void nd_health_trace_pass(int64_t now __maybe_unused, bool has_slept __maybe_unused) {
     HEALTH_TRACE(pass(now, has_slept));
 }
 
@@ -496,7 +496,7 @@ void nd_health_trace_changed(RRDSET *chart __maybe_unused, bool is_relabeled __m
     HEALTH_TRACE(changed(chart, is_relabeled));
 }
 
-netdata_health_scenario_t nd_health_play_until(time_t time __maybe_unused) {
+netdata_health_scenario_t nd_health_play_until(int64_t time __maybe_unused) {
 #ifdef NETDATA_HEALTH_TRACE
     if(health_trace_enabled) {
         if(!health_trace_is_real())
