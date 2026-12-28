@@ -6,9 +6,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use netdata_health_engine::files;
 use netdata_health_engine::silencers::{Answer, Silence, Silencers, Subject};
 
-use crate::entry::{lock, log};
+use crate::entry::{agent, lock, log};
 use crate::interface::{self as c, Severity};
-use crate::node;
 
 /// A longer file is not read: it is none that Netdata wrote.
 const LONGEST_FILE: usize = 64 << 20;
@@ -38,8 +37,7 @@ pub fn are_all_disabled() -> bool {
 /// it, but a rule cannot leave out one of its alerts: that is only silent.
 pub fn is_silenced(node: &[u8], alert: &[u8], chart: &[u8], context: &[u8]) -> bool {
     let known = c::node_of(node).map(|node| node.name);
-    // SAFETY: without a host it is the Agent.
-    let host = known.unwrap_or_else(|| unsafe { node::name_of(std::ptr::null_mut()) });
+    let host = known.unwrap_or_else(|| agent().own_host().name().as_bytes().into());
     let subject = Subject {
         alert,
         chart,

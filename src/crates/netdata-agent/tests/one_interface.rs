@@ -6,10 +6,27 @@ use std::{collections::BTreeSet, fs, path::Path};
 const LEFT: &[(&str, usize)] = &[
     ("netdata-alerts/src/db.rs", 1),
     ("netdata-alerts/src/interface.rs", 4),
-    ("netdata-health/src/interface.rs", 64),
+    ("netdata-health/src/interface.rs", 36),
     ("netdata-health/src/messages.rs", 1),
     ("netdata-health/src/scripts.rs", 4),
     ("netdata-health/src/trace.rs", 1),
+];
+
+/// The functions without a fake: a named test runs them in the real Agent.
+const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
+    // tests/health-engine, each scenario
+    (
+        "health.rs",
+        &[
+            "nd_agent_chart_health",
+            "nd_agent_chart_note_new",
+            "nd_agent_chart_set_health",
+            "nd_agent_chart_take_changes",
+            "nd_agent_host_entry_has_alerts",
+            "nd_agent_host_health",
+        ],
+    ),
+    ("lookup.rs", &["onewayalloc_create", "onewayalloc_destroy"]),
 ];
 
 /// The lines of one table of a `Cargo.toml`.
@@ -46,22 +63,30 @@ fn linked(crates: &Path) -> BTreeSet<String> {
     found
 }
 
-fn count_declarations(text: &str) -> usize {
+/// The lines that begin the declarations of functions and variables of C.
+fn declarations(text: &str) -> impl Iterator<Item = &str> {
     let blocks = text.split("extern \"C\" {").skip(1);
-    let functions = blocks.map(|block| {
+    blocks.flat_map(|block| {
         let end = block
             .find("\n}")
             .unwrap_or(block.len())
             .min(block.find("\n    }").unwrap_or(block.len()));
-        block[..end].lines().filter(|line| {
-            let line = line.trim_start();
+        block[..end].lines().map(str::trim_start).filter(|line| {
             line.starts_with("fn ")
                 || line.starts_with("pub fn ")
                 || line.starts_with("safe fn ")
                 || line.starts_with("static ")
         })
-    });
-    functions.map(Iterator::count).sum()
+    })
+}
+
+/// The names of the functions that begin with one of these lines.
+fn names<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    let after = |line: &'a str| line.split_once("fn ").map(|(_, rest)| rest);
+    lines
+        .filter_map(after)
+        .filter_map(|rest| rest.split('(').next())
+        .collect()
 }
 
 fn search(crates: &Path, directory: &Path, found: &mut Vec<(String, usize)>) {
@@ -70,7 +95,7 @@ fn search(crates: &Path, directory: &Path, found: &mut Vec<(String, usize)>) {
         if path.is_dir() {
             search(crates, &path, found);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let count = count_declarations(&fs::read_to_string(&path).expect("a file"));
+            let count = declarations(&fs::read_to_string(&path).expect("a file")).count();
             if count > 0 {
                 let name = path.strip_prefix(crates).expect("a file of a crate");
                 found.push((name.to_str().expect("a plain name").to_owned(), count));
@@ -102,4 +127,28 @@ fn only_this_crate_declares_functions_of_c() {
         found, left,
         "declare functions of C in src/sys of netdata-agent, see its AGENTS.md"
     );
+}
+
+#[test]
+fn each_function_has_a_proof() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(source.join("sys")).expect("the declarations") {
+        let path = entry.expect("a file").path();
+        let file = path.file_name().expect("a name").to_str().expect("a name");
+        let declared = fs::read_to_string(&path).expect("a file");
+        let declared = names(declarations(&declared));
+        // One that is not there has no fake.
+        let fake = fs::read_to_string(source.join("fake").join(file)).unwrap_or_default();
+        let faked = fake.split("agent_functions! {").skip(1);
+        let faked = names(faked.flat_map(str::lines).map(str::trim_start));
+
+        let tested = TESTED_IN_AGENT.iter().find(|(tested, _)| *tested == file);
+        let tested: BTreeSet<_> = tested.map_or(&[][..], |(_, names)| names).iter().collect();
+        let without_fake = declared.iter().filter(|name| !faked.contains(**name));
+        let without_fake: BTreeSet<_> = without_fake.collect();
+        assert_eq!(
+            without_fake, tested,
+            "{file}: a function needs a fake and a case, or a test in the Agent, see AGENTS.md"
+        );
+    }
 }

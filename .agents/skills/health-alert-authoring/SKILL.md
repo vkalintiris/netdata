@@ -109,9 +109,9 @@ presentation, and `$dimension_last_collected_t` only when it needs that dimensio
 
 Do not treat equal dimension timestamps as a collection identifier: PLUGINSD `SET` calls timestamp dimensions
 independently. `pluginsd_set` calls `rrddim_set_by_pointer` (or its double variant), which stamps a `timeval` with
-microsecond precision; health exposes only its `tv_sec` field (`nd_health_dimension` in `src/health/health-rust.c`). One complete collection
-can cross a second boundary. Conversely, an omitted dimension retains its previous raw value, so freshness and
-arithmetic coherence alone can miss a partial collection. When using raw values, also test stored-input gaps:
+microsecond precision; health exposes only its `tv_sec` field (`rrddim_reading` in `src/database/rrdset-rust.c`).
+One complete collection can cross a second boundary. Conversely, an omitted dimension retains its previous raw value,
+so freshness and arithmetic coherence alone can miss a partial collection. When using raw values, also test stored-input gaps:
 `rrdset_done_interpolate` sets the normal dimension value to NaN when an omitted dimension reaches a storage beat.
 Validate omission after a valid zero, as well as a never-present dimension. These checks provide native freshness
 and gap eligibility; they do not prove atomic transaction membership, particularly when collections occur faster

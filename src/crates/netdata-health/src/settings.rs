@@ -14,6 +14,7 @@ const DEFAULTS: Settings = Settings {
     enabled_alerts: text(c""),
     script: text(c""),
     recipient: text(c""),
+    user_directory: text(c""),
     repeat_warning: 0,
     repeat_critical: 0,
     is_summary_used: true,
@@ -56,6 +57,7 @@ pub(crate) unsafe fn set(read: &Settings) {
             enabled_alerts: kept(read.enabled_alerts),
             script: kept(read.script),
             recipient: kept(read.recipient),
+            user_directory: kept(read.user_directory),
             ..*read
         }
     });
@@ -92,6 +94,10 @@ pub(crate) fn script() -> &'static [u8] {
 
 pub fn recipient() -> &'static [u8] {
     text_in(|settings| settings.recipient)
+}
+
+pub(crate) fn user_directory() -> &'static [u8] {
+    text_in(|settings| settings.user_directory)
 }
 
 pub(crate) fn is_on() -> bool {

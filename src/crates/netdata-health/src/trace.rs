@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::sync::Mutex;
 
+use netdata_agent::{ChartRef, RRDHOST, RRDSET, Reading};
 use netdata_health_engine::check;
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::definition::uuid;
@@ -20,10 +21,10 @@ use netdata_health_engine::message::Command;
 use netdata_health_engine::pattern::Label;
 
 use crate::answers::charts::List;
-use crate::entry::{Host, clock, lock};
+use crate::entry::{Host, Pinned, clock, lock};
 use crate::interface as c;
 use crate::messages::value_text;
-use crate::node::{Agent, chart_id, shown_chart_of, units_of};
+use crate::node::{Agent, chart_id, shown_chart_of};
 use crate::page::OK;
 use crate::shown::Picture;
 use crate::sql::Statement;
@@ -65,7 +66,7 @@ struct Seen {
 
 struct Node {
     /// Null after it was freed.
-    host: *mut c::RRDHOST,
+    host: *mut RRDHOST,
     engine: *const c::Engine,
     name: Vec<u8>,
     /// As they were in the last record of each.
@@ -81,7 +82,7 @@ struct Alert {
 }
 
 struct Chart {
-    chart: *mut c::RRDSET,
+    chart: *mut RRDSET,
     node: usize,
     dimensions: usize,
     /// As in the last record of each kind. That of a context is at its first chart.
@@ -299,8 +300,11 @@ impl Seen {
         }
     }
 
-    fn node(&self, host: *mut c::RRDHOST) -> usize {
-        let place = self.nodes.iter().position(|node| node.host == host);
+    fn node(&self, host: &netdata_agent::Host) -> usize {
+        let place = self
+            .nodes
+            .iter()
+            .position(|node| node.host == host.as_ptr());
         place.expect("the scenario has the node")
     }
 
@@ -308,7 +312,8 @@ impl Seen {
     fn chart(&self, chart: ChartId) -> i64 {
         let is_this = |other: &Option<Chart>| {
             let other = other.as_ref();
-            other.is_some_and(|other| chart_id(other.chart) == chart)
+            // SAFETY: the player says when a chart is gone.
+            other.is_some_and(|other| chart_id(unsafe { other.get() }) == chart)
         };
         let place = self.charts.iter().position(is_this);
         place.map_or(-1, |place| place as i64)
@@ -465,9 +470,11 @@ pub(crate) fn rules() {
 ///
 /// # Safety
 /// The host is valid until `node_gone`, and the engine is its own.
-pub(crate) unsafe fn node(number: usize, host: *mut c::RRDHOST, engine: *const c::Engine) {
+pub(crate) unsafe fn node(number: usize, host: *mut RRDHOST, engine: *const c::Engine) {
     // SAFETY: the caller promises it.
-    let agent = unsafe { Agent::new(host, &(*engine).host) };
+    let (kept, of) = unsafe { (netdata_agent::Host::lent(host), &(*engine).host) };
+    // SAFETY: the same.
+    let agent = Agent::new(unsafe { Pinned::new(&kept, of) });
     let name = agent.host();
     if let Some(mut record) = Record::new("host") {
         record.text("name", &name);
@@ -502,17 +509,19 @@ pub(crate) fn node_gone(number: usize) {
 /// A chart is new, or has changed. `dimensions` are their ids and names.
 ///
 /// # Safety
-/// The chart is one of the node, and valid until `chart_gone`.
+/// The chart is one of the node, and valid until `chart_gone`, which is longer than its type says.
 pub(crate) unsafe fn chart(
     number: usize,
     node: usize,
-    chart: *mut c::RRDSET,
+    chart: ChartRef<'_>,
     dimensions: &[(&[u8], &[u8])],
 ) {
     let mut seen = lock(&SEEN);
     if let Some(mut record) = Record::new("chart") {
-        // SAFETY: the caller promises that the chart is valid, and the node is.
-        let (agent, units) = unsafe { (seen.nodes[node].agent(), units_of(chart)) };
+        // SAFETY: the node has a chart, so it is not freed.
+        let host = unsafe { seen.nodes[node].host() };
+        // SAFETY: the same.
+        let agent = unsafe { seen.nodes[node].agent(&host) };
         let id = chart_id(chart);
         let (texts, state) = (agent.chart(id), agent.collection(id));
         record.integer("c", number as i64);
@@ -521,7 +530,7 @@ pub(crate) unsafe fn chart(
         record.text("name", texts.name);
         record.text("context", texts.context);
         record.text("family", texts.family);
-        record.text("units", units);
+        record.text("units", chart.texts().units.as_bytes());
         record.integer("every", state.every);
         record.integer("labels_version", state.labels_version);
         record.labels(agent.labels(id));
@@ -537,7 +546,7 @@ pub(crate) unsafe fn chart(
 
     if number == seen.charts.len() {
         seen.charts.push(Some(Chart {
-            chart,
+            chart: chart.as_ptr(),
             node,
             dimensions: dimensions.len(),
             context: Vec::new(),
@@ -552,16 +561,30 @@ pub(crate) fn chart_gone(number: usize) {
 }
 
 impl Node {
-    /// Safety: the host is not freed.
-    unsafe fn agent(&self) -> Agent<'_> {
-        // SAFETY: the caller promises it, and the engine lives as long.
-        unsafe { Agent::new(self.host, &(*self.engine).host) }
+    /// Safety: the host is not freed as long as somebody has the result.
+    unsafe fn host(&self) -> netdata_agent::Host {
+        // SAFETY: the caller promises it.
+        unsafe { netdata_agent::Host::lent(self.host) }
+    }
+
+    /// Safety: `host` is its own, and the engine lives as long.
+    unsafe fn agent<'a>(&self, host: &'a netdata_agent::Host) -> Agent<'a> {
+        // SAFETY: the caller promises it.
+        Agent::new(unsafe { Pinned::new(host, &(*self.engine).host) })
     }
 
     /// `None` if it is freed. Safety: the same, unless `node_gone` said so.
     unsafe fn of(&self) -> Option<&Host> {
         // SAFETY: the engine lives as long as the host.
         (!self.host.is_null()).then(|| unsafe { &(*self.engine).host })
+    }
+}
+
+impl Chart {
+    /// Safety: the chart is not freed during `'a`.
+    unsafe fn get<'a>(&self) -> ChartRef<'a> {
+        // SAFETY: the caller promises it.
+        unsafe { ChartRef::from_ptr(self.chart) }
     }
 }
 
@@ -575,8 +598,9 @@ pub(crate) fn data() {
         };
         let node = &seen.nodes[chart.node];
         // SAFETY: the node has a chart, so it is not freed.
-        let agent = unsafe { node.agent() };
-        let id = chart_id(chart.chart);
+        let host = unsafe { node.host() };
+        // SAFETY: the same, and the player says when a chart is gone.
+        let (agent, id) = unsafe { (node.agent(&host), chart_id(chart.get())) };
 
         let context = agent.chart(id).context;
         // with its name: the first chart of a context may move to another one
@@ -606,9 +630,9 @@ pub(crate) fn data() {
         for dimension in 0..chart.dimensions {
             // SAFETY: the player knows the chart, and as many dimensions of it.
             let read = |reading| unsafe { c::nd_health_play_dimension(number, dimension, reading) };
-            data.push(Value::Real(read(c::Reading::Stored)));
-            data.push(Value::Real(read(c::Reading::Collected)));
-            data.push(Value::Integer(read(c::Reading::CollectedAt) as i64));
+            data.push(Value::Real(read(Reading::Stored)));
+            data.push(Value::Real(read(Reading::Collected)));
+            data.push(Value::Integer(read(Reading::CollectedAt) as i64));
         }
         if data != chart.data
             && let Some(mut record) = Record::new("data")
@@ -669,7 +693,7 @@ pub(crate) fn pass(now: i64, has_slept: bool) {
     }
 }
 
-pub(crate) fn changed(chart: *mut c::RRDSET, is_relabeled: bool) {
+pub(crate) fn changed(chart: ChartRef<'_>, is_relabeled: bool) {
     if let Some(mut record) = Record::new("changed") {
         record.integer("c", lock(&SEEN).chart(chart_id(chart)));
         if is_relabeled {
@@ -763,21 +787,22 @@ pub(crate) fn entry(entry: &Entry) {
 }
 
 /// The engine begins with a host: the log that it starts with, the newest entry first.
-pub(crate) fn begin(host: *mut c::RRDHOST, of: &Host) {
+pub(crate) fn begin(host: Pinned<'_>) {
+    let log = &host.of.log;
     let Some(mut record) = Record::new("begin") else {
         return;
     };
     {
         let seen = lock(&SEEN);
-        let node = seen.node(host);
+        let node = seen.node(host.host());
         // after a restart it goes on where its log ends
         let first = FIRST_ID + seen.first_number(node);
-        of.log.set_numbers(first, NUMBERS_PER_NODE);
+        log.set_numbers(first, NUMBERS_PER_NODE);
         seen.write_node(&mut record, node);
     }
     record.end();
 
-    for entry in of.log.entries() {
+    for entry in log.entries() {
         if let Some(mut record) = Record::new("loaded") {
             let (event, state) = (&entry.event, entry.now());
             record.integer("e", entry_number(event.number));
@@ -860,7 +885,7 @@ pub(crate) fn states() {
             continue;
         };
         // SAFETY: the chart is not freed.
-        let shown = unsafe { shown_chart_of(chart.chart) };
+        let shown = shown_chart_of(unsafe { chart.get() });
         let mut names = Vec::new();
         if let Some(shown) = shown {
             names.extend(b"linked:");
@@ -1099,8 +1124,8 @@ pub fn now() -> i64 {
 #[must_use]
 pub fn name_of_node(guid: &[u8]) -> Option<Vec<u8>> {
     let is_own = lock(&SEEN).nodes.first().is_some_and(|own| {
-        // SAFETY: the host is valid, and that of the Agent is never freed.
-        guid == unsafe { own.agent().node().state().guid.get() }
+        // SAFETY: that of the Agent is never freed.
+        guid == unsafe { own.host() }.guid()
     });
     // a node that is gone has only that
     (!is_own).then(|| c::node_of(guid).map_or(guid.into(), |node| node.name))

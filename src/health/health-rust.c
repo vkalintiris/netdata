@@ -7,10 +7,6 @@
 #include "health_internals.h"
 #include "health-trace.h"
 
-STRING *health_string_of(nd_agent_bytes_t text) {
-    return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
-}
-
 void health_write_text(void *wb, nd_agent_bytes_t text) {
     buffer_memcat(wb, text.data, text.len);
 }
@@ -47,8 +43,8 @@ void health_rust_free(RRDHOST *host) {
     host->health_engine = NULL;
 }
 
-void health_rust_chart_leaves(RRDSET *st, const DICTIONARY_ITEM *item) {
-    netdata_health_chart_leaves(st->rrdhost->health_engine, st, item);
+void health_rust_chart_leaves(RRDHOST *host, RRDSET_ACQUIRED *chart) {
+    netdata_health_chart_leaves(host->health_engine, chart);
 }
 
 void health_rust_end_left(RRDHOST *host) {
@@ -90,15 +86,6 @@ void health_chart_relabeled(RRDSET *st) {
     note_change(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
 }
 
-netdata_health_chart_changes_t nd_health_take_changes(RRDSET *chart) {
-    RRDSET_FLAGS flags = rrdset_flag_set_and_clear(
-        chart, 0, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION | RRDSET_FLAG_PENDING_LABEL_RECHECK);
-    return (netdata_health_chart_changes_t){
-        .is_new = flags & RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION,
-        .is_relabeled = flags & RRDSET_FLAG_PENDING_LABEL_RECHECK,
-    };
-}
-
 void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_flush(wb);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
@@ -121,11 +108,11 @@ netdata_health_alerts_t health_alerts_of_host(RRDHOST *host) {
 }
 
 netdata_health_alerts_t health_alerts_of_chart(RRDSET *st) {
-    return netdata_health_alerts_of_chart(nd_health_shown_chart(st));
+    return netdata_health_alerts_of_chart(nd_agent_chart_health(st));
 }
 
 netdata_health_chart_counts_t health_chart_counts(RRDSET *st) {
-    return netdata_health_chart_counts(nd_health_shown_chart(st));
+    return netdata_health_chart_counts(nd_agent_chart_health(st));
 }
 
 netdata_health_node_counts_t health_counts(RRDHOST *host) {
@@ -136,16 +123,8 @@ netdata_health_versions_t health_versions(RRDHOST *host) {
     return netdata_health_versions(host->health_engine, (const uint8_t (*)[16])&host->host_id.uuid);
 }
 
-const netdata_health_chart_t *nd_health_shown_chart(RRDSET *chart) {
-    return __atomic_load_n(&chart->health, __ATOMIC_ACQUIRE);
-}
-
-void nd_health_set_shown_chart(RRDSET *chart, const netdata_health_chart_t *shown) {
-    __atomic_store_n(&chart->health, shown, __ATOMIC_RELEASE);
-}
-
 // ----------------------------------------------------------------------------
-// what the engine asks of the Agent and its hosts
+// what the engine asks of the Agent
 
 uint64_t nd_health_clock_us(void) {
     return now_realtime_usec();
@@ -159,265 +138,11 @@ bool nd_health_agent_ends(void) {
     return exit_initiated_get() || nd_thread_signaled_to_cancel();
 }
 
-bool nd_health_is_online(RRDHOST *host) {
-    return rrdhost_should_run_health(host);
-}
-
-netdata_health_pin_t nd_health_pin(const uint8_t (*id)[16], netdata_health_id_of_t whose, netdata_health_pinned_t *pinned) {
-    nd_uuid_t uuid;
-    memcpy(uuid, id, sizeof(uuid));
-    netdata_health_pin_t pin = NETDATA_HEALTH_PIN_NOWHERE;
-
-    // by the id, since a child may write its GUID in another way than we do
-    RRDHOST *host;
-    rrd_rdlock();
-    rrdhost_foreach_read(host) {
-        if(!uuid_eq(whose == NETDATA_HEALTH_ID_OF_CLOUD ? host->node_id.uuid : host->host_id.uuid, uuid))
-            continue;
-
-        if(rrdhost_pin_try(host)) {
-            *pinned = (netdata_health_pinned_t){ .host = host, .engine = host->health_engine };
-            pin = NETDATA_HEALTH_PIN_KEPT;
-            break;
-        }
-        pin = NETDATA_HEALTH_PIN_BUSY;
-    }
-    rrd_rdunlock();
-    return pin;
-}
-
-void nd_health_unpin(RRDHOST *host) {
-    rrdhost_pin_release(host);
-}
-
-extern __thread bool is_health_thread;
-
-// A child that went offline while the health thread was looking up the number of an alert has had its alerts deleted already:
-// health_rust_disconnected() takes the lock of the engine after the online flag is cleared. Only the atomic flag: the full
-// eligibility check takes the receiver lock, which can wait on network I/O.
-// This pass may already have taken the notes that were made for the time when it is back: make them again, or a child that
-// re-sends identical charts gets no alerts.
-bool nd_health_gets_alerts(RRDHOST *host, RRDSET *chart) {
-    if(!rrdset_flag_check(chart, RRDSET_FLAG_INDEXED_ID))
-        return false;
-
-    if(!is_health_thread || rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE))
-        return true;
-
-    health_chart_changed(chart);
-    return false;
-}
-
-void nd_health_let_go_of_chart(RRDHOST *host, const DICTIONARY_ITEM *chart) {
-    dictionary_acquired_item_release(host->rrdset_root_index, chart);
-}
-
-void nd_health_host_name(RRDHOST *host, netdata_health_text_visitor_t visit, void *context) {
-    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host ? host : localhost);
-    visit(context, nd_bytes_of_string(identity.hostname));
-    rrdhost_identity_release(&identity);
-}
-
-struct label_visit {
-    netdata_health_label_visitor_t visit;
-    void *context;
-};
-
-static int visit_label(STRING *name, STRING *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
-    struct label_visit *to = data;
-    to->visit(to->context, nd_bytes_of_string(name), nd_bytes_of_string(value));
-    return 1;
-}
-
-// The caller holds the lock of the hosts.
-static RRDHOST *find_node(nd_agent_bytes_t guid) {
-    char text[UUID_STR_LEN] = "";
-    if(guid.len >= sizeof(text))
-        return NULL;
-
-    memcpy(text, guid.data, guid.len);
-    return rrdhost_find_by_guid(text);
-}
-
-void nd_health_node(nd_agent_bytes_t guid, netdata_health_node_visitor_t visit, void *context) {
-    rrd_rdlock();
-    RRDHOST *host = find_node(guid);
-    RRDHOST_IDENTITY identity = { 0 };
-    ND_UUID cloud_id = { 0 };
-    if(host) {
-        identity = rrdhost_identity_acquire(host);
-        cloud_id = host->node_id;
-    }
-    rrd_rdunlock();
-    if(!host)
-        return;
-
-    visit(context, nd_bytes_of_text(string2str(identity.hostname)), &cloud_id.uuid);
-    rrdhost_identity_release(&identity);
-}
-
-void nd_health_host_labels(RRDHOST *host, netdata_health_label_visitor_t visit, void *context) {
-    rrdlabels_walkthrough_read_string(host->rrdlabels, visit_label, &(struct label_visit){ visit, context });
-}
-
-void nd_health_chart_labels(RRDSET *chart, netdata_health_label_visitor_t visit, void *context) {
-    rrdlabels_walkthrough_read_string(chart->rrdlabels, visit_label, &(struct label_visit){ visit, context });
-}
-
-size_t nd_health_common_labels(RRDSET *a, RRDSET *b) {
-    return rrdlabels_common_count(a->rrdlabels, b->rrdlabels);
-}
-
-void nd_health_chart_texts(RRDSET *chart, netdata_health_chart_texts_visitor_t visit, void *context) {
-    STRING *name = rrdset_text_dup(chart, &chart->name);
-    STRING *chart_context = rrdset_text_dup(chart, &chart->context);
-    STRING *family = rrdset_text_dup(chart, &chart->family);
-
-    visit(context, &(netdata_health_chart_texts_t){
-        .id = nd_bytes_of_string(chart->id), // never changes
-        .name = nd_bytes_of_string(name),
-        .context = nd_bytes_of_string(chart_context),
-        .family = nd_bytes_of_string(family),
-    });
-
-    string_freez(name);
-    string_freez(chart_context);
-    string_freez(family);
-}
-
 void nd_health_clean_label(nd_agent_bytes_t text, netdata_health_text_visitor_t visit, void *context) {
     char clean[RRDLABELS_MAX_NAME_LENGTH];
     CLEAN_CHAR_P *name = strndupz((const char *)text.data, text.len);
     size_t length = rrdlabels_sanitize_name(clean, name, sizeof(clean));
     visit(context, nd_bytes_of(clean, length));
-}
-
-void nd_health_chart_units(RRDSET *chart, netdata_health_text_visitor_t visit, void *context) {
-    CLEAN_STRING *units = rrdset_text_dup(chart, &chart->units);
-    visit(context, nd_bytes_of_string(units));
-}
-
-netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
-    return (netdata_health_chart_state_t){
-        .every = chart->update_every,
-        .labels_version = rrdlabels_version(chart->rrdlabels),
-        .last = chart->last_collected_time.tv_sec,
-        .samples = chart->counter_done,
-        .is_obsolete = rrdset_flag_check(chart, RRDSET_FLAG_OBSOLETE),
-    };
-}
-
-netdata_health_node_state_t nd_health_node_state(RRDHOST *host) {
-    rrdhost_receiver_lock(host);
-    time_t connected = host->stream.rcv.status.last_connected;
-    rrdhost_receiver_unlock(host);
-
-    return (netdata_health_node_state_t){
-        .guid = nd_bytes_of_text(host->machine_guid),
-        .is_own = host == localhost,
-        .is_online = rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) &&
-                     !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN) &&
-                     rrdhost_ingestion_status(host) == RRDHOST_INGEST_STATUS_ONLINE,
-        .online_since = rrdhost_is_local(host) ? netdata_start_time : connected,
-        .is_loaded = __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,
-        .has_cloud_id = !UUIDiszero(host->node_id),
-    };
-}
-
-bool nd_health_chart(nd_agent_bytes_t guid, nd_agent_bytes_t id, netdata_health_chart_state_t *state) {
-    rrd_rdlock();
-    RRDHOST *host = find_node(guid);
-    if(host && !rrdhost_pin_try(host))
-        host = NULL;
-    rrd_rdunlock();
-    if(!host)
-        return false;
-
-    CLEAN_CHAR_P *text = strndupz((const char *)id.data, id.len);
-    RRDSET_ACQUIRED *rsa = rrdset_find_and_acquire(host, text, true);
-    if(rsa) {
-        *state = nd_health_chart_state(rrdset_acquired_to_rrdset(rsa));
-        rrdset_acquired_release(rsa);
-    }
-    rrdhost_pin_release(host);
-    return rsa != NULL;
-}
-
-void nd_health_chart_stored(RRDSET *chart, int64_t *first, int64_t *last) {
-    *first = rrdset_first_entry_s(chart);
-    *last = rrdset_last_entry_s(chart);
-}
-
-double health_read_dimension(RRDDIM *rd, netdata_health_reading_t reading) {
-    switch(reading) {
-        case NETDATA_HEALTH_READING_STORED:
-            return (NETDATA_DOUBLE)rd->collector.last_stored_value;
-
-        case NETDATA_HEALTH_READING_COLLECTED:
-            return rrddim_last_collected_as_double(rd);
-
-        case NETDATA_HEALTH_READING_COLLECTED_AT:
-            return (NETDATA_DOUBLE)rd->collector.last_collected_time.tv_sec;
-    }
-    return NAN;
-}
-
-bool nd_health_dimension(RRDSET *chart, nd_agent_bytes_t name, netdata_health_reading_t reading, double *value) {
-    STRING *wanted = health_string_of(name);
-    bool found = false;
-
-    RRDDIM *rd;
-    dfe_start_read(chart->rrddim_root_index, rd) {
-        if(rd->id != wanted && rd->name != wanted)
-            continue;
-
-        *value = health_read_dimension(rd, reading);
-        found = true;
-        break;
-    }
-    dfe_done(rd);
-
-    string_freez(wanted);
-    return found;
-}
-
-bool nd_health_chart_variable(RRDSET *chart, nd_agent_bytes_t name, double *value) {
-    STRING *variable = health_string_of(name);
-    bool found = rrdvar_get_custom_chart_variable_value(chart, variable, value);
-    string_freez(variable);
-    return found;
-}
-
-bool nd_health_host_variable(RRDHOST *host, nd_agent_bytes_t name, double *value) {
-    STRING *variable = health_string_of(name);
-    bool found = rrdvar_get_custom_host_variable_value(host, variable, value);
-    string_freez(variable);
-    return found;
-}
-
-struct chart_visit {
-    netdata_health_chart_visitor_t visit;
-    void *context;
-};
-
-static int visit_chart(RRDSET *st, void *data) {
-    struct chart_visit *to = data;
-    to->visit(to->context, st);
-    return 1;
-}
-
-static void visit_charts_in(RRDHOST *host, const char *context_name, netdata_health_chart_visitor_t visit, void *context) {
-    rrdcontext_foreach_instance_with_rrdset_in_context(host, context_name, visit_chart, &(struct chart_visit){ visit, context });
-}
-
-void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_visitor_t visit, void *context) {
-    RRDSET_ACQUIRED *rsa = rrdset_find_and_acquire(host, name, false);
-    if(rsa) {
-        visit(context, rrdset_acquired_to_rrdset(rsa));
-        rrdset_acquired_release(rsa);
-    }
-
-    visit_charts_in(host, name, visit, context);
 }
 
 void nd_health_query(const netdata_health_lookup_t *lookup, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
@@ -446,40 +171,26 @@ void nd_health_query(const netdata_health_lookup_t *lookup, RRDSET *chart, void 
 }
 
 // ----------------------------------------------------------------------------
-// messages
-
-void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void *context) {
-    if(!host)
-        host = localhost;
-
-    RRDHOST_METADATA_IDENTITY identity = rrdhost_metadata_identity_acquire(host);
-    netdata_health_sender_t sender = {
-        .registry_hostname = nd_bytes_of_string(identity.registry_hostname),
-        .machine_guid = nd_bytes_of_text(host->machine_guid),
-        .own_registry_hostname = nd_bytes_of_text(rrdhost_registry_hostname(localhost)),
-        .user_directory = nd_bytes_of_text(netdata_configured_user_config_dir),
-    };
-    visit(context, &sender);
-    rrdhost_metadata_identity_release(&identity);
-}
-
-// ----------------------------------------------------------------------------
 // the scenario of a test
 
 #ifdef NETDATA_RUST_AGENT_TESTS
-void nd_health_play_charts_in(RRDHOST *host, const char *name, netdata_health_chart_visitor_t visit, void *context) {
-    visit_charts_in(host, name, visit, context);
-}
-
 #ifndef NETDATA_HEALTH_TRACE
 void nd_health_play_pause(void) { }
 
 void nd_health_play_told(nd_agent_bytes_t alert __maybe_unused) { }
 
-double nd_health_play_dimension(size_t chart __maybe_unused, size_t dimension __maybe_unused, netdata_health_reading_t reading __maybe_unused) {
+double nd_health_play_dimension(size_t chart __maybe_unused, size_t dimension __maybe_unused, nd_agent_reading_t reading __maybe_unused) {
     return NAN;
 }
 #endif
+
+bool nd_health_play_has_real_time(void) {
+#ifdef NETDATA_HEALTH_TRACE
+    return !health_trace_enabled || health_trace_is_real();
+#else
+    return true;
+#endif
+}
 
 netdata_health_scenario_t nd_health_play_until(int64_t time __maybe_unused) {
 #ifdef NETDATA_HEALTH_TRACE

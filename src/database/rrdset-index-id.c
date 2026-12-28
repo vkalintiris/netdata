@@ -387,7 +387,7 @@ static inline void rrdset_index_del(RRDHOST *host, RRDSET *st) {
     // in this order: a chart without the flag gets no alerts, health holds one that has alerts and is not in the index, and nobody
     // finds the chart while its alerts end
     rrdset_flag_clear(st, RRDSET_FLAG_INDEXED_ID);
-    health_rust_chart_leaves(st, item);
+    health_rust_chart_leaves(host, (RRDSET_ACQUIRED *)item);
     dictionary_del(host->rrdset_root_index, rrdset_id(st));
     health_rust_end_left(host);
 }

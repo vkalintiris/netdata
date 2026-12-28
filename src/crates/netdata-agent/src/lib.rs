@@ -7,6 +7,9 @@
 //! dimensions of the chart. All of it is found from an [`Agent`]. The stored samples of a metric are a [`Series`], and a
 //! [`Cursor`] reads them.
 //!
+//! Contexts, instances and metrics have a past: they stay as long as the database has samples of them. A [`Chart`] is what the
+//! Agent has in memory of an instance while something collects it, such as the last value. [`Host::charts`] walks all of them.
+//!
 //! This prints all charts of all hosts with their labels:
 //! ```no_run
 //! use netdata_agent::{Agent, Stop};
@@ -82,9 +85,9 @@
 //! - **The data moves on.** Charts come and go during a walk, and names, titles, units and labels change at any time.
 //!   What one call returns is of one moment; two calls can be of two. Ids and GUIDs never change.
 //! - **Everything stays on its thread.** Another thread attaches by itself.
-//! - **Two calls can wait for others.** [`HostEntry::open`] waits for the lock of the hosts, but not for a host that is busy.
-//!   [`Instance::read`] may read labels from the Agent's database, and a [`Stop`] ends that early. No lock of the Agent
-//!   is held between two calls.
+//! - **Some calls can wait for others.** [`HostEntry::open`] and [`HostEntry::pin`] wait for the lock of the hosts, but not
+//!   for a host that is busy. [`Host::is_online`] can wait for the network. [`Instance::read`] may read labels from the
+//!   Agent's database, and a [`Stop`] ends that early. No lock of the Agent is held between two calls.
 //! - **Samples may come from the disk.** [`Series::open`] and the calls of a [`Cursor`] can read files, and a [`Stop`]
 //!   ends that too. A [`Cursor`] keeps the files of the pages that it holds. The Agent can delete the others: a read then
 //!   fails with [`ReadCause::Expired`].
@@ -118,11 +121,14 @@
 
 #[cfg(any(test, feature = "agent-tests"))]
 pub mod cases;
+mod charts;
 mod contexts;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+mod health;
 mod hosts;
 mod labels;
+mod lookup;
 mod stop;
 #[cfg(feature = "storage")]
 mod storage;
@@ -133,12 +139,14 @@ mod tests;
 mod text;
 mod walk;
 
+pub use charts::{Chart, ChartRef, ChartReference, ChartTexts, Charts};
 pub use contexts::{
     Context, Contexts, Instance, InstanceInfo, InstanceKey, Instances, Metric, MetricInfo, Metrics,
     Uuid,
 };
-pub use hosts::{Host, HostEntry, Hosts, Unavailable};
+pub use hosts::{Host, HostEntry, HostIdentity, Hosts, Unavailable};
 pub use labels::{Label, Labels, LabelsError};
+pub use lookup::Scratch;
 pub use stop::{Interrupted, Stop};
 #[cfg(feature = "storage")]
 pub use storage::{
@@ -147,7 +155,12 @@ pub use storage::{
 };
 #[cfg(feature = "storage")]
 pub use sys::storage::ReadCause;
-pub use sys::{Bytes, Poll, hosts::RRDHOST};
+pub use sys::{
+    Bytes, Poll,
+    charts::{ChartState, RRDSET, RRDSET_ACQUIRED, Reading},
+    health::ChartChanges,
+    hosts::{HostContexts, IdOf, RRDHOST},
+};
 pub use text::{Text, prometheus_name};
 
 use std::marker::PhantomData;
@@ -191,8 +204,8 @@ impl Agent {
     /// - Whenever code of this crate runs on this thread, the thread holds no lock of the Agent: not that of the hosts,
     ///   of a dictionary, a host, a chart or its labels. This includes a later call from C that finds a value kept from
     ///   this one.
-    /// - The thread may wait for the lock of the hosts and for SQLite. The event loop of the ACLK and the metadata
-    ///   thread may not.
+    /// - The thread may wait for the lock of the hosts and for SQLite. The event loop of the ACLK may
+    ///   not, and the metadata thread only for the lock of the hosts.
     pub unsafe fn attach() -> Self {
         Self(PhantomData)
     }

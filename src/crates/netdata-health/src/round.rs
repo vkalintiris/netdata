@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The health thread goes over all hosts, again and again. Here is also what is done to all of them when the rules change.
 
-use std::ffi::c_void;
+use std::cell::Cell;
 use std::thread;
+use std::time::Duration;
+
+use netdata_agent::{HostEntry, Scratch, Unavailable};
 
 use crate::cloud;
-use crate::entry::{Host, Pinned, clock, clocks, log};
+use crate::entry::{Pinned, agent, clock, clocks, log};
 use crate::interface::{self as c, Job};
 use crate::life::{self, Changes};
 use crate::messages;
-use crate::node::name_of;
 use crate::others;
 #[cfg(feature = "agent-tests")]
 use crate::trace;
 use crate::{settings, silencers};
 
+thread_local! {
+    static IS_HEALTH_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn is_health_thread() -> bool {
+    IS_HEALTH_THREAD.get()
+}
+
 /// The health thread runs this until the Agent ends.
 pub(crate) fn run() {
+    IS_HEALTH_THREAD.set(true);
     let mut clocks = Clocks::default();
     let mut is_silence_logged = false;
     while may_run() {
@@ -53,8 +64,7 @@ pub(crate) fn run() {
 
         busy(Job::Hosts);
         life::begin_round();
-        // SAFETY: the visitor gets what it expects.
-        unsafe { c::nd_health_round(take_turn, (&raw mut round).cast()) };
+        round.visit_all();
 
         if !may_run() || !wait_until(round.next, || sleep_until(round.next)) {
             break;
@@ -65,7 +75,7 @@ pub(crate) fn run() {
 
 /// Whether a pass over a node goes on: the Agent does not end, and the node is still collected.
 pub(crate) fn goes_on(node: Pinned<'_>) -> bool {
-    may_run() && node.is_online()
+    may_run() && node.is_evaluated()
 }
 
 fn may_run() -> bool {
@@ -137,243 +147,208 @@ struct Round {
     has_slept: bool,
 }
 
-/// A host has its turn in the `Round` that `context` points to.
-unsafe extern "C" fn take_turn(
-    context: *mut c_void,
-    host: *mut c::RRDHOST,
-    engine: *const c::Engine,
-    scratch: *mut c_void,
-) {
-    // SAFETY: `run` gave the round and does not use it meanwhile. C keeps the host, which has this engine, during the call.
-    unsafe {
-        let round = &mut *context.cast::<Round>();
-        round.turn(host, &(*engine).host, scratch);
-    }
-}
-
 impl Round {
-    /// Safety: the host is valid, `of` is what Rust has of it, and `scratch` is what `nd_health_query` needs.
-    unsafe fn turn(&mut self, host: *mut c::RRDHOST, of: &Host, scratch: *mut c_void) {
-        // SAFETY: the caller promises that the host is valid.
-        unsafe {
-            let node = Pinned::new(host, of);
-            if !node.is_online() {
-                cloud::while_away(node);
-                return;
+    fn visit_all(&mut self) {
+        // the memory of the queries is freed after each round
+        let mut scratch = Scratch::new();
+        for entry in agent().hosts() {
+            if !may_run() {
+                break;
             }
-            if !self.prepare(host, of) {
-                return;
+            // for the whole turn, which waits for messages with no lock held
+            let Ok(host) = entry.pin() else {
+                continue;
+            };
+            self.turn(Pinned::of_host(&host), &mut scratch);
+            drop(host);
+            if has_real_time() {
+                messages::tend();
             }
-
-            busy(Job::Evaluation);
-            if let Some(next) = of.pass(host, self.now, scratch) {
-                self.next = self.next.min(next);
-            }
-            if !goes_on(node) {
-                return;
-            }
-
-            busy(Job::Log);
-            of.log.forget_finished(clock());
-            if of.log.is_waiting() {
-                c::nd_health_save_soon();
-            }
-            if !of.log.is_waiting() {
-                // the snapshot for Cloud is made from the tables, which are complete now
-                cloud::after_pass(node);
-            }
-            idle();
         }
     }
 
-    /// All before the evaluation. Returns false if there is none now. Safety: the host is valid.
-    unsafe fn prepare(&self, host: *mut c::RRDHOST, of: &Host) -> bool {
-        of.life.see();
-        if of.log.is_waiting() {
-            // SAFETY: the caller promises that the host is valid.
-            let name = unsafe { name_of(host) };
+    fn turn(&mut self, node: Pinned<'_>, scratch: &mut Scratch) {
+        if !node.is_evaluated() {
+            cloud::while_away(node);
+            return;
+        }
+        if !self.prepare(node) {
+            return;
+        }
+
+        busy(Job::Evaluation);
+        if let Some(next) = node.pass(self.now, scratch) {
+            self.next = self.next.min(next);
+        }
+        if !goes_on(node) {
+            return;
+        }
+
+        busy(Job::Log);
+        let node_log = &node.of.log;
+        node_log.forget_finished(clock());
+        if node_log.is_waiting() {
+            // SAFETY: it has no conditions.
+            unsafe { c::nd_health_save_soon() };
+        }
+        if !node_log.is_waiting() {
+            // the snapshot for Cloud is made from the tables, which are complete now
+            cloud::after_pass(node);
+        }
+        idle();
+    }
+
+    /// All before the evaluation. Returns false if there is none now.
+    fn prepare(&self, node: Pinned<'_>) -> bool {
+        let life = &node.of.life;
+        life.see();
+        if node.of.log.is_waiting() {
             let end = b"\" has pending alert transitions to save, postponing health checks";
-            log(c::Severity::Debug, &[b"Host \"", &name, end]);
+            log(c::Severity::Debug, &[b"Host \"", &node.name(), end]);
             return false;
         }
 
-        // SAFETY: the same.
-        unsafe {
-            if !of.life.has_begun() {
-                begin(host, of);
-            }
-            take_changes(host, of);
+        if !life.has_begun() {
+            begin(node);
         }
+        take_changes(node);
 
         if self.has_slept {
             let pause = settings::get().pause_after_sleep;
-            of.life.postpone(self.now.saturating_add(pause.into()));
-            let text = format!("Postponing health checks for {pause} seconds.");
-            // SAFETY: the same.
-            unsafe { log_of(host, &text) };
+            life.postpone(self.now.saturating_add(pause.into()));
+            log_of(
+                node,
+                &format!("Postponing health checks for {pause} seconds."),
+            );
         }
-        let until = of.life.postponed_until();
+        let until = life.postponed_until();
         if until != 0 {
-            if self.now < until || !of.life.resume(until) {
+            if self.now < until || !life.resume(until) {
                 return false;
             }
-            // SAFETY: the same.
-            unsafe { log_of(host, "Resuming health checks after delay.") };
+            log_of(node, "Resuming health checks after delay.");
         }
 
         busy(Job::Host);
-        // SAFETY: the same.
-        !cloud::waits_for_snapshot(unsafe { Pinned::new(host, of) })
+        !cloud::waits_for_snapshot(node)
     }
 }
 
-/// Safety: the host is valid.
-unsafe fn log_of(host: *mut c::RRDHOST, text: &str) {
-    // SAFETY: the caller promises it.
-    let name = unsafe { name_of(host) };
-    log(c::Severity::Debug, &[b"[", &name, b"]: ", text.as_bytes()]);
+/// Not in a scenario that plays a second at once: its scripts end before the next one.
+fn has_real_time() -> bool {
+    #[cfg(feature = "agent-tests")]
+    // SAFETY: it has no conditions.
+    return unsafe { c::nd_health_play_has_real_time() };
+    #[cfg(not(feature = "agent-tests"))]
+    true
 }
 
-/// Reads the log of a host, and makes its first alerts. Safety: the host is valid.
-unsafe fn begin(host: *mut c::RRDHOST, of: &Host) {
+fn log_of(node: Pinned<'_>, text: &str) {
+    let parts = [b"[", &node.name()[..], b"]: ", text.as_bytes()];
+    log(c::Severity::Debug, &parts);
+}
+
+/// Reads the log of a host, and makes its first alerts.
+fn begin(node: Pinned<'_>) {
     if !may_run() {
         return;
     }
-    // SAFETY: the caller promises that the host is valid.
-    unsafe {
-        of.load_log(host, of.life.take_settings());
-        #[cfg(feature = "agent-tests")]
-        trace::begin(host, of);
-        of.life.begin();
-        if may_run() && of.life.is_on() {
-            make_anew(host, of, may_run);
-        }
+    let life = &node.of.life;
+    node.load_log(life.take_settings());
+    #[cfg(feature = "agent-tests")]
+    trace::begin(node);
+    life.begin();
+    if may_run() && life.is_on() {
+        make_anew(node, may_run);
     }
 }
 
-/// Gives alerts to the charts that are new or have changed. Safety: the host is valid.
-unsafe fn take_changes(host: *mut c::RRDHOST, of: &Host) {
-    let changes = of.life.take_changes();
+/// Gives alerts to the charts that are new or have changed.
+fn take_changes(node: Pinned<'_>) {
+    let changes = node.of.life.take_changes();
     if changes.is_none() {
         return;
     }
     let is_host_relabeled = changes.has(Changes::LABELS);
-    let mut look = |chart: *mut c::RRDSET| {
-        // SAFETY: the chart is valid during the call, and the caller promises that the host is.
-        unsafe {
-            let changes = c::nd_health_take_changes(chart);
-            let is_relabeled = is_host_relabeled || changes.is_relabeled;
-            if !changes.is_new && !is_relabeled {
-                return true;
-            }
-            busy(Job::NewCharts);
-            #[cfg(feature = "agent-tests")]
-            trace::changed(chart, is_relabeled);
-            if is_relabeled {
-                of.detach_chart(host, chart);
-            }
-            of.attach(host, chart, b"");
+    for chart in node.host().charts() {
+        let chart = chart.get();
+        let changes = chart.take_changes();
+        let is_relabeled = is_host_relabeled || changes.is_relabeled;
+        if !changes.is_new && !is_relabeled {
+            continue;
         }
-        may_run()
-    };
-    // SAFETY: the same.
-    unsafe { each_chart(host, &mut look) }
+        busy(Job::NewCharts);
+        #[cfg(feature = "agent-tests")]
+        trace::changed(chart, is_relabeled);
+        if is_relabeled {
+            node.detach_chart(chart);
+        }
+        node.attach(chart, None);
+        if !may_run() {
+            break;
+        }
+    }
 }
 
-/// Deletes all alerts of a host, and makes those of the rules in use, chart by chart as long as `goes_on`. Safety: the host is
-/// valid.
-unsafe fn make_anew(host: *mut c::RRDHOST, of: &Host, goes_on: fn() -> bool) {
-    // SAFETY: the caller promises that the host is valid, and each chart is during the call.
-    unsafe {
-        of.detach_all(host, false);
-        // what the log knows about them is over
-        of.log.supersede();
-        each_chart(host, &mut |chart| {
-            if !goes_on() {
-                return false;
-            }
-            // one that a changed chart got meanwhile
-            of.detach_chart(host, chart);
-            of.attach(host, chart, b"");
-            true
-        });
+/// Deletes all alerts of a host, and makes those of the rules in use, chart by chart as long as `goes_on`.
+fn make_anew(node: Pinned<'_>, goes_on: fn() -> bool) {
+    node.detach_all(false);
+    // what the log knows about them is over
+    node.of.log.supersede();
+    for chart in node.host().charts() {
+        if !goes_on() {
+            break;
+        }
+        // one that a changed chart got meanwhile
+        node.detach_chart(chart.get());
+        node.attach(chart.get(), None);
     }
 }
 
 /// The rules were read again: the alerts of all hosts are made anew.
 pub(crate) fn make_all_anew() {
-    each_host(&mut |host, of| {
-        if of.life.is_in_use() {
-            // SAFETY: the host is valid during the call.
-            unsafe { make_anew(host, of, || true) }
+    each_in_use(|node| {
+        if node.of.life.is_in_use() {
+            make_anew(node, || true);
         }
     });
 }
 
 /// The rules of one name were changed: the alerts with this name are made anew.
 pub(crate) fn renew(name: &[u8]) {
-    each_host(&mut |host, of| {
-        // SAFETY: the host is valid during the call, and so is each chart.
-        unsafe {
-            of.detach_name(host, name);
-            if of.life.is_in_use() {
-                each_chart(host, &mut |chart| {
-                    of.attach(host, chart, name);
-                    true
-                });
+    each_in_use(|node| {
+        node.detach_name(name);
+        if node.of.life.is_in_use() {
+            for chart in node.host().charts() {
+                node.attach(chart.get(), Some(name));
             }
         }
     });
 }
 
-type ChartVisit<'a> = &'a mut dyn FnMut(*mut c::RRDSET) -> bool;
-
-/// Visits the charts of a host until the visitor returns false. Each is valid during its call. Safety: the host is valid.
-unsafe fn each_chart(host: *mut c::RRDHOST, mut visit: ChartVisit<'_>) {
-    unsafe extern "C" fn call(context: *mut c_void, chart: *mut c::RRDSET) -> bool {
-        // SAFETY: the function below gave the visitor and does not use it meanwhile.
-        unsafe { (*context.cast::<ChartVisit<'_>>())(chart) }
+/// Visits all hosts, also those that are away. Each is kept during its call.
+pub fn each_node(mut visit: impl FnMut(Pinned<'_>)) {
+    for host in agent().hosts().filter_map(|entry| entry.pin().ok()) {
+        visit(Pinned::of_host(&host));
     }
-
-    // SAFETY: the caller promises that the host is valid, and the visitor gets what it expects.
-    unsafe { c::nd_health_charts(host, call, (&raw mut visit).cast()) }
 }
 
-/// Visits all hosts, also those that are away. Each is kept during its call.
-pub fn each_node(mut visit: &mut dyn FnMut(Pinned<'_>)) {
-    unsafe extern "C" fn call(
-        context: *mut c_void,
-        host: *mut c::RRDHOST,
-        engine: *const c::Engine,
-        _scratch: *mut c_void,
-    ) {
-        // SAFETY: the function below gave the visitor and does not use it meanwhile. C keeps the host, which has this engine,
-        // during the call.
-        unsafe {
-            let visit = &mut *context.cast::<&mut dyn FnMut(Pinned<'_>)>();
-            visit(Pinned::new(host, &(*engine).host));
+/// Visits the hosts that have alerts. Each is kept during its call.
+fn each_in_use(mut visit: impl FnMut(Pinned<'_>)) {
+    for host in agent().hosts().filter_map(|entry| pin_in_use(&entry)) {
+        visit(Pinned::of_host(&host));
+    }
+}
+
+/// `None` if the host is gone or has no alerts.
+fn pin_in_use(entry: &HostEntry) -> Option<netdata_agent::Host> {
+    // an archived host has none, and who removes it may wait for Netdata Cloud
+    while entry.has_alerts() {
+        match entry.pin() {
+            // somebody tries to remove the host: it either goes or stays, and then it needs the change
+            Err(Unavailable::Busy) => thread::sleep(Duration::from_millis(1)),
+            result => return result.ok(),
         }
     }
-
-    // SAFETY: the visitor gets what it expects.
-    unsafe { c::nd_health_every_node(call, (&raw mut visit).cast()) }
-}
-
-type HostVisit<'a> = &'a mut dyn FnMut(*mut c::RRDHOST, &Host);
-
-/// Visits the hosts that have alerts. Each is valid during its call.
-fn each_host(mut visit: HostVisit<'_>) {
-    unsafe extern "C" fn call(
-        context: *mut c_void,
-        host: *mut c::RRDHOST,
-        engine: *const c::Engine,
-        _scratch: *mut c_void,
-    ) {
-        // SAFETY: the function below gave the visitor and does not use it meanwhile. C keeps the host, which has this engine,
-        // during the call.
-        unsafe { (*context.cast::<HostVisit<'_>>())(host, &(*engine).host) }
-    }
-
-    // SAFETY: the visitor gets what it expects.
-    unsafe { c::nd_health_hosts_in_use(call, (&raw mut visit).cast()) }
+    None
 }

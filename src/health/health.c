@@ -62,6 +62,7 @@ void health_load_config_defaults(void) {
     settings.script_time_limit = (int32_t)MIN(MAX(script_time_limit, 0), INT32_MAX);
 
     settings.recipient = nd_bytes_of_text("root");
+    settings.user_directory = nd_bytes_of_text(netdata_configured_user_config_dir);
 
     // ------------------------------------------------------------------------
     // verify after loading
@@ -186,95 +187,6 @@ void nd_health_busy(netdata_health_job_t job) {
 
 void nd_health_idle(void) {
     worker_is_idle();
-}
-
-// Keeps a host of a walk from being freed. The index reference held by the traversal does not keep the RRDHOST allocated, so a
-// remover (orphan cleanup, remove-stale-node) could otherwise free the host under us. The lookup and the pin happen under the
-// rrd read lock, as rrdhost_pin_try() requires; a host being removed fails the pin and is skipped.
-static bool pin_host(const char *guid, RRDHOST *host) {
-    rrd_rdlock();
-    bool pinned = rrdhost_find_by_guid(guid) == host && rrdhost_pin_try(host);
-    rrd_rdunlock();
-    return pinned;
-}
-
-void nd_health_every_node(netdata_health_host_visitor_t visit, void *context) {
-    RRDHOST *host;
-    dfe_start_reentrant(rrdhost_root_index, host) {
-        if(!pin_host(host_dfe.name, host))
-            continue;
-
-        visit(context, host, host->health_engine, NULL);
-        rrdhost_pin_release(host);
-    }
-    dfe_done(host);
-}
-
-void nd_health_round(netdata_health_host_visitor_t visit, void *context) {
-    // Bound retained query scratch to this iteration, across all hosts.
-    ONEWAYALLOC *scratch = onewayalloc_create(0);
-
-    RRDHOST *host;
-    dfe_start_reentrant(rrdhost_root_index, host) {
-        if(unlikely(!service_running(SERVICE_HEALTH)))
-            break;
-
-        // for the whole pass, which waits for notifications with no lock held
-        if(unlikely(!pin_host(host_dfe.name, host)))
-            continue;
-
-        visit(context, host, host->health_engine, scratch);
-        rrdhost_pin_release(host);
-
-#ifdef NETDATA_HEALTH_TRACE
-        if(health_trace_enabled && !health_trace_is_real())
-            continue;
-#endif
-        netdata_health_tend_scripts();
-    }
-    dfe_done(host);
-
-    onewayalloc_destroy(scratch);
-}
-
-// Keeps the host from being freed. False if it is gone or has no alerts. The caller holds no lock.
-static bool pin_host_in_use(const DICTIONARY_ITEM *item, RRDHOST *host) {
-    while(true) {
-        // the walk keeps the item, not the host: see query_scope_foreach_host_pinned()
-        rrd_rdlock();
-        // an archived host has none, and who removes it may wait for Netdata Cloud
-        bool has_alerts = !dictionary_acquired_item_is_deleted(item) && netdata_health_is_in_use(host->health_engine) &&
-                          !rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED);
-        bool pinned = has_alerts && rrdhost_pin_try(host);
-        rrd_rdunlock();
-
-        if(pinned || !has_alerts)
-            return pinned;
-
-        // somebody tries to remove the host: it either goes or stays, and then it needs the change
-        microsleep(1000);
-    }
-}
-
-void nd_health_hosts_in_use(netdata_health_host_visitor_t visit, void *context) {
-    RRDHOST *host;
-    dfe_start_reentrant(rrdhost_root_index, host) {
-        if(!pin_host_in_use(host_dfe.item, host))
-            continue;
-
-        visit(context, host, host->health_engine, NULL);
-        rrdhost_pin_release(host);
-    }
-    dfe_done(host);
-}
-
-void nd_health_charts(RRDHOST *host, netdata_health_chart_step_t visit, void *context) {
-    RRDSET *st;
-    rrdset_foreach_reentrant(st, host) {
-        if(!visit(context, st))
-            break;
-    }
-    rrdset_foreach_done(st);
 }
 
 void nd_health_save_soon(void) {

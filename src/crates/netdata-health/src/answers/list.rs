@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/api/v3/alerts`: C goes through the nodes and their charts, and gives them here one after the other.
 
-use std::ffi::c_void;
-
+use netdata_agent::ChartRef;
 use netdata_health_engine::answers::list::{self as written, Alert, Node};
 use netdata_health_engine::answers::{Place, Sink};
 use netdata_health_engine::pattern::Pattern;
@@ -10,7 +9,7 @@ use netdata_health_engine::pattern::Pattern;
 use crate::configuration;
 use crate::entry::Host;
 use crate::interface as c;
-use crate::node::{copy_text, name_of, texts_of};
+use crate::node::copy_text;
 use crate::others;
 use crate::shown::Chart;
 
@@ -29,19 +28,15 @@ impl List {
     }
 
     /// Whether the node, which the next alerts are of, may have some of `health.d` that are wanted. It is said without a look
-    /// at each of them, so there may be none.
-    ///
-    /// # Safety
-    /// The host is valid.
-    pub(crate) unsafe fn begin_node(
+    /// at each of them, so there may be none. `of` is `None` for a host that never had any.
+    pub(crate) fn begin_node(
         &mut self,
-        host: *mut c::RRDHOST,
+        host: &netdata_agent::Host,
         of: Option<&Host>,
         number: usize,
     ) -> bool {
         let name = if self.found.question().form.is_mcp {
-            // SAFETY: the caller promises it.
-            unsafe { name_of(host) }
+            host.name().as_bytes().into()
         } else {
             Vec::new()
         };
@@ -64,10 +59,7 @@ impl List {
     }
 
     /// Adds the alerts of `health.d` that a chart has. Returns whether one of them is wanted.
-    ///
-    /// # Safety
-    /// The chart is valid.
-    pub(crate) unsafe fn add_chart(&mut self, chart: *mut c::RRDSET, shown: &Chart) -> bool {
+    pub(crate) fn add_chart(&mut self, chart: ChartRef<'_>, shown: &Chart) -> bool {
         let mut about = None;
         for alert in shown.alerts() {
             let definition = &alert.config.rule.definition;
@@ -81,9 +73,7 @@ impl List {
             if !self.found.question().statuses.accept(state.status) {
                 continue;
             }
-            // SAFETY: the caller promises it.
-            let (texts, module) =
-                about.get_or_insert_with(|| unsafe { (texts_of(chart), module_of(chart)) });
+            let (texts, module) = about.get_or_insert_with(|| (chart.texts(), module_of(chart)));
             self.found.add(&Alert {
                 number,
                 name: &rule.name,
@@ -97,10 +87,10 @@ impl List {
                 recipient: &definition.recipient,
                 source: &alert.config.rule.place,
                 definition: alert.config.rule.hash,
-                context: &texts.context,
+                context: texts.context.as_bytes(),
                 chart: &shown.id,
-                chart_name: &texts.name,
-                family: &texts.family,
+                chart_name: texts.name.as_bytes(),
+                family: texts.family.as_bytes(),
                 module,
                 status: state.status,
                 value: Some(state.value),
@@ -147,22 +137,11 @@ impl List {
 }
 
 /// The collector of a chart, as its label says it. Empty if it has none.
-///
-/// # Safety
-/// The chart is valid.
-unsafe fn module_of(chart: *mut c::RRDSET) -> Vec<u8> {
-    unsafe extern "C" fn take(context: *mut c_void, name: c::Bytes, value: c::Bytes) {
-        // SAFETY: the texts are valid for the call, and the context is `module` below.
-        unsafe {
-            if name.get() == b"_collect_module" {
-                *context.cast::<Vec<u8>>() = value.get().to_vec();
-            }
-        }
-    }
-    let mut module = Vec::new();
-    // SAFETY: the caller promises it for the chart, and the visitor gets what it expects.
-    unsafe { c::nd_health_chart_labels(chart, take, (&raw mut module).cast()) };
-    module
+fn module_of(chart: ChartRef<'_>) -> Vec<u8> {
+    let labels = chart.labels();
+    let mut names = labels.iter();
+    let module = names.find(|label| label.name.as_bytes() == b"_collect_module");
+    module.map_or_else(Vec::new, |label| label.value.as_bytes().into())
 }
 
 fn clean_label(text: &[u8]) -> Vec<u8> {

@@ -48,16 +48,19 @@ impl FakeContext {
     /// The instance with this id. It is added when the context does not have it: named like its id, with no other text,
     /// no label and no metric. It has ended.
     pub fn instance(self, id: &str) -> FakeInstance {
-        FakeInstance(Place::find_or_add(Some(self.0), id, |state| {
-            Data::Instance {
+        FakeInstance(Place::find_or_add(
+            Some(self.0),
+            Kind::Instance,
+            id,
+            |state| Data::Instance {
                 name: state.share(id),
                 title: None,
                 units: None,
                 labels: Vec::new(),
                 label_state: LabelState::Loaded,
                 settled: i64::MAX,
-            }
-        }))
+            },
+        ))
     }
 
     /// Changes the flag that says that the context had no data.
@@ -76,15 +79,20 @@ impl FakeInstance {
     /// The metric with this id. It is added when the instance does not have it: a gauge that is named like its id, with
     /// an own UUID.
     pub fn metric(self, id: &str) -> FakeMetric {
-        FakeMetric(Place::find_or_add(Some(self.0), id, |state| {
-            let mut uuid = [0; 16];
-            uuid[8..].copy_from_slice(&(state.made + 1).to_be_bytes());
-            Data::Metric {
-                name: state.share(id),
-                uuid: Some(uuid),
-                counter: false,
-            }
-        }))
+        FakeMetric(Place::find_or_add(
+            Some(self.0),
+            Kind::Metric,
+            id,
+            |state| {
+                let mut uuid = [0; 16];
+                uuid[8..].copy_from_slice(&(state.made + 1).to_be_bytes());
+                Data::Metric {
+                    name: state.share(id),
+                    uuid: Some(uuid),
+                    counter: false,
+                }
+            },
+        ))
     }
 
     /// Changes the name.
@@ -259,7 +267,7 @@ agent_functions! { contexts:
             if !state.usable("nd_agent_context_find", Kind::Host, host) {
                 return None;
             }
-            let context = state.find(Some(host.addr()), &id.into());
+            let context = state.find(Some(host.addr()), Kind::Context, &id.into());
             context.inspect(|context| state.object(*context).held += 1)
         }))
     }

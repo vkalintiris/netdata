@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The function of `sys::cases`: the data of the cases, made in the fake Agent.
-use super::{FakeHost, HostState, LabelState, StoredPage, StoredSlot, c_string, with};
+use super::{
+    FakeHost, HostState, LabelState, StoredPage, StoredSlot, c_string, objects::Kind, with,
+};
 use crate::{
     cases::{
-        BASE, GUID,
+        BASE, CLOUD_ID, GUID, ID,
         storage::{
             COST_POINTS, PAGE, POINTS, RING_POINTS, TIERS_END, is_empty, ring_slot, slow_value,
             starts_again,
@@ -25,7 +27,10 @@ fn make() {
         .map(|(name, value)| (&**name, &**value))
         .collect();
 
-    let host = host().set_name("cases");
+    let host = host()
+        .set_name("cases")
+        .set_registry_name("cases.registry")
+        .set_database_id(ID);
     host.set_labels(&[("site", "lab"), ("rack", "7")]);
 
     let main = host.context("cases.main");
@@ -46,6 +51,14 @@ fn make() {
     host.context("cases.other")
         .instance("cases.second")
         .metric("one");
+
+    let chart = |id, name, context, units| {
+        let chart = host.chart(id);
+        chart.set_texts([name, context, "cases", units])
+    };
+    chart("cases.live", "cases.live_name", "cases.main", "things/s").set_labels(&labels);
+    chart("cases.plain", "cases.plain", "cases.main", "");
+    chart("cases.second", "cases.second", "cases.other", "things");
 }
 
 /// The slots of the seconds 1 to `last` on pages of `size` slots. `is_new` says for a second whether its page has the
@@ -288,7 +301,7 @@ fn add_ring(host: FakeHost) {
 }
 
 fn remove() -> bool {
-    let there = with(|state| state.find(None, &c_string(GUID)).is_some());
+    let there = with(|state| state.find(None, Kind::Entry, &c_string(GUID)).is_some());
     !there || host().remove()
 }
 
@@ -327,7 +340,11 @@ agent_functions! { cases:
             CasesStep::EndRemoval | CasesStep::ContextsLoaded => {
                 host.set_state(HostState::Ready);
             }
-            CasesStep::DeleteContext => main.delete(),
+            CasesStep::DeleteContext => {
+                main.delete();
+                host.chart("cases.live").delete();
+                host.chart("cases.plain").delete();
+            }
             CasesStep::DeleteMetric => live.metric("up").delete(),
             CasesStep::AddMetric => {
                 live.metric("late");
@@ -336,6 +353,9 @@ agent_functions! { cases:
                 live.set_name("cases.live_new")
                     .set_title("A new title")
                     .set_units("other")
+                    .set_labels(&[("l00", "new")]);
+                host.chart("cases.live")
+                    .set_texts(["cases.live_new", "cases.main", "cases", "other"])
                     .set_labels(&[("l00", "new")]);
             }
             CasesStep::BreakLabels => {
@@ -354,6 +374,22 @@ agent_functions! { cases:
             CasesStep::Arrive => {
                 live.set_settled(if page > 32 { i64::MAX } else { BASE + 98 });
             }
+            CasesStep::Connect => {
+                host.set_connected(BASE).set_cloud_id(CLOUD_ID);
+            }
+            CasesStep::Collect => {
+                let last = BASE + 100;
+                host.add_variable("limit", 1000.5);
+                host.chart("cases.live")
+                    .add_variable("size", 64.0)
+                    .add_dimension("level", "Level", (12.5, 12.0, last))
+                    .set_state(|state| (state.last, state.samples) = (last, 7));
+            }
+            CasesStep::Retire => {
+                host.chart("cases.live")
+                    .set_state(|state| (state.is_obsolete, state.is_shown) = (true, false));
+            }
+            CasesStep::DeleteChart => host.chart("cases.live").delete(),
             CasesStep::EvictPage => {
                 let samples = host.context("cases.samples").instance("cases.samples");
                 return !samples.metric("native").holds_page(page as usize);

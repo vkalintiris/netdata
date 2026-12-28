@@ -7,11 +7,11 @@
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
 //!   way round.
 //! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
-//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes,
-//!   but that of the charts. One thread at a time saves events and definitions: it holds a lock during `nd_health_sql` and
-//!   `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
-//!   during most functions that are about Cloud or the database, and the second one also during `nd_health_pin`. So nobody
-//!   waits for that lock with one that `nd_health_pin` takes.
+//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` or a function
+//!   of the crate `netdata-agent` takes, but that of the charts. One thread at a time saves events and definitions: it holds a
+//!   lock during `nd_health_sql` and `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
+//!   during most functions that are about Cloud or the database, and the second one also while it pins a host. So nobody
+//!   waits for that lock with that of the hosts.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
 //!   any lock: these functions call nobody and wait for nobody.
 //! - Rust has the log, and the scripts of the messages.
@@ -32,22 +32,17 @@ use crate::others::Which;
 #[cfg(feature = "agent-tests")]
 use crate::{agent_tests, trace};
 use crate::{
-    answers, cloud, configuration, entry, log, messages, others, page, round, settings, shown,
-    silencers,
+    answers, cloud, configuration, entry, log, others, page, round, settings, shown, silencers,
 };
-use netdata_agent::agent_types;
-pub use netdata_agent::{Bytes, RRDHOST};
+pub use netdata_agent::{Bytes, RRDHOST, RRDSET, RRDSET_ACQUIRED};
+use netdata_agent::{ChartRef, ChartReference};
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine;
 use netdata_health_engine::pattern::Pattern;
 use std::ffi::{CStr, c_char, c_void};
-
-agent_types! {
-    RRDSET = struct rrdset;
-    DICTIONARY_ITEM = struct dictionary_item;
-}
+use std::ptr::NonNull;
 
 /// What the health thread is busy with.
 #[repr(C)]
@@ -84,15 +79,6 @@ pub enum Scenario {
     Ended,
 }
 
-/// Why rules are to look at a chart again.
-#[repr(C)]
-pub struct ChartChanges {
-    /// It is new, or changed in some way.
-    pub is_new: bool,
-    /// Its labels or its name changed: its alerts are made anew.
-    pub is_relabeled: bool,
-}
-
 /// What `netdata.conf` says about alerts, of both kinds. Whether there are any is not here, see `netdata_health_is_on`.
 #[repr(C)]
 pub struct Settings {
@@ -103,6 +89,8 @@ pub struct Settings {
     /// For the rules that name none.
     pub script: Bytes,
     pub recipient: Bytes,
+    /// Where the files are that a user edits.
+    pub user_directory: Bytes,
     pub repeat_warning: u32,
     pub repeat_critical: u32,
     /// The subject of a message is the summary of its alert, not the name.
@@ -238,58 +226,6 @@ pub struct Counts {
     pub uninitialized: u32,
 }
 
-/// The texts of a chart at one moment.
-#[repr(C)]
-pub struct ChartTexts {
-    pub id: Bytes,
-    pub name: Bytes,
-    pub context: Bytes,
-    pub family: Bytes,
-}
-
-/// How a chart is collected.
-#[repr(C)]
-#[derive(Default)]
-pub struct ChartState {
-    /// Seconds between two samples.
-    pub every: i32,
-    /// Another number when the labels of the chart are others.
-    pub labels_version: u32,
-    /// The time of the last sample.
-    pub last: i64,
-    pub samples: u64,
-    /// The chart is not collected any more.
-    pub is_obsolete: bool,
-}
-
-/// What a node does now, for the alerts of `alerts.d`.
-#[repr(C)]
-pub struct NodeState {
-    /// Valid as long as the host.
-    pub guid: Bytes,
-    /// It is the Agent itself.
-    pub is_own: bool,
-    pub is_online: bool,
-    /// Says nothing about one that is not online.
-    pub online_since: i64,
-    /// Its contexts are complete: at the start they are read from the database.
-    pub is_loaded: bool,
-    /// Cloud has given it an id.
-    pub has_cloud_id: bool,
-}
-
-/// Which number of a dimension.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Reading {
-    /// The last value in the database.
-    Stored,
-    /// The last value that was collected.
-    Collected,
-    /// The time of that.
-    CollectedAt,
-}
-
 /// The `lookup` of a rule. The texts end with a NUL.
 #[repr(C)]
 pub struct Lookup {
@@ -369,32 +305,6 @@ pub enum Saves {
     Now,
     /// Nobody: health or the Agent stops.
     Never,
-}
-
-/// Who has given an id to a host.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum IdOf {
-    Database,
-    Cloud,
-}
-
-/// Whether a host is kept.
-#[expect(dead_code, reason = "C makes the values")]
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Pin {
-    Kept,
-    /// Not now: somebody tries to remove it.
-    Busy,
-    Nowhere,
-}
-
-/// A host that is kept, with its engine.
-#[repr(C)]
-pub struct Pinned {
-    pub host: *mut RRDHOST,
-    pub engine: *const Engine,
 }
 
 /// A message to Cloud, by its name in Protocol Buffers.
@@ -575,19 +485,6 @@ pub struct Versions {
     pub events: u64,
 }
 
-/// What each message says of the Agent and of a node. The texts are valid for the call of the visitor.
-#[repr(C)]
-pub struct Sender {
-    pub registry_hostname: Bytes,
-    pub machine_guid: Bytes,
-    /// Of the Agent itself, and the directory of the user there.
-    pub own_registry_hostname: Bytes,
-    pub user_directory: Bytes,
-}
-
-/// Takes a sender. `context` is what the caller of the function gave with it.
-pub type SenderVisitor = unsafe extern "C" fn(context: *mut c_void, sender: *const Sender);
-
 /// What the messages to Cloud say of a node. The texts are valid for the call of the visitor.
 #[repr(C)]
 pub struct CloudNode {
@@ -729,24 +626,13 @@ pub enum Found {
     Failed,
 }
 
-/// Takes the name of a node and the id that Cloud has given it, of 16 bytes, all zeros if there is none. `context` is what the
-/// caller of the function gave with it.
-pub type NodeVisitor =
-    unsafe extern "C" fn(context: *mut c_void, name: Bytes, cloud_id: *const [u8; 16]);
-
 /// Takes the GUID of a node and the context of a chart, which is empty if nobody knows it. `context` is what the caller of the
 /// function gave with it.
 pub type FoundAlertVisitor =
     unsafe extern "C" fn(context: *mut c_void, node: Bytes, chart_context: Bytes);
 
-/// Takes the name and the value of a label. `context` is what the caller of the function gave with it.
-pub type LabelVisitor = unsafe extern "C" fn(context: *mut c_void, name: Bytes, value: Bytes);
-
 /// Takes a text. `context` is what the caller of the function gave with it.
 pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
-
-/// Takes the texts of a chart. `context` is what the caller of the function gave with it.
-pub type ChartTextsVisitor = unsafe extern "C" fn(context: *mut c_void, texts: *const ChartTexts);
 
 /// Takes a row of the answer to a statement, and says whether it wants more. `context` is what the caller of the function gave
 /// with it.
@@ -755,22 +641,6 @@ pub type RowVisitor =
 
 /// Says whether nobody waits for the answer any more. `context` is what the caller of the function gave with it.
 pub type IsOver = unsafe extern "C" fn(context: *mut c_void) -> bool;
-
-/// Takes a chart, which is valid for the call. `context` is what the caller of the function gave with it.
-pub type ChartVisitor = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET);
-
-/// Takes a chart, which is valid for the call, and says whether it wants more. `context` is what the caller of the function gave
-/// with it.
-pub type ChartStep = unsafe extern "C" fn(context: *mut c_void, chart: *mut RRDSET) -> bool;
-
-/// Takes a host, which is kept for the call, with its engine. `scratch` is for `nd_health_query`, and null outside a round.
-/// `context` is what the caller of the function gave with it.
-pub type HostVisitor = unsafe extern "C" fn(
-    context: *mut c_void,
-    host: *mut RRDHOST,
-    engine: *const Engine,
-    scratch: *mut c_void,
-);
 
 /// The alerts of one host.
 pub struct Engine {
@@ -832,25 +702,7 @@ unsafe extern "C" {
     pub fn nd_health_busy(job: Job);
     pub fn nd_health_idle();
 
-    /// Visits all hosts, until the health thread has to end. Looks after the scripts after each one.
-    pub fn nd_health_round(visit: HostVisitor, context: *mut c_void);
-
-    /// Visits all hosts, also while the Agent ends.
-    pub fn nd_health_every_node(visit: HostVisitor, context: *mut c_void);
-
-    /// Visits the hosts for which `netdata_health_is_in_use` is true.
-    pub fn nd_health_hosts_in_use(visit: HostVisitor, context: *mut c_void);
-
-    /// Visits the charts of a host. No lock is held during the calls.
-    pub fn nd_health_charts(host: *mut RRDHOST, visit: ChartStep, context: *mut c_void);
-
-    /// What changed in a chart since the last call.
-    pub fn nd_health_take_changes(chart: *mut RRDSET) -> ChartChanges;
-
-    /// Whether the host is collected now, and may have alerts.
-    pub fn nd_health_is_online(host: *mut RRDHOST) -> bool;
-
-    /// Calls the visitor once. Without a host it is the Agent itself.
+    /// Calls the visitor once.
     pub fn nd_health_cloud_node(host: *mut RRDHOST, visit: CloudNodeVisitor, context: *mut c_void);
 
     /// Whether Cloud knows the host.
@@ -873,6 +725,10 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_play_until(time: i64) -> Scenario;
 
+    /// Whether a second takes a second: not in a scenario that waits for no time.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_play_has_real_time() -> bool;
+
     /// Gives other threads the time to do something, in a test with threads.
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_play_pause();
@@ -883,16 +739,11 @@ unsafe extern "C" {
 
     /// Reads a number of a dimension, by its place in what `netdata_health_trace_chart` got. An id can also be the name of another one.
     #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_dimension(chart: usize, dimension: usize, reading: Reading) -> f64;
-
-    /// Visits the charts of the context with this name, which ends with a NUL, and leaves out one that only has it as its id.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_charts_in(
-        host: *mut RRDHOST,
-        name: *const c_char,
-        visit: ChartVisitor,
-        context: *mut c_void,
-    );
+    pub fn nd_health_play_dimension(
+        chart: usize,
+        dimension: usize,
+        reading: netdata_agent::Reading,
+    ) -> f64;
 
     /// Makes a chart of the Agent for a test. The id has one dot.
     #[cfg(feature = "agent-tests")]
@@ -910,61 +761,7 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_test_failed_transaction(run: TestStep, context: *mut c_void);
 
-    /// Calls the visitor once. Without a host it is the Agent itself.
-    pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
-
-    /// Calls the visitor once if there is a node with this GUID.
-    pub fn nd_health_node(guid: Bytes, visit: NodeVisitor, context: *mut c_void);
-
-    pub fn nd_health_node_state(host: *mut RRDHOST) -> NodeState;
-
-    /// Returns false if there is no node with this GUID, or it has no chart with this id in memory.
-    pub fn nd_health_chart(guid: Bytes, id: Bytes, state: *mut ChartState) -> bool;
-
-    pub fn nd_health_host_labels(host: *mut RRDHOST, visit: LabelVisitor, context: *mut c_void);
-
-    pub fn nd_health_chart_labels(chart: *mut RRDSET, visit: LabelVisitor, context: *mut c_void);
-
-    /// How many labels, with their values, both charts have.
-    pub fn nd_health_common_labels(a: *mut RRDSET, b: *mut RRDSET) -> usize;
-
-    /// Calls the visitor once.
-    pub fn nd_health_chart_texts(
-        chart: *mut RRDSET,
-        visit: ChartTextsVisitor,
-        context: *mut c_void,
-    );
-
-    pub fn nd_health_chart_state(chart: *mut RRDSET) -> ChartState;
-
-    /// Writes the times of the first and of the last sample in the database.
-    pub fn nd_health_chart_stored(chart: *mut RRDSET, first: *mut i64, last: *mut i64);
-
-    /// Writes a number of the first dimension with this id or name. Returns false, and writes nothing, if there is none.
-    pub fn nd_health_dimension(
-        chart: *mut RRDSET,
-        name: Bytes,
-        reading: Reading,
-        value: *mut f64,
-    ) -> bool;
-
-    /// Writes the value of a variable that a collector has set for a chart. Returns false, and writes nothing, if there is
-    /// none.
-    pub fn nd_health_chart_variable(chart: *mut RRDSET, name: Bytes, value: *mut f64) -> bool;
-
-    /// The same for a variable of the host.
-    pub fn nd_health_host_variable(host: *mut RRDHOST, name: Bytes, value: *mut f64) -> bool;
-
-    /// Visits the chart with this id, if it is collected, and then the charts of the context with this name, which ends with
-    /// a NUL.
-    pub fn nd_health_charts_of(
-        host: *mut RRDHOST,
-        name: *const c_char,
-        visit: ChartVisitor,
-        context: *mut c_void,
-    );
-
-    /// Runs the `lookup` of a rule. `scratch` is what the visitor of `nd_health_round` got. `answer` is an empty one.
+    /// Runs the `lookup` of a rule. `scratch` is a `ONEWAYALLOC`. `answer` is an empty one.
     pub fn nd_health_query(
         lookup: *const Lookup,
         chart: *mut RRDSET,
@@ -972,26 +769,8 @@ unsafe extern "C" {
         answer: *mut Answer,
     );
 
-    /// Returns false if the chart has left the index of the host, or if the host was disconnected meanwhile. Its charts are then
-    /// looked at again when it is back.
-    pub fn nd_health_gets_alerts(host: *mut RRDHOST, chart: *mut RRDSET) -> bool;
-
-    /// Gives back the reference that `netdata_health_chart_leaves` got.
-    pub fn nd_health_let_go_of_chart(host: *mut RRDHOST, chart: *const DICTIONARY_ITEM);
-
     /// Gives the text as the name of a label may be, which can be empty.
     pub fn nd_health_clean_label(text: Bytes, visit: TextVisitor, context: *mut c_void);
-
-    /// Calls the visitor once.
-    pub fn nd_health_chart_units(chart: *mut RRDSET, visit: TextVisitor, context: *mut c_void);
-
-    /// What `nd_health_set_shown_chart` got, null before.
-    #[expect(improper_ctypes, reason = "C only passes it on")]
-    pub fn nd_health_shown_chart(chart: *mut RRDSET) -> *const Chart;
-
-    /// The chart keeps this for those who read its alerts, until `netdata_health_chart_goes`.
-    #[expect(improper_ctypes, reason = "C only passes it on")]
-    pub fn nd_health_set_shown_chart(chart: *mut RRDSET, shown: *const Chart);
 
     /// The Agent ends: an alert that goes now is not gone.
     pub fn nd_health_agent_ends() -> bool;
@@ -1028,14 +807,6 @@ unsafe extern "C" {
     pub fn nd_health_end_sql(prepared: *mut c_void);
 
     pub fn nd_health_saves() -> Saves;
-
-    /// Keeps the host with this id until `nd_health_unpin`, on the same thread, and writes it to `pinned`.
-    #[expect(improper_ctypes, reason = "C only passes it on")]
-    pub fn nd_health_pin(id: *const [u8; 16], whose: IdOf, pinned: *mut Pinned) -> Pin;
-    pub fn nd_health_unpin(host: *mut RRDHOST);
-
-    /// What the messages about a host say of it and of the Agent. Without a host it is the Agent itself.
-    pub fn nd_health_sender(host: *mut RRDHOST, visit: SenderVisitor, context: *mut c_void);
 
 }
 
@@ -1274,7 +1045,7 @@ pub unsafe extern "C" fn netdata_health_is_in_use(engine: *const Engine) -> bool
     engine.is_some_and(|engine| engine.host.life.is_in_use())
 }
 
-/// A chart of the host is new or has changed, which `nd_health_take_changes` says already.
+/// A chart of the host is new or has changed, which `nd_agent_chart_take_changes` says already.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
@@ -1374,7 +1145,7 @@ pub extern "C" fn netdata_health_save_waiting(is_dropped: bool) -> usize {
     log::save_waiting(is_dropped)
 }
 
-/// Calls `call` with a host and what Rust has of it: nothing, if it never had alerts.
+/// Calls `call` with a host and what health has of it: nothing, if it never had alerts.
 ///
 /// # Safety
 /// The arguments follow the rules of this file.
@@ -1385,9 +1156,10 @@ unsafe fn with_host<T>(
 ) -> T {
     // SAFETY: the caller promises it.
     unsafe {
+        let host = netdata_agent::Host::lent(host);
         match engine.as_ref() {
-            Some(engine) => call(entry::Pinned::new(host, &engine.host)),
-            None => call(entry::Pinned::new(host, &entry::Host::default())),
+            Some(engine) => call(entry::Pinned::new(&host, &engine.host)),
+            None => call(entry::Pinned::new(&host, &entry::Host::default())),
         }
     }
 }
@@ -1572,7 +1344,8 @@ pub unsafe extern "C" fn netdata_health_list_node(
     // SAFETY: the caller follows the rules above.
     unsafe {
         let host_of = engine.as_ref().map(|engine| &engine.host);
-        (*list).list.begin_node(host, host_of, number)
+        let host = netdata_agent::Host::lent(host);
+        (*list).list.begin_node(&host, host_of, number)
     }
 }
 
@@ -1584,7 +1357,8 @@ pub unsafe extern "C" fn netdata_health_list_node(
 pub unsafe extern "C" fn netdata_health_list_chart(list: *mut List, chart: *mut RRDSET) -> bool {
     // SAFETY: the caller follows the rules above.
     unsafe {
-        let shown = nd_health_shown_chart(chart).cast::<shown::Chart>();
+        let chart = ChartRef::from_ptr(chart);
+        let shown = chart.health().cast::<shown::Chart>();
         shown
             .as_ref()
             .is_some_and(|shown| (*list).list.add_chart(chart, shown))
@@ -1770,21 +1544,13 @@ impl ListQuestion {
     }
 }
 
-/// What C knows of the node with this GUID.
+/// What the Agent knows of the node with this GUID, also while somebody tries to remove it.
 pub(crate) fn node_of(guid: &[u8]) -> Option<written::history::Node> {
-    unsafe extern "C" fn take(context: *mut c_void, name: Bytes, cloud_id: *const [u8; 16]) {
-        // SAFETY: the context is `node` below, and the rest is valid for the call.
-        unsafe {
-            *context.cast() = Some(written::history::Node {
-                name: name.get().to_vec(),
-                cloud_id: *cloud_id,
-            });
-        }
-    }
-    let mut node = None;
-    // SAFETY: the text is valid for the call, and the visitor gets what it expects.
-    unsafe { nd_health_node(Bytes::of(guid), take, (&raw mut node).cast()) };
-    node
+    let known = entry::agent().host(guid)?.identity()?;
+    Some(written::history::Node {
+        name: known.name.as_bytes().into(),
+        cloud_id: known.cloud_id.unwrap_or_default(),
+    })
 }
 
 /// Deletes the entries of a host that are older than its retention. None if that is not known yet: `stream.conf` may keep those of
@@ -1811,33 +1577,25 @@ pub extern "C" fn netdata_health_log_memory() -> usize {
     netdata_health_engine::log::memory()
 }
 
-/// Looks after the scripts of messages. Returns after how many microseconds to call it again; to call it earlier does no harm.
-/// Only the health thread may call it.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_tend_scripts() -> u64 {
-    messages::tend().as_micros() as u64
-}
-
 /// Runs the tests of health beside other threads. Returns how many failed. `database` is the connection to the database of the Agent.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file. The host is that of the Agent.
+/// The arguments must follow the rules of this file. The engine is that of the Agent itself.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_test_threads(
     engine: *const Engine,
-    host: *mut RRDHOST,
     database: *mut c_void,
 ) -> usize {
     // SAFETY: the caller follows the rules above, and that host is never freed.
-    unsafe { agent_tests::run(host, &(*engine).host, database) }
+    unsafe { agent_tests::run(&(*engine).host, database) }
 }
 
 /// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_wait_for_scripts() {
-    messages::wait_for_all();
+    crate::messages::wait_for_all();
 }
 
 /// Whether the charts of the host can get alerts. `engine` is null for a host that never had alerts.
@@ -1851,19 +1609,21 @@ pub unsafe extern "C" fn netdata_health_is_open(engine: *const Engine) -> bool {
     engine.is_some_and(|engine| engine.host.is_open())
 }
 
-/// The chart is about to leave the index of its host: `nd_health_gets_alerts` says false for it already. `reference` keeps the chart
-/// until its alerts are deleted, and is then given back. Once the chart has left, call `netdata_health_end_left`.
+/// The chart is about to leave the index of its host, and `RRDSET_FLAG_INDEXED_ID` is cleared already. Takes over the reference,
+/// which keeps the chart until its alerts are deleted. Once the chart has left, call `netdata_health_end_left`.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_chart_leaves(
     engine: *const Engine,
-    chart: *mut RRDSET,
-    reference: *const DICTIONARY_ITEM,
+    chart: *mut RRDSET_ACQUIRED,
 ) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.leave(chart, reference) }
+    // SAFETY: the caller follows the rules above. C ends the alerts of a host before it frees that.
+    unsafe {
+        let chart = ChartReference::from_raw(NonNull::new_unchecked(chart));
+        (*engine).host.leave(chart);
+    }
 }
 
 /// Deletes the alerts of the charts that have left the index. If somebody has the engine, it is left to them.
@@ -1873,11 +1633,11 @@ pub unsafe extern "C" fn netdata_health_chart_leaves(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_end_left(engine: *const Engine, host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.end_left(host) }
+    unsafe { with_host(engine, host, |node| node.end_left()) }
 }
 
 /// The chart is freed after this, which waits for walks that use it. It has no alerts: it has left the index, or the engine of its
-/// host is closed. `shown` is what `nd_health_set_shown_chart` got.
+/// host is closed. `shown` is what `nd_agent_chart_set_health` got.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. Nobody but walks uses the chart any more.
@@ -1899,7 +1659,7 @@ pub unsafe extern "C" fn netdata_health_detach_all(
     close: bool,
 ) {
     // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.detach_all(host, close) }
+    unsafe { with_host(engine, host, |node| node.detach_all(close)) }
 }
 
 impl Alerts {
@@ -2008,6 +1768,7 @@ pub unsafe extern "C" fn netdata_health_chart_variables(
     // SAFETY: the caller follows the rules above.
     unsafe {
         let alerts = engine.as_ref().map(|engine| &engine.host.alerts);
+        let chart = ChartRef::from_ptr(chart);
         answers::charts::variables(alerts, chart, place.into(), &mut sink);
     }
 }
@@ -2029,10 +1790,8 @@ pub unsafe extern "C" fn netdata_health_explain(
 ) {
     // SAFETY: the caller follows the rules above.
     let explained = unsafe {
-        match engine.as_ref() {
-            Some(engine) => engine.host.explain(host, chart, name.get()),
-            None => entry::Host::default().explain(host, chart, name.get()),
-        }
+        let chart = ChartRef::from_ptr(chart);
+        with_host(engine, host, |node| node.explain(chart, name.get()))
     };
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
@@ -2247,7 +2006,7 @@ pub unsafe extern "C" fn netdata_health_trace_chart(
         let dimensions: Vec<_> = dimensions
             .map(|one| (one.id.get(), one.name.get()))
             .collect();
-        trace::chart(number, node, chart, &dimensions);
+        trace::chart(number, node, ChartRef::from_ptr(chart), &dimensions);
     }
 }
 

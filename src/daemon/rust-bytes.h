@@ -24,4 +24,9 @@ static inline nd_agent_bytes_t nd_bytes_of_buffer(BUFFER *buffer) {
     return nd_bytes_of(buffer_tostring(buffer), buffer_strlen(buffer));
 }
 
+// NULL for an empty text.
+static inline STRING *nd_string_of(nd_agent_bytes_t text) {
+    return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
+}
+
 #endif

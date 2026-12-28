@@ -57,6 +57,25 @@ impl Pairs {
         self.0.reserve(2 * total);
     }
 
+    /// Reads the labels of a host or a chart: `write` gets the room and the number of labels that fit, and returns how many there
+    /// are.
+    ///
+    /// # Safety
+    /// When there are no more labels than fit, `write` has written them, and the caller owns one reference on each name and
+    /// value.
+    pub(crate) unsafe fn read(mut write: impl FnMut(*mut *mut STRING, usize) -> usize) -> Labels {
+        let mut pairs = Self::new();
+        loop {
+            let capacity = pairs.capacity();
+            let total = write(pairs.as_mut_ptr(), capacity);
+            if total <= capacity {
+                // SAFETY: the caller promises it.
+                return unsafe { pairs.into_labels(total) };
+            }
+            pairs.grow(total);
+        }
+    }
+
     /// # Safety
     /// C has written `total` labels, and the caller owns one reference on each name and value.
     pub(crate) unsafe fn into_labels(mut self, total: usize) -> Labels {

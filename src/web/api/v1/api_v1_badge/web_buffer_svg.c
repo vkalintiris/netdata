@@ -4,6 +4,7 @@
 #include "../../../server/web_client.h"
 #include "../../queries/tg-expression.h"
 #include "health/health-rust.h"
+#include "daemon/rust-bytes.h"
 
 #define BADGE_HORIZONTAL_PADDING 4
 #define VERDANA_KERNING 0.2
@@ -1045,7 +1046,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     }
     if(!units) {
         if(alarm) {
-            own_units = health_string_of(rc->units);
+            own_units = nd_string_of(rc->units);
             units = string2str(own_units);
         }
         else if((options & RRDR_OPTION_PERCENTAGE) && !(options & RRDR_OPTION_RETURN_RAW))

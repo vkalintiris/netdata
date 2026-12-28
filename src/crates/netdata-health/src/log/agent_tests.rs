@@ -17,7 +17,7 @@ const RETENTION: u32 = 3600;
 struct Test {
     log: Arc<NodeLog>,
     of: Host,
-    host: *mut c::RRDHOST,
+    host: netdata_agent::Host,
     now: i64,
     report: unsafe extern "C" fn(name: Bytes, passed: bool),
 }
@@ -37,7 +37,8 @@ pub unsafe extern "C" fn netdata_health_test_saves(
     let test = Test {
         log: of.log.clone(),
         of,
-        host,
+        // SAFETY: the caller follows the rules.
+        host: unsafe { netdata_agent::Host::lent(host) },
         now: clock(),
         report,
     };
@@ -67,8 +68,8 @@ impl Test {
     }
 
     fn node(&self) -> Pinned<'_> {
-        // SAFETY: the caller of the test promises that the host is valid.
-        unsafe { Pinned::new(self.host, &self.of) }
+        // SAFETY: there are no alerts.
+        unsafe { Pinned::new(&self.host, &self.of) }
     }
 
     /// The number of the event is that of the entry.

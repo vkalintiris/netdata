@@ -1730,7 +1730,7 @@ static void cleanup_health_log(struct meta_config_s *config)
 
     dfe_start_reentrant(rrdhost_root_index, host)
     {
-        // the walk keeps the item, not the host, see nd_health_round()
+        // the walk keeps the item, not the host, see nd_agent_host_pin()
         rrd_rdlock();
         bool pinned = rrdhost_find_by_guid(host_dfe.name) == host && rrdhost_pin_try(host);
         rrd_rdunlock();

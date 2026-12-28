@@ -9,11 +9,12 @@
 use std::ffi::{CStr, c_void};
 use std::sync::{Mutex, MutexGuard};
 
+use netdata_agent::{IdOf, Unavailable};
 use netdata_health_engine::cloud::{Kind, Provided, Request, read_id};
 use prost::Message;
 use uuid::Uuid;
 
-use crate::entry::{self, Host, Pinned, Search, clock, lock};
+use crate::entry::{self, Host, Pinned, agent, clock, lock};
 use crate::interface::{self as c, Bytes, Delivery, Job, Outgoing};
 use crate::log;
 use crate::round::{self, busy};
@@ -96,16 +97,17 @@ pub fn queue_change(node: &[u8; 16], change: &Change) {
             status: change.status,
             when: clock(),
         };
-        queue(host.node(), &event);
+        queue(Pinned::of_host(&host), &event);
     }
 }
 
 /// Sends an event once more, because its texts are other ones now.
 pub fn send_again(node: &[u8; 16], row: i64, entry: i64) {
-    if let Some(host) = entry::pin(node)
-        && queues::submit_entry(host.node(), row, entry as u32)
-    {
-        host.node().of.cloud.note_news();
+    if let Some(host) = entry::pin(node) {
+        let node = Pinned::of_host(&host);
+        if queues::submit_entry(node, row, entry as u32) {
+            node.of.cloud.note_news();
+        }
     }
 }
 
@@ -113,8 +115,9 @@ pub fn send_again(node: &[u8; 16], row: i64, entry: i64) {
 /// queue is emptied without that.
 pub fn is_listening(node: &[u8; 16]) -> bool {
     entry::pin(node).is_some_and(|host| {
-        let known = Known::of(host.node());
-        let state = host.node().of.cloud.state();
+        let node = Pinned::of_host(&host);
+        let known = Known::of(&host);
+        let state = node.of.cloud.state();
         known.wants_events(&state) && state.snapshot == Snapshot::None
     })
 }
@@ -273,25 +276,17 @@ unsafe extern "C" fn take_known(context: *mut c_void, node: *const c::CloudNode)
 }
 
 impl Known {
-    pub(crate) fn of(node: Pinned<'_>) -> Self {
-        // SAFETY: the host is valid.
-        unsafe { Self::read(node.host()) }
+    pub(crate) fn of(host: &netdata_agent::Host) -> Self {
+        let mut known = Self::default();
+        // SAFETY: the host is valid, and the visitor gets what it expects.
+        unsafe { c::nd_health_cloud_node(host.as_ptr(), take_known, (&raw mut known).cast()) };
+        known
     }
 
     /// The Agent itself, if Cloud knows it.
     fn of_agent() -> Option<Self> {
-        // SAFETY: null is the Agent itself.
-        let known = unsafe { Self::read(std::ptr::null_mut()) };
+        let known = Self::of(&agent().own_host());
         (known.is_in_cloud && !known.id.is_empty()).then_some(known)
-    }
-
-    /// # Safety
-    /// The host is null or valid.
-    unsafe fn read(host: *mut c::RRDHOST) -> Self {
-        let mut known = Self::default();
-        // SAFETY: the caller promises it for the host, and the visitor gets what it expects.
-        unsafe { c::nd_health_cloud_node(host, take_known, (&raw mut known).cast()) };
-        known
     }
 
     fn wants_events(&self, state: &State) -> bool {
@@ -302,7 +297,7 @@ impl Known {
 /// Sends what is new of all nodes. One thread does it, each second while Cloud is online.
 pub(crate) fn tell_all() {
     queues::reap_sometimes();
-    round::each_node(&mut tell);
+    round::each_node(tell);
 }
 
 fn tell(node: Pinned<'_>) {
@@ -312,7 +307,7 @@ fn tell(node: Pinned<'_>) {
     }
     // for one node at a time: the rules of `alerts.d` wait for it
     let _held = hold();
-    let known = Known::of(node);
+    let known = Known::of(node.host());
     if known.is_loading {
         return;
     }
@@ -328,7 +323,7 @@ fn tell(node: Pinned<'_>) {
             cloud.note_news();
         }
         // Cloud may want the events only since now, and have compared the sums before all of them were noted
-        let known = Known::of(node);
+        let known = Known::of(node.host());
         let wants_events = known.wants_events(&cloud.state());
         if wants_events {
             cloud.want_snapshot();
@@ -338,7 +333,7 @@ fn tell(node: Pinned<'_>) {
     match snapshot {
         Snapshot::None => send_events(node, &known),
         // Nothing makes it ready while the node is away, which can be for ever. An alert that says so does not wait for it.
-        Snapshot::Wanted if !node.is_online() => send_events(node, &known),
+        Snapshot::Wanted if !node.is_evaluated() => send_events(node, &known),
         Snapshot::Wanted => cloud.note_news(),
         Snapshot::Ready => {
             cloud.note_news();
@@ -457,7 +452,7 @@ pub(crate) fn waits_for_snapshot(node: Pinned<'_>) -> bool {
 pub(crate) fn after_pass(node: Pinned<'_>) {
     if node.of.cloud.make_snapshot_ready() {
         // who takes the node away marks that first, and calls the snapshot off then
-        if !node.is_online() {
+        if !node.is_evaluated() {
             node.of.cloud.call_off_snapshot();
         }
         return;
@@ -570,20 +565,19 @@ fn check(node: &str, claim: &str, version: u64) -> bool {
 }
 
 fn own_claim() -> Vec<u8> {
-    // SAFETY: null is the Agent itself.
-    unsafe { Known::read(std::ptr::null_mut()) }.claim
+    Known::of(&agent().own_host()).claim
 }
 
 /// Whether there is a node with this id of Cloud, for which `work` is called. `None` if somebody tries to remove it.
 fn with_node_of_cloud(id: &[u8; 16], work: impl FnOnce(Pinned<'_>, &Known)) -> Option<bool> {
-    let host = match entry::search(id, c::IdOf::Cloud) {
-        Search::Found(host) => host,
-        Search::Busy => return None,
-        Search::Nowhere => return Some(false),
+    let host = match agent().host_with_id(id, IdOf::Cloud) {
+        Ok(host) => host,
+        Err(Unavailable::Busy) => return None,
+        Err(Unavailable::Gone | Unavailable::LoadFailed) => return Some(false),
     };
-    let known = Known::of(host.node());
+    let known = Known::of(&host);
     if known.is_in_cloud {
-        work(host.node(), &known);
+        work(Pinned::of_host(&host), &known);
     }
     Some(known.is_in_cloud)
 }

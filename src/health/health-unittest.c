@@ -41,7 +41,7 @@ int health_unittest(void) {
         return 1;
     }
     health_plugin_init();
-    return (int)netdata_health_test_threads(localhost->health_engine, localhost, db_meta);
+    return (int)netdata_health_test_threads(localhost->health_engine, db_meta);
 }
 
 typedef void (*report_t)(nd_agent_bytes_t name, bool passed);

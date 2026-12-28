@@ -78,7 +78,7 @@ void rrdset2json(RRDSET *st, BUFFER *wb, size_t *dimensions_count, size_t *memor
     buffer_json_member_add_double(wb, "green", st->green);
     buffer_json_member_add_double(wb, "red", st->red);
 
-    netdata_health_chart_alarms(nd_health_shown_chart(st), health_place_in(wb), health_write_text, wb);
+    netdata_health_chart_alarms(nd_agent_chart_health(st), health_place_in(wb), health_write_text, wb);
 
     buffer_json_member_add_object(wb, "chart_labels");
     chart_labels2json(st, wb);

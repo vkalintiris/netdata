@@ -117,10 +117,8 @@ pub(crate) fn alarm_log<'a>(
     chart: &[u8],
     sink: &'a mut Sink<'a>,
 ) -> bool {
-    let known = Known::of(node);
-    let Some(sender) = Sender::of_host(node) else {
-        return false;
-    };
+    let known = Known::of(node.host());
+    let sender = Sender::of(node.host());
     // also those of a node whose alerts do not run, as they do not while it is not connected
     let settings = settings::get();
     // SAFETY: nobody changes or frees the texts of the settings.
@@ -131,7 +129,7 @@ pub(crate) fn alarm_log<'a>(
         utc_offset: known.utc_offset,
         script,
         recipient,
-        user_directory: &sender.user_directory,
+        user_directory: sender.user_directory,
         registry_hostname: &sender.own_registry_hostname,
     };
     let mut log = Log::begin(&head, sink);

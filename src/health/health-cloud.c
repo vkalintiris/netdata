@@ -19,9 +19,6 @@ bool nd_health_is_cloud_online(void) {
 }
 
 void nd_health_cloud_node(RRDHOST *host, netdata_health_cloud_node_visitor_t visit, void *context) {
-    if(!host)
-        host = localhost;
-
     // Not the one in aclk_host_config: a node that got another id from its parent still has the old one there, and Cloud asks for
     // the new one.
     char id[UUID_STR_LEN] = "";

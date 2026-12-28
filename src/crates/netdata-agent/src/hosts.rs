@@ -3,12 +3,13 @@
 use crate::{
     Agent, Context, Contexts, Labels, Text,
     labels::Pairs,
-    sys::hosts as sys,
+    sys::{Bytes, hosts as sys},
     text::{borrowed, c_text},
     walk::Walk,
 };
 use std::{
     iter::FusedIterator,
+    mem::MaybeUninit,
     ptr::{self, NonNull},
     rc::Rc,
 };
@@ -27,6 +28,18 @@ impl Agent {
         // SAFETY: the function gives a reference to its caller, or null.
         unsafe { HostEntry::from_raw(raw) }
     }
+
+    /// The host with this id, which does not wait for its contexts, as [`HostEntry::pin`].
+    pub fn host_with_id(self, id: &[u8; 16], whose: sys::IdOf) -> Result<Host, Unavailable> {
+        // SAFETY: the id is valid for the call, and C gets a place to write to.
+        Host::pinned(|host| unsafe { sys::nd_agent_host_pin_by_id(id, whose, host) })
+    }
+
+    /// The host that is the Agent itself.
+    pub fn own_host(self) -> Host {
+        // SAFETY: it stays as long as an `Agent` may be used.
+        unsafe { Host::lent(sys::nd_agent_host_own()) }
+    }
 }
 
 /// An iterator over the hosts of the Agent. It holds no lock between its steps, and it also meets the hosts that are
@@ -38,7 +51,7 @@ impl Iterator for Hosts {
 
     fn next(&mut self) -> Option<HostEntry> {
         self.0.step(|last| {
-            let after = last.map_or(ptr::null_mut(), |entry| entry.0.0.as_ptr());
+            let after = last.map_or(ptr::null_mut(), HostEntry::as_ptr);
             // SAFETY: the walk holds the entry.
             let raw = unsafe { sys::nd_agent_host_entry_next(after) };
             // SAFETY: the function gives a reference to its caller, or null.
@@ -66,11 +79,11 @@ impl Drop for Entry {
 /// Why a host cannot be opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Unavailable {
-    /// Its contexts are still loading, or something tries to remove it. Try again later.
+    /// Something tries to remove it, or, for [`HostEntry::open`], its contexts are still loading. Try again later.
     Busy,
     /// The Agent does not have this host any more. When it was added again, only a new search finds it.
     Gone,
-    /// The Agent could not load its contexts, and does not try again.
+    /// The Agent could not load its contexts, and does not try again. Only [`HostEntry::open`] says it.
     LoadFailed,
 }
 
@@ -81,26 +94,60 @@ impl HostEntry {
         NonNull::new(raw).map(|raw| Self(Rc::new(Entry(raw))))
     }
 
+    pub(crate) fn as_ptr(&self) -> *mut sys::RRDHOST_ACQUIRED {
+        self.0.0.as_ptr()
+    }
+
     /// The machine GUID.
     pub fn guid(&self) -> &[u8] {
         // SAFETY: this value holds the entry, and so the bytes.
-        unsafe { borrowed(sys::nd_agent_host_entry_guid(self.0.0.as_ptr())) }
+        unsafe { borrowed(sys::nd_agent_host_entry_guid(self.as_ptr())) }
     }
 
-    /// Opens the host for reading. It does not wait for the host: who gets [`Unavailable::Busy`] tries again.
+    /// What people and Cloud know the host by, also of one that [`pin`](Self::pin) refuses. `None` when the host is gone.
+    pub fn identity(&self) -> Option<HostIdentity> {
+        let (mut name, mut cloud_id) = (ptr::null_mut(), [0; 16]);
+        // SAFETY: this value holds the entry, and the others are places to write to.
+        unsafe { sys::nd_agent_host_entry_identity(self.as_ptr(), &mut name, &mut cloud_id) }.then(
+            || HostIdentity {
+                // SAFETY: C has written it, and the reference is ours.
+                name: unsafe { Text::from_raw(name) },
+                cloud_id: known_id(cloud_id),
+            },
+        )
+    }
+
+    /// Opens the host for reading, once its contexts are loaded. It does not wait for the host: who gets
+    /// [`Unavailable::Busy`] tries again.
     pub fn open(&self) -> Result<Host, Unavailable> {
-        let mut host = ptr::null_mut();
-        // SAFETY: this value holds the entry, and `host` is a place to write to. C has written what it returns.
-        let pin =
-            unsafe { sys::HostPin::known(sys::nd_agent_host_pin(self.0.0.as_ptr(), &mut host)) };
-        match pin.unwrap_or(sys::HostPin::LoadFailed) {
-            // SAFETY: C has written the pointer of a host, and the pin is ours.
-            sys::HostPin::Pinned => Ok(Host(Rc::new(Pin(unsafe { NonNull::new_unchecked(host) })))),
-            sys::HostPin::Busy => Err(Unavailable::Busy),
-            sys::HostPin::Gone => Err(Unavailable::Gone),
-            sys::HostPin::LoadFailed => Err(Unavailable::LoadFailed),
+        let host = self.pin()?;
+        match host.has_contexts() {
+            sys::HostContexts::Loaded => Ok(host),
+            sys::HostContexts::Loading => Err(Unavailable::Busy),
+            sys::HostContexts::Failed => Err(Unavailable::LoadFailed),
         }
     }
+
+    /// The same without a look at the contexts: [`Host::contexts`] may not have all of them. It is for who needs only the host
+    /// and its charts.
+    pub fn pin(&self) -> Result<Host, Unavailable> {
+        // SAFETY: this value holds the entry, and C gets a place to write to.
+        Host::pinned(|host| unsafe { sys::nd_agent_host_pin(self.as_ptr(), host) })
+    }
+}
+
+/// What people and Netdata Cloud know a host by, at one moment.
+#[derive(Clone, Debug)]
+pub struct HostIdentity {
+    /// The hostname.
+    pub name: Text,
+    /// The id that Cloud has given to the host.
+    pub cloud_id: Option<[u8; 16]>,
+}
+
+/// C has zeros for a host without an id.
+fn known_id(id: [u8; 16]) -> Option<[u8; 16]> {
+    (id != [0; 16]).then_some(id)
 }
 
 /// An open host. The Agent does not remove or archive it while a clone of this value, or anything that was found in the
@@ -120,7 +167,7 @@ impl HostEntry {
 /// }
 /// ```
 ///
-/// Other code cannot make one, it comes from [`HostEntry::open`]:
+/// Other code cannot make one without `unsafe`, it comes from [`HostEntry::open`]:
 /// ```compile_fail,E0423
 /// fn example() -> netdata_agent::Host {
 ///     netdata_agent::Host(todo!())
@@ -134,49 +181,131 @@ impl HostEntry {
 #[derive(Clone)]
 pub struct Host(Rc<Pin>);
 
-/// Invariant: it owns one pin of the host, which this thread took.
-struct Pin(NonNull<sys::RRDHOST>);
+/// Invariant: it owns one pin of the host, which this thread took, or somebody else keeps the host as long as this value.
+struct Pin {
+    host: NonNull<sys::RRDHOST>,
+    is_own: bool,
+}
 
 impl Drop for Pin {
     fn drop(&mut self) {
-        // SAFETY: this value owns the pin and gives it back once. It is not `Send`, so the thread is the same. What was
-        // found in the host owns a clone of the `Host`, so all of it is given back.
-        unsafe { sys::nd_agent_host_unpin(self.0.as_ptr()) }
+        if self.is_own {
+            // SAFETY: this value owns the pin and gives it back once. It is not `Send`, so the thread is the same. What was
+            // found in the host owns a clone of the `Host`, so all of it is given back.
+            unsafe { sys::nd_agent_host_unpin(self.host.as_ptr()) }
+        }
     }
 }
 
 impl Host {
-    /// The host for C. It is pinned as long as this value.
-    pub(crate) fn as_ptr(&self) -> *mut sys::RRDHOST {
-        self.0.0.as_ptr()
+    /// `pin` is a function of C that writes the host only when it has pinned it.
+    fn pinned(
+        pin: impl FnOnce(*mut *mut sys::RRDHOST) -> MaybeUninit<sys::HostPin>,
+    ) -> Result<Self, Unavailable> {
+        let mut host = ptr::null_mut();
+        let result = pin(&mut host);
+        // SAFETY: C has written what it returns.
+        match unsafe { sys::HostPin::known(result) } {
+            Some(sys::HostPin::Pinned) => Ok(Self(Rc::new(Pin {
+                // SAFETY: C has written the pointer of a host, and the pin is ours.
+                host: unsafe { NonNull::new_unchecked(host) },
+                is_own: true,
+            }))),
+            Some(sys::HostPin::Busy) => Err(Unavailable::Busy),
+            Some(sys::HostPin::Gone) | None => Err(Unavailable::Gone),
+        }
+    }
+
+    /// The way for a host that C gives to Rust for a call.
+    ///
+    /// # Safety
+    /// `host` is one of the Agent, and it is not removed as long as this value, a clone of it, or anything that was found in the
+    /// host is alive.
+    pub unsafe fn lent(host: *mut sys::RRDHOST) -> Self {
+        Self(Rc::new(Pin {
+            // SAFETY: the caller promises that it is a host.
+            host: unsafe { NonNull::new_unchecked(host) },
+            is_own: false,
+        }))
+    }
+
+    /// The host for C. It is kept as long as this value.
+    pub fn as_ptr(&self) -> *mut sys::RRDHOST {
+        self.0.host.as_ptr()
     }
 
     /// The machine GUID.
     pub fn guid(&self) -> &[u8] {
-        // SAFETY: this value holds the host, and so the bytes.
+        // SAFETY: the host is kept, and so are the bytes.
         unsafe { borrowed(sys::nd_agent_host_guid(self.as_ptr())) }
     }
 
     /// The hostname that the host has now.
     pub fn name(&self) -> Text {
-        // SAFETY: this value holds the host, and the reference that C gives is ours.
+        // SAFETY: the host is kept, and the reference that C gives is ours.
         unsafe { Text::from_raw(sys::nd_agent_host_name(self.as_ptr())) }
     }
 
     /// The labels that the host has now.
     pub fn labels(&self) -> Labels {
-        let mut pairs = Pairs::new();
-        loop {
-            let capacity = pairs.capacity();
-            // SAFETY: this value holds the host, and `pairs` has the room that is given.
-            let total =
-                unsafe { sys::nd_agent_host_labels(self.as_ptr(), pairs.as_mut_ptr(), capacity) };
-            if total <= capacity {
-                // SAFETY: C has written this many labels, and the references are ours.
-                return unsafe { pairs.into_labels(total) };
-            }
-            pairs.grow(total);
+        // SAFETY: the host is kept, and C gets the room that it is told of. It writes the labels as this wants them.
+        unsafe {
+            Pairs::read(|pairs, capacity| sys::nd_agent_host_labels(self.as_ptr(), pairs, capacity))
         }
+    }
+
+    /// The name that the host has in the registry.
+    pub fn registry_name(&self) -> Text {
+        // SAFETY: the host is kept, and the reference that C gives is ours.
+        unsafe { Text::from_raw(sys::nd_agent_host_registry_name(self.as_ptr())) }
+    }
+
+    /// The id that Netdata Cloud has given to the host.
+    pub fn cloud_id(&self) -> Option<[u8; 16]> {
+        let mut id = [0; 16];
+        // SAFETY: the host is kept, and `id` is a place to write to.
+        unsafe { sys::nd_agent_host_cloud_id(self.as_ptr(), &mut id) };
+        known_id(id)
+    }
+
+    /// The host is the Agent itself, and not a child or a virtual node.
+    pub fn is_own(&self) -> bool {
+        // SAFETY: nothing is asked of the caller.
+        self.as_ptr() == unsafe { sys::nd_agent_host_own() }
+    }
+
+    /// Something collects for the host: a child that does not stream to the Agent has nothing.
+    pub fn is_collected(&self) -> bool {
+        // SAFETY: the host is kept.
+        unsafe { sys::nd_agent_host_is_collected(self.as_ptr()) }
+    }
+
+    /// The host is collected, and has sent all of its past. This can wait for the network.
+    pub fn is_online(&self) -> bool {
+        // SAFETY: the host is kept.
+        unsafe { sys::nd_agent_host_is_online(self.as_ptr()) }
+    }
+
+    /// The second since which the host is online. It says nothing about one that is not. This can wait for the network.
+    pub fn online_since(&self) -> i64 {
+        // SAFETY: the host is kept.
+        unsafe { sys::nd_agent_host_online_since(self.as_ptr()) }
+    }
+
+    /// Whether [`contexts`](Self::contexts) has all contexts: at the start they are read from the database.
+    pub fn has_contexts(&self) -> sys::HostContexts {
+        // SAFETY: the host is kept, and C has written what it returns.
+        let contexts =
+            unsafe { sys::HostContexts::known(sys::nd_agent_host_contexts(self.as_ptr())) };
+        contexts.unwrap_or(sys::HostContexts::Failed)
+    }
+
+    /// The value of a variable that a collector has set for the host.
+    pub fn variable(&self, name: &[u8]) -> Option<f64> {
+        let mut value = 0.0;
+        // SAFETY: the host is kept, the name is valid for the call, and `value` is a place to write to.
+        unsafe { sys::nd_agent_host_variable(self.as_ptr(), Bytes::of(name), &mut value) }
+            .then_some(value)
     }
 
     /// The contexts of the host, in the order in which they were added.

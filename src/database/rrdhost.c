@@ -1238,14 +1238,6 @@ bool rrdhost_should_be_cleaned_up(RRDHOST *host, RRDHOST *protected_host, time_t
     return false;
 }
 
-bool rrdhost_should_run_health(RRDHOST *host) {
-    if (!health_is_on(host) || !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE) ||
-        rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN) || rrdhost_ingestion_status(host) != RRDHOST_INGEST_STATUS_ONLINE)
-        return false;
-
-    return true;
-}
-
 // ----------------------------------------------------------------------------
 // RRDHOST - free
 

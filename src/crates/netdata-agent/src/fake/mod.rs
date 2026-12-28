@@ -57,12 +57,14 @@ macro_rules! agent_functions {
 
 #[cfg(any(test, feature = "agent-tests"))]
 mod cases;
+mod charts;
 mod contexts;
 mod hosts;
 mod objects;
 mod storage;
 mod text;
 
+pub use charts::FakeChart;
 pub use contexts::{FakeContext, FakeInstance, FakeMetric, LabelState};
 pub use hosts::{FakeHost, HostState};
 pub use storage::{StoredPage, StoredSlot};

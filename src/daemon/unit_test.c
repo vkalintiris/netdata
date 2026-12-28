@@ -2124,12 +2124,8 @@ static int test_rrdset_context_switch_releases_old_instance(void) {
     return rc;
 }
 
-static void test_count_chart(void *context, RRDSET *st __maybe_unused) {
-    (*(size_t *)context)++;
-}
-
-// A reader of a chart keeps it: the cleanup of obsolete charts looks at the time of the last access. An alert that names it
-// must not, or a chart with an alert would never be freed.
+// A reader of a chart keeps it: the cleanup of obsolete charts looks at the time of the last access. Rust, and so an alert that
+// names it, must not, or a chart with an alert would never be freed.
 static int test_reader_touches_obsolete_chart(void) {
     fprintf(stderr, "%s() running...\n", __FUNCTION__);
 
@@ -2146,14 +2142,14 @@ static int test_reader_touches_obsolete_chart(void) {
     const time_t long_ago = 1;
     rrdset_set_last_accessed_time_s(st, long_ago);
 
-    size_t charts = 0;
-    nd_health_charts_of(localhost, rrdset_id(st), test_count_chart, &charts);
-    if(charts || rrdset_last_accessed_time_s(st) != long_ago) {
-        fprintf(stderr, "%s: an alert found the obsolete chart, or touched last_accessed\n", __FUNCTION__);
+    RRDSET_ACQUIRED *rsa = rrdset_acquire(localhost, rrdset_id(st));
+    if(!rsa || nd_agent_chart_state(st).is_shown || rrdset_last_accessed_time_s(st) != long_ago) {
+        fprintf(stderr, "%s: Rust does not see that the chart is obsolete, or touched last_accessed\n", __FUNCTION__);
         rc = 1;
     }
+    rrdset_acquired_release(rsa);
 
-    RRDSET_ACQUIRED *rsa = rrdset_find_and_acquire(localhost, rrdset_id(st), true);
+    rsa = rrdset_find_and_acquire(localhost, rrdset_id(st), true);
     if(!rsa || rrdset_last_accessed_time_s(st) == long_ago) {
         fprintf(stderr, "%s: a reader acquiring the chart did not touch last_accessed\n", __FUNCTION__);
         rc = 1;

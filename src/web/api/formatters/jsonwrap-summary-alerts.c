@@ -3,6 +3,7 @@
 #include "jsonwrap.h"
 #include "jsonwrap-internal.h"
 #include "health/health-rust.h"
+#include "daemon/rust-bytes.h"
 
 void query_target_summary_alerts_v2(BUFFER *wb, QUERY_TARGET *qt, const char *key) {
     buffer_json_member_add_array(wb, key);
@@ -16,7 +17,7 @@ void query_target_summary_alerts_v2(BUFFER *wb, QUERY_TARGET *qt, const char *ke
             rrdset_touch_last_accessed_time_s(st);
             CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(st);
             health_foreach_alert(alerts, alert) {
-                CLEAN_STRING *name = health_string_of(alert->name);
+                CLEAN_STRING *name = nd_string_of(alert->name);
                 z = dictionary_set(dict, string2str(name), NULL, sizeof(*z));
 
                 switch(alert->status) {

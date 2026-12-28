@@ -1,31 +1,56 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Hosts: `src/database/rrdhost-rust.c`, and two functions of `src/database/rrdhost.c`.
+//!
+//! A host that comes as `RRDHOST` is pinned by the caller, or its caller keeps it for the call. The caller of the functions here
+//! may hold the lock of an alert engine: none of them waits for one.
 use super::*;
 use text::STRING;
 
 agent_types! {
-    /// A host. It is used only while it is pinned.
+    /// A host. It is used only while somebody keeps it.
     RRDHOST = struct rrdhost;
     /// An entry of the index of the hosts. It keeps the entry, not the host: the host can go away.
     RRDHOST_ACQUIRED = struct rrdhost_acquired;
 }
 
-/// What `nd_agent_host_pin` did.
+/// What `nd_agent_host_pin` and `nd_agent_host_pin_by_id` did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostPin {
-    /// The host is pinned, and its contexts are loaded.
+    /// The host is pinned.
     Pinned,
-    /// Ask again later: the contexts of the host are not loaded yet, or something tries to remove the host. The attempt
-    /// to remove it may fail, so this does not say that the host goes away.
+    /// Ask again later: something tries to remove the host. The attempt may fail, so this does not say that the host goes
+    /// away.
     Busy,
-    /// The host is removed. The index has no entry for this GUID, or another one than this.
+    /// The host is removed. The index has no entry for this GUID or id, or another one than this.
     Gone,
-    /// The contexts of the host could not be loaded. Asking again gives the same.
-    LoadFailed,
 }
 
-given_by_c!(HostPin: Pinned, Busy, Gone, LoadFailed);
+given_by_c!(HostPin: Pinned, Busy, Gone);
+
+/// Whether the contexts of a host are in memory: at the start they are read from the database.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostContexts {
+    /// All of them are there.
+    Loaded,
+    /// Not yet all of them.
+    Loading,
+    /// They could not be loaded, and nobody tries again.
+    Failed,
+}
+
+given_by_c!(HostContexts: Loaded, Loading, Failed);
+
+/// Who has given an id to a host.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdOf {
+    /// The database of the Agent knows it by this one, which is made from its GUID.
+    Database,
+    /// Netdata Cloud.
+    Cloud,
+}
 
 unsafe extern "C" {
     /// Looks up a host in the index. Returns null when the index does not have it. The caller owns the entry and gives
@@ -51,18 +76,43 @@ unsafe extern "C" {
     /// caller holds the entry. Takes no lock.
     pub fn nd_agent_host_entry_guid(entry: *const RRDHOST_ACQUIRED) -> *const c_char;
 
+    /// Writes the name of the host of an entry, and the id that Cloud has given to the host, zeros without one. Returns false,
+    /// and writes nothing, when the host is removed. The caller owns the reference on the name and gives it back with
+    /// `string_freez`.
+    ///
+    /// The host needs no pin, so it also works while something tries to remove the host. Waits for `rrd_rdlock()`, and takes the
+    /// lock of the host's names inside it.
+    pub fn nd_agent_host_entry_identity(
+        entry: *mut RRDHOST_ACQUIRED,
+        name: *mut *mut STRING,
+        cloud_id: *mut [u8; 16],
+    ) -> bool;
+
     /// Pins the host of an entry: until `nd_agent_host_unpin` the host is not removed. Writes `host` only for `PINNED`,
     /// and only then there is something to give back.
     ///
     /// The value of the entry can point to a host that is freed. So this looks up the GUID again under `rrd_rdlock()`,
     /// and compares the entries, not the addresses of the hosts, before it touches the host.
     ///
-    /// Waits for `rrd_rdlock()`, but neither for a removal nor for the contexts. The caller keeps the entry. One thread
-    /// may pin a host several times, and unpins it as often.
+    /// Waits for `rrd_rdlock()`, but not for a removal. The caller keeps the entry. One thread may pin a host several times,
+    /// and unpins it as often.
     pub fn nd_agent_host_pin(
         entry: *mut RRDHOST_ACQUIRED,
         host: *mut *mut RRDHOST,
     ) -> MaybeUninit<HostPin>;
+
+    /// The same for the host with this id. The id of a host from its GUID is the same in whatever way that is written.
+    ///
+    /// When several hosts have the id, it pins the first one that is not busy. Waits for `rrd_rdlock()`.
+    pub fn nd_agent_host_pin_by_id(
+        id: *const [u8; 16],
+        whose: IdOf,
+        host: *mut *mut RRDHOST,
+    ) -> MaybeUninit<HostPin>;
+
+    /// The Agent itself. It needs no pin: it is there from before the threads of the Agent start until after they end.
+    /// Takes no lock.
+    pub fn nd_agent_host_own() -> *mut RRDHOST;
 
     /// Gives back one pin, on the thread that took it. Takes no lock, and never waits.
     pub fn nd_agent_host_unpin(host: *mut RRDHOST);
@@ -92,4 +142,30 @@ unsafe extern "C" {
         pairs: *mut *mut STRING,
         capacity: usize,
     ) -> usize;
+
+    /// The name that a host has in the registry. The caller owns the reference and gives it back with `string_freez`.
+    ///
+    /// Takes the lock of the host's names inside.
+    pub fn nd_agent_host_registry_name(host: *mut RRDHOST) -> *mut STRING;
+
+    /// Whether the contexts of a host are loaded. Who walks them earlier finds some of them. Takes no lock.
+    pub fn nd_agent_host_contexts(host: *const RRDHOST) -> MaybeUninit<HostContexts>;
+
+    /// Something collects for the host: it is the Agent itself, a virtual node, or a child that is connected. Takes no lock.
+    pub fn nd_agent_host_is_collected(host: *const RRDHOST) -> bool;
+
+    /// The host is collected, and has sent all of its past. Takes the lock of the host's receiver inside, which can wait for the
+    /// network.
+    pub fn nd_agent_host_is_online(host: *mut RRDHOST) -> bool;
+
+    /// The second since which the host is online: for a child the time when it connected, for others the start of the Agent.
+    /// Says nothing about one that is not online. Takes the same lock.
+    pub fn nd_agent_host_online_since(host: *mut RRDHOST) -> i64;
+
+    /// Writes the id that Cloud has given to the host, zeros without one. Takes no lock.
+    pub fn nd_agent_host_cloud_id(host: *const RRDHOST, id: *mut [u8; 16]);
+
+    /// Writes the value of a variable that a collector has set for the host. Returns false, and writes nothing, if there is
+    /// none. Takes the lock of the variables inside.
+    pub fn nd_agent_host_variable(host: *mut RRDHOST, name: Bytes, value: *mut f64) -> bool;
 }

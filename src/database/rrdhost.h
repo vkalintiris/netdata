@@ -681,7 +681,6 @@ void rrdhost_free___consume_metadata_lifetime_writelock(RRDHOST *host);
 void rrdhost_cleanup_data_collection_and_health(RRDHOST *host);
 
 bool rrdhost_should_be_cleaned_up(RRDHOST *host, RRDHOST *protected_host, time_t now_s);
-bool rrdhost_should_run_health(RRDHOST *host);
 
 void set_host_properties(
     RRDHOST *host, int update_every,

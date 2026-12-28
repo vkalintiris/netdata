@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::entry::{Host, clock, lock};
-use crate::interface::{self as c, Bytes, ChartCounts, ChartState, Command, Kind, SqlEnd};
+use netdata_agent::ChartRef;
+
+use crate::entry::{Host, Pinned, agent, clock, lock};
+use crate::interface::{self as c, Bytes, ChartCounts, Command, Kind, SqlEnd};
 use crate::node::shown_chart_of;
 use crate::sql::{self, Prepared, Statement};
 use crate::{answers, page, shown};
@@ -19,7 +21,6 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// The Agent itself, whose engine is never freed.
 #[derive(Clone, Copy)]
 struct Test {
-    host: *mut c::RRDHOST,
     of: &'static Host,
 }
 
@@ -33,9 +34,9 @@ unsafe impl Send for Connection {}
 /// Returns how many tests failed, and says which.
 ///
 /// # Safety
-/// The host is that of the Agent, `of` is what Rust has of it, and `database` is the connection to the database of the Agent.
-pub(crate) unsafe fn run(host: *mut c::RRDHOST, of: &'static Host, database: *mut c_void) -> usize {
-    let test = Test { host, of };
+/// `of` is what health has of the Agent's own host, and `database` is the connection to the database of the Agent.
+pub(crate) unsafe fn run(of: &'static Host, database: *mut c_void) -> usize {
+    let test = Test { of };
     // the other tests of the Agent want no alerts
     of.life.switch(true);
     let results = [
@@ -101,24 +102,20 @@ fn remove_alert(name: &str) -> bool {
     answer(Command::Remove, name, "", "") == page::OK
 }
 
-/// A new chart of the Agent.
-fn chart(id: &str) -> *mut c::RRDSET {
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_health_test_chart(Bytes::of(id.as_bytes())) }
+/// A new chart of the Agent. It is valid until it is deleted, and its memory stays until the next collection.
+fn chart(id: &str) -> ChartRef<'static> {
+    // SAFETY: the text is valid for the call, and no test uses the chart longer.
+    unsafe { ChartRef::from_ptr(c::nd_health_test_chart(Bytes::of(id.as_bytes()))) }
 }
 
-/// Safety: the memory of the chart is there.
-unsafe fn counts(chart: *mut c::RRDSET) -> ChartCounts {
-    // SAFETY: the caller promises it.
-    let shown = unsafe { shown_chart_of(chart) };
-    shown.map_or_else(ChartCounts::default, |shown| shown.counts())
+fn counts(chart: ChartRef<'_>) -> ChartCounts {
+    shown_chart_of(chart).map_or_else(ChartCounts::default, |shown| shown.counts())
 }
 
 impl Test {
-    /// As the health thread does it with a new chart. Safety: the chart is valid.
-    unsafe fn attach(self, chart: *mut c::RRDSET) {
-        // SAFETY: the caller promises it, and the host is that of the Agent.
-        unsafe { self.of.attach(self.host, chart, b"") };
+    /// As the health thread does it with a new chart.
+    fn attach(chart: ChartRef<'_>) {
+        Pinned::of_host(&agent().own_host()).attach(chart, None);
     }
 
     /// A new alert may need its number from the database. Who reads the alerts does not wait for that: it once stopped the Agent.
@@ -148,16 +145,12 @@ impl Test {
             }
         };
         *lock(&sql::BEFORE_EACH) = Some(Arc::new(look));
-        // SAFETY: the chart is valid.
-        unsafe { self.attach(chart) };
+        Self::attach(chart);
         *lock(&sql::BEFORE_EACH) = None;
 
-        // SAFETY: the chart is valid until it is deleted, and nobody uses it after that.
-        let has_alert = unsafe {
-            let has_alert = counts(chart).other == 1;
-            c::nd_health_test_delete_chart(chart);
-            has_alert
-        };
+        let has_alert = counts(chart).other == 1;
+        // SAFETY: nobody uses the chart after this.
+        unsafe { c::nd_health_test_delete_chart(chart.as_ptr()) };
         remove_alert(NAME) && has_alert && *lock(&was_read) == [true]
     }
 
@@ -176,22 +169,18 @@ impl Test {
         let chart = chart(CHART);
         // an edit of a rule can come while the node goes offline
         self.of.life.switch(false);
-        // SAFETY: the chart is valid.
-        let has_none_while_off = unsafe {
-            self.attach(chart);
-            counts(chart).other == 0
-        };
+        Self::attach(chart);
+        let has_none_while_off = counts(chart).other == 0;
 
         self.of.life.switch(true);
-        // SAFETY: the chart is valid until it is deleted, and its memory stays until the next collection.
-        let (has_alert, after) = unsafe {
-            self.attach(chart);
-            let has_alert = counts(chart).other == 1;
-            self.of
-                .with_engine(self.host, |_| c::nd_health_test_delete_chart(chart));
-            (has_alert, counts(chart))
-        };
-        let is_deleted = !self.has_chart(CHART);
+        Self::attach(chart);
+        let has_alert = counts(chart).other == 1;
+        let host = agent().own_host();
+        // SAFETY: the memory of the chart stays until the next collection, which is below.
+        Pinned::of_host(&host)
+            .with_engine(|_| unsafe { c::nd_health_test_delete_chart(chart.as_ptr()) });
+        let after = counts(chart);
+        let is_deleted = host.chart(CHART.as_bytes()).is_none();
         let has_no_alert = after.clear + after.warning + after.critical + after.other == 0;
 
         // SAFETY: nothing is asked of the caller.
@@ -203,15 +192,6 @@ impl Test {
             && is_deleted
             && has_no_alert
             && is_freed
-    }
-
-    fn has_chart(self, id: &str) -> bool {
-        // SAFETY: the host is valid, and so are the texts for the call.
-        unsafe {
-            let guid = c::nd_health_node_state(self.host).guid;
-            let mut state = std::mem::MaybeUninit::<ChartState>::uninit();
-            c::nd_health_chart(guid, Bytes::of(id.as_bytes()), state.as_mut_ptr())
-        }
     }
 }
 

@@ -10,8 +10,8 @@
 //! returns the [`Outcome`], which the caller reports. During a panic the handles are given back, so the next case can
 //! run.
 use crate::{
-    Agent, Context, Host, Instance, Interrupted, Labels, LabelsError, Metric, Stop, Text,
-    Unavailable, prometheus_name,
+    Agent, Context, Host, HostContexts, IdOf, Instance, Interrupted, Labels, LabelsError, Metric,
+    Stop, Text, Unavailable, prometheus_name,
     sys::cases::{CasesStep as Step, nd_agent_cases_step},
 };
 use std::{
@@ -23,6 +23,12 @@ use std::{
 
 /// The GUID of the host that the cases make.
 pub(crate) const GUID: &str = "ca5e0000-0000-4000-8000-000000000001";
+
+/// The same as the id in the database.
+pub(crate) const ID: [u8; 16] = *b"\xca\x5e\0\0\0\0\x40\0\x80\0\0\0\0\0\0\x01";
+
+/// What Cloud gives the host.
+pub(crate) const CLOUD_ID: [u8; 16] = *b"\xca\x5e\0\0\0\0\x40\0\x80\0\0\0\0\0\0\xc1";
 
 /// The second 0 of the samples.
 pub(crate) const BASE: i64 = 1_700_002_800;
@@ -62,6 +68,12 @@ cases! {
     an_open_host_is_not_removed,
     a_host_that_is_removed_now_is_busy,
     a_host_opens_when_its_contexts_are_loaded,
+    a_host_is_pinned_before_its_contexts_are_loaded,
+    a_host_is_found_by_its_ids,
+    an_entry_knows_the_host_while_it_is_busy,
+    the_agent_has_a_host_of_its_own,
+    a_host_is_collected,
+    a_collector_sets_variables,
     a_replaced_host_is_another_one,
     a_host_has_a_name_and_labels,
     walks_keep_the_order,
@@ -86,11 +98,12 @@ cases! {
     names_of_the_prometheus_exporter,
 }
 
+mod charts;
 #[cfg(feature = "storage")]
 pub(crate) mod storage;
 
 fn all() -> impl Iterator<Item = &'static (&'static str, Case)> {
-    let all = CASES.iter();
+    let all = CASES.iter().chain(charts::CASES);
     #[cfg(feature = "storage")]
     let all = all.chain(storage::CASES);
     all
@@ -101,7 +114,7 @@ pub fn names(with_samples: bool) -> impl Iterator<Item = &'static str> {
     let count = if with_samples {
         usize::MAX
     } else {
-        CASES.len()
+        CASES.len() + charts::CASES.len()
     };
     all().take(count).map(|(name, _)| *name)
 }
@@ -252,6 +265,108 @@ fn a_host_opens_when_its_contexts_are_loaded(agent: Agent) {
     assert!(entry.open().is_ok());
 }
 
+fn a_host_is_pinned_before_its_contexts_are_loaded(agent: Agent) {
+    let entry = agent.host(GUID.as_bytes()).expect("the host is known");
+    let contexts = || entry.pin().expect("the host is there").has_contexts();
+    assert_eq!(contexts(), HostContexts::Loaded);
+    step(Step::ContextsLoading);
+    assert_eq!(contexts(), HostContexts::Loading);
+    step(Step::ContextsFailed);
+    assert_eq!(contexts(), HostContexts::Failed);
+    step(Step::ContextsLoaded);
+
+    let pinned = entry.pin().expect("the host is there");
+    assert!(!can(Step::Remove));
+    assert_eq!(pinned.guid(), GUID.as_bytes());
+    drop(pinned);
+    step(Step::BeginRemoval);
+    let busy = entry.pin().err();
+    step(Step::EndRemoval);
+    assert_eq!(busy, Some(Unavailable::Busy));
+    step(Step::Remove);
+    assert_eq!(entry.pin().err(), Some(Unavailable::Gone));
+}
+
+fn a_host_is_found_by_its_ids(agent: Agent) {
+    let find = |id, whose| agent.host_with_id(id, whose);
+    let name = |host: Host| text(host.name().as_bytes());
+    assert_eq!(find(&ID, IdOf::Database).map(name).as_deref(), Ok("cases"));
+    assert_eq!(find(&ID, IdOf::Cloud).err(), Some(Unavailable::Gone));
+    assert_eq!(find(&CLOUD_ID, IdOf::Cloud).err(), Some(Unavailable::Gone));
+    assert_eq!(open(agent).cloud_id(), None);
+
+    step(Step::Connect);
+    assert_eq!(
+        find(&CLOUD_ID, IdOf::Cloud).map(name).as_deref(),
+        Ok("cases")
+    );
+    let database = find(&CLOUD_ID, IdOf::Database).err();
+    assert_eq!(database, Some(Unavailable::Gone));
+    assert_eq!(open(agent).cloud_id(), Some(CLOUD_ID));
+
+    step(Step::BeginRemoval);
+    let busy = [IdOf::Database, IdOf::Cloud].map(|whose| match whose {
+        IdOf::Database => find(&ID, whose).err(),
+        IdOf::Cloud => find(&CLOUD_ID, whose).err(),
+    });
+    step(Step::EndRemoval);
+    assert_eq!(busy, [Some(Unavailable::Busy); 2]);
+
+    let found = find(&ID, IdOf::Database).expect("the host is there");
+    assert!(!can(Step::Remove));
+    drop(found);
+    step(Step::Remove);
+    assert_eq!(find(&ID, IdOf::Database).err(), Some(Unavailable::Gone));
+}
+
+fn an_entry_knows_the_host_while_it_is_busy(agent: Agent) {
+    let entry = agent.host(GUID.as_bytes()).expect("the host is known");
+    let known = || {
+        let identity = entry.identity()?;
+        Some((text(identity.name.as_bytes()), identity.cloud_id))
+    };
+    assert_eq!(known(), Some(("cases".into(), None)));
+    step(Step::Connect);
+    step(Step::BeginRemoval);
+    let busy = known();
+    step(Step::EndRemoval);
+    assert_eq!(busy, Some(("cases".into(), Some(CLOUD_ID))));
+    step(Step::Remove);
+    assert_eq!(known(), None);
+}
+
+fn the_agent_has_a_host_of_its_own(agent: Agent) {
+    let own = agent.own_host();
+    assert!(own.is_own());
+    assert_ne!(own.guid(), GUID.as_bytes());
+    assert!(!open(agent).is_own());
+    // The same one is in the index.
+    let entry = agent.host(own.guid()).expect("the host is known");
+    assert_eq!(entry.pin().map(|host| host.is_own()), Ok(true));
+}
+
+fn a_host_is_collected(agent: Agent) {
+    let host = open(agent);
+    assert_eq!((host.is_collected(), host.is_online()), (false, false));
+    step(Step::Connect);
+    // Whether it is online depends on what it has sent. The scenarios of tests/health-engine show that.
+    assert!(host.is_collected());
+    assert_eq!(host.online_since(), BASE);
+}
+
+fn a_collector_sets_variables(agent: Agent) {
+    let host = open(agent);
+    let live = host.chart(b"cases.live").expect("the chart is known");
+    assert_eq!(host.variable(b"limit"), None);
+    step(Step::Collect);
+    assert_eq!(host.variable(b"limit"), Some(1000.5));
+    assert_eq!(live.get().variable(b"size"), Some(64.0));
+    // Neither has those of the other one.
+    assert_eq!(host.variable(b"size"), None);
+    assert_eq!(live.get().variable(b"limit"), None);
+    assert_eq!(host.variable(b""), None);
+}
+
 fn a_replaced_host_is_another_one(agent: Agent) {
     let mut hosts = agent.hosts();
     let old = hosts.find(|host| host.guid() == GUID.as_bytes());
@@ -269,6 +384,7 @@ fn a_replaced_host_is_another_one(agent: Agent) {
 fn a_host_has_a_name_and_labels(agent: Agent) {
     let host = open(agent);
     assert_eq!(host.name().as_bytes(), b"cases");
+    assert_eq!(host.registry_name().as_bytes(), b"cases.registry");
     let labels = host.labels();
     assert_eq!(value(&labels, "site").as_deref(), Some("lab"));
     assert_eq!(value(&labels, "rack").as_deref(), Some("7"));

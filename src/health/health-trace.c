@@ -132,8 +132,19 @@ static const char *member_text(struct json_object *step, const char *key, const 
 static void play_free(struct json_object *step);
 static void play_step(struct json_object *step);
 
-double nd_health_play_dimension(size_t chart, size_t dimension, netdata_health_reading_t reading) {
-    return health_read_dimension(trace.chart[chart].dimension[dimension], reading);
+double nd_health_play_dimension(size_t chart, size_t dimension, nd_agent_reading_t reading) {
+    RRDDIM *rd = trace.chart[chart].dimension[dimension];
+    switch(reading) {
+        case ND_AGENT_READING_STORED:
+            return (NETDATA_DOUBLE)rd->collector.last_stored_value;
+
+        case ND_AGENT_READING_COLLECTED:
+            return rrddim_last_collected_as_double(rd);
+
+        case ND_AGENT_READING_COLLECTED_AT:
+            return (NETDATA_DOUBLE)rd->collector.last_collected_time.tv_sec;
+    }
+    return NAN;
 }
 
 void nd_health_play_told(nd_agent_bytes_t alert) {

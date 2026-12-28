@@ -10,10 +10,10 @@ use crate::log::NodeLog;
 
 struct Test {
     of: Host,
-    host: *mut c::RRDHOST,
+    host: netdata_agent::Host,
     /// Cloud does not know this one.
     of_unknown: Host,
-    unknown: *mut c::RRDHOST,
+    unknown: netdata_agent::Host,
     report: unsafe extern "C" fn(name: Bytes, passed: bool),
 }
 
@@ -32,6 +32,11 @@ pub unsafe extern "C" fn netdata_health_test_cloud(
 ) {
     // SAFETY: the caller follows the rules.
     let (node, unknown_node) = unsafe { (*node, *unknown_node) };
+    // SAFETY: the same.
+    let (host, unknown) = unsafe {
+        let [host, unknown] = [host, unknown].map(|host| netdata_agent::Host::lent(host));
+        (host, unknown)
+    };
     let test = Test {
         of: Host::new(NodeLog::new(node)),
         host,
@@ -86,13 +91,13 @@ impl Test {
     }
 
     fn node(&self) -> Pinned<'_> {
-        // SAFETY: the caller of the test promises that the host is valid.
-        unsafe { Pinned::new(self.host, &self.of) }
+        // SAFETY: there are no alerts.
+        unsafe { Pinned::new(&self.host, &self.of) }
     }
 
     fn unknown(&self) -> Pinned<'_> {
         // SAFETY: the same.
-        unsafe { Pinned::new(self.unknown, &self.of_unknown) }
+        unsafe { Pinned::new(&self.unknown, &self.of_unknown) }
     }
 
     /// An alert with an event, whose row has the number `alert`.
@@ -408,7 +413,7 @@ impl Test {
     fn id_of_a_node(&self) {
         self.check(
             "a node has the id that its parent gave it",
-            Uuid::try_parse_ascii(&Known::of(self.node()).id).is_ok(),
+            Uuid::try_parse_ascii(&Known::of(&self.host).id).is_ok(),
         );
     }
 }

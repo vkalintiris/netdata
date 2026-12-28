@@ -136,7 +136,7 @@ pub(super) fn snapshot(
 struct Writer<'a> {
     known: &'a Known,
     script: &'static [u8],
-    sender: Option<Sender>,
+    sender: Sender,
 }
 
 impl<'a> Writer<'a> {
@@ -144,7 +144,7 @@ impl<'a> Writer<'a> {
         Self {
             known,
             script: settings::script_of(node.of.life.has_settings()),
-            sender: Sender::of_host(node),
+            sender: Sender::of(node.host()),
         }
     }
 
@@ -192,14 +192,15 @@ impl<'a> Writer<'a> {
 
     /// With which a user edits the rule.
     fn command_of(&self, row: &Row<'_>) -> Vec<u8> {
-        match &self.sender {
-            Some(sender) if !row.is_null(SOURCE) => edit_command(
-                row.text(SOURCE),
-                &sender.user_directory,
-                &sender.own_registry_hostname,
-            ),
-            _ => b"UNKNOWN=0=UNKNOWN".into(),
+        if row.is_null(SOURCE) {
+            return b"UNKNOWN=0=UNKNOWN".into();
         }
+        let sender = &self.sender;
+        edit_command(
+            row.text(SOURCE),
+            sender.user_directory,
+            &sender.own_registry_hostname,
+        )
     }
 }
 

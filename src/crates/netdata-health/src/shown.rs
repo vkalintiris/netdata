@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use netdata_agent::{ChartRef, RRDSET};
 use netdata_health_engine::engine::Status;
 
 use crate::entry::{Config, lock};
 use crate::interface as c;
-use crate::node::texts_of;
 
 /// The bytes of all pictures and charts, without their texts.
 static MEMORY: AtomicUsize = AtomicUsize::new(0);
@@ -41,7 +41,7 @@ impl Drop for Counted {
 pub(crate) struct Chart {
     _memory: Counted,
     pub(crate) id: Box<[u8]>,
-    chart: *mut c::RRDSET,
+    chart: *mut RRDSET,
     /// How many use `chart`, and `GONE`.
     users: AtomicU32,
     /// In the order in which they were made.
@@ -52,40 +52,33 @@ pub(crate) struct Chart {
 
 const GONE: u32 = 1 << 31;
 
-// SAFETY: `chart` is used only between `hold` and `let_go`.
+// SAFETY: `chart` is used only by who has a `Held`.
 unsafe impl Send for Chart {}
 // SAFETY: as above.
 unsafe impl Sync for Chart {}
 
 impl Chart {
-    pub(crate) fn new(id: &[u8], chart: *mut c::RRDSET) -> Self {
+    pub(crate) fn new(id: &[u8], chart: ChartRef<'_>) -> Self {
         Self {
             _memory: Counted::of::<Self>(),
             id: id.into(),
-            chart,
+            chart: chart.as_ptr(),
             users: AtomicU32::new(0),
             alerts: Mutex::default(),
             counts: AtomicU64::new(0),
         }
     }
 
-    /// The chart, which is not freed before `let_go`. `None` if it is freed already.
-    pub(crate) fn hold(&self) -> Option<*mut c::RRDSET> {
-        if self.users.fetch_add(1, Ordering::Acquire) & GONE == 0 {
-            return Some(self.chart);
-        }
-        self.let_go();
-        None
+    /// The chart, which is not freed as long as somebody has the result. `None` if it is freed already.
+    pub(crate) fn hold(&self) -> Option<Held<'_>> {
+        let held = Held(self);
+        (self.users.fetch_add(1, Ordering::Acquire) & GONE == 0).then_some(held)
     }
 
     /// Whether its context is one of these. Not if it is freed already.
     pub(crate) fn has_one_of(&self, contexts: &[&[u8]]) -> bool {
-        self.hold().is_some_and(|chart| {
-            // SAFETY: the chart is held.
-            let texts = unsafe { texts_of(chart) };
-            self.let_go();
-            contexts.contains(&&*texts.context)
-        })
+        let is_one = |held: Held<'_>| contexts.contains(&held.chart().texts().context.as_bytes());
+        self.hold().is_some_and(is_one)
     }
 
     pub(crate) fn has_alerts(&self) -> bool {
@@ -95,10 +88,6 @@ impl Chart {
     /// Its alerts, in the order in which they were made.
     pub(crate) fn alerts(&self) -> Vec<Arc<Picture>> {
         lock(&self.alerts).clone()
-    }
-
-    pub(crate) fn let_go(&self) {
-        self.users.fetch_sub(1, Ordering::Release);
     }
 
     /// Waits until nobody uses the chart, which is freed after it. `self` is the count that `RRDSET.health` owned.
@@ -132,6 +121,22 @@ impl Chart {
         };
         let change = one(new).wrapping_sub(one(old));
         self.counts.fetch_add(change, Ordering::Relaxed);
+    }
+}
+
+/// Who frees the chart waits for this. It is one of `users`.
+pub(crate) struct Held<'a>(&'a Chart);
+
+impl Held<'_> {
+    pub(crate) fn chart(&self) -> ChartRef<'_> {
+        // SAFETY: `Chart::go` waits, and the chart is freed after it.
+        unsafe { ChartRef::from_ptr(self.0.chart) }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -296,24 +301,24 @@ impl Alerts {
 #[cfg(feature = "agent-tests")]
 pub(crate) fn does_who_frees_wait() -> bool {
     let before = memory();
-    let chart = Arc::new(Chart::new(b"a.chart", std::ptr::dangling_mut()));
+    // SAFETY: nobody uses it.
+    let nowhere = unsafe { ChartRef::from_ptr(std::ptr::dangling_mut()) };
+    let chart = Arc::new(Chart::new(b"a.chart", nowhere));
     let is_counted = memory() == before + size_of::<Chart>();
     let is_left = Arc::downgrade(&chart);
     let of_an_alert = chart.clone();
-    let is_held = chart.hold().is_some() && chart.hold().is_some();
+    let (first, last) = (of_an_alert.hold(), of_an_alert.hold());
+    let is_held = first.is_some() && last.is_some();
 
     let who_frees = std::thread::spawn(move || chart.go());
     while of_an_alert.users.load(Ordering::Acquire) & GONE == 0 {
         std::thread::yield_now();
     }
     let is_refused = of_an_alert.hold().is_none();
-    if !is_refused {
-        of_an_alert.let_go();
-    }
-    of_an_alert.let_go();
+    drop(first);
     std::thread::sleep(Duration::from_millis(50));
     let is_waiting = !who_frees.is_finished();
-    of_an_alert.let_go();
+    drop(last);
     let has_ended = who_frees.join().is_ok();
 
     drop(of_an_alert);

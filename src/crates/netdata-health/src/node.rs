@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::Arc;
 
+use netdata_agent::{ChartRef, Labels, Scratch};
 use netdata_health_engine::engine::{
     Alert, Answer, Chart, ChartId, Collection, Event, Flags, Made, Message, Node, Outbox, Reading,
     Reminder, Shared, Status, Unsent,
@@ -20,7 +21,7 @@ use netdata_health_engine::{
 
 use uuid::Uuid;
 
-use crate::entry::{self, Config, Host, Pinned};
+use crate::entry::{self, Config, Pinned};
 use crate::interface as c;
 use crate::log::{Found, NodeLog};
 use crate::messages::{self, Sent};
@@ -30,39 +31,34 @@ use crate::shown::{self, Alerts, Picture};
 use crate::trace;
 use crate::{round, told};
 
-/// The name of a host. Safety: it is valid, or null for the Agent itself.
-pub(crate) unsafe fn name_of(host: *mut c::RRDHOST) -> Vec<u8> {
-    let mut name: Vec<u8> = Vec::new();
-    let context = (&raw mut name).cast();
-    // SAFETY: the caller promises it, and the visitor gets what it expects.
-    unsafe { c::nd_health_host_name(host, copy_text, context) };
-    name
+/// Copies a text to the `Vec<u8>` that `context` points to.
+pub(crate) unsafe extern "C" fn copy_text(context: *mut c_void, text: c::Bytes) {
+    // SAFETY: the caller of the function gave the vector and does not use it meanwhile; the text is valid for this call.
+    unsafe { *context.cast::<Vec<u8>>() = text.get().to_vec() };
 }
 
-/// The texts of a chart as they are now. Safety: it is valid.
-pub(crate) unsafe fn texts_of(chart: *mut c::RRDSET) -> Chart {
-    let mut texts = Chart::default();
-    let context = (&raw mut texts).cast();
-    // SAFETY: the caller promises it, and the visitor gets what it expects.
-    unsafe { c::nd_health_chart_texts(chart, copy_chart_texts, context) };
-    texts
+/// The texts of a chart as they are now.
+pub(crate) fn texts_of(chart: ChartRef<'_>) -> Chart {
+    let texts = chart.texts();
+    Chart {
+        id: texts.id.as_bytes().into(),
+        name: texts.name.as_bytes().into(),
+        context: texts.context.as_bytes().into(),
+        family: texts.family.as_bytes().into(),
+    }
 }
 
-/// Safety: the same.
-pub(crate) unsafe fn units_of(chart: *mut c::RRDSET) -> Vec<u8> {
-    let mut units: Vec<u8> = Vec::new();
-    // SAFETY: the caller promises it, and the visitor gets what it expects.
-    unsafe { c::nd_health_chart_units(chart, copy_text, (&raw mut units).cast()) };
-    units
+fn labels_of(labels: &Labels) -> Vec<Label> {
+    let copy = |label: &netdata_agent::Label| {
+        let (name, value) = (label.name.as_bytes(), label.value.as_bytes());
+        (name.to_vec(), value.to_vec())
+    };
+    labels.iter().map(copy).collect()
 }
 
 /// The engine knows a chart by its address.
-pub(crate) fn chart_id(chart: *mut c::RRDSET) -> ChartId {
-    ChartId(chart.expose_provenance() as u64)
-}
-
-fn chart_of(id: ChartId) -> *mut c::RRDSET {
-    ptr::with_exposed_provenance_mut(id.0 as usize)
+pub(crate) fn chart_id(chart: ChartRef<'_>) -> ChartId {
+    ChartId(chart.as_ptr().expose_provenance() as u64)
 }
 
 /// When an event of an alert happens.
@@ -76,17 +72,16 @@ enum EventKind {
     Repetition,
 }
 
-/// A host during one call of C.
+/// A host during one call of C, or one turn.
 ///
-/// Invariant: the host is valid, and so is each chart that the engine names: it only has charts that it got from C, and C tells
-/// it, under its lock, before a chart goes away.
+/// Invariant: each chart that the engine names is valid: it only has charts that somebody kept when it got them, and C tells it,
+/// under its lock, before a chart goes away.
 pub(crate) struct Agent<'a> {
     node: Pinned<'a>,
     log: &'a Arc<NodeLog>,
     alerts: &'a Alerts,
-    /// For the queries of a pass.
-    scratch: *mut c_void,
-    is_in_pass: bool,
+    /// For the queries of a pass, `None` outside one.
+    scratch: Option<&'a mut Scratch>,
     /// What the next alert is made from.
     next: Option<(Arc<Config>, Found)>,
     /// The last event, until its alert is published, which comes next. That of an alert that goes is not shown.
@@ -98,16 +93,12 @@ pub(crate) struct Agent<'a> {
 }
 
 impl<'a> Agent<'a> {
-    /// # Safety
-    /// The host is valid as long as the value, and `of` is what Rust has of it.
-    pub(crate) unsafe fn new(host: *mut c::RRDHOST, of: &'a Host) -> Self {
+    pub(crate) fn new(node: Pinned<'a>) -> Self {
         Self {
-            // SAFETY: the caller promises it.
-            node: unsafe { Pinned::new(host, of) },
-            log: &of.log,
-            alerts: &of.alerts,
-            scratch: ptr::null_mut(),
-            is_in_pass: false,
+            node,
+            log: &node.of.log,
+            alerts: &node.of.alerts,
+            scratch: None,
             next: None,
             recorded: None,
             added: Vec::new(),
@@ -115,23 +106,15 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// # Safety
-    /// The same, and `scratch` is what `nd_health_query` needs.
-    pub(crate) unsafe fn in_pass(
-        host: *mut c::RRDHOST,
-        of: &'a Host,
-        scratch: *mut c_void,
-    ) -> Self {
+    pub(crate) fn in_pass(node: Pinned<'a>, scratch: &'a mut Scratch) -> Self {
         Self {
-            scratch,
-            is_in_pass: true,
-            // SAFETY: the caller promises it.
-            ..unsafe { Self::new(host, of) }
+            scratch: Some(scratch),
+            ..Self::new(node)
         }
     }
 
-    pub(crate) fn node(&self) -> Pinned<'a> {
-        self.node
+    fn is_in_pass(&self) -> bool {
+        self.scratch.is_some()
     }
 
     pub(crate) fn set_next(&mut self, config: Arc<Config>, found: Found) {
@@ -245,6 +228,24 @@ impl<'a> Agent<'a> {
         round::goes_on(self.node)
     }
 
+    /// Not once the chart has left the index of the host.
+    ///
+    /// Nor when a child went offline while the health thread was looking up the number of the alert. C has told of it already
+    /// (`netdata_health_detach_all`), and does so after the host is not collected any more. This pass may have taken the notes that
+    /// say to look at the charts again when the child is back, so they are made once more: a child that sends the same charts
+    /// again would get no alerts.
+    fn gets_alerts(&self, chart: ChartRef<'_>) -> bool {
+        if !chart.state().is_indexed {
+            return false;
+        }
+        // only this, since `is_online` can wait for the network
+        let gets = !round::is_health_thread() || self.node.host().is_collected();
+        if !gets {
+            chart.note_new();
+        }
+        gets
+    }
+
     fn log_change_of_silence(&self, name: &[u8], old: u32, new: u32) {
         let is = |flags: u32, flag: Flags| if flags & flag.0 == 0 { "false" } else { "true" };
         let of = |flag| (is(old, flag), is(new, flag));
@@ -267,60 +268,22 @@ impl<'a> Agent<'a> {
     }
 }
 
-/// Collects labels in the `Vec<Label>` that `context` points to.
-unsafe extern "C" fn add_label(context: *mut c_void, name: c::Bytes, value: c::Bytes) {
-    // SAFETY: the caller of the walk gave the vector and does not use it meanwhile; the texts are valid for this call.
-    unsafe {
-        let labels = &mut *context.cast::<Vec<Label>>();
-        labels.push((name.get().to_vec(), value.get().to_vec()));
-    }
-}
-
-/// Copies a text to the `Vec<u8>` that `context` points to.
-pub(crate) unsafe extern "C" fn copy_text(context: *mut c_void, text: c::Bytes) {
-    // SAFETY: the caller of the function gave the vector and does not use it meanwhile; the text is valid for this call.
-    unsafe { *context.cast::<Vec<u8>>() = text.get().to_vec() };
-}
-
-/// Copies the texts of a chart to the `Chart` that `context` points to.
-unsafe extern "C" fn copy_chart_texts(context: *mut c_void, texts: *const c::ChartTexts) {
-    // SAFETY: the caller of the function gave the `Chart` and does not use it meanwhile; the texts are valid for this call.
-    unsafe {
-        let texts = &*texts;
-        *context.cast::<Chart>() = Chart {
-            id: texts.id.get().into(),
-            name: texts.name.get().into(),
-            context: texts.context.get().into(),
-            family: texts.family.get().into(),
-        };
-    }
-}
-
-/// Calls the visitor that `context` points to.
-unsafe extern "C" fn visit_chart(context: *mut c_void, chart: *mut c::RRDSET) {
-    // SAFETY: the caller of the walk gave the visitor and does not use it meanwhile.
-    let visit = unsafe { &mut *context.cast::<&mut dyn FnMut(ChartId)>() };
-    visit(chart_id(chart));
-}
-
-#[cfg(feature = "agent-tests")]
 impl Agent<'_> {
-    /// Only the charts of a context, in the order in which `charts_of` gives them.
-    pub(crate) fn charts_in(&self, context: &[u8], mut visit: &mut dyn FnMut(ChartId)) {
-        let name = terminated(context);
-        let context = (&raw mut visit).cast();
-        // SAFETY: the host and the name are valid, and the visitor gets what it expects.
-        unsafe {
-            let name = name.as_ptr().cast();
-            c::nd_health_play_charts_in(self.node.host(), name, visit_chart, context);
+    /// A chart that the engine names.
+    fn chart_of(&self, id: ChartId) -> ChartRef<'_> {
+        // SAFETY: the invariant of this type: the chart is valid as long as the engine is locked, or the caller of C has it.
+        unsafe { ChartRef::from_ptr(ptr::with_exposed_provenance_mut(id.0 as usize)) }
+    }
+
+    /// The charts of a context, in the order in which they were added to it.
+    pub(crate) fn charts_in(&self, context: &[u8], visit: &mut dyn FnMut(ChartId)) {
+        let Some(context) = self.node.host().context(context) else {
+            return;
+        };
+        for chart in context.instances().filter_map(|instance| instance.chart()) {
+            visit(chart_id(chart.get()));
         }
     }
-}
-
-/// A value that C writes only when it returns `true`.
-fn written(read: impl FnOnce(*mut f64) -> bool) -> Option<f64> {
-    let mut value = 0.0;
-    read(&mut value).then_some(value)
 }
 
 impl Node for Agent<'_> {
@@ -335,16 +298,11 @@ impl Node for Agent<'_> {
     }
 
     fn chart(&self, chart: ChartId) -> Chart {
-        // SAFETY: the chart is valid.
-        unsafe { texts_of(chart_of(chart)) }
+        texts_of(self.chart_of(chart))
     }
 
     fn labels(&self, chart: ChartId) -> Vec<Label> {
-        let mut labels: Vec<Label> = Vec::new();
-        let context = (&raw mut labels).cast();
-        // SAFETY: the chart is valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_chart_labels(chart_of(chart), add_label, context) };
-        labels
+        labels_of(&self.chart_of(chart).labels())
     }
 
     fn host(&self) -> Vec<u8> {
@@ -352,21 +310,15 @@ impl Node for Agent<'_> {
     }
 
     fn host_labels(&self) -> Vec<Label> {
-        let mut labels: Vec<Label> = Vec::new();
-        let context = (&raw mut labels).cast();
-        // SAFETY: the host is valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_host_labels(self.node.host(), add_label, context) };
-        labels
+        labels_of(&self.node.host().labels())
     }
 
     fn common_labels(&self, a: ChartId, b: ChartId) -> usize {
-        // SAFETY: both charts are valid.
-        unsafe { c::nd_health_common_labels(chart_of(a), chart_of(b)) }
+        self.chart_of(a).common_labels(self.chart_of(b))
     }
 
     fn collection(&self, chart: ChartId) -> Collection {
-        // SAFETY: the chart is valid.
-        let state = unsafe { c::nd_health_chart_state(chart_of(chart)) };
+        let state = self.chart_of(chart).state();
         Collection {
             every: state.every,
             last: state.last,
@@ -377,42 +329,33 @@ impl Node for Agent<'_> {
     }
 
     fn stored(&self, chart: ChartId) -> (i64, i64) {
-        let (mut first, mut last) = (0, 0);
-        // SAFETY: the chart is valid, and C writes both numbers.
-        unsafe { c::nd_health_chart_stored(chart_of(chart), &mut first, &mut last) };
-        (first, last)
+        self.chart_of(chart).stored()
     }
 
     fn dimension(&self, chart: ChartId, name: &[u8], reading: Reading) -> Option<f64> {
-        let (chart, name) = (chart_of(chart), c::Bytes::of(name));
         let reading = match reading {
-            Reading::Stored => c::Reading::Stored,
-            Reading::Collected => c::Reading::Collected,
-            Reading::CollectedAt => c::Reading::CollectedAt,
+            Reading::Stored => netdata_agent::Reading::Stored,
+            Reading::Collected => netdata_agent::Reading::Collected,
+            Reading::CollectedAt => netdata_agent::Reading::CollectedAt,
         };
-        // SAFETY: the chart and the name are valid.
-        written(|value| unsafe { c::nd_health_dimension(chart, name, reading, value) })
+        self.chart_of(chart).dimension(name, reading)
     }
 
     fn chart_variable(&self, chart: ChartId, name: &[u8]) -> Option<f64> {
-        let (chart, name) = (chart_of(chart), c::Bytes::of(name));
-        // SAFETY: the chart and the name are valid.
-        written(|value| unsafe { c::nd_health_chart_variable(chart, name, value) })
+        self.chart_of(chart).variable(name)
     }
 
     fn node_variable(&self, name: &[u8]) -> Option<f64> {
-        let name = c::Bytes::of(name);
-        // SAFETY: the host and the name are valid.
-        written(|value| unsafe { c::nd_health_host_variable(self.node.host(), name, value) })
+        self.node.host().variable(name)
     }
 
-    fn charts_of(&self, name: &[u8], mut visit: &mut dyn FnMut(ChartId)) {
-        let name = terminated(name);
-        let context = (&raw mut visit).cast();
-        // SAFETY: the host and the name are valid, and the visitor gets what it expects.
-        unsafe {
-            c::nd_health_charts_of(self.node.host(), name.as_ptr().cast(), visit_chart, context)
+    /// The chart with this id, if it is collected, and then those of the context with this name.
+    fn charts_of(&self, name: &[u8], visit: &mut dyn FnMut(ChartId)) {
+        let chart = self.node.host().chart(name);
+        if let Some(chart) = chart.filter(|chart| chart.get().state().is_shown) {
+            visit(chart_id(chart.get()));
         }
+        self.charts_in(name, visit);
     }
 
     fn query(&mut self, alert: &Arc<Picture>, chart: ChartId) -> Answer {
@@ -423,9 +366,13 @@ impl Node for Agent<'_> {
             after: 0,
             before: 0,
         };
-        let (lookup, chart) = (alert.config.lookup(), chart_of(chart));
-        // SAFETY: the texts and the chart are valid, and there are queries only in a pass, which has the scratch.
-        unsafe { c::nd_health_query(&lookup, chart, self.scratch, &mut answer) };
+        let (lookup, chart) = (alert.config.lookup(), self.chart_of(chart).as_ptr());
+        let scratch = self
+            .scratch
+            .as_mut()
+            .expect("there are queries only in a pass");
+        // SAFETY: the texts, the chart and the scratch are valid for the call.
+        unsafe { c::nd_health_query(&lookup, chart, scratch.as_ptr(), &mut answer) };
         #[cfg(feature = "agent-tests")]
         trace::lookup(alert.number, &answer);
         Answer {
@@ -440,8 +387,8 @@ impl Node for Agent<'_> {
         let (config, found) = self.next.take()?;
         let id = self.chart(chart).id;
         let (numbers, is_new) = self.log.identify(&who(rule, &id), found);
-        // SAFETY: the host and the chart are valid.
-        if !unsafe { c::nd_health_gets_alerts(self.node.host(), chart_of(chart)) } {
+        let chart = self.chart_of(chart);
+        if !self.gets_alerts(chart) {
             return None;
         }
         // Nobody else can have it: alerts of a host are made under the lock of its engine.
@@ -449,9 +396,8 @@ impl Node for Agent<'_> {
             self.log.take_number();
         }
         let has_no_units = config.rule.definition.units.is_empty();
-        // SAFETY: the chart is valid.
-        let own_units = has_no_units.then(|| unsafe { units_of(chart_of(chart)) }.into());
-        let shown = shown_chart(chart_of(chart), &id);
+        let own_units = has_no_units.then(|| chart.texts().units.as_bytes().into());
+        let shown = shown_chart(chart, &id);
         let place = self.alerts.next_place();
         Some(Made {
             shown: Arc::new(Picture::new(numbers.alert, place, config, shown, own_units)),
@@ -489,7 +435,7 @@ impl Node for Agent<'_> {
     }
 
     fn record(&mut self, event: &Event<'_, Arc<Picture>>) -> u32 {
-        let is_outside = !self.is_in_pass && !event.repetition;
+        let is_outside = !self.is_in_pass() && !event.repetition;
         // SAFETY: it has no conditions.
         if is_outside && event.status == Status::Removed && unsafe { c::nd_health_agent_ends() } {
             return 0;
@@ -509,7 +455,7 @@ impl Node for Agent<'_> {
         self.recorded = Some(recorded);
         let added = self.log.add(entry, state);
         let number = added.entry.event.number;
-        if self.is_in_pass {
+        if self.is_in_pass() {
             self.tell(EventKind::InPass, &added.entry);
             self.added.push(added);
         } else {
@@ -561,26 +507,25 @@ impl c::AlertState {
 }
 
 /// What others see of a chart: made with its first alert. Only who has the lock of the engine calls it.
-fn shown_chart(chart: *mut c::RRDSET, id: &[u8]) -> Arc<shown::Chart> {
-    // SAFETY: the chart is valid.
-    unsafe { shown_chart_of(chart) }.unwrap_or_else(|| {
+fn shown_chart(chart: ChartRef<'_>, id: &[u8]) -> Arc<shown::Chart> {
+    shown_chart_of(chart).unwrap_or_else(|| {
         let new = Arc::new(shown::Chart::new(id, chart));
-        // SAFETY: the chart is valid, and gets a count of its own, which `Host::forget_chart` takes back.
-        unsafe { c::nd_health_set_shown_chart(chart, Arc::into_raw(new.clone()).cast()) };
+        // SAFETY: the caller has the lock, and the chart had nothing. It gets a count of its own, which `forget_chart` takes back.
+        unsafe { chart.set_health(Arc::into_raw(new.clone()).cast()) };
         new
     })
 }
 
-/// `None` if the chart never had an alert. Safety: it is valid.
-pub(crate) unsafe fn shown_chart_of(chart: *mut c::RRDSET) -> Option<Arc<shown::Chart>> {
-    // SAFETY: the caller promises it, and the chart owns a count as long as it exists.
-    unsafe {
-        let known: *const shown::Chart = c::nd_health_shown_chart(chart).cast();
-        (!known.is_null()).then(|| {
+/// `None` if the chart never had an alert.
+pub(crate) fn shown_chart_of(chart: ChartRef<'_>) -> Option<Arc<shown::Chart>> {
+    let known: *const shown::Chart = chart.health().cast();
+    (!known.is_null()).then(|| {
+        // SAFETY: `shown_chart` gave it, and the chart owns a count as long as it exists.
+        unsafe {
             Arc::increment_strong_count(known);
             Arc::from_raw(known)
-        })
-    }
+        }
+    })
 }
 
 pub(crate) fn who<'a>(rule: &'a Shared, chart: &'a [u8]) -> Who<'a> {
@@ -598,7 +543,6 @@ pub(crate) fn terminated(text: &[u8]) -> Vec<u8> {
 /// Where the messages of a pass go.
 pub(crate) struct Letters<'a> {
     pub(crate) agent: &'a Agent<'a>,
-    pub(crate) host: &'a Host,
 }
 
 impl Letters<'_> {
@@ -632,8 +576,7 @@ impl Outbox for Letters<'_> {
     }
 
     fn has(&self, reminder: &Reminder) -> bool {
-        // SAFETY: the host is valid.
-        unsafe { self.host.has(self.agent.node.host(), reminder) }
+        self.agent.node.has(reminder)
     }
 
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
@@ -674,10 +617,7 @@ impl Outbox for Letters<'_> {
             self.save(entry);
         }
         let log = self.agent.log;
-        // SAFETY: the host is valid.
-        if unsafe { messages::send(self.agent.node.host(), log, entry, &state, message) }
-            == Sent::Yes
-        {
+        if messages::send(self.agent.node.host(), log, entry, &state, message) == Sent::Yes {
             log.note_sent(&entry.event);
         } else {
             entry.set(flags::PROCESSED);

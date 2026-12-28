@@ -100,7 +100,7 @@ static bool add_archived(RRDCONTEXT *rc, nd_uuid_t chart) {
 static const nd_uuid_t archived_uuid = {0xca, 0x5e, [6] = 0x40, [8] = 0x80, [15] = 0x02};
 
 static bool make(void) {
-    RRDHOST *host = rrdhost_find_or_create("cases", "cases", CASES_GUID, "linux", "UTC", "UTC", 0, "cases", "cases", 1,
+    RRDHOST *host = rrdhost_find_or_create("cases", "cases.registry", CASES_GUID, "linux", "UTC", "UTC", 0, "cases", "cases", 1,
         default_rrd_history_entries, RRD_DB_MODE_RAM, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(!host) return false;
     rrdhost_pin_release(host);
@@ -166,6 +166,25 @@ static void delete_context(RRDHOST *host) {
     dfe_done(ri);
     rrdcontext_delete_after_loading(host, rc);
     rrdcontext_release(rca);
+}
+
+static void collect(RRDHOST *host, RRDSET *live) {
+    struct timeval at = { .tv_sec = CASES_BASE + 100 };
+    live->last_collected_time = at;
+    live->counter_done = 7;
+
+    RRDDIM *level = rrddim_find(live, "level", true);
+    rrddim_timed_set_by_pointer(live, level, at, 12);
+    level->collector.collected.i.last_collected_value = 12;
+    level->collector.last_stored_value = 12.5;
+
+    const RRDVAR_ACQUIRED *limit = rrdvar_host_variable_add_and_acquire(host, "limit");
+    rrdvar_host_variable_set(host, limit, 1000.5);
+    rrdvar_host_variable_release(host, limit);
+
+    const RRDVAR_ACQUIRED *size = rrdvar_chart_variable_add_and_acquire(live, "size");
+    rrdvar_chart_variable_set(live, size, 64);
+    rrdvar_chart_variable_release(live, size);
 }
 
 static void set_initial_load(RRDHOST *host, RRD_CONTEXT_LOAD_STATE state) {
@@ -255,6 +274,26 @@ bool nd_agent_cases_step(nd_agent_cases_step_t step, uint32_t page) {
         case ND_AGENT_CASES_STEP_ARRIVE:
             live->last_updated.tv_sec = CASES_BASE + 100;
             live->last_arrival_s = now_boottime_sec() - (time_t)page;
+            break;
+
+        case ND_AGENT_CASES_STEP_CONNECT: {
+            nd_uuid_t id = {0xca, 0x5e, [6] = 0x40, [8] = 0x80, [15] = 0xc1};
+            uuid_copy(host->node_id.uuid, id);
+            host->stream.rcv.status.last_connected = CASES_BASE;
+            rrdhost_flag_set(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
+            break;
+        }
+
+        case ND_AGENT_CASES_STEP_COLLECT:
+            collect(host, live);
+            break;
+
+        case ND_AGENT_CASES_STEP_RETIRE:
+            rrdset_is_obsolete___safe_from_collector_thread(live);
+            break;
+
+        case ND_AGENT_CASES_STEP_DELETE_CHART:
+            rrdset_free(live);
             break;
 
         case ND_AGENT_CASES_STEP_ADD_SAMPLES:

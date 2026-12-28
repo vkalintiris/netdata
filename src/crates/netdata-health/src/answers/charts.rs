@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
+use netdata_agent::{ChartRef, Text};
 use netdata_health_engine::answers::charts::{self as written, Alert, Variable, Variables};
 use netdata_health_engine::answers::{Place, Sink};
 use netdata_health_engine::engine::Status;
 
 use crate::interface as c;
-use crate::node::texts_of;
 use crate::others;
 use crate::shown::{Alerts, Chart, Picture};
 
@@ -29,7 +29,7 @@ pub(crate) struct List {
     /// They point into what follows.
     alerts: Vec<c::Alert>,
     _pictures: Vec<Arc<Picture>>,
-    _charts: Vec<Box<[u8]>>,
+    _charts: Vec<Text>,
 }
 
 impl List {
@@ -50,18 +50,15 @@ impl List {
         // those of a chart were made together
         for of_chart in pictures.chunk_by(|a, b| Arc::ptr_eq(&a.chart, &b.chart)) {
             let shown = &of_chart[0].chart;
-            let Some(chart) = shown.hold() else {
+            let Some(texts) = shown.hold().map(|held| held.chart().texts()) else {
                 continue;
             };
-            // SAFETY: the chart is held.
-            let texts = unsafe { texts_of(chart) };
-            shown.let_go();
-            charts.push(if texts.name.is_empty() {
-                texts.id
-            } else {
-                texts.name
-            });
-            let name = charts.last().map_or(&[][..], |name| name);
+            let name = match texts.name.as_bytes() {
+                b"" => texts.id,
+                _ => texts.name,
+            };
+            charts.push(name);
+            let name = charts.last().map_or(&[][..], Text::as_bytes);
             alerts.extend(of_chart.iter().map(|alert| for_c(alert, name)));
         }
         Self {
@@ -157,12 +154,9 @@ pub(crate) fn details<'a>(
 }
 
 /// The alerts of a node as variables of `chart`, which is one of its charts.
-///
-/// # Safety
-/// The chart is valid.
-pub(crate) unsafe fn variables<'a>(
+pub(crate) fn variables<'a>(
     alerts: Option<&Alerts>,
-    chart: *mut c::RRDSET,
+    chart: ChartRef<'_>,
     place: Place,
     sink: &'a mut Sink<'a>,
 ) {
@@ -172,15 +166,13 @@ pub(crate) unsafe fn variables<'a>(
         let Some(of) = alert.chart.hold() else {
             continue;
         };
-        // SAFETY: one is held, and the caller promises it for the other one.
-        let (texts, score) = unsafe { (texts_of(of), c::nd_health_common_labels(of, chart)) };
-        alert.chart.let_go();
         let variable = Variable {
             value: alert.state().value,
             chart: alert.chart.id.clone(),
-            context: texts.context,
-            score,
+            context: of.chart().texts().context.as_bytes().into(),
+            score: of.chart().common_labels(chart),
         };
+        drop(of);
         variables.add(&alert.config.rule.definition.rule.name, variable);
     }
     variables.write(place, sink);

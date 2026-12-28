@@ -18,8 +18,8 @@ use {
 pub enum CasesStep {
     /// Does `Remove`, and then makes the data, which is the same each time. Returns false when the old host is pinned.
     ///
-    /// - one host with the GUID `ca5e0000-0000-4000-8000-000000000001` and the name `cases`, with its contexts loaded,
-    ///   and with the labels `site`=`lab` and `rack`=`7`;
+    /// - one host with the GUID `ca5e0000-0000-4000-8000-000000000001`, the name `cases` and the name `cases.registry` in the
+    ///   registry, with its contexts loaded, not collected and without an id of Cloud, and with the labels `site`=`lab` and `rack`=`7`;
     /// - in it the context `cases.main` with three instances, in this order:
     ///   1. `cases.live`, a chart with the name `cases.live_name`, the title `A live chart`, the units `things/s` and
     ///      the labels `l00`=`v00`, `l01`=`v01` and so on to `l39`=`v39`. Its metrics are `up`, a counter with the name
@@ -29,6 +29,8 @@ pub enum CasesStep {
     ///   3. `cases.archived`, an instance without a chart, with the gauge `old`. Its label `place`=`shelf` is in the
     ///      database and not in memory;
     /// - and then the context `cases.other` with the chart `cases.second` and its gauge `one`.
+    ///
+    /// The charts have the family `cases` and an interval of 1 second. Nothing of them is collected or stored.
     ///
     /// Hosts and charts may have more labels, and the Agent may have more hosts. Each metric has an own UUID. Nothing
     /// has the flag of `nd_agent_context_seen_without_data`.
@@ -120,6 +122,15 @@ pub enum CasesStep {
     /// The last sample of `cases.live` is the one of second 100, on an interval of 1 second. It arrived live, the `page`
     /// seconds before now.
     Arrive,
+    /// The host is collected since second 0, and Cloud has given it the id `ca5e0000-0000-4000-8000-0000000000c1`.
+    Connect,
+    /// The collector has sent the seventh sample of `cases.live` in second 100: `level` was 12, and 12.5 is stored of it. It
+    /// has also set the variable `limit` of the host to 1000.5, and the variable `size` of the chart to 64.
+    Collect,
+    /// Nothing collects `cases.live` any more.
+    Retire,
+    /// Deletes the chart `cases.live`. The instance stays without it.
+    DeleteChart,
     /// Takes one page of `native` out of the page cache. Returns false when a cursor holds it.
     EvictPage,
 }

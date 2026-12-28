@@ -57,7 +57,7 @@ data. How to use it is in the documentation of [src/lib.rs](src/lib.rs). This fi
   - One that `cargo test` of a crate reaches has a fake, and a shared case that runs on the fake and in the Agent.
   - Any other one is called by a test in the real Agent: `-W healthconfigtest`, `-W alertqueuetest`, or a scenario of
     [tests/health-engine](../../../tests/health-engine/README.md). A fake that only writes down what it is told proves
-    nothing.
+    nothing. Its name goes into the list in `tests/one_interface.rs`, which checks that each function has one of the two.
 - `src/fake/` is the Agent for `cargo test`. Each file belongs to the file of `src/sys` with the same name.
   - A fake function is defined with `agent_functions!`: it compares the signatures.
   - The fake MUST refuse what the Agent does not survive.

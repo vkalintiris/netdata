@@ -113,7 +113,7 @@ impl Post for Script {
             message,
             ..
         } = transition;
-        let sender = Sender::of_node(&Uuid::parse_str(&place.node).unwrap_or_default())?;
+        let sender = Sender::of_node(&Uuid::parse_str(&place.node).unwrap_or_default());
         let fit = |text: &str| fitted(text.as_bytes());
 
         let others = |level: Level| {
@@ -158,7 +158,7 @@ impl Post for Script {
             false => edit_line(
                 format!("alerts.d/{}", origin.name).as_bytes(),
                 origin.line.to_string().as_bytes(),
-                &sender.user_directory,
+                sender.user_directory,
                 &sender.own_registry_hostname,
             ),
         };

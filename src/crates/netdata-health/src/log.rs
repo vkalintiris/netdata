@@ -679,7 +679,7 @@ pub(crate) fn save_waiting(is_dropped: bool) -> usize {
         if !is_dropped {
             // Before the lock of the save, since it takes others. The node may be gone.
             let host = entry::pin(&log.node);
-            log.save_both(host.as_ref().map(entry::Kept::node), added);
+            log.save_both(host.as_ref().map(Pinned::of_host), added);
         }
         log.waiting.fetch_sub(1, Ordering::Release);
     }

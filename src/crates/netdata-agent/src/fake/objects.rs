@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What hosts, contexts, instances and metrics have in common: a place in a list, and a count of references.
 use super::{Shared, State, c_string, with};
+use crate::sys::charts::ChartState;
 use std::{
     ffi::{CString, c_char},
     fmt,
@@ -10,6 +11,7 @@ use std::{
 pub(super) enum Kind {
     Entry,
     Host,
+    Chart,
     Context,
     Instance,
     Metric,
@@ -20,11 +22,8 @@ pub(super) enum Data {
     Entry {
         host: usize,
     },
-    Host {
-        name: Shared,
-        labels: Vec<(Shared, Shared)>,
-        state: super::HostState,
-    },
+    Host(HostData),
+    Chart(ChartData),
     Context,
     Instance {
         name: Shared,
@@ -41,11 +40,45 @@ pub(super) enum Data {
     },
 }
 
+pub(super) struct HostData {
+    pub(super) name: Shared,
+    pub(super) registry_name: Shared,
+    pub(super) labels: Vec<(Shared, Shared)>,
+    pub(super) state: super::HostState,
+    pub(super) database_id: Option<[u8; 16]>,
+    pub(super) cloud_id: Option<[u8; 16]>,
+    /// The second in which it connected, when it is collected.
+    pub(super) connected: Option<i64>,
+    pub(super) variables: Vec<(Box<[u8]>, f64)>,
+}
+
+pub(super) struct ChartData {
+    pub(super) name: Shared,
+    pub(super) context: Shared,
+    pub(super) family: Shared,
+    pub(super) units: Shared,
+    pub(super) labels: Vec<(Shared, Shared)>,
+    pub(super) state: ChartState,
+    pub(super) stored: (i64, i64),
+    pub(super) dimensions: Vec<Dimension>,
+    pub(super) variables: Vec<(Box<[u8]>, f64)>,
+}
+
+/// A dimension of a chart, with the numbers of its last sample.
+pub(super) struct Dimension {
+    pub(super) id: Shared,
+    pub(super) name: Shared,
+    pub(super) stored: f64,
+    pub(super) collected: f64,
+    pub(super) at: i64,
+}
+
 impl Data {
     fn kind(&self) -> Kind {
         match self {
             Self::Entry { .. } => Kind::Entry,
-            Self::Host { .. } => Kind::Host,
+            Self::Host(_) => Kind::Host,
+            Self::Chart(_) => Kind::Chart,
             Self::Context => Kind::Context,
             Self::Instance { .. } => Kind::Instance,
             Self::Metric { .. } => Kind::Metric,
@@ -63,6 +96,8 @@ pub(super) struct Object {
     children: Vec<usize>,
     /// The references that Rust owns. For a host these are the pins.
     pub(super) held: usize,
+    /// The Agent keeps it as long as it runs: its own host.
+    pub(super) kept: bool,
     pub(super) deleted: bool,
     pub(super) seen_without_data: bool,
     number: u64,
@@ -73,6 +108,7 @@ impl fmt::Display for Object {
         let kind = match self.data.kind() {
             Kind::Entry => "the entry of host",
             Kind::Host => "host",
+            Kind::Chart => "chart",
             Kind::Context => "context",
             Kind::Instance => "instance",
             Kind::Metric => "metric",
@@ -92,6 +128,7 @@ impl State {
             parent,
             children: Vec::new(),
             held: 0,
+            kept: false,
             deleted: false,
             seen_without_data: false,
             number: self.made,
@@ -127,11 +164,18 @@ impl State {
         }
     }
 
-    /// The object with this id in the list of `parent`, or in the index of the hosts.
-    pub(super) fn find(&self, parent: Option<usize>, id: &CString) -> Option<usize> {
+    /// The host above an object.
+    pub(super) fn host_of(&self, address: usize) -> usize {
+        self.objects[&address]
+            .parent
+            .map_or(address, |parent| self.host_of(parent))
+    }
+
+    /// The object of this kind and with this id in the list of `parent`, or in the index of the hosts.
+    pub(super) fn find(&self, parent: Option<usize>, kind: Kind, id: &CString) -> Option<usize> {
         let found = |address: &&usize| {
             let object = &self.objects[*address];
-            !object.deleted && object.id == *id
+            !object.deleted && object.data.kind() == kind && object.id == *id
         };
         self.list(parent).iter().find(found).copied()
     }
@@ -151,7 +195,7 @@ impl State {
             if expected
                 .take()
                 .is_some_and(|kind| kind != object.data.kind())
-                || object.held == 0
+                || (object.held == 0 && !object.kept)
             {
                 let what = object.to_string();
                 self.fault(format!("{function} needs {what}, which is not held"));
@@ -182,7 +226,10 @@ impl State {
             };
             start = place + 1;
         }
-        let there = |address: &&usize| !self.objects[*address].deleted;
+        let there = |address: &&usize| {
+            let object = &self.objects[*address];
+            !object.deleted && object.data.kind() == kind
+        };
         let next = self.list(parent)[start..].iter().find(there).copied()?;
         self.object(next).held += 1;
         Some(next)
@@ -262,12 +309,13 @@ impl Place {
 
     pub(super) fn find_or_add(
         parent: Option<Place>,
+        kind: Kind,
         id: &str,
         data: impl FnOnce(&mut State) -> Data,
     ) -> Self {
         with(|state| {
             let parent = parent.map(|parent| parent.address(state));
-            let address = state.find(parent, &c_string(id)).unwrap_or_else(|| {
+            let address = state.find(parent, kind, &c_string(id)).unwrap_or_else(|| {
                 let data = data(state);
                 state.add(parent, id, data)
             });

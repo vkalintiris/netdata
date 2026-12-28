@@ -20,7 +20,7 @@ use crate::{
     store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
-use netdata_agent::Agent;
+use netdata_agent::{Agent, HostContexts};
 use netdata_alert_rules::{
     engine::{Alert, Data, Described, Engine, Message, Saved},
     file::Rule,
@@ -336,23 +336,23 @@ fn query<T, W: FnOnce(&'static AtomicBool) -> T>(is_run: bool, work: W) -> Optio
 fn read_nodes(time_ms: i64) -> Option<Nodes> {
     let mut nodes = Vec::new();
     let mut has_own = false;
-    each_node(&mut |node| {
-        let state = node.state();
-        // SAFETY: the host is there during the call.
-        let guid = unsafe { c::string(state.guid) };
+    each_node(|node| {
+        let host = node.host();
         let has_health = node.is_on();
-        let is_ready = state.is_loaded && node.postponed_until() <= time_ms / 1000;
+        let is_ready =
+            host.has_contexts() == HostContexts::Loaded && node.postponed_until() <= time_ms / 1000;
+        let (is_own, is_online) = (host.is_own(), host.is_online());
         let read = Node {
-            guid,
+            guid: String::from_utf8_lossy(host.guid()).into_owned(),
             name: String::from_utf8_lossy(&node.name()).into_owned(),
             has_health,
-            runs: state.is_online && has_health && is_ready,
-            online_since_ms: state.is_online.then_some(state.online_since * 1000),
-            is_in_cloud: state.has_cloud_id && node.is_in_cloud(),
+            runs: is_online && has_health && is_ready,
+            online_since_ms: is_online.then(|| host.online_since() * 1000),
+            is_in_cloud: host.cloud_id().is_some() && node.is_in_cloud(),
         };
         // the first one is the own
-        nodes.insert(if state.is_own { 0 } else { nodes.len() }, read);
-        has_own |= state.is_own;
+        nodes.insert(if is_own { 0 } else { nodes.len() }, read);
+        has_own |= is_own;
     });
     has_own.then(|| Nodes::new(nodes))
 }

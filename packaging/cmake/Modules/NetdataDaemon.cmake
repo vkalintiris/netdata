@@ -50,9 +50,11 @@ set_source_files_properties(
 # come from it, so a function that the crate no longer declares is an error.
 set(_nd_agent_crate_files
     src/database/rrdhost-rust.c
+    src/database/rrdset-rust.c
     src/database/contexts/rrdcontext-rust.c
     src/database/contexts/rrdcontext-rust-test.c
     src/database/contexts/rrdcontext-rust-test.h
+    src/health/health-fields-rust.c
 )
 if(ENABLE_PROMQL)
     # Its feature `storage`: only PromQL reads stored samples in Rust.

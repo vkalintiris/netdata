@@ -2,16 +2,17 @@
 //! Sends the messages of the alerts of `health.d`, and looks after their scripts. Only the health thread does.
 
 use std::collections::VecDeque;
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use netdata_agent::Host;
 use netdata_health_engine::engine::Message;
 use netdata_health_engine::log::{Entry, State, flags};
 use netdata_health_engine::message::{Command, edit_command};
 use uuid::Uuid;
 
-use crate::entry::{self, Pinned, clock, lock};
+use crate::entry::{self, Pinned, agent, clock, lock};
 use crate::interface as c;
 use crate::log::NodeLog;
 use crate::scripts::{self, Progress, STOPPED, Script};
@@ -45,47 +46,25 @@ pub struct Sender {
     pub machine_guid: Vec<u8>,
     /// Of the Agent itself: there a user edits an alert.
     pub own_registry_hostname: Vec<u8>,
-    pub user_directory: Vec<u8>,
-}
-
-unsafe extern "C" fn take_sender(context: *mut c_void, sender: *const c::Sender) {
-    // SAFETY: the context is the option of the caller below, and the texts are valid for the call.
-    unsafe {
-        let sender = &*sender;
-        *context.cast::<Option<Sender>>() = Some(Sender {
-            script: settings::script(),
-            is_summary_used: settings::get().is_summary_used,
-            registry_hostname: sender.registry_hostname.get().into(),
-            machine_guid: sender.machine_guid.get().into(),
-            own_registry_hostname: sender.own_registry_hostname.get().into(),
-            user_directory: sender.user_directory.get().into(),
-        });
-    }
+    pub user_directory: &'static [u8],
 }
 
 impl Sender {
-    /// Without a host it is the Agent itself.
-    ///
-    /// # Safety
-    /// The host is null or valid.
-    unsafe fn of(host: *mut c::RRDHOST) -> Option<Self> {
-        let mut sender = None;
-        // SAFETY: the caller promises it for the host, and the visitor gets what it expects.
-        unsafe { c::nd_health_sender(host, take_sender, (&raw mut sender).cast()) };
-        sender
+    pub(crate) fn of(host: &Host) -> Self {
+        Self {
+            script: settings::script(),
+            is_summary_used: settings::get().is_summary_used,
+            registry_hostname: host.registry_name().as_bytes().into(),
+            machine_guid: host.guid().into(),
+            own_registry_hostname: agent().own_host().registry_name().as_bytes().into(),
+            user_directory: settings::user_directory(),
+        }
     }
 
     /// Of the node with this id, or of the Agent itself when the node is not known any more.
-    pub fn of_node(id: &Uuid) -> Option<Self> {
-        let host = entry::pin(id.as_bytes());
-        let host = host.as_ref().map(|host| host.node().host());
-        // SAFETY: the host is valid until it is dropped.
-        unsafe { Self::of(host.unwrap_or(std::ptr::null_mut())) }
-    }
-
-    pub(crate) fn of_host(node: Pinned<'_>) -> Option<Self> {
-        // SAFETY: the host is valid.
-        unsafe { Self::of(node.host()) }
+    #[must_use]
+    pub fn of_node(id: &Uuid) -> Self {
+        Self::of(&entry::pin(id.as_bytes()).unwrap_or_else(|| agent().own_host()))
     }
 }
 
@@ -156,11 +135,8 @@ fn or<'a>(text: &'a [u8], other: &'a [u8]) -> &'a [u8] {
 }
 
 /// Has people told of an entry.
-///
-/// # Safety
-/// The host is valid.
-pub(crate) unsafe fn send(
-    host: *mut c::RRDHOST,
+pub(crate) fn send(
+    host: &Host,
     log: &Arc<NodeLog>,
     entry: &Arc<Entry>,
     state: &State,
@@ -170,15 +146,15 @@ pub(crate) unsafe fn send(
     if event.last_repeat != 0 && lock(&SCRIPTS).has(log, entry) {
         return Sent::Needless;
     }
-    // SAFETY: the caller promises that the host is valid.
-    let (Some(texts), Some(sender)) = (&state.texts, unsafe { Sender::of(host) }) else {
+    let Some(texts) = &state.texts else {
         return Sent::Impossible;
     };
+    let sender = Sender::of(host);
     let definition = &texts.rule.definition;
     let place: &[u8] = &texts.rule.place;
     let edit = match place.is_empty() {
         true => b"UNKNOWN=0=UNKNOWN".to_vec(),
-        false => edit_command(place, &sender.user_directory, &sender.own_registry_hostname),
+        false => edit_command(place, sender.user_directory, &sender.own_registry_hostname),
     };
     let summary = match sender.is_summary_used {
         true => or(&texts.summary, &event.name),
@@ -250,7 +226,7 @@ impl Letter {
 
     fn save(&self) {
         if let Some(host) = entry::pin(&self.log.node) {
-            self.log.save(Some(host.node()), &self.entry);
+            self.log.save(Some(Pinned::of_host(&host)), &self.entry);
         }
     }
 

@@ -4,7 +4,8 @@
 //!
 //! The rules for both sides. The comment of a function says only what differs from them:
 //! - A function that is named `nd_agent_*` is written for Rust. The others are functions that the Agent has anyway.
-//! - No function holds a lock when it returns. A comment names the locks that are taken inside; the caller holds none.
+//! - No function holds a lock when it returns. A comment names the locks that are taken inside; the caller holds none,
+//!   unless the comment of the file or of the function allows one.
 //! - A pointer is never null, unless its comment says so. What a function does not write, the caller does not read.
 //! - An *acquired* pointer (`*_ACQUIRED`) is one reference, and so is a `STRING` pointer that a function returns or
 //!   writes: the receiver owns it and gives it back once, with the function that the comment names.
@@ -14,7 +15,7 @@
 //!   back.
 //! - An enum has only the values that its type lists, so C never casts a value of its own into one: it uses a `switch`.
 //!   Rust checks what it gets, takes any other number for a failure, and does not give back what came with it.
-//! - C calls Rust in one place only: `Poll::go_on`.
+//! - C calls Rust back in one place only, `Poll::go_on`, unless a comment names the function.
 use std::{
     ffi::{c_char, c_uint, c_void},
     marker::PhantomData,
@@ -68,8 +69,11 @@ macro_rules! given_by_c {
 
 #[cfg(any(test, feature = "agent-tests"))]
 pub mod cases;
+pub mod charts;
 pub mod contexts;
+pub mod health;
 pub mod hosts;
+pub mod lookup;
 #[cfg(feature = "storage")]
 pub mod storage;
 pub mod text;

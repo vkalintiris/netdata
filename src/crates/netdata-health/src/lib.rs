@@ -47,5 +47,5 @@ pub mod told;
 pub mod trace;
 
 pub use entry::{Pinned, clocks};
-pub use interface::{ChartState, NodeState, SqlEnd, TextVisitor};
+pub use interface::{SqlEnd, TextVisitor};
 pub use round::each_node;

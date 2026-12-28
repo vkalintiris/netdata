@@ -30,21 +30,21 @@ void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t s
 }
 
 void nd_health_log_event(const netdata_health_line_t *line) {
-    CLEAN_STRING *node = health_string_of(line->node);
-    CLEAN_STRING *name = health_string_of(line->name);
-    CLEAN_STRING *chart_name = health_string_of(line->chart_name);
-    CLEAN_STRING *context = health_string_of(line->context);
-    CLEAN_STRING *class = health_string_of(line->class_);
-    CLEAN_STRING *component = health_string_of(line->component);
-    CLEAN_STRING *type = health_string_of(line->type);
-    CLEAN_STRING *recipient = health_string_of(line->recipient);
-    CLEAN_STRING *units = health_string_of(line->units);
-    CLEAN_STRING *summary = health_string_of(line->summary);
-    CLEAN_STRING *info = health_string_of(line->info);
-    CLEAN_STRING *status = health_string_of(line->status);
-    CLEAN_STRING *old_status = health_string_of(line->old_status);
+    CLEAN_STRING *node = nd_string_of(line->node);
+    CLEAN_STRING *name = nd_string_of(line->name);
+    CLEAN_STRING *chart_name = nd_string_of(line->chart_name);
+    CLEAN_STRING *context = nd_string_of(line->context);
+    CLEAN_STRING *class = nd_string_of(line->class_);
+    CLEAN_STRING *component = nd_string_of(line->component);
+    CLEAN_STRING *type = nd_string_of(line->type);
+    CLEAN_STRING *recipient = nd_string_of(line->recipient);
+    CLEAN_STRING *units = nd_string_of(line->units);
+    CLEAN_STRING *summary = nd_string_of(line->summary);
+    CLEAN_STRING *info = nd_string_of(line->info);
+    CLEAN_STRING *status = nd_string_of(line->status);
+    CLEAN_STRING *old_status = nd_string_of(line->old_status);
     const netdata_health_only_of_health_d_t *more = &line->only_of_health_d;
-    CLEAN_STRING *exec = health_string_of(more->exec);
+    CLEAN_STRING *exec = nd_string_of(more->exec);
 
     nd_uuid_t transition, hash;
     memcpy(transition, line->transition, sizeof(transition));

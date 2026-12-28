@@ -15,8 +15,8 @@ void health_rust_open(RRDHOST *host);
 void health_rust_close(RRDHOST *host);
 void health_rust_free(RRDHOST *host);
 
-// Before a chart leaves the index of its host, with RRDSET_FLAG_INDEXED_ID cleared already. Takes over the reference `item`.
-void health_rust_chart_leaves(RRDSET *st, const DICTIONARY_ITEM *item);
+// Before a chart leaves the index of its host, with RRDSET_FLAG_INDEXED_ID cleared already. Takes over the reference.
+void health_rust_chart_leaves(RRDHOST *host, RRDSET_ACQUIRED *chart);
 // After it: deletes its alerts, or leaves that to who has the engine. Never waits for an evaluation.
 void health_rust_end_left(RRDHOST *host);
 // Before a chart is freed: waits for those who read its alerts.
@@ -40,9 +40,6 @@ static inline const char *health_recipient_of(RRDHOST *host) {
 
 // Writes as JSON what a name would stand for in the expressions of an alert on this chart, for /api/v1/variable.
 void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb);
-
-// NULL for an empty text
-STRING *health_string_of(nd_agent_bytes_t text);
 
 // A netdata_health_text_visitor_t that appends to a BUFFER.
 void health_write_text(void *wb, nd_agent_bytes_t text);
