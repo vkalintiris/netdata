@@ -429,7 +429,7 @@ alert endpoints. On any modern agent, use the v3 endpoints above.
 |---|---|---|
 | `/api/v1/alarms` | GET | Active alarms; query `?all=true` for inactive too |
 | `/api/v1/alarms_values` | GET | Numeric state per alarm |
-| `/api/v1/alarm_log` | GET | History; `?after=<unix-seconds>&chart=<name>` |
+| `/api/v1/alarm_log` | GET | History; `?after=<unique_id>&chart=<name>`. `after` is the `unique_id` of the last entry that you have, not a time |
 | `/api/v1/alarm_count` | GET | Count by status; `?status=CRITICAL&context=<name>` |
 | `/api/v1/alarm_variables` | GET | Per-chart alert variables; `?chart=<name>` (required) |
 | `/api/v1/variable` | GET | Single variable lookup; `?chart=<name>&variable=<name>` |
@@ -445,9 +445,9 @@ MG="YOUR_MACHINE_GUID"
 agents_query_agent --node "$NODE" --host "$HOST" --machine-guid "$MG" \
   GET "/api/v1/alarms"
 
-# Alarm transition history since a given timestamp
+# Alarm transitions after the entry with this unique_id
 agents_query_agent --node "$NODE" --host "$HOST" --machine-guid "$MG" \
-  GET "/api/v1/alarm_log?after=1700000000"
+  GET "/api/v1/alarm_log?after=1700000123"
 ```
 
 Migration: `/api/v1/alarms` -> `/api/v2/alerts`,
@@ -478,9 +478,10 @@ Migration: `/api/v1/alarms` -> `/api/v2/alerts`,
 - **Permission errors:** historical guidance associates alert reads with `PermissionAlertReadAll` and distinguishes
   `scope:all` from `scope:grafana-plugin`; exact mappings remain unverified. For HTTP 403, inspect the target-space
   role, scope and endpoint restrictions before deciding whether access needs to change.
-- **Silencing rules are Cloud-only.** The agent's internal
-  `SILENCER` structures are not REST-addressable. There is no
-  `/api/v[123]/silencers` on the agent.
+- **Silencing rules are Cloud-only.** The Agent has its own silencers,
+  which are separate from the rules in Cloud. They are controlled with
+  `/api/v1/manage/health` and the management API key; see the
+  health management API in `src/web/api/health/README.md`.
 - **No REST endpoint for "reload alert configs"** on either side.
   The agent reloads on `SIGHUP` or via the dyncfg callback at
   `src/health/health-configuration.c`. For programmatic config changes,
