@@ -4099,9 +4099,10 @@ int test_sqlite(void) {
     (void) sqlite3_close_v2(db_mt);
 
     // summed, not short-circuited, so each failing suite reports
-    int dqs_errors = sql_migration_dqs_unittest();
-    dqs_errors += ctx_dimension_list_dqs_unittest();
-    if (dqs_errors)
+    int schema_errors = sql_migration_dqs_unittest();
+    schema_errors += sql_migration_alert_hash_unittest();
+    schema_errors += ctx_dimension_list_dqs_unittest();
+    if (schema_errors)
         return 1;
 
     return sqlite_lease_unittest();

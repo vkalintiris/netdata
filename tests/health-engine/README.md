@@ -34,7 +34,8 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 - `test_silencers.py` is about what users silence with `/api/v1/manage/health`: the answers, the file that keeps it, and files that
   people wrote or damaged.
 - `test_log.py` is about the log of the alerts of `health.d` in memory and in the tables, with the real metadata thread: rows that arise when a
-  chart or a node goes, a database that refuses writes, retention, and an Agent that is killed.
+  chart or a node goes, a database that refuses writes, retention, and an Agent that is killed. It has the lines in the Agent's log about the alerts of
+  both kinds, the definitions of rules, which are stored before the events, and `-W sqlite-alert-cleanup`.
 - `test_cloud.py` is about Netdata Cloud when something goes wrong or seldom happens: messages of Cloud that are damaged, messages to it that are refused,
   that break off or that are too many, a crash between a message and its mark, odd values in the tables, a node that is archived, and threads.
   `outside/cloud_*.txt` has when each message came, what it was about, and a digest of its bytes; run it with a `--reference` to see what is different.

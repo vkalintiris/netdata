@@ -24,6 +24,7 @@
 mod answers;
 pub mod cloud;
 mod configuration;
+mod definitions;
 mod entry;
 mod interface;
 mod life;

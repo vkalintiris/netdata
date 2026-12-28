@@ -70,7 +70,6 @@ void commit_alert_transitions(void);
 void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context);
 void metadata_schedule_ctx_cleanup_now(nd_uuid_t *host_uuid, const char *context);
 void store_host_info_and_metadata(RRDHOST *host);
-void metadata_execute_store_statement(sqlite3_stmt *stmt);
 size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, Word_t section, nd_uuid_t *uuid));
 
 // UNIT TEST

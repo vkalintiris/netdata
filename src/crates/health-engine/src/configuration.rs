@@ -29,7 +29,7 @@ impl Author {
 }
 
 /// A rule with its identity.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Identified {
     pub definition: Definition,
     pub hash: [u8; 16],

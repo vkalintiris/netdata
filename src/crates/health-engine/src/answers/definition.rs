@@ -2,7 +2,7 @@
 //! `/api/v3/alert_config`, and `configurations` of `/api/v3/alert_transitions`: what a rule says.
 
 use super::{Form, Place, Sink};
-use crate::definition::Options;
+use crate::definition::{Comparison, DataSource, DimensionGroup, Options};
 use crate::json::Json;
 use crate::number;
 
@@ -42,7 +42,7 @@ pub struct Definition {
 pub struct Lookup {
     pub after: i32,
     pub before: i32,
-    /// The three numbers stand for the names below.
+    /// The three numbers stand for names, as in [`crate::definition::Lookup`].
     pub comparison: u8,
     pub dimension_group: u8,
     pub data_source: u8,
@@ -53,15 +53,6 @@ pub struct Lookup {
     pub method: Option<Vec<u8>>,
     pub dimensions: Option<Vec<u8>>,
     pub options: u32,
-}
-
-// By the numbers that the database has. The first one also stands for a number that is unknown.
-const COMPARISONS: [&str; 6] = ["=", "!=", ">", "<", ">=", "<="];
-const DIMENSION_GROUPS: [&str; 5] = ["sum", "min", "max", "average", "min2max"];
-const DATA_SOURCES: [&str; 3] = ["samples", "percentages", "anomalies"];
-
-fn name_of(names: &[&'static str], number: u8) -> &'static str {
-    names.get(usize::from(number)).unwrap_or(&names[0])
 }
 
 /// Writes the members of the answer of `/api/v3/alert_config`. `recipient` is for the rules that name none.
@@ -142,7 +133,7 @@ impl Lookup {
         json.time("before", self.before.into(), form.is_rfc3339);
         json.text(
             "time_group_condition",
-            name_of(&COMPARISONS, self.comparison),
+            Comparison::of_number(self.comparison).name(),
         );
         json.number("time_group_value", self.operand);
         // who reads the rule again takes the two members above only if this one is not there
@@ -151,9 +142,12 @@ impl Lookup {
         }
         json.text(
             "dims_group",
-            name_of(&DIMENSION_GROUPS, self.dimension_group),
+            DimensionGroup::of_number(self.dimension_group).name(),
         );
-        json.text("data_source", name_of(&DATA_SOURCES, self.data_source));
+        json.text(
+            "data_source",
+            DataSource::of_number(self.data_source).name(),
+        );
         json.text_or_null("method", self.method.as_ref());
         json.text_or_null("dimensions", self.dimensions.as_ref());
         json.texts("options", Options(self.options.into()).names());

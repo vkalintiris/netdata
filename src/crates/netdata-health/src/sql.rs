@@ -105,7 +105,7 @@ impl Statement {
     }
 }
 
-/// A statement that runs for each of several events in a row, and is prepared for the first one.
+/// A statement that runs several times in a row, and is prepared for the first one.
 pub(crate) struct Prepared {
     statement: &'static Statement,
     place: cell::Cell<*mut c_void>,
@@ -189,6 +189,15 @@ impl<'a> Value<'a> {
             CellKind::Text
         };
         Self::new(kind, 0, 0.0, text)
+    }
+
+    /// Also an empty text is one.
+    pub(crate) fn empty_or_text(text: &'a [u8]) -> Self {
+        Self::new(CellKind::Text, 0, 0.0, text)
+    }
+
+    pub(crate) fn null() -> Self {
+        Self::new(CellKind::Null, 0, 0.0, &[])
     }
 
     pub(crate) fn uuid(uuid: &'a [u8; 16]) -> Self {

@@ -9,10 +9,10 @@
 //! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
 //! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes,
 //!   but that of the charts. The lock of the configuration is held while C visits what is in it, and not during another call.
-//!   One thread at a time saves events: it holds a lock during `nd_health_sql` and `nd_health_is_in_cloud`. Who tells Cloud of
-//!   a node, or changes many alerts of `alerts.d` in the tables, holds a lock during most functions that are about Cloud or the
-//!   database, and the second one also during `nd_health_pin`. So nobody waits for that lock with one that `nd_health_pin`
-//!   takes.
+//!   One thread at a time saves events and definitions: it holds a lock during `nd_health_sql` and `nd_health_is_in_cloud`.
+//!   Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock during most functions that are
+//!   about Cloud or the database, and the second one also during `nd_health_pin`. So nobody waits for that lock with one that
+//!   `nd_health_pin` takes.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
 //!   any lock: these functions call nobody and wait for nobody.
 //! - Rust has the log, and the scripts of the messages.
@@ -156,7 +156,8 @@ pub struct Settings {
     pub log_entries: u32,
 }
 
-/// A rule of a file or of the dashboard. A text that is not given is empty.
+/// A rule of a file or of the dashboard, for the trace of a test. A text that is not given is empty.
+#[cfg(feature = "agent-tests")]
 #[repr(C)]
 pub struct Definition {
     /// Its identity in the database and in Cloud.
@@ -892,9 +893,6 @@ pub struct List {
 unsafe extern "C" {
     pub fn nd_health_log(journal: Journal, severity: Severity, text: Bytes);
 
-    /// Stores a rule in the database, under its hash.
-    pub fn nd_health_store(definition: *const Definition);
-
     /// Adds an alert to the configuration page. If somebody has changed it there, this calls `netdata_health_configure` with
     /// the change.
     pub fn nd_health_list(name: Bytes, source: Bytes, author: Author, is_on: bool);
@@ -924,10 +922,7 @@ unsafe extern "C" {
 
     /// Writes a rule to the trace of a test: the text that its hash is computed from, or `why` it is not used. `line` is 0 for
     /// one of the dashboard.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
+    #[cfg(feature = "agent-tests")]
     pub fn nd_health_trace_definition(
         definition: *const Definition,
         line: usize,
@@ -1604,7 +1599,8 @@ pub unsafe extern "C" fn netdata_health_settings_of(engine: *const Engine) -> *c
     settings::of(engine.is_some_and(|engine| engine.host.life.has_settings()))
 }
 
-/// Saves the events of all hosts that come from outside a pass, or drops them. Returns how many there were.
+/// Saves the definitions that the database does not have yet, and then the events of all hosts that come from outside a pass. Or
+/// drops them, when the Agent ends. Returns how many events there were.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_save_waiting(is_dropped: bool) -> usize {
     log::save_waiting(is_dropped)

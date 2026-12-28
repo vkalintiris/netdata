@@ -126,101 +126,70 @@ impl TimeGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Comparison {
-    Equal,
-    NotEqual,
-    Greater,
-    GreaterOrEqual,
-    Less,
-    LessOrEqual,
-}
-
-impl Comparison {
-    pub(super) fn parse(name: &[u8]) -> Option<Self> {
-        Some(match name {
-            b"=" => Self::Equal,
-            b"!=" => Self::NotEqual,
-            b">" => Self::Greater,
-            b">=" => Self::GreaterOrEqual,
-            b"<" => Self::Less,
-            b"<=" => Self::LessOrEqual,
-            _ => return None,
-        })
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Equal => "=",
-            Self::NotEqual => "!=",
-            Self::Greater => ">",
-            Self::GreaterOrEqual => ">=",
-            Self::Less => "<",
-            Self::LessOrEqual => "<=",
+/// Declares a setting of `lookup` with the names of its values. The database has the place of a value in this list as a number, so
+/// a new one goes to the end.
+macro_rules! numbered {
+    ($(#[$about:meta])* $type:ident { $($(#[$what:meta])* $value:ident = $name:literal,)* }) => {
+        $(#[$about])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $type {
+            $($(#[$what])* $value,)*
         }
-    }
-}
 
-/// How the numbers of the dimensions become one, as the identity of a rule says it. With several of these words the query
-/// takes another one: it has to use [`Lookup::options`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DimensionGroup {
-    Sum,
-    Min,
-    Max,
-    Average,
-    /// The largest without the smallest.
-    Range,
-}
+        impl $type {
+            const ALL: &[Self] = &[$(Self::$value,)*];
 
-impl DimensionGroup {
-    pub(super) fn parse(name: &[u8]) -> Option<Self> {
-        Some(match name {
-            b"sum" => Self::Sum,
-            b"min" => Self::Min,
-            b"max" => Self::Max,
-            b"average" => Self::Average,
-            b"min2max" => Self::Range,
-            _ => return None,
-        })
-    }
+            pub(super) fn parse(name: &[u8]) -> Option<Self> {
+                let mut all = Self::ALL.iter().copied();
+                all.find(|value| value.name().as_bytes() == name)
+            }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Sum => "sum",
-            Self::Min => "min",
-            Self::Max => "max",
-            Self::Average => "average",
-            Self::Range => "min2max",
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$value => $name,)*
+                }
+            }
+
+            pub fn number(self) -> i32 {
+                self as i32
+            }
+
+            /// The first value also stands for a number that is unknown.
+            pub(crate) fn of_number(number: u8) -> Self {
+                let value = Self::ALL.get(usize::from(number));
+                *value.unwrap_or(&Self::ALL[0])
+            }
         }
-    }
+    };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DataSource {
-    Samples,
-    Percentages,
-    Anomalies,
-}
+numbered!(Comparison {
+    Equal = "=",
+    NotEqual = "!=",
+    Greater = ">",
+    Less = "<",
+    GreaterOrEqual = ">=",
+    LessOrEqual = "<=",
+});
 
-impl DataSource {
-    pub(super) fn parse(name: &[u8]) -> Option<Self> {
-        Some(match name {
-            b"samples" => Self::Samples,
-            b"percentages" => Self::Percentages,
-            b"anomalies" => Self::Anomalies,
-            _ => return None,
-        })
+numbered!(
+    /// How the numbers of the dimensions become one, as the identity of a rule says it. With several of these words the query
+    /// takes another one: it has to use [`Lookup::options`].
+    DimensionGroup {
+        Sum = "sum",
+        Min = "min",
+        Max = "max",
+        Average = "average",
+        /// The largest without the smallest.
+        Range = "min2max",
     }
+);
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Samples => "samples",
-            Self::Percentages => "percentages",
-            Self::Anomalies => "anomalies",
-        }
-    }
-}
+numbered!(DataSource {
+    Samples = "samples",
+    Percentages = "percentages",
+    Anomalies = "anomalies",
+});
 
 /// Options of the query, with the bits of `RRDR_OPTIONS` in C.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -324,7 +293,7 @@ impl Options {
     }
 
     /// Without those that [`DimensionGroup`] and [`DataSource`] stand for.
-    pub(super) fn without_overlapping(self) -> Self {
+    pub fn without_overlapping(self) -> Self {
         Self(self.0 & !Self::OVERLAPPING)
     }
 }

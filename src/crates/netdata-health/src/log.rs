@@ -12,6 +12,7 @@ use netdata_health_engine::log::{
 use uuid::Uuid;
 
 use crate::cloud;
+use crate::definitions;
 use crate::entry::{self, Pinned, is_running, lock};
 use crate::interface as c;
 use crate::sql::{Often, Row, Statement, Value};
@@ -185,7 +186,8 @@ struct Waiting {
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
 /// Two threads can save an entry at once: METASYNC, and the health thread when it has decided its message. Without this, both
-/// could insert it. There is one connection, which runs one statement at a time, so this costs nothing.
+/// could insert it, or one an event while the other still has its definition. There is one connection, which runs one statement
+/// at a time, so this costs nothing.
 static SAVING: Mutex<()> = Mutex::new(());
 
 pub(crate) fn problem(host_name: &[u8], what: &str) {
@@ -259,6 +261,8 @@ impl NodeLog {
     /// Reads the log of the time before the start. The alerts of then are gone: those that the database does not have as removed
     /// get such an event first. Returns the entries whose alert is gone and whose message is not decided.
     pub(crate) fn load(&self, node: Pinned<'_>, name: &[u8], retention: u32) -> Vec<Arc<Entry>> {
+        // only an event with its definition is read
+        save_definitions();
         self.end_alerts(node, name);
         let (mut entries, mut errors) = (Vec::new(), 0_usize);
         LOAD.run_while(&[Value::uuid(&self.node)], |row| {
@@ -469,7 +473,8 @@ impl NodeLog {
     }
 
     fn try_save(&self, node: Option<Pinned<'_>>, entry: &Entry) -> bool {
-        let _one = lock(&SAVING);
+        let saving = lock(&SAVING);
+        definitions::save(&saving);
         let (event, state) = (&entry.event, entry.now());
         if state.flags & flags::SAVED != 0 {
             return UPDATE.run_only(&[
@@ -650,8 +655,17 @@ fn loaded(row: &Row<'_>) -> Result<Entry, &'static str> {
     Ok(Entry::new(event, state))
 }
 
-/// Saves the events from outside a pass, or drops them. Returns how many there were.
+/// Saves the definitions that the database does not have yet.
+pub(crate) fn save_definitions() {
+    definitions::save(&lock(&SAVING));
+}
+
+/// Saves the definitions and the events from outside a pass, or drops them. Returns how many events there were.
 pub(crate) fn save_waiting(is_dropped: bool) -> usize {
+    if !is_dropped {
+        // there may be no event
+        save_definitions();
+    }
     let waiting = std::mem::take(&mut *lock(&WAITING));
     for Waiting { log, added } in &waiting {
         if !is_dropped {

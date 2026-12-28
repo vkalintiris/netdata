@@ -168,6 +168,36 @@ def configuration(root):
     return [steps, after], rules
 
 
+def definitions(root):
+    """Each kind of setting in the table of the definitions, for a rule of a file and for one of the configuration page."""
+    lookups = ["countif(=5) -10s", "countif(!=5) -10s", "countif(>5) -10s", "countif(<-5.5) -10s", "countif(>=5) -10s", "countif(<=0) -10s", "countif(==gap) -10s", "countif -10s", "countif(>nan) -10s",
+               "average -10s at -5s min of value", "average -10s max unaligned", "average -10s average absolute null2zero", "sum -1m min2max match-ids", "trimmed-mean5 -10s percentage of !x*,*",
+               "percentile95 -10s anomaly-bit", "min -10s sum percentage anomaly-bit match-names", "ema -10s"]
+    delays = ["up 5s", "down 1m", "max 1h", "multiplier 1.25", "up 1s down 2s multiplier 1.35 max 3s", "up 5s multiplier 0.04 max 7s", "multiplier 123456789"]
+    repeats = ["off", "warning 5s", "critical 1h", "warning 1m critical 1d"]
+    rules = [alert(f"{what}{number}", first, "every: 7s", "warn: $this > 5", *more) for what, all in (
+        ("lookup", [(f"lookup: {lookup}",) for lookup in lookups]), ("delay", [("calc: 1", f"delay: {delay}") for delay in delays]), ("repeat", [("calc: 1", f"repeat: {repeat}") for repeat in repeats]))
+             for number, (first, *more) in enumerate(all)]
+    rules += [alert("everything", "lookup: max -1m at -1m min2max of a,b", "every: 1m", "calc: $this * 2", "warn: $this > 1", "crit: $this > 2", "units: °C", "class: C", "type: T", "component: O",
+                    "summary: S é", "info: I\udcff", "host labels: a=b", "chart labels: c=d e=!f", "exec: other", "options: no-clear-notification", "green: 1", "red: 2", on="test.context", kind="template"),
+              alert("least", "calc: 1", "every: 1s").replace("   to: sysadmin\n", "").replace("to: sysadmin", "")]
+    # the page can leave out what a file cannot
+    empty = form("empty", action={"options": [], "execute": "", "recipient": "", "delay": {"up": 0, "down": 0, "max": 0, "multiplier": 0}, "repeat": {"enabled": True, "warning": 0, "critical": 2147483647}})
+    odd = form("odd", action={**empty["rules"][0]["config"]["action"], "delay": {"up": -5, "down": 7, "max": -1, "multiplier": -0.04}})
+    full = form("full")
+    full["rules"][0]["config"]["value"]["database_lookup"].update(after=-2147483648, before=-1, time_group="countif", time_group_condition="<=", time_group_value=1e300, dims_group="average",
+                                                                 data_source="anomalies", options=["unaligned", "min", "percentage", "null2zero"], dimensions="x y")
+    text = outside.json.dumps
+    steps = [chart(), *KNOWN, values(3, a=100), config("add", "empty", text(empty)), config("add", "odd", text(odd)), config("add", "full", text(full)), values(3, a=100), DEFINITIONS, values(3, a=100)]
+    return [steps, [chart(), values(1, a=1), by_hash]], rules
+
+
+def by_hash(root):
+    with sqlite3.connect(f"file:{root / 'state.db'}?mode=ro", uri=True) as db:
+        hashes = [str(uuid.UUID(bytes=one)) for one, in db.execute("SELECT hash_id FROM alert_hash ORDER BY hash_id")]
+    return [get("/api/v3/alert_config", f"config={one}") for one in hashes]
+
+
 def cloud(root):
     """The bytes for Netdata Cloud: what is told at once, what waited, a snapshot, definitions, names that are not UTF-8."""
     rules = [alert("one", "calc: $value", *LEVELS, "units: %", "class: Errors", "type: System", "component: Disk", "info: I of ${label:device}", "summary: S"),
@@ -228,7 +258,7 @@ def check_all(config, name, play, short=lambda lines: lines):
         check(stored.read_text(errors="surrogateescape").splitlines(keepends=True), short(got), stored)
 
 
-@pytest.mark.parametrize("case", [messages, answers, history, configuration, cloud, pytest.param(machine, marks=pytest.mark.reference)], ids=lambda case: case.__name__)
+@pytest.mark.parametrize("case", [messages, answers, history, configuration, definitions, cloud, pytest.param(machine, marks=pytest.mark.reference)], ids=lambda case: case.__name__)
 def test_outside(pytestconfig, tmp_path, case):
     agent, reference = (pytestconfig.getoption(name) for name in ("--agent", "--reference"))
     if not agent or (case is machine and not reference):

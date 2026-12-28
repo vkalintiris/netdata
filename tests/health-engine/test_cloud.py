@@ -18,7 +18,7 @@ import random_engine
 import scenario
 from cloud import Cloud, decode
 from test_behaviors import START, alert
-from test_log import ONE, PART, SAVE, STEPS, TWO, connect, disconnect, pause, refuse, stream_conf
+from test_log import ONE, PART, SAVE, STEPS, TWO, connect, disconnect, pause, refuse, stream_conf, without_time_of_definitions
 from test_outside import KNOWN, LEVELS, chart, check_all, form, config, left, values
 from test_reference_readers import agents, cloud as requests, one_after_another  # noqa: F401  agents is a fixture
 
@@ -660,7 +660,7 @@ def play_case(program, root, engine, case, kinds=KINDS):
     found = left(program, root, engine, runs, rules, kinds, seen=seen if expect else None)
     if expect:
         expect()
-    return found
+    return without_time_of_definitions(found) if any(steps[0] is STEPS for steps in runs) else found
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)

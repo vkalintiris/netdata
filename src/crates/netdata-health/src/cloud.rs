@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::entry::{self, Host, Pinned, Search, clock, lock};
 use crate::interface::{self as c, Bytes, Delivery, Job, Outgoing};
+use crate::log;
 use crate::round::{self, busy};
 use crate::sql::{Statement, Value};
 
@@ -645,6 +646,8 @@ fn provide(hash: &str) {
     let (Some(agent), Some(id)) = (Known::of_agent(), read_id(hash.as_bytes())) else {
         return;
     };
+    // it may be of an edit a moment ago
+    log::save_definitions();
     let config = messages::definition(&id);
     if config.is_none() {
         let parts = [

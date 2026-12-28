@@ -654,6 +654,48 @@ def make_old(root):
     return []
 
 
+SECOND = "health_log_00000000_0000_4000_8000_000000000002"
+
+
+def make_old_tables(root):
+    """As `make_old`, with a second node and with tables that are not of a node."""
+    make_old(root)
+    with sqlite3.connect(root / "cache/netdata-meta.db") as db:
+        first, = db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'health_log_%'").fetchone()
+        node = uuid.UUID(SECOND[11:].replace("_", "-")).bytes
+        db.execute(f"CREATE TABLE {SECOND} AS SELECT * FROM {first} WHERE unique_id % 2")
+        db.execute(f"UPDATE {SECOND} SET recipient = 'of the second', alarm_id = alarm_id + 7")
+        db.execute(f"CREATE TABLE health_log_short AS SELECT * FROM {first}")
+        db.execute(f"CREATE TABLE health_log_no_guid_{'x' * 40} AS SELECT * FROM {first}")
+        db.execute("INSERT INTO host (host_id, hostname, registry_hostname, update_every, os, timezone, tags) VALUES (?, 'second', 'parent', 1, 'linux', 'UTC', '')", (node,))
+        db.execute("INSERT INTO chart (chart_id, host_id, type, id) VALUES (x'a1', ?, 'test', 'a')", (node,))
+    db.close()
+    return []
+
+
+def test_old_tables(pytestconfig, tmp_path):
+    """The logs of two nodes in tables of their own, as in the oldest database, come into the shared ones. A table whose name has no GUID stays."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+
+    def play(program, name, engine):
+        root = tmp_path / name
+        root.mkdir()
+        left(program, root, engine, [[chart(), values(4, a=100), values(4, a=3)], [make_old_tables, chart(), values(1, a=3)]], [ONE], "", None, {"file": 1})
+        with sqlite3.connect(root / "cache/netdata-meta.db") as db:
+            tables = [name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'health_log%' ORDER BY name")]
+            assert SECOND not in tables and len(tables) == 4, tables
+            rows = db.execute("SELECT hex(host_id) LIKE '%02', h.alarm_id, name, chart, chart_context, h.recipient, h.exec, units, hex(config_hash_id), d.unique_id, d.alarm_id, alarm_event_id, "
+                              "updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, delay, "
+                              "new_value, old_value, last_repeat, length(transition_id), global_id > 0, transition_id = last_transition_id "
+                              "FROM health_log h, health_log_detail d USING (health_log_id) ORDER BY 1, d.rowid").fetchall()
+        db.close()
+        assert {row[0] for row in rows} == {0, 1} and all(sum(row[-1] for row in rows if row[0] == node) == 1 for node in (0, 1))
+        return [f"{line}\n" for line in (*tables, *rows)]
+
+    check_all(pytestconfig, "old_tables", play)
+
+
 RULES_NEEDED = forms, kinds, copies, odd_rows_of_rules, same_time, same_id, pages, facets, definitions, tools, who_asks, broken
 CASES = [pytest.param(case, marks=pytest.mark.rules) if case in RULES_NEEDED else case for case in (
     forms, kinds, gaps, odd_rows, odd_ids, timezones, copies, odd_rows_of_rules, same_time, same_id, pages, facets, node_goes, definitions, names, tools, who_asks, broken,

@@ -5,6 +5,7 @@ use std::sync::{LazyLock, Mutex};
 
 use netdata_health_engine::configuration::{Author, Configuration, Defaults, Identified};
 use netdata_health_engine::definition::{self, Definition, Item, Need, Program};
+#[cfg(feature = "agent-tests")]
 use netdata_health_engine::expression::Expression;
 use netdata_health_engine::files::{self, Found};
 use netdata_health_engine::pattern::Pattern;
@@ -12,7 +13,7 @@ use netdata_health_engine::rule::Repeat;
 
 use crate::entry::{lock, log, set_rules, set_rules_of};
 use crate::interface::{self as c, Bytes, Command};
-use crate::{cloud, round, settings};
+use crate::{cloud, definitions, round, settings};
 
 #[derive(Default)]
 struct State {
@@ -189,15 +190,13 @@ fn check(rule: &Definition, number: usize, place: &[u8]) -> Result<(), &'static 
     })
 }
 
-/// The identity of a valid rule. The database gets the rule as it was written, without what it leaves out.
+/// The identity of a valid rule. The database gets the rule as it was written, without what it leaves out: with the next event, or
+/// from METASYNC.
 fn identify(rule: Definition, author: Author, place: Vec<u8>) -> Identified {
     let rule = Identified::new(rule, author, place);
     #[cfg(feature = "agent-tests")]
     trace(&rule, "");
-    // SAFETY: the texts are valid for the call.
-    c::Definition::with(&rule, |definition| unsafe {
-        c::nd_health_store(definition)
-    });
+    definitions::add(rule.clone());
     rule
 }
 
@@ -405,6 +404,7 @@ pub(crate) fn each_rule(mut visit: impl FnMut(&c::Definition)) {
     }
 }
 
+#[cfg(feature = "agent-tests")]
 impl c::Definition {
     pub(crate) fn with<T>(from: &Identified, call: impl FnOnce(&Self) -> T) -> T {
         let Definition {

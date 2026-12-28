@@ -30,8 +30,7 @@ bool health_trace_wait(time_t next_run);
 // Does each second of the scenario take a second now? Else nothing waits for the time, and scripts end before the next second.
 bool health_trace_is_real(void);
 
-// Does the metadata thread run, and does it save only when the scenario says so?
-bool health_trace_has_metasync(void);
+// Does the metadata thread save only when the scenario says so?
 bool health_trace_decides_scans(void);
 // in sqlite_metadata.c
 void metadata_scan_for_scenario(void);

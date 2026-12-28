@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sqlite_db_migration.h"
+#include "sqlite_metadata.h"
 
 static int return_int_cb(void *data, int argc, char **argv, char **column)
 {
@@ -680,5 +681,43 @@ int sql_migration_dqs_unittest(void)
 
     sqlite3_close_v2(database);
     fprintf(stderr, "MIGRATION DQS TEST: %s\n", errors ? "FAILED" : "passed");
+    return errors ? 1 : 0;
+}
+
+// The alert_hash of the release before the condition of an alert was stored as it was written. Kept as it was there, so that the test
+// still describes what Agents are upgraded from once sqlite_metadata.c moves on.
+#define SQL_CREATE_ALERT_HASH_V18                                                                                      \
+    "CREATE TABLE alert_hash(hash_id blob PRIMARY KEY, date_updated int, alarm text, template text, "                  \
+    "on_key text, class text, component text, type text, os text, hosts text, lookup text, "                           \
+    "every text, units text, calc text, families text, plugin text, module text, charts text, green text, "            \
+    "red text, warn text, crit text, exec text, to_key text, info text, delay text, options text, "                    \
+    "repeat text, host_labels text, p_db_lookup_dimensions text, p_db_lookup_method text, p_db_lookup_options int, "   \
+    "p_db_lookup_after int, p_db_lookup_before int, p_update_every int, source text, chart_labels text, "              \
+    "summary text, time_group_condition INT, time_group_value DOUBLE, dims_group INT, data_source INT)"
+
+// The definitions of alerts are stored in the columns that came later.
+int sql_migration_alert_hash_unittest(void)
+{
+    sqlite3 *database = sqlite_unittest_open_without_dqs(
+        "MIGRATION ALERT_HASH TEST", SQL_CREATE_ALERT_HASH_V18 "; PRAGMA user_version = 18");
+    if (!database)
+        return 1;
+
+    int errors = 0;
+    int version = perform_database_migration(database, DB_METADATA_VERSION);
+    if (version != DB_METADATA_VERSION) {
+        fprintf(stderr, "MIGRATION ALERT_HASH TEST: it ended at version %d\n", version);
+        errors++;
+    }
+
+    static const char *columns[] = { "time_group_options", "kind" };
+    for (size_t i = 0; i < _countof(columns); i++)
+        if (!column_exists_in_table(database, "alert_hash", columns[i])) {
+            fprintf(stderr, "MIGRATION ALERT_HASH TEST: there is no column %s\n", columns[i]);
+            errors++;
+        }
+
+    sqlite3_close_v2(database);
+    fprintf(stderr, "MIGRATION ALERT_HASH TEST: %s\n", errors ? "FAILED" : "passed");
     return errors ? 1 : 0;
 }

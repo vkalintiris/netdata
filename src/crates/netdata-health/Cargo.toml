@@ -17,6 +17,7 @@ agent-tests = ["netdata-health-engine/fixtures"]
 promql = []
 
 [dependencies]
+indexmap = { workspace = true }
 netdata-health-engine = { workspace = true }
 prost = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

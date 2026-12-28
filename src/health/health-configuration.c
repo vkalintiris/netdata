@@ -8,7 +8,6 @@
 #include "health_internals.h"
 #include "health-trace.h"
 #include "health-configuration.h"
-#include "database/sqlite/sqlite_health.h"
 
 #define DYNCFG_ALERTS "health:alert:prototype"
 #define DYNCFG_PATH "/health/alerts/prototypes"
@@ -36,13 +35,6 @@ void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t s
 void health_configuration_load(void) {
     netdata_health_load(health_bytes_of(health_user_config_dir()),
                         health_bytes_of(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL));
-}
-
-// ----------------------------------------------------------------------------
-// rules
-
-void nd_health_store(const netdata_health_definition_t *definition) {
-    sql_alert_store_config(definition);
 }
 
 // ----------------------------------------------------------------------------

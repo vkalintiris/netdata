@@ -8,11 +8,14 @@ too, so that `--update` cannot store a mistake.
 
 import collections
 import itertools
+import json
 import random
 import re
 import sqlite3
+import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +24,7 @@ import random_engine
 import scenario
 from cloud import Cloud
 from test_behaviors import START, alert
-from test_outside import KNOWN, LEVELS, chart, check_all, left, values
+from test_outside import KNOWN, LEVELS, chart, check_all, config, form, left, values
 from test_reference_readers import agents, one_after_another  # noqa: F401
 
 DAY = 86400
@@ -305,10 +308,16 @@ def goes_when_told(root):
 
 
 def ids_from_tables(root):
-    """The definitions of the first run were not written, so its log is not read at the next start: an alert gets its number from the tables, and a new alert
-    one that no other has."""
-    first = [STEPS, chart(), chart("test.b"), values(PART, a=100, b=10)]
-    second = [STEPS, chart("test.c"), chart(), chart("test.b"), values(PART, a=1000, b=10, c=100), SAVE, values(PART, a=1000, b=10, c=100), LOG]
+    """The log of the first run has definitions that are not there, so it is not read at the next start: an alert gets its number from the tables, and a new
+    alert one that no other has."""
+    def lose_definitions(root):
+        with sqlite3.connect(root / "state.db") as db:
+            db.execute("UPDATE health_log SET config_hash_id = zeroblob(16)")
+        db.close()
+        return []
+
+    first = [STEPS, chart(), chart("test.b"), values(PART, a=100, b=10), SAVE]
+    second = [lose_definitions, STEPS, chart("test.c"), chart(), chart("test.b"), values(PART, a=1000, b=10, c=100), SAVE, values(PART, a=1000, b=10, c=100), LOG]
 
     def expect(seen):
         assert len({one["alarm_id"] for one in seen.alerts}) == len(seen.alerts) == 3 + (seen.start > START), "two alerts have one number"
@@ -441,6 +450,15 @@ def before_messages(root):
     return [steps], [ONE, TWO], expect
 
 
+def without_time_of_definitions(lines):
+    """A known difference: the health thread stores the definitions that wait before it stores an event. In C they waited for the metadata thread. So the
+    table has them with other times and in another order."""
+    found = []
+    for is_definition, some in itertools.groupby(lines, lambda line: line.startswith("alert_hash {")):
+        found += sorted(re.sub(r'"date_updated": \d+, ', "", line) for line in some) if is_definition else some
+    return found
+
+
 CASES = [before_messages, chart_goes, node_goes, archived_while_refused, health_waits, snapshot, told_to_cloud, snapshot_after_disconnect, end_of_agent, late, goes_when_told, ids_from_tables, retention, absent, sent_long_ago, in_use, refused("writes"), refused("growth")]
 
 
@@ -453,13 +471,90 @@ def test_log(pytestconfig, tmp_path, case):
         root = tmp_path / name
         root.mkdir()
         runs, rules, expect, *conf = case(root)
-        found = left(program, root, engine, runs, rules, KINDS, *conf)
+        found = without_time_of_definitions(left(program, root, engine, runs, rules, KINDS, *conf))
         seen = Seen(root, len(runs))
         assert_whole(seen.rows, seen.alerts)
         expect(seen)
         return found
 
     check_all(pytestconfig, f"log_{case.__name__}", play)
+
+
+# Notes each event that is stored before its definition: the history does not show it, and the next start does not read it.
+WATCH = {"do": "database", "sql": """
+    CREATE TABLE early (name);
+    CREATE TRIGGER early AFTER INSERT ON health_log WHEN NOT EXISTS (SELECT 1 FROM alert_hash WHERE hash_id = NEW.config_hash_id) BEGIN INSERT INTO early VALUES (NEW.name); END;
+    CREATE TRIGGER early_change AFTER UPDATE ON health_log WHEN NOT EXISTS (SELECT 1 FROM alert_hash WHERE hash_id = NEW.config_hash_id) BEGIN INSERT INTO early VALUES (NEW.name); END;"""}
+
+
+def query(root, sql):
+    with sqlite3.connect(f"file:{root / 'state.db'}?mode=ro", uri=True) as db:
+        return db.execute(sql).fetchall()
+
+
+def edit(action, name, info):
+    return config(action, name, json.dumps(form(name, info=info)))
+
+
+def test_definition_first(pytestconfig, tmp_path):
+    """An event is never stored before its definition, whoever is the first to store something: at a start, after a change on the configuration page and
+    after a reload. What waits when the Agent ends, or the database lost, is stored at the next start, before the log is read."""
+    agent = pytestconfig.getoption("--agent")
+    if not agent:
+        pytest.skip("no --agent given")
+    write = {"do": "file", "name": "b.conf", "text": alert("three", "calc: $value", *LEVELS)}
+    first = [STEPS, WATCH, chart(), values(PART, a=10), SAVE, values(PART, a=100), edit("add", "new", "1"), values(40, a=10), SAVE, values(PART, a=100), edit("update", "new", "2"), SAVE, values(PART, a=10),
+             write, {"do": "reload"}, values(30, a=100), SAVE, values(PART, a=1000), edit("update", "new", "3"), edit("add", "last", "4")]
+    left(agent, tmp_path, "rust", [first], [ONE, TWO], KINDS)
+    names = "SELECT coalesce(alarm, template), info FROM alert_hash ORDER BY rowid"
+    # the reload stores all once more
+    assert query(tmp_path, "SELECT * FROM early") == [] and query(tmp_path, names) == [("new", "1"), ("one", None), ("two", None), ("three", None), ("new", "2")]
+    before = query(tmp_path, "SELECT name, alarm_id FROM health_log")
+    assert {name for name, _ in before} == {"one", "two", "three", "new"}
+
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("DELETE FROM alert_hash WHERE alarm = 'one' OR template = 'three'")
+    db.close()
+    second = {"do": "start", "metasync": "steps", "at": START + 100_000, "restart": True}
+    trace = outside.play(agent, tmp_path, [second, chart(), values(PART, a=100)], {"a.conf": ONE + TWO, "b.conf": write["text"]})
+    assert {r["name"] for r in scenario.records(trace, "loaded")} == {"one", "two", "three", "new"}
+    assert query(tmp_path, "SELECT * FROM early") == [] and {("new", "3"), ("last", "4")} < set(query(tmp_path, names))
+    assert set(before) < set(query(tmp_path, "SELECT name, alarm_id FROM health_log"))
+
+
+def test_definition_first_in_a_pass(pytestconfig, tmp_path):
+    """The same without a metadata thread, for an alert that somebody adds while a message is sent: the health thread stores its first events."""
+    agent = pytestconfig.getoption("--agent")
+    if not agent:
+        pytest.skip("no --agent given")
+    steps = [{"do": "start"}, WATCH, chart(), when_told("one", edit("add", "new", "1")), values(60, a=100), values(PART, a=10)]
+    left(agent, tmp_path, "rust", [steps], [ONE], KINDS)
+    assert query(tmp_path, "SELECT * FROM early") == []
+    assert {name for name, in query(tmp_path, "SELECT name FROM health_log")} == {"one", "new"}
+
+
+def test_definition_refused(pytestconfig, tmp_path):
+    """The database refuses a definition. It gets it with the next one that is new, then a minute later, again and again. The others are stored, and events do
+    not wait."""
+    agent = pytestconfig.getoption("--agent")
+    if not agent:
+        pytest.skip("no --agent given")
+
+    def note(name):
+        return {"do": "database", "sql": f"CREATE TABLE {name} AS SELECT template AS name FROM alert_hash WHERE info IS NOT NULL ORDER BY rowid; CREATE TABLE events_{name} AS SELECT name FROM health_log"}
+
+    def some(times):
+        return [step for n in range(times) for step in (values(5, a=(10, 100)[n % 2]), SAVE)]
+
+    refuse_bad = "CREATE TRIGGER no BEFORE INSERT ON alert_hash WHEN NEW.template = 'bad' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    steps = [STEPS, {"do": "database", "sql": refuse_bad}, chart(), *some(4), edit("add", "bad", "1"), edit("add", "good", "2"), *some(4), note("soon"), edit("add", "next", "3"), SAVE, note("new"), *some(12), note("later"), *some(24), note("last"),
+             {"do": "database", "sql": "DROP TRIGGER no"}, *some(13), note("after"), *some(30)]
+    left(agent, tmp_path, "rust", [steps], [ONE, TWO], KINDS)
+    assert [query(tmp_path, f"SELECT name FROM {when}") for when in ("soon", "new", "later", "last", "after")] == [[], [("good",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",), ("bad",)]]
+    assert ("bad",) in query(tmp_path, "SELECT name FROM events_soon")
+    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "INTO alert_hash" in line and "Failed" in line]
+    times = [int(line[line.index("T22:") + 4:][:2]) * 60 + int(line[line.index("T22:") + 7:][:2]) for line in lines]
+    assert len(times) in (4, 5) and all(60 <= later - sooner <= 75 for sooner, later in itertools.pairwise(times[1:])), times
 
 
 def test_refused_before_the_archive(pytestconfig, tmp_path):
@@ -478,15 +573,110 @@ def test_health_log(pytestconfig, tmp_path):
 
     def play(program, name, engine):
         root = tmp_path / name
-        texts = "class: Latency", "type: System", "component: Disk", "summary: S of $chart", "info: I of $chart", "to: people", "delay: down 5s"
-        rules = {"a.conf": alert("full", "calc: $value", *LEVELS, *texts) + "\n" + alert("bare", "calc: $value", *LEVELS, "to:", "exec: other")}
-        steps = [chart(), *(values(12, a=n) for n in (10, 100, 1000, 100, 1000, 10)), values(12), values(90, a=1000), {"do": "obsolete", "chart": "test.a"}, values(12)]
+        texts = "class: Latency", "type: System", "component: Disk", "summary: S of $chart", "info: I of $chart", "to: people", "delay: down 5s", "repeat: warning 5s critical 7s"
+        rules = {"a.conf": alert("full", "calc: $value", *LEVELS, *texts) + "\n" + alert("bare", "calc: $value", *LEVELS, "to:", "exec: other") + "\n" +
+                 alert("gaps", "calc: $value", "every: 1s", "warn: ($this > 50) ? (nan) : ($this > 5)", "units: MiB/s", 'info: 100% "é"') + "\n" +
+                 alert("never", "calc: $value", "every: 1s", "warn: nan")}
+        steps = [chart(name="test.pretty"), *(values(12, a=n) for n in (10, 100, 1000, 100, 1000, 10, 1000, 100)), values(12), values(90, a=1000), {"do": "obsolete", "chart": "test.a"}, values(12)]
         outside.play(program, root, [{"do": "start"}, *steps], rules, engine=engine)
         lines = list(outside.health_log(root))
-        assert {re.search(r"alert_status=(\w+)", line)[1] for line in lines} >= {"REMOVED", "UNINITIALIZED", "CLEAR", "WARNING", "CRITICAL"}
+        assert {re.search(r"alert_status=(\w+)", line)[1] for line in lines} >= {"REMOVED", "UNDEFINED", "UNINITIALIZED", "CLEAR", "WARNING", "CRITICAL"}
         return lines
 
     check_all(pytestconfig, "health_log", play)
+
+
+RULES_TOLD = """
+groups:
+  - name: g
+    interval: 1s
+    rules:
+      - alert: full
+        expr: max by (netdata_host_id, netdata_host_name, instance) (test_context{netdata_dimension_name="value"})
+        warning: {above: 5}
+        critical: {above: 50}
+        no_data: {critical: 1m}
+        unit: "MiB/s"
+        notify: people
+        labels: {class: Latency, component: Disk, type: System}
+        annotations: {summary: 'S "of" it, é', description: "I of {{ $value }}"}
+      - {alert: bare, expr: 'test_context{netdata_dimension_name="value"} > 50'}
+      - {alert: every_node, expr: 'sum(test_context{netdata_dimension_name="value"})', warning: {above: 100}}
+  - name: small
+    interval: 1s
+    limit: 1
+    rules: [{alert: few, expr: 'test_context{netdata_dimension_name="value"} > 5'}]
+"""
+
+
+@pytest.mark.rules
+def test_log_of_rules(pytestconfig, tmp_path):
+    """The same for the alerts of alerts.d, with each reason why a level changes, and with a node that nobody knows any more."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+
+    def play(program, name, engine):
+        root = tmp_path / name
+        root.mkdir()
+        stream_conf(root)
+        changed = {"do": "file", "in": "alerts.d", "name": "a.yaml", "text": RULES_TOLD.replace("sum(", "max(")}
+        steps = [chart(name="test.pretty"), connect(), chart(node="child"), *(values(5, a=n, child__a=10) for n in (10, 100, 1000, 100, 1000, 10, 100)),
+                 values(5, a=1000, child__a=100), values(5, a=10, child__a=1000), changed, {"do": "reload"}, values(5, a=10, child__a=1000), disconnect(), {"do": "remove_node", "node": "child"},
+                 values(400, a=100), values(400), {"do": "obsolete", "chart": "test.a"}, values(400)]
+        outside.play(program, root, [{"do": "start"}, *steps], {}, engine=engine, rules={"a.yaml": RULES_TOLD})
+        # these numbers are random
+        ids = {}
+        lines = [re.sub(r"(?<= alert_id=)\d+", lambda m: ids.setdefault(m[0], f"alert{len(ids)}"), line) for line in outside.health_log(root)]
+        text = "".join(lines)
+        assert set(re.findall(r" level=(\w+)", text)) == {"critical", "warning", "info", "notice"}
+        assert all(f", because {why}." in text for why in ("its data is missing", "its rule was changed", "its rule has more alerts than its limit", "what it watched is gone"))
+        assert "on node '00000000-" in text, "the node is known"
+        return lines
+
+    check_all(pytestconfig, "health_log_of_rules", play)
+
+
+ON_NO_CHART = """
+    -- old Agents made it with names that can be NULL
+    ALTER TABLE host RENAME TO newer; CREATE TABLE host AS SELECT * FROM newer; DROP TABLE newer;
+    INSERT INTO host (host_id, hostname) VALUES (x'01', 'short'), ('text', 'text'), (x'{two}', 'second'), (x'{three}', 'forgotten, since it has no chart'), (x'{four}', x'6f6464ff'), (x'{six}', NULL);
+    INSERT INTO chart (chart_id, host_id, type, id) VALUES (x'a1', x'{one}', 'test', 'a'), (x'a2', x'{two}', 'test', 'a'), (x'a3', x'{two}', 'test', 'both'), (x'a4', x'{four}', 'test', NULL),
+        (x'a5', x'01', 'test', 'a'), (x'a6', 'text', 'test', 'a'), (x'a7', x'{six}', 'test', 'a');
+    INSERT INTO health_log (host_id, alarm_id, name, chart, kind) VALUES
+        (x'{one}', 1, 'stays', 'test.a', NULL), (x'{one}', 2, 'goes', 'test.b', NULL), (x'{one}', 3, 'of kind {kind}', 'test.b', {kind}),
+        (x'{one}', 5, 'goes, its chart is of the second node', 'test.both', NULL), (x'{one}', 6, 'stays without a chart', NULL, NULL), (x'{one}', 7, 'goes, the case is another', 'test.A', NULL),
+        (x'{two}', 1, 'stays', 'test.both', NULL), (x'{two}', 2, 'goes', 'test.b', NULL), (x'{three}', 1, 'goes', 'test.a', NULL), (x'{three}', 2, 'of kind {kind}', 'test.a', {kind}),
+        (x'{four}', 1, 'stays, since one chart has no name', 'test.b', NULL), (x'{five}', 1, 'stays, its node is not known', 'test.b', NULL), (x'01', 1, 'stays, no id of a node', 'test.b', NULL);
+"""
+
+
+@pytest.mark.parametrize("kind", [2, pytest.param(1, marks=pytest.mark.rules)])
+def test_cleanup(pytestconfig, tmp_path, kind):
+    """`-W sqlite-alert-cleanup` deletes the alerts of charts that the database does not have. Those of alerts.d, of kind 1, are not its business: they can have no chart."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+
+    def play(program, name, engine):
+        root = tmp_path / name
+        root.mkdir()
+        left(program, root, engine, [[{"do": "start", "file": 1}, chart(), values(PART, a=10)]], [ONE])
+        with sqlite3.connect(root / "cache/netdata-meta.db") as db:
+            one, = db.execute("SELECT DISTINCT host_id FROM health_log").fetchone()
+            db.execute("DELETE FROM health_log")
+            db.execute("INSERT OR IGNORE INTO host (host_id, hostname) VALUES (?, 'first')", (one,))
+            db.executescript(ON_NO_CHART.format(kind=kind, one=one.hex(), **{name: f"{at:032x}" for at, name in enumerate(("two", "three", "four", "five", "six"), 2)}))
+        db.close()
+        command = [Path(program).resolve(), "-c", root / "etc/netdata.conf", "-W", "sqlite-alert-cleanup"]
+        done = subprocess.run(command, capture_output=True, cwd=root, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"}, check=True)
+        text = (done.stdout + done.stderr).decode("utf-8", "surrogateescape").replace(one.hex(), "ONE").replace(str(uuid.UUID(bytes=one)), "ONE")
+        lines = [re.sub(r"^.* level=(\w+) .*?(?= msg=)", r"\1", line) for line in text.splitlines(keepends=True) if "database" not in line]
+        with sqlite3.connect(root / "cache/netdata-meta.db") as db:
+            lines += [f"{'ONE' if host == one else host.hex()} {name}\n" for host, name in db.execute("SELECT host_id, name FROM health_log ORDER BY rowid")]
+        db.close()
+        assert any("Alert cleanup done" in line for line in lines), text
+        return lines
+
+    check_all(pytestconfig, f"cleanup_{kind}", play)
 
 
 def test_node_removed(pytestconfig, tmp_path):
@@ -593,6 +783,22 @@ def with_metasync(draw, steps, is_later):
     return found
 
 
+def share_definitions(*roots):
+    """A known difference: the engine in C loses a definition that the database refuses, and one that waits when the Agent ends. This one has stored it
+    with an event, or tries again. What both have is the same. The next start reads the same log if both have all."""
+    databases = [sqlite3.connect(root / "state.db") for root in roots]
+    columns = ", ".join(name for _, name, *_ in databases[0].execute("PRAGMA table_info(alert_hash)") if name != "date_updated")
+    found = [{row[0]: tuple(value.replace(str(root), "ROOT") if isinstance(value, str) else value for value in row) for row in db.execute(f"SELECT {columns} FROM alert_hash")}
+             for db, root in zip(databases, roots)]
+    for hash in found[0].keys() & found[1].keys():
+        assert found[0][hash] == found[1][hash]
+    for db, root, has, other in zip(databases, roots, found, reversed(found)):
+        rows = [[value.replace("ROOT", str(root)) if isinstance(value, str) else value for value in row] for hash, row in other.items() if hash not in has]
+        db.executemany(f"INSERT INTO alert_hash (date_updated, {columns}) VALUES (0, {', '.join('?' * (columns.count(',') + 1))})", rows)
+        db.commit()
+        db.close()
+
+
 @pytest.mark.reference
 @pytest.mark.parametrize("part", range(4))
 def test_random_log(pytestconfig, agents, tmp_path, part):
@@ -609,7 +815,8 @@ def test_random_log(pytestconfig, agents, tmp_path, part):
         runs = [with_metasync(draw, steps, at > 0) for at, steps in enumerate(one_after_another(runs))]
         for at, steps in enumerate(runs):
             c, rust = (outside.play(program, root / name, steps, alerts, conf, engine) for program, name, engine in ((agents[1], "refc", "c"), (agents[0], "rust", "rust")))
-            difference = outside.first_difference(*(without_expressions(outside.everything(trace, root / name, KINDS)) for trace, name in ((c, "refc"), (rust, "rust"))))
+            share_definitions(root / "refc", root / "rust")
+            difference = outside.first_difference(*(without_time_of_definitions(without_expressions(outside.everything(trace, root / name, KINDS))) for trace, name in ((c, "refc"), (rust, "rust"))))
             assert not difference, f"{number}, run {at}: {difference}"
             difference = outside.first_difference(*(outside.health_log(root / name) for name in ("refc", "rust")))
             assert not difference, f"{number}, run {at}, the log of the Agent: {difference}"

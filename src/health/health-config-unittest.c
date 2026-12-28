@@ -5,7 +5,6 @@
 #include "health-configuration.h"
 #include "web/api/queries/query.h"
 #include "web/api/queries/tg-expression.h"
-#include "database/sqlite/sqlite_health.h"
 
 #ifdef ENABLE_UNITTESTS
 
@@ -612,10 +611,6 @@ int health_config_unittest(void) {
 
     netdata_health_switch_host(localhost->health_engine, false);
 #endif
-
-    // counted BEFORE the summary, or a failure here
-    // is printed above a line claiming nothing failed
-    failed += sql_alert_config_unittest();
 
     fprintf(stderr, "\n===================================================\n");
     fprintf(stderr, "Health unit tests: %d passed, %d failed\n\n", passed, failed);

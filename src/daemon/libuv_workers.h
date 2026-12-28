@@ -100,7 +100,6 @@ typedef struct worker_data {
     void *config;
     void *pending_ctx_cleanup_list;
     void *pending_uuid_deletion;
-    void *pending_sql_statement;
     union {
         void *payload;
         void *work_buffer;

@@ -14,6 +14,7 @@ int perform_context_database_migration(sqlite3 *database, int target_version);
 int table_exists_in_database(sqlite3 *database, const char *table);
 int perform_ml_database_migration(sqlite3 *database, int target_version);
 int sql_migration_dqs_unittest(void);
+int sql_migration_alert_hash_unittest(void);
 
 #ifdef __cplusplus
 }

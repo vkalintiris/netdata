@@ -2398,6 +2398,7 @@ name = "netdata-health"
 version = "0.1.0"
 dependencies = [
  "c-header",
+ "indexmap",
  "netdata-health-engine",
  "prost",
  "uuid",

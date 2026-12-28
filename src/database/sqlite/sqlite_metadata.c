@@ -242,7 +242,6 @@ enum metadata_opcode {
     METADATA_STORE,
     METADATA_LOAD_HOST_CONTEXT,
     METADATA_ADD_CTX_CLEANUP,
-    METADATA_EXECUTE_STORE_STATEMENT,
     METADATA_SYNC_SHUTDOWN,
     METADATA_UNITTEST,
     METADATA_STORE_FOR_SCENARIO,
@@ -2680,54 +2679,6 @@ static void store_alert_transitions(void)
     worker_is_idle();
 }
 
-static int execute_statement(sqlite3_stmt *stmt, bool only_finalize)
-{
-    if (!stmt)
-        return SQLITE_OK;
-
-    int rc = SQLITE_OK;
-
-    if (unlikely(only_finalize))
-        goto done;
-
-    rc = sqlite3_step_monitored(stmt);
-    if (unlikely(rc != SQLITE_DONE))
-        nd_log_daemon(NDLP_ERR, "Failed to execute sql statement, rc = %d", rc);
-
-done:
-    SQLITE_FINALIZE(stmt);
-
-    return rc == SQLITE_DONE ? SQLITE_OK : rc;
-}
-
-static void store_sql_statements(struct judy_list_t *pending_sql_statement, bool is_worker, bool only_finalize)
-{
-    if (!pending_sql_statement)
-        return;
-
-    if (is_worker)
-        worker_is_busy(METADATA_EXECUTE_STORE_STATEMENT);
-
-    usec_t started_ut = now_monotonic_usec();
-
-    size_t entries = pending_sql_statement->count;
-    Word_t Index = 0;
-    bool first = true;
-    Pvoid_t *Pvalue;
-    while ((Pvalue = JudyLFirstThenNext(pending_sql_statement->JudyL, &Index, &first))) {
-        sqlite3_stmt *stmt = *Pvalue;
-        execute_statement(stmt, only_finalize);
-    }
-    (void) JudyLFreeArray(&pending_sql_statement->JudyL, PJE0);
-    freez(pending_sql_statement);
-
-    COMPUTE_DURATION(report_duration, "us", started_ut, now_monotonic_usec());
-    nd_log_daemon(NDLP_DEBUG, "Stored and processed %zu sql statements in %s", entries, report_duration);
-
-    if (is_worker)
-        worker_is_idle();
-}
-
 static void meta_store_host_labels(RRDHOST *host, BUFFER *work_buffer)
 {
     rrdhost_flag_clear(host, RRDHOST_FLAG_METADATA_LABELS);
@@ -2896,8 +2847,6 @@ static void start_metadata_hosts(uv_work_t *req)
 
     ctx_sql_flush(false);
 
-    store_sql_statements((struct judy_list_t *)worker->pending_sql_statement, true, false);
-
     // This helper already skips database scheduling once shutdown starts, but it
     // still has to release the worker-owned Judy list on that path.
     store_ctx_cleanup_list(config, (struct judy_list_t *)worker->pending_ctx_cleanup_list);
@@ -2952,7 +2901,6 @@ static void metadata_event_loop(void *arg)
     worker_register_job_name(METADATA_ADD_CTX_CLEANUP, "host ctx cleanup");
     worker_register_job_name(METADATA_STORE, "host metadata store");
     worker_register_job_name(METADATA_LOAD_HOST_CONTEXT, "host load context");
-    worker_register_job_name(METADATA_EXECUTE_STORE_STATEMENT, "add sql statement");
 
     uv_loop_t *loop = &config->loop;
     fatal_assert(0 == uv_loop_init(loop));
@@ -2977,7 +2925,6 @@ static void metadata_event_loop(void *arg)
     Pvoid_t *Pvalue;
     struct judy_list_t *pending_ctx_cleanup_list = NULL;
     struct judy_list_t *pending_uuid_deletion = NULL;
-    struct judy_list_t *pending_sql_statement = NULL;
 
     config->initialized = true;
     __atomic_store_n(&config->shutdown_requested, false, __ATOMIC_RELAXED);
@@ -2990,7 +2937,6 @@ static void metadata_event_loop(void *arg)
 #endif
     ) {
         nd_uuid_t *uuid;
-        sqlite3_stmt *stmt;
         enum metadata_opcode opcode;
 
         worker_is_idle();
@@ -3062,15 +3008,12 @@ static void metadata_event_loop(void *arg)
                     worker->config = config;
                     worker->pending_ctx_cleanup_list = pending_ctx_cleanup_list;
                     worker->pending_uuid_deletion = pending_uuid_deletion;
-                    worker->pending_sql_statement = pending_sql_statement;
                     pending_ctx_cleanup_list = NULL;
                     pending_uuid_deletion = NULL;
-                    pending_sql_statement = NULL;
                     config->metadata_running = true;
                     if (uv_queue_work(loop, &worker->request, start_metadata_hosts, after_metadata_hosts)) {
                         pending_ctx_cleanup_list = worker->pending_ctx_cleanup_list;
                         pending_uuid_deletion = worker->pending_uuid_deletion;
-                        pending_sql_statement = worker->pending_sql_statement;
                         config->metadata_running = false;
                         return_worker(&config->worker_pool, worker);
                     }
@@ -3088,19 +3031,6 @@ static void metadata_event_loop(void *arg)
                         reset_host_context_load_flag();
                         return_worker(&config->worker_pool, worker);
                     }
-                    break;
-                case METADATA_EXECUTE_STORE_STATEMENT:
-                    stmt = (sqlite3_stmt *)cmd.param[0];
-                    if (!pending_sql_statement)
-                        pending_sql_statement = callocz(1, sizeof(*pending_sql_statement));
-
-                    Pvalue = JudyLIns(&pending_sql_statement->JudyL, ++pending_sql_statement->count, PJE0);
-                    if (unlikely(Pvalue == PJERR)) {
-                        // Fallback execute immediately
-                        execute_statement(stmt, false);
-                    }
-                    else
-                        *Pvalue = (void *)stmt;
                     break;
                 case METADATA_SYNC_SHUTDOWN:
                     __atomic_store_n(&config->shutdown_requested, true, __ATOMIC_RELAXED);
@@ -3162,7 +3092,6 @@ static void metadata_event_loop(void *arg)
 
     // the next start ends the alerts whose rows are lost
     netdata_health_save_waiting(true);
-    store_sql_statements(pending_sql_statement, false, true);
 
     // hosts that connected after the last scan cycle still have their
     // metadata pending - store it now, or they will not exist after the
@@ -3317,19 +3246,6 @@ void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context)
         string_freez(ctx_cleanup->context);
         freez(ctx_cleanup);
     }
-}
-
-void metadata_execute_store_statement(sqlite3_stmt *stmt)
-{
-    if (unlikely(!stmt))
-        return;
-
-    // the queue owns the statement once it is accepted; if metasync is not
-    // running - shutdown, or before init - nobody will ever execute or
-    // finalize it, so it goes back here (metaqueue_delete_dimension_uuid
-    // does the same with its allocation)
-    if (!queue_metadata_cmd(METADATA_EXECUTE_STORE_STATEMENT, stmt, NULL))
-        SQLITE_FINALIZE(stmt);
 }
 
 bool metadata_is_running(void)

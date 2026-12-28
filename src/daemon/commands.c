@@ -812,7 +812,7 @@ cmd_status_t execute_command(cmd_t idx, char *args, char **message)
 // SCOPE, so the count is not over-trusted: this covers the QUEUED commands only. The signal
 // path calls execute_command(CMD_RELOAD_HEALTH / CMD_REOPEN_LOGS) directly on its own thread
 // (signal-handler.c), and CMD_EXIT is executed inline by parse_commands(); neither is counted.
-// CMD_RELOAD_HEALTH does reach SQLite (health_plugin_reload() -> ... -> sql_alert_store_config()),
+// CMD_RELOAD_HEALTH does reach SQLite (health_plugin_reload() -> ... -> nd_health_sql()),
 // so "no commands in flight" means no netdatacli WORK ITEM is in flight - it is not a statement
 // about every SQLite user.
 //

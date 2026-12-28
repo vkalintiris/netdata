@@ -2366,12 +2366,14 @@ bool health_trace_is_real(void) {
     return trace.is_real;
 }
 
-bool health_trace_has_metasync(void) {
-    return trace.has_metasync;
-}
-
 bool health_trace_decides_scans(void) {
     return trace.decides_scans;
+}
+
+// Without a metadata thread this is the one that saves what waits.
+static void save_waiting(void) {
+    if(!trace.has_metasync)
+        netdata_health_save_waiting(false);
 }
 
 bool health_trace_wait(time_t next_run) {
@@ -2394,6 +2396,7 @@ bool health_trace_wait(time_t next_run) {
         }
 
         play_step(step);
+        save_waiting();
         json_object_put(step);
     }
 
@@ -2560,6 +2563,7 @@ int health_trace_run(void) {
     }
 
     health_plugin_init();
+    save_waiting();
     // for the tests; not in the trace, which is the same as that of the C engine
     fprintf(stderr, "alert engine: rust\n");
     write_settings(restart);
