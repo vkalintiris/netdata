@@ -322,7 +322,7 @@ static bool run_for_node(sqlite3 *database, const char *sql, const nd_uuid_t *no
 }
 
 // Moves the events of a node from its table, health_log_XXXXXXXX_XXXX_XXXX_XXXX_XXXXXXXXXXXX, to those that all nodes share.
-// false: the table must stay.
+// false: they cannot be moved.
 static bool move_old_health_log_table(sqlite3 *database, const char *table)
 {
     if (strnlen(table, 46) != 46)
@@ -396,18 +396,20 @@ static int do_migration_v8_v9(sqlite3 *database)
 
     while (sqlite3_step_monitored(res) == SQLITE_ROW) {
         const char *name = (const char *) sqlite3_column_text(res, 0);
-        if (unlikely(!name))
-            continue;
-        CLEAN_CHAR_P *table = strdupz(name);
-        if (move_old_health_log_table(database, table))
-            dictionary_set(dict_tables, table, NULL, 0);
+        if (likely(name))
+            dictionary_set(dict_tables, name, NULL, 0);
     }
 
     SQLITE_FINALIZE(res);
 
     char *table = NULL;
     dfe_start_read(dict_tables, table) {
-        sql_drop_table(table_dfe.name);
+        // all or nothing: after a crash in between, the next start would copy the events again
+        (void)db_execute(database, "BEGIN TRANSACTION", NULL);
+        bool is_moved = move_old_health_log_table(database, table_dfe.name);
+        if (is_moved)
+            sql_drop_table(table_dfe.name);
+        (void)db_execute(database, is_moved ? "COMMIT TRANSACTION" : "ROLLBACK TRANSACTION", NULL);
     }
     dfe_done(table);
     dictionary_destroy(dict_tables);

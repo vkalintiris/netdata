@@ -655,16 +655,20 @@ def make_old(root):
 
 
 SECOND = "health_log_00000000_0000_4000_8000_000000000002"
+UNREADABLE = "health_log_00000000_0000_4000_8000_000000000003"
 
 
 def make_old_tables(root):
-    """As `make_old`, with a second node and with tables that are not of a node."""
+    """As `make_old`, with a second node, with one whose events cannot be read, and with tables that are not of a node."""
     make_old(root)
     with sqlite3.connect(root / "cache/netdata-meta.db") as db:
         first, = db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'health_log_%'").fetchone()
         node = uuid.UUID(SECOND[11:].replace("_", "-")).bytes
         db.execute(f"CREATE TABLE {SECOND} AS SELECT * FROM {first} WHERE unique_id % 2")
         db.execute(f"UPDATE {SECOND} SET recipient = 'of the second', alarm_id = alarm_id + 7")
+        db.execute(f"CREATE TABLE {UNREADABLE} AS SELECT * FROM {SECOND}")
+        db.execute(f"ALTER TABLE {UNREADABLE} DROP COLUMN info")
+        db.execute(f"ALTER TABLE {UNREADABLE} ADD COLUMN info AS (json(name))")  # no JSON: who reads it gets an error
         db.execute(f"CREATE TABLE health_log_short AS SELECT * FROM {first}")
         db.execute(f"CREATE TABLE health_log_no_guid_{'x' * 40} AS SELECT * FROM {first}")
         db.execute("INSERT INTO host (host_id, hostname, registry_hostname, update_every, os, timezone, tags) VALUES (?, 'second', 'parent', 1, 'linux', 'UTC', '')", (node,))
@@ -674,7 +678,8 @@ def make_old_tables(root):
 
 
 def test_old_tables(pytestconfig, tmp_path):
-    """The logs of two nodes in tables of their own, as in the oldest database, come into the shared ones. A table whose name has no GUID stays."""
+    """The logs of two nodes in tables of their own, as in the oldest database, come into the shared ones. A table whose name has no GUID stays, as
+    does one whose events cannot be copied: they would be lost."""
     if not pytestconfig.getoption("--agent"):
         pytest.skip("no --agent given")
 
@@ -684,8 +689,9 @@ def test_old_tables(pytestconfig, tmp_path):
         left(program, root, engine, [[chart(), values(4, a=100), values(4, a=3)], [make_old_tables, chart(), values(1, a=3)]], [ONE], "", None, {"file": 1})
         with sqlite3.connect(root / "cache/netdata-meta.db") as db:
             tables = [name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'health_log%' ORDER BY name")]
-            assert SECOND not in tables and len(tables) == 4, tables
-            rows = db.execute("SELECT hex(host_id) LIKE '%02', h.alarm_id, name, chart, chart_context, h.recipient, h.exec, units, hex(config_hash_id), d.unique_id, d.alarm_id, alarm_event_id, "
+            assert SECOND not in tables and UNREADABLE in tables and len(tables) == 5, tables
+            node = SECOND[11:].replace("_", "").upper()
+            rows = db.execute(f"SELECT hex(host_id) = '{node}', h.alarm_id, name, chart, chart_context, h.recipient, h.exec, units, hex(config_hash_id), d.unique_id, d.alarm_id, alarm_event_id, "
                               "updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, delay, "
                               "new_value, old_value, last_repeat, length(transition_id), global_id > 0, transition_id = last_transition_id "
                               "FROM health_log h, health_log_detail d USING (health_log_id) ORDER BY 1, d.rowid").fetchall()
