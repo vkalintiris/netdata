@@ -343,8 +343,8 @@ struct rrdhost {
     //                                  labels leaves it as it is.
     time_t aclk_streamed_labels_state __attribute__((aligned(8))); // 8-byte atomics on 32-bit time64 targets
 
-    // The alerts and their engine in Rust, before others can see the host and until it is freed. See src/health/health-rust.h.
-    struct netdata_health_engine_t *health_engine;
+    // what the crate netdata-health has of the host, from before others can see it until it is freed
+    const void *health;
 
     // ------------------------------------------------------------------------
     // locks

@@ -20,7 +20,10 @@ use crate::{
     store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
-use netdata_agent::{Agent, HostContexts, Operation, services};
+use netdata_agent::{
+    Agent, HostContexts, Operation,
+    services::{self, Service, Worker},
+};
 use netdata_alert_rules::{
     engine::{Alert, Data, Described, Engine, Message, Saved},
     file::Rule,
@@ -277,7 +280,7 @@ fn configure(request: &page::Request<'_>) -> page::Answer {
         page::Command::Get => (Command::Get, Form::Json),
         page::Command::ToFile => (Command::ToFile(&json), Form::Yaml),
         page::Command::Test => {
-            // SAFETY: the caller of the page follows the rules of `netdata_alerts_tick` for this command.
+            // SAFETY: the caller of the page follows the rules of `netdata_alerts_run` for this command.
             let (status, text) = unsafe { try_out(&name, &json) };
             return page::message(status, text);
         }
@@ -362,7 +365,7 @@ const RUN: usize = 0;
 /// Runs the rules that are due.
 ///
 /// # Safety
-/// The caller must follow the rules of `netdata_alerts_tick`.
+/// The caller must follow the rules of `netdata_alerts_run`.
 pub(crate) unsafe fn tick() {
     let (time_of_day, uptime) = clocks();
     let now = Clocks {
@@ -396,6 +399,32 @@ pub(crate) unsafe fn tick() {
     }
 }
 
+/// Evaluates the rules each second, until the Agent ends. Then it stores and frees everything.
+///
+/// # Safety
+/// The caller must follow the rules of `netdata_alerts_run`.
+pub(crate) unsafe fn go() {
+    const SECOND: Duration = Duration::from_secs(1);
+    const WAIT: Duration = Duration::from_millis(15);
+
+    let _worker = Worker::new(c"ALERTRULES", &[c"run"]); // `RUN`
+    // until the collectors run and the nodes are back, missing data says nothing
+    pause();
+    let mut next = Instant::now();
+    while services::goes_on(Service::Health) {
+        if services::alerts_have_to_wait() {
+            thread::sleep(WAIT);
+            continue;
+        }
+        // after a long run it goes on at once, but does not catch up
+        next = (next + SECOND).max(Instant::now());
+        thread::sleep(next.saturating_duration_since(Instant::now()));
+        // SAFETY: the caller promises it.
+        unsafe { tick() }
+    }
+    stop();
+}
+
 fn pause_after_sleep() -> i32 {
     netdata_health::settings::get().pause_after_sleep
 }
@@ -407,7 +436,7 @@ pub(crate) fn pause() {
 /// What a change would have done, without the lock of the alerts: they go on meanwhile.
 ///
 /// # Safety
-/// The caller must follow the rules of `netdata_alerts_tick`.
+/// The caller must follow the rules of `netdata_alerts_run`.
 unsafe fn try_out(id: &str, json: &str) -> Answer {
     // SAFETY: the caller promises it.
     let work = |stop| unsafe { try_now(id, json, stop) };
@@ -435,7 +464,7 @@ unsafe fn try_now(id: &str, json: &str, stop: &'static AtomicBool) -> Answer {
     let Some(nodes) = read_nodes(time_ms) else {
         return (BUSY, String::new());
     };
-    // SAFETY: the caller follows the rules of `netdata_alerts_tick`, which are those of `attach`.
+    // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
     let agent = unsafe { Agent::attach() };
     let start = Instant::now();
     let spent = || match stop.load(Ordering::Relaxed) {
@@ -451,11 +480,11 @@ unsafe fn try_now(id: &str, json: &str, stop: &'static AtomicBool) -> Answer {
 /// Returns when the next rule is due, or the largest value when there is none.
 ///
 /// # Safety
-/// The caller must follow the rules of `netdata_alerts_tick`.
+/// The caller must follow the rules of `netdata_alerts_run`.
 unsafe fn run(time_ms: i64, nodes: &Nodes, stop: &'static AtomicBool) -> i64 {
     let next = contain(|current| {
         let alerts = current.as_mut()?;
-        // SAFETY: the caller follows the rules of `netdata_alerts_tick`, which are those of `attach`.
+        // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
         let agent = unsafe { Agent::attach() };
         let next = alerts.run(time_ms, nodes, agent, stop);
         // Queries that were stopped look like queries that failed. The Agent ends, and the next one goes on from the run before.

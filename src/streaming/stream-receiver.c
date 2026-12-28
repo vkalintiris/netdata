@@ -1411,7 +1411,6 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
         object_state_activate_if_not_activated(&host->state_id);
 
         rrdhost_flag_clear(host, RRDHOST_FLAG_ORPHAN);
-        netdata_health_see(host->health_engine);
 
         // atomic: read lock-free by the pulse traversal (this write is under receiver_lock, but the
         // read side has no lock; the connect path is rare so the atomic RMW cost is irrelevant)
@@ -1427,24 +1426,20 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
         host->stream.rcv.status.last_connected = now_realtime_sec();
         host->stream.rcv.status.last_disconnected = 0;
 
-        if (rpt->config.health.enabled != CONFIG_BOOLEAN_NO) {
-            if (rpt->config.health.delay > 0) {
-                netdata_health_postpone(
-                    host->health_engine, nd_time_t_add_saturating(now_realtime_sec(), rpt->config.health.delay));
-                nd_log(NDLS_DAEMON, NDLP_DEBUG,
-                       "STREAM RCV '%s' [from [%s]:%s]: "
-                       "Postponing health checks for %" PRId64 " seconds, because it was just connected.",
-                       rrdhost_hostname(host), rpt->remote_ip, rpt->remote_port,
-                       (int64_t) rpt->config.health.delay);
-            }
+        time_t postponed_until = 0;
+        if (rpt->config.health.enabled != CONFIG_BOOLEAN_NO && rpt->config.health.delay > 0) {
+            postponed_until = nd_time_t_add_saturating(now_realtime_sec(), rpt->config.health.delay);
+            nd_log(NDLS_DAEMON, NDLP_DEBUG,
+                   "STREAM RCV '%s' [from [%s]:%s]: "
+                   "Postponing health checks for %" PRId64 " seconds, because it was just connected.",
+                   rrdhost_hostname(host), rpt->remote_ip, rpt->remote_port,
+                   (int64_t) rpt->config.health.delay);
         }
 
-        netdata_health_connected(host->health_engine, rpt->config.health.history);
-
         // not before: an earlier connection that ends now switches it off, and one that is refused must not switch it on
-        netdata_health_switch_host(
-            host->health_engine,
-            host->rrd_memory_mode != RRD_DB_MODE_NONE && rpt->config.health.enabled != CONFIG_BOOLEAN_NO);
+        netdata_health_connected(
+            host, host->rrd_memory_mode != RRD_DB_MODE_NONE && rpt->config.health.enabled != CONFIG_BOOLEAN_NO,
+            postponed_until, rpt->config.health.history);
 
 //         this is a test
 //        if(rpt->hops <= host->sender->hops)
@@ -1507,17 +1502,12 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
 
                 // run all these without having the receiver lock
 
-                netdata_health_see(host->health_engine);
                 ml_host_stop(host);
                 stream_path_child_disconnected(host);
                 stream_sender_signal_to_stop_and_wait(host, reason, false);
                 rrdcontext_host_child_disconnected(host);
 
-                if (rpt->config.health.enabled) {
-                    // before its alerts end: from now on nobody can give it new ones, for example when a user edits a rule
-                    netdata_health_switch_host(host->health_engine, false);
-                    health_rust_disconnected(host);
-                }
+                netdata_health_disconnected(host, rpt->config.health.enabled);
 
                 stream_parents_host_reset(host, reason);
 

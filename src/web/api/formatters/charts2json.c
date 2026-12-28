@@ -95,7 +95,7 @@ void charts2json(RRDHOST *host, BUFFER *wb) {
 
     buffer_json_member_add_int64(wb, "charts_count", (int64_t) c);
     buffer_json_member_add_int64(wb, "dimensions_count", (int64_t) dimensions);
-    buffer_json_member_add_int64(wb, "alarms_count", (int64_t)health_counts(host).all);
+    buffer_json_member_add_int64(wb, "alarms_count", (int64_t)netdata_health_counts(host).all);
     buffer_json_member_add_int64(wb, "rrd_memory_bytes", (int64_t)memory);
     buffer_json_member_add_int64(wb, "hosts_count", (int64_t) rrdhost_hosts_available());
 

@@ -118,8 +118,8 @@ ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_j
         .has_definitions = ctl->options & CONTEXTS_OPTION_CONFIGURATIONS,
         .is_debug = ctl->options & CONTEXTS_OPTION_DEBUG,
     };
-    switch(netdata_health_history(
-        &question, rrdcontext_to_json_v2_is_over, ctl, health_place_in(wb), health_write_text, wb)) {
+    nd_agent_poll_t poll = { .context = ctl, .go_on = rrdcontext_to_json_v2_goes_on };
+    switch(netdata_health_history(&question, poll, health_place_in(wb), health_write_text, wb)) {
         case NETDATA_HEALTH_PAGE_OVER:
             return ctl->stopped;
         case NETDATA_HEALTH_PAGE_BAD_CURSOR:

@@ -11,7 +11,7 @@ static void rrdset_alert_entries_v2(BUFFER *wb, QUERY_INSTANCE *qi, RRDR_OPTIONS
 
     rrdset_touch_last_accessed_time_s(st);
     // the object has members already, so it may stay as it is
-    netdata_health_chart_details(nd_agent_chart_health(st), options & RRDR_OPTION_LONG_JSON_KEYS,
+    netdata_health_chart_details(st, options & RRDR_OPTION_LONG_JSON_KEYS,
                                  health_place_in(wb), health_write_text, wb);
 }
 

@@ -367,13 +367,10 @@ static void rrdhost_status_ml_internal(RRDHOST_STATUS *s) {
 static void rrdhost_status_health_internal(RRDHOST_STATUS *s) {
     RRDHOST *host = s->host;
 
-    if(health_is_on(host)) {
-        if(netdata_health_has_changed_charts(host->health_engine))
-            s->health.status = RRDHOST_HEALTH_STATUS_INITIALIZING;
-        else
-            s->health.status = RRDHOST_HEALTH_STATUS_RUNNING;
-
-        netdata_health_node_counts_t counts = health_counts(host);
+    if(netdata_health_is_host_on(host)) {
+        netdata_health_node_counts_t counts = netdata_health_counts(host);
+        s->health.status =
+            counts.has_changed_charts ? RRDHOST_HEALTH_STATUS_INITIALIZING : RRDHOST_HEALTH_STATUS_RUNNING;
         s->health.alerts.clear = counts.of_health_d.clear + counts.of_alerts_d.clear;
         s->health.alerts.warning = counts.of_health_d.warning + counts.of_alerts_d.warning;
         s->health.alerts.critical = counts.of_health_d.critical + counts.of_alerts_d.critical;

@@ -13,6 +13,7 @@ fn main() {
             ("RRDSET", "RRDSET"),
             ("RRDSET_ACQUIRED", "RRDSET_ACQUIRED"),
             ("Reading", "nd_agent_reading_t"),
+            ("Poll", "nd_agent_poll_t"),
         ],
     }
     .write();

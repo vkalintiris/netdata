@@ -18,8 +18,8 @@ Rust has:
   ([cloud.rs](../crates/netdata-health/src/cloud.rs));
 - the answers of the API about alerts ([answers](../crates/health-engine/src/answers)): the lists, the history, and what a rule
   said, of both kinds of alerts, and those of version 1. For `/api/v3/alerts`, C goes through the nodes and their charts;
-- the alerts as everybody else sees them. A reader in C takes a list with `health_alerts_of_chart()` or
-  `health_alerts_of_host()`, or the numbers of `health_counts()`. An alert or its chart may be gone by then.
+- the alerts as everybody else sees them. A reader in C takes a list with `netdata_health_alerts_of_chart()` or
+  `netdata_health_alerts_of_host()`, or the numbers of `netdata_health_counts()`. An alert or its chart may be gone by then.
 
 [health-engine](../crates/health-engine) is all of that without the Agent, and [netdata-health](../crates/netdata-health) joins
 it with the Agent.
@@ -28,12 +28,14 @@ What is left in C reads or changes something that only C has. It decides nothing
 
 | File | What it needs of C |
 |---|---|
-| `health.c` | the settings of `netdata.conf`; the thread, its service and its statistics; the walks over the nodes, which hold each node |
-| `health-rust.c` | `RRDHOST` and `RRDSET`: their locks, flags, labels and collected values; the query of a lookup; `BUFFER` for who reads the alerts in C; the clocks, which a test sets |
-| `alert-rules.c` | only in builds with PromQL: the thread of the rules, two answers of the API |
+| `health.c` | the settings of `netdata.conf`; the entry of the thread |
+| `health-rust.c` | the flags of a chart that changed; `BUFFER` for who reads the alerts in C |
+| `health-fields-rust.c` | what a host and a chart keep for the alerts: a pointer that only Rust uses, and the flags. For the crate `netdata-agent` |
+| `alert-rules.c` | only in builds with PromQL: the entry of their thread, two answers of the API |
 | `health-trace.c`, `health-unittest.c` | only in builds with tests: they play what other parts of the Agent do, such as collectors and streaming. Rust writes the trace (`trace.rs` of [netdata-health](../crates/netdata-health)) and has the tests (`agent_tests.rs`) |
 
-A new function there needs a reason of this kind. Its contract is a comment in `interface.rs` of the crate that calls it.
+A new function there needs a reason of this kind. What Rust calls is declared in the crate
+[netdata-agent](../crates/netdata-agent/AGENTS.md), and nowhere else. What C calls is in `interface.rs` of the crate that has it.
 
 - You MUST run [the tests of the engine](../../tests/health-engine/README.md) after a change of the engine or of what it reads.
   They hold it to what the engine in C did, which users' alerts rely on. If a change of behavior is intended, update the stored
@@ -49,7 +51,7 @@ A new function there needs a reason of this kind. Its contract is a comment in `
 
 The rules of `alerts.d` are another kind of alert, with the language and the meaning of the rules of Prometheus:
 [alert-rules](../crates/alert-rules) is their engine, [netdata-alerts](../crates/netdata-alerts) joins it with the Agent, and
-`alert-rules.c` is what only they need of C: their thread, queries and database. Only builds with PromQL have them, because
+`alert-rules.c` is what only they need of C. Only builds with PromQL have them, because
 their rules are PromQL queries. An alert of one kind MUST NOT have the name of one of the other.
 [alert-rules.md](alert-rules.md) is their guide for users: a change of what a rule can say or does MUST change it too.
 

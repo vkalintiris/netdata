@@ -112,7 +112,7 @@ static int64_t chart_number(RRDSET *st) {
 }
 
 static void write_node(size_t node) {
-    netdata_health_trace_node(node, trace.node[node].host, trace.node[node].host->health_engine);
+    netdata_health_trace_node(node, trace.node[node].host);
 }
 
 static void write_chart(size_t c) {
@@ -256,7 +256,7 @@ static void play_host_labels(struct json_object *step) {
     RRDLABELS *labels = labels_from_json(member(step, "labels"));
     rrdlabels_migrate_to_these(host->rrdlabels, labels);
     rrdlabels_destroy(labels);
-    netdata_health_host_relabeled(host->health_engine);
+    netdata_health_host_relabeled(host);
     write_node(node);
 }
 
@@ -283,7 +283,7 @@ static void play_node(struct json_object *step) {
         scenario_fatal("cannot make node '%s'", name);
 
     object_state_activate_if_not_activated(&host->state_id);
-    netdata_health_switch_host(host->health_engine, true);
+    netdata_health_switch_host(host, true);
     rrdhost_flag_set(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
 
     trace.node[trace.nodes++] = (struct trace_node){ .host = host, .name = strdupz(name) };
@@ -358,8 +358,11 @@ static void play_disconnect(struct json_object *step) {
             scenario_fatal("'%s' is not connected", name);
         end_connection(tn);
     }
-    else
-        health_rust_disconnected(localhost);
+    else {
+        // the node stays, so it keeps its alerts
+        netdata_health_disconnected(localhost, true);
+        netdata_health_switch_host(localhost, true);
+    }
 
     netdata_health_trace_begin("disconnected");
     if(name)
@@ -935,7 +938,7 @@ static void play_cloud(struct json_object *step) {
         node_id_of(host, node);
         char node_id[UUID_STR_LEN];
         uuid_unparse_lower(node, node_id);
-        uint64_t own = netdata_health_cloud_version(host->health_engine);
+        uint64_t own = netdata_health_cloud_version(host);
         uint64_t asked = versions ? json_object_get_uint64(json_object_array_get_idx(versions, i)) : own;
         CLEAN_BUFFER *message = buffer_create(0, NULL);
         put_text(message, 1, node_id);
@@ -1580,10 +1583,10 @@ static void play_exit(void) {
         if(!host)
             continue;
 
-        if(netdata_health_is_open(host->health_engine))
-            health_rust_close(host);
+        if(netdata_health_is_open(host))
+            netdata_health_close(host);
         // with what the database refused
-        health_rust_free(host);
+        netdata_health_free(host);
     }
 
     // an Agent that is told to end leaves the scripts that still run, with their entries
@@ -1613,7 +1616,7 @@ int health_trace_run(void) {
     // the common code of the unit tests turns these off or on; the engine has to run as it does in the Agent
     unittest_running = false;
     netdata_health_switch(true);
-    netdata_health_switch_host(localhost->health_engine, true);
+    netdata_health_switch_host(localhost, true);
 
     // until then the API refuses some questions
     netdata_ready_store(true);

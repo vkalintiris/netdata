@@ -6,7 +6,6 @@
 //! due and Cloud does not have its status, it is to be sent, which `tell_all` does. Cloud compares the sum of the versions of all
 //! alerts of a node with that of the Agent. If they differ, it gets a snapshot, which has all alerts, in the place of the events.
 
-use std::ffi::CStr;
 use std::sync::{Mutex, MutexGuard};
 
 use netdata_agent::cloud::{
@@ -457,7 +456,7 @@ pub(crate) fn while_away(node: Pinned<'_>) {
 }
 
 /// Does what a message of Cloud asks for. `false` if it cannot be read.
-pub(crate) fn take(name: &CStr, message: &[u8]) -> bool {
+pub(crate) fn take(name: &[u8], message: &[u8]) -> bool {
     let Some(kind) = Kind::named(name) else {
         return false;
     };

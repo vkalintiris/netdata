@@ -12,12 +12,13 @@
 //!   during most functions that are about Cloud or the database, and the second one also while it pins a host. So nobody
 //!   waits for that lock with that of the hosts.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
-//!   any lock: these functions call nobody and wait for nobody.
+//!   any lock: these functions wait for nobody. Only `netdata_health_disconnected` does.
 //! - Rust has the log, and the scripts of the messages.
 //! - Who reads alerts gets a list of them. It never waits for an engine, and no lock is held then: who reads may take any lock and as
 //!   much time as it needs. An alert or its chart may be gone meanwhile.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text has no NUL
 //!   inside. The pointer of `Bytes` may be null when the length is 0.
+//! - C gives the host or the chart itself. What health has of it is behind a pointer in it that only Rust reads and writes.
 //! - A chart that has alerts stays valid while the engine is locked. Before it leaves the index of its host, C calls
 //!   `netdata_health_chart_leaves`, and after that `netdata_health_end_left`. Neither waits for an evaluation.
 //! - Who calls a function with a host keeps that host until the function is back.
@@ -25,6 +26,7 @@
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::answers::history;
+use crate::entry::Pinned;
 use crate::life::Changes;
 use crate::log::NodeLog;
 use crate::others::Which;
@@ -33,13 +35,14 @@ use crate::{agent_tests, trace};
 use crate::{answers, cloud, configuration, entry, log, others, round, settings, shown, silencers};
 use netdata_agent::log::Priority;
 pub use netdata_agent::{Bytes, RRDHOST, RRDSET, RRDSET_ACQUIRED};
-use netdata_agent::{ChartRef, ChartReference};
+use netdata_agent::{ChartRef, ChartReference, Poll};
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
-use netdata_health_engine::engine;
 use netdata_health_engine::pattern::Pattern;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
+#[cfg(feature = "agent-tests")]
+use std::ffi::{CStr, c_char};
 use std::ptr::NonNull;
 
 /// Whether the health thread waits, or a test plays its scenario instead.
@@ -184,6 +187,8 @@ pub struct Alert {
     /// Every how many seconds it is evaluated.
     pub every: i32,
     pub status: i32,
+    /// `UNKNOWN` for a number that is no status. Valid for good.
+    pub status_name: Bytes,
     pub value: f64,
 }
 
@@ -205,6 +210,8 @@ pub struct NodeCounts {
     /// The same by their statuses.
     pub of_health_d: Counts,
     pub of_alerts_d: Counts,
+    /// Charts of the node wait for their alerts.
+    pub has_changed_charts: bool,
 }
 
 /// How many alerts of a chart have each status.
@@ -355,19 +362,6 @@ pub type FoundAlertVisitor =
 /// Takes a text. `context` is what the caller of the function gave with it.
 pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
 
-/// Says whether nobody waits for the answer any more. `context` is what the caller of the function gave with it.
-pub type IsOver = unsafe extern "C" fn(context: *mut c_void) -> bool;
-
-/// The alerts of one host.
-pub struct Engine {
-    pub(crate) host: entry::Host,
-}
-
-/// A chart that has, or had, alerts. A pointer to it is one to `shown::Chart`.
-pub struct Chart {
-    _opaque: [u8; 0],
-}
-
 /// Keeps what `Alerts` points to.
 pub struct AlertsOwner {
     _list: answers::charts::List,
@@ -452,20 +446,26 @@ pub extern "C" fn netdata_health_switch(is_on: bool) {
     settings::switch(is_on);
 }
 
-/// Reads the files in the `health.d` of the user and in that of the package, which is empty if its alerts are not wanted. Makes the
-/// configuration page anew with the changes of the users. The alerts that exist stay until `netdata_health_make_anew`.
+/// Reads the files in the `health.d` of the user and in that of the package, which is empty if its alerts are not wanted, and the
+/// silencers. Makes the configuration page with the changes of the users.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file. Only one thread calls this at a time.
+/// The arguments must follow the rules of this file. Only one thread calls this or `netdata_health_reload` at a time.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_load(user_directory: Bytes, stock_directory: Bytes) {
     // SAFETY: the caller follows the rules above.
     unsafe { configuration::load(user_directory.get(), stock_directory.get()) }
+    silencers::load();
 }
 
-/// Makes the alerts of all hosts anew, from the rules in use.
+/// Reads the files again, but not the silencers. Then it makes the alerts of all hosts anew.
+///
+/// # Safety
+/// The same.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_make_anew() {
+pub unsafe extern "C" fn netdata_health_reload(user_directory: Bytes, stock_directory: Bytes) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { configuration::load(user_directory.get(), stock_directory.get()) }
     round::make_all_anew();
 }
 
@@ -493,36 +493,35 @@ pub extern "C" fn netdata_health_tell_cloud() {
 }
 
 /// Does what a message of Cloud about alerts asks for. Returns false if it cannot be read. The name is the one that it has in Protocol
-/// Buffers, and ends with a NUL. The caller holds no lock and may wait for the database.
+/// Buffers. The caller holds no lock and may wait for the database.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_cloud_asks(name: *const c_char, message: Bytes) -> bool {
+pub unsafe extern "C" fn netdata_health_cloud_asks(name: Bytes, message: Bytes) -> bool {
     // SAFETY: the caller follows the rules above.
-    unsafe { cloud::take(CStr::from_ptr(name), message.get()) }
+    unsafe { cloud::take(name.get(), message.get()) }
 }
 
-/// `engine` is null for a host of a test.
+/// Nothing but zeros for a host without an engine.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_cloud_state(engine: *const Engine) -> CloudState {
+pub unsafe extern "C" fn netdata_health_cloud_state(host: *mut RRDHOST) -> CloudState {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.map_or_else(CloudState::default, |engine| engine.host.cloud.shown())
+    let of = unsafe { of_host(host) };
+    of.map_or_else(CloudState::default, |of| of.cloud.shown())
 }
 
-/// The sum of the versions of the alerts that Cloud has of a host, from the database. `engine` is null for a host of a test.
+/// The sum of the versions of the alerts that Cloud has of a host, from the database.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_cloud_version(engine: *const Engine) -> u64 {
+pub unsafe extern "C" fn netdata_health_cloud_version(host: *mut RRDHOST) -> u64 {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.map_or(0, |engine| cloud::version(&engine.host))
+    unsafe { of_host(host) }.map_or(0, cloud::version)
 }
 
 /// Says where the silencers are kept: what users silenced, or disabled, with the API. Nothing is, until they are loaded.
@@ -533,11 +532,6 @@ pub unsafe extern "C" fn netdata_health_cloud_version(engine: *const Engine) -> 
 pub unsafe extern "C" fn netdata_health_set_silencers_file(path: Bytes) {
     // SAFETY: the caller follows the rules above.
     silencers::set_file(unsafe { path.get() });
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_load_silencers() {
-    silencers::load();
 }
 
 /// Does what the query of a call of `/api/v1/manage/health` asks for, from the next pass on, and saves it. Calls the visitor
@@ -558,59 +552,106 @@ pub unsafe extern "C" fn netdata_health_manage(
     answer.is_json
 }
 
-/// Makes the engine of a host, which has this id in the database. It has no alerts, and gets none before `netdata_health_open`.
+/// What health has of a host, as long as the caller keeps that. `None` before `netdata_health_open`, and for a host of a test.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_new(node: *const [u8; 16]) -> *mut Engine {
-    // SAFETY: the caller follows the rules above.
-    let host = entry::Host::new(NodeLog::new(unsafe { *node }));
-    Box::into_raw(Box::new(Engine { host }))
-}
-
-/// Frees an engine that has no alerts. It may be null.
-///
-/// # Safety
-/// The engine is from `netdata_health_new`, and nobody uses it any more.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_free(engine: *mut Engine) {
-    if !engine.is_null() {
-        // SAFETY: the caller follows the rules above.
-        drop(unsafe { Box::from_raw(engine) });
+unsafe fn of_host<'a>(host: *mut RRDHOST) -> Option<&'a entry::Host> {
+    // SAFETY: only `netdata_health_open` gives a host its pointer, and it is valid until C frees the host.
+    unsafe {
+        netdata_agent::health_of_host(host)
+            .cast::<entry::Host>()
+            .as_ref()
     }
 }
 
-/// From now on the charts of the host can get alerts.
+/// The same of a chart: `None` for one that never had alerts.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_open(engine: *const Engine) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { (*engine).host.open() }
-}
-
-/// Says whether the host may have alerts. It may not before the first call. `engine` is null for a host of a test: here and in
-/// the functions that follow, such a host has no alerts and takes no notes.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_switch_host(engine: *const Engine, is_on: bool) {
-    // SAFETY: the caller follows the rules above.
-    if let Some(engine) = unsafe { engine.as_ref() } {
-        engine.host.life.switch(is_on);
+/// The arguments must follow the rules of this file. The caller holds a reference to the chart as long as it uses the result.
+unsafe fn of_chart<'a>(chart: *mut RRDSET) -> Option<&'a shown::Chart> {
+    // SAFETY: only `entry` gives a chart its pointer, and it is valid until C frees the chart.
+    unsafe {
+        ChartRef::from_ptr(chart)
+            .health()
+            .cast::<shown::Chart>()
+            .as_ref()
     }
 }
 
+/// From now on the charts of the host can get alerts. The first call makes its engine, before others can see the host.
+///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_is_host_on(engine: *const Engine) -> bool {
+pub unsafe extern "C" fn netdata_health_open(host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.is_some_and(|engine| engine.host.life.is_on())
+    unsafe {
+        let of = of_host(host).unwrap_or_else(|| {
+            let kept = netdata_agent::Host::lent(host);
+            let node = read_id(kept.guid()).unwrap_or_default();
+            let of = Box::into_raw(Box::new(entry::Host::new(NodeLog::new(node))));
+            kept.set_health(of.cast());
+            &*of
+        });
+        of.open();
+    }
+}
+
+/// Removes all alerts of the host, the messages that wait and the log in memory. The host gets no new alerts until
+/// `netdata_health_open`.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_close(host: *mut RRDHOST) {
+    // SAFETY: the caller follows the rules above.
+    unsafe {
+        if of_host(host).is_some() {
+            with_host(host, |node| node.detach_all(true));
+        }
+    }
+}
+
+/// The host is freed after this. It is closed.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. Nobody uses the host any more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_free(host: *mut RRDHOST) {
+    // SAFETY: the caller follows the rules above.
+    unsafe {
+        let of = netdata_agent::health_of_host(host)
+            .cast_mut()
+            .cast::<entry::Host>();
+        if !of.is_null() {
+            netdata_agent::Host::lent(host).set_health(std::ptr::null());
+            drop(Box::from_raw(of));
+        }
+    }
+}
+
+/// Says whether the host may have alerts. It may not before the first call. A host of a test has no engine: here and in the functions
+/// that follow, it has no alerts and takes no notes.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_switch_host(host: *mut RRDHOST, is_on: bool) {
+    // SAFETY: the caller follows the rules above.
+    if let Some(of) = unsafe { of_host(host) } {
+        of.life.switch(is_on);
+    }
+}
+
+/// Whether the host may have alerts. It may not when nobody wants them, without a database, and while it is away.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_is_host_on(host: *mut RRDHOST) -> bool {
+    // SAFETY: the caller follows the rules above.
+    unsafe { of_host(host) }.is_some_and(|of| of.life.is_on())
 }
 
 /// Whether the host is on, and its log was read: then its charts have alerts.
@@ -618,10 +659,9 @@ pub unsafe extern "C" fn netdata_health_is_host_on(engine: *const Engine) -> boo
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_is_in_use(engine: *const Engine) -> bool {
+pub unsafe extern "C" fn netdata_health_is_in_use(host: *mut RRDHOST) -> bool {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.is_some_and(|engine| engine.host.life.is_in_use())
+    unsafe { of_host(host) }.is_some_and(|of| of.life.is_in_use())
 }
 
 /// A chart of the host is new or has changed, which `nd_agent_chart_take_changes` says already.
@@ -629,10 +669,10 @@ pub unsafe extern "C" fn netdata_health_is_in_use(engine: *const Engine) -> bool
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_chart_changed(engine: *const Engine) {
+pub unsafe extern "C" fn netdata_health_chart_changed(host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    if let Some(engine) = unsafe { engine.as_ref() } {
-        engine.host.life.note(Changes::CHART);
+    if let Some(of) = unsafe { of_host(host) } {
+        of.life.note(Changes::CHART);
     }
 }
 
@@ -641,80 +681,77 @@ pub unsafe extern "C" fn netdata_health_chart_changed(engine: *const Engine) {
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_host_relabeled(engine: *const Engine) {
+pub unsafe extern "C" fn netdata_health_host_relabeled(host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    if let Some(engine) = unsafe { engine.as_ref() } {
-        engine.host.life.note(Changes::LABELS);
+    if let Some(of) = unsafe { of_host(host) } {
+        of.life.note(Changes::LABELS);
     }
 }
 
-/// Whether charts of the host wait for their alerts.
+/// A child has connected. `is_on`: it may have alerts. It is not evaluated before `postponed_until`, which is 0 without a delay, and the
+/// database keeps its events for `log_retention` seconds.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_has_changed_charts(engine: *const Engine) -> bool {
+pub unsafe extern "C" fn netdata_health_connected(
+    host: *mut RRDHOST,
+    is_on: bool,
+    postponed_until: i64,
+    log_retention: u32,
+) {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.is_some_and(|engine| engine.host.life.is_changed())
-}
-
-/// A child connects. The database keeps its events for `log_retention` seconds.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_connected(engine: *const Engine, log_retention: u32) {
-    // SAFETY: the caller follows the rules above.
-    if let Some(engine) = unsafe { engine.as_ref() } {
-        engine.host.life.set_log_retention(log_retention);
+    if let Some(of) = unsafe { of_host(host) } {
+        of.life.see();
+        if postponed_until != 0 {
+            of.life.postpone(postponed_until);
+        }
+        of.life.set_log_retention(log_retention);
+        of.life.switch(is_on);
     }
 }
 
-/// The host is not evaluated before this time.
+/// A child has gone, and `RRDHOST_FLAG_COLLECTOR_ONLINE` is cleared already. With `has_alerts` all its alerts end.
+///
+/// Not for a caller with a lock: it waits for the evaluation of the host.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_postpone(engine: *const Engine, until: i64) {
+pub unsafe extern "C" fn netdata_health_disconnected(host: *mut RRDHOST, has_alerts: bool) {
     // SAFETY: the caller follows the rules above.
-    if let Some(engine) = unsafe { engine.as_ref() } {
-        engine.host.life.postpone(until);
+    let Some(of) = (unsafe { of_host(host) }) else {
+        return;
+    };
+    of.life.see();
+    if has_alerts {
+        // before its alerts end: from now on nobody can give it new ones, for example when a user edits a rule
+        of.life.switch(false);
+        // SAFETY: the same.
+        unsafe { with_host(host, |of| of.leave_all()) }
     }
 }
 
-/// Counts the rounds for `netdata_health_rounds_since` from now on. A round does it itself for a host that is online.
+/// How many rounds the health thread has made since the host was evaluated, came or went. It makes them also when the Agent has no
+/// alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_see(engine: *const Engine) {
+pub unsafe extern "C" fn netdata_health_rounds_since(host: *mut RRDHOST) -> u64 {
     // SAFETY: the caller follows the rules above.
-    if let Some(engine) = unsafe { engine.as_ref() } {
-        engine.host.life.see();
-    }
+    unsafe { of_host(host) }.map_or(0, |of| of.life.rounds_since_seen())
 }
 
-/// How many rounds the health thread has made since it saw the host online. It makes them also when the Agent has no alerts.
+/// The settings as they count for a host: without texts and entries until its log is read. Each text ends with a NUL, which its length
+/// does not count.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_rounds_since(engine: *const Engine) -> u64 {
+pub unsafe extern "C" fn netdata_health_settings_of(host: *mut RRDHOST) -> *const Settings {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.map_or(0, |engine| engine.host.life.rounds_since_seen())
-}
-
-/// The settings as they count for a host: without texts and entries until its log is read.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_settings_of(engine: *const Engine) -> *const Settings {
-    // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    settings::of(engine.is_some_and(|engine| engine.host.life.has_settings()))
+    settings::of(unsafe { of_host(host) }.is_some_and(|of| of.life.has_settings()))
 }
 
 /// Saves the definitions that the database does not have yet, and then the events of all hosts that come from outside a pass. Or
@@ -728,29 +765,23 @@ pub extern "C" fn netdata_health_save_waiting(is_dropped: bool) -> usize {
 ///
 /// # Safety
 /// The arguments follow the rules of this file.
-unsafe fn with_host<T>(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    call: impl FnOnce(entry::Pinned<'_>) -> T,
-) -> T {
+unsafe fn with_host<T>(host: *mut RRDHOST, call: impl FnOnce(Pinned<'_>) -> T) -> T {
     // SAFETY: the caller promises it.
     unsafe {
-        let host = netdata_agent::Host::lent(host);
-        match engine.as_ref() {
-            Some(engine) => call(entry::Pinned::new(&host, &engine.host)),
-            None => call(entry::Pinned::new(&host, &entry::Host::default())),
+        let kept = netdata_agent::Host::lent(host);
+        match of_host(host) {
+            Some(of) => call(Pinned::new(&kept, of)),
+            None => call(Pinned::new(&kept, &entry::Host::default())),
         }
     }
 }
 
 /// Gives the parts of `/api/v1/alarms` to the visitor, or those of `/api/v1/alarms_values`: the raised alerts of a host, or all.
-/// `engine` is null for a host that never had alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_alarms(
-    engine: *const Engine,
     host: *mut RRDHOST,
     is_all: bool,
     has_only_values: bool,
@@ -761,45 +792,36 @@ pub unsafe extern "C" fn netdata_health_alarms(
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
     unsafe {
-        with_host(engine, host, |node| {
+        with_host(host, |node| {
             answers::alarms(node, is_all, has_only_values, &mut sink);
         });
     }
 }
 
 /// The number that `/api/v1/alarm_count` gives: how many alerts of a host have a status, or are raised. With `contexts`, which are words between `,`, `|` and spaces, only those of charts with one of them.
-/// `engine` is null for a host that never had alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_count_alarms(
-    engine: *const Engine,
+    host: *mut RRDHOST,
     status: Status,
     contexts: Bytes,
 ) -> usize {
     // SAFETY: the caller follows the rules above.
-    let (engine, contexts) = unsafe { (engine.as_ref(), contexts.get()) };
-    engine.map_or(0, |engine| {
-        answers::count_alarms(&engine.host.alerts, status as i32, contexts)
+    let (of, contexts) = unsafe { (of_host(host), contexts.get()) };
+    of.map_or(0, |of| {
+        answers::count_alarms(&of.alerts, status as i32, contexts)
     })
 }
 
-/// `UNKNOWN` for a number that is no status.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_status_name(status: i32) -> Bytes {
-    Bytes::of(engine::Status::name_of(status).as_bytes())
-}
-
 /// Gives the parts of `/api/v1/alarm_log` to the visitor: the entries of a host after a number, only those of a chart if there is one.
-/// Returns false if the database does not answer; what the visitor got is of no use then. `engine` is null for a host that never had
-/// alerts.
+/// Returns false if the database does not answer; what the visitor got is of no use then.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_alarm_log(
-    engine: *const Engine,
     host: *mut RRDHOST,
     after: i64,
     chart: Bytes,
@@ -810,22 +832,21 @@ pub unsafe extern "C" fn netdata_health_alarm_log(
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
     unsafe {
-        with_host(engine, host, |node| {
+        with_host(host, |node| {
             answers::alarm_log(node, after, chart.get(), &mut sink)
         })
     }
 }
 
-/// Gives the members of the answer of `/api/v3/alert_transitions` to the visitor, about alerts of both kinds. `is_over` is asked from
-/// time to time, with `context_of_is_over`: if nobody waits for the answer any more, the visitor gets nothing.
+/// Gives the members of the answer of `/api/v3/alert_transitions` to the visitor, about alerts of both kinds. `poll` is asked from
+/// time to time, also inside a statement of SQL: if nobody waits for the answer any more, the visitor gets nothing.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_history(
     question: *const Question,
-    is_over: IsOver,
-    context_of_is_over: *mut c_void,
+    poll: Poll<'_>,
     place: Place,
     visit: TextVisitor,
     context: *mut c_void,
@@ -837,7 +858,7 @@ pub unsafe extern "C" fn netdata_health_history(
         return Page::BadCursor;
     };
     // SAFETY: the caller gave the function what it expects.
-    let is_over = || unsafe { is_over(context_of_is_over) };
+    let is_over = || unsafe { !(poll.go_on)(poll.context) };
     match history::history(question, is_over, node_of, place.into(), &mut sink) {
         true => Page::Done,
         false => Page::Over,
@@ -909,22 +930,22 @@ pub unsafe extern "C" fn netdata_health_list_new(
 }
 
 /// The next alerts are of this host, whose GUID is `node` and whose place in the answer is `number`. Returns whether its charts can
-/// have an alert that is wanted: it is not worth a look at them otherwise. `engine` is null for a host that never had alerts.
+/// have an alert that is wanted: it is not worth a look at them otherwise.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The list is from `netdata_health_list_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_list_node(
     list: *mut List,
-    engine: *const Engine,
     host: *mut RRDHOST,
     number: usize,
 ) -> bool {
     // SAFETY: the caller follows the rules above.
     unsafe {
-        let host_of = engine.as_ref().map(|engine| &engine.host);
-        let host = netdata_agent::Host::lent(host);
-        (*list).list.begin_node(&host, host_of, number)
+        let of = of_host(host);
+        (*list)
+            .list
+            .begin_node(&netdata_agent::Host::lent(host), of, number)
     }
 }
 
@@ -936,11 +957,8 @@ pub unsafe extern "C" fn netdata_health_list_node(
 pub unsafe extern "C" fn netdata_health_list_chart(list: *mut List, chart: *mut RRDSET) -> bool {
     // SAFETY: the caller follows the rules above.
     unsafe {
-        let chart = ChartRef::from_ptr(chart);
-        let shown = chart.health().cast::<shown::Chart>();
-        shown
-            .as_ref()
-            .is_some_and(|shown| (*list).list.add_chart(chart, shown))
+        let shown = of_chart(chart);
+        shown.is_some_and(|shown| (*list).list.add_chart(ChartRef::from_ptr(chart), shown))
     }
 }
 
@@ -1138,10 +1156,11 @@ pub(crate) fn node_of(guid: &[u8]) -> Option<written::history::Node> {
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_clean_log(engine: *const Engine, node: *const [u8; 16]) {
+pub unsafe extern "C" fn netdata_health_clean_log(host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    let (host, node) = unsafe { (&(*engine).host, &*node) };
-    log::clean(node, &host.log, host.life.log_retention());
+    if let Some(of) = unsafe { of_host(host) } {
+        log::clean(&of.log.node, &of.log, of.life.log_retention());
+    }
 }
 
 /// Deletes the alerts of the charts that the database does not have any more. Nothing else of the engine runs.
@@ -1159,12 +1178,12 @@ pub extern "C" fn netdata_health_log_memory() -> usize {
 /// Runs the tests of health beside other threads. Returns how many failed.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file. The engine is that of the Agent itself.
+/// The arguments must follow the rules of this file. The host is the Agent itself.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_test_threads(engine: *const Engine) -> usize {
+pub unsafe extern "C" fn netdata_health_test_threads(host: *mut RRDHOST) -> usize {
     // SAFETY: the caller follows the rules above, and that host is never freed.
-    agent_tests::run(unsafe { &(*engine).host })
+    agent_tests::run(unsafe { of_host(host) }.expect("the Agent has an engine"))
 }
 
 /// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
@@ -1174,15 +1193,14 @@ pub extern "C" fn netdata_health_wait_for_scripts() {
     crate::messages::wait_for_all();
 }
 
-/// Whether the charts of the host can get alerts. `engine` is null for a host that never had alerts.
+/// Whether the charts of the host can get alerts.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_is_open(engine: *const Engine) -> bool {
+pub unsafe extern "C" fn netdata_health_is_open(host: *mut RRDHOST) -> bool {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    engine.is_some_and(|engine| engine.host.is_open())
+    unsafe { of_host(host) }.is_some_and(entry::Host::is_open)
 }
 
 /// The chart is about to leave the index of its host, and `RRDSET_FLAG_INDEXED_ID` is cleared already. Takes over the reference,
@@ -1192,13 +1210,16 @@ pub unsafe extern "C" fn netdata_health_is_open(engine: *const Engine) -> bool {
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_chart_leaves(
-    engine: *const Engine,
+    host: *mut RRDHOST,
     chart: *mut RRDSET_ACQUIRED,
 ) {
     // SAFETY: the caller follows the rules above. C ends the alerts of a host before it frees that.
     unsafe {
         let chart = ChartReference::from_raw(NonNull::new_unchecked(chart));
-        (*engine).host.leave(chart);
+        // a host of a test has no alerts to end, and gives the reference back at once
+        if let Some(of) = of_host(host) {
+            of.leave(chart);
+        }
     }
 }
 
@@ -1207,35 +1228,19 @@ pub unsafe extern "C" fn netdata_health_chart_leaves(
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_end_left(engine: *const Engine, host: *mut RRDHOST) {
+pub unsafe extern "C" fn netdata_health_end_left(host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    unsafe { with_host(engine, host, |node| node.end_left()) }
+    unsafe { with_host(host, |node| node.end_left()) }
 }
 
-/// The chart is freed after this, which waits for walks that use it. It has no alerts: it has left the index, or the engine of its
-/// host is closed. `shown` is what `nd_agent_chart_set_health` got.
+/// The chart is freed after this, which waits for walks that use it. It has no alerts: it has left the index, or its host is closed.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. Nobody but walks uses the chart any more.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_chart_goes(shown: *const Chart) {
+pub unsafe extern "C" fn netdata_health_chart_goes(chart: *mut RRDSET) {
     // SAFETY: the caller follows the rules above.
-    unsafe { entry::forget_chart(shown.cast()) }
-}
-
-/// Removes all alerts. With `close`, the messages that wait and the log in memory are dropped too, and the host gets no new
-/// alerts until `netdata_health_open`.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_detach_all(
-    engine: *const Engine,
-    host: *mut RRDHOST,
-    close: bool,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { with_host(engine, host, |node| node.detach_all(close)) }
+    unsafe { entry::forget_chart(ChartRef::from_ptr(chart)) }
 }
 
 impl Alerts {
@@ -1256,26 +1261,25 @@ impl Alerts {
     }
 }
 
-/// The alerts of a chart, for `netdata_health_alerts_free`. `chart` is null for one that never had any.
+/// The alerts of a chart, for `netdata_health_alerts_free`.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The caller holds a reference to the chart.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_alerts_of_chart(chart: *const Chart) -> Alerts {
+pub unsafe extern "C" fn netdata_health_alerts_of_chart(chart: *mut RRDSET) -> Alerts {
     // SAFETY: the caller follows the rules above.
-    let chart = unsafe { chart.cast::<shown::Chart>().as_ref() };
-    Alerts::of(chart.map(answers::charts::List::of_chart))
+    Alerts::of(unsafe { of_chart(chart) }.map(answers::charts::List::of_chart))
 }
 
-/// The same for the alerts of a host whose charts are still there. `engine` is null for a host that never had alerts.
+/// The same for the alerts of a host whose charts are still there.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_alerts_of_host(engine: *const Engine) -> Alerts {
+pub unsafe extern "C" fn netdata_health_alerts_of_host(host: *mut RRDHOST) -> Alerts {
     // SAFETY: the caller follows the rules above.
-    let engine = unsafe { engine.as_ref() };
-    Alerts::of(engine.map(|engine| answers::charts::List::of_host(&engine.host.alerts)))
+    let of = unsafe { of_host(host) };
+    Alerts::of(of.map(|of| answers::charts::List::of_host(&of.alerts)))
 }
 
 /// # Safety
@@ -1288,13 +1292,13 @@ pub unsafe extern "C" fn netdata_health_alerts_free(alerts: Alerts) {
     }
 }
 
-/// Gives the member `alarms` of a chart in the version 1 to the visitor. `chart` is null for one that never had alerts.
+/// Gives the member `alarms` of a chart in the version 1 to the visitor.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The caller holds a reference to the chart.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_chart_alarms(
-    chart: *const Chart,
+    chart: *mut RRDSET,
     place: Place,
     visit: TextVisitor,
     context: *mut c_void,
@@ -1302,7 +1306,7 @@ pub unsafe extern "C" fn netdata_health_chart_alarms(
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
-    let chart = unsafe { chart.cast::<shown::Chart>().as_ref() };
+    let chart = unsafe { of_chart(chart) };
     answers::charts::alarms(chart, place.into(), &mut sink);
 }
 
@@ -1312,7 +1316,7 @@ pub unsafe extern "C" fn netdata_health_chart_alarms(
 /// The same.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_chart_details(
-    chart: *const Chart,
+    chart: *mut RRDSET,
     has_long_names: bool,
     place: Place,
     visit: TextVisitor,
@@ -1321,19 +1325,19 @@ pub unsafe extern "C" fn netdata_health_chart_details(
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
-    if let Some(chart) = unsafe { chart.cast::<shown::Chart>().as_ref() } {
+    if let Some(chart) = unsafe { of_chart(chart) } {
         answers::charts::details(chart, has_long_names, place.into(), &mut sink);
     }
 }
 
 /// The same for the member `alerts` in the variables of a chart: the alerts of its host whose values the rules of the chart can
-/// use. `engine` is null for a host that never had alerts.
+/// use.
 ///
 /// # Safety
 /// The same.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_chart_variables(
-    engine: *const Engine,
+    host: *mut RRDHOST,
     chart: *mut RRDSET,
     place: Place,
     visit: TextVisitor,
@@ -1343,20 +1347,18 @@ pub unsafe extern "C" fn netdata_health_chart_variables(
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
     unsafe {
-        let alerts = engine.as_ref().map(|engine| &engine.host.alerts);
+        let alerts = of_host(host).map(|of| &of.alerts);
         let chart = ChartRef::from_ptr(chart);
         answers::charts::variables(alerts, chart, place.into(), &mut sink);
     }
 }
 
-/// The same for the members that say what a name would stand for in the expressions of a new alert of a chart. `engine` is null for a
-/// host that never had alerts.
+/// The same for the members that say what a name would stand for in the expressions of a new alert of a chart.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The caller holds a reference to the chart.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_explain(
-    engine: *const Engine,
     host: *mut RRDHOST,
     chart: *mut RRDSET,
     name: Bytes,
@@ -1367,51 +1369,45 @@ pub unsafe extern "C" fn netdata_health_explain(
     // SAFETY: the caller follows the rules above.
     let explained = unsafe {
         let chart = ChartRef::from_ptr(chart);
-        with_host(engine, host, |node| node.explain(chart, name.get()))
+        with_host(host, |node| node.explain(chart, name.get()))
     };
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     written::charts::explained(explained.as_ref(), place.into(), &mut sink);
 }
 
-/// `chart` is null for one that never had alerts.
+/// How many alerts of a chart have each status.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file. The caller holds a reference to the chart.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_chart_counts(chart: *const Chart) -> ChartCounts {
+pub unsafe extern "C" fn netdata_health_chart_counts(chart: *mut RRDSET) -> ChartCounts {
     // SAFETY: the caller follows the rules above.
-    let chart = unsafe { chart.cast::<shown::Chart>().as_ref() };
+    let chart = unsafe { of_chart(chart) };
     chart.map_or_else(ChartCounts::default, shown::Chart::counts)
 }
 
-/// How many alerts of both kinds the node with this GUID has. `engine` is null for a host that never had alerts.
+/// How many alerts of both kinds a host has. Goes over all of them.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_counts(
-    engine: *const Engine,
-    node: *const [u8; 16],
-) -> NodeCounts {
+pub unsafe extern "C" fn netdata_health_counts(host: *mut RRDHOST) -> NodeCounts {
     // SAFETY: the caller follows the rules above.
-    let (engine, node) = unsafe { (engine.as_ref(), &*node) };
-    answers::charts::counts(engine.map(|engine| &engine.host.alerts), node)
+    let of = unsafe { of_host(host) };
+    of.map_or_else(NodeCounts::default, answers::charts::counts)
 }
 
-/// The same for numbers that change with the alerts. Who shows both asks for these first: with older ones the reader comes back
-/// for the alerts, with newer ones it would not.
+/// The same for numbers that change with the alerts, which goes over none: every query asks each host. Who shows both asks for these
+/// first: with older ones the reader comes back for the alerts, with newer ones it would not.
 ///
 /// # Safety
 /// The same.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_versions(
-    engine: *const Engine,
-    node: *const [u8; 16],
-) -> Versions {
+pub unsafe extern "C" fn netdata_health_versions(host: *mut RRDHOST) -> Versions {
     // SAFETY: the caller follows the rules above.
-    let (engine, node) = unsafe { (engine.as_ref(), &*node) };
-    answers::charts::versions(engine.map(|engine| &engine.host.alerts), node)
+    let of = unsafe { of_host(host) };
+    of.map_or_else(Versions::default, answers::charts::versions)
 }
 
 /// The bytes that the alerts of all hosts have in memory, for those who read them.
@@ -1549,13 +1545,9 @@ pub extern "C" fn netdata_health_trace_rules() {
 /// `netdata_health_trace_saved`.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_node(
-    number: usize,
-    host: *mut RRDHOST,
-    engine: *const Engine,
-) {
+pub unsafe extern "C" fn netdata_health_trace_node(number: usize, host: *mut RRDHOST) {
     // SAFETY: the caller follows the rules above.
-    unsafe { trace::node(number, host, engine) }
+    unsafe { trace::node(number, host) }
 }
 
 /// Writes that a node was freed.

@@ -711,7 +711,7 @@ static void query_target_eval_instance_alerts(QUERY_NODE *qn, QUERY_CONTEXT *qc,
 
     rrdset_touch_last_accessed_time_s(st);
 
-    netdata_health_chart_counts_t counts = health_chart_counts(st);
+    netdata_health_chart_counts_t counts = netdata_health_chart_counts(st);
     QUERY_ALERTS_COUNTS *to[] = { &qi->alerts, &qc->alerts, &qn->alerts };
     for(size_t i = 0; i < _countof(to); i++) {
         to[i]->clear += counts.clear;
@@ -722,7 +722,7 @@ static void query_target_eval_instance_alerts(QUERY_NODE *qn, QUERY_CONTEXT *qc,
 }
 
 static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN *pattern) {
-    CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(st);
+    CLEAN_HEALTH_ALERTS alerts = netdata_health_alerts_of_chart(st);
     if(!alerts.count)
         return false;
 
@@ -733,7 +733,7 @@ static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN
         SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
         if(ret == SP_NOT_MATCHED) {
             buffer_fast_strcat(wb, ":", 1);
-            health_write_text(wb, netdata_health_status_name(alert->status));
+            health_write_text(wb, alert->status_name);
 
             ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
         }
@@ -1515,7 +1515,7 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
         // single host query
         qt->versions.contexts_hard_hash = dictionary_version(host->rrdctx.contexts);
         qt->versions.contexts_soft_hash = rrdcontext_queue_version(&host->rrdctx.hub_queue);
-        netdata_health_versions_t alerts = health_versions(host);
+        netdata_health_versions_t alerts = netdata_health_versions(host);
         qt->versions.alerts_hard_hash = alerts.alerts;
         qt->versions.alerts_soft_hash = alerts.events;
         query_node_add(&qtl, host, true);

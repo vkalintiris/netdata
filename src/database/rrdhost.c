@@ -579,9 +579,9 @@ RRDHOST *rrdhost_create(
         error_report("Host machine GUID %s is not valid", host->machine_guid);
 
     // a child gets its alerts when its connection is attached, and a virtual node when its collector claims it
-    health_rust_open(host);
+    netdata_health_open(host);
     if(is_localhost)
-        netdata_health_switch_host(host->health_engine, memory_mode != RRD_DB_MODE_NONE && netdata_health_is_on());
+        netdata_health_switch_host(host, memory_mode != RRD_DB_MODE_NONE && netdata_health_is_on());
 
     if (host->rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
 #ifdef ENABLE_DBENGINE
@@ -847,7 +847,7 @@ static void rrdhost_update(RRDHOST *host
 
         stream_sender_structures_init(host, stream, parents, api_key, send_charts_matching);
 
-        health_rust_open(host);
+        netdata_health_open(host);
 
         if(replication)
             rrdhost_option_set(host, RRDHOST_OPTION_REPLICATION);
@@ -1230,7 +1230,7 @@ bool rrdhost_should_be_cleaned_up(RRDHOST *host, RRDHOST *protected_host, time_t
         && rrdhost_sender_replicating_charts(host) == 0
         && rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN)
         && !rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD | RRDHOST_FLAG_COLLECTOR_ONLINE)
-        && netdata_health_rounds_since(host->health_engine) > 10
+        && netdata_health_rounds_since(host) > 10
         && host->stream.rcv.status.last_disconnected
         && host->stream.rcv.status.last_disconnected + rrdhost_cleanup_orphan_to_archive_time_s < now_s)
         return true;
@@ -1248,7 +1248,7 @@ void rrdhost_cleanup_data_collection_and_health(RRDHOST *host) {
     rrdhost_pluginsd_receive_chart_slots_free(host);
 
     // before the flush: a chart that has alerts must be in the index
-    health_rust_close(host);
+    netdata_health_close(host);
 
     // flush, not destroy: this runs when the host transitions to archived
     // (service.c) while queries may still hold acquired charts; the indexes
@@ -1342,7 +1342,7 @@ static void rrdhost_free_unlinked(RRDHOST *host) {
     string_freez(host->registry_hostname);
     string_freez(host->stream.snd.api_key);
     string_freez(host->stream.snd.destination);
-    health_rust_free(host);
+    netdata_health_free(host);
     freez(host);
 }
 

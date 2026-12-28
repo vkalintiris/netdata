@@ -1166,7 +1166,7 @@ static void fill_alert_status_for_host(BUFFER *wb, RRDHOST *host)
     if (!__atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE))
         return;
 
-    netdata_health_cloud_state_t state = netdata_health_cloud_state(host->health_engine);
+    netdata_health_cloud_state_t state = netdata_health_cloud_state(host);
     buffer_sprintf(
         wb,
         "\n\t\tUpdates: %d"
@@ -1309,7 +1309,7 @@ static void fill_alert_status_for_host_json(json_object *obj, RRDHOST *host)
     if (!__atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE))
         return;
 
-    netdata_health_cloud_state_t state = netdata_health_cloud_state(host->health_engine);
+    netdata_health_cloud_state_t state = netdata_health_cloud_state(host);
     json_object *tmp = json_object_new_int(state.is_streaming);
     json_object_object_add(obj, "updates", tmp);
 
@@ -1321,7 +1321,7 @@ static void fill_alert_status_for_host_json(json_object *obj, RRDHOST *host)
 
     tmp = json_object_new_int64(state.snapshots);
     json_object_object_add(obj, "alert-snapshot-count", tmp);
-    tmp = json_object_new_int64((int64_t)netdata_health_cloud_version(host->health_engine));
+    tmp = json_object_new_int64((int64_t)netdata_health_cloud_version(host));
     json_object_object_add(obj, "alert-version", tmp);
 }
 

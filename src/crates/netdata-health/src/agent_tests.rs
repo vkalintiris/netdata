@@ -125,7 +125,7 @@ impl Test {
             if sql.contains("FROM health_log WHERE host_id = @host_id AND chart = @chart") {
                 let (done, is_done) = mpsc::channel();
                 thread::spawn(move || {
-                    answers::charts::counts(Some(&of.alerts), &of.log.node);
+                    answers::charts::counts(of);
                     // nobody waits any more if this took too long
                     let _ = done.send(());
                 });

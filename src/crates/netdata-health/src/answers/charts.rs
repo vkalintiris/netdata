@@ -8,6 +8,7 @@ use netdata_health_engine::answers::charts::{self as written, Alert, Variable, V
 use netdata_health_engine::answers::{Place, Sink};
 use netdata_health_engine::engine::Status;
 
+use crate::entry::Host;
 use crate::interface as c;
 use crate::others;
 use crate::shown::{Alerts, Chart, Picture};
@@ -82,12 +83,13 @@ fn for_c(alert: &Picture, chart: &[u8]) -> c::Alert {
         units: c::Bytes::of(alert.units),
         every: alert.every,
         status: alert.status,
+        status_name: c::Bytes::of(Status::name_of(alert.status).as_bytes()),
         value: alert.value,
     }
 }
 
-pub(crate) fn counts(alerts: Option<&Alerts>, node: &[u8; 16]) -> c::NodeCounts {
-    let others = others::sums(node);
+pub(crate) fn counts(of: &Host) -> c::NodeCounts {
+    let others = others::sums(&of.log.node);
     let mut counts = c::NodeCounts {
         of_alerts_d: c::Counts {
             clear: others.clear,
@@ -95,9 +97,10 @@ pub(crate) fn counts(alerts: Option<&Alerts>, node: &[u8; 16]) -> c::NodeCounts 
             critical: others.critical,
             ..c::Counts::default()
         },
+        has_changed_charts: of.life.is_changed(),
         ..c::NodeCounts::default()
     };
-    for alert in alerts.map(Alerts::list).unwrap_or_default() {
+    for alert in of.alerts.list() {
         counts.all += 1;
         counts.of_health_d.add(alert.state().status);
     }
@@ -124,9 +127,9 @@ impl c::Counts {
 }
 
 /// Of both kinds of alerts together.
-pub(crate) fn versions(alerts: Option<&Alerts>, node: &[u8; 16]) -> c::Versions {
-    let own = alerts.map(Alerts::versions).unwrap_or_default();
-    let others = others::sums(node);
+pub(crate) fn versions(of: &Host) -> c::Versions {
+    let own = of.alerts.versions();
+    let others = others::sums(&of.log.node);
     c::Versions {
         alerts: own.alerts.wrapping_add(others.alerts.into()),
         events: own.events.wrapping_add(others.transitions.into()),

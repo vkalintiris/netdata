@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The C side of the alert engine in Rust. The contract of each function is in src/crates/netdata-health/src/interface.rs.
+// What C needs around the alert engine in Rust. The contracts are in src/crates/netdata-health/src/interface.rs.
 
 #include "health.h"
 #include "health_internals.h"
@@ -23,58 +23,12 @@ netdata_health_place_t health_place_in(BUFFER *wb) {
 }
 
 // ----------------------------------------------------------------------------
-// the engine of a host
-
-void health_rust_open(RRDHOST *host) {
-    if(!host->health_engine)
-        host->health_engine = netdata_health_new((const uint8_t (*)[16])&host->host_id.uuid);
-
-    netdata_health_open(host->health_engine);
-}
-
-void health_rust_close(RRDHOST *host) {
-    if(host->health_engine)
-        netdata_health_detach_all(host->health_engine, host, true);
-}
-
-void health_rust_free(RRDHOST *host) {
-    netdata_health_free(host->health_engine);
-    host->health_engine = NULL;
-}
-
-void health_rust_chart_leaves(RRDHOST *host, RRDSET_ACQUIRED *chart) {
-    netdata_health_chart_leaves(host->health_engine, chart);
-}
-
-void health_rust_end_left(RRDHOST *host) {
-    netdata_health_end_left(host->health_engine, host);
-}
-
-void health_rust_chart_goes(RRDSET *st) {
-    if(!st->health)
-        return;
-
-    netdata_health_chart_goes(st->health);
-    st->health = NULL;
-}
-
-void health_rust_disconnected(RRDHOST *host) {
-    netdata_health_detach_all(host->health_engine, host, false);
-
-    // The alerts are gone, so they have to be made again when the child is back. It sends its charts again then, but health hears of
-    // a chart only when something in it changed. Nobody takes these notes while the child is away: the caller has cleared
-    // RRDHOST_FLAG_COLLECTOR_ONLINE.
-    RRDSET *st;
-    rrdset_foreach_read(st, host) {
-        health_chart_changed(st);
-    }
-    rrdset_foreach_done(st);
-}
+// what changed in a chart
 
 // The flag of the chart first: who takes the notes begins with that of the host, so that none is lost.
 static void note_change(RRDSET *st, RRDSET_FLAGS flag) {
     rrdset_flag_set(st, flag);
-    netdata_health_chart_changed(st->rrdhost->health_engine);
+    netdata_health_chart_changed(st->rrdhost);
 }
 
 void health_chart_changed(RRDSET *st) {
@@ -85,7 +39,7 @@ void health_chart_relabeled(RRDSET *st) {
     note_change(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
 }
 
-void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
+void health_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_flush(wb);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
     buffer_json_member_add_string(wb, "variable", name);
@@ -93,33 +47,9 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
     CLEAN_STRING *chart_context = rrdset_text_dup(st, &st->context);
     buffer_json_member_add_string(wb, "context", string2str(chart_context));
 
-    netdata_health_explain(
-        st->rrdhost->health_engine, st->rrdhost, st, nd_bytes_of_text(name), health_place_in(wb), health_write_text, wb);
+    netdata_health_explain(st->rrdhost, st, nd_bytes_of_text(name), health_place_in(wb), health_write_text, wb);
 
     buffer_json_finalize(wb);
-}
-
-// ----------------------------------------------------------------------------
-// who reads the alerts
-
-netdata_health_alerts_t health_alerts_of_host(RRDHOST *host) {
-    return netdata_health_alerts_of_host(host->health_engine);
-}
-
-netdata_health_alerts_t health_alerts_of_chart(RRDSET *st) {
-    return netdata_health_alerts_of_chart(nd_agent_chart_health(st));
-}
-
-netdata_health_chart_counts_t health_chart_counts(RRDSET *st) {
-    return netdata_health_chart_counts(nd_agent_chart_health(st));
-}
-
-netdata_health_node_counts_t health_counts(RRDHOST *host) {
-    return netdata_health_counts(host->health_engine, (const uint8_t (*)[16])&host->host_id.uuid);
-}
-
-netdata_health_versions_t health_versions(RRDHOST *host) {
-    return netdata_health_versions(host->health_engine, (const uint8_t (*)[16])&host->host_id.uuid);
 }
 
 // ----------------------------------------------------------------------------

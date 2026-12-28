@@ -235,7 +235,7 @@ impl<'a> Agent<'a> {
     /// Not once the chart has left the index of the host.
     ///
     /// Nor when a child went offline while the health thread was looking up the number of the alert. C has told of it already
-    /// (`netdata_health_detach_all`), and does so after the host is not collected any more. This pass may have taken the notes that
+    /// (`netdata_health_disconnected`), and does so after the host is not collected any more. This pass may have taken the notes that
     /// say to look at the charts again when the child is back, so they are made once more: a child that sends the same charts
     /// again would get no alerts.
     fn gets_alerts(&self, chart: ChartRef<'_>) -> bool {

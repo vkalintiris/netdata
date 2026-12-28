@@ -15,7 +15,7 @@ void query_target_summary_alerts_v2(BUFFER *wb, QUERY_TARGET *qt, const char *ke
         RRDSET *st = query_instance_rrdset(qi);
         if (st) {
             rrdset_touch_last_accessed_time_s(st);
-            CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(st);
+            CLEAN_HEALTH_ALERTS alerts = netdata_health_alerts_of_chart(st);
             health_foreach_alert(alerts, alert) {
                 CLEAN_STRING *name = nd_string_of(alert->name);
                 z = dictionary_set(dict, string2str(name), NULL, sizeof(*z));

@@ -982,7 +982,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     rrdset_touch_last_accessed_time_s(st);
 
     if(alarm) {
-        alerts = health_alerts_of_chart(st);
+        alerts = netdata_health_alerts_of_chart(st);
         health_foreach_alert(alerts, alert) {
             if(alert->name.len == strlen(alarm) && memcmp(alert->name.data, alarm, alert->name.len) == 0) {
                 rc = alert;

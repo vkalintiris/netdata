@@ -100,7 +100,7 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
 
     buffer_strcat(wb, "\n# NETDATA ALARMS RUNNING\n");
 
-    CLEAN_HEALTH_ALERTS alerts = health_alerts_of_host(host);
+    CLEAN_HEALTH_ALERTS alerts = netdata_health_alerts_of_host(host);
     health_foreach_alert(alerts, alert) {
         char chart[SHELL_ELEMENT_MAX + 1];
         shell_name_copy(chart, alert->chart, SHELL_ELEMENT_MAX);
@@ -119,7 +119,7 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
         shell_comment(wb, alert->units);
 
         buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_STATUS=\"", chart, alarm);
-        health_write_text(wb, netdata_health_status_name(alert->status));
+        health_write_text(wb, alert->status_name);
         buffer_strcat(wb, "\"\n");
     }
 

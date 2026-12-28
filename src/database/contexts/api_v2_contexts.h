@@ -76,10 +76,10 @@ struct rrdcontext_to_json_v2_data {
 
     struct query_timings timings;
 
-    ssize_t stopped;                        // why nobody waits for the answer any more, see rrdcontext_to_json_v2_is_over()
+    ssize_t stopped;                        // why nobody waits for the answer any more, see rrdcontext_to_json_v2_goes_on()
 };
 
-bool rrdcontext_to_json_v2_is_over(void *data);
+bool rrdcontext_to_json_v2_goes_on(void *data);
 
 void agent_capabilities_to_json(BUFFER *wb, RRDHOST *host, const char *key);
 

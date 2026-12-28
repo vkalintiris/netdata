@@ -56,11 +56,24 @@ pub unsafe extern "C" fn netdata_alerts_load(
     unsafe { write(context, Bytes::of(problems.join("\n").as_bytes())) };
 }
 
-/// Evaluates the rules that are due. Their thread calls it each second.
+/// Evaluates the rules, each second until the Agent ends. Their thread calls it, once the files are loaded. Then it stores and frees
+/// everything.
 ///
 /// # Safety
 /// - The hosts and the storage engine are initialised, and neither is torn down before the call returns.
 /// - The caller may wait for the lock of the hosts and for SQLite.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_run() {
+    // SAFETY: the caller follows the rules above.
+    unsafe { entry::go() }
+}
+
+/// One of the runs, for the player of a scenario.
+///
+/// # Safety
+/// - The hosts and the storage engine are initialised, and neither is torn down before the call returns.
+/// - The caller may wait for the lock of the hosts and for SQLite.
+#[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_alerts_tick() {
     // SAFETY: the caller follows the rules above.
@@ -68,6 +81,7 @@ pub unsafe extern "C" fn netdata_alerts_tick() {
 }
 
 /// As after a sleep of the computer: for some time there is no run, and it does not count.
+#[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_alerts_pause() {
     entry::pause();
@@ -100,6 +114,7 @@ pub unsafe extern "C" fn netdata_alerts_respond(
 }
 
 /// Stores and frees everything, at the end of the Agent.
+#[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_alerts_stop() {
     entry::stop();

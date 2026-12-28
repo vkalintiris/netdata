@@ -8,7 +8,11 @@
 #include "netdata-agent.h"
 
 const void *nd_agent_host_health(const RRDHOST *host) {
-    return host->health_engine;
+    return host->health;
+}
+
+void nd_agent_host_set_health(RRDHOST *host, const void *health) {
+    host->health = health;
 }
 
 bool nd_agent_host_entry_has_alerts(const RRDHOST_ACQUIRED *entry) {
@@ -17,7 +21,7 @@ bool nd_agent_host_entry_has_alerts(const RRDHOST_ACQUIRED *entry) {
     // the reference keeps the entry, not the host: see query_scope_foreach_host_pinned()
     rrd_rdlock();
     RRDHOST *host = dictionary_acquired_item_value(item);
-    bool has_alerts = !dictionary_acquired_item_is_deleted(item) && netdata_health_is_in_use(host->health_engine) &&
+    bool has_alerts = !dictionary_acquired_item_is_deleted(item) && netdata_health_is_in_use(host) &&
                       !rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED);
     rrd_rdunlock();
     return has_alerts;

@@ -4,10 +4,8 @@
 
 #include "alert-rules.h"
 #include "health_internals.h"
-#include "health-trace.h"
 #include "netdata-alerts.h"
 #include "netdata-health-engine.h"
-#include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
 
 // ----------------------------------------------------------------------------
@@ -58,36 +56,17 @@ void alert_rules_load(BUFFER *problems) {
 
 static void alert_rules_main_cleanup(void *pptr) {
     struct netdata_static_thread *static_thread = CLEANUP_FUNCTION_GET_PTR(pptr);
-    if(!static_thread)
-        return;
-
-    netdata_alerts_stop();
-    worker_unregister();
-    static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
+    if(static_thread)
+        static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
 }
 
 void alert_rules_main(void *ptr) {
     CLEANUP_FUNCTION_REGISTER(alert_rules_main_cleanup) cleanup_ptr = ptr;
-    worker_register("ALERTRULES");
-    worker_register_job_name(0, "run"); // `RUN` of entry.rs
 
     health_plugin_init();
     if(!netdata_health_is_on())
         return;
 
     alert_rules_load(NULL);
-    // until the collectors run and the nodes are back, missing data says nothing
-    netdata_alerts_pause();
-
-    heartbeat_t hb;
-    heartbeat_init(&hb, USEC_PER_SEC);
-    while(service_running(SERVICE_HEALTH)) {
-        if(!stream_control_health_should_be_running()) {
-            stream_control_throttle();
-            continue;
-        }
-
-        heartbeat_next(&hb);
-        netdata_alerts_tick();
-    }
+    netdata_alerts_run();
 }

@@ -310,8 +310,10 @@ impl Kind {
         }
     }
 
-    pub fn named(name: &CStr) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    pub fn named(name: &[u8]) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.name().to_bytes() == name)
     }
 }
 

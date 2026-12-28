@@ -120,7 +120,7 @@ static STREAM_PATH rrdhost_stream_path_self(RRDHOST *host) {
     if(rrdhost_flag_check(host, RRDHOST_FLAG_VIRTUAL_HOST))
         p.flags |= STREAM_PATH_FLAG_VIRTUAL;
 
-    if(health_is_on(host))
+    if(netdata_health_is_host_on(host))
         p.flags |= STREAM_PATH_FLAG_HEALTH;
 
     if(ml_enabled(host))

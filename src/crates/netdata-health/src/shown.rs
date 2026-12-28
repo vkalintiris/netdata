@@ -37,7 +37,7 @@ impl Drop for Counted {
     }
 }
 
-/// A chart that has, or had, alerts. `RRDSET.health` owns one count of it, and each of its alerts another one.
+/// A chart that has, or had, alerts. The field `health` of `RRDSET` owns one count of it, and each of its alerts another one.
 pub(crate) struct Chart {
     _memory: Counted,
     pub(crate) id: Box<[u8]>,
@@ -90,7 +90,7 @@ impl Chart {
         lock(&self.alerts).clone()
     }
 
-    /// Waits until nobody uses the chart, which is freed after it. `self` is the count that `RRDSET.health` owned.
+    /// Waits until nobody uses the chart, which is freed after it. `self` is the count that the field `health` of `RRDSET` owned.
     pub(crate) fn go(self: Arc<Self>) {
         self.users.fetch_or(GONE, Ordering::AcqRel);
         while self.users.load(Ordering::Acquire) != GONE {

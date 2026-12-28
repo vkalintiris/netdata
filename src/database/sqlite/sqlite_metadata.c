@@ -1218,7 +1218,7 @@ static int store_host_metadata(RRDHOST *host)
     SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.common.prog_name), 1));
     SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.common.prog_version), 1));
     SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int64(res, ++param, host->rrd_history_entries));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, (int)health_is_on(host)));
+    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, (int)netdata_health_is_host_on(host)));
     SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int64(res, ++param, (sqlite3_int64) host->stream.snd.status.last_connected));
 
     int store_rc = sqlite3_step_monitored(res);
@@ -1735,7 +1735,7 @@ static void cleanup_health_log(struct meta_config_s *config)
         bool pinned = rrdhost_find_by_guid(host_dfe.name) == host && rrdhost_pin_try(host);
         rrd_rdunlock();
         if (likely(pinned)) {
-            netdata_health_clean_log(host->health_engine, &host->host_id.uuid);
+            netdata_health_clean_log(host);
             rrdhost_pin_release(host);
         }
         if (unlikely(SHUTDOWN_REQUESTED(config)))

@@ -157,6 +157,7 @@ pub use contexts::{
     Context, Contexts, Instance, InstanceInfo, InstanceKey, Instances, Metric, MetricInfo, Metrics,
     Uuid,
 };
+pub use health::health_of_host;
 pub use hosts::{Host, HostEntry, HostIdentity, Hosts, Unavailable};
 pub use labels::{Label, Labels, LabelsError};
 pub use lookup::{Lookup, LookupAnswer, Scratch};

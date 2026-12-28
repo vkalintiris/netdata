@@ -352,7 +352,7 @@ static void aclk_take_alert_message(const aclk_query_t *query)
 {
     nd_agent_bytes_t message = nd_bytes_of(query->data.bin_payload.payload, query->data.bin_payload.size);
 
-    if (!netdata_health_cloud_asks(query->data.bin_payload.msg_name, message)) {
+    if (!netdata_health_cloud_asks(nd_bytes_of_text(query->data.bin_payload.msg_name), message)) {
         netdata_log_error("Error parsing %s", query->data.bin_payload.msg_name);
         netdata_log_error("Error processing message of type '%s'", query->data.bin_payload.msg_name);
     }

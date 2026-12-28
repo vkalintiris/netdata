@@ -116,10 +116,12 @@ void health_set_silencers_file(void) {
     netdata_health_set_silencers_file(nd_bytes_of_text(file));
 }
 
-// Reads the files, and makes the configuration page anew. The alerts that exist stay: the caller then replaces them.
-static void health_configuration_load(void) {
-    netdata_health_load(nd_bytes_of_text(health_user_config_dir()),
-                        nd_bytes_of_text(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL));
+static nd_agent_bytes_t user_directory(void) {
+    return nd_bytes_of_text(health_user_config_dir());
+}
+
+static nd_agent_bytes_t stock_directory(void) {
+    return nd_bytes_of_text(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL);
 }
 
 void health_plugin_init(void) {
@@ -135,8 +137,7 @@ void health_plugin_init(void) {
     if(!netdata_health_is_on())
         goto cleanup;
 
-    health_configuration_load();
-    netdata_health_load_silencers();
+    netdata_health_load(user_directory(), stock_directory());
 
 cleanup:
     spinlock_unlock(&initialization.spinlock);
@@ -155,8 +156,7 @@ void health_plugin_destroy(void) {
 }
 
 void health_plugin_reload(void) {
-    health_configuration_load();
-    netdata_health_make_anew();
+    netdata_health_reload(user_directory(), stock_directory());
     alert_rules_load(NULL);
 }
 

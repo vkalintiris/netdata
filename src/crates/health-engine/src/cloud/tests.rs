@@ -41,7 +41,7 @@ fn messages_have_the_bytes_of_cpp() {
 #[test]
 fn requests_are_read_as_in_cpp() {
     for kind in Kind::ALL {
-        assert_eq!(Kind::named(kind.name()), Some(kind));
+        assert_eq!(Kind::named(kind.name().to_bytes()), Some(kind));
         let stored = stored(&format!("{kind:?}"));
         assert!(stored.len() > 15, "{kind:?}");
         for line in stored {

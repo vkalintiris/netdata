@@ -127,7 +127,7 @@ static QUERY_SCOPE_HOST_MATCH query_scope_host_match(RRDHOST *host, QUERY_SCOPE_
 static void query_scope_versions_add(struct query_versions *versions, RRDHOST *host) {
     versions->contexts_hard_hash += dictionary_version(host->rrdctx.contexts);
     versions->contexts_soft_hash += rrdcontext_queue_version(&host->rrdctx.hub_queue);
-    netdata_health_versions_t alerts = health_versions(host);
+    netdata_health_versions_t alerts = netdata_health_versions(host);
     versions->alerts_hard_hash += alerts.alerts;
     versions->alerts_soft_hash += alerts.events;
 }

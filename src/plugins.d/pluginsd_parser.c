@@ -405,7 +405,7 @@ static bool pluginsd_host_claim_as_local_vnode(RRDHOST *host, const char *keywor
     object_state_activate_if_not_activated(&host->state_id);
     spinlock_lock(&host->rrdhost_update_lock);
     netdata_health_switch_host(
-        host->health_engine, host->rrd_memory_mode != RRD_DB_MODE_NONE && netdata_health_is_on());
+        host, host->rrd_memory_mode != RRD_DB_MODE_NONE && netdata_health_is_on());
     spinlock_unlock(&host->rrdhost_update_lock);
     ml_host_start(host);
     rrdhost_flag_clear(host, RRDHOST_FLAG_ORPHAN);

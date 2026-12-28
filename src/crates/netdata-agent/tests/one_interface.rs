@@ -34,6 +34,7 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "nd_agent_chart_take_changes",
             "nd_agent_host_entry_has_alerts",
             "nd_agent_host_health",
+            "nd_agent_host_set_health",
         ],
     ),
     // tests/health-engine, what is sent to Cloud

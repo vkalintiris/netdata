@@ -66,7 +66,7 @@ struct Seen {
 struct Node {
     /// Null after it was freed.
     host: *mut RRDHOST,
-    engine: *const c::Engine,
+    of: *const Host,
     name: Vec<u8>,
     /// As they were in the last record of each.
     alerts: BTreeMap<i64, Alert>,
@@ -475,12 +475,13 @@ pub(crate) fn rules() {
 /// A node is new, is back, or has other labels.
 ///
 /// # Safety
-/// The host is valid until `node_gone`, and the engine is its own.
-pub(crate) unsafe fn node(number: usize, host: *mut RRDHOST, engine: *const c::Engine) {
+/// The host is valid until `node_gone`.
+pub(crate) unsafe fn node(number: usize, host: *mut RRDHOST) {
     // SAFETY: the caller promises it.
-    let (kept, of) = unsafe { (netdata_agent::Host::lent(host), &(*engine).host) };
-    // SAFETY: the same.
-    let agent = Agent::new(unsafe { Pinned::new(&kept, of) });
+    let kept = unsafe { netdata_agent::Host::lent(host) };
+    let node = Pinned::of_host(&kept);
+    let of = std::ptr::from_ref(node.of);
+    let agent = Agent::new(node);
     let name = agent.host();
     if let Some(mut record) = Record::new("host") {
         record.text("name", &name);
@@ -490,10 +491,10 @@ pub(crate) unsafe fn node(number: usize, host: *mut RRDHOST, engine: *const c::E
 
     let mut seen = lock(&SEEN);
     match seen.nodes.get_mut(number) {
-        Some(known) => (known.host, known.engine, known.name) = (host, engine, name),
+        Some(known) => (known.host, known.of, known.name) = (host, of, name),
         None => seen.nodes.push(Node {
             host,
-            engine,
+            of,
             name,
             alerts: BTreeMap::new(),
             counts: [0; 5],
@@ -526,8 +527,7 @@ pub(crate) unsafe fn chart(
     if let Some(mut record) = Record::new("chart") {
         // SAFETY: the node has a chart, so it is not freed.
         let host = unsafe { seen.nodes[node].host() };
-        // SAFETY: the same.
-        let agent = unsafe { seen.nodes[node].agent(&host) };
+        let agent = Agent::new(Pinned::of_host(&host));
         let id = chart_id(chart);
         let (texts, state) = (agent.chart(id), agent.collection(id));
         record.integer("c", number as i64);
@@ -573,16 +573,10 @@ impl Node {
         unsafe { netdata_agent::Host::lent(self.host) }
     }
 
-    /// Safety: `host` is its own, and the engine lives as long.
-    unsafe fn agent<'a>(&self, host: &'a netdata_agent::Host) -> Agent<'a> {
-        // SAFETY: the caller promises it.
-        Agent::new(unsafe { Pinned::new(host, &(*self.engine).host) })
-    }
-
     /// `None` if it is freed. Safety: the same, unless `node_gone` said so.
     unsafe fn of(&self) -> Option<&Host> {
         // SAFETY: the engine lives as long as the host.
-        (!self.host.is_null()).then(|| unsafe { &(*self.engine).host })
+        (!self.host.is_null()).then(|| unsafe { &*self.of })
     }
 }
 
@@ -605,8 +599,9 @@ pub(crate) fn data() {
         let node = &seen.nodes[chart.node];
         // SAFETY: the node has a chart, so it is not freed.
         let host = unsafe { node.host() };
-        // SAFETY: the same, and the player says when a chart is gone.
-        let (agent, id) = unsafe { (node.agent(&host), chart_id(chart.get())) };
+        let agent = Agent::new(Pinned::of_host(&host));
+        // SAFETY: the player says when a chart is gone.
+        let id = chart_id(unsafe { chart.get() });
 
         let context = agent.chart(id).context;
         // with its name: the first chart of a context may move to another one

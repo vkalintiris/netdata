@@ -18,9 +18,12 @@ pub struct ChartChanges {
 }
 
 unsafe extern "C" {
-    /// What `netdata_health_new` made for the host: it is there before others can see the host, and until it is freed. The host is
-    /// pinned, or its caller keeps it. Takes no lock.
+    /// What `nd_agent_host_set_health` got, null before. The host is pinned, or its caller keeps it. Takes no lock.
     pub fn nd_agent_host_health(host: *const RRDHOST) -> *const c_void;
+
+    /// The host keeps this for the crate `netdata-health`. It gets it before others can see it, and null when nobody can see it any
+    /// more. Takes no lock.
+    pub fn nd_agent_host_set_health(host: *mut RRDHOST, health: *const c_void);
 
     /// Whether the host of an entry can have alerts: it is in the index, it is not archived, and `netdata_health_is_in_use` is
     /// true for it. The host needs no pin.
@@ -39,8 +42,9 @@ unsafe extern "C" {
     /// What `nd_agent_chart_set_health` got, null before. Takes no lock.
     pub fn nd_agent_chart_health(chart: *mut RRDSET) -> *const c_void;
 
-    /// The chart keeps this for those who read its alerts, until C gives it to `netdata_health_chart_goes`.
+    /// The chart keeps this for those who read its alerts.
     ///
-    /// The caller holds the lock of the engine of the host, and the chart has nothing yet. Takes no lock.
+    /// The caller holds the lock of the engine of the host and the chart has nothing yet, or nobody else uses the chart any more and it
+    /// gets null. Takes no lock.
     pub fn nd_agent_chart_set_health(chart: *mut RRDSET, health: *const c_void);
 }

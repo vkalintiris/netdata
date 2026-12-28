@@ -79,7 +79,7 @@ static inline void web_client_api_request_v1_info_mirrored_hosts(BUFFER *wb) {
 static void web_client_api_request_v1_info_summary_alarm_statuses(RRDHOST *host, BUFFER *wb, const char *key) {
     buffer_json_member_add_object(wb, key);
 
-    netdata_health_node_counts_t counts = health_counts(host);
+    netdata_health_node_counts_t counts = netdata_health_counts(host);
     uint32_t warning = counts.of_health_d.warning, critical = counts.of_health_d.critical;
     buffer_json_member_add_uint64(wb, "normal", counts.all - warning - critical);
     buffer_json_member_add_uint64(wb, "warning", warning);

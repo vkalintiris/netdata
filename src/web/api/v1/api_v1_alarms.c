@@ -21,7 +21,7 @@ int api_v1_alarms(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
     w->response.data->content_type = CT_APPLICATION_JSON;
-    netdata_health_alarms(host->health_engine, host, all, false, health_write_text, w->response.data);
+    netdata_health_alarms(host, all, false, health_write_text, w->response.data);
     buffer_no_cacheable(w->response.data);
     return HTTP_RESP_OK;
 }
@@ -31,7 +31,7 @@ int api_v1_alarms_values(RRDHOST *host, struct web_client *w, char *url) {
 
     buffer_flush(w->response.data);
     w->response.data->content_type = CT_APPLICATION_JSON;
-    netdata_health_alarms(host->health_engine, host, all, true, health_write_text, w->response.data);
+    netdata_health_alarms(host, all, true, health_write_text, w->response.data);
     buffer_no_cacheable(w->response.data);
     return HTTP_RESP_OK;
 }
@@ -62,7 +62,7 @@ int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
     }
 
     size_t count = netdata_health_count_alarms(
-        host->health_engine, status, nd_bytes_of_text(contexts ? buffer_tostring(contexts) : NULL));
+        host, status, nd_bytes_of_text(contexts ? buffer_tostring(contexts) : NULL));
     buffer_sprintf(w->response.data, "[%zu]\n", count);
     w->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(w->response.data);
@@ -85,7 +85,7 @@ int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url) {
     w->response.data->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(w->response.data);
     if(netdata_health_alarm_log(
-           host->health_engine, host, after, nd_bytes_of_text(chart), health_write_text, w->response.data))
+           host, after, nd_bytes_of_text(chart), health_write_text, w->response.data))
         return HTTP_RESP_OK;
 
     buffer_flush(w->response.data);
@@ -126,7 +126,7 @@ int api_v1_variable(RRDHOST *host, struct web_client *w, char *url) {
 
     w->response.data->content_type = CT_APPLICATION_JSON;
     rrdset_touch_last_accessed_time_s(st);
-    health_rust_explain(st, variable, w->response.data);
+    health_explain(st, variable, w->response.data);
 
     ret = HTTP_RESP_OK;
 
@@ -240,7 +240,7 @@ void api_v1_alarm_variables2json(RRDSET *st, BUFFER *wb) {
     }
     buffer_json_object_close(wb);
 
-    netdata_health_chart_variables(st->rrdhost->health_engine, st, health_place_in(wb), health_write_text, wb);
+    netdata_health_chart_variables(st->rrdhost, st, health_place_in(wb), health_write_text, wb);
 
     buffer_json_finalize(wb);
 }

@@ -18,7 +18,7 @@ use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rul
 use netdata_health_engine::pattern::Pattern;
 
 use crate::cloud;
-use crate::interface as c;
+use crate::interface::Counts;
 use crate::life::Life;
 use crate::log::NodeLog;
 use crate::node::{Agent, Letters, chart_id, who};
@@ -200,12 +200,9 @@ impl<'a> Pinned<'a> {
     }
 
     pub(crate) fn of_host(host: &'a netdata_agent::Host) -> Self {
-        // SAFETY: a host that Rust finds has the engine that `netdata_health_new` made for it, for as long as it is there.
-        let engine = unsafe { &*host.health().cast::<c::Engine>() };
-        Self {
-            host,
-            of: &engine.host,
-        }
+        // SAFETY: a host that Rust finds was opened before, and keeps the pointer that it got then for as long as it is there.
+        let of = unsafe { &*host.health().cast::<Host>() };
+        Self { host, of }
     }
 
     #[must_use]
@@ -404,6 +401,15 @@ impl Pinned<'_> {
         });
     }
 
+    /// Removes all alerts. When the host is back, they have to be made again: it sends its charts again then, but health hears of a
+    /// chart only when something in it changed. Nobody takes these notes while the host is not collected.
+    pub(crate) fn leave_all(self) {
+        self.detach_all(false);
+        for chart in self.host.charts() {
+            chart.get().note_new();
+        }
+    }
+
     pub(crate) fn explain(self, chart: ChartRef<'_>, name: &[u8]) -> Option<Explained> {
         let mut agent = Agent::new(self);
         let now = agent.clock();
@@ -448,9 +454,16 @@ impl Pinned<'_> {
 ///
 /// # Safety
 /// `shown` is what `ChartRef::set_health` got.
-pub(crate) unsafe fn forget_chart(shown: *const Chart) {
-    // SAFETY: this is the count that `RRDSET.health` owns.
-    let shown = unsafe { Arc::from_raw(shown) };
+pub(crate) unsafe fn forget_chart(chart: ChartRef<'_>) {
+    let shown = chart.health().cast::<Chart>();
+    if shown.is_null() {
+        return;
+    }
+    // SAFETY: nobody else uses the chart, so nobody gives it another one. This is the count that the chart owns.
+    let shown = unsafe {
+        chart.set_health(std::ptr::null());
+        Arc::from_raw(shown)
+    };
     assert!(
         !shown.has_alerts(),
         "a chart with alerts is freed: nobody said that it leaves the index"
@@ -458,8 +471,8 @@ pub(crate) unsafe fn forget_chart(shown: *const Chart) {
     shown.go();
 }
 
-fn count(engine: &Engine<Arc<Picture>>) -> c::Counts {
-    let mut counts = c::Counts::default();
+fn count(engine: &Engine<Arc<Picture>>) -> Counts {
+    let mut counts = Counts::default();
     for alert in engine.alerts() {
         match alert.status {
             Status::Removed => {}

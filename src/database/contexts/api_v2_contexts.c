@@ -603,8 +603,8 @@ static void rrdcontext_to_json_v2_rrdhost(BUFFER *wb, RRDHOST *host, struct rrdc
     rrdhost_identity_release(&identity);
 }
 
-// Whether the time for the answer is over (stopped is -2 then), or its client is gone (-1).
-bool rrdcontext_to_json_v2_is_over(void *data) {
+// Whether somebody still waits for the answer: false when the time for it is over (stopped is -2 then), or its client is gone (-1).
+bool rrdcontext_to_json_v2_goes_on(void *data) {
     struct rrdcontext_to_json_v2_data *ctl = data;
     const struct api_v2_contexts_request *req = ctl->request;
 
@@ -613,7 +613,7 @@ bool rrdcontext_to_json_v2_is_over(void *data) {
     else if(req->interrupt_callback && req->interrupt_callback(req->interrupt_callback_data))
         ctl->stopped = -1;
 
-    return ctl->stopped < 0;
+    return ctl->stopped >= 0;
 }
 
 static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool queryable_host, bool *keep_pin) {
@@ -628,12 +628,12 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
         // the host does not have data in the requested window
         return 0; // continue to next host
 
-    if(rrdcontext_to_json_v2_is_over(ctl))
+    if(!rrdcontext_to_json_v2_goes_on(ctl))
         return ctl->stopped; // stop the query
 
     bool host_may_have_matching_alerts = true;
     if(ctl->mode & CONTEXTS_V2_ALERTS)
-        host_may_have_matching_alerts = netdata_health_list_node(ctl->alerts, host->health_engine, host, ctl->nodes.ni);
+        host_may_have_matching_alerts = netdata_health_list_node(ctl->alerts, host, ctl->nodes.ni);
 
     CONTEXTS_V2_MODE host_matched_modes = CONTEXTS_V2_NODES | CONTEXTS_V2_FUNCTIONS |
         (host_may_have_matching_alerts ? CONTEXTS_V2_ALERTS : 0);

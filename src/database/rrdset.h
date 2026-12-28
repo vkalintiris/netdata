@@ -252,8 +252,8 @@ struct rrdset {
 
     DICTIONARY *rrdvars;                            // RRDVAR index for this chart
 
-    // the alerts in Rust, NULL until the chart has its first one; see src/health/health-rust.h
-    const struct netdata_health_chart_t *health;
+    // what the crate netdata-health has of the chart, NULL until it has its first alert
+    const void *health;
 
     struct {
         SPINLOCK spinlock; // coordinates PRD_ARRAY grow/transfer and unslot/cleanup serialization

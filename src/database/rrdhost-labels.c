@@ -61,7 +61,7 @@ static bool rrdhost_update_is_parent_label(RRDLABELS *labels, uint32_t (*count_r
 // an immediate one already pending (e.g. the one queued when a child connects).
 void rrdhost_labels_changed(RRDHOST *host) {
     rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_UPDATE);
-    netdata_health_host_relabeled(host->health_engine);
+    netdata_health_host_relabeled(host);
     aclk_queue_node_info(host, true);
     stream_send_host_labels(host);
 }

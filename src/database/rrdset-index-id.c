@@ -170,7 +170,7 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     rrdset_stream_send_chart_slot_release(st);
 
-    health_rust_chart_goes(st);
+    netdata_health_chart_goes(st);
 
     // ------------------------------------------------------------------------
     // the order of destruction is important here
@@ -387,9 +387,9 @@ static inline void rrdset_index_del(RRDHOST *host, RRDSET *st) {
     // in this order: a chart without the flag gets no alerts, health holds one that has alerts and is not in the index, and nobody
     // finds the chart while its alerts end
     rrdset_flag_clear(st, RRDSET_FLAG_INDEXED_ID);
-    health_rust_chart_leaves(host, (RRDSET_ACQUIRED *)item);
+    netdata_health_chart_leaves(host, (RRDSET_ACQUIRED *)item);
     dictionary_del(host->rrdset_root_index, rrdset_id(st));
-    health_rust_end_left(host);
+    netdata_health_end_left(host);
 }
 
 static RRDSET *rrdset_index_find(RRDHOST *host, const char *id) {
