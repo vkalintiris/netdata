@@ -174,6 +174,11 @@ fn transition_of<'a>(
 ) -> Transition<'a> {
     let text = |column| row.text(column).into();
     let number = |column| row.number(column) as i32;
+    // no null in the answer: the dashboard shows it as 0
+    let value = |column| {
+        let value = (!row.is_null(column)).then(|| row.real(column));
+        value.filter(|value| value.is_finite())
+    };
     Transition {
         id: row.number(23) as u64,
         uuid,
@@ -197,8 +202,8 @@ fn transition_of<'a>(
         raised_for: row.number(12),
         status: number(17),
         old_status: number(18),
-        value: Some(row.real(20)),
-        old_value: Some(row.real(21)),
+        value: value(20),
+        old_value: value(21),
         flags: row.number(13) as u32,
         sent_at: row.number(27),
         exit_code: number(16),

@@ -3792,7 +3792,7 @@ paths:
               - `alert_name`: Name of the alert
               - `chart`, `chart_context`: What metric triggered the alert
               - `old_status`, `new_status`: Status change (e.g., WARNING → CRITICAL)
-              - `old_value`, `new_value`: Metric values at transition
+              - `old_value`, `new_value`: Metric values at transition. A value is not in the record if the alert had no value
               - `when_key`: When the transition occurred (timestamp)
               - `duration`: How long the alert was in old_status
               - `non_clear_duration`: Time spent in non-CLEAR states

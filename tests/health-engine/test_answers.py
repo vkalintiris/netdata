@@ -708,6 +708,18 @@ def test_filters(pytestconfig, tmp_path):
         assert {one["nm"] for one in shown["alert_instances"]} == names, words
 
 
+def test_no_value(pytestconfig, tmp_path):
+    """A transition without a value has none, instead of 0."""
+    rule = alert("nan", "calc: ($value > 50) ? (nan) : ($value)", *LEVELS)
+    rows = [made_definition(0xc0)] + made(1, 1, new_value=0, old_value=None) + made(2, 2, new_value=float("inf"), old_value=-1.5)
+    steps = [chart(), *(one for value in (100, 1000, 100) for one in (values(4, a=value), SAVE)), *rows,
+             history(f"{WINDOW}&last=100"), history(OF_MADE)]
+    found = [[(one["old"]["status"], one["old"].get("value", "none"), one["new"]["status"], one["new"].get("value", "none"))
+              for one in reversed(answer["transitions"])] for answer in said(pytestconfig, tmp_path, steps, [rule])]
+    assert found[0] == [("UNINITIALIZED", "none", "WARNING", 10), ("WARNING", 10, "CLEAR", "none"), ("CLEAR", "none", "WARNING", 10)]
+    assert [(old, new) for _, old, _, new in found[1]] == [("none", 0), (-1.5, "none")]
+
+
 # ----------------------------------------------------------------------------
 # random
 
