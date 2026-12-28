@@ -65,6 +65,13 @@ bool metadata_is_running(void);
 // Wakes it for them.
 void commit_alert_transitions(void);
 
+// METASYNC stores the charts of a host in a transaction. All threads share the connection, so what another one writes meanwhile is a
+// part of it: a crash before its end, or a disk that is full at its end, takes that back. Between these two no such transaction is
+// open. The wait is short: METASYNC looks after each chart whether somebody waits. A thread can do this again in between: a statement
+// that returns rows can run others for them.
+void metadata_write_apart_begin(void);
+void metadata_write_apart_end(void);
+
 //void metadata_sync_shutdown_background(void);
 //void metadata_sync_shutdown_background_wait(void);
 void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context);
@@ -74,4 +81,7 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 
 // UNIT TEST
 int metadata_unittest(void);
+
+// Calls `run` during a transaction of METASYNC that fails.
+void metadata_unittest_failed_transaction(void (*run)(void));
 #endif //NETDATA_SQLITE_METADATA_H

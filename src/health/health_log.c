@@ -219,7 +219,14 @@ bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place
     if(!res && !SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
         return false;
 
+    // people are told about a row right after it is written, so it has to stay
+    bool writes = !sqlite3_stmt_readonly(res);
+    if(writes)
+        metadata_write_apart_begin();
     bool ok = run_statement(res, sql, values, count, visit, is_over, context);
+    if(writes)
+        metadata_write_apart_end();
+
     if(place) {
         SQLITE_RESET(res);
         *place = res;

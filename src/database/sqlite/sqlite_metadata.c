@@ -2441,7 +2441,66 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 }
 #endif
 
-#define METADATA_LONGEST_TRANSACTION_UT (100 * USEC_PER_MS)
+static struct {
+    netdata_mutex_t mutex;
+    uint32_t waiting;
+} charts_transaction;
+
+static void __attribute__((constructor)) charts_transaction_init(void)
+{
+    netdata_mutex_init(&charts_transaction.mutex);
+}
+
+static __thread uint32_t writes_apart = 0;
+
+void metadata_write_apart_begin(void)
+{
+    if (writes_apart++)
+        return;
+
+    __atomic_add_fetch(&charts_transaction.waiting, 1, __ATOMIC_ACQ_REL);
+    netdata_mutex_lock(&charts_transaction.mutex);
+    __atomic_sub_fetch(&charts_transaction.waiting, 1, __ATOMIC_ACQ_REL);
+}
+
+void metadata_write_apart_end(void)
+{
+    if (--writes_apart)
+        return;
+
+    netdata_mutex_unlock(&charts_transaction.mutex);
+}
+
+static bool charts_transaction_must_end(void)
+{
+    return __atomic_load_n(&charts_transaction.waiting, __ATOMIC_ACQUIRE) != 0;
+}
+
+static void charts_transaction_begin(void)
+{
+    // who waits goes first, as the mutex does not see to it; but charts have to be stored too
+    for (size_t i = 0; i < 1000 && charts_transaction_must_end(); i++)
+        tinysleep();
+
+    netdata_mutex_lock(&charts_transaction.mutex);
+    (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
+}
+
+static void charts_transaction_end(void)
+{
+    (void)db_execute(db_meta, "COMMIT TRANSACTION", NULL);
+    netdata_mutex_unlock(&charts_transaction.mutex);
+}
+
+#ifdef ENABLE_UNITTESTS
+void metadata_unittest_failed_transaction(void (*run)(void))
+{
+    charts_transaction_begin();
+    run();
+    (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
+    netdata_mutex_unlock(&charts_transaction.mutex);
+}
+#endif
 
 static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool is_worker, bool final, BUFFER *work_buffer)
 {
@@ -2456,16 +2515,13 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     bool load_ml_models = is_worker;
 
     bool host_need_recheck = false;
-    (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
-    usec_t begun_ut = now_monotonic_usec();
+    charts_transaction_begin();
 
     rrdset_foreach_reentrant(st, host) {
 
-        // Health writes its log on this connection, and tells people right after. What is not committed is lost in a crash.
-        if (now_monotonic_usec() - begun_ut > METADATA_LONGEST_TRANSACTION_UT) {
-            (void)db_execute(db_meta, "COMMIT TRANSACTION", NULL);
-            (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
-            begun_ut = now_monotonic_usec();
+        if (charts_transaction_must_end()) {
+            charts_transaction_end();
+            charts_transaction_begin();
         }
 
         // when a normal scan is interrupted by shutdown, re-mark the host
@@ -2551,7 +2607,7 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     }
     rrdset_foreach_done(st);
 
-    (void)db_execute(db_meta, "COMMIT TRANSACTION", NULL);
+    charts_transaction_end();
     if (host_need_recheck)
         rrdhost_flag_set(host,RRDHOST_FLAG_METADATA_UPDATE);
 

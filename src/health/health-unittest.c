@@ -151,6 +151,48 @@ static bool test_chart_deleted_during_evaluation(void) {
     return remove_alert(name) && ok;
 }
 
+// What health writes while METASYNC stores charts stays, even if METASYNC's transaction fails.
+static struct {
+    ND_THREAD *writer;
+    bool is_written;
+    bool ok;
+} row_probe;
+
+static bool run_sql(const char *sql, netdata_health_row_visitor_t visit, void *context) {
+    return nd_health_sql(health_bytes_of(sql), 0, NULL, NULL, 0, visit, NULL, context);
+}
+
+static void row_probe_writer(void *arg __maybe_unused) {
+    row_probe.ok = run_sql("INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')", NULL, NULL);
+    __atomic_store_n(&row_probe.is_written, true, __ATOMIC_RELEASE);
+}
+
+static void row_probe_write(void) {
+    row_probe.writer = nd_thread_create("HLTEST_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, row_probe_writer, NULL);
+
+    // one that does not wait for the transaction is done long before
+    for(size_t i = 0; i < 200 && !__atomic_load_n(&row_probe.is_written, __ATOMIC_ACQUIRE); i++)
+        sleep_usec(USEC_PER_MS);
+}
+
+static bool count_row(void *rows, const netdata_health_cell_t *cells __maybe_unused, size_t count __maybe_unused) {
+    (*(size_t *)rows)++;
+    return true;
+}
+
+static bool test_row_stays_when_transaction_fails(void) {
+    memset(&row_probe, 0, sizeof(row_probe));
+    metadata_unittest_failed_transaction(row_probe_write);
+    if(row_probe.writer)
+        nd_thread_join(row_probe.writer);
+
+    size_t rows = 0;
+    bool ok = run_sql("SELECT 1 FROM alert_hash WHERE alarm = 'unittest_health_row'", count_row, &rows) && row_probe.ok && rows == 1;
+    if(!ok)
+        fprintf(stderr, "FAILED [row beside a transaction]: written %d, rows %zu\n", row_probe.ok, rows);
+    return run_sql("DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'", NULL, NULL) && ok;
+}
+
 int health_unittest(void) {
     if(!localhost) {
         fprintf(stderr, "FAILED [health]: no localhost\n");
@@ -162,13 +204,14 @@ int health_unittest(void) {
 
     int failed = !test_reader_does_not_wait_for_database();
     failed += !test_chart_deleted_during_evaluation();
+    failed += !test_row_stays_when_transaction_fails();
     if(!netdata_health_test_freeing()) {
         fprintf(stderr, "FAILED [freeing]: a chart was freed while somebody used it, given out after that, or its memory was kept\n");
         failed++;
     }
 
     netdata_health_switch_host(localhost->health_engine, false);
-    fprintf(stderr, "Tests of health: %d of 3 failed\n", failed);
+    fprintf(stderr, "Tests of health: %d of 4 failed\n", failed);
     return failed;
 }
 
