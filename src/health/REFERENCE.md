@@ -1240,7 +1240,7 @@ Status values increase with severity, so `$status > $CLEAR` will match both WARN
 
 - **`REMOVED`** - Alert deleted during configuration reload
 - **`UNINITIALIZED`** - Alert created but not yet calculated
-- **`UNDEFINED`** - No `warn` or `crit` expression gives a usable result: there is none, or its result is not a number. If only `$this` is not a number, for example because the lookup failed, `$this > 5` is false and the alert is CLEAR
+- **`UNDEFINED`** - No `warn` or `crit` expression gives a usable result: there is none, or its result is not a number or is infinite. If only `$this` is not a number, for example because the lookup failed, `$this > 5` is false and the alert is CLEAR
 - **`CLEAR`** - Alert conditions aren’t met (normal state)
 - **`WARNING`** - Warning expression returned true/non-zero
 - **`CRITICAL`** - Critical expression returned true/non-zero

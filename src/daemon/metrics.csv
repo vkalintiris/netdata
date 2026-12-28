@@ -86,7 +86,7 @@ netdata.go_plugin_execution_time,,time,ms,Execution time,line,,go.d,logind
 netdata.heartbeat,,"min, max, average",microseconds,System clock jitter,area,,netdata,stats
 netdata.machine_learning_status,,"enabled, disabled-sp",dimensions,Machine learning status,line,,ml.plugin,training
 netdata.memory,,"db, collectors, hosts, rrdset rrddim, contexts, health, functions, labels, strings, streaming, replication, buffers, workers, aral, judy, other",bytes,Netdata Memory,stacked,,netdata,stats
-netdata.memory_buffers,,"queries, collection, aclk, api, functions, sqlite, exporters, health, streaming, streaming cbuf, replication, web, aral, judy",bytes,Netdata Memory Buffers,stacked,,netdata,stats
+netdata.memory_buffers,,"queries, collection, aclk, api, functions, exporters, streaming, streaming cbuf, replication, web, aral, judy",bytes,Netdata Memory Buffers,stacked,,netdata,stats
 netdata.metric_types,,"constant, variable",dimensions,Dimensions by metric type,line,,ml.plugin,training
 netdata.ml_models_consulted,,num_models_consulted,models,KMeans models used for prediction,area,,ml.plugin,detection
 netdata.net,,"in, out",kilobits/s,Netdata Network Traffic,area,,netdata,stats

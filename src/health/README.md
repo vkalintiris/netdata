@@ -291,7 +291,7 @@ Final status:
 - Either CLEAR → **CLEAR**
 - Both missing/UNDEFINED → **UNDEFINED**
 
-A comparison with a value that is NaN is false. For example, if the database lookup fails, `$this` is NaN, `$this > 80` is zero, and the alert is CLEAR. To make the alert UNDEFINED, the condition itself must give NaN: `($this == nan) ? (nan) : ($this > 80)`.
+The comparisons `>`, `>=`, `<`, `<=` and `==` of a number with NaN are false, and `!=` is true. For example, if the database lookup fails, `$this` is NaN, `$this > 80` is zero, and the alert is CLEAR. To make the alert UNDEFINED, the condition itself must give NaN: `($this == nan) ? (nan) : ($this > 80)`.
 
 ### Evaluation Timing
 
