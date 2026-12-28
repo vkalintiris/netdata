@@ -26,7 +26,12 @@ const COLUMNS: &str = "SELECT record, sent_ms, exit_code FROM transition";
 
 impl OtherAlerts for Log {
     /// Without the beginnings, unless it is one that is named.
-    fn transitions(&self, which: &Which, visit: &mut dyn FnMut(history::Transition<'_>)) {
+    fn transitions(
+        &self,
+        which: &Which,
+        goes_on: &dyn Fn() -> bool,
+        visit: &mut dyn FnMut(history::Transition<'_>),
+    ) {
         match which {
             Which::Of {
                 nodes,
@@ -36,7 +41,7 @@ impl OtherAlerts for Log {
                 let us = |seconds: i64| seconds.wrapping_mul(1000).saturating_mul(1000);
                 let ids = [*after, *before].map(|seconds| Value::Number(us(seconds)));
                 let sql = format!("{COLUMNS} WHERE id BETWEEN ? AND ? ORDER BY id DESC");
-                read(&sql, ids.into(), |transition, node, sent| {
+                read(&sql, ids.into(), goes_on, |transition, node, sent| {
                     if !transition.is_beginning() && nodes.contains(node) {
                         visit(shown(transition, *node, sent));
                     }
@@ -45,7 +50,7 @@ impl OtherAlerts for Log {
             Which::One(id) => {
                 let sql = format!("{COLUMNS} WHERE uuid = ?");
                 let id = Value::Text(Uuid::from_bytes(*id).to_string());
-                read(&sql, vec![id], |transition, node, sent| {
+                read(&sql, vec![id], goes_on, |transition, node, sent| {
                     visit(shown(transition, *node, sent));
                 });
             }
@@ -88,23 +93,32 @@ fn open() -> Option<Db> {
 /// When the script that sent the message ended, or 0, and its exit code.
 type Sent = (i64, i32);
 
-/// Gives each transition with its node to `visit`.
-fn read(sql: &str, values: Vec<Value>, mut visit: impl FnMut(&Transition, &[u8; 16], Sent)) {
+/// Gives each transition with its node to `visit`, while `goes_on` says so.
+fn read(
+    sql: &str,
+    values: Vec<Value>,
+    goes_on: &dyn Fn() -> bool,
+    mut visit: impl FnMut(&Transition, &[u8; 16], Sent),
+) {
+    let mut visit = |[record, sent_ms, exit_code]: [Value; 3]| {
+        let (Value::Text(record), Value::Number(sent_ms), Value::Number(exit_code)) =
+            (record, sent_ms, exit_code)
+        else {
+            return;
+        };
+        let Ok(transition) = serde_json::from_str::<Transition>(&record) else {
+            return;
+        };
+        let Ok(node) = Uuid::parse_str(&transition.place.node) else {
+            return;
+        };
+        let sent = (sent_ms, exit_code.try_into().unwrap_or(i32::MAX));
+        visit(&transition, node.as_bytes(), sent);
+    };
     let _: Option<Result<(), DbResult>> = open().map(|db| {
-        db.each(sql, values, |[record, sent_ms, exit_code]| {
-            let (Value::Text(record), Value::Number(sent_ms), Value::Number(exit_code)) =
-                (record, sent_ms, exit_code)
-            else {
-                return;
-            };
-            let Ok(transition) = serde_json::from_str::<Transition>(&record) else {
-                return;
-            };
-            let Ok(node) = Uuid::parse_str(&transition.place.node) else {
-                return;
-            };
-            let sent = (sent_ms, exit_code.try_into().unwrap_or(i32::MAX));
-            visit(&transition, node.as_bytes(), sent);
+        db.each_while(sql, values, |row| {
+            visit(row);
+            goes_on()
         })
     });
 }

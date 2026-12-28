@@ -35,8 +35,13 @@ pub struct Sums {
 
 /// Who answers for the alerts of `alerts.d`. It is called while C may hold any lock, and does not wait for a run of the rules.
 pub trait OtherAlerts: Send + Sync {
-    /// Without a recipient if the rule names none.
-    fn transitions(&self, which: &Which, visit: &mut dyn FnMut(Transition<'_>));
+    /// Without a recipient if the rule names none. `goes_on` is asked after each row of the log, and ends it with `false`.
+    fn transitions(
+        &self,
+        which: &Which,
+        goes_on: &dyn Fn() -> bool,
+        visit: &mut dyn FnMut(Transition<'_>),
+    );
 
     fn definition(&self, id: [u8; 16]) -> Option<Definition>;
 

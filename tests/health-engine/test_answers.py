@@ -852,6 +852,56 @@ def test_nodes_stay_for_an_answer(pytestconfig, tmp_path):
     for shown, count in (before, 1), (busy, 0), (after, 1):
         assert [len(shown[0]["nodes"]), len(shown[1]["transitions"]), len(shown[2]["nodes"])] == [count] * 3
 
+    # the first node is still held when the second one is looked at; no client goes here, but it is looked at
+    root = tmp_path / "two"
+    root.mkdir()
+    stream_conf(root)
+    steps = [chart(), *CHILD_COMES, values(4, a=100, child__a=100), *({**question, "gone": 100} for question in questions)]
+    trace = outside.play(agent_of(pytestconfig), root, [STEPS, *steps], {"a.conf": ONE}, OFTEN + SETTINGS)
+    seen = [(record["code"], record["looks"], record["held"]) for record in scenario.records(trace, "get")]
+    assert seen == [(200, 2, 2)] * 5
+
+
+@pytest.mark.rules
+def test_history_ends(pytestconfig, tmp_path):
+    """The history is not read to its end when the time for the answer is over, or its client is gone."""
+    def many(table, columns, number):
+        of_each = {"health_log_id": "10001", "alarm_id": "5001", "transition_id": "randomblob(16)", "global_id": number, "unique_id": number}
+        chosen = ", ".join(of_each.get(name, name) for name in columns)
+        return f"INSERT INTO {table} ({', '.join(columns)}) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) " \
+               f"SELECT {chosen} FROM n, {table} WHERE "
+
+    of_health_d = [made_definition(0xc0), *made(1, 0), sql(many("health_log_detail", list(DETAIL), f"{at(0)} + i") + "health_log_id = 10001")]
+    of_alerts_d = [made_by_rule(2, 1000), sql(f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) INSERT INTO transition "
+                                              f"SELECT id + i, uuid, alert, node, definition, json_set(record, '$.id', id + i), sent_ms, exit_code "
+                                              f"FROM n, transition WHERE uuid = '{id_of(2)}'", **{"in": "alerts.d"})]
+    begin = [chart(), values(8, a=100), SAVE]
+
+    def ask(rows, **more):
+        root = tmp_path / str(len(list(tmp_path.iterdir())))
+        trace = outside.play(agent_of(pytestconfig), root, [STEPS, *begin, *rows, {**history(OF_MADE), **more}], {"a.conf": ONE}, OFTEN + SETTINGS,
+                             rules={"a.yaml": RULES})
+        assert "alerts.db: " not in (root / "agent.log").read_text(errors="replace"), "an end that is wanted is no error"
+        record, = scenario.records(trace, "get")
+        return (record["code"], record["answer"], *([record["looks"]] if "gone" in more else []))
+
+    # each look at the clock takes a second: at the beginning, for the only node, after it, and then after 256 and 512 transitions
+    question = history(f"{OF_MADE}&timeout=3500")
+    for rows, count in (of_health_d, 601), (of_alerts_d, 601):
+        code, answer = ask(rows)
+        assert (code, json.loads(answer)["items"]["evaluated"]) == (200, count)
+        assert ask(rows, query=question["query"])[0] == 200
+        assert ask(rows, query=question["query"], slow_ms=1000) == (504, "query timeout")
+        code, answer = ask(rows, slow_ms=1000)
+        assert (code, json.loads(answer)["items"]["evaluated"]) == (200, count)
+        # a look at the client for the only node, and one after 256 transitions: none is read after it
+        assert [ask(rows, gone=look) for look in (1, 2)] == [(499, "query interrupted", look) for look in (1, 2)]
+    assert ask(of_health_d[:-1], query=question["query"], slow_ms=1000)[0] == 200
+
+    slow = {**tool("list_alert_transitions", status=["WARNING"], after=MADE_AT, before=MADE_AT + 100, timeout=4), "slow_ms": 1000}
+    trace = outside.play(agent_of(pytestconfig), tmp_path / "tool", [STEPS, *begin, *of_health_d, slow, {**slow, "slow_ms": 0}], {"a.conf": ONE}, OFTEN + SETTINGS)
+    assert [record["error"] for record in scenario.records(trace, "tool")] == ["Query failed with response code 504", ""]
+
 
 # ----------------------------------------------------------------------------
 # random

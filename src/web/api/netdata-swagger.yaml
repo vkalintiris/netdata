@@ -9636,7 +9636,7 @@ components:
       name: timeout
       in: query
       description: |
-        Timeout in milliseconds. When the Agent detects that it expired, it discards the partial result and returns HTTP 504. `0` (the default) means no timeout. Data queries are interrupted while running, and also return HTTP 499 when the query is interrupted (for example, the client disconnected). The nodes, contexts, q, alerts, alert_transitions, info, node_instances, stream_path, versions and functions endpoints check the deadline only between nodes, so the work on one node (and the whole `alert_transitions` database query) runs to completion.
+        Timeout in milliseconds. When the Agent detects that it expired, it discards the partial result and returns HTTP 504. `0` (the default) means no timeout. Data queries are interrupted while they run. The `alert_transitions` endpoint checks the timeout between nodes and while it reads the alert history. The nodes, contexts, q, alerts, info, node_instances, stream_path, versions and functions endpoints check the timeout only between nodes, so they finish the work on one node. All these endpoints also stop when the client disconnects (HTTP 499 in the access log).
       required: false
       schema:
         type: integer

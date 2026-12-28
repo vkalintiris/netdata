@@ -603,6 +603,19 @@ static void rrdcontext_to_json_v2_rrdhost(BUFFER *wb, RRDHOST *host, struct rrdc
     rrdhost_identity_release(&identity);
 }
 
+// Whether the time for the answer is over (stopped is -2 then), or its client is gone (-1).
+bool rrdcontext_to_json_v2_is_over(void *data) {
+    struct rrdcontext_to_json_v2_data *ctl = data;
+    const struct api_v2_contexts_request *req = ctl->request;
+
+    if(req->timeout_ms && now_monotonic_usec() > ctl->timings.received_ut + req->timeout_ms * USEC_PER_MS)
+        ctl->stopped = -2;
+    else if(req->interrupt_callback && req->interrupt_callback(req->interrupt_callback_data))
+        ctl->stopped = -1;
+
+    return ctl->stopped < 0;
+}
+
 static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool queryable_host, bool *keep_pin) {
     if(!queryable_host || !host->rrdctx.contexts)
         // the host matches the 'scope_host' but does not match the 'host' patterns
@@ -615,13 +628,8 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
         // the host does not have data in the requested window
         return 0; // continue to next host
 
-    if(ctl->request->timeout_ms && now_monotonic_usec() > ctl->timings.received_ut + ctl->request->timeout_ms * USEC_PER_MS)
-        // timed out
-        return -2; // stop the query
-
-    if(ctl->request->interrupt_callback && ctl->request->interrupt_callback(ctl->request->interrupt_callback_data))
-        // interrupted
-        return -1; // stop the query
+    if(rrdcontext_to_json_v2_is_over(ctl))
+        return ctl->stopped; // stop the query
 
     bool host_may_have_matching_alerts = true;
     if(ctl->mode & CONTEXTS_V2_ALERTS)
@@ -1442,6 +1450,11 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
                              rrdcontext_to_json_v2_add_host, &ctl,
                              &ctl.versions, ctl.q.host_node_id_str);
 
+    ctl.timings.executed_ut = now_monotonic_usec();
+
+    if(ret >= 0 && (mode & CONTEXTS_V2_ALERT_TRANSITIONS))
+        ret = contexts_v2_alert_transitions_to_json(wb, &ctl);
+
     if(unlikely(ret < 0)) {
         buffer_flush(wb);
 
@@ -1456,12 +1469,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
         goto cleanup;
     }
 
-    ctl.timings.executed_ut = now_monotonic_usec();
-
-    if(mode & CONTEXTS_V2_ALERT_TRANSITIONS) {
-        contexts_v2_alert_transitions_to_json(wb, &ctl);
-    }
-    else {
+    if(!(mode & CONTEXTS_V2_ALERT_TRANSITIONS)) {
         if (mode & CONTEXTS_V2_NODES) {
             buffer_json_member_add_array(wb, "nodes");
             struct contexts_v2_node *t;

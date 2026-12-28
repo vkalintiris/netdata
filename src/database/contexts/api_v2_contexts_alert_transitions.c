@@ -78,7 +78,8 @@ static netdata_health_filter_t filter_of(struct rrdcontext_to_json_v2_data *ctl,
     };
 }
 
-void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json_v2_data *ctl) {
+// Returns a negative number if nobody waits for the answer any more.
+ssize_t contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json_v2_data *ctl) {
     CLEAN_BUFFER *nodes = buffer_create(0, NULL);
     void *t;
     dfe_start_read(ctl->nodes.dict, t) {
@@ -116,5 +117,7 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
         .has_definitions = ctl->options & CONTEXTS_OPTION_CONFIGURATIONS,
         .is_debug = ctl->options & CONTEXTS_OPTION_DEBUG,
     };
-    netdata_health_history(&question, health_place_in(wb), health_write_text, wb);
+    bool is_complete = netdata_health_history(
+        &question, rrdcontext_to_json_v2_is_over, ctl, health_place_in(wb), health_write_text, wb);
+    return is_complete ? 0 : ctl->stopped;
 }

@@ -1844,9 +1844,28 @@ static void play_cloud(struct json_object *step) {
 // the API
 
 // what the API answers now
+struct client {
+    int gone; // from which look at it on; 0 for never
+    int looks;
+    int held; // the most nodes that nobody could remove during a look
+};
+
 // there is no connection, which would make the configuration drop the request
 static bool is_client_gone(struct web_client *w __maybe_unused, void *data) {
-    return data != NULL;
+    struct client *client = data;
+    if(!client->gone)
+        return false;
+
+    int held = 0;
+    for(size_t i = 0; i < trace.nodes; i++) {
+        RW_SPINLOCK *lock = &trace.node[i].host->metadata_lifetime_lock;
+        if(rw_spinlock_trywrite_lock(lock))
+            rw_spinlock_write_unlock(lock);
+        else
+            held++;
+    }
+    client->held = MAX(client->held, held);
+    return ++client->looks >= client->gone;
 }
 
 // "anonymous": what the Agent gives to who is not signed in; "none": the same when it is protected with tokens
@@ -1857,12 +1876,13 @@ static void set_rights(struct web_client *w, const char *rights) {
         web_client_set_permissions(w, HTTP_ACCESS_NONE, HTTP_USER_ROLE_NONE, USER_AUTH_METHOD_NONE);
 }
 
-static struct web_client *ask(struct json_object *step, int *code) {
+static struct web_client *ask(struct json_object *step, struct client *client, int *code) {
     CLEAN_CHAR_P *path = strdupz(member_text(step, "path", ""));
     static size_t memory = 0;
     struct web_client *w = web_client_create(&memory);
     w->interrupt.callback = is_client_gone;
-    w->interrupt.callback_data = member_int(step, "gone", 0) ? w : NULL;
+    *client = (struct client){ .gone = member_int(step, "gone", 0) };
+    w->interrupt.callback_data = client;
     w->mode = HTTP_REQUEST_MODE_GET;
     w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
     set_rights(w, member_text(step, "rights", NULL));
@@ -1889,18 +1909,29 @@ static struct web_client *ask(struct json_object *step, int *code) {
     return w;
 }
 
-static void play_get(struct json_object *step) {
-    bool was_protected = netdata_bearer_protection_is_enabled();
-    netdata_bearer_protection_set_enabled(strcmp(member_text(step, "rights", ""), "none") == 0);
+// Each look at the clock takes slow_ms, until the answer is there. Returns when it began.
+static usec_t slow_clock(struct json_object *step) {
     usec_t begin_ut = now_monotonic_usec();
     test_clock_set_step(1 + (usec_t)member_int(step, "slow_ms", 0) * USEC_PER_MS);
+    return begin_ut;
+}
 
-    int code;
-    struct web_client *w = ask(step, &code);
-
+static void normal_clock(struct json_object *step, usec_t begin_ut) {
     test_clock_set_step(1);
     if(member(step, "slow_ms"))
         test_clock_set(now_realtime_usec(), begin_ut);
+}
+
+static void play_get(struct json_object *step) {
+    bool was_protected = netdata_bearer_protection_is_enabled();
+    netdata_bearer_protection_set_enabled(strcmp(member_text(step, "rights", ""), "none") == 0);
+    usec_t begin_ut = slow_clock(step);
+
+    int code;
+    struct client client;
+    struct web_client *w = ask(step, &client, &code);
+
+    normal_clock(step, begin_ut);
     netdata_bearer_protection_set_enabled(was_protected);
 
     out_begin("get");
@@ -1916,6 +1947,10 @@ static void play_get(struct json_object *step) {
     if(buffer_strlen(w->response.header))
         out_text("header", buffer_tostring(w->response.header));
     out_text("answer", buffer_tostring(w->response.data));
+    if(client.gone) {
+        out_int("looks", client.looks);
+        out_int("held", client.held);
+    }
     out_end();
     web_client_free(w);
 }
@@ -1924,7 +1959,9 @@ static void play_get(struct json_object *step) {
 static void play_tool(struct json_object *step) {
     MCP_CLIENT *client = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
     mcp_client_prepare_response(client);
+    usec_t begin_ut = slow_clock(step);
     MCP_RETURN_CODE code = mcp_tools_route(client, "call", step, 0);
+    normal_clock(step, begin_ut);
 
     out_begin("tool");
     out_int("now", now_realtime_sec());
@@ -1945,7 +1982,8 @@ static void ask_again_and_again(void *first) {
     // each has another place to begin, so that different questions meet
     for(size_t i = (size_t)first; !__atomic_load_n(&trace.stop_asking, __ATOMIC_ACQUIRE); i++) {
         int code;
-        web_client_free(ask(json_object_array_get_idx(questions, i % count), &code));
+        struct client client;
+        web_client_free(ask(json_object_array_get_idx(questions, i % count), &client, &code));
         // each question moves the test clock a little: not so often that it comes to the next second
         sleep_usec(USEC_PER_MS / 2);
     }

@@ -7,6 +7,8 @@
 int api_v2_contexts_internal(RRDHOST *host __maybe_unused, struct web_client *w, char *url, CONTEXTS_V2_MODE mode, CONTEXTS_OPTIONS options) {
     struct api_v2_contexts_request req = {
         .options = options,
+        .interrupt_callback = web_client_interrupt_callback,
+        .interrupt_callback_data = w,
     };
 
     char *name, *value;

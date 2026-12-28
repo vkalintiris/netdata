@@ -370,7 +370,10 @@ netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql
                     answer[i].number = sqlite3_column_int64(res, i);
                 }
             }
-            visit(context, answer);
+            if(!visit(context, answer)) {
+                rc = SQLITE_DONE;
+                break;
+            }
         }
         if(rc == SQLITE_DONE)
             rc = sqlite3_reset(res);

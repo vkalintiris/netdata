@@ -44,18 +44,19 @@ impl Db {
         Ok(Self(db))
     }
 
-    /// Runs a statement for each of the rows, or once without any. `visit` gets each row of the answer, which has `N` columns.
-    fn go<const N: usize, V: FnMut([Value; N])>(
+    /// Runs a statement for each of the rows, or once without any. `visit` gets each row of the answer, which has `N` columns,
+    /// until it says `false`.
+    fn go<const N: usize, V: FnMut([Value; N]) -> bool>(
         &self,
         sql: &str,
         rows: &[Vec<Value>],
         mut visit: V,
     ) -> Result<(), DbResult> {
         const { assert!(N <= c::MOST_COLUMNS) }
-        extern "C" fn row<const N: usize, V: FnMut([Value; N])>(
+        extern "C" fn row<const N: usize, V: FnMut([Value; N]) -> bool>(
             context: *mut c_void,
             row: *const c::Cell,
-        ) {
+        ) -> bool {
             // SAFETY: the context is `visit` below, which nothing else uses during the call.
             let visit = unsafe { &mut *context.cast::<V>() };
             // SAFETY: a row always has `MOST_COLUMNS` cells.
@@ -67,7 +68,7 @@ impl Db {
                 c::CellKind::Bytes => Value::Bytes(unsafe { cell.text.bytes() }.to_vec()),
                 c::CellKind::Number => Value::Number(cell.number),
                 c::CellKind::Real => Value::Real(cell.real),
-            }));
+            }))
         }
         let cell = |value: &Value| {
             let (kind, text, number, real) = match value {
@@ -100,7 +101,7 @@ impl Db {
     }
 
     pub(crate) fn run(&self, sql: &str, rows: &[Vec<Value>]) -> Result<(), DbResult> {
-        self.go(sql, rows, |_: [Value; 0]| {})
+        self.go(sql, rows, |_: [Value; 0]| true)
     }
 
     /// One statement for all rows. Without a row there is nothing to do.
@@ -116,7 +117,20 @@ impl Db {
         &self,
         sql: &str,
         values: Vec<Value>,
-        visit: impl FnMut([Value; N]),
+        mut visit: impl FnMut([Value; N]),
+    ) -> Result<(), DbResult> {
+        self.each_while(sql, values, |row| {
+            visit(row);
+            true
+        })
+    }
+
+    /// The same, until the visitor says `false`.
+    pub(crate) fn each_while<const N: usize>(
+        &self,
+        sql: &str,
+        values: Vec<Value>,
+        visit: impl FnMut([Value; N]) -> bool,
     ) -> Result<(), DbResult> {
         self.go(sql, &[values], visit)
     }
@@ -124,7 +138,10 @@ impl Db {
     /// All rows of the answer.
     pub(crate) fn read<const N: usize>(&self, sql: &str) -> Result<Vec<[Value; N]>, DbResult> {
         let mut rows = Vec::new();
-        self.go(sql, &[], |row| rows.push(row))?;
+        self.go(sql, &[], |row| {
+            rows.push(row);
+            true
+        })?;
         Ok(rows)
     }
 }

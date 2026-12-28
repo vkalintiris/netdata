@@ -1678,22 +1678,27 @@ pub unsafe extern "C" fn netdata_health_alarm_log(
     }
 }
 
-/// Gives the members of the answer of `/api/v3/alert_transitions` to the visitor, about alerts of both kinds.
+/// Gives the members of the answer of `/api/v3/alert_transitions` to the visitor, about alerts of both kinds. `is_over` is asked from
+/// time to time, with `context_of_is_over`: if nobody waits for the answer any more, the visitor gets nothing, and it returns false.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_history(
     question: *const Question,
+    is_over: unsafe extern "C" fn(context: *mut c_void) -> bool,
+    context_of_is_over: *mut c_void,
     place: Place,
     visit: TextVisitor,
     context: *mut c_void,
-) {
+) -> bool {
     // SAFETY: the caller gave the visitor what it expects.
     let mut sink = |text: &[u8]| unsafe { visit(context, Bytes::of(text)) };
     // SAFETY: the caller follows the rules above.
     let question = unsafe { (*question).read() };
-    history::history(question, node_of, place.into(), &mut sink);
+    // SAFETY: the caller gave the function what it expects.
+    let is_over = || unsafe { is_over(context_of_is_over) };
+    history::history(question, is_over, node_of, place.into(), &mut sink)
 }
 
 /// Gives the members of the answer of `/api/v3/alert_config` to the visitor: what the rule with this id says, of either kind.

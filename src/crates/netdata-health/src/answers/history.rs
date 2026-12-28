@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the versions 2 and 3 of the API say of the past: the changes of the statuses, and the rules as they were.
 
+use std::cell::Cell;
+
 use netdata_health_engine::answers::definition::{self, Definition, Lookup};
 use netdata_health_engine::answers::history::{Filters, History, Node, Transition};
 use netdata_health_engine::answers::{Form, Place, Sink};
@@ -73,13 +75,18 @@ pub(crate) struct Question<'a> {
     pub(crate) form: Form,
 }
 
-/// Writes the members of the answer. No lock is held meanwhile, but SQLite has its own ones.
+/// Writes the members of the answer. No lock is held meanwhile, but SQLite has its own ones. `is_over` says whether nobody waits for
+/// the answer any more: then nothing is written, and it returns `false`.
 pub(crate) fn history<'a>(
     question: Question<'_>,
+    is_over: impl Fn() -> bool,
     node_of: impl Fn(&[u8]) -> Option<Node>,
     place: Place,
     sink: &'a mut Sink<'a>,
-) {
+) -> bool {
+    /// It is not asked for each row: that looks at the clock and at the connection of the client.
+    const ROWS: usize = 256;
+
     let Question {
         which,
         contexts,
@@ -100,18 +107,31 @@ pub(crate) fn history<'a>(
             matches!(which, Which::One(_))
                 || contexts.iter().all(has_context) && alerts.accepts(&transition.name)
         };
-        every_transition(which, |transition| {
+        let (rows, has_ended) = (Cell::new(0), Cell::new(false));
+        let goes_on = || {
+            rows.set(rows.get() + 1);
+            if rows.get() % ROWS == 0 {
+                has_ended.set(is_over());
+            }
+            !has_ended.get()
+        };
+        every_transition(which, goes_on, |transition| {
             if is_wanted(transition) {
                 history.add(transition);
             }
         });
         history.end_of_health_d();
-        if let Some(others) = others::get() {
-            others.transitions(which, &mut |transition| {
+        if !has_ended.get()
+            && let Some(others) = others::get()
+        {
+            others.transitions(which, &goes_on, &mut |transition| {
                 if is_wanted(&transition) {
                     history.add(&transition);
                 }
             });
+        }
+        if has_ended.get() {
+            return false;
         }
     }
     let definitions = if form.has_definitions {
@@ -120,11 +140,16 @@ pub(crate) fn history<'a>(
         Vec::new()
     };
     history.write(&definitions, node_of, form, place, sink);
+    true
 }
 
-fn every_transition(which: &Which, mut visit: impl FnMut(&Transition<'_>)) {
+fn every_transition(
+    which: &Which,
+    goes_on: impl Fn() -> bool,
+    mut visit: impl FnMut(&Transition<'_>),
+) {
     let (mut nodes, mut transitions) = (0, 0);
-    let visit = |row: &Row<'_>| {
+    let mut visit = |row: &Row<'_>| {
         let Some(node) = row.uuid(0) else {
             nodes += 1;
             return;
@@ -134,6 +159,10 @@ fn every_transition(which: &Which, mut visit: impl FnMut(&Transition<'_>)) {
             return;
         };
         visit(&transition_of(row, node, uuid));
+    };
+    let visit = |row: &Row<'_>| {
+        visit(row);
+        goes_on()
     };
     match which {
         Which::Of {
@@ -149,9 +178,9 @@ fn every_transition(which: &Which, mut visit: impl FnMut(&Transition<'_>)) {
                 .collect();
             let nodes = format!("[{}]", nodes.join(","));
             let nodes = Value::text(nodes.as_bytes());
-            OF_A_TIME.run(&[id(after), id(before), nodes], visit)
+            OF_A_TIME.run_while(&[id(after), id(before), nodes], visit)
         }
-        Which::One(id) => ONE.run(&[Value::uuid(id)], visit),
+        Which::One(id) => ONE.run_while(&[Value::uuid(id)], visit),
     };
     if nodes + transitions > 0 {
         let text = format!(
@@ -309,7 +338,7 @@ pub(crate) fn alert_of_transition(
         ),
     });
     if !is_found && let Some(others) = others::get() {
-        others.transitions(&Which::One(id), &mut |transition| {
+        others.transitions(&Which::One(id), &|| true, &mut |transition| {
             found(transition.node, &transition.context, transition.alert);
             is_found = true;
         });

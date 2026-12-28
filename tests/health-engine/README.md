@@ -102,8 +102,8 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `when_told` | `alert`, `steps`: they are played while the next message of this alert is sent, right before its script starts. No `run` among them |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
-| `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it; `rights`: who asks, `anonymous`, or `none` when the Agent wants a token from everybody and gets none; `gone`: the client does not wait for the answer; `slow_ms`: how long each look at the clock takes, for limits of time |
-| `tool` | `name`, `arguments`: calls a tool of the MCP server |
+| `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it; `rights`: who asks, `anonymous`, or `none` when the Agent wants a token from everybody and gets none; `gone`: the client does not wait for the answer; with a number n it goes at the nth look at it; `slow_ms`: how long each look at the clock takes, for limits of time |
+| `tool` | `name`, `arguments`: calls a tool of the MCP server; `slow_ms` as for `get` |
 | `ask` | `questions`, a list of `path` and `query`: four threads ask them again and again while the next steps are played, until a step without them. Nobody looks at the answers |
 | `hold`, `let_go` | `chart`: somebody uses it, as a query does, so it stays in memory when it is freed, until `let_go`. One at a time |
 | `memory` | writes how much memory the process has, for a comparison between two such steps |
@@ -143,7 +143,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `alert_rule` | an alert of `alerts.d` (`a`) has another level: `because` says why when it was not the value |
 | `alert_rule_message` | the shell command that sends a message about such an alert |
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
-| `get` | the time, the path and the query, the HTTP code, the type of the content, in how many seconds it expires and whether it may be cached, if the answer says so, other headers, and the answer as text |
+| `get` | the time, the path and the query, the HTTP code, the type of the content, in how many seconds it expires and whether it may be cached, if the answer says so, other headers, the answer as text, and for a client that goes how often somebody looked at it, and the most nodes that were held meanwhile |
 | `tool` | the time, the name and the arguments, the code of the MCP server, its error, and its answer as text |
 | `memory` | the resident memory in bytes, after what is free was given back; how often the texts that are kept once are in use |
 | `promql` | the time, the number of the query, and the answer as the API gives it |

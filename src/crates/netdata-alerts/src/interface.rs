@@ -234,8 +234,8 @@ pub const MOST_COLUMNS: usize = 16;
 /// The alerts of `alerts.d` have numbers above this one, and those of `health.d` below.
 pub const FIRST_ALARM: u32 = 0x8000_0000;
 
-/// Gets each row of an answer. The cells are valid for the call.
-pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell);
+/// Gets each row of an answer, until it returns false. The cells are valid for the call.
+pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell) -> bool;
 
 /// Where an alert comes from, for the dynamic configuration.
 #[repr(C)]
