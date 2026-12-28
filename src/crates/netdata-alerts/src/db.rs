@@ -3,6 +3,7 @@
 //! database of the Agent, for `cloud.rs`.
 use crate::interface::{self as c, DbResult};
 pub(crate) use c::DbMode as Mode;
+use netdata_health::Bytes;
 use std::ffi::c_void;
 
 /// A connection, for one thread at a time.
@@ -63,9 +64,9 @@ impl Db {
             let cells = unsafe { &*row.cast::<[c::Cell; N]>() };
             visit(cells.map(|cell| match cell.kind {
                 // SAFETY: the texts are valid for the call.
-                c::CellKind::Text => Value::Text(unsafe { cell.text.text() }),
+                c::CellKind::Text => Value::Text(unsafe { c::string(cell.text) }),
                 // SAFETY: as above.
-                c::CellKind::Bytes => Value::Bytes(unsafe { cell.text.bytes() }.to_vec()),
+                c::CellKind::Bytes => Value::Bytes(unsafe { cell.text.get() }.to_vec()),
                 c::CellKind::Number => Value::Number(cell.number),
                 c::CellKind::Real => Value::Real(cell.real),
             }))
@@ -79,7 +80,7 @@ impl Db {
             };
             c::Cell {
                 kind,
-                text: c::Bytes::of_bytes(text),
+                text: Bytes::of(text),
                 number,
                 real,
             }
@@ -90,7 +91,7 @@ impl Db {
         done(unsafe {
             c::nd_alerts_db_run(
                 self.0,
-                c::Bytes::of(sql),
+                Bytes::of(sql.as_bytes()),
                 cells.as_ptr(),
                 columns,
                 rows.len(),

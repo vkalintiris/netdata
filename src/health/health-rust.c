@@ -196,7 +196,7 @@ void nd_health_let_go_of_chart(RRDHOST *host, const DICTIONARY_ITEM *chart) {
 }
 
 void nd_health_host_name(RRDHOST *host, netdata_health_text_visitor_t visit, void *context) {
-    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
+    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host ? host : localhost);
     visit(context, bytes_of_string(identity.hostname));
     rrdhost_identity_release(&identity);
 }
@@ -212,14 +212,19 @@ static int visit_label(STRING *name, STRING *value, RRDLABEL_SRC ls __maybe_unus
     return 1;
 }
 
-void nd_health_node(netdata_health_bytes_t guid, netdata_health_node_visitor_t visit, void *context) {
+// The caller holds the lock of the hosts.
+static RRDHOST *find_node(netdata_health_bytes_t guid) {
     char text[UUID_STR_LEN] = "";
     if(guid.len >= sizeof(text))
-        return;
-    memcpy(text, guid.data, guid.len);
+        return NULL;
 
+    memcpy(text, guid.data, guid.len);
+    return rrdhost_find_by_guid(text);
+}
+
+void nd_health_node(netdata_health_bytes_t guid, netdata_health_node_visitor_t visit, void *context) {
     rrd_rdlock();
-    RRDHOST *host = rrdhost_find_by_guid(text);
+    RRDHOST *host = find_node(guid);
     RRDHOST_IDENTITY identity = { 0 };
     ND_UUID cloud_id = { 0 };
     if(host) {
@@ -283,6 +288,25 @@ netdata_health_chart_state_t nd_health_chart_state(RRDSET *chart) {
         .samples = chart->counter_done,
         .is_obsolete = rrdset_flag_check(chart, RRDSET_FLAG_OBSOLETE),
     };
+}
+
+bool nd_health_chart(netdata_health_bytes_t guid, netdata_health_bytes_t id, netdata_health_chart_state_t *state) {
+    rrd_rdlock();
+    RRDHOST *host = find_node(guid);
+    if(host && !rrdhost_pin_try(host))
+        host = NULL;
+    rrd_rdunlock();
+    if(!host)
+        return false;
+
+    CLEAN_CHAR_P *text = strndupz((const char *)id.data, id.len);
+    RRDSET_ACQUIRED *rsa = rrdset_find_and_acquire(host, text, true);
+    if(rsa) {
+        *state = nd_health_chart_state(rrdset_acquired_to_rrdset(rsa));
+        rrdset_acquired_release(rsa);
+    }
+    rrdhost_pin_release(host);
+    return rsa != NULL;
 }
 
 void nd_health_chart_stored(RRDSET *chart, int64_t *first, int64_t *last) {

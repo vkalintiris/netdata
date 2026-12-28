@@ -5,6 +5,7 @@ use netdata_health_engine::engine::Status;
 use netdata_health_engine::log::{self, State, Texts};
 use netdata_health_engine::message::as_c_prints;
 
+use crate::entry::log as log_of_agent;
 use crate::interface::{self as c, Bytes, Line, OnlyOfHealthD, Severity};
 
 /// An event of an alert, of `health.d` or `alerts.d`.
@@ -166,6 +167,11 @@ fn look(old: Status, new: Status) -> (Severity, &'static str) {
         Status::Warning => (Severity::Info, "🔶"),
         Status::Critical => (Severity::Critical, "🔴"),
     }
+}
+
+/// Something is wrong with the rules of `alerts.d`, or with what they need.
+pub fn error_of_rules(text: &str) {
+    log_of_agent(Severity::Error, &[b"ALERT RULES: ", text.as_bytes()]);
 }
 
 /// An event of `alerts.d`, whose `node` is a GUID. `because` goes on with the sentence, or is empty.

@@ -10,7 +10,7 @@
 use crate::{
     db::{Db, Mode, Value},
     definition::text_of,
-    interface::{self as c, DbResult},
+    interface::DbResult,
     log::no_tag,
     nodes::Nodes,
     place::Place,
@@ -21,6 +21,7 @@ use crate::{
 };
 use netdata_alert_rules::{query::Labels, settings::Level};
 use netdata_health::cloud as health;
+use netdata_health_engine::log::FIRST_OF_ALERTS_D;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -470,7 +471,7 @@ fn create(db: &Db, key: &Key, one: &One) -> Result<Row, DbResult> {
          RETURNING health_log_id, alarm_id",
         vec![
             blob(key.node),
-            Value::Number(c::FIRST_ALARM.into()),
+            Value::Number(FIRST_OF_ALERTS_D.into()),
             text(&key.name),
             text(&key.chart),
         ],

@@ -199,13 +199,11 @@ static cmd_status_t cmd_reload_health_execute(char *args, char **message)
 static cmd_status_t cmd_reload_alerts_execute(char *args __maybe_unused, char **message)
 {
     netdata_log_info("COMMAND: Reloading the alert rules.");
-    char *problems = alert_rules_load_and_tell();
-    if(!problems) {
-        *message = strdupz("The alert rules are loaded.");
-        return CMD_STATUS_SUCCESS;
-    }
-    *message = problems;
-    return CMD_STATUS_FAILURE;
+    CLEAN_BUFFER *problems = buffer_create(0, NULL);
+    alert_rules_load(problems);
+    bool is_well = buffer_strlen(problems) == 0;
+    *message = strdupz(is_well ? "The alert rules are loaded." : buffer_tostring(problems));
+    return is_well ? CMD_STATUS_SUCCESS : CMD_STATUS_FAILURE;
 }
 #endif
 

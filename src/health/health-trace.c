@@ -18,6 +18,7 @@
 #include "streaming/stream-control.h"
 #include "streaming/stream-receiver-internals.h"
 #include "web/api/http_auth.h"
+#include "web/api/promql/operations.h"
 #include "web/api/web_api.h"
 #include "web/api/v1/api_v1_calls.h"
 #include "web/api/web_api_v1.h"
@@ -241,8 +242,8 @@ static uint32_t first_number(size_t node) {
 
 static uint32_t alert_number(uint32_t id) {
     // from an Agent that went on with the numbers of the alerts of alerts.d
-    if(id > ALERT_RULES_FIRST_NUMBER)
-        return NUMBERS_PER_NODE / 100 + (id - ALERT_RULES_FIRST_NUMBER);
+    if(id > NETDATA_HEALTH_FIRST_OF_ALERTS_D)
+        return NUMBERS_PER_NODE / 100 + (id - NETDATA_HEALTH_FIRST_OF_ALERTS_D);
 
     return id - FIRST_ID;
 }
@@ -266,7 +267,7 @@ static void out_node(size_t node) {
 }
 
 #ifdef ENABLE_PROMQL
-static void out_bytes(const char *key, netdata_alerts_bytes_t text) {
+static void out_bytes(const char *key, netdata_health_bytes_t text) {
     CLEAN_CHAR_P *copy = strndupz(text.len ? (const char *)text.data : "", text.len);
     out_text(key, copy);
 }
@@ -287,14 +288,14 @@ void health_trace_rule_problem(const char *text) {
 }
 
 // the shell command that runs the notification script
-void health_trace_rule_message(netdata_alerts_bytes_t command) {
+void health_trace_rule_message(netdata_health_bytes_t command) {
     out_begin("alert_rule_message");
     out_int("now", now_realtime_sec());
     out_bytes("command", command);
     out_end();
 }
 
-void health_trace_rule_transition(const netdata_alerts_transition_t *t, netdata_alerts_bytes_t because) {
+void health_trace_rule_transition(const netdata_alerts_transition_t *t, netdata_health_bytes_t because) {
     if(!trace.has_first_rule_alert) {
         trace.has_first_rule_alert = true;
         trace.first_rule_alert = t->alert;
@@ -1808,7 +1809,9 @@ static void play_cloud(struct json_object *step) {
         CLEAN_BUFFER *message = buffer_create(0, NULL);
         put_text(message, 1, node_id);
 
-        if(strcmp(what, "know") == 0) {
+        if(strcmp(what, "know") == 0 && member_int(step, "only_ids", 0))
+            uuid_copy(host->node_id.uuid, node);
+        else if(strcmp(what, "know") == 0) {
             create_aclk_config(host, &host->host_id.uuid, &node);
             out_begin("cloud_node");
             out_text("node", rrdhost_hostname(host));
@@ -2159,6 +2162,18 @@ static void play_stop(struct json_object *step) {
     trace.stop = nd_thread_create("STOP", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, stop_agent, (void *)(uintptr_t)member_int(step, "after_ms", 0));
 }
 
+#ifdef ENABLE_PROMQL
+// as `netdatacli reload-alerts`
+static void play_reload_alerts(void) {
+    CLEAN_BUFFER *problems = buffer_create(0, NULL);
+    alert_rules_load(problems);
+    out_begin("reload_alerts");
+    out_int("now", now_realtime_sec());
+    out_text("problems", buffer_tostring(problems));
+    out_end();
+}
+#endif
+
 static void play_step(struct json_object *step) {
     const char *what = member_text(step, "do", "");
 
@@ -2180,6 +2195,12 @@ static void play_step(struct json_object *step) {
             rrdhost_flag_set(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
         else
             rrdhost_flag_clear(host, RRDHOST_FLAG_COLLECTOR_ONLINE);
+    }
+    // what the database knows of a node is not read yet, as after a start
+    else if(strcmp(what, "unread") == 0) {
+        RRDHOST *host = trace.node[find_node(member_text(step, "node", NULL))].host;
+        RRD_CONTEXT_LOAD_STATE state = member_int(step, "on", 1) ? RRD_CONTEXT_LOAD_LOADING : RRD_CONTEXT_LOAD_COMPLETE;
+        __atomic_store_n(&host->rrdctx.initial_load, state, __ATOMIC_RELEASE);
     }
     else if(strcmp(what, "labels") == 0)
         play_host_labels(step);
@@ -2253,6 +2274,10 @@ static void play_step(struct json_object *step) {
         json_object_put(trace.promql);
         trace.promql = json_object_get(step);
     }
+    else if(strcmp(what, "reload_alerts") == 0)
+        play_reload_alerts();
+    else if(strcmp(what, "end_queries") == 0)
+        promql_operations_shutdown();
 #endif
     else if(strcmp(what, "reload") == 0) {
         out_begin("reload");
@@ -2568,7 +2593,7 @@ int health_trace_run(void) {
     fprintf(stderr, "alert engine: rust\n");
     write_settings(restart);
     write_rules();
-    alert_rules_load();
+    alert_rules_load(NULL);
     if(pause)
         alert_rules_pause();
 

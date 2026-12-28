@@ -38,7 +38,6 @@ use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine;
 use netdata_health_engine::pattern::Pattern;
-use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{CStr, c_char, c_void};
 
 /// Declares types of the Agent that Rust only passes on, with their names in C.
@@ -113,7 +112,8 @@ pub struct Bytes {
 }
 
 impl Bytes {
-    pub(crate) const fn of(value: &[u8]) -> Self {
+    #[must_use]
+    pub const fn of(value: &[u8]) -> Self {
         Self {
             data: value.as_ptr(),
             len: value.len(),
@@ -122,7 +122,8 @@ impl Bytes {
 
     /// # Safety
     /// The bytes must stay valid and unchanged for `'a`.
-    pub(crate) unsafe fn get<'a>(self) -> &'a [u8] {
+    #[must_use]
+    pub unsafe fn get<'a>(self) -> &'a [u8] {
         if self.len == 0 {
             return &[];
         }
@@ -273,15 +274,10 @@ pub enum Status {
     Critical = 4,
 }
 
-/// Whether an alert has a name.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Taken {
-    No,
-    Yes,
-    /// The files are being read again.
-    Unknown,
-}
+/// The alerts of `alerts.d` have numbers from this one on, and those of `health.d` stay below. Both are in the tables for Cloud.
+pub const FIRST_OF_ALERTS_D: u32 = 0x8000_0000;
+
+const _: () = assert!(FIRST_OF_ALERTS_D == netdata_health_engine::log::FIRST_OF_ALERTS_D);
 
 /// How many alerts of a host have each status.
 #[repr(C)]
@@ -305,6 +301,7 @@ pub struct ChartTexts {
 
 /// How a chart is collected.
 #[repr(C)]
+#[derive(Default)]
 pub struct ChartState {
     /// Seconds between two samples.
     pub every: i32,
@@ -1068,11 +1065,14 @@ unsafe extern "C" {
     /// Returns false once a pass has to end: the Agent stops, or the host is not collected any more.
     pub fn nd_health_goes_on(host: *mut RRDHOST) -> bool;
 
-    /// Calls the visitor once.
+    /// Calls the visitor once. Without a host it is the Agent itself.
     pub fn nd_health_host_name(host: *mut RRDHOST, visit: TextVisitor, context: *mut c_void);
 
     /// Calls the visitor once if there is a node with this GUID.
     pub fn nd_health_node(guid: Bytes, visit: NodeVisitor, context: *mut c_void);
+
+    /// Returns false if there is no node with this GUID, or it has no chart with this id in memory.
+    pub fn nd_health_chart(guid: Bytes, id: Bytes, state: *mut ChartState) -> bool;
 
     pub fn nd_health_host_labels(host: *mut RRDHOST, visit: LabelVisitor, context: *mut c_void);
 
@@ -1359,16 +1359,6 @@ pub unsafe extern "C" fn netdata_health_configure(
     status
 }
 
-/// Whether an alert that is on has this name.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_is_taken(name: Bytes) -> Taken {
-    // SAFETY: the caller follows the rules above.
-    configuration::is_taken(unsafe { name.get() })
-}
-
 /// For a test: visits each rule, in the order in which the names came first.
 ///
 /// # Safety
@@ -1450,29 +1440,6 @@ pub unsafe extern "C" fn netdata_health_manage(
     // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
     unsafe { visit(context, Bytes::of(&answer.text)) };
     answer.is_json
-}
-
-/// Whether nothing is to be sent for an alert of any kind.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_is_silenced(
-    alert: Bytes,
-    chart: Bytes,
-    context: Bytes,
-    host: Bytes,
-) -> bool {
-    // SAFETY: the caller follows the rules above.
-    let subject = unsafe {
-        Subject {
-            alert: alert.get(),
-            chart: chart.get(),
-            context: context.get(),
-            host: host.get(),
-        }
-    };
-    silencers::in_use().silence(subject) != Silence::None
 }
 
 #[unsafe(no_mangle)]

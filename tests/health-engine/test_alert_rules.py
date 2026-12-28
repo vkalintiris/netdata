@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import scenario
+from test_log import stream_conf
 
 BY_NODE = "netdata_host_id, netdata_host_name"
 
@@ -53,11 +54,11 @@ def rules(request, tmp_path):
 
     stories = itertools.count()
 
-    def go(steps, text=USAGE, alerts=None, start={}, root=None, pause=0):
+    def go(steps, text=USAGE, alerts=None, start={}, root=None, pause=0, conf=""):
         """Without `root`, the Agent knows nothing of the story before."""
         root = root or tmp_path / f"story{next(stories)}"
         return scenario.play(Path(agent).resolve(), root, [{"do": "start", **start}, *steps], alerts or {},
-                             conf=f"\n[health]\n    postpone alarms during hibernation for = {pause}\n", rules={"a.yaml": text})
+                             conf=f"\n[health]\n    postpone alarms during hibernation for = {pause}\n{conf}", rules={"a.yaml": text})
 
     return go
 
@@ -134,6 +135,14 @@ def test_silent_data_keeps_the_level_and_a_removed_chart_ends_it(rules):
     assert changes(trace)[1:] == [("disk_usage", None, "disk.data", "critical", "clear", ", because what it watched is gone")]
 
 
+def test_a_chart_that_is_collected_seldom_is_gone_later(rules):
+    """A time without data says less about it."""
+    before = [chart("disk.root", "/"), chart("disk.data", "/data", every=200), run(1000, {"disk.root": 10, "disk.data": 95}),
+              {"do": "obsolete", "chart": "disk.data"}]
+    assert [change[4] for change in changes(rules([*before, run(500, {"disk.root": 10})]))] == ["critical"]
+    assert [change[4] for change in changes(rules([*before, run(700, {"disk.root": 10})]))] == ["critical", "clear"]
+
+
 def test_a_name_that_health_d_has(rules):
     old = {"a.conf": "template: disk_usage\n on: context.disk\n calc: $used\n every: 10s\n warn: $this > 200\n"}
     before = [chart("disk.root", "/"), run(60, {"disk.root": 95})]
@@ -158,6 +167,13 @@ def test_files_that_change(rules):
     assert broken.startswith("alerts.d/a.yaml:2:") and used == "alerts.d/a.yaml: its last correct version is still in use"
 
 
+def test_the_first_file_with_rules(rules):
+    """Without any rule there is no next run, until files are read again."""
+    high = {"disk.root": 95}
+    trace = rules([chart("disk.root", "/"), run(15, high), write("a.yaml", USAGE), {"do": "reload_alerts"}, run(12, high)], "groups: []")
+    assert [change[4] for change in changes(trace)] == ["critical"]
+
+
 def test_a_query_that_fails_is_told_once(rules):
     text = """
 groups:
@@ -179,6 +195,77 @@ def test_sleep_and_a_clock_that_goes_back(rules):
     trace = rules([*before, {"do": "suspend", "seconds": -7200}, run(60, {"disk.root": 95})],
                   USAGE.replace("        unit:", "        no_data: clear\n        unit:"))
     assert [change[4] for change in changes(trace)] == ["critical", "clear"]  # nothing is stored for these times again
+
+
+def test_the_time_with_all_alerts_off_does_not_count(rules):
+    held = USAGE.replace("        unit:", "        for: 5m\n        unit:")
+    high = {"disk.root": 95}
+    steps = [chart("disk.root", "/"), run(120, high), silence("cmd=DISABLE ALL"), run(600, high), silence("cmd=RESET")]
+    assert changes(rules([*steps, run(280, high)], held)) == []
+    trace = rules([*steps, run(330, high)], held)
+    assert [change[4] for change in changes(trace)] == ["critical"]
+
+
+def test_a_node_whose_past_is_not_read_yet(rules):
+    high = {"disk.root": 95, "web:disk.root": 95}
+    trace = rules([{"do": "node", "node": "web"}, chart("disk.root", "/"), chart("disk.root", "/", node="web"),
+                   {"do": "unread", "node": "web"}, run(60, high), {"do": "unread", "node": "web", "on": 0}, run(20, high)])
+    assert [(r.get("node"), r["now"] // 10 * 10 - BEGIN) for r in scenario.records(trace, "alert_rule")] == [(None, 10), ("web", 70)]
+
+
+def test_a_child_that_connects_again(rules):
+    """Its charts are gone at first, so for some time nothing is known of them."""
+    connect, disconnect = {"do": "connect", "node": "web", "labels": {}}, {"do": "disconnect", "node": "web"}
+    all_gone = [{"do": "obsolete", "chart": f"web:disk.{name}"} for name in ("root", "data")]
+    steps = [connect, chart("disk.root", "/", node="web"), chart("disk.data", "/data", node="web"),
+             run(60, {"web:disk.root": 95, "web:disk.data": 10}), disconnect, run(400, {})]
+    again = [*steps, connect, *all_gone]
+    trace = rules([*again, run(280, {"web:disk.data": 10})])
+    assert [change[4] for change in changes(trace)] == ["critical"]
+    trace = rules([*again, run(330, {"web:disk.data": 10})])
+    assert changes(trace)[1:] == [("disk_usage", "web", "disk.root", "critical", "clear", ", because what it watched is gone")]
+
+
+def test_a_child_whose_alerts_are_off(rules, tmp_path):
+    """It has none, and one from the time before ends as soon as the child is there."""
+    child = {"web:disk.root": 95, "disk.root": 95}
+    steps = [{"do": "connect", "node": "web", "labels": {}}, chart("disk.root", "/"), chart("disk.root", "/", node="web"), run(100, child)]
+    stream_conf(tmp_path, "    health enabled = no\n")
+    assert [change[1] for change in changes(rules(steps, root=tmp_path))] == [None]
+    stream_conf(tmp_path, "")
+    assert [change[1] for change in changes(rules(steps, root=tmp_path, start={"at": BEGIN + 200}))] == ["web"]
+    stream_conf(tmp_path, "    health enabled = no\n")
+    trace = rules(steps, root=tmp_path, start={"at": BEGIN + 400})
+    assert changes(trace) == [("disk_usage", "web", "disk.root", "critical", "clear", ", because what it watched is gone")]
+
+
+def test_a_node_without_any_data_is_not_there(rules):
+    """So nothing can be said of what an alert watches on it."""
+    text = USAGE.replace(BY_NODE, "netdata_host_name").replace(
+        'context_disk{netdata_dimension_name="used"}', 'label_replace(context_disk, "netdata_host_name", "web", "", "")')
+    charts = [chart("disk.root", "/"), chart("disk.data", "/data"), chart("disk.root", "/web", node="web")]
+    for value, expected in (None, ["critical"]), (10, ["critical", "clear"]):
+        web = {"web:disk.root": value} if value else {}
+        trace = rules([{"do": "node", "node": "web"}, *charts, run(60, {"disk.root": 95, "disk.data": 10, **web}),
+                       run(3800, {"disk.data": 10, **web})], text)
+        assert [change[4] for change in changes(trace)] == expected and changes(trace)[0][1] == "web"
+
+
+def test_what_a_reload_of_alerts_d_tells(rules):
+    steps = [{"do": "reload_alerts"}, write("a.yaml", "groups: ["), write("b.yaml", "groups: 1"), {"do": "reload_alerts"},
+             write("a.yaml", USAGE), write("b.yaml"), {"do": "reload_alerts"}]
+    trace = rules([chart("disk.root", "/"), *steps, run(20, {"disk.root": 95})])
+    first, broken, last = [r["problems"] for r in scenario.records(trace, "reload_alerts")]
+    assert (first, last) == ("", "") and len(problems(trace)) >= 2
+    assert [line[line.index("alerts.d/"):] for line in broken.splitlines()] == problems(trace)
+    assert [change[4] for change in changes(trace)] == ["critical"]
+
+
+def test_no_alerts_in_netdata_conf(rules, tmp_path):
+    trace = rules([chart("disk.root", "/"), {"do": "reload_alerts"}, run(30, {"disk.root": 95})], root=tmp_path, conf="    enabled = no\n")
+    record, = scenario.records(trace, "reload_alerts")
+    assert record["problems"] == "The alerts are disabled in netdata.conf."
+    assert changes(trace) == [] and not (tmp_path / "cache/alerts.db").exists()
 
 
 ORDINARY = """groups: [{name: g, interval: 10s, rules: [{alert: ordinary, expr: 'context_disk > 50'}, {alert: gone, expr: 'absent(context_disk)'}]}]"""
@@ -471,6 +558,47 @@ def test_a_damaged_database(rules, tmp_path):
         assert database(tmp_path, "SELECT COUNT(*) FROM transition") == [(1,)]
 
 
+@pytest.mark.parametrize("why", ["file is not a database", "database disk image is malformed"])
+def test_what_is_kept_of_a_damaged_database(rules, tmp_path, why):
+    """All of its files, in place of those of an earlier time: its log has nothing to do with the new database."""
+    rules(FULL, root=tmp_path)
+    file, bad, log = (tmp_path / f"cache/alerts.db{end}" for end in ("", ".bad", ".bad-wal"))
+    whole = file.read_bytes()
+    first_page = b"" if "not" in why else whole[:4096]
+    content = first_page + b"junk" * ((len(whole) - len(first_page)) // 4)
+    file.write_bytes(content)
+    bad.write_text("old")
+    log.write_text("old")
+    reader = sqlite3.connect(file)
+    if first_page:
+        # so that SQLite leaves the log when the Agent closes the database
+        reader.execute("BEGIN")
+        reader.execute("PRAGMA user_version").fetchall()
+    trace = rules(FULL, root=tmp_path)
+    reader.close()
+    assert len(problems(trace)) == 1 and problems(trace)[0].startswith("alerts.db is damaged.")
+    assert bad.read_bytes() == content and log.exists() == bool(first_page) and (not log.exists() or log.read_bytes() != b"old")
+    assert f"ALERT RULES: alerts.db: {why}: " in (tmp_path / "agent.log").read_text()
+    assert database(tmp_path, "SELECT COUNT(*) FROM transition") == [(1,)]
+
+
+def test_a_damaged_database_that_cannot_be_renamed(rules, tmp_path):
+    (tmp_path / "cache/alerts.db.bad/full").mkdir(parents=True)
+    (tmp_path / "cache/alerts.db").write_bytes(b"junk" * 5000)
+    trace = rules(FULL, root=tmp_path)
+    assert [change[4] for change in changes(trace)] == ["critical"]
+    assert "ALERT RULES: cannot rename " in (tmp_path / "agent.log").read_text()
+
+
+def test_a_database_that_cannot_be_looked_for(rules, tmp_path):
+    """It is not as if there were none: what it has is missing."""
+    file = tmp_path / "cache/alerts.db"
+    file.parent.mkdir()
+    file.symlink_to(file)
+    problem, = problems(rules([run(20, {})], "groups: []", root=tmp_path))
+    assert problem.startswith("alerts.db cannot be used")
+
+
 def test_a_disk_that_cannot_be_written(rules, tmp_path):
     (tmp_path / "cache/alerts.db").mkdir(parents=True)
     trace = rules([*FULL, run(60, {"disk.root": 10})], root=tmp_path)
@@ -546,6 +674,8 @@ groups:
     last = told[-1]
     root = [m for m in told if m["chart"] == "disk.root"]
     assert {m["alarm_id"] for m in root} == {m["unique_id"] for m in root} == {last["alarm_id"]}
+    # never one of health.d, and with room for more
+    assert 1 << 31 <= int(last["alarm_id"]) < 3 << 30
     assert [m["event_id"] for m in root] == ["1", "2", "3"]
     assert [(m["duration"], m["raised_for"]) for m in root] == [("0", "0"), ("30", "30"), ("30", "60")]
     assert (last["value"], last["old_value"], last["value_string"], last["old_value_string"]) == ("10", "97", "10%", "97%")
@@ -602,6 +732,14 @@ def test_silences(rules):
     trace = rules([charts[0], run(60, only_high), silence("cmd=DISABLE ALL"), run(60, only_low), silence("cmd=RESET"), run(20, only_low)])
     assert [(change[4], now) for change, now in zip(changes(trace), (r["now"] // 10 * 10 - BEGIN for r in scenario.records(trace, "alert_rule")))] == [
         ("critical", 10), ("clear", 120)]
+
+
+def test_a_silence_by_node_or_context(rules):
+    high = {"disk.root": 95, "web:disk.root": 95}
+    steps = [{"do": "node", "node": "web"}, chart("disk.root", "/"), chart("disk.root", "/", node="web"), run(30, high)]
+    for query, of_web in ("hosts=web", [False]), ("hosts=unittest", [True]), ("context=context.disk", []), ("context=disk.root", [False, True]):
+        told = messages(rules([silence(f"cmd=SILENCE&{query}"), *steps]))
+        assert sorted(m["host"] == "web" for m in told) == of_web, query
 
 
 NOTIFY = Path(__file__).resolve().parents[2] / "src/health/notifications/alarm-notify.sh.in"

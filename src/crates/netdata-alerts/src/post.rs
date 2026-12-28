@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sends the messages with `alarm-notify.sh`, or with the script of the user.
+#[cfg(feature = "agent-tests")]
+use crate::interface as c;
 use crate::{
     definition::text_of,
     files::DASHBOARD,
-    interface as c,
     mail::{Post, Told},
     transition::Transition,
 };
@@ -11,6 +12,8 @@ use netdata_alert_rules::{engine::Reason, settings::Level};
 use netdata_health::{
     messages::{Sender, time_limit, value_text},
     scripts::{self, Progress, STOPPED},
+    silencers,
+    told::error_of_rules,
 };
 use netdata_health_engine::message::{Command, edit_line, fitted};
 use std::time::Instant;
@@ -55,13 +58,8 @@ impl Drop for Letter {
     }
 }
 
-fn log_error(text: &str) {
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_alerts_log_error(c::Bytes::of(text)) };
-}
-
 fn log_stopped(alert: &str, why: &str) {
-    log_error(&format!(
+    error_of_rules(&format!(
         "the notification script of the alert '{alert}' is stopped, because {why}"
     ));
 }
@@ -99,9 +97,8 @@ impl Post for Script {
         let place = &transition.place;
         let name = text_of(&transition.message.labels, "alertname");
         let [node, name, chart, context] =
-            [&*place.node, name, &place.chart, &place.context].map(c::Bytes::of);
-        // SAFETY: all texts live until the call returns.
-        unsafe { c::nd_alerts_is_silenced(node, name, chart, context) }
+            [&*place.node, name, &place.chart, &place.context].map(str::as_bytes);
+        silencers::is_silenced(node, name, chart, context)
     }
 
     fn send(
@@ -216,16 +213,16 @@ impl Post for Script {
         };
         let alert = String::from_utf8_lossy(&fitted_name).into_owned();
         let Some(line) = command.line() else {
-            log_error(&format!("cannot make the message of the alert '{alert}'"));
+            error_of_rules(&format!("cannot make the message of the alert '{alert}'"));
             return Some(Letter(None));
         };
         #[cfg(feature = "agent-tests")]
         // SAFETY: the text is valid for the call.
         unsafe {
-            c::nd_alerts_trace_message(c::Bytes::of_bytes(&line));
+            c::nd_alerts_trace_message(netdata_health::Bytes::of(&line));
         }
         let Some(script) = scripts::Script::start(line) else {
-            log_error(&format!(
+            error_of_rules(&format!(
                 "cannot start the notification script, and tries again later, for the alert '{alert}'"
             ));
             return None;

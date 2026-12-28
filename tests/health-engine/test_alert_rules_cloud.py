@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 
+import scenario
 from cloud import Cloud, RAISED
 from test_alert_rules import BEGIN, USAGE, chart, random_run, rules, run  # noqa: F401  rules is a fixture
 from test_alert_rules_api import OLD, WHOLE, answers, get
@@ -87,6 +88,14 @@ def test_an_end_without_the_alert(rules):
                     ("disk.root", "The alert ended, because its rule was changed. ")]
     assert seen.states() == [] and [entry["status"] for entry in seen.entries[-2:]] == ["REMOVED", "REMOVED"]
     told_ends(seen.told)
+
+
+def test_an_end_does_not_wait_for_the_next_run(rules):
+    """That would come only minutes later."""
+    text = USAGE.replace("every: 10s", "every: 10m").replace("interval: 10s", "interval: 10m")
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(1210, {"disk.root": 95}), file(NO_RULES), {"do": "reload_alerts"}, run(30, {"disk.root": 95})], text)
+    told = Cloud().play(trace).told
+    assert text != USAGE and [(status, at >= BEGIN + 1210) for at, *_, status, _ in told] == [("CRITICAL", False), ("CLEAR", True)]
 
 
 def test_an_end_that_nobody_wants_to_hear(rules):
@@ -276,6 +285,18 @@ def test_an_end_that_waits_for_cloud_over_a_restart(rules, tmp_path, is_new):
     seen.play(rules([chart("disk.root", "/"), *known(seen), run(900, high), cloud("version")], NO_RULES, root=tmp_path,
                     start={"at": BEGIN + 150, "restart": 1}))
     assert seen.states() == []
+
+
+def test_a_node_that_cloud_is_not_told_of_yet(rules, tmp_path):
+    """Nothing is kept for Cloud before it is."""
+    def rows(*steps):
+        trace = rules([chart("disk.root", "/"), *steps, run(30, {"disk.root": 95})], root=tmp_path, start={"file": 1})
+        assert len(list(scenario.records(trace, "alert_rule"))) <= 1
+        with contextlib.closing(sqlite3.connect(tmp_path / "cache/netdata-meta.db")) as db:
+            return [name for name, in db.execute("SELECT name FROM health_log WHERE kind = 1")]
+
+    assert rows(cloud("know", only_ids=1)) == []
+    assert rows(cloud("know")) == ["disk_usage"]
 
 
 def test_a_node_that_is_away(rules):

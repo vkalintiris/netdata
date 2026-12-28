@@ -4,10 +4,11 @@
 use std::sync::{Arc, LazyLock, Mutex};
 
 use netdata_health_engine::files;
-use netdata_health_engine::silencers::{Answer, Silencers};
+use netdata_health_engine::silencers::{Answer, Silence, Silencers, Subject};
 
 use crate::entry::{lock, log};
-use crate::interface::Severity;
+use crate::interface::{self as c, Severity};
+use crate::node;
 
 /// A longer file is not read: it is none that Netdata wrote.
 const LONGEST_FILE: usize = 64 << 20;
@@ -26,6 +27,21 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
 pub(crate) fn in_use() -> Arc<Silencers> {
     lock(&STATE).silencers.clone()
+}
+
+/// Whether nothing is to be sent for an alert of `alerts.d`, on the node with this GUID. To disable an alert of `health.d` stops
+/// it, but a rule cannot leave out one of its alerts: that is only silent.
+pub fn is_silenced(node: &[u8], alert: &[u8], chart: &[u8], context: &[u8]) -> bool {
+    let known = c::node_of(node).map(|node| node.name);
+    // SAFETY: without a host it is the Agent.
+    let host = known.unwrap_or_else(|| unsafe { node::name_of(std::ptr::null_mut()) });
+    let subject = Subject {
+        alert,
+        chart,
+        context,
+        host: &host,
+    };
+    in_use().silence(subject) != Silence::None
 }
 
 /// Nothing is silenced until the file is loaded.

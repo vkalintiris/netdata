@@ -6,8 +6,12 @@ fn main() {
         name: "netdata-alerts",
         source: "src/interface.rs",
         prefix: "netdata_alerts",
-        includes: &["netdata-promql.h"],
-        known: &[("Settings", "netdata_promql_settings_t")],
+        includes: &["netdata-health-engine.h", "netdata-promql.h"],
+        known: &[
+            ("Bytes", "netdata_health_bytes_t"),
+            ("TextVisitor", "netdata_health_text_visitor_t"),
+            ("Settings", "netdata_promql_settings_t"),
+        ],
     }
     .write();
 }

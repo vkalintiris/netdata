@@ -178,6 +178,7 @@ def test_rules_and_alerts_of_prometheus(rules):
                    get(asked[0], "rule_name[]=usage&rule_name%5B%5D=Never&exclude_alerts=true"), get(asked[0], "type=record"), get(asked[0], "rule_group[]=no"),
                    get(asked[0], "type=x"),
                    run(20, {"disk.root": 50, "web:disk.web": 50}), get(asked[1])], text, alerts=OLD)
+    assert {(r["type"], r.get("no_cache")) for r in scenario.records(trace, "get")} == {("application/json", 1)}
     records = list(scenario.records(trace, "get"))
     assert [r["code"] for r in records] == [200] * 10 + [400, 200]
     first, early, pending, whole, raised, of_web, rules_of_web, some, recordings, none, wrong, ended = [json.loads(r["answer"]) for r in records]

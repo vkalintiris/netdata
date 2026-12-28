@@ -23,7 +23,7 @@ use netdata_alert_rules::{
     query::{Labels, Query, Row},
     settings::Level,
 };
-use netdata_health::told;
+use netdata_health::{Bytes, configuration, told};
 use netdata_promql::Settings;
 use netdata_promql_engine::{EngineOptions, storage::Control};
 use std::{
@@ -79,10 +79,17 @@ fn lock() -> MutexGuard<'static, Option<Alerts>> {
     ALERTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Something in the rules is wrong.
 fn tell_problem(text: &str) {
-    // SAFETY: the text is valid.
-    unsafe { c::nd_alerts_problem(c::Bytes::of(text)) }
+    #[cfg(feature = "agent-tests")]
+    // SAFETY: the text is valid for the call.
+    unsafe {
+        c::nd_alerts_trace_problem(Bytes::of(text.as_bytes()));
+    }
+    told::error_of_rules(text);
 }
+
+const DEFECT: &str = "a defect stopped the alert rules, until the files are loaded again";
 
 /// Runs `operation`, whose panic must not unwind into C. After one the alerts can be wrong, so the rules stop. When the files are
 /// loaded again, they go on from what is in the database.
@@ -92,19 +99,26 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
     if result.is_err() {
         *alerts = None;
         readers::clear();
-        tell_problem("a defect stopped the alert rules, until the files are loaded again");
+        tell_problem(DEFECT);
     }
     result.ok()
 }
 
+/// Returns what is wrong, which is told already.
+///
 /// # Safety
 /// The texts must be valid.
-pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
+pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<String> {
     // SAFETY: the caller promises it.
-    let (user, stock) = unsafe { (options.user.text(), options.stock.text()) };
+    let (user, stock) = unsafe { (c::string(options.user), c::string(options.stock)) };
     // SAFETY: as above.
-    let default_recipient = unsafe { options.default_recipient.text() };
-    contain(|current| {
+    let default_recipient = unsafe { c::string(options.default_recipient) };
+    let problems = RefCell::default();
+    let tell = |text: &str| {
+        tell_problem(text);
+        Vec::push(&mut problems.borrow_mut(), text.to_owned());
+    };
+    let is_done = contain(|current| {
         let engine_options = EngineOptions::from(settings);
         let (mut alerts, saved) = match current.take() {
             Some(alerts) => {
@@ -113,7 +127,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
             }
             None => {
                 let mut store = Store::default();
-                let past = store.load(tell_problem);
+                let past = store.load(tell);
                 let alerts = Alerts {
                     settings,
                     files: Files::restore(past.files, engine_options),
@@ -143,19 +157,24 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
         alerts.store.has_files = false;
         let stock = (!stock.is_empty()).then(|| Path::new(&stock));
         for problem in alerts.files.load(Path::new(&user), stock, engine_options) {
-            tell_problem(&problem);
+            tell(&problem);
         }
         list_all(&alerts.files, engine_options);
         alerts.take_changes();
         let taken = alerts.taken();
         alerts.refused.clear();
-        alerts.start(taken, saved);
+        alerts.start(taken, saved, tell);
         for problem in alerts.engine.override_problems() {
-            tell_problem(&problem);
+            tell(&problem);
         }
         alerts.publish();
         *current = Some(alerts);
     });
+    let mut problems = problems.into_inner();
+    if is_done.is_none() {
+        problems.push(DEFECT.into());
+    }
+    problems
 }
 
 /// Tells the dynamic configuration of the alerts in the files. It calls back with what the user changed, now and in an earlier
@@ -164,10 +183,10 @@ fn list_all(files: &Files, options: EngineOptions) {
     let gone = config::lock().set_files(files, options);
     for name in gone {
         // SAFETY: the text is valid.
-        unsafe { c::nd_alerts_unlist(c::Bytes::of(&config::to_id(&name))) };
+        unsafe { c::nd_alerts_unlist(Bytes::of(config::to_id(&name).as_bytes())) };
     }
     // SAFETY: the texts are valid.
-    unsafe { c::nd_alerts_list(c::Bytes::of(""), c::Bytes::of(""), c::Listing::All) };
+    unsafe { c::nd_alerts_list(Bytes::of(b""), Bytes::of(b""), c::Listing::All) };
     let listed = config::lock().listed();
     for one in &listed {
         list(one);
@@ -182,16 +201,20 @@ fn list(one: &Listed) {
         config::Origin::Dashboard => c::Listing::Dashboard,
     };
     // SAFETY: the texts are valid.
-    unsafe { c::nd_alerts_list(c::Bytes::of(&id), c::Bytes::of(&one.source), listing) };
+    unsafe {
+        c::nd_alerts_list(
+            Bytes::of(id.as_bytes()),
+            Bytes::of(one.source.as_bytes()),
+            listing,
+        )
+    };
 }
 
 /// Never waits for a run. `id` is the last part of the one of the dynamic configuration.
 pub(crate) fn configure(id: &str, command: &Command<'_>) -> Answer {
     let name = config::from_id(id);
     if matches!(command, Command::Change { is_new: true, .. }) {
-        // SAFETY: the name is valid.
-        let taken = unsafe { c::nd_alerts_is_taken(c::Bytes::of(&name)) };
-        if matches!(taken, c::Taken::Yes) {
+        if configuration::is_taken(name.as_bytes()) == Some(true) {
             return (REFUSED, refusal(&name));
         }
         if name != id && config::to_id(&name) != id {
@@ -314,9 +337,9 @@ unsafe fn read_nodes(nodes: &[c::Node]) -> Nodes {
 unsafe fn read_node(node: &c::Node) -> Node {
     Node {
         // SAFETY: the caller promises it.
-        guid: unsafe { node.guid.text() },
+        guid: unsafe { c::string(node.guid) },
         // SAFETY: as above.
-        name: unsafe { node.name.text() },
+        name: unsafe { c::string(node.name) },
         has_health: node.has_health,
         runs: node.runs,
         online_since_ms: node.is_online.then_some(node.online_since_ms),
@@ -338,7 +361,7 @@ impl Alerts {
         for one in &unlisted {
             let id = config::to_id(&one.name);
             // SAFETY: the text is valid.
-            if unsafe { c::nd_alerts_is_listed(c::Bytes::of(&id)) } {
+            if unsafe { c::nd_alerts_is_listed(Bytes::of(id.as_bytes())) } {
                 is_done = false;
                 continue;
             }
@@ -352,12 +375,7 @@ impl Alerts {
     fn taken(&self) -> BTreeSet<String> {
         let names: BTreeSet<_> = self.files.alerts().map(|(name, _)| name).collect();
         let is_taken = |name: &&str| {
-            // SAFETY: the name is valid.
-            match unsafe { c::nd_alerts_is_taken(c::Bytes::of(name)) } {
-                c::Taken::No => false,
-                c::Taken::Yes => true,
-                c::Taken::Unknown => self.refused.contains(*name),
-            }
+            configuration::is_taken(name.as_bytes()).unwrap_or_else(|| self.refused.contains(*name))
         };
         names
             .into_iter()
@@ -367,11 +385,11 @@ impl Alerts {
     }
 
     /// Takes the files into use, without the rules of these names.
-    fn start(&mut self, refused: BTreeSet<String>, saved: Saved) {
+    fn start(&mut self, refused: BTreeSet<String>, saved: Saved, tell: impl Fn(&str)) {
         for (name, path) in self.files.alerts() {
             if refused.contains(name) && !self.refused.contains(name) {
                 let path = path.display();
-                tell_problem(&format!("{path}: {}", refusal(name)));
+                tell(&format!("{path}: {}", refusal(name)));
             }
         }
         let files = self.files.rules(&refused, &self.changes.off);
@@ -424,7 +442,7 @@ impl Alerts {
         let taken = self.taken();
         if is_changed || taken != self.refused {
             let saved = self.engine.save();
-            self.start(taken, saved);
+            self.start(taken, saved, tell_problem);
             self.publish();
         }
         let mut news = News {
@@ -649,7 +667,7 @@ fn tell(transition: &Transition) {
     #[cfg(feature = "agent-tests")]
     // SAFETY: all texts live until the call returns.
     unsafe {
-        let because = c::Bytes::of(transition.because());
+        let because = Bytes::of(transition.because().as_bytes());
         c::nd_alerts_trace_transition(&for_c(transition), because);
     }
 
@@ -682,25 +700,26 @@ fn tell(transition: &Transition) {
 /// The texts in it are those of `transition`.
 #[cfg(feature = "agent-tests")]
 fn for_c(transition: &Transition) -> c::Transition {
+    let text = |text: &str| Bytes::of(text.as_bytes());
     let Transition { place, message, .. } = transition;
     let level = |level| match level {
         Level::Clear => c::Level::Clear,
         Level::Warning => c::Level::Warning,
         Level::Critical => c::Level::Critical,
     };
-    let label = |name| c::Bytes::of(text_of(&message.labels, name));
-    let annotation = |name| c::Bytes::of(text_of(&message.annotations, name));
+    let label = |name| text(text_of(&message.labels, name));
+    let annotation = |name| text(text_of(&message.annotations, name));
     c::Transition {
         about: c::About {
             name: label("alertname"),
-            node: c::Bytes::of(&place.node),
-            context: c::Bytes::of(&place.context),
-            chart: c::Bytes::of(&place.chart),
-            chart_name: c::Bytes::of(&place.chart_name),
-            unit: c::Bytes::of(&message.unit),
+            node: text(&place.node),
+            context: text(&place.context),
+            chart: text(&place.chart),
+            chart_name: text(&place.chart_name),
+            unit: text(&message.unit),
             summary: annotation("summary"),
             info: annotation("description"),
-            recipient: c::Bytes::of(message.notify.as_deref().unwrap_or_default()),
+            recipient: text(message.notify.as_deref().unwrap_or_default()),
             class: label("class"),
             component: label("component"),
             r#type: label("type"),
@@ -800,12 +819,11 @@ impl Data for World<'_> {
             })
             .collect();
         place::is_removed(rule, labels, &rows, self.nodes, time_ms, |node, chart| {
-            // SAFETY: the texts are valid.
-            let found = unsafe { c::nd_alerts_chart(c::Bytes::of(node), c::Bytes::of(chart)) };
-            found.exists.then_some(Chart {
+            let found = netdata_health::nodes::chart(node.as_bytes(), chart.as_bytes())?;
+            Some(Chart {
                 is_obsolete: found.is_obsolete,
-                every_ms: found.every_ms,
-                last_ms: found.last_ms,
+                every_ms: i64::from(found.every) * 1000,
+                last_ms: found.last * 1000,
             })
         })
     }

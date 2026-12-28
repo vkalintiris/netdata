@@ -15,45 +15,15 @@
 //! - `_ms` is milliseconds. A time is counted from 1970.
 //! - A panic never reaches C. The rules stop then, until the files are loaded again.
 use crate::{config, entry, log::Log, prometheus::Endpoint, readers};
-use netdata_health::others;
+use netdata_health::{Bytes, TextVisitor, others};
 use netdata_promql::Settings;
 use std::ffi::c_void;
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Bytes {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl Bytes {
-    pub(crate) fn of(value: &str) -> Self {
-        Self::of_bytes(value.as_bytes())
-    }
-
-    pub(crate) fn of_bytes(value: &[u8]) -> Self {
-        Self {
-            data: value.as_ptr(),
-            len: value.len(),
-        }
-    }
-
-    /// # Safety
-    /// The bytes must be valid.
-    pub(crate) unsafe fn text(self) -> String {
-        // SAFETY: the caller promises it.
-        String::from_utf8_lossy(unsafe { self.bytes() }).into_owned()
-    }
-
-    /// # Safety
-    /// The bytes must be valid as long as they are used.
-    pub(crate) unsafe fn bytes<'a>(self) -> &'a [u8] {
-        if self.len == 0 {
-            return &[];
-        }
-        // SAFETY: the pointer may be null only when the length is 0; the caller has the rest.
-        unsafe { std::slice::from_raw_parts(self.data, self.len) }
-    }
+/// # Safety
+/// The text must be valid.
+pub(crate) unsafe fn string(text: Bytes) -> String {
+    // SAFETY: the caller promises it.
+    String::from_utf8_lossy(unsafe { text.get() }).into_owned()
 }
 
 #[repr(C)]
@@ -83,29 +53,6 @@ pub struct Node {
     pub online_since_ms: i64,
     /// Netdata Cloud knows it, and gets its alerts.
     pub is_in_cloud: bool,
-}
-
-/// What `nd_alerts_is_taken` found.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-#[expect(dead_code, reason = "C makes these values")]
-pub enum Taken {
-    No,
-    Yes,
-    /// The files of `health.d` are being read again.
-    Unknown,
-}
-
-/// What `nd_alerts_chart` found.
-#[repr(C)]
-#[derive(Default)]
-pub struct Chart {
-    /// False when there is no such chart in memory, and then the rest says nothing.
-    pub exists: bool,
-    pub is_obsolete: bool,
-    pub every_ms: i64,
-    /// When it was last collected.
-    pub last_ms: i64,
 }
 
 #[cfg(feature = "agent-tests")]
@@ -162,9 +109,6 @@ pub struct Transition {
     pub raised_for_ms: i64,
 }
 
-/// Gets a text, which is valid for the call.
-pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
-
 /// What a connection to the database is for.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -218,9 +162,6 @@ pub struct Cell {
 /// How many cells a row of an answer has. Those that the statement does not have are NULL.
 pub const MOST_COLUMNS: usize = 16;
 
-/// The alerts of `alerts.d` have numbers above this one, and those of `health.d` below.
-pub const FIRST_ALARM: u32 = 0x8000_0000;
-
 /// Gets each row of an answer, until it returns false. The cells are valid for the call.
 pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell) -> bool;
 
@@ -262,9 +203,6 @@ pub enum Command {
 }
 
 unsafe extern "C" {
-    /// Whether an alert of `health.d` with this name is switched on. Both would be one alert on the dashboard and in Cloud.
-    pub fn nd_alerts_is_taken(name: Bytes) -> Taken;
-
     /// Tells the dynamic configuration of an alert, and `source`, the place of the rule. `id` is the last part of its id there.
     pub fn nd_alerts_list(id: Bytes, source: Bytes, listing: Listing);
 
@@ -274,33 +212,20 @@ unsafe extern "C" {
     /// The alert is in no file any more.
     pub fn nd_alerts_unlist(id: Bytes);
 
-    pub fn nd_alerts_chart(node: Bytes, chart: Bytes) -> Chart;
-
-    /// Something in the rules is wrong; a line for the log.
-    pub fn nd_alerts_problem(text: Bytes);
-
-    /// Whether people do not want to hear of an alert of a node now. `chart` and `context` say what it is about.
-    pub fn nd_alerts_is_silenced(node: Bytes, name: Bytes, chart: Bytes, context: Bytes) -> bool;
-
-    /// A line for the log that nobody has to act on in the rules.
-    pub fn nd_alerts_log_error(text: Bytes);
+    /// Writes what is wrong in the rules to the trace of a test.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_alerts_trace_problem(text: Bytes);
 
     /// Writes a change to the trace of a test. `because` says why, unless that is the value.
     #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_trace_transition(transition: *const Transition, because: Bytes);
 
     /// Writes the command of a message to the trace of a test.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has a trace")
-    )]
+    #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_trace_message(command: Bytes);
 
     /// Whether the clock is that of a test, which stands still while a script runs.
-    #[cfg_attr(
-        not(feature = "agent-tests"),
-        expect(dead_code, reason = "only a test has such a clock")
-    )]
+    #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_has_test_clock() -> bool;
 
     /// Opens `alerts.db`. When that is done, `db` is a connection for one thread at a time, else it is null.
@@ -325,15 +250,22 @@ unsafe extern "C" {
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the
-/// database.
+/// database. Calls the visitor once with all that is wrong, a line for each problem.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_load(options: *const Options, settings: *const Settings) {
+pub unsafe extern "C" fn netdata_alerts_load(
+    options: *const Options,
+    settings: *const Settings,
+    write: TextVisitor,
+    context: *mut c_void,
+) {
     others::set(&Log);
     // SAFETY: the caller follows the rules above.
-    unsafe { entry::load(&*options, *settings) }
+    let problems = unsafe { entry::load(&*options, *settings) };
+    // SAFETY: as above.
+    unsafe { write(context, Bytes::of(problems.join("\n").as_bytes())) };
 }
 
 /// Evaluates the rules that are due. Returns the time at which the next one is, or the largest value when there is none.
@@ -370,7 +302,7 @@ pub unsafe extern "C" fn netdata_alerts_configure(
     context: *mut c_void,
 ) -> u16 {
     // SAFETY: the caller follows the rules above.
-    let (id, json) = unsafe { (id.text(), json.text()) };
+    let (id, json) = unsafe { (string(id), string(json)) };
     let change = |is_new| config::Command::Change {
         json: &json,
         is_new,
@@ -388,7 +320,7 @@ pub unsafe extern "C" fn netdata_alerts_configure(
     };
     let (status, answer) = entry::configure(&id, &command);
     // SAFETY: as above.
-    unsafe { write(context, Bytes::of(&answer)) };
+    unsafe { write(context, Bytes::of(answer.as_bytes())) };
     status
 }
 
@@ -412,10 +344,10 @@ pub unsafe extern "C" fn netdata_alerts_try(
     // SAFETY: the caller follows the rules above.
     let (status, answer) = unsafe {
         let nodes = std::slice::from_raw_parts(nodes, count);
-        entry::try_out(&id.text(), &json.text(), time_ms, nodes, stop, *settings)
+        entry::try_out(&string(id), &string(json), time_ms, nodes, stop, *settings)
     };
     // SAFETY: as above.
-    unsafe { write(context, Bytes::of(&answer)) };
+    unsafe { write(context, Bytes::of(answer.as_bytes())) };
     status
 }
 
@@ -443,11 +375,11 @@ pub unsafe extern "C" fn netdata_alerts_respond(
         false => Endpoint::Alerts,
     };
     // SAFETY: the caller follows the rules above.
-    let (node, query) = unsafe { (node.text(), query.text()) };
+    let (node, query) = unsafe { (string(node), string(query)) };
     let node = (!node.is_empty()).then_some(&*node);
     let (status, body) = readers::respond(&endpoint, node, &query);
     // SAFETY: as above.
-    unsafe { write(context, Bytes::of(&body)) };
+    unsafe { write(context, Bytes::of(body.as_bytes())) };
     status
 }
 

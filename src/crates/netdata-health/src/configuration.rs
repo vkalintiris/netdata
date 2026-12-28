@@ -375,17 +375,13 @@ fn to_file(name: &[u8], payload: &[u8]) -> Answer {
     }
 }
 
-pub(crate) fn is_taken(name: &[u8]) -> c::Taken {
+/// Whether an alert of `health.d` that is on has this name. Both kinds would be one alert on the dashboard and in Cloud. `None`
+/// while the files are read again.
+pub fn is_taken(name: &[u8]) -> Option<bool> {
     let state = lock(&STATE);
-    if state.is_loading {
-        return c::Taken::Unknown;
-    }
     let alert = state.configuration.get(name);
-    if state.allowed.accepts(name) && alert.is_some_and(|alert| alert.is_on) {
-        c::Taken::Yes
-    } else {
-        c::Taken::No
-    }
+    let is_taken = state.allowed.accepts(name) && alert.is_some_and(|alert| alert.is_on);
+    (!state.is_loading).then_some(is_taken)
 }
 
 /// Calls `visit` with the first rule of each alert.

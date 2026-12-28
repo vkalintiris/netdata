@@ -60,6 +60,29 @@ def test_what_the_page_shows(rules):
     assert (form["warning"]["is"], form["warning"]["limit"], form["warning"]["clear"]) == ("above", 80, 70)
 
 
+def test_the_form_of_each_answer(rules, tmp_path):
+    """What the dashboard and Cloud rely on besides the text. A command that is not among those of the tree does not come to the rules."""
+    for directory in "stock.d", "etc/alerts.d":
+        (tmp_path / directory).mkdir(parents=True)
+    (tmp_path / "etc/alerts.d/b.yaml").write_text(USAGE.replace("disk_usage", "of_package"))
+    changes = ask("update", payload={"for": "5m"}), ask("disable"), ask("enable"), ask("add", ALL, NEW, "new"), ask("test", ALL, NEW, "other")
+    trace = rules([ROOT, run(1, {"disk.root": 10}), ask("schema"), ask("get"),
+                   ask("userconfig", ALL, {"for": "5m"}, "disk_usage"), *changes, ask("remove", ALL + ":new"), ask("restart"), tree()], root=tmp_path)
+    *asked, listed = scenario.records(trace, "get")
+    assert [(r["code"], r["type"], r.get("expires_in")) for r in asked] == [
+        (200, "application/json", 0), (200, "application/json", 0), (200, "application/yaml", 0), (200, "application/json", 0),
+        (298, "application/json", 0), *[(200, "application/json", 0)] * 4, (400, "application/json", None)]
+    of_all = ["schema", "enable", "disable", "userconfig", "test"]
+    found = {id: (set(one["cmds"]), one["status"], one["source_type"], one["source"]) for id, one in json.loads(listed["answer"])["tree"]["/alerts/rules"].items()}
+    assert found.pop(ALL) == ({*of_all, "add"}, "accepted", "internal", "internal")
+    assert {id: one[:3] for id, one in found.items()} == {
+        DISK: ({*of_all, "get", "update", "remove"}, "running", "dyncfg"), ALL + ":of_package": ({*of_all, "get", "update"}, "running", "stock")}
+
+    (tmp_path / "stock.d").rmdir()  # so those of the package are not wanted
+    trace = rules([ROOT, run(1, {"disk.root": 10}), tree()], root=tmp_path, start={"at": BEGIN + 100})
+    assert set(jobs(answers(trace)[-1][1])) == {"", "disk_usage"}
+
+
 def test_a_change_is_used_at_once_and_lasts(rules, tmp_path):
     form = {"warning": {"is": "above", "limit": 40, "clear": 30}}
     trace = rules([ROOT, run(30, {"disk.root": 50}), ask("update", payload=form), run(12, {"disk.root": 50}), tree()], root=tmp_path)
@@ -127,11 +150,40 @@ def test_a_new_alert(rules, tmp_path):
     assert code == 200 and levels(trace) == [(name, "clear", "warning")]
     assert jobs(listed)[id.removeprefix(ALL + ":")][2:] == ("dyncfg", True) and form["expr"] == NEW["expr"]
 
-    trace = rules([ROOT, run(30, {"disk.root": 50}), ask("remove", id), run(12, {"disk.root": 50}), tree()], root=tmp_path,
+    trace = rules([ROOT, run(30, {"disk.root": 50}), tree(), ask("remove", id), run(12, {"disk.root": 50}), tree()], root=tmp_path,
                   start={"at": BEGIN + 100})
     assert levels(trace) == [(name, "warning", "clear")] and set(jobs(answers(trace)[-1][1])) == {"", "disk_usage"}
+    # who added it is known after the restart too
+    before, after = (answer["tree"]["/alerts/rules"][id]["source"] for answer in (listed, answers(trace)[0][1]))
+    assert before == after != ""
     trace = rules([ROOT, run(30, {"disk.root": 50}), tree()], root=tmp_path, start={"at": BEGIN + 200})
     assert levels(trace) == [] and set(jobs(answers(trace)[-1][1])) == {"", "disk_usage"}
+
+
+def test_the_first_alert_of_all(rules):
+    """Without any rule there is no next run, until somebody adds one."""
+    trace = rules([ROOT, run(15, {"disk.root": 50}), ask("add", ALL, NEW, "new"), run(12, {"disk.root": 50})], "groups: []")
+    assert levels(trace) == [("new", "clear", "warning")]
+
+
+def test_while_the_agent_ends(rules, tmp_path):
+    """Nothing runs any more, so also nothing is told or lost: the next Agent goes on."""
+    trace = rules([ROOT, run(15, {"disk.root": 50}), {"do": "end_queries"}, ask("test", ALL, NEW, "new"), run(30, {"disk.root": 95})], root=tmp_path)
+    (code, told), = answers(trace)
+    assert code == 503 and told["message"] == "" and levels(trace) == []
+    trace = rules([ROOT, run(15, {"disk.root": 95})], root=tmp_path, start={"at": BEGIN + 45})
+    assert levels(trace) == [("disk_usage", "clear", "critical")]
+
+
+def test_an_own_alert_whose_name_health_d_gets(rules, tmp_path):
+    """Nobody can add it then, but the one that is there waits."""
+    rules([ROOT, run(1, {"disk.root": 50}), ask("add", ALL, NEW, "new")], root=tmp_path)
+    old = {"old.conf": "template: new\n on: context.disk\n calc: $used\n every: 10s\n warn: $this > 99\n"}
+    trace = rules([ROOT, run(20, {"disk.root": 50}), ask("get", ALL + ":new"), {"do": "switch", "alert": "new", "on": 0}, run(20, {"disk.root": 50})],
+                  root=tmp_path, start={"at": BEGIN + 100}, alerts=old)
+    (code, form), = answers(trace)
+    assert code == 200 and form["expr"] == NEW["expr"] and len(problems(trace)) == 1
+    assert [(*level, r["now"] > BEGIN + 120) for level, r in zip(levels(trace), scenario.records(trace, "alert_rule"))] == [("new", "clear", "warning", True)]
 
 
 def test_an_alert_that_is_switched_off(rules, tmp_path):

@@ -27,7 +27,7 @@ use crate::messages::{self, Sent};
 use crate::shown::{self, Alerts, Picture};
 use crate::{round, told};
 
-/// The name of a host. Safety: it is valid.
+/// The name of a host. Safety: it is valid, or null for the Agent itself.
 pub(crate) unsafe fn name_of(host: *mut c::RRDHOST) -> Vec<u8> {
     let mut name: Vec<u8> = Vec::new();
     let context = (&raw mut name).cast();

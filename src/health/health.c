@@ -152,7 +152,7 @@ void health_plugin_destroy(void) {
 void health_plugin_reload(void) {
     health_configuration_load();
     netdata_health_make_anew();
-    alert_rules_load();
+    alert_rules_load(NULL);
 }
 
 // ----------------------------------------------------------------------------

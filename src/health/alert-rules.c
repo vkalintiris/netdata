@@ -27,12 +27,8 @@ static int64_t next_run_ms = 0;
 // Of the monotonic clock, because the other one can go back. 0: the rules run. The thread HEALTH sets it too.
 static usec_t paused_until_ut = 0;
 
-static netdata_alerts_bytes_t bytes_of(const char *text) {
-    return (netdata_alerts_bytes_t){ .data = (const uint8_t *)text, .len = text ? strlen(text) : 0 };
-}
-
 // free with freez()
-static char *text_of(netdata_alerts_bytes_t text) {
+static char *text_of(netdata_health_bytes_t text) {
     return text.len ? strndupz((const char *)text.data, text.len) : strdupz("");
 }
 
@@ -40,7 +36,7 @@ static char *text_of(netdata_alerts_bytes_t text) {
 // what Rust asks
 
 // NULL when there is no such node, else release it with rrdhost_pin_release()
-static RRDHOST *pin_node(netdata_alerts_bytes_t guid) {
+static RRDHOST *pin_node(netdata_health_bytes_t guid) {
     char text[UUID_STR_LEN] = "";
     if(guid.len >= sizeof(text))
         return NULL;
@@ -62,80 +58,23 @@ static char *hostname_of(RRDHOST *host) {
     return hostname;
 }
 
-netdata_alerts_taken_t nd_alerts_is_taken(netdata_alerts_bytes_t name) {
-    switch(netdata_health_is_taken((netdata_health_bytes_t){ .data = name.data, .len = name.len })) {
-        case NETDATA_HEALTH_TAKEN_YES: return NETDATA_ALERTS_TAKEN_YES;
-        case NETDATA_HEALTH_TAKEN_NO: return NETDATA_ALERTS_TAKEN_NO;
-        case NETDATA_HEALTH_TAKEN_UNKNOWN: break;
-    }
-    return NETDATA_ALERTS_TAKEN_UNKNOWN;
-}
-
-netdata_alerts_chart_t nd_alerts_chart(netdata_alerts_bytes_t node, netdata_alerts_bytes_t chart) {
-    netdata_alerts_chart_t found = { 0 };
-    RRDHOST *host = pin_node(node);
-    if(!host)
-        return found;
-
-    CLEAN_CHAR_P *id = text_of(chart);
-    RRDSET_ACQUIRED *rsa = rrdset_find_and_acquire(host, id, true);
-    if(rsa) {
-        RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-        found = (netdata_alerts_chart_t){
-            .exists = true,
-            .is_obsolete = rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE),
-            .every_ms = (int64_t)st->update_every * MSEC_PER_SEC,
-            .last_ms = (int64_t)st->last_collected_time.tv_sec * MSEC_PER_SEC,
-        };
-        rrdset_acquired_release(rsa);
-    }
-    rrdhost_pin_release(host);
-    return found;
-}
-
 // ----------------------------------------------------------------------------
-// what Rust tells
-
-// Gets the problems of the files too, while a person waits for them.
-static __thread BUFFER *problems = NULL;
-
-void nd_alerts_problem(netdata_alerts_bytes_t text) {
-    CLEAN_CHAR_P *line = text_of(text);
-    HEALTH_TRACE(rule_problem(line));
-    if(problems)
-        buffer_sprintf(problems, "%s%s", buffer_strlen(problems) ? "\n" : "", line);
-    nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %s", line);
-}
-
-// ----------------------------------------------------------------------------
-// messages
-
-bool nd_alerts_is_silenced(netdata_alerts_bytes_t node, netdata_alerts_bytes_t name, netdata_alerts_bytes_t chart,
-                           netdata_alerts_bytes_t context) {
-    RRDHOST *pinned = pin_node(node), *host = pinned ? pinned : localhost;
-    // To disable an alert of health.d stops it. A rule cannot leave out one of its alerts, so it is only silent.
-    CLEAN_CHAR_P *hostname = hostname_of(host);
-    bool is_silenced = netdata_health_is_silenced(
-        (netdata_health_bytes_t){ .data = name.data, .len = name.len },
-        (netdata_health_bytes_t){ .data = chart.data, .len = chart.len },
-        (netdata_health_bytes_t){ .data = context.data, .len = context.len },
-        (netdata_health_bytes_t){ .data = (const uint8_t *)hostname, .len = strlen(hostname) });
-    if(pinned)
-        rrdhost_pin_release(pinned);
-    return is_silenced;
-}
-
-void nd_alerts_log_error(netdata_alerts_bytes_t text) {
-    nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %.*s", (int)text.len, (const char *)text.data);
-}
+// tests
 
 #ifdef NETDATA_RUST_AGENT_TESTS
+void nd_alerts_trace_problem(netdata_health_bytes_t text __maybe_unused) {
+#ifdef NETDATA_HEALTH_TRACE
+    CLEAN_CHAR_P *line = text_of(text);
+    HEALTH_TRACE(rule_problem(line));
+#endif
+}
+
 void nd_alerts_trace_transition(const netdata_alerts_transition_t *transition __maybe_unused,
-                                netdata_alerts_bytes_t because __maybe_unused) {
+                                netdata_health_bytes_t because __maybe_unused) {
     HEALTH_TRACE(rule_transition(transition, because));
 }
 
-void nd_alerts_trace_message(netdata_alerts_bytes_t command __maybe_unused) {
+void nd_alerts_trace_message(netdata_health_bytes_t command __maybe_unused) {
     HEALTH_TRACE(rule_message(command));
 }
 
@@ -151,10 +90,6 @@ bool nd_alerts_has_test_clock(void) {
 // ----------------------------------------------------------------------------
 // what the API shows
 
-static void write_answer(void *wb, netdata_alerts_bytes_t text) {
-    buffer_memcat(wb, text.data, text.len);
-}
-
 static int respond(struct web_client *w, bool wants_rules) {
     const char *query = strchr(buffer_tostring(w->url_as_received), '?');
     BUFFER *wb = w->response.data;
@@ -162,8 +97,8 @@ static int respond(struct web_client *w, bool wants_rules) {
     wb->content_type = CT_APPLICATION_JSON;
     buffer_no_cacheable(wb);
     // of all nodes, unless the path names one
-    return netdata_alerts_respond(wants_rules, bytes_of(w->promql_scoped ? w->promql_host_guid : ""),
-                                  bytes_of(query ? query + 1 : ""), write_answer, wb);
+    return netdata_alerts_respond(wants_rules, health_bytes_of(w->promql_scoped ? w->promql_host_guid : ""),
+                                  health_bytes_of(query ? query + 1 : ""), health_write_text, wb);
 }
 
 int api_v1_rules(RRDHOST *host __maybe_unused, struct web_client *w, char *url __maybe_unused) {
@@ -260,7 +195,7 @@ static int bind_cell(sqlite3_stmt *res, int position, const netdata_alerts_cell_
     }
 }
 
-netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql, const netdata_alerts_cell_t *cells,
+netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_health_bytes_t sql, const netdata_alerts_cell_t *cells,
                                             size_t columns, size_t rows, netdata_alerts_row_visitor_t visit, void *context) {
     CLEAN_CHAR_P *text = text_of(sql);
     sqlite3_stmt *res = NULL;
@@ -304,8 +239,6 @@ netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql
     return result;
 }
 
-_Static_assert(NETDATA_ALERTS_FIRST_ALARM == ALERT_RULES_FIRST_NUMBER, "both number the same tables");
-
 // ----------------------------------------------------------------------------
 // runs
 
@@ -328,8 +261,8 @@ static void add_node(struct nodes *nodes, RRDHOST *host, time_t now) {
         nodes->node = reallocz(nodes->node, nodes->size * sizeof(*nodes->node));
     }
     nodes->node[nodes->used++] = (netdata_alerts_node_t){
-        .guid = bytes_of(strdupz(host->machine_guid)),
-        .name = bytes_of(hostname_of(host)),
+        .guid = health_bytes_of(strdupz(host->machine_guid)),
+        .name = health_bytes_of(hostname_of(host)),
         .has_health = health_is_on(host),
         .runs = online && health_is_on(host) && netdata_health_postponed_until(host->health_engine) <= now &&
                 __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,
@@ -349,7 +282,7 @@ static struct nodes read_nodes(time_t now) {
             continue;
 
         // as in nd_health_round(): the index does not keep the memory of a host
-        RRDHOST *pinned = pin_node(bytes_of(host_dfe.name));
+        RRDHOST *pinned = pin_node(health_bytes_of(host_dfe.name));
         if(!pinned)
             continue;
         add_node(&nodes, pinned, now);
@@ -380,12 +313,8 @@ static char *dyncfg_id_of(const char *alert) {
     return id;
 }
 
-static void write_text(void *data, netdata_alerts_bytes_t text) {
-    buffer_memcat(data, text.data, text.len);
-}
-
 // what a change would have done
-static uint16_t try_change(netdata_alerts_bytes_t id, netdata_alerts_bytes_t json, BUFFER *answer) {
+static uint16_t try_change(netdata_health_bytes_t id, netdata_health_bytes_t json, BUFFER *answer) {
     PROMQL_OPERATION operation;
     if(!promql_operation_begin(&operation, -1))
         return HTTP_RESP_SERVICE_UNAVAILABLE;
@@ -393,7 +322,7 @@ static uint16_t try_change(netdata_alerts_bytes_t id, netdata_alerts_bytes_t jso
     usec_t now_ut = now_realtime_usec();
     struct nodes nodes = read_nodes((time_t)(now_ut / USEC_PER_SEC));
     uint16_t status = netdata_alerts_try(id, json, (int64_t)(now_ut / USEC_PER_MS), nodes.node, nodes.used,
-                                         &operation.stop, promql_settings(), write_text, answer);
+                                         &operation.stop, promql_settings(), health_write_text, answer);
     free_nodes(&nodes);
     promql_operation_end(&operation);
     return status;
@@ -429,9 +358,9 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
     // the alert is the end of the id, or the added name when the id is that of the place for all
     const char *alert = id + strlen(DYNCFG_ALERT_RULES);
     alert = *alert == ':' ? alert + 1 : add_name;
-    netdata_alerts_bytes_t name = bytes_of(alert), json = { 0 };
+    netdata_health_bytes_t name = health_bytes_of(alert), json = { 0 };
     if(payload)
-        json = (netdata_alerts_bytes_t){ .data = (const uint8_t *)buffer_tostring(payload), .len = buffer_strlen(payload) };
+        json = (netdata_health_bytes_t){ .data = (const uint8_t *)buffer_tostring(payload), .len = buffer_strlen(payload) };
 
     netdata_alerts_command_t command = NETDATA_ALERTS_COMMAND_SCHEMA;
     bool is_change = true;
@@ -475,7 +404,7 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
 
     CLEAN_BUFFER *answer = buffer_create(0, NULL);
     int status = cmd == DYNCFG_CMD_TEST ? try_change(name, json, answer)
-                                        : netdata_alerts_configure(command, name, json, write_text, answer);
+                                        : netdata_alerts_configure(command, name, json, health_write_text, answer);
     if(is_change || !DYNCFG_RESP_SUCCESS(status)) {
         // the next run takes it into use
         if(cmd != DYNCFG_CMD_TEST && DYNCFG_RESP_SUCCESS(status))
@@ -484,7 +413,7 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
             list_alert(alert, source, DYNCFG_SOURCE_TYPE_DYNCFG);
             // DynCfg has switched it off meanwhile, when the user wants that for this one or for all
             buffer_flush(answer);
-            status = netdata_alerts_configure(NETDATA_ALERTS_COMMAND_STATE, name, json, write_text, answer);
+            status = netdata_alerts_configure(NETDATA_ALERTS_COMMAND_STATE, name, json, health_write_text, answer);
         }
         if((cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE) && DYNCFG_RESP_SUCCESS(status))
             dyncfg_status(localhost, id, status == DYNCFG_RESP_ACCEPTED_DISABLED ? DYNCFG_STATUS_DISABLED : DYNCFG_STATUS_RUNNING);
@@ -498,12 +427,12 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
     return status;
 }
 
-bool nd_alerts_is_listed(netdata_alerts_bytes_t name) {
+bool nd_alerts_is_listed(netdata_health_bytes_t name) {
     CLEAN_CHAR_P *alert = text_of(name), *id = dyncfg_id_of(alert);
     return dyncfg_exists(id);
 }
 
-void nd_alerts_list(netdata_alerts_bytes_t name, netdata_alerts_bytes_t place, netdata_alerts_listing_t listing) {
+void nd_alerts_list(netdata_health_bytes_t name, netdata_health_bytes_t place, netdata_alerts_listing_t listing) {
     if(listing == NETDATA_ALERTS_LISTING_ALL) {
         dyncfg_add(&(struct dyncfg_add_inline_spec) {
             .host = localhost,
@@ -529,7 +458,7 @@ void nd_alerts_list(netdata_alerts_bytes_t name, netdata_alerts_bytes_t place, n
     list_alert(alert, source, source_type);
 }
 
-void nd_alerts_unlist(netdata_alerts_bytes_t name) {
+void nd_alerts_unlist(netdata_health_bytes_t name) {
     CLEAN_CHAR_P *alert = text_of(name), *id = dyncfg_id_of(alert);
     dyncfg_del(localhost, id);
 }
@@ -537,38 +466,32 @@ void nd_alerts_unlist(netdata_alerts_bytes_t name) {
 // ----------------------------------------------------------------------------
 // files
 
-char *alert_rules_load_and_tell(void) {
-    if(!netdata_health_is_on())
-        return strdupz("The alerts are disabled in netdata.conf.");
+static void forget_text(void *context __maybe_unused, netdata_health_bytes_t text __maybe_unused) { }
 
-    CLEAN_BUFFER *text = buffer_create(0, NULL);
-    problems = text;
-    alert_rules_load();
-    problems = NULL;
-    return buffer_strlen(text) ? strdupz(buffer_tostring(text)) : NULL;
-}
-
-void alert_rules_load(void) {
-    if(!netdata_health_is_on())
+void alert_rules_load(BUFFER *problems) {
+    if(!netdata_health_is_on()) {
+        if(problems)
+            buffer_strcat(problems, "The alerts are disabled in netdata.conf.");
         return;
+    }
 
     char user[FILENAME_MAX + 1], stock[FILENAME_MAX + 1];
     snprintfz(user, FILENAME_MAX, "%s/alerts.d", netdata_configured_user_config_dir);
     snprintfz(stock, FILENAME_MAX, "%s/alerts.d", netdata_configured_stock_config_dir);
     const netdata_health_settings_t *settings = netdata_health_settings();
     netdata_alerts_options_t options = {
-        .user = bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
+        .user = health_bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
         .retention_ms = (int64_t)settings->log_retention * MSEC_PER_SEC,
         // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
-        .first_number = ALERT_RULES_FIRST_NUMBER | (os_random32() >> 2),
-        .default_recipient = bytes_of(health_setting(settings->recipient)),
+        .first_number = NETDATA_HEALTH_FIRST_OF_ALERTS_D | (os_random32() >> 2),
+        .default_recipient = health_bytes_of(health_setting(settings->recipient)),
     };
     const char *stock_directory =
         inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock alerts config", stock);
     if(settings->is_stock_used)
-        options.stock = bytes_of(stock_directory);
+        options.stock = health_bytes_of(stock_directory);
 
-    netdata_alerts_load(&options, promql_settings());
+    netdata_alerts_load(&options, promql_settings(), problems ? health_write_text : forget_text, problems);
     __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
 }
 
@@ -655,7 +578,7 @@ void alert_rules_main(void *ptr) {
     if(!netdata_health_is_on())
         return;
 
-    alert_rules_load();
+    alert_rules_load(NULL);
     // until the collectors run and the nodes are back, missing data says nothing
     alert_rules_pause();
 
