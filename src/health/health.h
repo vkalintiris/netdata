@@ -28,5 +28,4 @@ void health_load_config_defaults(void);
 // Nothing is silenced before the file is loaded, which health_plugin_init() does.
 void health_set_silencers_file(void);
 
-
 #endif //NETDATA_HEALTH_H

@@ -66,7 +66,7 @@ struct trace_alert {
     time_t updated, next, change, delay_until, last_repeat, after, before;
     int delay_up, delay_down, delay_last;
     uint32_t repeats;
-    RRDCALC_FLAGS flags;
+    uint32_t flags;
     int64_t transition;             // the entry of the log that its readers are told about, -1 for none
     usec_t transition_at;
     STRING *summary, *info;

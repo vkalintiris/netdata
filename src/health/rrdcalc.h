@@ -16,19 +16,6 @@ typedef enum rrdcalc_status {
     RRDCALC_STATUS_CRITICAL      =  4, // DO NOT CHANGE THESE NUMBERS
 } RRDCALC_STATUS;
 
-typedef enum {
-    RRDCALC_FLAG_DB_ERROR                   = (1 << 0),
-    RRDCALC_FLAG_DB_NAN                     = (1 << 1),
-    // RRDCALC_FLAG_DB_STALE                   = (1 << 2),
-    RRDCALC_FLAG_CALC_ERROR                 = (1 << 3),
-    RRDCALC_FLAG_WARN_ERROR                 = (1 << 4),
-    RRDCALC_FLAG_CRIT_ERROR                 = (1 << 5),
-    RRDCALC_FLAG_RUNNABLE                   = (1 << 6),
-    RRDCALC_FLAG_DISABLED                   = (1 << 7),
-    RRDCALC_FLAG_SILENCED                   = (1 << 8),
-    RRDCALC_FLAG_RUN_ONCE                   = (1 << 9),
-} RRDCALC_FLAGS;
-
 const char *rrdcalc_status2string(RRDCALC_STATUS status);
 
 #endif //NETDATA_RRDCALC_H

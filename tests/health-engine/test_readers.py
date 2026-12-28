@@ -479,7 +479,7 @@ groups:
          critical: {{above: 50}}, unit: "%", notify: other,
          annotations: {{summary: 'The "{{{{ $labels.device }}}}" has {{{{ $value }}}}'}}}}
       - {{alert: of_node, expr: 'sum by ({BY_NODE}) (test_context{{netdata_dimension_name="value"}})', warning: {{above: 50}}}}
-      - {{alert: of_low, expr: '100 * sum by ({BY_NODE}) (test_context{{netdata_dimension_name="value"}})', warning: {{above: 50}}}}
+      - {{alert: of_low, expr: '100 * sum by ({BY_NODE}) (test_context{{netdata_dimension_name="value"}})', warning: {{above: 50}}, notify: silent}}
       - {{alert: of_all, expr: 'sum(test_context{{netdata_dimension_name="value"}})', critical: {{above: 500}}}}
 """
     asked = [*alarms(), *SHORT, alerts(), alerts(KEYS + ",mcp"), *(alerts(f"options=summary,instances,minify&{query}")

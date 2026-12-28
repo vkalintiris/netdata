@@ -7,11 +7,12 @@
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
 //!   way round.
 //! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
-//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes, but
-//!   that of the charts. The lock of the configuration is held while C visits what is in it, and not during another call. One thread at a time saves events: it holds a lock during `nd_health_sql` and
-//!   `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock during most
-//!   functions that are about Cloud or the database, and the second one also during `nd_health_pin`. So nobody waits for that
-//!   lock with one that `nd_health_pin` takes.
+//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes,
+//!   but that of the charts. The lock of the configuration is held while C visits what is in it, and not during another call.
+//!   One thread at a time saves events: it holds a lock during `nd_health_sql` and `nd_health_is_in_cloud`. Who tells Cloud of
+//!   a node, or changes many alerts of `alerts.d` in the tables, holds a lock during most functions that are about Cloud or the
+//!   database, and the second one also during `nd_health_pin`. So nobody waits for that lock with one that `nd_health_pin`
+//!   takes.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
 //!   any lock: these functions call nobody and wait for nobody.
 //! - Rust has the log, and the scripts of the messages.
@@ -450,7 +451,7 @@ pub struct CloudState {
 pub struct AlertState {
     pub status: i32,
     pub old_status: i32,
-    /// With the bits of `RRDCALC_FLAGS`.
+    /// With the bits of the engine's `Flags`.
     pub flags: u32,
     pub value: f64,
     pub old_value: f64,
