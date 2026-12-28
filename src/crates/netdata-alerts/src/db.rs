@@ -1,125 +1,143 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SQL on `alerts.db`, through the SQLite of the Agent. `store.rs` writes it, and `log.rs` reads it for the API. And on the
-//! database of the Agent, for `cloud.rs`.
-use crate::interface::{self as c, DbResult};
-pub(crate) use c::DbMode as Mode;
-use netdata_health::Bytes;
-use std::ffi::c_void;
+//! `alerts.db`, through the SQLite of the Agent. `store.rs` writes it, and `log.rs` reads it for the API. And the database of the
+//! Agent, for `cloud.rs`.
+use crate::interface as c;
+use netdata_health::{
+    SqlEnd,
+    sql::{Prepared, Row, Value},
+    told::error_of_rules,
+};
+use netdata_health_engine::files::as_path;
+use std::{
+    ffi::{CString, c_int, c_void},
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    ptr::null_mut,
+    sync::OnceLock,
+};
 
-/// A connection, for one thread at a time.
-pub(crate) struct Db(*mut c_void);
-
-// SAFETY: C does not care which thread uses it, and one at a time does.
-unsafe impl Send for Db {}
-
-#[derive(Clone, Debug)]
-pub(crate) enum Value {
-    Text(String),
-    Number(i64),
-    Bytes(Vec<u8>),
-    /// NaN is NULL.
-    Real(f64),
+unsafe extern "C" {
+    /// Of SQLite. Takes back what is not committed.
+    fn sqlite3_close_v2(connection: *mut c_void) -> c_int;
 }
 
-pub(crate) type Rows = Vec<Vec<Value>>;
+static FILE: OnceLock<PathBuf> = OnceLock::new();
 
-fn done(result: DbResult) -> Result<(), DbResult> {
-    match result {
-        DbResult::Done => Ok(()),
-        result => Err(result),
+/// Says in which directory it is. Only the first call counts, and comes before all others.
+pub(crate) fn set_directory(directory: &[u8]) {
+    FILE.get_or_init(|| as_path(directory).join("alerts.db"));
+}
+
+fn file() -> &'static Path {
+    FILE.get().expect("the directory is known")
+}
+
+/// Why something with a database did not work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trouble {
+    /// There is no such file.
+    Missing,
+    /// The content is broken, and no repetition helps.
+    Damaged,
+    /// It may work later, for example when the disk has space again.
+    Failed,
+}
+
+fn done(end: SqlEnd) -> Result<(), Trouble> {
+    match end {
+        SqlEnd::Done => Ok(()),
+        SqlEnd::Damaged => Err(Trouble::Damaged),
+        SqlEnd::Failed => Err(Trouble::Failed),
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Mode {
+    /// Only to read, beside the one that writes.
+    Read,
+    Write,
+    /// To write, also when there is no file yet.
+    Create,
+}
+
+/// A connection, for one thread at a time.
+pub(crate) struct Db {
+    connection: *mut c_void,
+    is_of_agent: bool,
+}
+
+// SAFETY: SQLite does not care which thread uses it, and one at a time does.
+unsafe impl Send for Db {}
+
 impl Drop for Db {
     fn drop(&mut self) {
-        // SAFETY: it is open, and not used again.
-        unsafe { c::nd_alerts_db_close(self.0) };
+        if !self.is_of_agent {
+            // SAFETY: it is open, and not used again.
+            unsafe { sqlite3_close_v2(self.connection) };
+        }
+    }
+}
+
+/// A statement that can run several times.
+pub(crate) struct Statement<'a>(Prepared<'a>);
+
+impl Statement<'_> {
+    pub(crate) fn run(&self, values: &[Value<'_>]) -> Result<(), Trouble> {
+        done(self.0.run_while(values, |_| true))
     }
 }
 
 impl Db {
-    pub(crate) fn open(mode: Mode) -> Result<Self, DbResult> {
-        let mut db = std::ptr::null_mut();
-        // SAFETY: the place for the answer is valid.
-        done(unsafe { c::nd_alerts_db_open(mode, &mut db) })?;
-        Ok(Self(db))
-    }
-
-    /// Runs a statement for each of the rows, or once without any. `visit` gets each row of the answer, which has `N` columns,
-    /// until it says `false`.
-    fn go<const N: usize, V: FnMut([Value; N]) -> bool>(
-        &self,
-        sql: &str,
-        rows: &[Vec<Value>],
-        mut visit: V,
-    ) -> Result<(), DbResult> {
-        const { assert!(N <= c::MOST_COLUMNS) }
-        extern "C" fn row<const N: usize, V: FnMut([Value; N]) -> bool>(
-            context: *mut c_void,
-            row: *const c::Cell,
-        ) -> bool {
-            // SAFETY: the context is `visit` below, which nothing else uses during the call.
-            let visit = unsafe { &mut *context.cast::<V>() };
-            // SAFETY: a row always has `MOST_COLUMNS` cells.
-            let cells = unsafe { &*row.cast::<[c::Cell; N]>() };
-            visit(cells.map(|cell| match cell.kind {
-                // SAFETY: the texts are valid for the call.
-                c::CellKind::Text => Value::Text(unsafe { c::string(cell.text) }),
-                // SAFETY: as above.
-                c::CellKind::Bytes => Value::Bytes(unsafe { cell.text.get() }.to_vec()),
-                c::CellKind::Number => Value::Number(cell.number),
-                c::CellKind::Real => Value::Real(cell.real),
-            }))
-        }
-        let cell = |value: &Value| {
-            let (kind, text, number, real) = match value {
-                Value::Text(text) => (c::CellKind::Text, text.as_bytes(), 0, 0.0),
-                Value::Bytes(bytes) => (c::CellKind::Bytes, &**bytes, 0, 0.0),
-                Value::Number(number) => (c::CellKind::Number, &[][..], *number, 0.0),
-                Value::Real(real) => (c::CellKind::Real, &[][..], 0, *real),
-            };
-            c::Cell {
-                kind,
-                text: Bytes::of(text),
-                number,
-                real,
-            }
+    pub(crate) fn open(mode: Mode) -> Result<Self, Trouble> {
+        let file = file();
+        let is_missing = || {
+            let found = fs::metadata(file);
+            found.is_err_and(|error| error.kind() == ErrorKind::NotFound)
         };
-        let cells: Vec<_> = rows.iter().flatten().map(cell).collect();
-        let columns = rows.first().map_or(0, Vec::len);
-        // SAFETY: the cells and their texts are valid for the call, and the context is what `row` expects.
-        done(unsafe {
-            c::nd_alerts_db_run(
-                self.0,
-                Bytes::of(sql.as_bytes()),
-                cells.as_ptr(),
-                columns,
-                rows.len(),
-                row::<N, V>,
-                (&raw mut visit).cast(),
-            )
+        if mode != Mode::Create && is_missing() {
+            return Err(Trouble::Missing);
+        }
+        let name = CString::new(file.as_os_str().as_encoded_bytes());
+        let name = name.map_err(|_| Trouble::Failed)?;
+        let mut connection = null_mut();
+        // SAFETY: the name and the place for the answer are valid for the call.
+        done(unsafe { c::nd_alerts_db_open(name.as_ptr(), mode == Mode::Read, &mut connection) })?;
+        Ok(Self {
+            connection,
+            is_of_agent: false,
         })
     }
 
-    pub(crate) fn run(&self, sql: &str, rows: &[Vec<Value>]) -> Result<(), DbResult> {
-        self.go(sql, rows, |_: [Value; 0]| true)
-    }
-
-    /// One statement for all rows. Without a row there is nothing to do.
-    pub(crate) fn run_each(&self, sql: &str, rows: Rows) -> Result<(), DbResult> {
-        match rows.is_empty() {
-            true => Ok(()),
-            false => self.run(sql, &rows),
+    /// Not `alerts.db`, but the database of the Agent. All threads share it, so there MUST NOT be a transaction.
+    pub(crate) fn of_agent() -> Result<Self, Trouble> {
+        // SAFETY: it has no conditions.
+        let connection = unsafe { c::nd_alerts_db_of_agent() };
+        if connection.is_null() {
+            return Err(Trouble::Failed);
         }
+        Ok(Self {
+            connection,
+            is_of_agent: true,
+        })
     }
 
-    /// Each row of the answer, one at a time.
-    pub(crate) fn each<const N: usize>(
+    pub(crate) fn prepare(&self, sql: &'static str) -> Statement<'_> {
+        // SAFETY: the connection is open as long as the value, which one thread at a time uses.
+        Statement(unsafe { Prepared::on(self.connection, sql) })
+    }
+
+    pub(crate) fn run(&self, sql: &'static str, values: &[Value<'_>]) -> Result<(), Trouble> {
+        self.prepare(sql).run(values)
+    }
+
+    /// Gives each row of the answer to `visit`.
+    pub(crate) fn each(
         &self,
-        sql: &str,
-        values: Vec<Value>,
-        mut visit: impl FnMut([Value; N]),
-    ) -> Result<(), DbResult> {
+        sql: &'static str,
+        values: &[Value<'_>],
+        mut visit: impl FnMut(&Row<'_>),
+    ) -> Result<(), Trouble> {
         self.each_while(sql, values, |row| {
             visit(row);
             true
@@ -127,22 +145,35 @@ impl Db {
     }
 
     /// The same, until the visitor says `false`.
-    pub(crate) fn each_while<const N: usize>(
+    pub(crate) fn each_while(
         &self,
-        sql: &str,
-        values: Vec<Value>,
-        visit: impl FnMut([Value; N]) -> bool,
-    ) -> Result<(), DbResult> {
-        self.go(sql, &[values], visit)
+        sql: &'static str,
+        values: &[Value<'_>],
+        visit: impl FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), Trouble> {
+        done(self.prepare(sql).0.run_while(values, visit))
     }
+}
 
-    /// All rows of the answer.
-    pub(crate) fn read<const N: usize>(&self, sql: &str) -> Result<Vec<[Value; N]>, DbResult> {
-        let mut rows = Vec::new();
-        self.go(sql, &[], |row| {
-            rows.push(row);
-            true
-        })?;
-        Ok(rows)
+pub(crate) fn text(text: &str) -> Value<'_> {
+    Value::empty_or_text(text.as_bytes())
+}
+
+/// Gives `alerts.db` another name, so that the next open makes a new one.
+pub(crate) fn set_aside() {
+    let named = |end: &str| {
+        let mut name = file().as_os_str().to_owned();
+        name.push(end);
+        PathBuf::from(name)
+    };
+    for end in ["", "-wal", "-shm"] {
+        let (from, to) = (named(end), named(&format!(".bad{end}")));
+        let _ = fs::remove_file(&to);
+        if let Err(error) = fs::rename(&from, &to)
+            && error.kind() != ErrorKind::NotFound
+        {
+            let (from, to) = (from.display(), to.display());
+            error_of_rules(&format!("cannot rename {from} to {to}"));
+        }
     }
 }

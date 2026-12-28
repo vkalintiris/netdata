@@ -88,7 +88,7 @@ pub(crate) fn save(_saving: &MutexGuard<'_, ()>) {
     waiting.refused_at = Some(clock());
 }
 
-fn store(statement: &Prepared, rule: &Identified) -> bool {
+fn store(statement: &Prepared<'_>, rule: &Identified) -> bool {
     let Identified {
         definition,
         hash,

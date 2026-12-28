@@ -3,6 +3,7 @@
 use crate::{
     cloud::Cloud,
     config::{self, Answer, BUSY, Changes, Command, DEFAULT_INTERVAL_MS, Listed, REFUSED},
+    db::set_directory,
     definition::{Definition, text_of},
     files::Files,
     interface as c,
@@ -113,6 +114,8 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
     let (user, stock) = unsafe { (c::string(options.user), c::string(options.stock)) };
     // SAFETY: as above.
     let default_recipient = unsafe { c::string(options.default_recipient) };
+    // SAFETY: as above.
+    set_directory(unsafe { options.cache.get() });
     let problems = RefCell::default();
     let tell = |text: &str| {
         tell_problem(text);

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reads the log of transitions for the API, with a connection of its own: a run of the rules goes on meanwhile.
 use crate::{
-    db::{Db, Mode, Value},
+    db::{Db, Mode, Trouble, text},
     definition::{Definition, text_of},
-    interface::DbResult,
     readers,
     store::is_readable,
     transition::Transition,
 };
 use netdata_alert_rules::settings::Level;
-use netdata_health::others::{OtherAlerts, Sums, Which};
+use netdata_health::{
+    others::{OtherAlerts, Sums, Which},
+    sql::{Row, Value},
+};
 use netdata_health_engine::{
     answers::{definition, history, list},
     engine::Status,
@@ -20,8 +22,6 @@ use uuid::Uuid;
 
 /// The answers of the API are written by the crate of `health.d`, and this gives it what it does not have.
 pub(crate) struct Log;
-
-const COLUMNS: &str = "SELECT record, sent_ms, exit_code FROM transition";
 
 impl OtherAlerts for Log {
     /// Without the beginnings, unless it is one that is named.
@@ -38,18 +38,18 @@ impl OtherAlerts for Log {
                 before,
             } => {
                 let us = |seconds: i64| seconds.wrapping_mul(1000).saturating_mul(1000);
-                let ids = [*after, *before].map(|seconds| Value::Number(us(seconds)));
-                let sql = format!("{COLUMNS} WHERE id BETWEEN ? AND ? ORDER BY id DESC");
-                read(&sql, ids.into(), goes_on, |transition, node, sent| {
+                let ids = [*after, *before].map(|seconds| Value::number(us(seconds)));
+                let sql = "SELECT record, sent_ms, exit_code FROM transition WHERE id BETWEEN ? AND ? ORDER BY id DESC";
+                read(sql, &ids, goes_on, |transition, node, sent| {
                     if !transition.is_beginning() && nodes.contains(node) {
                         visit(shown(transition, *node, sent));
                     }
                 });
             }
             Which::One(id) => {
-                let sql = format!("{COLUMNS} WHERE uuid = ?");
-                let id = Value::Text(Uuid::from_bytes(*id).to_string());
-                read(&sql, vec![id], goes_on, |transition, node, sent| {
+                let sql = "SELECT record, sent_ms, exit_code FROM transition WHERE uuid = ?";
+                let id = Uuid::from_bytes(*id).to_string();
+                read(sql, &[text(&id)], goes_on, |transition, node, sent| {
                     visit(shown(transition, *node, sent));
                 });
             }
@@ -58,17 +58,16 @@ impl OtherAlerts for Log {
 
     fn definition(&self, id: [u8; 16]) -> Option<definition::Definition> {
         let mut found = None;
-        let visit = |[record]: [Value; 1]| {
-            if let Value::Text(record) = record
+        let visit = |row: &Row<'_>| {
+            if let Some(record) = row.whole_text(0)
                 && let Ok(definition) = serde_json::from_str::<Definition>(&record)
             {
                 found = Some(shown_definition(&definition, id));
             }
         };
-        let values = vec![Value::Text(Uuid::from_bytes(id).to_string())];
-        let _: Result<(), DbResult> = open()?.each(
+        let _: Result<(), Trouble> = open()?.each(
             "SELECT record FROM definition WHERE uuid = ?",
-            values,
+            &[text(&Uuid::from_bytes(id).to_string())],
             visit,
         );
         found
@@ -94,14 +93,14 @@ type Sent = (i64, i32);
 
 /// Gives each transition with its node to `visit`, while `goes_on` says so.
 fn read(
-    sql: &str,
-    values: Vec<Value>,
+    sql: &'static str,
+    values: &[Value<'_>],
     goes_on: &dyn Fn() -> bool,
     mut visit: impl FnMut(&Transition, &[u8; 16], Sent),
 ) {
-    let mut visit = |[record, sent_ms, exit_code]: [Value; 3]| {
-        let (Value::Text(record), Value::Number(sent_ms), Value::Number(exit_code)) =
-            (record, sent_ms, exit_code)
+    let mut visit = |row: &Row<'_>| {
+        let (Some(record), Some(sent_ms), Some(exit_code)) =
+            (row.whole_text(0), row.only_number(1), row.only_number(2))
         else {
             return;
         };
@@ -114,7 +113,7 @@ fn read(
         let sent = (sent_ms, exit_code.try_into().unwrap_or(i32::MAX));
         visit(&transition, node.as_bytes(), sent);
     };
-    let _: Option<Result<(), DbResult>> = open().map(|db| {
+    let _: Option<Result<(), Trouble>> = open().map(|db| {
         db.each_while(sql, values, |row| {
             visit(row);
             goes_on()

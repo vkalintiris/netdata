@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SQL on the database of the Agent, through its SQLite.
+//! SQL through the SQLite of the Agent: on its database, or on that of the alerts of `alerts.d`.
 
 use std::cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ptr::null_mut;
 
-use crate::interface::{self as c, Bytes, Cell, CellKind};
+use crate::interface::{self as c, Bytes, Cell, CellKind, SqlEnd};
 
 /// A statement that runs for each event: the health thread prepares it once.
 #[derive(Clone, Copy)]
@@ -28,6 +28,7 @@ pub(crate) enum Often {
 
 const _: () = assert!((Often::NextDue as usize) < c::MOST_KEPT_STATEMENTS);
 
+#[derive(Clone, Copy)]
 pub(crate) struct Statement {
     text: &'static str,
     slot: usize,
@@ -58,7 +59,7 @@ impl Statement {
         values: &[Value<'_>],
         mut visit: impl FnMut(&Row<'_>) -> bool,
     ) -> bool {
-        self.run_at(null_mut(), values, &mut visit, None)
+        self.run_at(null_mut(), null_mut(), values, &mut visit, None) == SqlEnd::Done
     }
 
     /// As `run`, until `is_over`, which is also asked while there is no row to give.
@@ -72,16 +73,17 @@ impl Statement {
             visit(row);
             true
         };
-        self.run_at(null_mut(), values, &mut visit, Some(is_over))
+        self.run_at(null_mut(), null_mut(), values, &mut visit, Some(is_over)) == SqlEnd::Done
     }
 
     fn run_at(
         &self,
+        connection: *mut c_void,
         place: *mut *mut c_void,
         values: &[Value<'_>],
         visit: &mut dyn FnMut(&Row<'_>) -> bool,
         is_over: Option<&dyn Fn() -> bool>,
-    ) -> bool {
+    ) -> SqlEnd {
         let ask = is_over.map(|_| is_nobody_waiting as c::IsOver);
         let mut asked = Asked {
             visit,
@@ -90,11 +92,11 @@ impl Statement {
         let context = (&raw mut asked).cast();
         let (text, count) = (Bytes::of(self.text.as_bytes()), values.len());
         let values = values.as_ptr().cast();
-        // SAFETY: the text and the values are valid for the call, both functions get what they expect, and the place is null or
-        // that of `Prepared`.
+        // SAFETY: the text and the values are valid for the call, both functions get what they expect, and the connection and the
+        // place are null or those of `Prepared`.
         unsafe {
             c::nd_health_sql(
-                text, self.slot, place, values, count, visit_row, ask, context,
+                connection, text, self.slot, place, values, count, visit_row, ask, context,
             )
         }
     }
@@ -106,31 +108,60 @@ impl Statement {
 }
 
 /// A statement that runs several times in a row, and is prepared for the first one.
-pub(crate) struct Prepared {
-    statement: &'static Statement,
+pub struct Prepared<'a> {
+    statement: Statement,
+    /// Null for the database of the Agent.
+    connection: *mut c_void,
     place: cell::Cell<*mut c_void>,
+    of_connection: PhantomData<&'a c_void>,
 }
 
-impl Prepared {
-    pub(crate) fn new(statement: &'static Statement) -> Self {
+impl Prepared<'_> {
+    pub(crate) fn new(statement: &Statement) -> Self {
         // the health thread would keep it already
         assert!(statement.slot == 0);
-        let place = cell::Cell::new(null_mut());
-        Self { statement, place }
+        Self::at(null_mut(), *statement)
+    }
+
+    fn at(connection: *mut c_void, statement: Statement) -> Self {
+        Self {
+            statement,
+            connection,
+            place: cell::Cell::new(null_mut()),
+            of_connection: PhantomData,
+        }
+    }
+
+    /// # Safety
+    /// `connection` is one of the Agent's SQLite. It stays open for `'a`, and no other thread uses it meanwhile, unless it is that of
+    /// the database of the Agent.
+    #[must_use]
+    pub unsafe fn on(connection: *mut c_void, text: &'static str) -> Self {
+        Self::at(connection, Statement::new(text))
     }
 
     /// As `Statement::run`.
     pub(crate) fn run(&self, values: &[Value<'_>], mut visit: impl FnMut(&Row<'_>)) -> bool {
-        let place = self.place.as_ptr();
-        let mut visit = |row: &Row<'_>| {
+        let end = self.run_while(values, |row| {
             visit(row);
             true
-        };
-        self.statement.run_at(place, values, &mut visit, None)
+        });
+        end == SqlEnd::Done
+    }
+
+    /// Gives the rows of the answer to the visitor until it says `false`.
+    pub fn run_while(
+        &self,
+        values: &[Value<'_>],
+        mut visit: impl FnMut(&Row<'_>) -> bool,
+    ) -> SqlEnd {
+        let (connection, place) = (self.connection, self.place.as_ptr());
+        self.statement
+            .run_at(connection, place, values, &mut visit, None)
     }
 }
 
-impl Drop for Prepared {
+impl Drop for Prepared<'_> {
     fn drop(&mut self) {
         // SAFETY: it comes from `nd_health_sql`, on this thread, and nobody has it after this.
         unsafe { c::nd_health_end_sql(self.place.get()) };
@@ -159,7 +190,7 @@ unsafe extern "C" fn visit_row(context: *mut c_void, cells: *const Cell, count: 
 
 /// A value of a statement.
 #[repr(transparent)]
-pub(crate) struct Value<'a>(Cell, PhantomData<&'a [u8]>);
+pub struct Value<'a>(Cell, PhantomData<&'a [u8]>);
 
 impl<'a> Value<'a> {
     fn new(kind: CellKind, number: i64, real: f64, text: &'a [u8]) -> Self {
@@ -173,11 +204,12 @@ impl<'a> Value<'a> {
         Self(cell, PhantomData)
     }
 
-    pub(crate) fn number(number: impl Into<i64>) -> Self {
+    pub fn number(number: impl Into<i64>) -> Self {
         Self::new(CellKind::Number, number.into(), 0.0, &[])
     }
 
-    pub(crate) fn real(real: f64) -> Self {
+    #[must_use]
+    pub fn real(real: f64) -> Self {
         Self::new(CellKind::Real, 0, real, &[])
     }
 
@@ -192,33 +224,44 @@ impl<'a> Value<'a> {
     }
 
     /// Also an empty text is one.
-    pub(crate) fn empty_or_text(text: &'a [u8]) -> Self {
+    #[must_use]
+    pub fn empty_or_text(text: &'a [u8]) -> Self {
         Self::new(CellKind::Text, 0, 0.0, text)
     }
 
-    pub(crate) fn null() -> Self {
+    #[must_use]
+    pub fn null() -> Self {
         Self::new(CellKind::Null, 0, 0.0, &[])
     }
 
-    pub(crate) fn uuid(uuid: &'a [u8; 16]) -> Self {
+    #[must_use]
+    pub fn uuid(uuid: &'a [u8; 16]) -> Self {
         Self::new(CellKind::Bytes, 0, 0.0, uuid)
     }
 }
 
 /// A row of an answer. As in SQLite, a number that is missing is 0.
-pub(crate) struct Row<'a>(&'a [Cell]);
+pub struct Row<'a>(&'a [Cell]);
 
 impl Row<'_> {
     pub(crate) fn is_null(&self, column: usize) -> bool {
         matches!(self.0[column].kind, CellKind::Null)
     }
 
-    pub(crate) fn number(&self, column: usize) -> i64 {
+    #[must_use]
+    pub fn number(&self, column: usize) -> i64 {
         let cell = &self.0[column];
         match cell.kind {
             CellKind::Real => cell.real as i64,
             _ => cell.number,
         }
+    }
+
+    /// As `number`, but `None` for a text.
+    #[must_use]
+    pub fn only_number(&self, column: usize) -> Option<i64> {
+        let is_text = matches!(self.0[column].kind, CellKind::Text | CellKind::Bytes);
+        (!is_text).then(|| self.number(column))
     }
 
     pub(crate) fn real(&self, column: usize) -> f64 {
@@ -241,8 +284,21 @@ impl Row<'_> {
         text.split(|byte| *byte == 0).next().unwrap_or_default()
     }
 
+    /// All of a text, also what follows a NUL. `None` if there is something else.
+    #[must_use]
+    pub fn whole_text(&self, column: usize) -> Option<String> {
+        let cell = &self.0[column];
+        if !matches!(cell.kind, CellKind::Text) {
+            return None;
+        }
+        // SAFETY: the text is valid as long as the row.
+        let text = unsafe { cell.text.get() };
+        Some(String::from_utf8_lossy(text).into_owned())
+    }
+
     /// `None` if there is something else.
-    pub(crate) fn uuid(&self, column: usize) -> Option<[u8; 16]> {
+    #[must_use]
+    pub fn uuid(&self, column: usize) -> Option<[u8; 16]> {
         let cell = &self.0[column];
         if !matches!(cell.kind, CellKind::Bytes) {
             return None;

@@ -9,6 +9,7 @@ fn main() {
         includes: &["netdata-health-engine.h", "netdata-promql.h"],
         known: &[
             ("Bytes", "netdata_health_bytes_t"),
+            ("SqlEnd", "netdata_health_sql_end_t"),
             ("TextVisitor", "netdata_health_text_visitor_t"),
             ("Settings", "netdata_promql_settings_t"),
         ],

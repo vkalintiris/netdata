@@ -164,7 +164,8 @@ fn without_end(mut path: &[u8]) -> &[u8] {
 }
 
 #[cfg(unix)]
-fn as_path(path: &[u8]) -> Cow<'_, Path> {
+#[must_use]
+pub fn as_path(path: &[u8]) -> Cow<'_, Path> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -172,7 +173,8 @@ fn as_path(path: &[u8]) -> Cow<'_, Path> {
 }
 
 #[cfg(not(unix))]
-fn as_path(path: &[u8]) -> Cow<'_, Path> {
+#[must_use]
+pub fn as_path(path: &[u8]) -> Cow<'_, Path> {
     Cow::Owned(String::from_utf8_lossy(path).into_owned().into())
 }
 

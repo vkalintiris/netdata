@@ -159,7 +159,7 @@ static struct {
 } row_probe;
 
 static bool run_sql(const char *sql, netdata_health_row_visitor_t visit, void *context) {
-    return nd_health_sql(health_bytes_of(sql), 0, NULL, NULL, 0, visit, NULL, context);
+    return nd_health_sql(NULL, health_bytes_of(sql), 0, NULL, NULL, 0, visit, NULL, context) == NETDATA_HEALTH_SQL_END_DONE;
 }
 
 static void row_probe_writer(void *arg __maybe_unused) {

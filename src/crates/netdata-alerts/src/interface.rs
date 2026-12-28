@@ -15,9 +15,9 @@
 //! - `_ms` is milliseconds. A time is counted from 1970.
 //! - A panic never reaches C. The rules stop then, until the files are loaded again.
 use crate::{config, entry, log::Log, prometheus::Endpoint, readers};
-use netdata_health::{Bytes, TextVisitor, others};
+use netdata_health::{Bytes, SqlEnd, TextVisitor, others};
 use netdata_promql::Settings;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 
 /// # Safety
 /// The text must be valid.
@@ -32,6 +32,8 @@ pub struct Options {
     pub user: Bytes,
     /// That of the package. Empty when its rules are not wanted.
     pub stock: Bytes,
+    /// The directory for `alerts.db`.
+    pub cache: Bytes,
     /// How long the log of transitions is kept.
     pub retention_ms: i64,
     /// The number of the first alert, when there was none before.
@@ -109,62 +111,6 @@ pub struct Transition {
     pub raised_for_ms: i64,
 }
 
-/// What a connection to the database is for.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum DbMode {
-    /// Only to read, beside the one that writes.
-    Read,
-    Write,
-    /// To write, also when there is no file yet.
-    Create,
-    /// Not `alerts.db`, but the database of the Agent with the tables of the alerts of `health.d`. All threads share it, so there
-    /// MUST NOT be a transaction.
-    Agent,
-}
-
-/// How something with the database `alerts.db` ended.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(dead_code, reason = "C makes these values")]
-pub enum DbResult {
-    Done,
-    /// There is no such file.
-    Missing,
-    /// The content is broken, and no repetition helps.
-    Damaged,
-    /// It may work later, for example when the disk has space again.
-    Failed,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum CellKind {
-    /// Also NULL, which is 0.
-    Number,
-    Text,
-    Bytes,
-    /// Only for a statement. NaN is NULL.
-    Real,
-}
-
-/// A value of the database.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Cell {
-    pub kind: CellKind,
-    /// The text or the bytes.
-    pub text: Bytes,
-    pub number: i64,
-    pub real: f64,
-}
-
-/// How many cells a row of an answer has. Those that the statement does not have are NULL.
-pub const MOST_COLUMNS: usize = 16;
-
-/// Gets each row of an answer, until it returns false. The cells are valid for the call.
-pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell) -> bool;
-
 /// Where an alert comes from, for the dynamic configuration.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -228,25 +174,17 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_alerts_has_test_clock() -> bool;
 
-    /// Opens `alerts.db`. When that is done, `db` is a connection for one thread at a time, else it is null.
-    pub fn nd_alerts_db_open(mode: DbMode, db: *mut *mut c_void) -> DbResult;
+    /// Opens a database, which a writer makes when there is none. When that is done, `connection` is one of SQLite for one thread at a
+    /// time, else it is null.
+    pub fn nd_alerts_db_open(
+        filename: *const c_char,
+        is_reader: bool,
+        connection: *mut *mut c_void,
+    ) -> SqlEnd;
 
-    /// Runs one statement for each of the `rows` groups of `columns` cells, or once without any.
-    pub fn nd_alerts_db_run(
-        db: *mut c_void,
-        sql: Bytes,
-        cells: *const Cell,
-        columns: usize,
-        rows: usize,
-        visit: RowVisitor,
-        context: *mut c_void,
-    ) -> DbResult;
-
-    /// Takes back what is not committed.
-    pub fn nd_alerts_db_close(db: *mut c_void);
-
-    /// Gives the file another name, so that the next open makes a new one.
-    pub fn nd_alerts_db_set_aside();
+    /// The connection to the database of the Agent, with the tables of the alerts of `health.d`. All threads share it, so there MUST
+    /// NOT be a transaction. Null when there is none.
+    pub fn nd_alerts_db_of_agent() -> *mut c_void;
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the

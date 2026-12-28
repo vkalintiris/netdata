@@ -377,6 +377,17 @@ pub struct Cell {
     pub text: Bytes,
 }
 
+/// How a statement ended.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqlEnd {
+    Done,
+    /// The content of the file is broken, and no repetition helps.
+    Damaged,
+    /// It may work later, for example when the disk has space again.
+    Failed,
+}
+
 /// No answer of the database has more.
 #[expect(dead_code, reason = "C has the array")]
 pub const MOST_COLUMNS: usize = 40;
@@ -1160,15 +1171,21 @@ unsafe extern "C" {
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_trace_entry(entry: *const Entry);
 
-    /// Runs a statement on the database of the Agent, and gives each row of the answer to the visitor. Returns false if it did
-    /// not work, and writes to the Agent's log why, unless the database is closed already. The health thread prepares a
-    /// statement with a number above 0 once: the number always stands for the same text.
+    /// Runs a statement, and gives each row of the answer to the visitor until it returns false. If it does not work, that is in
+    /// the Agent's log, unless the database is closed already.
+    ///
+    /// `connection`: null for the alerts of `health.d`, whose tables are in the database of the Agent. Those of `alerts.d` say which
+    /// one, and use it on one thread at a time.
+    ///
+    /// The health thread prepares a statement with a number above 0 once: the number always stands for the same text, and for
+    /// `connection` null.
     ///
     /// `is_over` can be null. Else it is asked from time to time while the statement runs, and ends it, which is no failure.
     ///
     /// `place` can be null. Else the number is 0, and the prepared statement stays there for the next call with the same text, on
     /// the same thread. There is null before the first one. In the end the caller gives it to `nd_health_end_sql`.
     pub fn nd_health_sql(
+        connection: *mut c_void,
         statement: Bytes,
         number: usize,
         place: *mut *mut c_void,
@@ -1177,7 +1194,7 @@ unsafe extern "C" {
         visit: RowVisitor,
         is_over: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
         context: *mut c_void,
-    ) -> bool;
+    ) -> SqlEnd;
 
     /// Frees what `nd_health_sql` left at a place. It can be null.
     pub fn nd_health_end_sql(prepared: *mut c_void);

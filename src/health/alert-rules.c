@@ -112,36 +112,14 @@ int api_v1_alerts(RRDHOST *host __maybe_unused, struct web_client *w, char *url 
 // ----------------------------------------------------------------------------
 // the database
 
-static void db_filename(char *filename, size_t size, const char *end) {
-    snprintfz(filename, size - 1, "%s/alerts.db%s", netdata_configured_cache_dir, end);
+void *nd_alerts_db_of_agent(void) {
+    return db_meta;
 }
 
-static netdata_alerts_db_result_t db_result(sqlite3 *db, int rc) {
-    if(rc == SQLITE_OK || rc == SQLITE_DONE)
-        return NETDATA_ALERTS_DB_RESULT_DONE;
-
-    nd_log_limit_static_global_var(erl, 60, 0);
-    nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %s: %s: %s", db == db_meta ? "the copy for Cloud" : "alerts.db",
-                 sqlite3_errstr(rc), db ? sqlite3_errmsg(db) : "");
-    return rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB ? NETDATA_ALERTS_DB_RESULT_DAMAGED : NETDATA_ALERTS_DB_RESULT_FAILED;
-}
-
-netdata_alerts_db_result_t nd_alerts_db_open(netdata_alerts_db_mode_t mode, void **answer) {
-    char filename[FILENAME_MAX + 1];
-    db_filename(filename, sizeof(filename), "");
-    *answer = NULL;
-    if(mode == NETDATA_ALERTS_DB_MODE_AGENT) {
-        if(!db_meta)
-            return NETDATA_ALERTS_DB_RESULT_FAILED;
-        *answer = db_meta;
-        return NETDATA_ALERTS_DB_RESULT_DONE;
-    }
-    if(mode != NETDATA_ALERTS_DB_MODE_CREATE && access(filename, F_OK) != 0 && errno == ENOENT)
-        return NETDATA_ALERTS_DB_RESULT_MISSING;
-
+netdata_health_sql_end_t nd_alerts_db_open(const char *filename, bool is_reader, void **connection) {
     sqlite3 *db = NULL;
     int rc;
-    if(mode == NETDATA_ALERTS_DB_MODE_READ) {
+    if(is_reader) {
         rc = sqlite3_open_v2(filename, &db, SQLITE_OPEN_READONLY, NULL);
         if(rc == SQLITE_OK)
             rc = sqlite3_busy_timeout(db, SQLITE_BUSY_DELAY_MS);
@@ -155,88 +133,14 @@ netdata_alerts_db_result_t nd_alerts_db_open(netdata_alerts_db_mode_t mode, void
             rc = sqlite3_exec(db, "PRAGMA synchronous=FULL", NULL, NULL, NULL);
     }
 
-    netdata_alerts_db_result_t result = db_result(db, rc);
-    if(result == NETDATA_ALERTS_DB_RESULT_DONE)
-        *answer = db;
-    else
+    *connection = NULL;
+    if(rc != SQLITE_OK) {
+        netdata_health_sql_end_t end = health_sql_failed(db, rc);
         sqlite3_close_v2(db);
-    return result;
-}
-
-void nd_alerts_db_close(void *db) {
-    // what is not committed is lost with the connection
-    if(db != db_meta)
-        sqlite3_close_v2(db);
-}
-
-void nd_alerts_db_set_aside(void) {
-    static const char *ends[] = { "", "-wal", "-shm" };
-    for(size_t i = 0; i < _countof(ends); i++) {
-        char from[FILENAME_MAX + 1], to[FILENAME_MAX + 1], end[20];
-        db_filename(from, sizeof(from), ends[i]);
-        snprintfz(end, sizeof(end) - 1, ".bad%s", ends[i]);
-        db_filename(to, sizeof(to), end);
-        (void)unlink(to);
-        if(rename(from, to) != 0 && errno != ENOENT)
-            nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: cannot rename %s to %s", from, to);
+        return end;
     }
-}
-
-static int bind_cell(sqlite3_stmt *res, int position, const netdata_alerts_cell_t *cell) {
-    switch(cell->kind) {
-        case NETDATA_ALERTS_CELL_KIND_TEXT:
-            return sqlite3_bind_text(res, position, (const char *)cell->text.data, (int)cell->text.len, SQLITE_STATIC);
-        case NETDATA_ALERTS_CELL_KIND_BYTES:
-            return sqlite3_bind_blob(res, position, cell->text.data, (int)cell->text.len, SQLITE_STATIC);
-        case NETDATA_ALERTS_CELL_KIND_REAL:
-            return sqlite3_bind_double(res, position, cell->real);
-        default:
-            return sqlite3_bind_int64(res, position, cell->number);
-    }
-}
-
-netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_health_bytes_t sql, const netdata_alerts_cell_t *cells,
-                                            size_t columns, size_t rows, netdata_alerts_row_visitor_t visit, void *context) {
-    CLEAN_CHAR_P *text = text_of(sql);
-    sqlite3_stmt *res = NULL;
-    int rc = simple_prepare_statement(db, text, &res);
-    if(rc != SQLITE_OK)
-        return db_result(db, rc);
-
-    size_t row = 0;
-    do {
-        for(size_t i = 0; i < columns && rc == SQLITE_OK; i++)
-            rc = bind_cell(res, (int)i + 1, &cells[row * columns + i]);
-        if(rc != SQLITE_OK)
-            break;
-
-        while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
-            netdata_alerts_cell_t answer[NETDATA_ALERTS_MOST_COLUMNS] = { 0 };
-            int count = MIN(sqlite3_column_count(res), (int)_countof(answer));
-            for(int i = 0; i < count; i++) {
-                int type = sqlite3_column_type(res, i);
-                if(type == SQLITE_TEXT || type == SQLITE_BLOB) {
-                    answer[i].kind = type == SQLITE_TEXT ? NETDATA_ALERTS_CELL_KIND_TEXT : NETDATA_ALERTS_CELL_KIND_BYTES;
-                    answer[i].text.data = type == SQLITE_TEXT ? sqlite3_column_text(res, i) : sqlite3_column_blob(res, i);
-                    answer[i].text.len = (size_t)sqlite3_column_bytes(res, i);
-                }
-                else {
-                    answer[i].kind = NETDATA_ALERTS_CELL_KIND_NUMBER;
-                    answer[i].number = sqlite3_column_int64(res, i);
-                }
-            }
-            if(!visit(context, answer)) {
-                rc = SQLITE_DONE;
-                break;
-            }
-        }
-        if(rc == SQLITE_DONE)
-            rc = sqlite3_reset(res);
-    } while(rc == SQLITE_OK && ++row < rows);
-
-    netdata_alerts_db_result_t result = db_result(db, rc);
-    SQLITE_FINALIZE(res);
-    return result;
+    *connection = db;
+    return NETDATA_HEALTH_SQL_END_DONE;
 }
 
 // ----------------------------------------------------------------------------
@@ -481,6 +385,7 @@ void alert_rules_load(BUFFER *problems) {
     const netdata_health_settings_t *settings = netdata_health_settings();
     netdata_alerts_options_t options = {
         .user = health_bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
+        .cache = health_bytes_of(netdata_configured_cache_dir),
         .retention_ms = (int64_t)settings->log_retention * MSEC_PER_SEC,
         // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
         .first_number = NETDATA_HEALTH_FIRST_OF_ALERTS_D | (os_random32() >> 2),

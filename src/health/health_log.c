@@ -99,7 +99,7 @@ void nd_health_log_event(const netdata_health_line_t *line) {
 }
 
 // ----------------------------------------------------------------------------
-// the database of the Agent
+// SQL
 
 #ifdef ENABLE_UNITTESTS
 // called before each statement
@@ -168,19 +168,31 @@ static netdata_health_cell_t column_cell(sqlite3_stmt *res, int column) {
     return cell;
 }
 
-static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_health_cell_t *values, size_t count,
-                          netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
+netdata_health_sql_end_t health_sql_failed(sqlite3 *db, int rc) {
+    // a disk that is full would fill the log with one line for each run of the rules
+    nd_log_limit_static_global_var(erl, 60, 0);
+    nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %s: %s: %s", db == db_meta ? "the copy for Cloud" : "alerts.db",
+                 sqlite3_errstr(rc), db ? sqlite3_errmsg(db) : "");
+    return rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB ? NETDATA_HEALTH_SQL_END_DAMAGED : NETDATA_HEALTH_SQL_END_FAILED;
+}
+
+static netdata_health_sql_end_t run_statement(
+    void *connection, sqlite3_stmt *res, const char *sql, const netdata_health_cell_t *values, size_t count,
+    netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
     for(size_t i = 0; i < count; i++) {
         int rc = bind_cell(res, (int)i + 1, &values[i]);
         if(rc != SQLITE_OK) {
+            if(connection)
+                return health_sql_failed(connection, rc);
             nd_log(NDLS_DAEMON, NDLP_ERR, "HEALTH: Failed to bind parameter %zu, rc = %d, in %s", i + 1, rc, sql);
-            return false;
+            return NETDATA_HEALTH_SQL_END_FAILED;
         }
     }
 
     int rc;
     bool wants_more = true;
-    sqlite_ask_while_running(is_over, context);
+    if(is_over)
+        sqlite_ask_while_running(is_over, context);
     while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         netdata_health_cell_t cells[NETDATA_HEALTH_MOST_COLUMNS];
         int columns = sqlite3_column_count(res);
@@ -191,20 +203,24 @@ static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_heal
         if(!wants_more)
             break;
     }
-    sqlite_ask_while_running(NULL, NULL);
+    if(is_over)
+        sqlite_ask_while_running(NULL, NULL);
 
-    bool ok = !wants_more || rc == SQLITE_DONE || (is_over && rc == SQLITE_INTERRUPT);
-    if(!ok)
-        error_report("HEALTH: Failed to execute, rc = %d, %s", rc, sql);
-    return ok;
+    if(!wants_more || rc == SQLITE_DONE || (is_over && rc == SQLITE_INTERRUPT))
+        return NETDATA_HEALTH_SQL_END_DONE;
+    if(connection)
+        return health_sql_failed(connection, rc);
+    error_report("HEALTH: Failed to execute, rc = %d, %s", rc, sql);
+    return NETDATA_HEALTH_SQL_END_FAILED;
 }
 
-bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place, const netdata_health_cell_t *values, size_t count,
-                   netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
+netdata_health_sql_end_t nd_health_sql(
+    void *connection, netdata_health_bytes_t statement, size_t number, void **place, const netdata_health_cell_t *values,
+    size_t count, netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
     static __thread sqlite3_stmt *kept[NETDATA_HEALTH_MOST_KEPT_STATEMENTS] = { 0 };
 
-    if(!REQUIRE_HEALTH_DB_OPEN() || !db_meta)
-        return false;
+    if(!connection && (!REQUIRE_HEALTH_DB_OPEN() || !db_meta))
+        return NETDATA_HEALTH_SQL_END_FAILED;
 
     CLEAN_CHAR_P *sql = strndupz((const char *)statement.data, statement.len);
 
@@ -216,14 +232,19 @@ bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place
 
     bool is_kept = is_health_thread && number;
     sqlite3_stmt *res = place ? *place : NULL;
-    if(!res && !SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
-        return false;
+    if(!res && connection) {
+        int rc = simple_prepare_statement(connection, sql, &res);
+        if(rc != SQLITE_OK)
+            return health_sql_failed(connection, rc);
+    }
+    else if(!res && !SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
+        return NETDATA_HEALTH_SQL_END_FAILED;
 
-    // people are told about a row right after it is written, so it has to stay
-    bool writes = !sqlite3_stmt_readonly(res);
+    // people are told about a row right after it is written, so it has to stay; METASYNC's transaction is on this connection alone
+    bool writes = sqlite3_db_handle(res) == db_meta && !sqlite3_stmt_readonly(res);
     if(writes)
         metadata_write_apart_begin();
-    bool ok = run_statement(res, sql, values, count, visit, is_over, context);
+    netdata_health_sql_end_t end = run_statement(connection, res, sql, values, count, visit, is_over, context);
     if(writes)
         metadata_write_apart_end();
 
@@ -233,7 +254,7 @@ bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place
     }
     else
         SQLITE_RELEASE_STATEMENT(is_kept, res);
-    return ok;
+    return end;
 }
 
 void nd_health_end_sql(void *prepared) {

@@ -38,7 +38,7 @@ pub mod scripts;
 pub mod settings;
 mod shown;
 pub mod silencers;
-mod sql;
+pub mod sql;
 pub mod told;
 
-pub use interface::{Bytes, ChartState, TextVisitor};
+pub use interface::{Bytes, ChartState, SqlEnd, TextVisitor};

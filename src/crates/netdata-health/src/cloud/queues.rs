@@ -347,8 +347,8 @@ pub(super) struct Sent {
 
 /// The tables, for events that are sent one after the other.
 pub(super) struct Tables {
-    note: Prepared,
-    take_off: Prepared,
+    note: Prepared<'static>,
+    take_off: Prepared<'static>,
 }
 
 impl Tables {
