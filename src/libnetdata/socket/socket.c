@@ -57,56 +57,32 @@ bool fd_is_socket(int fd) {
     return true;
 }
 
-#if defined(POLLRDHUP) && 0 // ktsaou: disabled because the recv() method is faster (1 syscall vs multiple by poll())
-bool is_socket_closed(int fd) {
-    if(fd < 0)
-        return true;
-
-//    if(!fd_is_socket(fd)) {
-//        //internal_error(true, "fd %d is not a socket", fd);
-//        return false;
-//    }
-
-    short int errors = POLLERR | POLLHUP | POLLNVAL | POLLRDHUP;
-
-    struct pollfd pfd = {
-            .fd = fd,
-            .events = POLLOUT | errors,
-            .revents = 0,
-    };
-
-    if(poll(&pfd, 1, 0) == -1) {
-        //internal_error(true, "poll() failed");
-        return false;
-    }
-
-    return ((pfd.revents & errors) || !(pfd.revents & POLLOUT));
-}
-#else
-bool is_socket_closed(int fd) {
-    if(fd < 0)
-        return true;
-
+static bool has_nothing_more_to_read(int fd, bool *is_closed) {
     char buffer;
     ssize_t result = recv(fd, &buffer, 1, MSG_PEEK | MSG_DONTWAIT);
-    if (result == 0) {
-        // Connection closed
-        return true;
-    }
-    else if (result < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            // No data available, but socket is still open
-            return false;
-        } else {
-            // An error occurred
-            return true;
-        }
-    }
-
-    // Data is available, socket is open
-    return false;
+    *is_closed = result == 0 || (result < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+    return result <= 0;
 }
+
+// Who connects can send a request and close its sending side before we look: there is something to read then.
+bool is_socket_closed_without_data(int fd) {
+    bool is_closed = true;
+    return fd < 0 || (has_nothing_more_to_read(fd, &is_closed) && is_closed);
+}
+
+// Also when bytes were left, which nobody reads while a request is answered: TLS says goodbye before it closes.
+bool is_socket_closed(int fd) {
+    bool is_closed = true;
+    if(fd < 0 || has_nothing_more_to_read(fd, &is_closed))
+        return is_closed;
+
+#ifdef POLLRDHUP
+    struct pollfd pfd = { .fd = fd, .events = POLLRDHUP };
+    return poll(&pfd, 1, 0) == 1;
+#else
+    return false;
 #endif
+}
 
 #if defined(OS_LINUX)
 // Valid from: 4 KB to 64 MB (typical range)

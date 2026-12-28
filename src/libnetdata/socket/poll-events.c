@@ -294,7 +294,7 @@ static int poll_process_new_tcp_connection(POLLINFO *pi, time_t now) {
                    "POLLFD: LISTENER: accept() failed.");
 
     }
-    else if(is_socket_closed(nfd))
+    else if(is_socket_closed_without_data(nfd))
         close(nfd);
 
     else {
