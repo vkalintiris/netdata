@@ -243,7 +243,7 @@ static netdata_health_cell_t column_cell(sqlite3_stmt *res, int column) {
 }
 
 static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_health_cell_t *values, size_t count,
-                          netdata_health_row_visitor_t visit, void *context) {
+                          netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
     for(size_t i = 0; i < count; i++) {
         int rc = bind_cell(res, (int)i + 1, &values[i]);
         if(rc != SQLITE_OK) {
@@ -254,6 +254,7 @@ static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_heal
 
     int rc;
     bool wants_more = true;
+    sqlite_ask_while_running(is_over, context);
     while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         netdata_health_cell_t cells[NETDATA_HEALTH_MOST_COLUMNS];
         int columns = sqlite3_column_count(res);
@@ -264,14 +265,16 @@ static bool run_statement(sqlite3_stmt *res, const char *sql, const netdata_heal
         if(!wants_more)
             break;
     }
+    sqlite_ask_while_running(NULL, NULL);
 
-    if(wants_more && rc != SQLITE_DONE)
+    bool ok = !wants_more || rc == SQLITE_DONE || (is_over && rc == SQLITE_INTERRUPT);
+    if(!ok)
         error_report("HEALTH: Failed to execute, rc = %d, %s", rc, sql);
-    return !wants_more || rc == SQLITE_DONE;
+    return ok;
 }
 
 bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place, const netdata_health_cell_t *values, size_t count,
-                   netdata_health_row_visitor_t visit, void *context) {
+                   netdata_health_row_visitor_t visit, netdata_health_is_over_t is_over, void *context) {
     static __thread sqlite3_stmt *kept[NETDATA_HEALTH_MOST_KEPT_STATEMENTS] = { 0 };
 
     if(!REQUIRE_HEALTH_DB_OPEN() || !db_meta)
@@ -290,7 +293,7 @@ bool nd_health_sql(netdata_health_bytes_t statement, size_t number, void **place
     if(!res && !SQLITE_ACQUIRE_STATEMENT(is_kept, db_meta, sql, &kept[number], &res))
         return false;
 
-    bool ok = run_statement(res, sql, values, count, visit, context);
+    bool ok = run_statement(res, sql, values, count, visit, is_over, context);
     if(place) {
         SQLITE_RESET(res);
         *place = res;

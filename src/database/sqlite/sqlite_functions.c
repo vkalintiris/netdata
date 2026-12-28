@@ -354,6 +354,27 @@ static void mark_database_to_recover_once(sqlite3_stmt *stmt, int rc)
                sqlite3_errstr(rc), rc, rc == SQLITE_CORRUPT ? "recovery" : "reset");
 }
 
+// a connection has one handler for all threads that use it
+static __thread struct {
+    sqlite_is_over_t is_over;
+    void *data;
+} asked = { 0 };
+
+static int ask_whether_it_is_over(void *data __maybe_unused) {
+    return asked.is_over && asked.is_over(asked.data);
+}
+
+void sqlite_ask_while_running(sqlite_is_over_t is_over, void *data) {
+    asked.is_over = is_over;
+    asked.data = data;
+}
+
+void sqlite_let_statements_end(sqlite3 *database) {
+    // less than a millisecond
+    const int steps_of_sqlite = 10000;
+    sqlite3_progress_handler(database, steps_of_sqlite, ask_whether_it_is_over, NULL);
+}
+
 SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
     internal_fatal(!nd_thread_runs_sql(), "THIS THREAD CANNOT RUN SQL");
 
@@ -373,7 +394,7 @@ SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
         pulse_sqlite3_row_completed();
     else if (rc == SQLITE_DONE)
         pulse_sqlite3_query_completed(true, false, false);
-    else {
+    else if (rc != SQLITE_INTERRUPT) { // that one was wanted
         pulse_sqlite3_query_completed(false, rc == SQLITE_BUSY, rc == SQLITE_LOCKED);
         if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB)
             mark_database_to_recover_once(stmt, rc);

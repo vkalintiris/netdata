@@ -58,21 +58,45 @@ impl Statement {
         values: &[Value<'_>],
         mut visit: impl FnMut(&Row<'_>) -> bool,
     ) -> bool {
-        self.run_at(null_mut(), values, &mut visit)
+        self.run_at(null_mut(), values, &mut visit, None)
+    }
+
+    /// As `run`, until `is_over`, which is also asked while there is no row to give.
+    pub(crate) fn run_until(
+        &self,
+        values: &[Value<'_>],
+        is_over: &dyn Fn() -> bool,
+        mut visit: impl FnMut(&Row<'_>),
+    ) -> bool {
+        let mut visit = |row: &Row<'_>| {
+            visit(row);
+            true
+        };
+        self.run_at(null_mut(), values, &mut visit, Some(is_over))
     }
 
     fn run_at(
         &self,
         place: *mut *mut c_void,
         values: &[Value<'_>],
-        mut visit: &mut dyn FnMut(&Row<'_>) -> bool,
+        visit: &mut dyn FnMut(&Row<'_>) -> bool,
+        is_over: Option<&dyn Fn() -> bool>,
     ) -> bool {
-        let context = (&raw mut visit).cast();
+        let ask = is_over.map(|_| is_nobody_waiting as c::IsOver);
+        let mut asked = Asked {
+            visit,
+            is_over: is_over.unwrap_or(&|| false),
+        };
+        let context = (&raw mut asked).cast();
         let (text, count) = (Bytes::of(self.text.as_bytes()), values.len());
         let values = values.as_ptr().cast();
-        // SAFETY: the text and the values are valid for the call, the visitor gets what it expects, and the place is null or
+        // SAFETY: the text and the values are valid for the call, both functions get what they expect, and the place is null or
         // that of `Prepared`.
-        unsafe { c::nd_health_sql(text, self.slot, place, values, count, visit_row, context) }
+        unsafe {
+            c::nd_health_sql(
+                text, self.slot, place, values, count, visit_row, ask, context,
+            )
+        }
     }
 
     /// For a statement that has no answer.
@@ -98,10 +122,11 @@ impl Prepared {
     /// As `Statement::run`.
     pub(crate) fn run(&self, values: &[Value<'_>], mut visit: impl FnMut(&Row<'_>)) -> bool {
         let place = self.place.as_ptr();
-        self.statement.run_at(place, values, &mut |row| {
+        let mut visit = |row: &Row<'_>| {
             visit(row);
             true
-        })
+        };
+        self.statement.run_at(place, values, &mut visit, None)
     }
 }
 
@@ -112,12 +137,23 @@ impl Drop for Prepared {
     }
 }
 
-/// Calls the visitor that `context` points to.
+/// Who runs a statement.
+struct Asked<'a> {
+    visit: &'a mut dyn FnMut(&Row<'_>) -> bool,
+    is_over: &'a dyn Fn() -> bool,
+}
+
+/// Asks who runs the statement. `context` points to an `Asked`.
+unsafe extern "C" fn is_nobody_waiting(context: *mut c_void) -> bool {
+    // SAFETY: the caller of the statement gave it, and only the visitor is used mutably.
+    unsafe { ((*context.cast::<Asked<'_>>()).is_over)() }
+}
+
+/// Calls the visitor of the `Asked` that `context` points to.
 unsafe extern "C" fn visit_row(context: *mut c_void, cells: *const Cell, count: usize) -> bool {
     // SAFETY: the caller of the statement gave the visitor and does not use it meanwhile; the cells are valid for this call.
     unsafe {
-        let visit = &mut *context.cast::<&mut dyn FnMut(&Row<'_>) -> bool>();
-        visit(&Row(std::slice::from_raw_parts(cells, count)))
+        ((*context.cast::<Asked<'_>>()).visit)(&Row(std::slice::from_raw_parts(cells, count)))
     }
 }
 

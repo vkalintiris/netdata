@@ -112,6 +112,14 @@ extern bool sqlite_databases_closed;
 #define SQLITE_BUSY_DELAY_MS (30)          // Busy timeout delay
 
 SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt);
+
+// Whether nobody waits for what a statement finds any more.
+typedef bool (*sqlite_is_over_t)(void *data);
+
+// The statements that this thread runs on a connection of sqlite_let_statements_end() ask from time to time, also while they give no row.
+// They end with SQLITE_INTERRUPT. With NULL they run to their end.
+void sqlite_ask_while_running(sqlite_is_over_t is_over, void *data);
+void sqlite_let_statements_end(sqlite3 *database);
 SQLITE_API int sqlite3_exec_monitored(
     sqlite3 *db,                               /* An open database */
     const char *sql,                           /* SQL to be evaluated */

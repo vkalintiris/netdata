@@ -255,6 +255,13 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
         return MCP_RC_BAD_REQUEST;
     }
     
+    // a cursor that is not a text would silently give the first page again
+    struct json_object *cursor = NULL;
+    if (json_object_object_get_ex(params, "cursor", &cursor) && cursor && !json_object_is_type(cursor, json_type_string)) {
+        buffer_strcat(mcpc->error, "Invalid cursor value");
+        return MCP_RC_BAD_REQUEST;
+    }
+
     // Create request structure
     struct api_v2_contexts_request req = {
         .scope_nodes = buffer_tostring(nodes_buffer),

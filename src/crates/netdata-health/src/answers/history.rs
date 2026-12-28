@@ -33,10 +33,11 @@ macro_rules! transitions {
 }
 
 /// Those that are not between statuses that say nothing, as when an alert begins and is well. The `+` keeps SQLite from reading all
-/// that these nodes ever had, to sort them by time.
+/// that these nodes ever had, to sort them by time. A name and a context are here only for speed: patterns are looked at later.
 const OF_A_TIME: Statement = Statement::new(transitions!(
     "AND (d.new_status > 2 OR d.old_status > 2) AND d.global_id BETWEEN @after AND @before \
      AND +h.host_id IN (SELECT unhex(value, '-') FROM json_each(@nodes)) \
+     AND (@name IS NULL OR h.name = @name) AND (@context IS NULL OR h.chart_context = @context) \
      ORDER BY d.global_id DESC"
 ));
 
@@ -85,7 +86,7 @@ pub(crate) fn history<'a>(
     place: Place,
     sink: &'a mut Sink<'a>,
 ) -> bool {
-    /// It is not asked for each row: that looks at the clock and at the connection of the client.
+    /// For `alerts.d`. It is not asked for each row: that looks at the clock and at the connection of the client.
     const ROWS: usize = 256;
 
     let Question {
@@ -113,14 +114,16 @@ pub(crate) fn history<'a>(
                 || contexts.iter().all(has_context) && alerts.accepts(&transition.name)
         };
         let (rows, has_ended) = (Cell::new(0), Cell::new(false));
+        let is_over = || {
+            has_ended.set(is_over());
+            has_ended.get()
+        };
         let goes_on = || {
             rows.set(rows.get() + 1);
-            if rows.get() % ROWS == 0 {
-                has_ended.set(is_over());
-            }
-            !has_ended.get()
+            rows.get() % ROWS != 0 || !is_over()
         };
-        every_transition(which, goes_on, |transition| {
+        let context = contexts.iter().find_map(Pattern::only_name);
+        every_transition(which, alerts.only_name(), context, &is_over, |transition| {
             if is_wanted(transition) {
                 history.add(transition);
             }
@@ -153,11 +156,13 @@ pub(crate) fn history<'a>(
 
 fn every_transition(
     which: &Which,
-    goes_on: impl Fn() -> bool,
+    name: Option<&[u8]>,
+    context: Option<&[u8]>,
+    is_over: &dyn Fn() -> bool,
     mut visit: impl FnMut(&Transition<'_>),
 ) {
     let (mut nodes, mut transitions) = (0, 0);
-    let mut visit = |row: &Row<'_>| {
+    let visit = |row: &Row<'_>| {
         let Some(node) = row.uuid(0) else {
             nodes += 1;
             return;
@@ -167,10 +172,6 @@ fn every_transition(
             return;
         };
         visit(&transition_of(row, node, uuid));
-    };
-    let visit = |row: &Row<'_>| {
-        visit(row);
-        goes_on()
     };
     match which {
         Which::Of {
@@ -186,9 +187,11 @@ fn every_transition(
                 .collect();
             let nodes = format!("[{}]", nodes.join(","));
             let nodes = Value::text(nodes.as_bytes());
-            OF_A_TIME.run_while(&[id(after), id(before), nodes], visit)
+            let [name, context] = [name, context].map(|text| Value::text(text.unwrap_or_default()));
+            let values = [id(after), id(before), nodes, name, context];
+            OF_A_TIME.run_until(&values, is_over, visit)
         }
-        Which::One(id) => ONE.run_while(&[Value::uuid(id)], visit),
+        Which::One(id) => ONE.run_until(&[Value::uuid(id)], is_over, visit),
     };
     if nodes + transitions > 0 {
         let text = format!(

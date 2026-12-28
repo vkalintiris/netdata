@@ -74,6 +74,22 @@ impl Pattern {
         Some(!word.negative)
     }
 
+    /// If it is nothing but a name. Then it accepts that one only.
+    pub fn only_name(&self) -> Option<&[u8]> {
+        match self.words.as_slice() {
+            [
+                Word {
+                    negative: false,
+                    parts,
+                },
+            ] if !self.ignores_case => match parts.as_slice() {
+                [Part::Whole(name)] => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn accepts(&self, name: &[u8]) -> bool {
         self.words.is_empty() || self.find(name) == Some(true)
     }
@@ -267,6 +283,25 @@ mod tests {
             let pattern = Pattern::of_request_without_case(list.as_bytes());
             assert_eq!(pattern.accepts(name.as_bytes()), expected, "{list} {name}");
         }
+    }
+
+    #[test]
+    fn only_a_name() {
+        for (list, expected) in [
+            ("one", Some("one")),
+            (",a name|", Some("a name")),
+            ("a\\,b", Some("a,b")),
+            ("", None),
+            ("*", None),
+            ("one*", None),
+            ("*one", None),
+            ("!one", None),
+            ("one,two", None),
+        ] {
+            let pattern = Pattern::of_request(list.as_bytes());
+            assert_eq!(pattern.only_name(), expected.map(str::as_bytes), "{list}");
+        }
+        assert_eq!(Pattern::of_request_without_case(b"one").only_name(), None);
     }
 
     #[test]

@@ -883,6 +883,8 @@ int sql_init_meta_database(db_check_action_type_t rebuild, int memory)
     errno_clear();
     netdata_log_info("SQLite database %s initialization", sqlite_database);
 
+    sqlite_let_statements_end(db_meta);
+
     rc = sqlite3_create_function(db_meta, "u2h", 1, SQLITE_ANY | SQLITE_DETERMINISTIC, 0, sqlite_uuid_parse, 0, 0);
     if (unlikely(rc != SQLITE_OK))
         error_report("Failed to register internal u2h function");

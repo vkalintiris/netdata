@@ -865,10 +865,10 @@ def test_nodes_stay_for_an_answer(pytestconfig, tmp_path):
 @pytest.mark.rules
 def test_history_ends(pytestconfig, tmp_path):
     """The history is not read to its end when the time for the answer is over, or its client is gone."""
-    def many(table, columns, number):
-        of_each = {"health_log_id": "10001", "alarm_id": "5001", "transition_id": "randomblob(16)", "global_id": number, "unique_id": number}
+    def many(table, columns, number, count=600, **more):
+        of_each = {"health_log_id": "10001", "alarm_id": "5001", "transition_id": "randomblob(16)", "global_id": number, "unique_id": number, **more}
         chosen = ", ".join(of_each.get(name, name) for name in columns)
-        return f"INSERT INTO {table} ({', '.join(columns)}) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) " \
+        return f"INSERT INTO {table} ({', '.join(columns)}) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count}) " \
                f"SELECT {chosen} FROM n, {table} WHERE "
 
     of_health_d = [made_definition(0xc0), *made(1, 0), sql(many("health_log_detail", list(DETAIL), f"{at(0)} + i") + "health_log_id = 10001")]
@@ -897,6 +897,14 @@ def test_history_ends(pytestconfig, tmp_path):
         # a look at the client for the only node, and one after 256 transitions: none is read after it
         assert [ask(rows, gone=look) for look in (1, 2)] == [(499, "query interrupted", look) for look in (1, 2)]
     assert ask(of_health_d[:-1], query=question["query"], slow_ms=1000)[0] == 200
+
+    # SQLite skips those that say nothing, and gives none of them
+    skipped = many("health_log_detail", list(DETAIL), f"{at(0)} + i", count=20000, new_status="1", old_status="1")
+    of_nothing = [*of_health_d[:-1], sql(skipped + "health_log_id = 10001")]
+    code, answer = ask(of_nothing)
+    assert (code, json.loads(answer)["items"]["evaluated"]) == (200, 1)
+    assert ask(of_nothing, query=question["query"], slow_ms=1000) == (504, "query timeout")
+    assert ask(of_nothing, gone=2) == (499, "query interrupted", 2)
 
     slow = {**tool("list_alert_transitions", status=["WARNING"], after=MADE_AT, before=MADE_AT + 100, timeout=4), "slow_ms": 1000}
     trace = outside.play(agent_of(pytestconfig), tmp_path / "tool", [STEPS, *begin, *of_health_d, slow, {**slow, "slow_ms": 0}], {"a.conf": ONE}, OFTEN + SETTINGS)
@@ -946,10 +954,10 @@ def test_pages_of_the_tool(pytestconfig, tmp_path):
     late = [*numbered(5, 2), *numbered(5, 7), *numbered(6, 13)]
     first, most, *wrong = pages(pytestconfig, tmp_path / "first", [
         *rows, transitions(), transitions(cardinality_limit=500), transitions(cardinality_limit=501), transitions(cardinality_limit=0),
-        *(transitions(cursor=cursor) for cursor in ("x", str(at(5)), cursor_of(5, 3)[:-1]))])
+        *(transitions(cursor=cursor) for cursor in ("x", str(at(5)), cursor_of(5, 3)[:-1], 5, []))])
     assert first[:2] == most[:2] == (numbers, None)
     assert [first[2]["max_to_return"], most[2]["max_to_return"]] == [100, 500]
-    assert wrong == ["cardinality_limit must be between 1 and 500"] * 2 + ["Invalid cursor value"] * 3
+    assert wrong == ["cardinality_limit must be between 1 and 500"] * 2 + ["Invalid cursor value"] * 5
 
     answers = pages(pytestconfig, tmp_path / "pages", [
         *rows, *(transitions(cardinality_limit=most, **cursor) for (most, _), cursor in zip(parts, cursors)), *late, transitions(**third)])

@@ -843,6 +843,9 @@ pub type ChartTextsVisitor = unsafe extern "C" fn(context: *mut c_void, texts: *
 pub type RowVisitor =
     unsafe extern "C" fn(context: *mut c_void, cells: *const Cell, count: usize) -> bool;
 
+/// Says whether nobody waits for the answer any more. `context` is what the caller of the function gave with it.
+pub type IsOver = unsafe extern "C" fn(context: *mut c_void) -> bool;
+
 /// Takes an entry of the log, for a test. `context` is what the caller of the function gave with it.
 #[cfg(feature = "agent-tests")]
 pub type EntryVisitor = unsafe extern "C" fn(context: *mut c_void, entry: *const Entry);
@@ -1103,6 +1106,8 @@ unsafe extern "C" {
     /// not work, and writes to the Agent's log why, unless the database is closed already. The health thread prepares a
     /// statement with a number above 0 once: the number always stands for the same text.
     ///
+    /// `is_over` can be null. Else it is asked from time to time while the statement runs, and ends it, which is no failure.
+    ///
     /// `place` can be null. Else the number is 0, and the prepared statement stays there for the next call with the same text, on
     /// the same thread. There is null before the first one. In the end the caller gives it to `nd_health_end_sql`.
     pub fn nd_health_sql(
@@ -1112,6 +1117,7 @@ unsafe extern "C" {
         values: *const Cell,
         count: usize,
         visit: RowVisitor,
+        is_over: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
         context: *mut c_void,
     ) -> bool;
 
@@ -1698,7 +1704,7 @@ pub unsafe extern "C" fn netdata_health_alarm_log(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_history(
     question: *const Question,
-    is_over: unsafe extern "C" fn(context: *mut c_void) -> bool,
+    is_over: IsOver,
     context_of_is_over: *mut c_void,
     place: Place,
     visit: TextVisitor,
