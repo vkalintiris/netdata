@@ -665,7 +665,7 @@ __thread struct log_field thread_log_fields[_NDF_MAX] = {
     [NDF_ALERT_STATUS_OLD] = {
         .journal = "ND_ALERT_STATUS_OLD",
         .eventlog = "AlertOldStatus",
-        .logfmt = "alert_value_old",
+        .logfmt = "alert_status_old",
     },
     [NDF_ALERT_UNITS] = {
         .journal = "ND_ALERT_UNITS",
