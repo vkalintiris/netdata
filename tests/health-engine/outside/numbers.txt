@@ -1,0 +1,70 @@
+percentile ["<", 0]: 1
+percentile ["<", 20]: 1
+percentile ["<", 50.5]: 8.581
+percentile ["<", 80]: 27.625
+percentile ["<", 100]: 46.3333333
+percentile25 ["<", 0]: 1.25
+percentile25 ["<", 20]: 1.25
+percentile25 ["<", 50.5]: 1.25
+percentile25 ["<", 80]: 3.8333333
+percentile25 ["<", 100]: 3.4166667
+trimmed-mean ["<", 0]: 31.7777778
+trimmed-mean ["<", 20]: 30.8
+trimmed-mean ["<", 50.5]: 25
+trimmed-mean ["<", 80]: 25
+trimmed-mean ["<", 100]: 36
+trimmed-median ["<", 0]: 16
+trimmed-median ["<", 20]: 42.5
+trimmed-median ["<", 50.5]: 81
+trimmed-median ["<", 80]: 81
+trimmed-median ["<", 100]: 81
+countif ["<", 0]: 0
+countif ["<", 20]: 44.4444444
+countif ["<", 50.5]: 66.6666667
+countif ["<", 80]: 70
+countif ["<", 100]: 77.7777778
+percentage-of-samples ["<", 0]: 0
+percentage-of-samples ["<", 20]: 44.4444444
+percentage-of-samples ["<", 50.5]: 66.6666667
+percentage-of-samples ["<", 80]: 70
+percentage-of-samples ["<", 100]: 77.7777778
+percentage-of-time ["<", 0]: 0
+percentage-of-time ["<", 20]: 44.4444444
+percentage-of-time ["<", 50.5]: 55.5555556
+percentage-of-time ["<", 80]: 66.6666667
+percentage-of-time ["<", 100]: 66.6666667
+number-of-flaps ["<", 0]: 0
+number-of-flaps ["<", 20]: 2
+number-of-flaps ["<", 50.5]: 3
+number-of-flaps ["<", 80]: 3
+number-of-flaps ["<", 100]: 2
+number-of-times ["<", 0]: 0
+number-of-times ["<", 20]: 4
+number-of-times ["<", 50.5]: 6
+number-of-times ["<", 80]: 7
+number-of-times ["<", 100]: 7
+countif [">= 20"]: 44.4444444
+countif ["gap"]: 10
+countif ["!= gap"]: 90
+countif ["previous"]: 0
+countif ["> previous"]: 55.5555556
+percentage-of-samples [">= 20"]: 44.4444444
+percentage-of-samples ["gap"]: 10
+percentage-of-samples ["!= gap"]: 90
+percentage-of-samples ["previous"]: 0
+percentage-of-samples ["> previous"]: 55.5555556
+percentage-of-time [">= 20"]: 44.4444444
+percentage-of-time ["gap"]: 11.1111111
+percentage-of-time ["!= gap"]: 88.8888889
+percentage-of-time ["previous"]: 0
+percentage-of-time ["> previous"]: 55.5555556
+number-of-flaps [">= 20"]: 3
+number-of-flaps ["gap"]: 1
+number-of-flaps ["!= gap"]: 0
+number-of-flaps ["previous"]: 0
+number-of-flaps ["> previous"]: 4
+number-of-times [">= 20"]: 4
+number-of-times ["gap"]: 1
+number-of-times ["!= gap"]: 9
+number-of-times ["previous"]: 0
+number-of-times ["> previous"]: 5

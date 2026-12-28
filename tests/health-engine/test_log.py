@@ -533,6 +533,22 @@ def test_definition_first_in_a_pass(pytestconfig, tmp_path):
     assert {name for name, in query(tmp_path, "SELECT name FROM health_log")} == {"one", "new"}
 
 
+@pytest.mark.parametrize("what", ("the node leaves", "the Agent ends"))
+def test_pass_is_cut_short(pytestconfig, tmp_path, what):
+    """While the first of twenty reminders is sent, their node disconnects, or the Agent is told to end: the others are not sent any more."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+    names = [f"reminded{number:02}" for number in range(20)]
+    end = disconnect() if what == "the node leaves" else {"do": "stop"}
+    steps = [{"do": "start"}, connect(), chart(node="child"), values(30, child__a=100), when_told(names[0], end), values(60, child__a=100)]
+    stream_conf(tmp_path)
+    alerts = "".join(alert(name, "calc: $value", *LEVELS, "repeat: warning 60s", on="test.context", kind="template") for name in names)
+    trace = outside.play(pytestconfig.getoption("--agent"), tmp_path, steps, {"a.conf": alerts})
+    sent = len(list(scenario.records(trace, "message")))
+    # the end is told by another thread, so some more may go
+    assert sent == 21 if what == "the node leaves" else 21 <= sent < 30, sent
+
+
 def test_definition_refused(pytestconfig, tmp_path):
     """The database refuses a definition. It gets it with the next one that is new, then a minute later, again and again. The others are stored at once, and events
     do not wait."""

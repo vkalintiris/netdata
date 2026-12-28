@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Where the alerts of health.d come from: the files of the user and of the stock, requests of the configuration page, and what that page saved.
 
-Small fixed cases are compared with outside/{layouts,durations,damaged,left_by_older}.txt, random ones with a --reference. In a fixed case no directory has two
+Small fixed cases are compared with outside/{layouts,durations,damaged,numbers,left_by_older}.txt, random ones with a --reference. In a fixed case no directory has two
 alert files: the Agent reads them in the order of the file system. A run lasts 11 seconds, since health may sleep for 10: a shorter one
 sees no alert.
 """
@@ -338,6 +338,21 @@ def damaged(program, root, engine):
             yield line
 
 
+def numbers(program, root, engine):
+    """What the number or the condition of a lookup changes, over samples that differ, one of them missing: a percentile, what is cut off, what is counted."""
+    root.mkdir()
+    lookups = [(group, {"time_group_condition": "<", "time_group_value": value})
+               for group in ("percentile", "percentile25", "trimmed-mean", "trimmed-median", *WITH_CONDITION) for value in (0, 20, 50.5, 80, 100)]
+    lookups += [(group, {"time_group_options": text}) for group in WITH_CONDITION for text in (">= 20", "gap", "!= gap", "previous", "> previous")]
+    steps = [step for group, members in lookups
+             for step in (config("update", "one", text_of(form("one", value={"database_lookup": lookup(time_group=group, **members), "calculation": "", "units": "", "update_every": 1}))),
+                          *(values(1, a=number and 10 * number * number) for number in (2, 9, 5, 1, 1, None, 3, 7, 4, 10, 6, 11)), ALARMS)]
+    answers = left(program, root, engine, [[chart(), *steps]], [alert("one", "calc: $value", "every: 1s", "warn: $this > 5")], ("get",))
+    found = [answer["alarms"]["test.a.one"]["value"] for answer in (json.loads(line)["answer"] for line in answers if ALARMS["path"] in line)]
+    assert len(found) == len(lookups)
+    yield from (f"{group} {json.dumps(list(members.values()))}: {number}\n" for (group, members), number in zip(lookups, found))
+
+
 ODD = [*NUMBERS, *BORDERS, *TEXTS, *EXPRESSIONS, *PATTERNS]
 
 
@@ -516,12 +531,12 @@ def short(lines):
         yield f"{hashlib.sha256(''.join(group).encode('utf-8', 'surrogateescape')).hexdigest()[:16]} {json.dumps([name[2:-1], *said])}\n"
 
 
-@pytest.mark.parametrize("case", [layouts, durations, damaged, left_by_older], ids=lambda case: case.__name__)
+@pytest.mark.parametrize("case", [layouts, durations, damaged, numbers, left_by_older], ids=lambda case: case.__name__)
 def test_as_stored(pytestconfig, tmp_path, case):
     if not pytestconfig.getoption("--agent"):
         pytest.skip("no --agent given")
     check_all(pytestconfig, case.__name__, lambda program, name, engine: list(case(program, tmp_path / name, engine)),
-              *([] if case in (layouts, durations) else [lambda lines: list(short(lines))]))
+              *([] if case in (layouts, durations, numbers) else [lambda lines: list(short(lines))]))
 
 
 @pytest.fixture(scope="module")
