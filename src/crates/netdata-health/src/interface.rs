@@ -701,9 +701,10 @@ pub struct Filter {
 pub struct Question {
     pub after: i64,
     pub before: i64,
-    /// Of this context and of the alerts with this name. Empty for all.
-    pub context: Bytes,
-    pub alert: Bytes,
+    /// Of contexts that are in both of these lists, and of alerts with these names, see `ListQuestion`.
+    pub scope_contexts: Bytes,
+    pub contexts: Bytes,
+    pub alerts: Bytes,
     /// If it is not empty, only the transition with this id is wanted, and nothing above counts, nor the nodes.
     pub transition: Bytes,
     /// The ids of the nodes, 16 bytes each. The pointer may be null if there are none.
@@ -749,7 +750,8 @@ pub struct Statuses {
 /// What `/api/v3/alerts` is asked, and belongs to it. The lists have `,` or `|` between two patterns, and are empty for all.
 #[repr(C)]
 pub struct ListQuestion {
-    /// The contexts, for the alerts of `alerts.d`. The others are of charts that C chooses.
+    /// The contexts, which have to be in both lists, for the alerts of `alerts.d`. The others are of charts that C chooses.
+    pub scope_contexts: Bytes,
     pub contexts: Bytes,
     /// The names of the alerts.
     pub alerts: Bytes,
@@ -1727,14 +1729,16 @@ pub unsafe extern "C" fn netdata_health_list_new(
     // SAFETY: the caller follows the rules above.
     let (question, transition) = unsafe { (&*question, (*question).transition.get()) };
     // SAFETY: as above.
-    let (mut wanted, contexts) = unsafe { (question.read(), question.contexts.get()) };
-    let mut contexts = contexts.to_vec();
+    let (mut wanted, mut contexts) = unsafe {
+        let contexts = [question.scope_contexts.get(), question.contexts.get()];
+        (question.read(), contexts.map(Pattern::of_request))
+    };
     if !transition.is_empty() {
         let is_found = read_id(transition).is_some_and(|id| {
             history::alert_of_transition(id, |node, chart_context, alert| {
                 wanted.number = alert;
                 if !chart_context.is_empty() {
-                    contexts = chart_context.to_vec();
+                    contexts = [Pattern::of_request(chart_context), Pattern::default()];
                 }
                 let node = uuid(node);
                 // SAFETY: the caller gave the visitor what it expects, and the texts are valid for the call.
@@ -1751,7 +1755,7 @@ pub unsafe extern "C" fn netdata_health_list_new(
             return std::ptr::null_mut();
         }
     }
-    let list = answers::list::List::new(wanted, &contexts);
+    let list = answers::list::List::new(wanted, contexts);
     Box::into_raw(Box::new(List { list }))
 }
 
@@ -1875,10 +1879,6 @@ impl Question {
                 nodes: nodes.iter().copied().collect(),
                 after: self.after,
                 before: self.before,
-                // SAFETY: as above.
-                context: unsafe { self.context.get() },
-                // SAFETY: as above.
-                alert: unsafe { self.alert.get() },
             })
         } else {
             read_id(transition).map(Which::One)
@@ -1893,6 +1893,8 @@ impl Question {
         unsafe {
             history::Question {
                 which,
+                contexts: [self.scope_contexts.get(), self.contexts.get()].map(Pattern::of_request),
+                alerts: Pattern::of_request(self.alerts.get()),
                 filters: written::history::Filters {
                     status: self.status.read(),
                     class: self.class.read(),

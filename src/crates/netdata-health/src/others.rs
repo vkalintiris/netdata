@@ -10,15 +10,12 @@ use netdata_health_engine::answers::history::Transition;
 use netdata_health_engine::answers::list::Alert;
 
 /// The transitions that a question is about.
-pub enum Which<'a> {
+pub enum Which {
     /// All of some nodes and of a time in seconds, both ends included, the newest first.
     Of {
         nodes: HashSet<[u8; 16]>,
         after: i64,
         before: i64,
-        /// Empty for all.
-        context: &'a [u8],
-        alert: &'a [u8],
     },
     /// The one with this id.
     One([u8; 16]),
@@ -39,7 +36,7 @@ pub struct Sums {
 /// Who answers for the alerts of `alerts.d`. It is called while C may hold any lock, and does not wait for a run of the rules.
 pub trait OtherAlerts: Send + Sync {
     /// Without a recipient if the rule names none.
-    fn transitions(&self, which: &Which<'_>, visit: &mut dyn FnMut(Transition<'_>));
+    fn transitions(&self, which: &Which, visit: &mut dyn FnMut(Transition<'_>));
 
     fn definition(&self, id: [u8; 16]) -> Option<Definition>;
 

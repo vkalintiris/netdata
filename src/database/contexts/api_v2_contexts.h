@@ -49,6 +49,7 @@ struct rrdcontext_to_json_v2_data {
     } nodes;
 
     struct {
+        const char *scope;                  // the text of scope_pattern, if it is there
         SIMPLE_PATTERN *scope_pattern;
         SIMPLE_PATTERN *pattern;
         size_t ci;

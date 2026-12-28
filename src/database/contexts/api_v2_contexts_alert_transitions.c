@@ -91,8 +91,9 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
     netdata_health_question_t question = {
         .after = ctl->window.after,
         .before = ctl->window.before,
-        .context = health_bytes_of(ctl->request->contexts),
-        .alert = health_bytes_of(ctl->request->alerts.alert),
+        .scope_contexts = health_bytes_of(ctl->request->scope_contexts),
+        .contexts = health_bytes_of(ctl->request->contexts),
+        .alerts = health_bytes_of(ctl->request->alerts.alert),
         .transition = health_bytes_of(ctl->request->alerts.transition),
         .nodes = (const void *)buffer_tostring(nodes),
         .node_count = buffer_strlen(nodes) / sizeof(nd_uuid_t),

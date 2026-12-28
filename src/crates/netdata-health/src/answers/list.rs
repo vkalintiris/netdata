@@ -16,16 +16,15 @@ use crate::shown::Chart;
 
 pub(crate) struct List {
     found: written::List,
-    /// For the alerts of `alerts.d`. Which charts are in question is for C to say.
-    contexts: Pattern,
+    /// For the alerts of `alerts.d`, which have to be in both. Which charts are in question is for C to say.
+    contexts: [Pattern; 2],
 }
 
 impl List {
-    /// `contexts` is a list as in a request.
-    pub(crate) fn new(question: written::Question, contexts: &[u8]) -> Self {
+    pub(crate) fn new(question: written::Question, contexts: [Pattern; 2]) -> Self {
         Self {
             found: written::List::new(question),
-            contexts: Pattern::of_request(contexts),
+            contexts,
         }
     }
 
@@ -120,7 +119,10 @@ impl List {
         let mut is_any = false;
         if let Some(others) = others::get() {
             others.alerts(node, &mut |alert| {
-                if self.contexts.accepts(alert.context)
+                if self
+                    .contexts
+                    .iter()
+                    .all(|contexts| contexts.accepts(alert.context))
                     && self.found.wants(alert.name, alert.number)
                     && self.found.question().statuses.accept(alert.status)
                 {

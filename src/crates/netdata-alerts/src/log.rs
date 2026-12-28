@@ -26,26 +26,18 @@ const COLUMNS: &str = "SELECT record, sent_ms, exit_code FROM transition";
 
 impl OtherAlerts for Log {
     /// Without the beginnings, unless it is one that is named.
-    fn transitions(&self, which: &Which<'_>, visit: &mut dyn FnMut(history::Transition<'_>)) {
+    fn transitions(&self, which: &Which, visit: &mut dyn FnMut(history::Transition<'_>)) {
         match which {
             Which::Of {
                 nodes,
                 after,
                 before,
-                context,
-                alert,
             } => {
                 let us = |seconds: i64| seconds.wrapping_mul(1000).saturating_mul(1000);
                 let ids = [*after, *before].map(|seconds| Value::Number(us(seconds)));
                 let sql = format!("{COLUMNS} WHERE id BETWEEN ? AND ? ORDER BY id DESC");
-                let is_text =
-                    |text: &str, wanted: &[u8]| wanted.is_empty() || text.as_bytes() == wanted;
                 read(&sql, ids.into(), |transition, node, sent| {
-                    if !transition.is_beginning()
-                        && nodes.contains(node)
-                        && is_text(&transition.place.context, context)
-                        && is_text(name_of(transition), alert)
-                    {
+                    if !transition.is_beginning() && nodes.contains(node) {
                         visit(shown(transition, *node, sent));
                     }
                 });

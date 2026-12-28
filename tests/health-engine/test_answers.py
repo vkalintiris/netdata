@@ -17,11 +17,12 @@ import uuid
 import pytest
 
 import outside
+import scenario
 from test_alert_rules import BY_NODE
 from test_behaviors import alert
-from test_log import SAVE, connect, disconnect, free, stream_conf
+from test_log import SAVE, STEPS, connect, disconnect, free, stream_conf
 from test_outside import LEVELS, chart, check_all, config, form, values
-from test_readers import KEYS, MADE, NODES, alarms, alerts, data, left, of_chart
+from test_readers import KEYS, MADE, NODES, OFTEN, agent_of, alarms, alerts, data, left, of_chart
 from test_reference_readers import agents, get  # noqa: F401
 
 WINDOW = "after=-864000"
@@ -550,7 +551,8 @@ def tools(root):
         *({"cardinality_limit": limit} for limit in range(1, 12)), {}, {"cardinality_limit": 0}, {"cardinality_limit": 100}, {"cardinality_limit": 101},
         {"status": ["CRITICAL"], "cardinality_limit": 9}, {"status": []}, {"status": "CLEAR"}, {"status": ["none"]}, {"status": None},
         *({"cardinality_limit": 50, **some} for some in (
-            {"nodes": ["child"]}, {"alerts": ["one"]}, {"alerts": ["on*"]}, {"alerts": ["one", "rule"]}, {"metrics": ["test.other"]}, {"instances": ["test.b"]},
+            {"nodes": ["child"]}, {"alerts": ["one"]}, {"alerts": ["on*"]}, {"alerts": ["one", "rule"]}, {"metrics": ["test.other"]}, {"metrics": ["test.other", "test.context"]},
+            {"instances": ["test.b"]},
             {"classifications": ["Errors"]}, {"types": ["System"]}, {"components": ["none"]}, {"roles": ["sysadmin"]}, {"roles": ["root"]},
             {"cursor": "1700000015000000"}, {"cursor": "0"}, {"cursor": "x"}, {"cursor": ""}, {"cursor": 5}, {"after": -5}, {"before": -15}, {"timeout": 0},
             {"timeout": 1})))]
@@ -669,6 +671,41 @@ def test_answers(pytestconfig, tmp_path, case):
         return left(program, root, engine, *case(root))
 
     check_all(pytestconfig, f"answers_{case.__name__}", play, digests if case is many else lambda lines: lines)
+
+
+def said(config, root, steps, rules, alert_rules=None):
+    """The answers to the questions among the steps, read."""
+    trace = outside.play(agent_of(config), root, [STEPS, *steps], {"a.conf": "".join(rules)}, OFTEN + SETTINGS, rules=alert_rules)
+    return [json.loads(r["answer"]) for r in scenario.records(trace, "get")]
+
+
+@pytest.mark.rules
+def test_filters(pytestconfig, tmp_path):
+    """`contexts=`, `scope_contexts=` and `alert=` are patterns, for the alerts that there are and for their history, and of both kinds. The words
+    of `status=` may have any case."""
+    rules = [alert(name, "calc: $value", *LEVELS, on=on) for name, on in (("one", "test.a"), ("other", "test.b"))]
+    of_rules = "groups:\n  - name: rules\n    interval: 1s\n    rules:\n" + "".join(
+        f"      - {{alert: {name}, expr: 'max by ({BY_NODE}, netdata_chart_id) ({metric})', warning: {{above: 5}}, critical: {{above: 200}}}}\n"
+        for name, metric in (("rule", "test_context"), ("rule_other", "test_other")))
+    every = {"one", "rule", "other", "rule_other"}
+    wanted = {
+        "": every, "contexts=test.context": {"one", "rule"}, "contexts=test.other,test.context": every, "contexts=test.*": every,
+        "contexts=!test.other,*": {"one", "rule"}, "contexts=none": set(), "contexts=TEST.OTHER": set(), "scope_contexts=test.o*": {"other", "rule_other"},
+        "scope_contexts=!test.other,*": {"one", "rule"}, "scope_contexts=test.o*&contexts=test.c*": set(),
+        "scope_contexts=test.*&contexts=*.other": {"other", "rule_other"}, "alert=one,rule": {"one", "rule"}, "alert=*o*": {"one", "other", "rule_other"},
+        "alert=!rule*,*": {"one", "other"}, "alert=!rule*,*&contexts=*.other": {"other"}}
+    statuses = {"WARNING": {"one", "rule"}, "Critical": {"other", "rule_other"}, "RAISED": every, "warning,CRITICAL": every, "Clear": set(), "Active": every}
+    steps = [chart(), chart("test.b", "test.other"), values(8, a=100, b=9000), SAVE]
+    ask = [one(more) for more in wanted for one in (lambda more: alerts(f"{KEYS}&{more}"), lambda more: history(f"{WINDOW}&last=100&{more}"))]
+    ask += [alerts(f"{KEYS}&status={words}") for words in statuses]
+    found = said(pytestconfig, tmp_path, [*steps, *ask], rules, {"a.yaml": of_rules})
+    for more, shown, transitions in zip(wanted, found[::2], found[1::2]):
+        assert {one["nm"] for one in shown["alert_instances"]} == wanted[more], more
+        assert {one["nm"] for one in shown["alerts"]} == wanted[more], more
+        assert {one["alert"] for one in transitions["transitions"]} == wanted[more], more
+        assert transitions["items"]["evaluated"] == len(transitions["transitions"]), more
+    for (words, names), shown in zip(statuses.items(), found[2 * len(wanted):]):
+        assert {one["nm"] for one in shown["alert_instances"]} == names, words
 
 
 # ----------------------------------------------------------------------------

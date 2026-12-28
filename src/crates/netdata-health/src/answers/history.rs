@@ -6,6 +6,7 @@ use netdata_health_engine::answers::history::{Filters, History, Node, Transition
 use netdata_health_engine::answers::{Form, Place, Sink};
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
+use netdata_health_engine::pattern::Pattern;
 
 use crate::entry;
 use crate::interface::{Found, Severity};
@@ -34,7 +35,6 @@ macro_rules! transitions {
 const OF_A_TIME: Statement = Statement::new(transitions!(
     "AND (d.new_status > 2 OR d.old_status > 2) AND d.global_id BETWEEN @after AND @before \
      AND +h.host_id IN (SELECT unhex(value, '-') FROM json_each(@nodes)) \
-     AND (@context IS NULL OR h.chart_context = @context) AND (@alert IS NULL OR h.name = @alert) \
      ORDER BY d.global_id DESC"
 ));
 
@@ -59,7 +59,11 @@ static DEFINITION: Statement = Statement::new(concat!(
 /// What `/api/v3/alert_transitions` is asked.
 pub(crate) struct Question<'a> {
     /// `None` finds nothing.
-    pub(crate) which: Option<Which<'a>>,
+    pub(crate) which: Option<Which>,
+    /// Of all transitions of a time only those with a context that is in both lists, and with one of these names. The others are
+    /// not even counted.
+    pub(crate) contexts: [Pattern; 2],
+    pub(crate) alerts: Pattern,
     pub(crate) filters: Filters<'a>,
     pub(crate) anchor: u64,
     pub(crate) most: u32,
@@ -78,6 +82,8 @@ pub(crate) fn history<'a>(
 ) {
     let Question {
         which,
+        contexts,
+        alerts,
         filters,
         anchor,
         most,
@@ -87,12 +93,25 @@ pub(crate) fn history<'a>(
     } = question;
     let mut history = History::new(filters, script, recipient, anchor, most);
     // without a node there is none, and the time asked for can be long
-    let is_empty = |which: &Which<'_>| matches!(which, Which::Of { nodes, .. } if nodes.is_empty());
+    let is_empty = |which: &Which| matches!(which, Which::Of { nodes, .. } if nodes.is_empty());
     if let Some(which) = which.as_ref().filter(|which| !is_empty(which)) {
-        every_transition(which, |transition| history.add(transition));
+        let is_wanted = |transition: &Transition<'_>| {
+            let has_context = |contexts: &Pattern| contexts.accepts(&transition.context);
+            matches!(which, Which::One(_))
+                || contexts.iter().all(has_context) && alerts.accepts(&transition.name)
+        };
+        every_transition(which, |transition| {
+            if is_wanted(transition) {
+                history.add(transition);
+            }
+        });
         history.end_of_health_d();
         if let Some(others) = others::get() {
-            others.transitions(which, &mut |transition| history.add(&transition));
+            others.transitions(which, &mut |transition| {
+                if is_wanted(&transition) {
+                    history.add(&transition);
+                }
+            });
         }
     }
     let definitions = if form.has_definitions {
@@ -103,7 +122,7 @@ pub(crate) fn history<'a>(
     history.write(&definitions, node_of, form, place, sink);
 }
 
-fn every_transition(which: &Which<'_>, mut visit: impl FnMut(&Transition<'_>)) {
+fn every_transition(which: &Which, mut visit: impl FnMut(&Transition<'_>)) {
     let (mut nodes, mut definitions, mut transitions) = (0, 0, 0);
     let visit = |row: &Row<'_>| {
         let Some(node) = row.uuid(0) else {
@@ -125,19 +144,16 @@ fn every_transition(which: &Which<'_>, mut visit: impl FnMut(&Transition<'_>)) {
             nodes,
             after,
             before,
-            context,
-            alert,
         } => {
             // as in C, also for a time that is far away
             let id = |seconds: &i64| Value::number(seconds.wrapping_mul(1_000_000));
-            let (context, alert) = (Value::text(context), Value::text(alert));
             let nodes: Vec<_> = nodes
                 .iter()
                 .map(|node| format!("\"{}\"", uuid(*node)))
                 .collect();
             let nodes = format!("[{}]", nodes.join(","));
             let nodes = Value::text(nodes.as_bytes());
-            OF_A_TIME.run(&[id(after), id(before), nodes, context, alert], visit)
+            OF_A_TIME.run(&[id(after), id(before), nodes], visit)
         }
         Which::One(id) => ONE.run(&[Value::uuid(id)], visit),
     };

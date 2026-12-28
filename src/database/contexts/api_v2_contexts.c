@@ -288,7 +288,7 @@ static void rrdcontext_to_json_v2_full_text_search(struct rrdcontext_to_json_v2_
     dfe_done(ri);
 }
 
-static ssize_t rrdcontext_to_json_v2_add_context(void *data, RRDCONTEXT_ACQUIRED *rca, bool queryable_context __maybe_unused) {
+static ssize_t rrdcontext_to_json_v2_add_context(void *data, RRDCONTEXT_ACQUIRED *rca, bool queryable_context) {
     struct rrdcontext_to_json_v2_data *ctl = data;
 
     RRDCONTEXT *rc = rrdcontext_acquired_value(rca);
@@ -306,7 +306,7 @@ static ssize_t rrdcontext_to_json_v2_add_context(void *data, RRDCONTEXT_ACQUIRED
     }
 
     if(ctl->mode & CONTEXTS_V2_ALERTS) {
-        if(!rrdcontext_matches_alert(ctl, rc))
+        if(!queryable_context || !rrdcontext_matches_alert(ctl, rc))
             return 0; // continue to next context
     }
 
@@ -636,9 +636,8 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
 
     if(do_contexts) {
         ssize_t added = query_scope_foreach_context(
-                host, ctl->request->scope_contexts,
-                ctl->contexts.scope_pattern, ctl->contexts.pattern,
-                rrdcontext_to_json_v2_add_context, queryable_host, ctl, NULL);
+                host, ctl->contexts.scope, ctl->contexts.scope_pattern,
+                ctl->contexts.pattern, rrdcontext_to_json_v2_add_context, queryable_host, ctl, NULL);
 
         if(unlikely(added < 0))
             return -1; // stop the query
@@ -1298,6 +1297,7 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
             .nodes.scope_pattern = string_to_simple_pattern(req->scope_nodes),
             .nodes.pattern = string_to_simple_pattern(req->nodes),
             .contexts.pattern = string_to_simple_pattern(req->contexts),
+            .contexts.scope = req->scope_contexts,
             .contexts.scope_pattern = string_to_simple_pattern(req->scope_contexts),
             .q.pattern = string_to_simple_pattern_nocase_substring(req->q),
             .window = {

@@ -3120,7 +3120,7 @@ paths:
         - name: status
           in: query
           description: |
-            Filter alerts by their current status. Values are lowercase and case-sensitive; several can be given, separated by comma, pipe or space.
+            Filter alerts by their current status. Upper and lower case are the same. You can give more than one status. Put a comma, a pipe or a space between them.
 
             **Alert Statuses:**
             - `critical` - Alert is in critical state
@@ -3130,7 +3130,7 @@ paths:
             - `undefined` - Alert could not be evaluated (e.g., division by zero, missing data)
             - `uninitialized` - Alert has not been evaluated yet
 
-            Unknown values (including uppercase ones such as `CRITICAL`) are ignored. When no value is recognised, or the parameter is omitted, alerts in all states are returned.
+            Unknown values are ignored. When no value is recognised, or the parameter is omitted, alerts in all states are returned.
 
             **Use Cases:**
             - `status=critical` - Only critical alerts
@@ -3375,7 +3375,7 @@ paths:
         - name: scope_contexts
           in: query
           description: |
-            Select the nodes that have contexts matching this pattern. It does not filter individual transitions: a selected node contributes transitions of all its contexts. Use `f_context` to filter transitions by context pattern, or `contexts` for one exact context.
+            Return only transitions of alerts whose context matches this pattern.
 
             Contexts group similar metrics across instances (e.g., `system.cpu` groups CPU metrics from all nodes, `disk.io` groups disk I/O from all disks).
 
@@ -3393,33 +3393,29 @@ paths:
             - `nginx.*` - All Nginx metrics
 
             **Examples:**
-            - `scope_contexts=system.cpu` - Nodes that have the `system.cpu` context
-            - `scope_contexts=disk.*,net.*` - Nodes with disk or network contexts
+            - `scope_contexts=system.cpu` - Transitions of alerts with the `system.cpu` context
+            - `scope_contexts=disk.*,net.*` - Transitions of disk and network alerts
 
-            When not specified, all nodes are included.
+            When not specified, transitions from all contexts are included.
           required: false
           schema:
             type: string
           examples:
             disk_alerts:
               value: "disk.*"
-              summary: Nodes with disk contexts
+              summary: Transitions of disk alerts
             critical_systems:
               value: "system.*,disk.*,net.*"
-              summary: Nodes with system, disk or network contexts
+              summary: Transitions of system, disk and network alerts
         - name: contexts
           in: query
           description: |
-            Filter transitions to one context, by its exact name (alias `context`).
-
-            Unlike `scope_contexts` which supports patterns, this value is compared as a whole with the context name: lists and patterns do not work here.
+            Return only transitions of alerts whose context matches this pattern (alias `context`). The syntax is the same as for `scope_contexts`. If you give both parameters, a context must match both.
 
             **Examples:**
-            - `contexts=system.cpu` - Single specific context
-
-            **Difference from scope_contexts:**
-            - `scope_contexts`: Pattern matching for flexible filtering
-            - `contexts`: Exact names for precise filtering
+            - `contexts=system.cpu` - One context
+            - `contexts=system.*,disk.*` - All system and disk contexts
+            - `contexts=!system.io,system.*` - All system contexts except `system.io`
 
             When not specified, transitions from all contexts matching scope_contexts are included.
           required: false
@@ -3429,16 +3425,13 @@ paths:
         - name: alert
           in: query
           description: |
-            Filter transitions to a specific alert by its exact name.
-
-            Alert names are unique identifiers for specific alert configurations.
-
-            **Format:** Exact alert name (case-sensitive)
+            Return only transitions of alerts whose name matches this pattern. The syntax is the same as for the `alert` parameter of `/api/v3/alerts`. Upper and lower case are different.
 
             **Examples:**
-            - `alert=disk_space_usage` - Transitions for disk space alert
-            - `alert=cpu_usage` - Transitions for CPU usage alert
-            - `alert=ram_in_use` - Transitions for RAM usage alert
+            - `alert=disk_space_usage` - Transitions of one alert
+            - `alert=disk_*` - Transitions of all alerts with a name that starts with `disk_`
+            - `alert=cpu_usage,ram_in_use` - Transitions of two alerts
+            - `alert=!ram_in_use,*` - Transitions of all alerts except one
 
             **Use Cases:**
             - Analyze history of a specific alert
@@ -3460,7 +3453,7 @@ paths:
 
             Each transition has a unique ID (UUID). This parameter is rarely used but can retrieve exact transition records.
 
-            **Format:** UUID string. The lookup ignores the time window, node selection (`scope_nodes`, `nodes`) and the context and alert filters; facet filters (`f_*`) still apply. A malformed or unknown ID returns no transitions.
+            **Format:** UUID string. The lookup ignores the time window, node selection (`scope_nodes`, `nodes`) and the context and alert filters (`scope_contexts`, `contexts`, `alert`); facet filters (`f_*`) still apply. A malformed or unknown ID returns no transitions.
 
             **Use Case:** Retrieve exact transition details when you have the transition ID from another query or notification.
 
@@ -3727,8 +3720,8 @@ paths:
             - `f_alert=cpu_usage,ram_in_use` - Multiple alerts
 
             **Difference from `alert` parameter:**
-            - `alert`: Single alert name
-            - `f_alert`: Multiple alert names, facet filter
+            - `alert` makes a difference between upper and lower case; `f_alert` does not
+            - `f_alert` is a facet filter: in the response, the list of values of this facet also has the alerts that the filter excludes
 
             When not specified, all alerts are included.
           required: false
@@ -3774,9 +3767,8 @@ paths:
             - `f_context=disk.space,disk.inodes` - Disk space and inodes
 
             **Difference from `contexts` parameter:**
-            - Both accept exact context names
-            - `f_context` is a facet filter (can be combined with other f_* filters)
-            - `contexts` is a direct filter parameter
+            - `contexts` makes a difference between upper and lower case; `f_context` does not
+            - `f_context` is a facet filter: in the response, the list of values of this facet also has the contexts that the filter excludes
 
             When not specified, all contexts are included.
           required: false
@@ -7655,7 +7647,7 @@ paths:
                 - uninitialized
           style: form
           explode: false
-          description: Filter alerts by status. Lowercase only (`critical`, `warning`, `raised` or its alias `active`, `clear`, `undefined`, `uninitialized`); unknown values are ignored, and with none recognised all statuses are returned. See `/api/v3/alerts`.
+          description: Filter alerts by status (`critical`, `warning`, `raised` or its alias `active`, `clear`, `undefined`, `uninitialized`; upper and lower case are the same); unknown values are ignored, and with none recognised all statuses are returned. See `/api/v3/alerts`.
         - name: alert
           in: query
           schema:
@@ -7711,16 +7703,12 @@ paths:
         - $ref: '#/components/parameters/scopeNodes'
         - $ref: '#/components/parameters/filterNodes'
         - $ref: '#/components/parameters/scopeContexts'
-        - name: contexts
-          in: query
-          schema:
-            type: string
-          description: One exact context name (alias `context`); lists and patterns do not work here.
+        - $ref: '#/components/parameters/filterContexts'
         - name: alert
           in: query
           schema:
             type: string
-          description: Filter by exact alert name (no patterns)
+          description: Filter by alert name pattern (simple pattern; separate several with comma or pipe)
         - name: transition
           in: query
           schema:

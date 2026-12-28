@@ -24,6 +24,9 @@ CONTEXTS_ALERT_STATUS contexts_alert_status_str_to_id(char *o) {
     while(o && *o && (tok = strsep_skip_consecutive_separators(&o, ", |"))) {
         if(!*tok) continue;
 
+        for(char *c = tok; *c; c++)
+            *c = (char)tolower((uint8_t)*c);
+
         uint32_t hash = simple_hash(tok);
         int i;
         for(i = 0; contexts_alert_status[i].name ; i++) {

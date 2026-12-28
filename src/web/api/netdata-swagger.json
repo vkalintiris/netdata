@@ -3904,7 +3904,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "Filter alerts by their current status. Values are lowercase and case-sensitive; several can be given, separated by comma, pipe or space.\n\n**Alert Statuses:**\n- `critical` - Alert is in critical state\n- `warning` - Alert is in warning state\n- `raised` (alias `active`) - Alert is in warning or critical state\n- `clear` - Alert is in normal state\n- `undefined` - Alert could not be evaluated (e.g., division by zero, missing data)\n- `uninitialized` - Alert has not been evaluated yet\n\nUnknown values (including uppercase ones such as `CRITICAL`) are ignored. When no value is recognised, or the parameter is omitted, alerts in all states are returned.\n\n**Use Cases:**\n- `status=critical` - Only critical alerts\n- `status=raised` - All alerts that need attention (warning or critical)\n- `status=clear` - Alerts that are currently in normal state\n",
+            "description": "Filter alerts by their current status. Upper and lower case are the same. You can give more than one status. Put a comma, a pipe or a space between them.\n\n**Alert Statuses:**\n- `critical` - Alert is in critical state\n- `warning` - Alert is in warning state\n- `raised` (alias `active`) - Alert is in warning or critical state\n- `clear` - Alert is in normal state\n- `undefined` - Alert could not be evaluated (e.g., division by zero, missing data)\n- `uninitialized` - Alert has not been evaluated yet\n\nUnknown values are ignored. When no value is recognised, or the parameter is omitted, alerts in all states are returned.\n\n**Use Cases:**\n- `status=critical` - Only critical alerts\n- `status=raised` - All alerts that need attention (warning or critical)\n- `status=clear` - Alerts that are currently in normal state\n",
             "required": false,
             "schema": {
               "type": "array",
@@ -4059,7 +4059,7 @@
           {
             "name": "scope_contexts",
             "in": "query",
-            "description": "Select the nodes that have contexts matching this pattern. It does not filter individual transitions: a selected node contributes transitions of all its contexts. Use `f_context` to filter transitions by context pattern, or `contexts` for one exact context.\n\nContexts group similar metrics across instances (e.g., `system.cpu` groups CPU metrics from all nodes, `disk.io` groups disk I/O from all disks).\n\n**Pattern Syntax:**\n- `*` matches any number of characters\n- `context1,context2` or `context1|context2` matches any of the contexts (a space is not a separator)\n- `!context3` exclude specific contexts\n- Can combine: `!system.io*,system.*` (first match decides, so put exclusions first)\n\n**Common Context Patterns:**\n- `system.*` - All system-level metrics\n- `disk.*` - All disk-related metrics\n- `net.*` - All network-related metrics\n- `mysql.*` - All MySQL metrics\n- `nginx.*` - All Nginx metrics\n\n**Examples:**\n- `scope_contexts=system.cpu` - Nodes that have the `system.cpu` context\n- `scope_contexts=disk.*,net.*` - Nodes with disk or network contexts\n\nWhen not specified, all nodes are included.\n",
+            "description": "Return only transitions of alerts whose context matches this pattern.\n\nContexts group similar metrics across instances (e.g., `system.cpu` groups CPU metrics from all nodes, `disk.io` groups disk I/O from all disks).\n\n**Pattern Syntax:**\n- `*` matches any number of characters\n- `context1,context2` or `context1|context2` matches any of the contexts (a space is not a separator)\n- `!context3` exclude specific contexts\n- Can combine: `!system.io*,system.*` (first match decides, so put exclusions first)\n\n**Common Context Patterns:**\n- `system.*` - All system-level metrics\n- `disk.*` - All disk-related metrics\n- `net.*` - All network-related metrics\n- `mysql.*` - All MySQL metrics\n- `nginx.*` - All Nginx metrics\n\n**Examples:**\n- `scope_contexts=system.cpu` - Transitions of alerts with the `system.cpu` context\n- `scope_contexts=disk.*,net.*` - Transitions of disk and network alerts\n\nWhen not specified, transitions from all contexts are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -4067,18 +4067,18 @@
             "examples": {
               "disk_alerts": {
                 "value": "disk.*",
-                "summary": "Nodes with disk contexts"
+                "summary": "Transitions of disk alerts"
               },
               "critical_systems": {
                 "value": "system.*,disk.*,net.*",
-                "summary": "Nodes with system, disk or network contexts"
+                "summary": "Transitions of system, disk and network alerts"
               }
             }
           },
           {
             "name": "contexts",
             "in": "query",
-            "description": "Filter transitions to one context, by its exact name (alias `context`).\n\nUnlike `scope_contexts` which supports patterns, this value is compared as a whole with the context name: lists and patterns do not work here.\n\n**Examples:**\n- `contexts=system.cpu` - Single specific context\n\n**Difference from scope_contexts:**\n- `scope_contexts`: Pattern matching for flexible filtering\n- `contexts`: Exact names for precise filtering\n\nWhen not specified, transitions from all contexts matching scope_contexts are included.\n",
+            "description": "Return only transitions of alerts whose context matches this pattern (alias `context`). The syntax is the same as for `scope_contexts`. If you give both parameters, a context must match both.\n\n**Examples:**\n- `contexts=system.cpu` - One context\n- `contexts=system.*,disk.*` - All system and disk contexts\n- `contexts=!system.io,system.*` - All system contexts except `system.io`\n\nWhen not specified, transitions from all contexts matching scope_contexts are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -4088,7 +4088,7 @@
           {
             "name": "alert",
             "in": "query",
-            "description": "Filter transitions to a specific alert by its exact name.\n\nAlert names are unique identifiers for specific alert configurations.\n\n**Format:** Exact alert name (case-sensitive)\n\n**Examples:**\n- `alert=disk_space_usage` - Transitions for disk space alert\n- `alert=cpu_usage` - Transitions for CPU usage alert\n- `alert=ram_in_use` - Transitions for RAM usage alert\n\n**Use Cases:**\n- Analyze history of a specific alert\n- Tune alert thresholds based on historical behavior\n- Investigate alert flapping (rapid state changes)\n- Track alert effectiveness\n\n**Tip:** To find available alert names, query `/api/v3/alerts` first or use the `/api/v3/alert_config` endpoint.\n\nWhen not specified, transitions for all alerts are included.\n",
+            "description": "Return only transitions of alerts whose name matches this pattern. The syntax is the same as for the `alert` parameter of `/api/v3/alerts`. Upper and lower case are different.\n\n**Examples:**\n- `alert=disk_space_usage` - Transitions of one alert\n- `alert=disk_*` - Transitions of all alerts with a name that starts with `disk_`\n- `alert=cpu_usage,ram_in_use` - Transitions of two alerts\n- `alert=!ram_in_use,*` - Transitions of all alerts except one\n\n**Use Cases:**\n- Analyze history of a specific alert\n- Tune alert thresholds based on historical behavior\n- Investigate alert flapping (rapid state changes)\n- Track alert effectiveness\n\n**Tip:** To find available alert names, query `/api/v3/alerts` first or use the `/api/v3/alert_config` endpoint.\n\nWhen not specified, transitions for all alerts are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -4098,7 +4098,7 @@
           {
             "name": "transition",
             "in": "query",
-            "description": "Filter to a specific transition by its unique identifier.\n\nEach transition has a unique ID (UUID). This parameter is rarely used but can retrieve exact transition records.\n\n**Format:** UUID string. The lookup ignores the time window, node selection (`scope_nodes`, `nodes`) and the context and alert filters; facet filters (`f_*`) still apply. A malformed or unknown ID returns no transitions.\n\n**Use Case:** Retrieve exact transition details when you have the transition ID from another query or notification.\n\nWhen not specified, all transitions matching other filters are included.\n",
+            "description": "Filter to a specific transition by its unique identifier.\n\nEach transition has a unique ID (UUID). This parameter is rarely used but can retrieve exact transition records.\n\n**Format:** UUID string. The lookup ignores the time window, node selection (`scope_nodes`, `nodes`) and the context and alert filters (`scope_contexts`, `contexts`, `alert`); facet filters (`f_*`) still apply. A malformed or unknown ID returns no transitions.\n\n**Use Case:** Retrieve exact transition details when you have the transition ID from another query or notification.\n\nWhen not specified, all transitions matching other filters are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -4205,7 +4205,7 @@
           {
             "name": "f_alert",
             "in": "query",
-            "description": "**Facet Filter:** Filter transitions by exact alert name.\n\nThis is a facet filter alternative to the `alert` parameter.\n\n**Format:** Comma-separated list of exact alert names\n\n**Examples:**\n- `f_alert=disk_space_usage` - Single alert\n- `f_alert=cpu_usage,ram_in_use` - Multiple alerts\n\n**Difference from `alert` parameter:**\n- `alert`: Single alert name\n- `f_alert`: Multiple alert names, facet filter\n\nWhen not specified, all alerts are included.\n",
+            "description": "**Facet Filter:** Filter transitions by exact alert name.\n\nThis is a facet filter alternative to the `alert` parameter.\n\n**Format:** Comma-separated list of exact alert names\n\n**Examples:**\n- `f_alert=disk_space_usage` - Single alert\n- `f_alert=cpu_usage,ram_in_use` - Multiple alerts\n\n**Difference from `alert` parameter:**\n- `alert` makes a difference between upper and lower case; `f_alert` does not\n- `f_alert` is a facet filter: in the response, the list of values of this facet also has the alerts that the filter excludes\n\nWhen not specified, all alerts are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -4225,7 +4225,7 @@
           {
             "name": "f_context",
             "in": "query",
-            "description": "**Facet Filter:** Filter transitions by exact metric context.\n\nThis is a facet filter alternative to the `contexts` parameter.\n\n**Format:** Comma-separated list of exact context names\n\n**Examples:**\n- `f_context=system.cpu` - CPU context only\n- `f_context=disk.space,disk.inodes` - Disk space and inodes\n\n**Difference from `contexts` parameter:**\n- Both accept exact context names\n- `f_context` is a facet filter (can be combined with other f_* filters)\n- `contexts` is a direct filter parameter\n\nWhen not specified, all contexts are included.\n",
+            "description": "**Facet Filter:** Filter transitions by exact metric context.\n\nThis is a facet filter alternative to the `contexts` parameter.\n\n**Format:** Comma-separated list of exact context names\n\n**Examples:**\n- `f_context=system.cpu` - CPU context only\n- `f_context=disk.space,disk.inodes` - Disk space and inodes\n\n**Difference from `contexts` parameter:**\n- `contexts` makes a difference between upper and lower case; `f_context` does not\n- `f_context` is a facet filter: in the response, the list of values of this facet also has the contexts that the filter excludes\n\nWhen not specified, all contexts are included.\n",
             "required": false,
             "schema": {
               "type": "string"
@@ -6495,7 +6495,7 @@
             },
             "style": "form",
             "explode": false,
-            "description": "Filter alerts by status. Lowercase only (`critical`, `warning`, `raised` or its alias `active`, `clear`, `undefined`, `uninitialized`); unknown values are ignored, and with none recognised all statuses are returned. See `/api/v3/alerts`."
+            "description": "Filter alerts by status (`critical`, `warning`, `raised` or its alias `active`, `clear`, `undefined`, `uninitialized`; upper and lower case are the same); unknown values are ignored, and with none recognised all statuses are returned. See `/api/v3/alerts`."
           },
           {
             "name": "alert",
@@ -6569,12 +6569,7 @@
             "$ref": "#/components/parameters/scopeContexts"
           },
           {
-            "name": "contexts",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "One exact context name (alias `context`); lists and patterns do not work here."
+            "$ref": "#/components/parameters/filterContexts"
           },
           {
             "name": "alert",
@@ -6582,7 +6577,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Filter by exact alert name (no patterns)"
+            "description": "Filter by alert name pattern (simple pattern; separate several with comma or pipe)"
           },
           {
             "name": "transition",

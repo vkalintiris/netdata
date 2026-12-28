@@ -36,6 +36,7 @@ static void select_alert(void *data, netdata_health_bytes_t node, netdata_health
     if(context.len) {
         simple_pattern_free(ctl->contexts.scope_pattern);
         simple_pattern_free(ctl->contexts.pattern);
+        ctl->contexts.scope = NULL;
         ctl->contexts.scope_pattern = pattern_of(context);
         ctl->contexts.pattern = NULL;
     }
@@ -46,7 +47,8 @@ bool rrdcontexts_v2_alerts_begin(struct rrdcontext_to_json_v2_data *ctl, bool ha
     const CONTEXTS_ALERT_STATUS status = req->alerts.status;
 
     netdata_health_list_question_t question = {
-        .contexts = health_bytes_of(req->scope_contexts),
+        .scope_contexts = health_bytes_of(req->scope_contexts),
+        .contexts = health_bytes_of(req->contexts),
         .alerts = health_bytes_of(req->alerts.alert),
         .transition = health_bytes_of(req->alerts.transition),
         .statuses = {
