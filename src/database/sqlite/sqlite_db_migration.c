@@ -290,6 +290,63 @@ static int do_migration_v7_v8(sqlite3 *database)
     return add_column_to_matching_tables(database, "health_log_%", "transition_id", stmts, 1, "health_log");
 }
 
+#define SQL_COPY_HEALTH_LOG(table) "INSERT OR IGNORE INTO health_log (host_id, alarm_id, config_hash_id, name, chart, family, exec, recipient, units, chart_context) SELECT ?1, alarm_id, config_hash_id, name, chart, family, exec, recipient, units, chart_context from %s", table
+#define SQL_COPY_HEALTH_LOG_DETAIL(table) "INSERT INTO health_log_detail (unique_id, alarm_id, alarm_event_id, updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, delay, new_value, old_value, last_repeat, transition_id, global_id, host_id) SELECT unique_id, alarm_id, alarm_event_id, updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, delay, new_value, old_value, last_repeat, transition_id, now_usec(1), ?1 from %s", table
+#define SQL_UPDATE_HEALTH_LOG_DETAIL_TRANSITION_ID "update health_log_detail set transition_id = uuid_random() where transition_id is null"
+#define SQL_UPDATE_HEALTH_LOG_DETAIL_HEALTH_LOG_ID "update health_log_detail set health_log_id = (select health_log_id from health_log where host_id = ?1 and alarm_id = health_log_detail.alarm_id) where health_log_id is null and host_id = ?2"
+#define SQL_UPDATE_HEALTH_LOG_LAST_TRANSITION_ID "update health_log set last_transition_id = (select transition_id from health_log_detail where health_log_id = health_log.health_log_id and alarm_id = health_log.alarm_id group by (alarm_id) having max(alarm_event_id)) where host_id = ?1"
+
+// Gives each parameter of the statement the node. The caller goes on after one that `can_fail`, unless SQLite does not take it at all.
+static bool run_for_node(sqlite3 *database, const char *sql, const nd_uuid_t *node, const char *what, bool can_fail)
+{
+    sqlite3_stmt *res = NULL;
+    int rc = sqlite3_prepare_v2(database, sql, -1, &res, 0);
+    if (unlikely(rc != SQLITE_OK)) {
+        error_report("Failed to prepare statement to %s, rc = %d", what, rc);
+        return false;
+    }
+
+    for (int i = 1; i <= sqlite3_bind_parameter_count(res); i++) {
+        rc = sqlite3_bind_blob(res, i, node, sizeof(*node), SQLITE_STATIC);
+        if (unlikely(rc != SQLITE_OK)) {
+            SQLITE_FINALIZE(res);
+            return false;
+        }
+    }
+
+    rc = execute_insert(res);
+    if (unlikely(rc != SQLITE_DONE))
+        error_report("Failed to execute statement to %s, rc = %d", what, rc);
+    SQLITE_FINALIZE(res);
+    return rc == SQLITE_DONE || can_fail;
+}
+
+// Moves the events of a node from its table, health_log_XXXXXXXX_XXXX_XXXX_XXXX_XXXXXXXXXXXX, to those that all nodes share.
+// false: the table must stay.
+static bool move_old_health_log_table(sqlite3 *database, const char *table)
+{
+    if (strnlen(table, 46) != 46)
+        return false;
+
+    CLEAN_CHAR_P *guid = strdupz(table + 11);
+    nd_uuid_t node;
+    if (uuid_parse_fix(guid, node))
+        return false;
+
+    char copy_alerts[2048], copy_events[2048];
+    snprintfz(copy_alerts, sizeof(copy_alerts) - 1, SQL_COPY_HEALTH_LOG(table));
+    snprintfz(copy_events, sizeof(copy_events) - 1, SQL_COPY_HEALTH_LOG_DETAIL(table));
+
+    return run_for_node(database, copy_alerts, &node, "copy health log", true) &&
+           run_for_node(database, copy_events, &node, "copy health log detail", false) &&
+           run_for_node(database, SQL_UPDATE_HEALTH_LOG_DETAIL_TRANSITION_ID, &node,
+                        "update health log detail with transition ids", false) &&
+           run_for_node(database, SQL_UPDATE_HEALTH_LOG_DETAIL_HEALTH_LOG_ID, &node,
+                        "update health log detail with health log ids", true) &&
+           run_for_node(database, SQL_UPDATE_HEALTH_LOG_LAST_TRANSITION_ID, &node,
+                        "update health log with last transition id", true);
+}
+
 static int do_migration_v8_v9(sqlite3 *database)
 {
     char sql[2048];
@@ -341,11 +398,9 @@ static int do_migration_v8_v9(sqlite3 *database)
         const char *name = (const char *) sqlite3_column_text(res, 0);
         if (unlikely(!name))
             continue;
-        char *table = strdupz(name);
-        if (health_migrate_old_health_log_table(table)) {
+        CLEAN_CHAR_P *table = strdupz(name);
+        if (move_old_health_log_table(database, table))
             dictionary_set(dict_tables, table, NULL, 0);
-        }
-        freez(table);
     }
 
     SQLITE_FINALIZE(res);

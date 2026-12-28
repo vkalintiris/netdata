@@ -11,7 +11,6 @@
 #include "netdata-health-engine.h"
 #include "database/sqlite/sqlite_aclk.h"
 #include "database/sqlite/sqlite_functions.h"
-#include "database/sqlite/sqlite_health.h"
 #include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
 #include "web/api/promql/operations.h"

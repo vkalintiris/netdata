@@ -112,7 +112,6 @@ static inline uint32_t get_uint32_id() {
 #include "streaming/stream-path.h"
 #include "streaming/stream.h"
 //#include "aclk/aclk_rrdhost_state.h"
-#include "sqlite/sqlite_health.h"
 #include "contexts/rrdcontext.h"
 #include "nrpc/nrpc.h"
 #ifdef ENABLE_DBENGINE
@@ -123,7 +122,6 @@ static inline uint32_t get_uint32_id() {
 #include "sqlite/sqlite_metadata.h"
 #include "sqlite/sqlite_aclk.h"
 #include "sqlite/sqlite_aclk_node.h"
-#include "sqlite/sqlite_health.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 

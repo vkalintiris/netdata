@@ -445,8 +445,6 @@ set(RRD_PLUGIN_FILES
         src/database/sqlite/sqlite_db_migration.h
         src/database/sqlite/sqlite_aclk.c
         src/database/sqlite/sqlite_aclk.h
-        src/database/sqlite/sqlite_health.c
-        src/database/sqlite/sqlite_health.h
         src/database/sqlite/sqlite_aclk_node.c
         src/database/sqlite/sqlite_aclk_node.h
         src/web/api/queries/KolmogorovSmirnovDist.c

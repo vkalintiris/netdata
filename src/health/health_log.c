@@ -6,7 +6,6 @@
 #include "health_internals.h"
 #include "health-trace.h"
 #include "database/sqlite/sqlite_functions.h"
-#include "database/sqlite/sqlite_health.h"
 #include "database/sqlite/sqlite_metadata.h"
 
 extern __thread bool is_health_thread;
