@@ -13,7 +13,8 @@
 //   netdata -c <netdata.conf> -W health-trace=DIR
 // reads DIR/scenario.jsonl and DIR/health.d, and writes DIR/trace.jsonl. See tests/health-engine/README.md.
 
-#ifdef NETDATA_TEST_CLOCK
+// It looks into the engine with test functions of Rust, which only some of the builds with a test clock have.
+#if defined(NETDATA_TEST_CLOCK) && defined(NETDATA_RUST_AGENT_TESTS)
 #define NETDATA_HEALTH_TRACE 1
 
 extern bool health_trace_enabled;

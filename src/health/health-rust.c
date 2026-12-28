@@ -427,7 +427,7 @@ void nd_health_query(uint32_t alert __maybe_unused, const netdata_health_lookup_
     // the result of the previous query is not used any more
     onewayalloc_reset(scratch);
 
-    int code = query_lookup(lookup, chart, scratch, answer);
+    int code __maybe_unused = query_lookup(lookup, chart, scratch, answer);
     HEALTH_TRACE(lookup(alert, code, answer));
 
     worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);
