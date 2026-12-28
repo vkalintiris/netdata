@@ -785,7 +785,8 @@ def with_metasync(draw, steps, is_later):
 
 def share_definitions(*roots):
     """A known difference: the engine in C loses a definition that the database refuses, and one that waits when the Agent ends. This one has stored it
-    with an event, or tries again. What both have is the same. The next start reads the same log if both have all."""
+    with an event, or tries again. What both have is the same. The next start reads the same log if both have all. One that neither has, as the database
+    refused it to the end, this engine stores again before it reads the log, and the one in C after it: both get a row in its place."""
     databases = [sqlite3.connect(root / "state.db") for root in roots]
     columns = ", ".join(name for _, name, *_ in databases[0].execute("PRAGMA table_info(alert_hash)") if name != "date_updated")
     found = [{row[0]: tuple(value.replace(str(root), "ROOT") if isinstance(value, str) else value for value in row) for row in db.execute(f"SELECT {columns} FROM alert_hash")}
@@ -795,6 +796,7 @@ def share_definitions(*roots):
     for db, root, has, other in zip(databases, roots, found, reversed(found)):
         rows = [[value.replace("ROOT", str(root)) if isinstance(value, str) else value for value in row] for hash, row in other.items() if hash not in has]
         db.executemany(f"INSERT INTO alert_hash (date_updated, {columns}) VALUES (0, {', '.join('?' * (columns.count(',') + 1))})", rows)
+        db.execute("INSERT INTO alert_hash (hash_id, alarm, date_updated) SELECT DISTINCT config_hash_id, name, 0 FROM health_log WHERE config_hash_id NOT IN (SELECT hash_id FROM alert_hash)")
         db.commit()
         db.close()
 
