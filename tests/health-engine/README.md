@@ -45,8 +45,8 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   Tests with the mark `rules` need `alerts.d`: leave them out (`-m 'not rules'`) for an Agent without PromQL.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
-  alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives
-  random rules and data to the engine of these rules alone, which has to decide the same.
+  alert. With `--alert-replay src/crates/target/debug/alert-replay` it also gives random rules and data to the engine of these
+  rules alone, which has to decide the same. `cargo build -p netdata-alert-rules --features fixtures` in `src/crates` makes it.
 - `test_alert_rules_api.py`, `test_alert_rules_config.py` and `test_alert_rules_cloud.py` do the same for the API, the
   configuration page of the dashboard and Netdata Cloud, of which `cloud.py` is a model.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
