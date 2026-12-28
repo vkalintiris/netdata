@@ -3,7 +3,7 @@
 #ifndef NETDATA_HEALTH_RUST_H
 #define NETDATA_HEALTH_RUST_H
 
-#include "database/rrd.h"
+#include "health.h"
 #include "netdata-health-engine.h"
 
 // The alert engine is in Rust (src/crates/netdata-health). It decides which alerts exist, their values and
@@ -23,11 +23,6 @@ void health_rust_end_left(RRDHOST *host);
 void health_rust_chart_goes(RRDSET *st);
 // The host is not collected any more: it gets its alerts again when it is back.
 void health_rust_disconnected(RRDHOST *host);
-
-// Health looks at a chart again in its next round over the hosts: it is new, or something of it changed that rules look at. After
-// a change of its labels or its name, its alerts are made anew.
-void health_chart_changed(RRDSET *st);
-void health_chart_relabeled(RRDSET *st);
 
 // Whether a host may have alerts. It may not when nobody wants them, without a database, and while it is away.
 static inline bool health_is_on(RRDHOST *host) {

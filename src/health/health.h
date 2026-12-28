@@ -22,4 +22,9 @@ void health_load_config_defaults(void);
 // Nothing is silenced before the file is loaded, which health_plugin_init() does.
 void health_set_silencers_file(void);
 
+// Health looks at a chart again in its next round over the hosts: it is new, or something of it changed that rules look at. After
+// a change of its labels or its name, its alerts are made anew.
+void health_chart_changed(RRDSET *st);
+void health_chart_relabeled(RRDSET *st);
+
 #endif //NETDATA_HEALTH_H

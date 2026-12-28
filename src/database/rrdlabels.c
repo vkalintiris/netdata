@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrd.h"
-#include "health/health-rust.h"
+#include "health/health.h"
 
 // Key OF HS ARRRAY
 

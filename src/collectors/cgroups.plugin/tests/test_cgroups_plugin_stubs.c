@@ -25,7 +25,11 @@ void pulse_aral_unregister_statistics(struct aral_statistics *stats) {
 }
 
 // Reached only from rrdset_update_rrdlabels(), which the parser test never
-// calls. Provide a no-op so the dead path links.
+// calls. Provide no-ops so the dead path links.
 void rrdset_metadata_updated(void *st) {
+    (void)st;
+}
+
+void health_chart_relabeled(void *st) {
     (void)st;
 }
