@@ -19,6 +19,7 @@ use netdata_health_engine::log::Entry;
 use netdata_health_engine::message::Command;
 use netdata_health_engine::pattern::Label;
 
+use crate::answers::charts::List;
 use crate::entry::{Host, clock, lock};
 use crate::interface as c;
 use crate::messages::value_text;
@@ -36,6 +37,8 @@ const FIRST_ID: u32 = 1_000_000_000;
 
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
+/// Whoever has this may also hold the lock of the configuration, that of an engine or that of the rules of `alerts.d`, but takes none
+/// of these. It may take those of the log, of the shown alerts and of `FILE`, which comes last.
 static SEEN: Mutex<Seen> = Mutex::new(Seen {
     directory: Vec::new(),
     file: Vec::new(),
@@ -414,16 +417,30 @@ pub(crate) fn settings(is_restart: bool) {
     }
 }
 
-/// Without the space between the parts.
+/// Without the space between the parts, and with the escapes of json-c, which wrote it for the C engine.
 fn in_one_line(json: &[u8]) -> Vec<u8> {
-    let (mut is_in_text, mut is_escaped) = (false, false);
-    let is_part = |byte: &u8| {
-        let is_quote = *byte == b'"' && !is_escaped;
-        is_escaped = *byte == b'\\' && !is_escaped;
-        is_in_text ^= is_quote;
-        is_in_text || !byte.is_ascii_whitespace()
-    };
-    json.iter().copied().filter(is_part).collect()
+    let (mut is_in_text, mut is_escaped, mut digits) = (false, false, 0_u8);
+    let mut line = Vec::with_capacity(json.len());
+    for &byte in json {
+        if !is_in_text && byte.is_ascii_whitespace() {
+            continue;
+        }
+        if is_in_text && byte == b'/' {
+            line.push(b'\\');
+        }
+        line.push(if digits > 0 {
+            byte.to_ascii_lowercase()
+        } else {
+            byte
+        });
+        digits = match (is_escaped, byte) {
+            (true, b'u') => 4,
+            _ => digits.saturating_sub(1),
+        };
+        is_in_text ^= byte == b'"' && !is_escaped;
+        is_escaped = byte == b'\\' && !is_escaped;
+    }
+    line
 }
 
 /// The rules in use.
@@ -541,8 +558,8 @@ impl Node {
         unsafe { Agent::new(self.host, &(*self.engine).host) }
     }
 
-    /// `None` if it is freed.
-    fn of(&self) -> Option<&Host> {
+    /// `None` if it is freed. Safety: the same, unless `node_gone` said so.
+    unsafe fn of(&self) -> Option<&Host> {
         // SAFETY: the engine lives as long as the host.
         (!self.host.is_null()).then(|| unsafe { &(*self.engine).host })
     }
@@ -634,17 +651,11 @@ pub(crate) fn data() {
 impl Seen {
     /// The numbers of the charts of a context, in the order in which an expression sees them: that of joining it.
     fn charts_in(&self, agent: &Agent<'_>, context: &[u8]) -> Vec<u8> {
-        let mut found = Vec::new();
-        agent.charts_of(context, &mut |chart| found.push(chart));
-        // The chart with the name of the context as its id comes first, also if it is in another one.
-        if let Some(&first) = found.first()
-            && *agent.chart(first).id == *context
-            && (*agent.chart(first).context != *context || found[1..].contains(&first))
-        {
-            found.remove(0);
-        }
-        let numbers = found.into_iter().map(|chart| self.chart(chart).to_string());
-        numbers.collect::<Vec<_>>().join(",").into()
+        let mut numbers: Vec<String> = Vec::new();
+        agent.charts_in(context, &mut |chart| {
+            numbers.push(self.chart(chart).to_string());
+        });
+        numbers.join(",").into()
     }
 }
 
@@ -853,9 +864,10 @@ pub(crate) fn states() {
         let mut names = Vec::new();
         if let Some(shown) = shown {
             names.extend(b"linked:");
-            for alert in shown.alerts() {
+            for alert in List::of_chart(&shown).alerts() {
                 names.push(b' ');
-                names.extend(&alert.config.rule.definition.rule.name);
+                // SAFETY: the list has the texts.
+                names.extend(unsafe { alert.name.get() });
             }
         }
         if names != chart.alerts
@@ -870,7 +882,8 @@ pub(crate) fn states() {
 }
 
 fn write_states_of(node: &mut Node, number: usize, shift: i64) {
-    let Some(of) = node.of() else {
+    // SAFETY: the player says when a node is gone.
+    let Some(of) = (unsafe { node.of() }) else {
         return;
     };
     let mut now = BTreeMap::new();
@@ -984,7 +997,9 @@ pub(crate) fn log() {
     record.integer("now", clock());
     record.end();
 
-    for of in lock(&SEEN).nodes.iter().filter_map(Node::of) {
+    // SAFETY: the player says when a node is gone.
+    let of = |node| unsafe { Node::of(node) };
+    for of in lock(&SEEN).nodes.iter().filter_map(of) {
         for entry in of.log.entries() {
             if let Some(mut record) = Record::new("in_memory") {
                 let (event, state) = (&entry.event, entry.now());
@@ -1005,6 +1020,13 @@ pub(crate) fn log() {
     if let Some(record) = Record::new("log_ends") {
         record.end();
     }
+}
+
+/// The Agent ends, and frees its nodes and charts without a word.
+pub(crate) fn forget_all() {
+    let mut seen = lock(&SEEN);
+    seen.nodes.clear();
+    seen.charts.clear();
 }
 
 /// What the run leaves for the next start: the log as it is in the database.
@@ -1067,6 +1089,12 @@ pub fn without_directory(text: &[u8]) -> &[u8] {
         .unwrap_or(text)
 }
 
+/// In seconds.
+#[must_use]
+pub fn now() -> i64 {
+    clock()
+}
+
 /// How the trace names the node with this GUID. `None` for the Agent itself, whose GUID is another one in each run.
 #[must_use]
 pub fn name_of_node(guid: &[u8]) -> Option<Vec<u8>> {
@@ -1086,7 +1114,8 @@ thread_local! {
 /// Begins a record of the player.
 pub(crate) fn begin_played(kind: &CStr) {
     let record = Record::new(&kind.to_string_lossy());
-    PLAYED.with(|played| *played.borrow_mut() = record);
+    let unfinished = PLAYED.with(|played| played.replace(record));
+    assert!(unfinished.is_none(), "a record begins inside another one");
 }
 
 pub(crate) fn with_played(write: impl FnOnce(&mut Record)) {

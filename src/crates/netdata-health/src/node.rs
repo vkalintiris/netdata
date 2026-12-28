@@ -303,6 +303,20 @@ unsafe extern "C" fn visit_chart(context: *mut c_void, chart: *mut c::RRDSET) {
     visit(chart_id(chart));
 }
 
+#[cfg(feature = "agent-tests")]
+impl Agent<'_> {
+    /// Only the charts of a context, in the order in which `charts_of` gives them.
+    pub(crate) fn charts_in(&self, context: &[u8], mut visit: &mut dyn FnMut(ChartId)) {
+        let name = terminated(context);
+        let context = (&raw mut visit).cast();
+        // SAFETY: the host and the name are valid, and the visitor gets what it expects.
+        unsafe {
+            let name = name.as_ptr().cast();
+            c::nd_health_play_charts_in(self.node.host(), name, visit_chart, context);
+        }
+    }
+}
+
 /// A value that C writes only when it returns `true`.
 fn written(read: impl FnOnce(*mut f64) -> bool) -> Option<f64> {
     let mut value = 0.0;

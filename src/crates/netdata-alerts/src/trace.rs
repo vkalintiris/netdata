@@ -2,8 +2,7 @@
 //! What the trace of a test has of these alerts, see `netdata_health::trace`.
 
 use netdata_alert_rules::settings::Level;
-use netdata_health::clocks;
-use netdata_health::trace::{Record, name_of_node, number_of_rule_alert, without_directory};
+use netdata_health::trace::{Record, name_of_node, now, number_of_rule_alert, without_directory};
 
 use crate::definition::text_of;
 use crate::transition::Transition;
@@ -19,7 +18,7 @@ pub(crate) fn problem(text: &str) {
 /// The shell command that runs the notification script.
 pub(crate) fn message(command: &[u8]) {
     if let Some(mut record) = Record::new("alert_rule_message") {
-        record.integer("now", (clocks().0 / 1_000_000) as i64);
+        record.integer("now", now());
         record.text("command", command);
         record.end();
     }

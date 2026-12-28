@@ -410,6 +410,10 @@ static int visit_chart(RRDSET *st, void *data) {
     return 1;
 }
 
+static void visit_charts_in(RRDHOST *host, const char *context_name, netdata_health_chart_visitor_t visit, void *context) {
+    rrdcontext_foreach_instance_with_rrdset_in_context(host, context_name, visit_chart, &(struct chart_visit){ visit, context });
+}
+
 void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_visitor_t visit, void *context) {
     RRDSET_ACQUIRED *rsa = rrdset_find_and_acquire(host, name, false);
     if(rsa) {
@@ -417,7 +421,7 @@ void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_v
         rrdset_acquired_release(rsa);
     }
 
-    rrdcontext_foreach_instance_with_rrdset_in_context(host, name, visit_chart, &(struct chart_visit){ visit, context });
+    visit_charts_in(host, name, visit, context);
 }
 
 void nd_health_query(const netdata_health_lookup_t *lookup, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
@@ -467,6 +471,10 @@ void nd_health_sender(RRDHOST *host, netdata_health_sender_visitor_t visit, void
 // the scenario of a test
 
 #ifdef NETDATA_RUST_AGENT_TESTS
+void nd_health_play_charts_in(RRDHOST *host, const char *name, netdata_health_chart_visitor_t visit, void *context) {
+    visit_charts_in(host, name, visit, context);
+}
+
 #ifndef NETDATA_HEALTH_TRACE
 void nd_health_play_pause(void) { }
 

@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the alert engine in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-health-engine.h` from
 //! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c`, `health-rust.c`,
-//! `health-configuration.c`, `health_log.c` and `health-cloud.c`.
+//! `health-configuration.c`, `health_log.c` and `health-cloud.c`, and for tests `health-trace.c` and `health-unittest.c`.
 //!
 //! The rules for both sides:
 //! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
 //!   way round.
 //! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
 //! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` takes,
-//!   but that of the charts. The lock of the configuration is held while C visits what is in it, and not during another call.
-//!   One thread at a time saves events and definitions: it holds a lock during `nd_health_sql` and `nd_health_is_in_cloud`.
-//!   Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock during most functions that are
-//!   about Cloud or the database, and the second one also during `nd_health_pin`. So nobody waits for that lock with one that
-//!   `nd_health_pin` takes.
+//!   but that of the charts. One thread at a time saves events and definitions: it holds a lock during `nd_health_sql` and
+//!   `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
+//!   during most functions that are about Cloud or the database, and the second one also during `nd_health_pin`. So nobody
+//!   waits for that lock with one that `nd_health_pin` takes.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
 //!   any lock: these functions call nobody and wait for nobody.
 //! - Rust has the log, and the scripts of the messages.
@@ -926,6 +925,15 @@ unsafe extern "C" {
     /// Reads a number of a dimension, by its place in what `netdata_health_trace_chart` got. An id can also be the name of another one.
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_play_dimension(chart: usize, dimension: usize, reading: Reading) -> f64;
+
+    /// Visits the charts of the context with this name, which ends with a NUL, and leaves out one that only has it as its id.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_play_charts_in(
+        host: *mut RRDHOST,
+        name: *const c_char,
+        visit: ChartVisitor,
+        context: *mut c_void,
+    );
 
     /// Makes a chart of the Agent for a test. The id has one dot.
     #[cfg(feature = "agent-tests")]
@@ -2232,7 +2240,8 @@ pub extern "C" fn netdata_health_trace_rules() {
 /// Writes a node, which is new, is back, or has other labels. The Agent itself has the number 0, the others count from there.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file. The host is valid until `netdata_health_trace_node_gone`.
+/// The arguments must follow the rules of this file. The host is valid until `netdata_health_trace_node_gone` or
+/// `netdata_health_trace_saved`.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_trace_node(
@@ -2262,7 +2271,8 @@ pub struct Dimension {
 /// Writes a chart of a node, which is new or has changed. The numbers count from 0, over all nodes.
 ///
 /// # Safety
-/// The arguments must follow the rules of this file. The chart is valid until `netdata_health_trace_chart_gone`.
+/// The arguments must follow the rules of this file. The chart is valid until `netdata_health_trace_chart_gone` or
+/// `netdata_health_trace_saved`.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_trace_chart(
@@ -2310,9 +2320,10 @@ pub extern "C" fn netdata_health_trace_log() {
     trace::log();
 }
 
-/// Writes the log as it is in the database.
+/// Writes the log as it is in the database, at the end of the Agent: after this, nodes and charts may be freed.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_trace_saved() {
     trace::saved();
+    trace::forget_all();
 }

@@ -115,9 +115,9 @@ unsafe fn counts(chart: *mut c::RRDSET) -> ChartCounts {
 }
 
 impl Test {
-    /// As the health thread does it with a new chart.
-    fn attach(self, chart: *mut c::RRDSET) {
-        // SAFETY: the host and the chart are valid.
+    /// As the health thread does it with a new chart. Safety: the chart is valid.
+    unsafe fn attach(self, chart: *mut c::RRDSET) {
+        // SAFETY: the caller promises it, and the host is that of the Agent.
         unsafe { self.of.attach(self.host, chart, b"") };
     }
 
@@ -148,7 +148,8 @@ impl Test {
             }
         };
         *lock(&sql::BEFORE_EACH) = Some(Arc::new(look));
-        self.attach(chart);
+        // SAFETY: the chart is valid.
+        unsafe { self.attach(chart) };
         *lock(&sql::BEFORE_EACH) = None;
 
         // SAFETY: the chart is valid until it is deleted, and nobody uses it after that.
@@ -175,14 +176,16 @@ impl Test {
         let chart = chart(CHART);
         // an edit of a rule can come while the node goes offline
         self.of.life.switch(false);
-        self.attach(chart);
         // SAFETY: the chart is valid.
-        let has_none_while_off = unsafe { counts(chart) }.other == 0;
+        let has_none_while_off = unsafe {
+            self.attach(chart);
+            counts(chart).other == 0
+        };
 
         self.of.life.switch(true);
-        self.attach(chart);
         // SAFETY: the chart is valid until it is deleted, and its memory stays until the next collection.
         let (has_alert, after) = unsafe {
+            self.attach(chart);
             let has_alert = counts(chart).other == 1;
             self.of
                 .with_engine(self.host, |_| c::nd_health_test_delete_chart(chart));
