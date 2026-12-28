@@ -127,16 +127,19 @@
 pub mod cases;
 mod charts;
 pub mod clock;
-mod cloud;
+pub mod cloud;
 mod contexts;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod health;
 mod hosts;
 mod labels;
+pub mod log;
 mod lookup;
 #[cfg(feature = "operations")]
 mod operations;
+pub mod page;
+pub mod processes;
 pub mod services;
 pub mod sql;
 mod stop;
@@ -173,7 +176,7 @@ pub use sys::{
     health::ChartChanges,
     hosts::{HostContexts, IdOf, RRDHOST},
 };
-pub use text::{Text, prometheus_name};
+pub use text::{Text, label_name, prometheus_name, value_in_words};
 
 use std::marker::PhantomData;
 

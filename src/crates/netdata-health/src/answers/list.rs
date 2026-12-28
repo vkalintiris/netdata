@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/api/v3/alerts`: C goes through the nodes and their charts, and gives them here one after the other.
 
-use netdata_agent::ChartRef;
+use netdata_agent::{ChartRef, label_name};
 use netdata_health_engine::answers::list::{self as written, Alert, Node};
 use netdata_health_engine::answers::{Place, Sink};
 use netdata_health_engine::pattern::Pattern;
 
 use crate::configuration;
 use crate::entry::Host;
-use crate::interface as c;
-use crate::node::copy_text;
 use crate::others;
 use crate::shown::Chart;
 
@@ -132,7 +130,7 @@ impl List {
                     .add_available(&rule.kind, &rule.component, &rule.class, &rule.recipient);
             });
         }
-        self.found.write(clean_label, place, sink);
+        self.found.write(label_name, place, sink);
     }
 }
 
@@ -142,11 +140,4 @@ fn module_of(chart: ChartRef<'_>) -> Vec<u8> {
     let mut names = labels.iter();
     let module = names.find(|label| label.name.as_bytes() == b"_collect_module");
     module.map_or_else(Vec::new, |label| label.value.as_bytes().into())
-}
-
-fn clean_label(text: &[u8]) -> Vec<u8> {
-    let mut label: Vec<u8> = Vec::new();
-    // SAFETY: the text is valid for the call, and the visitor gets what it expects.
-    unsafe { c::nd_health_clean_label(c::Bytes::of(text), copy_text, (&raw mut label).cast()) };
-    label
 }

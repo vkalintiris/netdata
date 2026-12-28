@@ -29,7 +29,7 @@ use netdata_alert_rules::{
 };
 use netdata_health::{
     clocks, configuration, each_node,
-    page::{self, ACCEPTED_BUT_OFF, Author, BUSY, Form, Kind, OK, REFUSED},
+    page::{self, ACCEPTED_BUT_OFF, BUSY, Form, Kind, OK, REFUSED},
     silencers, told,
 };
 use netdata_health_engine::log::FIRST_OF_ALERTS_D;
@@ -39,6 +39,7 @@ use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
+    ffi::CStr,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     rc::Rc,
@@ -216,9 +217,9 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) -> Vec<Strin
 fn list_all(files: &Files, options: EngineOptions) {
     let gone = config::lock().set_files(files, options);
     for name in gone {
-        page::unlist(Kind::AlertsD, config::to_id(&name).as_bytes());
+        page::unlist::<AlertsD>(config::to_id(&name).as_bytes());
     }
-    page::list_place(Kind::AlertsD);
+    page::list_place::<AlertsD>();
     let listed = config::lock().listed();
     for one in &listed {
         list(one);
@@ -227,16 +228,30 @@ fn list_all(files: &Files, options: EngineOptions) {
 
 fn list(one: &Listed) {
     let id = config::to_id(&one.name);
-    list_as(id.as_bytes(), one.source.as_bytes(), one.author);
+    list_as(id.as_bytes(), one.source.as_bytes(), one.origin);
 }
 
-fn list_as(id: &[u8], source: &[u8], author: Author) {
+fn list_as(id: &[u8], source: &[u8], origin: page::Origin) {
     // also one that is off: the dynamic configuration would take that for the user's wish at the next start
-    page::list(Kind::AlertsD, id, source, author, true);
+    page::list::<AlertsD>(id, source, origin, true);
+}
+
+/// The alerts of `alerts.d` on the configuration page.
+struct AlertsD;
+
+impl Kind for AlertsD {
+    const ROOT: &'static CStr = c"health:alert:rule";
+    const PATH: &'static CStr = c"/alerts/rules";
+    const HAS_TEST: bool = true;
+    const ON: page::Status = page::Status::Running;
+
+    fn configure(request: &page::Request<'_>) -> page::Answer {
+        configure(request)
+    }
 }
 
 /// Never waits for a run.
-pub(crate) fn configure(request: &page::Request<'_>) -> page::Answer {
+fn configure(request: &page::Request<'_>) -> page::Answer {
     // the last part of the id in the dynamic configuration
     let id = match request.alert {
         [] => request.added,
@@ -264,27 +279,27 @@ pub(crate) fn configure(request: &page::Request<'_>) -> page::Answer {
         page::Command::Test => {
             // SAFETY: the caller of the page follows the rules of `netdata_alerts_tick` for this command.
             let (status, text) = unsafe { try_out(&name, &json) };
-            return page::Answer::message(status, text);
+            return page::message(status, text);
         }
         page::Command::Restart => {
-            return page::Answer::message(REFUSED, "alerts do not have this command");
+            return page::message(REFUSED, "alerts do not have this command");
         }
     };
     let (mut status, mut text) = answer(&name, &command);
     if !(200..300).contains(&status) {
-        return page::Answer::message(status, text);
+        return page::message(status, text);
     }
     if form == Form::Message {
         SCHEDULE.run_soon();
     }
     match request.command {
         page::Command::Add => {
-            list_as(id, request.source, Author::Dashboard);
+            list_as(id, request.source, page::Origin::Page);
             // it was switched off meanwhile, when the user wants that for this one or for all
             (status, text) = answer(&name, &Command::State);
         }
         page::Command::Enable | page::Command::Disable => {
-            page::show(Kind::AlertsD, id, status != ACCEPTED_BUT_OFF);
+            page::show::<AlertsD>(id, status != ACCEPTED_BUT_OFF);
         }
         _ => {}
     }
@@ -498,7 +513,7 @@ impl Alerts {
         let mut is_done = true;
         for one in &unlisted {
             let id = config::to_id(&one.name);
-            if page::is_listed(Kind::AlertsD, id.as_bytes()) {
+            if page::is_listed::<AlertsD>(id.as_bytes()) {
                 is_done = false;
                 continue;
             }

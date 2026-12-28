@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Makes messages to Cloud from the tables.
 
+use netdata_agent::log::Priority;
+use netdata_agent::sql::{Row, Statement, Value};
+use netdata_agent::value_in_words;
 use netdata_health_engine::cloud::{Definition, Entry, Snapshot, Status, sendable};
 use netdata_health_engine::definition::Options;
 use netdata_health_engine::log::flags;
@@ -10,10 +13,8 @@ use uuid::Uuid;
 use super::Known;
 use super::queues::Sent;
 use crate::entry::{self, Pinned};
-use crate::interface as c;
-use crate::messages::{Sender, value_text};
+use crate::messages::Sender;
 use crate::settings;
-use netdata_agent::sql::{Row, Statement, Value};
 
 /// So many alerts are in one message of a snapshot, if there are as many.
 const MOST_ALERTS: usize = 1000;
@@ -214,7 +215,7 @@ fn id_text(row: &Row<'_>, column: usize) -> Vec<u8> {
                 let what = format!(
                     "ACLK ALERT: Got invalid UUID blob at column {column}. Returning empty string."
                 );
-                entry::log(c::Severity::Error, &[what.as_bytes()]);
+                entry::log(Priority::Error, &[what.as_bytes()]);
             }
             Vec::new()
         }
@@ -233,7 +234,7 @@ fn value_of(row: &Row<'_>, column: usize) -> Vec<u8> {
     match row.real(column) {
         f64::INFINITY => b"infinite".into(),
         f64::NEG_INFINITY => b"-infinite".into(),
-        value => value_text(value, row.text(UNITS)),
+        value => value_in_words(value, row.text(UNITS)),
     }
 }
 

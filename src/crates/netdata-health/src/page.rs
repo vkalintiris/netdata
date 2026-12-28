@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The page where people configure the alerts of both kinds: the dynamic configuration of the Agent.
 
-use crate::interface::{self as c, Bytes};
-pub use crate::interface::{Author, Command, Form, Kind};
-use crate::{configuration, others};
+use std::ffi::{CStr, CString};
+use std::marker::PhantomData;
+
+use netdata_agent::page::{self, Answers, Item};
+pub use netdata_agent::page::{Answer, Command, Form, Origin, Status};
 
 /// As HTTP statuses. The dynamic configuration has some of its own.
 pub const OK: u16 = 200;
@@ -14,71 +16,157 @@ pub const UNKNOWN: u16 = 404;
 pub const NOT_IMPLEMENTED: u16 = 501;
 pub const BUSY: u16 = 503;
 
-/// As `netdata_health_configure`.
+/// Alerts that have a place of their own on the page.
+pub trait Kind: 'static {
+    /// The id of the place where people make new ones. The id of an alert is this, `:` and its name.
+    const ROOT: &'static CStr;
+
+    /// Where the page shows them.
+    const PATH: &'static CStr;
+
+    /// Whether they can be tried.
+    const HAS_TEST: bool;
+
+    /// How one is shown that somebody has switched on.
+    const ON: Status;
+
+    /// Does what somebody wants. A thread that lists something comes here before that returns.
+    fn configure(request: &Request<'_>) -> Answer;
+}
+
+/// What somebody wants of alerts of one kind.
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub command: Command,
+    /// The name, empty for the place where people make new ones.
     pub alert: &'a [u8],
+    /// The name of the new one. Never empty for `Add`.
     pub added: &'a [u8],
     pub payload: &'a [u8],
+    /// Who asks, in words.
     pub source: &'a [u8],
+    /// The change comes from the disk, not from a person.
     pub is_saved: bool,
 }
 
-pub struct Answer {
-    pub status: u16,
-    pub form: Form,
-    pub text: Vec<u8>,
+#[must_use]
+pub fn message(status: u16, text: impl Into<Vec<u8>>) -> Answer {
+    Answer {
+        status,
+        form: Form::Message,
+        text: text.into(),
+    }
 }
 
-impl Answer {
-    pub fn message(status: u16, text: impl Into<Vec<u8>>) -> Self {
-        Self {
-            status,
-            form: Form::Message,
-            text: text.into(),
+/// Finds the alert of a request by its id.
+struct ById<K>(PhantomData<K>);
+
+impl<K: Kind> Answers for ById<K> {
+    const PATH: &'static CStr = K::PATH;
+    const HAS_TEST: bool = K::HAS_TEST;
+
+    fn answer(request: &page::Request<'_>) -> Answer {
+        let Some(rest) = request.id.strip_prefix(K::ROOT.to_bytes()) else {
+            return message(REFUSED, "this is not the id of an alert");
+        };
+        let request = Request {
+            command: request.command,
+            alert: rest.strip_prefix(b":").unwrap_or_default(),
+            added: request.added,
+            payload: request.payload,
+            source: request.source,
+            is_saved: request.is_saved,
+        };
+        let is_stored = matches!(
+            request.command,
+            Command::Add | Command::Update | Command::Enable | Command::Disable
+        );
+        if is_stored && !request.is_saved {
+            let name = match request.alert {
+                [] => request.added,
+                name => name,
+            };
+            // before it is used: else it is gone after a restart
+            if !page::can_store(&id_of::<K>(name)) {
+                return message(REFUSED, "the name of the alert is too long");
+            }
         }
-    }
-
-    pub(crate) fn of_form(form: Form, text: Vec<u8>) -> Self {
-        let status = OK;
-        Self { status, form, text }
+        K::configure(&request)
     }
 }
 
-pub(crate) fn answer(kind: Kind, request: &Request<'_>) -> Answer {
-    match (kind, others::get()) {
-        (Kind::HealthD, _) => configuration::configure(request),
-        (Kind::AlertsD, Some(others)) => others.configure(request),
-        (Kind::AlertsD, None) => Answer::message(UNKNOWN, "there are no such alerts"),
+fn text(bytes: &[u8]) -> CString {
+    // neither a name nor a path has a NUL
+    CString::new(bytes).unwrap_or_default()
+}
+
+/// Without a name, that of the place for new ones.
+fn id_of<K: Kind>(name: &[u8]) -> CString {
+    if name.is_empty() {
+        return K::ROOT.into();
     }
+    text(&[K::ROOT.to_bytes(), b":", name].concat())
 }
 
 /// Adds an alert. If somebody has changed it on the page, the change comes before this returns.
-pub fn list(kind: Kind, name: &[u8], source: &[u8], author: Author, is_on: bool) {
-    // SAFETY: the texts are valid for the call.
-    unsafe { c::nd_health_list(kind, Bytes::of(name), Bytes::of(source), author, is_on) }
+pub fn list<K: Kind>(name: &[u8], source: &[u8], origin: Origin, is_on: bool) {
+    let status = if is_on {
+        Status::Accepted
+    } else {
+        Status::Disabled
+    };
+    page::list::<ById<K>>(&Item {
+        id: &id_of::<K>(name),
+        source: &text(source),
+        origin,
+        status,
+        is_place: false,
+    });
 }
 
 /// Adds the place where people make new alerts. Those that they have made come before this returns.
-pub fn list_place(kind: Kind) {
-    // SAFETY: nothing is asked of the caller.
-    unsafe { c::nd_health_list_place(kind) }
+pub fn list_place<K: Kind>() {
+    page::list::<ById<K>>(&Item {
+        id: K::ROOT,
+        source: c"internal",
+        origin: Origin::Internal,
+        status: Status::Accepted,
+        is_place: true,
+    });
 }
 
 #[must_use]
-pub fn is_listed(kind: Kind, name: &[u8]) -> bool {
-    // SAFETY: the name is valid for the call.
-    unsafe { c::nd_health_is_listed(kind, Bytes::of(name)) }
+pub fn is_listed<K: Kind>(name: &[u8]) -> bool {
+    page::is_listed(&id_of::<K>(name))
 }
 
 /// Without a name it is the place for new alerts.
-pub fn unlist(kind: Kind, name: &[u8]) {
-    // SAFETY: the name is valid for the call.
-    unsafe { c::nd_health_unlist(kind, Bytes::of(name)) }
+pub fn unlist<K: Kind>(name: &[u8]) {
+    page::unlist(&id_of::<K>(name));
 }
 
-pub fn show(kind: Kind, name: &[u8], is_on: bool) {
-    // SAFETY: the name is valid for the call.
-    unsafe { c::nd_health_show(kind, Bytes::of(name), is_on) }
+pub fn show<K: Kind>(name: &[u8], is_on: bool) {
+    page::show(
+        &id_of::<K>(name),
+        if is_on { K::ON } else { Status::Disabled },
+    );
+}
+
+/// Has a person switch an alert on or off. Whether that was done.
+#[cfg(feature = "agent-tests")]
+pub(crate) fn switch<K: Kind>(name: &[u8], is_on: bool) -> bool {
+    let command = if is_on {
+        Command::Enable
+    } else {
+        Command::Disable
+    };
+    let answer = ById::<K>::answer(&page::Request {
+        id: id_of::<K>(name).to_bytes(),
+        command,
+        added: b"",
+        payload: b"",
+        source: b"health-trace",
+        is_saved: false,
+    });
+    (200..300).contains(&answer.status)
 }

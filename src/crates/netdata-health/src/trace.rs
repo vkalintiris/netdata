@@ -5,13 +5,13 @@
 //! The trace of the C engine is the yardstick, so a line has to be the same to the byte.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::Write as _;
 use std::sync::Mutex;
 
 use netdata_agent::sql::Statement;
-use netdata_agent::{ChartRef, LookupAnswer, RRDHOST, RRDSET, Reading};
+use netdata_agent::{ChartRef, LookupAnswer, RRDHOST, RRDSET, Reading, value_in_words};
 use netdata_health_engine::check;
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::definition::uuid;
@@ -24,7 +24,6 @@ use netdata_health_engine::pattern::Label;
 use crate::answers::charts::List;
 use crate::entry::{Host, Pinned, clock, lock};
 use crate::interface as c;
-use crate::messages::value_text;
 use crate::node::{Agent, chart_id, shown_chart_of};
 use crate::page::OK;
 use crate::shown::Picture;
@@ -241,10 +240,6 @@ fn write_text(to: &mut Vec<u8>, mut text: &[u8]) {
 }
 
 fn write_real(to: &mut Vec<u8>, number: f64) {
-    unsafe extern "C" {
-        fn snprintf(text: *mut c_char, size: usize, format: *const c_char, ...) -> c_int;
-    }
-
     if number.is_nan() {
         to.extend(b"\"nan\"");
     } else if number.is_infinite() {
@@ -254,18 +249,29 @@ fn write_real(to: &mut Vec<u8>, number: f64) {
             b"\"-inf\""
         });
     } else {
-        let mut text = [0_u8; 32];
-        // SAFETY: the text has room for all digits of a number, and the format takes one.
-        unsafe {
-            snprintf(
-                text.as_mut_ptr().cast(),
-                text.len(),
-                c"%.17g".as_ptr(),
-                number,
-            )
-        };
-        to.extend(text.split(|byte| *byte == 0).next().unwrap_or_default());
+        to.extend(seventeen_digits(number).as_bytes());
     }
+}
+
+/// As `%.17g` in C.
+fn seventeen_digits(number: f64) -> String {
+    let text = format!("{number:.16e}");
+    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let without_zeros = |text: &str| match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
+        false => text.to_owned(),
+    };
+    if (-4..17).contains(&exponent) {
+        let decimals = (16 - exponent) as usize;
+        return without_zeros(&format!("{number:.decimals$}"));
+    }
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!(
+        "{}e{sign}{:02}",
+        without_zeros(digits),
+        exponent.unsigned_abs()
+    )
 }
 
 /// Begins the file. Returns false if it cannot be written.
@@ -766,7 +772,7 @@ pub(crate) fn entry(entry: &Entry) {
             record.text("hash", uuid(event.hash));
         }
         let units = state.texts.as_deref().map(|texts| &*texts.units);
-        let in_words = |value| value_text(value, units.unwrap_or_default());
+        let in_words = |value| value_in_words(value, units.unwrap_or_default());
         record.integer("when", event.when);
         record.text("from", event.old_status.name());
         record.text("to", event.status.name());

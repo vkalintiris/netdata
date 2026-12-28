@@ -478,7 +478,7 @@ Migration: `/api/v1/alarms` -> `/api/v2/alerts`,
   health management API in `src/web/api/health/README.md`.
 - **No REST endpoint for "reload alert configs"** on either side.
   The agent reloads on `SIGHUP` or via the dyncfg callback at
-  `src/health/health-configuration.c`. For programmatic config changes,
+  `src/crates/netdata-health/src/configuration.rs`. For programmatic config changes,
   push files to `etc/netdata/health.d/` and signal the agent.
 - **`config_hash_id` is required for `/alert_config`** on both
   sides. Get it from the alert metadata (`/alerts` response,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The shared strings of the Agent (`src/libnetdata/string/string.c`), and the names of its Prometheus exporter
-//! (`src/libnetdata/sanitizers/sanitizers-labels.c`). All of these functions exist without Rust.
+//! (`src/libnetdata/sanitizers/sanitizers-labels.c`), and values in words (`src/web/api/v1/api_v1_badge/web_buffer_svg.c`). All of these
+//! functions exist without Rust.
 use super::*;
 
 agent_types! {
@@ -40,4 +41,19 @@ unsafe extern "C" {
         src: *const c_char,
         dst_size: usize,
     ) -> usize;
+
+    /// The same for the name that a label with the name `src` gets in the Agent.
+    pub fn rrdlabels_sanitize_name(dst: *mut c_char, src: *const c_char, dst_size: usize) -> usize;
+
+    /// Writes a value as a person reads it, with a NUL at the end, and returns `text`.
+    ///
+    /// `text` has room for `size` bytes and one more: a result that does not fit is cut. `units` ends with a NUL. `precision` is
+    /// the number of decimals, -1 for as many as the value needs. Takes no lock and keeps no pointer.
+    pub fn format_value_and_unit(
+        text: *mut c_char,
+        size: usize,
+        value: f64,
+        units: *const c_char,
+        precision: c_int,
+    ) -> *mut c_char;
 }

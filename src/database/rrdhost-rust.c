@@ -140,6 +140,18 @@ void nd_agent_host_cloud_id(const RRDHOST *host, uint8_t (*id)[16]) {
     memcpy(id, host->node_id.uuid, sizeof(*id));
 }
 
+bool nd_agent_host_is_archived(const RRDHOST *host) {
+    return rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED);
+}
+
+STRING *nd_agent_host_timezone(RRDHOST *host, int32_t *utc_offset) {
+    RRDHOST_TZ tz = rrdhost_tz_get(host);
+    STRING *name = string_strdupz(tz.abbrev_timezone);
+    *utc_offset = tz.utc_offset;
+    rrdhost_tz_free(&tz);
+    return name;
+}
+
 bool nd_agent_host_variable(RRDHOST *host, nd_agent_bytes_t name, double *value) {
     CLEAN_STRING *variable = nd_string_of(name);
     return rrdvar_get_custom_host_variable_value(host, variable, value);

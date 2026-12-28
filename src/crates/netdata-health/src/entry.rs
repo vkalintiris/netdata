@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use netdata_agent::{
-    ChartRef, ChartReference, IdOf, Lookup, Scratch, clock as agent_clock, services,
+    ChartRef, ChartReference, IdOf, Lookup, Scratch, clock as agent_clock,
+    log::{self as agent_log, Journal, Priority},
+    services,
 };
 use netdata_health_engine::answers::v1::Printed;
 use netdata_health_engine::configuration::{Alert, Configuration, Identified};
@@ -126,10 +128,8 @@ pub(crate) fn is_running() -> bool {
     !services::agent_ends()
 }
 
-pub(crate) fn log(severity: c::Severity, parts: &[&[u8]]) {
-    let text = parts.concat();
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_health_log(c::Journal::Daemon, severity, c::Bytes::of(&text)) }
+pub(crate) fn log(priority: Priority, parts: &[&[u8]]) {
+    agent_log::line(Journal::Daemon, priority, &parts.concat());
 }
 
 /// Replaces the rules of all hosts. The alerts that exist stay: they are made anew after this, see `round`. `allowed` are the names that `netdata.conf` allows.
@@ -231,8 +231,7 @@ impl<'a> Pinned<'a> {
     /// Whether Cloud knows it.
     #[must_use]
     pub fn is_in_cloud(self) -> bool {
-        // SAFETY: the host is valid.
-        unsafe { c::nd_health_is_in_cloud(self.host.as_ptr()) }
+        self.host.is_in_cloud()
     }
 
     /// Whether alerts are not switched off for it.

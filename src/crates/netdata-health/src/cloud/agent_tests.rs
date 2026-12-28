@@ -2,6 +2,7 @@
 //! What `-W alertqueuetest` of the Agent runs on a database in memory: the queues when an event comes at a moment that no scenario
 //! can choose, writes that the database refuses, and when the queues are read at all.
 
+use netdata_agent::Bytes;
 use netdata_agent::sql::{KeptStatements, Prepared, Row, SqlError};
 use netdata_health_engine::engine::Status;
 
@@ -425,7 +426,8 @@ impl Test {
         const TWO: Statement = Statement::often("SELECT 1 UNION ALL SELECT 2");
 
         let expected = [(1, 1), (1, 2), (2, 1), (2, 2)];
-        let all_twice = |run: &dyn Fn(&mut dyn FnMut(&Row<'_>)) -> Result<(), SqlError>| {
+        type Visitor<'a> = &'a mut dyn FnMut(&Row<'_>);
+        let all_twice = |run: &dyn Fn(Visitor<'_>) -> Result<(), SqlError>| {
             (0..2).all(|_| {
                 let (mut rows, mut is_done) = (Vec::new(), true);
                 let outer = run(&mut |outer| {

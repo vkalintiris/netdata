@@ -142,7 +142,7 @@ Study these real implementations to understand DynCfg patterns:
 
 The health module manages alert definitions through DynCfg:
 
-- **File**: `src/health/health-configuration.c`
+- **File**: `src/crates/netdata-health/src/configuration.rs`, through `src/daemon/dyncfg/dyncfg-rust.c`
 - **Pattern**: Uses high-level internal API
 - **Type**: TEMPLATE and JOB configurations for alert definitions
 

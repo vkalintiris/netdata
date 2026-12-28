@@ -2,11 +2,11 @@
 //! A host of the Agent as the engine sees it, and the place where its messages go.
 
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::ptr;
 use std::sync::Arc;
 
-use netdata_agent::{ChartRef, Labels, Scratch};
+use netdata_agent::log::Priority;
+use netdata_agent::{ChartRef, Labels, Scratch, value_in_words};
 use netdata_health_engine::engine::{
     Alert, Answer, Chart, ChartId, Collection, Event, Flags, Made, Message, Node, Outbox, Reading,
     Reminder, Shared, Status, Unsent,
@@ -31,12 +31,6 @@ use crate::shown::{self, Alerts, Picture};
 use crate::told;
 #[cfg(feature = "agent-tests")]
 use crate::trace;
-
-/// Copies a text to the `Vec<u8>` that `context` points to.
-pub(crate) unsafe extern "C" fn copy_text(context: *mut c_void, text: c::Bytes) {
-    // SAFETY: the caller of the function gave the vector and does not use it meanwhile; the text is valid for this call.
-    unsafe { *context.cast::<Vec<u8>>() = text.get().to_vec() };
-}
 
 /// The texts of a chart as they are now.
 pub(crate) fn texts_of(chart: ChartRef<'_>) -> Chart {
@@ -223,11 +217,11 @@ impl<'a> Agent<'a> {
                 b".",
                 &event.name,
                 b"], value [",
-                &messages::value_text(event.value, units),
+                &value_in_words(event.value, units),
                 b"], status [",
                 &[event.status.name().as_bytes(), b"]."].concat(),
             ];
-            entry::log(c::Severity::Debug, &parts);
+            entry::log(Priority::Debug, &parts);
         }
         if is_in_pass {
             round::busy(Job::Evaluation);
@@ -274,7 +268,7 @@ impl<'a> Agent<'a> {
             name,
             end.as_bytes(),
         ];
-        entry::log(c::Severity::Info, &parts);
+        entry::log(Priority::Info, &parts);
     }
 }
 
@@ -559,7 +553,7 @@ impl Letters<'_> {
             event.status.name().as_bytes(),
             end.as_bytes(),
         ];
-        entry::log(c::Severity::Debug, &parts);
+        entry::log(Priority::Debug, &parts);
     }
 
     fn save(&self, entry: &Arc<Entry>) {

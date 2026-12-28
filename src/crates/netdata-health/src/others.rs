@@ -9,8 +9,6 @@ use netdata_health_engine::answers::definition::Definition;
 use netdata_health_engine::answers::history::Transition;
 use netdata_health_engine::answers::list::Alert;
 
-use crate::page::{Answer, Request};
-
 /// The transitions that a question is about.
 pub enum Which {
     /// All of some nodes and of a time in seconds, both ends included, the newest first.
@@ -35,8 +33,8 @@ pub struct Sums {
     pub transitions: u32,
 }
 
-/// Who answers for the alerts of `alerts.d`. But for `stop` and `configure`, it is called while C may hold any lock. But for `stop`,
-/// it does not wait for a run of the rules.
+/// Who answers for the alerts of `alerts.d`. But for `stop`, it is called while C may hold any lock, and
+/// does not wait for a run of the rules.
 pub trait OtherAlerts: Send + Sync {
     /// Without a recipient if the rule names none. `goes_on` is asked after each row of the log, and ends it with `false`.
     fn transitions(
@@ -53,9 +51,6 @@ pub trait OtherAlerts: Send + Sync {
 
     /// How many of them there are, and numbers that change with them.
     fn sums(&self, node: &[u8; 16]) -> Sums;
-
-    /// Does what somebody wants on the configuration page.
-    fn configure(&self, request: &Request<'_>) -> Answer;
 
     /// The computer slept: for some time there is no run, and it does not count.
     fn pause(&self);

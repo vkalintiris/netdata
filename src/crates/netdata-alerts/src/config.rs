@@ -11,7 +11,7 @@ use netdata_alert_rules::{
     file::{File, Group, Rule},
     settings::{Override, Overrides, Settings},
 };
-use netdata_health::page::{ACCEPTED_BUT_OFF, Author, OK, REFUSED, UNKNOWN};
+use netdata_health::page::{ACCEPTED_BUT_OFF, OK, Origin, REFUSED, UNKNOWN};
 use netdata_promql_engine::EngineOptions;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use serde_json::Value;
@@ -57,7 +57,7 @@ struct Found {
 pub(crate) struct Listed {
     pub(crate) name: String,
     pub(crate) source: String,
-    pub(crate) author: Author,
+    pub(crate) origin: Origin,
 }
 
 /// What the engine needs of the changes.
@@ -171,10 +171,10 @@ impl Config {
         Some(Listed {
             name: name.into(),
             source: format!("file={},line={}", found.path, found.rule.line),
-            author: match (edit, found.is_stock) {
-                (Some(_), _) => Author::Dashboard,
-                (None, true) => Author::Stock,
-                (None, false) => Author::User,
+            origin: match (edit, found.is_stock) {
+                (Some(_), _) => Origin::Page,
+                (None, true) => Origin::Stock,
+                (None, false) => Origin::User,
             },
         })
     }

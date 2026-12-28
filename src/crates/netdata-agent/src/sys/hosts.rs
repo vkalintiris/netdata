@@ -165,6 +165,13 @@ unsafe extern "C" {
     /// Writes the id that Cloud has given to the host, zeros without one. Takes no lock.
     pub fn nd_agent_host_cloud_id(host: *const RRDHOST, id: *mut [u8; 16]);
 
+    /// Whether the host is archived: it has no charts in memory. Takes no lock.
+    pub fn nd_agent_host_is_archived(host: *const RRDHOST) -> bool;
+
+    /// The short name of the host's time zone, and its seconds from UTC now. The caller owns the reference and gives it back with
+    /// `string_freez`. Takes the lock of the host's names inside.
+    pub fn nd_agent_host_timezone(host: *mut RRDHOST, utc_offset: *mut i32) -> *mut STRING;
+
     /// Writes the value of a variable that a collector has set for the host. Returns false, and writes nothing, if there is
     /// none. Takes the lock of the variables inside.
     pub fn nd_agent_host_variable(host: *mut RRDHOST, name: Bytes, value: *mut f64) -> bool;

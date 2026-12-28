@@ -5,12 +5,12 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use netdata_agent::log::Priority;
 use netdata_agent::sql::{Prepared, Statement, Value};
 use netdata_health_engine::cloud::delay;
 
 use super::Event;
 use crate::entry::{self, Pinned, clock};
-use crate::interface as c;
 
 /// One that failed, or left an event, looks at the queue again after so many seconds.
 const RETRY: i64 = 10;
@@ -418,7 +418,7 @@ pub(super) fn reap(age: u32) -> Option<usize> {
         let text = format!(
             "ACLK: reaped {count} alert submit queue rows whose transition no longer exists"
         );
-        entry::log(c::Severity::Notice, &[text.as_bytes()]);
+        entry::log(Priority::Notice, &[text.as_bytes()]);
     }
     is_done.ok().map(|()| count)
 }

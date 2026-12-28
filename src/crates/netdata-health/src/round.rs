@@ -6,12 +6,14 @@ use std::ffi::CStr;
 use std::thread;
 use std::time::Duration;
 
+use netdata_agent::log::Priority;
 use netdata_agent::services::{self, Service, Worker};
 use netdata_agent::sql::KeptStatements;
 use netdata_agent::{HostEntry, Scratch, Unavailable};
 
 use crate::cloud;
 use crate::entry::{Pinned, agent, clock, clocks, log};
+#[cfg(feature = "agent-tests")]
 use crate::interface as c;
 use crate::life::{self, Changes};
 use crate::messages;
@@ -95,7 +97,7 @@ pub(crate) fn run() {
         if !is_silence_logged && silencers::are_all_disabled() {
             is_silence_logged = true;
             let text = b"Skipping health checks, because all alarms are disabled via API command.";
-            log(c::Severity::Debug, &[text]);
+            log(Priority::Debug, &[text]);
         }
 
         busy(Job::Hosts);
@@ -128,7 +130,7 @@ fn after_sleep() {
     let text = format!(
         "Postponing alarm checks for {pause} seconds, because it seems that the system was just resumed from suspension."
     );
-    log(c::Severity::Notice, &[text.as_bytes()]);
+    log(Priority::Notice, &[text.as_bytes()]);
     agent().own_host().tell_state(10);
 }
 
@@ -242,7 +244,7 @@ impl Round {
         life.see();
         if node.of.log.is_waiting() {
             let end = b"\" has pending alert transitions to save, postponing health checks";
-            log(c::Severity::Debug, &[b"Host \"", &node.name(), end]);
+            log(Priority::Debug, &[b"Host \"", &node.name(), end]);
             return false;
         }
 
@@ -283,7 +285,7 @@ pub fn has_real_time() -> bool {
 
 fn log_of(node: Pinned<'_>, text: &str) {
     let parts = [b"[", &node.name()[..], b"]: ", text.as_bytes()];
-    log(c::Severity::Debug, &parts);
+    log(Priority::Debug, &parts);
 }
 
 /// Reads the log of a host, and makes its first alerts.

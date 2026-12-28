@@ -40,9 +40,6 @@ endif()
 list(APPEND HEALTH_PLUGIN_FILES src/health/health-rust.c)
 set_source_files_properties(
     src/health/health.c
-    src/health/health-cloud.c
-    src/health/health-configuration.c
-    src/health/health_log.c
     src/health/health-rust.c
     PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
 
@@ -58,6 +55,10 @@ set(_nd_agent_crate_files
     src/daemon/daemon-service-rust.c
     src/web/api/queries/query-rust.c
     src/database/sqlite/sqlite-rust.c
+    src/aclk/aclk-rust.c
+    src/daemon/dyncfg/dyncfg-rust.c
+    src/libnetdata/log/nd_log-rust.c
+    src/libnetdata/spawn_server/spawn_popen-rust.c
 )
 if(ENABLE_PROMQL)
     # Its features `storage` and `operations`: only PromQL reads stored samples in Rust, and can be stopped by who asked.

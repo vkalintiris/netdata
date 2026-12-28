@@ -118,6 +118,32 @@ pub fn prometheus_name(name: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The name that a label with this name gets in the Agent, which can be empty.
+pub fn label_name(name: &[u8]) -> Vec<u8> {
+    let Some(name) = c_text(name) else {
+        return Vec::new();
+    };
+    // the most that a name has, with the NUL
+    let mut out = [0; 200];
+    // SAFETY: `name` ends with a NUL, and `out` has the size that is given.
+    let len =
+        unsafe { sys::rrdlabels_sanitize_name(out.as_mut_ptr().cast(), name.as_ptr(), out.len()) };
+    out[..len].into()
+}
+
+/// A value as a person reads it, such as in the badges: `2.5 GiB`, `on`, `3 days, 04:00:00`.
+pub fn value_in_words(value: f64, units: &[u8]) -> Vec<u8> {
+    let units = CString::new(units).unwrap_or_default();
+    let mut out = [0_u8; 101];
+    // SAFETY: C writes a text with its end into the space that it is told, and one byte more. The units are valid for the call.
+    unsafe {
+        let space = out.as_mut_ptr().cast();
+        sys::format_value_and_unit(space, out.len() - 1, value, units.as_ptr(), -1);
+    }
+    let text = CStr::from_bytes_until_nul(&out);
+    text.map_or_else(|_| Vec::new(), |text| text.to_bytes().into())
+}
+
 /// A text for a lookup in C. An empty one, or one with a NUL byte, cannot be the name of anything there.
 pub(crate) fn c_text(text: &[u8]) -> Option<CString> {
     CString::new(text).ok().filter(|text| !text.is_empty())

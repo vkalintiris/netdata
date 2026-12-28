@@ -6,9 +6,13 @@
 //! due and Cloud does not have its status, it is to be sent, which `tell_all` does. Cloud compares the sum of the versions of all
 //! alerts of a node with that of the Agent. If they differ, it gets a snapshot, which has all alerts, in the place of the events.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::CStr;
 use std::sync::{Mutex, MutexGuard};
 
+use netdata_agent::cloud::{
+    self as agent_cloud, Delivery, Topic, claim, is_online_for_alerts, send,
+};
+use netdata_agent::log::{self as agent_log, Journal, Priority};
 use netdata_agent::sql::{Statement, Value};
 use netdata_agent::{IdOf, Unavailable};
 use netdata_health_engine::cloud::{Kind, Provided, Request, read_id};
@@ -16,7 +20,7 @@ use prost::Message;
 use uuid::Uuid;
 
 use crate::entry::{self, Host, Pinned, agent, clock, lock};
-use crate::interface::{self as c, Bytes, Delivery, Outgoing};
+use crate::interface as c;
 use crate::log;
 use crate::round::{self, Job, busy};
 
@@ -245,7 +249,6 @@ pub(crate) fn version(of: &Host) -> u64 {
 }
 
 /// What the Agent knows of a node for Cloud, at one moment.
-#[derive(Default)]
 pub(crate) struct Known {
     is_in_cloud: bool,
     is_loading: bool,
@@ -258,29 +261,19 @@ pub(crate) struct Known {
     pub(crate) utc_offset: i32,
 }
 
-unsafe extern "C" fn take_known(context: *mut c_void, node: *const c::CloudNode) {
-    // SAFETY: the context is the value of the caller below, and the texts are valid for the call.
-    unsafe {
-        let node = &*node;
-        *context.cast::<Known>() = Known {
-            is_in_cloud: node.is_in_cloud,
-            is_loading: node.is_loading,
-            is_archived: node.is_archived,
-            id: node.id.get().into(),
-            claim: node.claim.get().into(),
-            name: node.name.get().into(),
-            timezone: node.timezone.get().into(),
-            utc_offset: node.utc_offset,
-        };
-    }
-}
-
 impl Known {
     pub(crate) fn of(host: &netdata_agent::Host) -> Self {
-        let mut known = Self::default();
-        // SAFETY: the host is valid, and the visitor gets what it expects.
-        unsafe { c::nd_health_cloud_node(host.as_ptr(), take_known, (&raw mut known).cast()) };
-        known
+        let (timezone, utc_offset) = host.timezone();
+        Self {
+            is_in_cloud: host.is_in_cloud(),
+            is_loading: host.waits_for_contexts(),
+            is_archived: host.is_archived(),
+            id: host.cloud_id().map(in_words).unwrap_or_default(),
+            claim: own_claim(),
+            name: host.name().as_bytes().into(),
+            timezone: timezone.as_bytes().into(),
+            utc_offset,
+        }
     }
 
     /// The Agent itself, if Cloud knows it.
@@ -352,7 +345,7 @@ fn send_events(node: Pinned<'_>, known: &Known) {
         // there may be more events than these, or it is one that Cloud did not take
         node.of.cloud.note_news();
         let message = submitted.message.encode_to_vec();
-        match deliver(Outgoing::Event, &message) {
+        match send(Topic::AlarmLog, c"AlarmLogEntry", &message) {
             Delivery::Refused => break,
             Delivery::Taken => {}
             Delivery::Never => {
@@ -361,7 +354,7 @@ fn send_events(node: Pinned<'_>, known: &Known) {
                 let text = format!(
                     "Alert log entry of {size} bytes is too big for the server; dropping it"
                 );
-                entry::log(c::Severity::Error, &[text.as_bytes()]);
+                entry::log(Priority::Error, &[text.as_bytes()]);
             }
         }
         node.of.cloud.state().counts.events += 1;
@@ -403,39 +396,29 @@ fn send_snapshot(node: Pinned<'_>, known: &Known) {
 /// `false` if it is to be sent again, with all others: Cloud uses a snapshot only when it has each part.
 fn send_part(message: &netdata_health_engine::cloud::Snapshot) -> bool {
     let data = message.encode_to_vec();
-    let delivery = if is_online() {
-        deliver(Outgoing::Snapshot, &data)
+    let delivery = if is_online_for_alerts() {
+        send(Topic::AlarmSnapshot, c"AlarmSnapshot", &data)
     } else {
         Delivery::Refused
     };
-    let (is_done, severity, why) = match delivery {
+    let (is_done, priority, why) = match delivery {
         Delivery::Taken => return true,
         Delivery::Refused => (
             false,
-            c::Severity::Warning,
+            Priority::Warning,
             "was not taken; all are sent again",
         ),
         // nor would it be taken the next time
         Delivery::Never => (
             true,
-            c::Severity::Error,
+            Priority::Error,
             "is too big for the server; dropping it",
         ),
     };
     let (part, parts, size) = (message.chunk, message.chunks, data.len());
     let text = format!("Part {part} of {parts} of an alert snapshot, {size} bytes, {why}");
-    entry::log(severity, &[text.as_bytes()]);
+    entry::log(priority, &[text.as_bytes()]);
     is_done
-}
-
-fn is_online() -> bool {
-    // SAFETY: it has no conditions.
-    unsafe { c::nd_health_is_cloud_online() }
-}
-
-fn deliver(what: Outgoing, message: &[u8]) -> Delivery {
-    // SAFETY: the message is valid for the call.
-    unsafe { c::nd_health_send_to_cloud(what, Bytes::of(message)) }
 }
 
 /// Whether the alerts of the node have to stand still, since a snapshot of them is about to be sent. When nobody can send it, they
@@ -445,7 +428,7 @@ pub(crate) fn waits_for_snapshot(node: Pinned<'_>) -> bool {
         let state = node.of.cloud.state();
         state.snapshot == Snapshot::Ready && state.is_streaming
     };
-    is_ready && is_online()
+    is_ready && is_online_for_alerts()
 }
 
 /// The node is evaluated, and all its events are in the tables. Only the health thread calls it.
@@ -497,11 +480,6 @@ pub(crate) fn take(name: &CStr, message: &[u8]) -> bool {
         ask_later(kind, message);
     }
     true
-}
-
-fn ask_later(kind: Kind, message: &[u8]) {
-    // SAFETY: the name lives as long as the Agent, and the message is valid for the call.
-    unsafe { c::nd_health_ask_later(kind.name().as_ptr(), Bytes::of(message)) };
 }
 
 /// Sends the events of a node from now on. `false` if somebody tries to remove the node. That can take long, and may need this
@@ -565,7 +543,11 @@ fn check(node: &str, claim: &str, version: u64) -> bool {
 }
 
 fn own_claim() -> Vec<u8> {
-    Known::of(&agent().own_host()).claim
+    claim().map(in_words).unwrap_or_default()
+}
+
+fn in_words(id: [u8; 16]) -> Vec<u8> {
+    Uuid::from_bytes(id).to_string().into()
 }
 
 /// Whether there is a node with this id of Cloud, for which `work` is called. `None` if somebody tries to remove it.
@@ -615,13 +597,22 @@ fn log_refusal(start: &str, node: &str, why: &str) {
 }
 
 fn note(parts: &[&[u8]]) {
-    log_access(c::Severity::Notice, parts);
+    log_access(Priority::Notice, parts);
 }
 
-fn log_access(severity: c::Severity, parts: &[&[u8]]) {
-    let text = parts.concat();
-    // SAFETY: the text is valid for the call.
-    unsafe { c::nd_health_log(c::Journal::Access, severity, Bytes::of(&text)) };
+fn log_access(priority: Priority, parts: &[&[u8]]) {
+    agent_log::line(Journal::Access, priority, &parts.concat());
+}
+
+/// Has the message come again, as if Cloud had sent it now.
+fn ask_later(kind: Kind, message: &[u8]) {
+    // here a job is done at once
+    // SAFETY: the name and the message are valid for the call.
+    #[cfg(feature = "agent-tests")]
+    if unsafe { c::nd_health_play_ask_later(kind.name().as_ptr(), c::Bytes::of(message)) } {
+        return;
+    }
+    agent_cloud::ask_later(kind.name(), message);
 }
 
 /// Asks for a definition in the place of Cloud, unless Cloud has it.
@@ -653,7 +644,7 @@ fn provide(hash: &str) {
             hash.as_bytes(),
             b" not found.",
         ];
-        log_access(c::Severity::Warning, &parts);
+        log_access(Priority::Warning, &parts);
         return;
     }
     let config_hash = hash.into();
@@ -661,10 +652,9 @@ fn provide(hash: &str) {
         config_hash,
         config,
     };
-    if matches!(
-        deliver(Outgoing::Definition, &message.encode_to_vec()),
-        Delivery::Taken
-    ) {
+    let message = message.encode_to_vec();
+    let name = c"ProvideAlarmConfiguration";
+    if send(Topic::AlarmConfig, name, &message) == Delivery::Taken {
         let _ = MARK_SENT.run_only(&[Value::uuid(&id)]);
     }
 }

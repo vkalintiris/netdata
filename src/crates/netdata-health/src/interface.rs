@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the alert engine in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-health-engine.h` from
-//! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c`, `health-rust.c`,
-//! `health-configuration.c`, `health_log.c` and `health-cloud.c`, and for tests `health-trace.c` and `health-unittest.c`.
+//! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c` and `health-rust.c`, and for tests
+//! `health-trace.c` and `health-unittest.c`.
 //!
 //! The rules for both sides:
-//! - A function that is named `netdata_health_*` is written in Rust and called by C, one that is named `nd_health_*` the other
-//!   way round.
-//! - Rust has the rules: it reads the files, and C passes on what people do on the configuration page.
-//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a `nd_health_*` or a function
-//!   of the crate `netdata-agent` takes, but that of the charts. One thread at a time saves events and definitions: it holds a
-//!   lock during statements of SQL and `nd_health_is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
+//! - A function that is named `netdata_health_*` is written in Rust and called by C. The other way round goes through the crate
+//!   `netdata-agent`, which has rules of its own, and in tests also through functions that are named `nd_health_*`.
+//! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a function of the crate
+//!   `netdata-agent` takes, but that of the charts. One thread at a time saves events and definitions: it holds a
+//!   lock during statements of SQL and `Host::is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
 //!   during most functions that are about Cloud or the database, and the second one also while it pins a host. So nobody
 //!   waits for that lock with that of the hosts.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
@@ -31,9 +30,8 @@ use crate::log::NodeLog;
 use crate::others::Which;
 #[cfg(feature = "agent-tests")]
 use crate::{agent_tests, trace};
-use crate::{
-    answers, cloud, configuration, entry, log, others, page, round, settings, shown, silencers,
-};
+use crate::{answers, cloud, configuration, entry, log, others, round, settings, shown, silencers};
+use netdata_agent::log::Priority;
 pub use netdata_agent::{Bytes, RRDHOST, RRDSET, RRDSET_ACQUIRED};
 use netdata_agent::{ChartRef, ChartReference};
 use netdata_health_engine::answers as written;
@@ -85,81 +83,6 @@ pub struct Settings {
     pub log_entries: u32,
 }
 
-/// Which alerts.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Kind {
-    HealthD,
-    /// Only in a build with PromQL.
-    AlertsD,
-}
-
-/// Who wrote a rule.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Author {
-    Stock,
-    User,
-    /// Somebody on the dashboard.
-    Dashboard,
-}
-
-/// What the configuration page asks for, as `DYNCFG_CMDS`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Command {
-    Schema,
-    Get,
-    Test,
-    Add,
-    Update,
-    Remove,
-    Enable,
-    Disable,
-    /// The payload as the text of a file.
-    ToFile,
-    Restart,
-}
-
-/// What the text of an answer to the configuration page is.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Form {
-    /// For a person.
-    Message,
-    Json,
-    Text,
-    Yaml,
-}
-
-/// An answer to the configuration page, without its text.
-#[repr(C)]
-pub struct Answered {
-    /// An HTTP status, or one of the dynamic configuration.
-    pub status: u16,
-    pub form: Form,
-}
-
-/// Which log of the Agent.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Journal {
-    Daemon,
-    /// Of who asks: the dashboard, Netdata Cloud.
-    Access,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Severity {
-    Debug,
-    Info,
-    Notice,
-    Warning,
-    Error,
-    Critical,
-}
-
 /// Rules compare these numbers, and the database has them.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -205,30 +128,6 @@ pub struct Counts {
     pub uninitialized: u32,
 }
 
-/// A message to Cloud, by its name in Protocol Buffers.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Outgoing {
-    /// `AlarmLogEntry`.
-    Event,
-    /// `AlarmSnapshot`.
-    Snapshot,
-    /// `ProvideAlarmConfiguration`.
-    Definition,
-}
-
-/// What became of a message to Cloud.
-#[expect(dead_code, reason = "C makes the values")]
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub enum Delivery {
-    Taken,
-    /// Not now: there is no connection, or no space.
-    Refused,
-    /// It is too big for the server.
-    Never,
-}
-
 /// What `aclk-state` says about the alerts of a node.
 #[repr(C)]
 #[derive(Default)]
@@ -265,61 +164,6 @@ pub struct AlertState {
     pub last_delay: i32,
     pub last_repeat: i64,
     pub repeats: u32,
-}
-
-/// A line of the log of the alerts, with its fields. An empty text is no field.
-#[repr(C)]
-pub struct Line {
-    pub severity: Severity,
-    pub text: Bytes,
-    pub node: Bytes,
-    pub alert: u32,
-    pub transition: [u8; 16],
-    pub name: Bytes,
-    pub chart_name: Bytes,
-    pub context: Bytes,
-    pub class: Bytes,
-    pub component: Bytes,
-    pub r#type: Bytes,
-    pub recipient: Bytes,
-    pub units: Bytes,
-    pub summary: Bytes,
-    pub info: Bytes,
-    pub old_status: Bytes,
-    pub status: Bytes,
-    pub old_value: f64,
-    pub value: f64,
-    /// Seconds with the old status.
-    pub duration: i64,
-    /// Else there are no fields for the rest.
-    pub is_of_health_d: bool,
-    pub only_of_health_d: OnlyOfHealthD,
-}
-
-#[repr(C)]
-pub struct OnlyOfHealthD {
-    pub number: u32,
-    /// Counts the events of the alert.
-    pub event: u32,
-    /// The identity of the rule.
-    pub hash: [u8; 16],
-    pub exec: Bytes,
-    pub exit_code: i32,
-    /// When the message is due.
-    pub due: i64,
-}
-
-impl Default for OnlyOfHealthD {
-    fn default() -> Self {
-        Self {
-            number: 0,
-            event: 0,
-            hash: [0; 16],
-            exec: Bytes::of(b""),
-            exit_code: 0,
-            due: 0,
-        }
-    }
 }
 
 /// What others know an event by.
@@ -382,27 +226,6 @@ pub struct Versions {
     /// An alert is made, is deleted, or changes its status.
     pub events: u64,
 }
-
-/// What the messages to Cloud say of a node. The texts are valid for the call of the visitor.
-#[repr(C)]
-pub struct CloudNode {
-    /// Cloud knows it.
-    pub is_in_cloud: bool,
-    /// Its contexts are still being read from the database.
-    pub is_loading: bool,
-    pub is_archived: bool,
-    /// The id that it has there, empty without one.
-    pub id: Bytes,
-    /// Of the Agent, empty without one.
-    pub claim: Bytes,
-    pub name: Bytes,
-    /// Its short name, and the seconds from UTC.
-    pub timezone: Bytes,
-    pub utc_offset: i32,
-}
-
-/// Takes a node. `context` is what the caller of the function gave with it.
-pub type CloudNodeVisitor = unsafe extern "C" fn(context: *mut c_void, node: *const CloudNode);
 
 /// Where the members of a JSON object begin that C has begun, and ends.
 #[repr(C)]
@@ -556,40 +379,6 @@ pub struct List {
 }
 
 unsafe extern "C" {
-    pub fn nd_health_log(journal: Journal, severity: Severity, text: Bytes);
-
-    /// Adds an alert to the configuration page. If somebody has changed it there, this calls `netdata_health_configure` with
-    /// the change.
-    pub fn nd_health_list(kind: Kind, name: Bytes, source: Bytes, author: Author, is_on: bool);
-
-    /// Adds the place where people make new alerts, and calls `netdata_health_configure` for each one that they have made.
-    pub fn nd_health_list_place(kind: Kind);
-
-    /// Whether the page has an alert. It forgets one that a person removes only after that is answered.
-    pub fn nd_health_is_listed(kind: Kind, name: Bytes) -> bool;
-
-    /// Takes an alert, or without a name that place, from the page.
-    pub fn nd_health_unlist(kind: Kind, name: Bytes);
-
-    /// Shows an alert as on or off.
-    pub fn nd_health_show(kind: Kind, name: Bytes, is_on: bool);
-
-    /// Calls the visitor once.
-    pub fn nd_health_cloud_node(host: *mut RRDHOST, visit: CloudNodeVisitor, context: *mut c_void);
-
-    /// Whether Cloud knows the host.
-    pub fn nd_health_is_in_cloud(host: *mut RRDHOST) -> bool;
-
-    /// Whether Cloud can take messages about alerts.
-    pub fn nd_health_is_cloud_online() -> bool;
-
-    /// Copies a message and sends it.
-    pub fn nd_health_send_to_cloud(what: Outgoing, message: Bytes) -> Delivery;
-
-    /// Copies a message and gives it to `netdata_health_cloud_asks` on another thread within some seconds, as if Cloud had sent it. The
-    /// name ends with a NUL and is never freed.
-    pub fn nd_health_ask_later(name: *const c_char, message: Bytes);
-
     /// Plays the scenario of a test until this time.
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_play_until(time: i64) -> Scenario;
@@ -605,6 +394,10 @@ unsafe extern "C" {
     /// The message of an alert with this name goes out: plays the steps of the scenario that wait for it.
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_play_told(name: Bytes);
+
+    /// Keeps a message that health wants to get again. Returns false if it can have it at once. The name is never freed.
+    #[cfg(feature = "agent-tests")]
+    pub fn nd_health_play_ask_later(name: *const c_char, message: Bytes) -> bool;
 
     /// Reads a number of a dimension, by its place in what `netdata_health_trace_chart` got. An id can also be the name of another one.
     #[cfg(feature = "agent-tests")]
@@ -629,12 +422,6 @@ unsafe extern "C" {
     /// Calls `run` in a transaction of METASYNC, which fails after that.
     #[cfg(feature = "agent-tests")]
     pub fn nd_health_test_failed_transaction(run: TestStep, context: *mut c_void);
-
-    /// Gives the text as the name of a label may be, which can be empty.
-    pub fn nd_health_clean_label(text: Bytes, visit: TextVisitor, context: *mut c_void);
-
-    /// Writes an event to the Agent's log of the alerts.
-    pub fn nd_health_log_event(line: *const Line);
 }
 
 /// Keeps a copy of what was read from `netdata.conf`. Only the first call counts.
@@ -736,41 +523,6 @@ pub unsafe extern "C" fn netdata_health_cloud_version(engine: *const Engine) -> 
     // SAFETY: the caller follows the rules above.
     let engine = unsafe { engine.as_ref() };
     engine.map_or(0, |engine| cloud::version(&engine.host))
-}
-
-/// Does what the configuration page asks for. `alert` is empty for the place where people add alerts: then `added` is the name
-/// of the new one, which is never empty for `ADD`. `source`: who asks, in words. `is_saved`: the change comes from the disk, not
-/// from a person. Calls the visitor once.
-///
-/// # Safety
-/// The arguments must follow the rules of this file. For `TEST`, the hosts and the storage engine are there until the call returns.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_configure(
-    kind: Kind,
-    command: Command,
-    alert: Bytes,
-    added: Bytes,
-    payload: Bytes,
-    source: Bytes,
-    is_saved: bool,
-    visit: TextVisitor,
-    context: *mut c_void,
-) -> Answered {
-    // SAFETY: the caller follows the rules above.
-    let request = unsafe {
-        page::Request {
-            command,
-            alert: alert.get(),
-            added: added.get(),
-            payload: payload.get(),
-            source: source.get(),
-            is_saved,
-        }
-    };
-    let page::Answer { status, form, text } = page::answer(kind, &request);
-    // SAFETY: the text lives until the end of the call; the caller gave the visitor what it expects.
-    unsafe { visit(context, Bytes::of(&text)) };
-    Answered { status, form }
 }
 
 /// Says where the silencers are kept: what users silenced, or disabled, with the API. Nothing is, until they are loaded.
@@ -1291,7 +1043,7 @@ impl Question {
         };
         if which.is_none() {
             entry::log(
-                Severity::Error,
+                Priority::Error,
                 &[b"HEALTH: Invalid transition given ", transition],
             );
         }
@@ -1763,6 +1515,17 @@ pub unsafe extern "C" fn netdata_health_trace_expression(step: Bytes) {
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_health_trace_end() {
     trace::end_played();
+}
+
+/// Has a person switch an alert on or off on the configuration page. Whether that was done.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_trace_switch(alert: Bytes, is_on: bool) -> bool {
+    // SAFETY: the caller follows the rules above.
+    crate::page::switch::<configuration::HealthD>(unsafe { alert.get() }, is_on)
 }
 
 /// Writes the settings. `is_restart`: the log has entries of the run before.

@@ -325,16 +325,12 @@ set(EXPORTING_ENGINE_FILES
 set(HEALTH_PLUGIN_FILES
         src/health/health.c
         src/health/health.h
-        src/health/health-configuration.c
-        src/health/health-configuration.h
-        src/health/health-cloud.c
         src/health/health-trace.c
         src/health/health-trace.h
         src/health/health-rust.h
         src/health/health-unittest.c
         src/health/health-unittest.h
         src/health/alert-rules.h
-        src/health/health_log.c
         src/health/health_internals.h
 )
 

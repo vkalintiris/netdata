@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use netdata_agent::log::Priority;
 use netdata_agent::services;
 use netdata_agent::sql::{Prepared, Row, Statement, Value};
 use netdata_health_engine::definition::uuid;
@@ -17,7 +18,6 @@ use uuid::Uuid;
 use crate::cloud;
 use crate::definitions;
 use crate::entry::{self, Pinned, clock, is_running, lock};
-use crate::interface::{self as c, Severity};
 use crate::round;
 
 #[cfg(feature = "agent-tests")]
@@ -205,7 +205,7 @@ pub(crate) fn problem(host_name: &[u8], what: &str) {
         what.as_bytes(),
         b". Ignoring it.",
     ];
-    entry::log(c::Severity::Error, &parts);
+    entry::log(Priority::Error, &parts);
 }
 
 fn status_of(number: i64) -> Status {
@@ -282,10 +282,10 @@ impl NodeLog {
             }
             is_running()
         });
-        let severity = if errors == 0 {
-            c::Severity::Debug
+        let priority = if errors == 0 {
+            Priority::Debug
         } else {
-            c::Severity::Warning
+            Priority::Warning
         };
         let mut last = Last::default();
         let values = [Value::uuid(&self.node), Value::number(FIRST_OF_ALERTS_D)];
@@ -299,7 +299,7 @@ impl NodeLog {
         let text = format!(
             "]: Table health_log, loaded {count} alarm entries, errors in {errors} entries."
         );
-        entry::log(severity, &[b"[", name, text.as_bytes()]);
+        entry::log(priority, &[b"[", name, text.as_bytes()]);
         let clock = clock();
         let mut log = lock(&self.log);
         let undecided = log.load(entries, last, clock);
@@ -687,12 +687,12 @@ pub(crate) fn save_waiting(is_dropped: bool) -> usize {
 
 /// Deletes the alerts of the charts that the database does not have any more, for `netdata -W sqlite-alert-cleanup`.
 pub(crate) fn end_deleted_charts() {
-    entry::log(Severity::Info, &[b"Alert cleanup running ..."]);
+    entry::log(Priority::Info, &[b"Alert cleanup running ..."]);
     let end_charts = Prepared::new(&END_CHARTS);
     let is_read = NODES.run(&[], |row| {
         let Some(node) = row.uuid(0) else {
             let text = b"Alert cleanup: skipping host with invalid host_id";
-            return entry::log(Severity::Error, &[text]);
+            return entry::log(Priority::Error, &[text]);
         };
         let guid = uuid(node);
         let name = if row.is_null(1) {
@@ -701,15 +701,15 @@ pub(crate) fn end_deleted_charts() {
             row.text(1)
         };
         let line = [b"Checking host ", guid.as_bytes(), b" (", name, b")"];
-        entry::log(Severity::Info, &line);
+        entry::log(Priority::Info, &line);
         let _ = end_charts.run_only(&[Value::uuid(&node)]);
     });
-    let (severity, end): (_, &[u8]) = if is_read.is_ok() {
-        (Severity::Info, b"Alert cleanup done")
+    let (priority, end): (_, &[u8]) = if is_read.is_ok() {
+        (Priority::Info, b"Alert cleanup done")
     } else {
-        (Severity::Error, b"Failed to check host alerts")
+        (Priority::Error, b"Failed to check host alerts")
     };
-    entry::log(severity, &[end]);
+    entry::log(priority, &[end]);
 }
 
 /// Deletes the entries of a node that are older than the history that the user wants, or none when that is 0, not known yet.

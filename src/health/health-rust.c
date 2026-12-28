@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The C side of the alert engine in Rust. The contract of each function that Rust calls (nd_health_*) is in
-// src/crates/netdata-health/src/interface.rs.
+// The C side of the alert engine in Rust. The contract of each function is in src/crates/netdata-health/src/interface.rs.
 
 #include "health.h"
 #include "health_internals.h"
@@ -124,16 +123,6 @@ netdata_health_versions_t health_versions(RRDHOST *host) {
 }
 
 // ----------------------------------------------------------------------------
-// what the engine asks of the Agent
-
-void nd_health_clean_label(nd_agent_bytes_t text, netdata_health_text_visitor_t visit, void *context) {
-    char clean[RRDLABELS_MAX_NAME_LENGTH];
-    CLEAN_CHAR_P *name = strndupz((const char *)text.data, text.len);
-    size_t length = rrdlabels_sanitize_name(clean, name, sizeof(clean));
-    visit(context, nd_bytes_of(clean, length));
-}
-
-// ----------------------------------------------------------------------------
 // the scenario of a test
 
 #ifdef NETDATA_RUST_AGENT_TESTS
@@ -141,6 +130,10 @@ void nd_health_clean_label(nd_agent_bytes_t text, netdata_health_text_visitor_t 
 void nd_health_play_pause(void) { }
 
 void nd_health_play_told(nd_agent_bytes_t alert __maybe_unused) { }
+
+bool nd_health_play_ask_later(const char *name __maybe_unused, nd_agent_bytes_t message __maybe_unused) {
+    return false;
+}
 
 double nd_health_play_dimension(size_t chart __maybe_unused, size_t dimension __maybe_unused, nd_agent_reading_t reading __maybe_unused) {
     return NAN;

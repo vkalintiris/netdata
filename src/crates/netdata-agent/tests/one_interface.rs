@@ -4,18 +4,27 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 /// The files of other crates that still declare functions of C, and how many. They move here: the list MUST NOT grow.
 const LEFT: &[(&str, usize)] = &[
-    ("netdata-health/src/interface.rs", 22),
-    ("netdata-health/src/messages.rs", 1),
-    ("netdata-health/src/scripts.rs", 4),
-    ("netdata-health/src/trace.rs", 1),
+    // of the tests, for the player of the scenarios
+    ("netdata-health/src/interface.rs", 10),
 ];
 
 /// The functions without a fake: a named test runs them in the real Agent.
 const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
     // tests/health-engine, each scenario
     ("clock.rs", &["now_monotonic_usec", "now_realtime_usec"]),
-    // tests/health-engine, a scenario in which the computer sleeps
-    ("cloud.rs", &["schedule_node_state_update"]),
+    // tests/health-engine, the scenarios with Cloud, and one in which the computer sleeps
+    (
+        "cloud.rs",
+        &[
+            "aclk_add_alert_message",
+            "aclk_online_for_alerts",
+            "nd_agent_cloud_claim",
+            "nd_agent_cloud_knows",
+            "nd_agent_cloud_send",
+            "nd_agent_cloud_waits_for_contexts",
+            "schedule_node_state_update",
+        ],
+    ),
     (
         "health.rs",
         &[
@@ -27,6 +36,13 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "nd_agent_host_health",
         ],
     ),
+    // tests/health-engine, what is sent to Cloud
+    (
+        "hosts.rs",
+        &["nd_agent_host_is_archived", "nd_agent_host_timezone"],
+    ),
+    // tests/health-engine, test_messages.py
+    ("log.rs", &["nd_agent_log"]),
     (
         "lookup.rs",
         &[
@@ -42,6 +58,28 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "nd_agent_operation_begin",
             "nd_agent_operation_end",
             "nd_agent_operation_stop",
+        ],
+    ),
+    // tests/health-engine, the configuration page of both kinds
+    (
+        "page.rs",
+        &[
+            "dyncfg_exists",
+            "nd_agent_page_can_store",
+            "nd_agent_page_list",
+            "nd_agent_page_reply",
+            "nd_agent_page_show",
+            "nd_agent_page_unlist",
+        ],
+    ),
+    // tests/health-engine, the scripts of the messages
+    (
+        "processes.rs",
+        &[
+            "nd_agent_process_wait",
+            "spawn_popen_kill",
+            "spawn_popen_pid",
+            "spawn_popen_run",
         ],
     ),
     (
@@ -70,6 +108,11 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "nd_agent_sql_run",
             "sqlite3_close_v2",
         ],
+    ),
+    // tests/health-engine, the values in messages and the answer of /api/v3/alerts
+    (
+        "text.rs",
+        &["format_value_and_unit", "rrdlabels_sanitize_name"],
     ),
 ];
 

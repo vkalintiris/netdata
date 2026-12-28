@@ -11,9 +11,10 @@ use netdata_health_engine::engine::{Flags, Status};
 use crate::cloud::Known;
 use crate::entry::{self, Pinned};
 use crate::log::{not_of_alerts_d, problem};
-use crate::messages::{Sender, value_text};
+use crate::messages::Sender;
 use crate::settings;
 use crate::shown::Alerts;
+use netdata_agent::value_in_words;
 
 pub(crate) mod charts;
 pub(crate) mod history;
@@ -64,7 +65,7 @@ pub(crate) fn alarms<'a>(
             last_repeat: state.last_repeat,
             repeats: state.repeats,
         };
-        alarms.add(&shown, || value_text(state.value, shown.units));
+        alarms.add(&shown, || value_in_words(state.value, shown.units));
     }
     alarms.end();
 }
@@ -159,7 +160,7 @@ fn entry_of<'a>(row: &'a Row<'_>) -> Result<Entry<'a>, &'static str> {
     let value = |column| {
         (!row.is_null(column)).then(|| {
             let number = row.real(column);
-            let text = value_text(number, row.text(UNITS));
+            let text = value_in_words(number, row.text(UNITS));
             Value { number, text }
         })
     };

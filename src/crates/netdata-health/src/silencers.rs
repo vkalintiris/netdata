@@ -7,7 +7,8 @@ use netdata_health_engine::files;
 use netdata_health_engine::silencers::{Answer, Silence, Silencers, Subject};
 
 use crate::entry::{agent, lock, log};
-use crate::interface::{self as c, Severity};
+use crate::interface as c;
+use netdata_agent::log::Priority;
 
 /// A longer file is not read: it is none that Netdata wrote.
 const LONGEST_FILE: usize = 64 << 20;
@@ -60,7 +61,7 @@ pub(crate) fn load() {
             &file[..],
             b", so Netdata will work with the default health configuration.",
         ];
-        log(Severity::Info, &text);
+        log(Priority::Info, &text);
         return;
     }
     let Ok(Some(text)) = files::read_short(&file, LONGEST_FILE) else {
@@ -72,16 +73,16 @@ pub(crate) fn load() {
             most.as_bytes(),
             b" bytes.",
         ];
-        log(Severity::Error, &text);
+        log(Priority::Error, &text);
         return;
     };
     let Some(silencers) = Silencers::from_json(&text) else {
         let text = [b"Cannot parse health silencers file ", &file[..]];
-        log(Severity::Error, &text);
+        log(Priority::Error, &text);
         return;
     };
     lock(&STATE).silencers = Arc::new(silencers);
-    log(Severity::Info, &[b"Parsed health silencers file ", &file]);
+    log(Priority::Info, &[b"Parsed health silencers file ", &file]);
 }
 
 /// Does what a query of the API asks for, and saves it.
@@ -100,7 +101,7 @@ pub(crate) fn run(query: &[u8]) -> Answer {
 
 fn save(file: &[u8], text: &[u8]) {
     let Err(error) = files::write(file, text) else {
-        log(Severity::Info, &[b"Silencer changes written to ", file]);
+        log(Priority::Info, &[b"Silencer changes written to ", file]);
         return;
     };
     let error = files::reason(&error);
@@ -110,5 +111,5 @@ fn save(file: &[u8], text: &[u8]) {
         b". Error ",
         error.as_bytes(),
     ];
-    log(Severity::Error, &text);
+    log(Priority::Error, &text);
 }

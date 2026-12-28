@@ -9,10 +9,7 @@ use crate::{
 };
 use netdata_agent::sql::{Row, Value};
 use netdata_alert_rules::settings::Level;
-use netdata_health::{
-    others::{OtherAlerts, Sums, Which},
-    page::{Answer, Request},
-};
+use netdata_health::others::{OtherAlerts, Sums, Which};
 use netdata_health_engine::{
     answers::{definition, history, list},
     engine::Status,
@@ -80,10 +77,6 @@ impl OtherAlerts for Log {
 
     fn sums(&self, node: &[u8; 16]) -> Sums {
         readers::sums(node)
-    }
-
-    fn configure(&self, request: &Request<'_>) -> Answer {
-        entry::configure(request)
     }
 
     fn pause(&self) {

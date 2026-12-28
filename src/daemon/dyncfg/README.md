@@ -201,13 +201,13 @@ struct dyncfg_add_inline_spec {
 };
 ```
 
-Example (from health-configuration.c):
+Example, a place where users add alerts:
 
 ```c
 dyncfg_add(&(struct dyncfg_add_inline_spec) {
     .host = localhost,
-    .id = DYNCFG_ALERTS,
-    .path = DYNCFG_PATH,
+    .id = "health:alert:prototype",
+    .path = "/health/alerts/prototypes",
     .status = DYNCFG_STATUS_ACCEPTED,
     .type = DYNCFG_TYPE_TEMPLATE,
     .source_type = DYNCFG_SOURCE_TYPE_INTERNAL,
@@ -215,7 +215,7 @@ dyncfg_add(&(struct dyncfg_add_inline_spec) {
     .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_ADD | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE | DYNCFG_CMD_USERCONFIG,
     .view_access = HTTP_ACCESS_NONE,
     .edit_access = HTTP_ACCESS_NONE,
-    .cb = dyncfg_health_cb,
+    .cb = your_dyncfg_callback,
 });
 ```
 
@@ -459,7 +459,8 @@ The API automatically routes commands to the appropriate plugin or module that r
 
 Health alerts use DynCfg to manage alert definitions. Key files:
 
-- `src/health/health-configuration.c`: Implements DynCfg integration for health alerts
+- `src/crates/netdata-health/src/configuration.rs`: what each command does with an alert
+- `src/crates/netdata-agent/src/page.rs` and `src/daemon/dyncfg/dyncfg-rust.c`: DynCfg for modules in Rust
 - Handles alert prototype templates and individual alert configurations
 
 The health module uses the high-level API with IDs like:

@@ -8,9 +8,10 @@ use crate::{
     mail::{Post, Told},
     transition::Transition,
 };
+use netdata_agent::{processes::Process, value_in_words};
 use netdata_alert_rules::{engine::Reason, settings::Level};
 use netdata_health::{
-    messages::{Sender, time_limit, value_text},
+    messages::{Sender, time_limit},
     scripts::{self, Progress, STOPPED},
     silencers,
     told::error_of_rules,
@@ -40,7 +41,7 @@ pub(crate) struct Script {
 
 /// A script that was started. It is stopped when the letter is dropped.
 struct Running {
-    script: scripts::Script,
+    script: Process,
     /// When it is stopped, if there is a limit.
     end: Option<Instant>,
     alert: String,
@@ -81,7 +82,7 @@ pub(crate) fn words(value: f64, unit: &[u8]) -> Vec<u8> {
     match value {
         f64::INFINITY => b"infinite".to_vec(),
         f64::NEG_INFINITY => b"-infinite".to_vec(),
-        value => value_text(value, unit),
+        value => value_in_words(value, unit),
     }
 }
 
@@ -218,7 +219,7 @@ impl Post for Script {
         };
         #[cfg(feature = "agent-tests")]
         trace::message(&line);
-        let Some(script) = scripts::Script::start(line) else {
+        let Some(script) = scripts::start(line) else {
             error_of_rules(&format!(
                 "cannot start the notification script, and tries again later, for the alert '{alert}'"
             ));

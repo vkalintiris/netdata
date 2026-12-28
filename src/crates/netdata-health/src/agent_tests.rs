@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use netdata_agent::ChartRef;
 use netdata_agent::sql::{Prepared, Statement, before_each};
+use netdata_agent::{Bytes, ChartRef};
 
+use crate::configuration::HealthD;
 use crate::entry::{Host, Pinned, agent, clock, lock};
-use crate::interface::{self as c, Bytes, ChartCounts, Command, Kind};
+use crate::interface::{self as c, ChartCounts};
 use crate::node::shown_chart_of;
-use crate::{answers, page, shown};
+use crate::page::{self, Command, Kind};
+use crate::{answers, shown};
 
 /// A thread that is not blocked is done long before. The limit only bounds a blocked one.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -70,7 +72,7 @@ fn answer(command: Command, alert: &str, added: &str, payload: &str) -> u16 {
         source: b"unittest",
         is_saved: false,
     };
-    page::answer(Kind::HealthD, &request).status
+    HealthD::configure(&request).status
 }
 
 fn add_alert(name: &str, chart: &str) -> bool {

@@ -2,20 +2,20 @@
 //! Sends the messages of the alerts of `health.d`, and looks after their scripts. Only the health thread does.
 
 use std::collections::VecDeque;
-use std::ffi::{CString, c_char, c_int};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use netdata_agent::Host;
+use netdata_agent::log::Priority;
+use netdata_agent::processes::Process;
+use netdata_agent::{Host, value_in_words};
 use netdata_health_engine::engine::Message;
 use netdata_health_engine::log::{Entry, State, flags};
 use netdata_health_engine::message::{Command, edit_command};
 use uuid::Uuid;
 
 use crate::entry::{self, Pinned, agent, clock, lock};
-use crate::interface as c;
 use crate::log::NodeLog;
-use crate::scripts::{self, Progress, STOPPED, Script};
+use crate::scripts::{self, Progress, STOPPED};
 use crate::settings;
 #[cfg(feature = "agent-tests")]
 use crate::trace;
@@ -68,30 +68,6 @@ impl Sender {
     }
 }
 
-/// How the badges write a value.
-pub fn value_text(value: f64, units: &[u8]) -> Vec<u8> {
-    unsafe extern "C" {
-        fn format_value_and_unit(
-            text: *mut c_char,
-            size: usize,
-            value: f64,
-            units: *const c_char,
-            precision: c_int,
-        ) -> *mut c_char;
-    }
-
-    // the units have no NUL
-    let units = CString::new(units).unwrap_or_default();
-    let mut text = [0_u8; 101];
-    // SAFETY: the function writes a text with its end into the space that it is told, and the units are valid for the call.
-    unsafe {
-        let space = text.as_mut_ptr().cast();
-        format_value_and_unit(space, text.len() - 1, value, units.as_ptr(), -1);
-    }
-    let end = text.iter().position(|byte| *byte == 0);
-    text[..end.unwrap_or(0)].into()
-}
-
 /// The time after which a script is stopped, if there is a limit.
 pub fn time_limit() -> Option<Duration> {
     u64::try_from(settings::get().script_time_limit)
@@ -108,7 +84,7 @@ struct Letter {
 
 struct Running {
     letter: Letter,
-    script: Script,
+    script: Process,
     since: Instant,
 }
 
@@ -183,8 +159,8 @@ pub(crate) fn send(
         raised_for: message.raised_for,
         units: &texts.units,
         info: &texts.info,
-        value_text: &value_text(event.value, &texts.units),
-        old_value_text: &value_text(event.old_value, &texts.units),
+        value_text: &value_in_words(event.value, &texts.units),
+        old_value_text: &value_in_words(event.old_value, &texts.units),
         expression: message.expression,
         details: message.log,
         warning_count: message.warnings.count as u32,
@@ -204,7 +180,7 @@ pub(crate) fn send(
     #[cfg(feature = "agent-tests")]
     trace::message(&command, line.is_some());
     let Some(mut line) = line else {
-        entry::log(c::Severity::Error, &[b"Failed to format command arguments"]);
+        entry::log(Priority::Error, &[b"Failed to format command arguments"]);
         return Sent::Impossible;
     };
     // Thousands can wait after a start, and the space of a text that grew is up to twice its length.
@@ -232,12 +208,9 @@ impl Letter {
 
     fn start(self, line: Vec<u8>) -> Option<Running> {
         let at = clock();
-        let script = Script::start(line);
+        let script = scripts::start(line);
         if script.is_none() {
-            entry::log(
-                c::Severity::Error,
-                &[b"Failed to execute alarm notification"],
-            );
+            entry::log(Priority::Error, &[b"Failed to execute alarm notification"]);
         }
         self.entry.change(|state| {
             state.sent_at = at;
@@ -271,7 +244,10 @@ impl Running {
     }
 
     fn log_stop(&mut self, why: &[u8]) {
-        let pid = self.script.pid().to_string();
+        let pid = self
+            .script
+            .pid()
+            .map_or_else(String::new, |pid| pid.to_string());
         let parts: [&[u8]; 7] = [
             b"HEALTH: alert notification '",
             &self.letter.entry.event.name,
@@ -281,11 +257,11 @@ impl Running {
             why,
             b" - killing it",
         ];
-        entry::log(c::Severity::Error, &parts);
+        entry::log(Priority::Error, &parts);
     }
 
     /// Takes note of the end. The script is given back, because it may have to be stopped.
-    fn end(self, code: i32) -> Script {
+    fn end(self, code: i32) -> Process {
         self.letter.entry.change(|state| {
             state.exit_code = code;
             state.flags &= !flags::EXEC_IN_PROGRESS;

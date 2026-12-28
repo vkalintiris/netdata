@@ -17,7 +17,7 @@
 //!   Rust checks what it gets, takes any other number for a failure, and does not give back what came with it.
 //! - C calls Rust back in one place only, `Poll::go_on`, unless a comment names the function.
 use std::{
-    ffi::{c_char, c_uint, c_void},
+    ffi::{c_char, c_int, c_uint, c_void},
     marker::PhantomData,
     mem::MaybeUninit,
     slice,
@@ -75,9 +75,12 @@ pub mod cloud;
 pub mod contexts;
 pub mod health;
 pub mod hosts;
+pub mod log;
 pub mod lookup;
 #[cfg(feature = "operations")]
 pub mod operations;
+pub mod page;
+pub mod processes;
 pub mod services;
 pub mod sql;
 #[cfg(feature = "storage")]

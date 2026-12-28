@@ -12,9 +12,10 @@ use netdata_health_engine::definition::uuid;
 use netdata_health_engine::pattern::Pattern;
 
 use crate::entry;
-use crate::interface::{Found, Severity};
+use crate::interface::Found;
 use crate::log::not_of_alerts_d;
 use crate::others::{self, Which};
+use netdata_agent::log::Priority;
 
 /// The transitions of `health.d`, also those of rules that are not known any more.
 macro_rules! transitions {
@@ -198,7 +199,7 @@ fn every_transition(
         let text = format!(
             "HEALTH: Ignored invalid alert transition rows (host_id={nodes}, transition_id={transitions})."
         );
-        entry::log(Severity::Error, &[text.as_bytes()]);
+        entry::log(Priority::Error, &[text.as_bytes()]);
     }
 }
 
@@ -345,7 +346,7 @@ pub(crate) fn alert_of_transition(
             is_found = true;
         }
         None => entry::log(
-            Severity::Error,
+            Priority::Error,
             &[b"HEALTH: Got invalid machine guid while looking up alert transition. Ignoring it."],
         ),
     });

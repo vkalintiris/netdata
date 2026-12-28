@@ -2,7 +2,6 @@
 
 #include "health.h"
 #include "health_internals.h"
-#include "health-configuration.h"
 #include "health-trace.h"
 
 #define HEALTH_LOG_ENTRIES_MAX 100000U
@@ -115,6 +114,12 @@ void health_set_silencers_file(void) {
 
     const char *file = inicfg_get_filename(&netdata_config, CONFIG_SECTION_HEALTH, "silencers file", filename);
     netdata_health_set_silencers_file(nd_bytes_of_text(file));
+}
+
+// Reads the files, and makes the configuration page anew. The alerts that exist stay: the caller then replaces them.
+static void health_configuration_load(void) {
+    netdata_health_load(nd_bytes_of_text(health_user_config_dir()),
+                        nd_bytes_of_text(netdata_health_settings()->is_stock_used ? health_stock_config_dir() : NULL));
 }
 
 void health_plugin_init(void) {

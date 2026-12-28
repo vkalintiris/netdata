@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reads the alert files, and does what people ask for on the configuration page.
 
+use std::ffi::CStr;
 use std::sync::{LazyLock, Mutex};
 
+use netdata_agent::log::Priority;
 use netdata_health_engine::configuration::{Author, Configuration, Defaults, Identified};
 use netdata_health_engine::definition::{self, Definition, Item, Need, Program};
 use netdata_health_engine::files::{self, Found};
@@ -10,10 +12,9 @@ use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::Repeat;
 
 use crate::entry::{lock, log, set_rules, set_rules_of};
-use crate::interface as c;
 use crate::page::{
-    self, ACCEPTED, ACCEPTED_BUT_OFF, Answer, Command, Form, Kind, NOT_IMPLEMENTED, OK, REFUSED,
-    Request, UNKNOWN,
+    self, ACCEPTED, ACCEPTED_BUT_OFF, Answer, Command, Form, Kind, NOT_IMPLEMENTED, OK, Origin,
+    REFUSED, Request, Status, UNKNOWN, message,
 };
 #[cfg(feature = "agent-tests")]
 use crate::trace;
@@ -32,8 +33,18 @@ struct State {
 /// that can call back.
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
-fn message(status: u16, text: &str) -> Answer {
-    Answer::message(status, text)
+/// The alerts of `health.d` on the page.
+pub(crate) struct HealthD;
+
+impl Kind for HealthD {
+    const ROOT: &'static CStr = c"health:alert:prototype";
+    const PATH: &'static CStr = c"/health/alerts/prototypes";
+    const HAS_TEST: bool = false;
+    const ON: Status = Status::Accepted;
+
+    fn configure(request: &Request<'_>) -> Answer {
+        configure(request)
+    }
 }
 
 /// As `netdata_health_load`.
@@ -59,7 +70,7 @@ pub(crate) fn load(user_directory: &[u8], stock_directory: &[u8]) {
                 };
                 read_file(&path, author, repeat, &mut configuration);
             }
-            Found::Problem(problem) => log(c::Severity::Error, &[&problem]),
+            Found::Problem(problem) => log(Priority::Error, &[&problem]),
         }
     }
     {
@@ -88,12 +99,12 @@ fn unlist_all() {
         alerts.map(|(name, _)| name.to_vec()).collect()
     };
     for name in names.iter().map(|name| &name[..]).chain([&b""[..]]) {
-        page::unlist(Kind::HealthD, name);
+        page::unlist::<HealthD>(name);
     }
 }
 
 fn list_all() {
-    page::list_place(Kind::HealthD);
+    page::list_place::<HealthD>();
     // Those that people have made are listed by now. A file can have the name of one: that is not listed yet.
     let names: Vec<Vec<u8>> = {
         let state = lock(&STATE);
@@ -115,17 +126,17 @@ fn list(name: &[u8]) {
         let first = alert.first();
         (first.place.clone(), first.author, alert.is_on)
     };
-    let author = match author {
-        Author::Stock => c::Author::Stock,
-        Author::User => c::Author::User,
-        Author::Dashboard => c::Author::Dashboard,
+    let origin = match author {
+        Author::Stock => Origin::Stock,
+        Author::User => Origin::User,
+        Author::Dashboard => Origin::Page,
     };
-    page::list(Kind::HealthD, name, &place, author, is_on);
+    page::list::<HealthD>(name, &place, origin, is_on);
 }
 
 fn read_file(path: &[u8], author: Author, repeat: Repeat, configuration: &mut Configuration) {
     let problem = |text: &[u8]| {
-        log(c::Severity::Error, &[text]);
+        log(Priority::Error, &[text]);
         #[cfg(feature = "agent-tests")]
         trace::problem(text);
     };
@@ -154,7 +165,7 @@ fn check(rule: &Definition, number: usize, place: &[u8]) -> Result<(), &'static 
     rule.validate().inspect_err(|why| {
         let number = number.to_string();
         log(
-            c::Severity::Error,
+            Priority::Error,
             &[
                 b"HEALTH: alert '",
                 &rule.rule.name,
@@ -184,7 +195,7 @@ fn identify(rule: Definition, author: Author, place: Vec<u8>) -> Identified {
     rule
 }
 
-pub(crate) fn configure(request: &Request<'_>) -> Answer {
+fn configure(request: &Request<'_>) -> Answer {
     let Request {
         command,
         alert,
@@ -219,7 +230,7 @@ pub(crate) fn configure(request: &Request<'_>) -> Answer {
         }
     };
     match command {
-        Command::Get => Answer::of_form(Form::Json, form),
+        Command::Get => in_form(Form::Json, form),
         Command::Schema => message(NOT_IMPLEMENTED, "schema not implemented yet"),
         Command::ToFile => to_file(alert, payload),
         Command::Update => match replace(alert, payload, is_saved, "update") {
@@ -242,7 +253,7 @@ pub(crate) fn configure(request: &Request<'_>) -> Answer {
         }
         Command::Remove => {
             change(alert, |configuration| configuration.remove(alert));
-            page::unlist(Kind::HealthD, alert);
+            page::unlist::<HealthD>(alert);
             message(OK, "deleted")
         }
         Command::Test | Command::Add | Command::Restart => message(
@@ -276,7 +287,7 @@ fn switch(name: &[u8], is_on: bool) {
             alert.is_on = is_on;
         }
     });
-    page::show(Kind::HealthD, name, is_on);
+    page::show::<HealthD>(name, is_on);
 }
 
 /// Changes the alert with this name, and then renews its alerts on all hosts.
@@ -296,7 +307,7 @@ fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<
         // A saved change has no caller who reads the answer. The reason stays out of the log: the texts of an alert can be
         // confidential.
         log(
-            c::Severity::Error,
+            Priority::Error,
             &[
                 b"HEALTH DYNCFG: rejected '",
                 action.as_bytes(),
@@ -305,7 +316,7 @@ fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<
                 b"'",
             ],
         );
-        Answer::message(REFUSED, error)
+        message(REFUSED, error)
     })?;
     for (number, rule) in definitions.iter().enumerate() {
         check(rule, number, b"").map_err(|why| message(REFUSED, why))?;
@@ -337,15 +348,20 @@ fn read_payload(
     };
     let read = definition::read_payload(payload, name, need, program);
     for warning in &read.warnings {
-        log(c::Severity::Warning, &[warning]);
+        log(Priority::Warning, &[warning]);
     }
     read.definitions
 }
 
+fn in_form(form: Form, text: Vec<u8>) -> Answer {
+    let status = OK;
+    Answer { status, form, text }
+}
+
 fn to_file(name: &[u8], payload: &[u8]) -> Answer {
     match read_payload(name, payload, Need::Optional, false) {
-        Ok(definitions) => Answer::of_form(Form::Text, definition::write_file(&definitions)),
-        Err(error) => Answer::message(REFUSED, error),
+        Ok(definitions) => in_form(Form::Text, definition::write_file(&definitions)),
+        Err(error) => message(REFUSED, error),
     }
 }
 

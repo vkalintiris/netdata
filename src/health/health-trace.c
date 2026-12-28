@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "health_internals.h"
-#include "health-configuration.h"
 #include "health-trace.h"
 
 #ifdef NETDATA_HEALTH_TRACE
@@ -566,16 +565,12 @@ static void play_switch(struct json_object *step) {
     const char *name = member_text(step, "alert", "");
     bool on = json_object_get_boolean(member(step, "on"));
 
-    char id[FILENAME_MAX + 1];
-    snprintfz(id, FILENAME_MAX, "health:alert:prototype:%s", name);
-    CLEAN_BUFFER *result = buffer_create(0, NULL);
-    int code = dyncfg_health_cb("health-trace", id, on ? DYNCFG_CMD_ENABLE : DYNCFG_CMD_DISABLE, NULL, NULL,
-                                NULL, NULL, result, HTTP_ACCESS_ALL, "health-trace", NULL);
+    bool is_done = netdata_health_trace_switch(nd_bytes_of_text(name), on);
 
     netdata_health_trace_begin("switched");
     netdata_health_trace_text("alert", name);
     // refused for an alert that does not exist, or has no rule to switch on
-    if(DYNCFG_RESP_SUCCESS(code))
+    if(is_done)
         netdata_health_trace_integer("on", on);
     netdata_health_trace_integer("now", now_realtime_sec());
     netdata_health_trace_end();
@@ -784,7 +779,7 @@ struct asked_message {
     struct asked_message *before;
 };
 
-bool health_trace_ask_later(const char *name, nd_agent_bytes_t message) {
+bool nd_health_play_ask_later(const char *name, nd_agent_bytes_t message) {
     if(!trace.is_busy)
         return false;
 

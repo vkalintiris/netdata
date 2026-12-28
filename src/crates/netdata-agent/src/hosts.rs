@@ -300,6 +300,21 @@ impl Host {
         contexts.unwrap_or(sys::HostContexts::Failed)
     }
 
+    /// The host has no charts in memory.
+    pub fn is_archived(&self) -> bool {
+        // SAFETY: the host is kept.
+        unsafe { sys::nd_agent_host_is_archived(self.as_ptr()) }
+    }
+
+    /// The short name of the host's time zone, such as `EET`, and its seconds from UTC now.
+    pub fn timezone(&self) -> (Text, i32) {
+        let mut offset = 0;
+        // SAFETY: the host is kept, `offset` is a place to write to, and the reference that C gives is ours.
+        let name =
+            unsafe { Text::from_raw(sys::nd_agent_host_timezone(self.as_ptr(), &mut offset)) };
+        (name, offset)
+    }
+
     /// The value of a variable that a collector has set for the host.
     pub fn variable(&self, name: &[u8]) -> Option<f64> {
         let mut value = 0.0;

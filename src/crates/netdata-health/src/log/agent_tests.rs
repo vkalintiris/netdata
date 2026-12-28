@@ -10,7 +10,7 @@ use netdata_health_engine::rule::Rule;
 
 use super::*;
 use crate::entry::{Host, clock};
-use crate::interface::Bytes;
+use crate::interface::{self as c, Bytes};
 
 const RETENTION: u32 = 3600;
 
