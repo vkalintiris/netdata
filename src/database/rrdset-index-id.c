@@ -599,8 +599,7 @@ RRDSET *rrdset_create_custom(
         if(first_name) {
             // the chart is in the index already, so others can read it
             rrdset_text_replace(st, &st->name, first_name);
-            // health may have looked at it without a name, and the rule of an alert can name a chart
-            health_chart_changed(st);
+            health_chart_named(st);
             name_updated = true;
             rrdset_index_add_name(host, st);
         }

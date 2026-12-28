@@ -16,7 +16,7 @@ use crate::{
     post::{Raised, Script},
     published::{Published, refusal},
     readers,
-    schedule::{Clocks, Look, Schedule, until_next_look},
+    schedule::{Clocks, Look, Schedule, next_second_ms, until_next_look},
     store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
@@ -674,7 +674,7 @@ impl Alerts {
             self.mails.send(time_ms, &script);
         }
         // Messages on their way, and silenced ones, are looked at each second.
-        let soon = (self.mails.is_busy() || !is_listed).then_some(time_ms + 1000);
+        let soon = (self.mails.is_busy() || !is_listed).then_some(next_second_ms(time_ms));
         soon.into_iter()
             .chain(self.cloud.next_ms(time_ms))
             .chain(self.engine.next_run_ms(time_ms))

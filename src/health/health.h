@@ -27,4 +27,7 @@ void health_set_silencers_file(void);
 void health_chart_changed(RRDSET *st);
 void health_chart_relabeled(RRDSET *st);
 
+// A chart got its first name. The rule of an alert can name a chart, and health may have looked at this one before.
+void health_chart_named(RRDSET *st);
+
 #endif //NETDATA_HEALTH_H

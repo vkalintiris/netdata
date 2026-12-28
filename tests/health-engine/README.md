@@ -7,7 +7,7 @@ moves the time, so ten minutes of samples take milliseconds.
 python3 -m pytest tests/health-engine --agent <netdata>
 ```
 
-`<netdata>` is a binary built with `CMAKE_BUILD_TYPE=Debug`, `ENABLE_UNITTESTS` (the default) and `-DNETDATA_INTERNAL_CHECKS=1` in `CFLAGS`. Other
+`<netdata>` is a binary built with `CMAKE_BUILD_TYPE=Debug` and `ENABLE_UNITTESTS` (the default). `-DNETDATA_INTERNAL_CHECKS=1` in `CFLAGS` finds more. Other
 builds do not contain the player. Without `--agent` the tests are skipped.
 
 - `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`.

@@ -25,6 +25,11 @@ pub(crate) fn until_next_look(time_of_day: u64) -> Duration {
     Duration::from_micros(SECOND_US - since_last)
 }
 
+/// For what is due at the next look: the begin of the next second. A second from now can be after that look, if this one woke late.
+pub(crate) fn next_second_ms(now_ms: i64) -> i64 {
+    (now_ms.div_euclid(1000) + 1) * 1000
+}
+
 /// In microseconds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clocks {
@@ -149,6 +154,16 @@ mod tests {
 
     fn look(schedule: &Schedule, time_of_day: u64, uptime: u64) -> Look {
         schedule.look(at(time_of_day, uptime), false, 60)
+    }
+
+    #[test]
+    fn what_is_soon_is_due_at_the_next_look() {
+        let schedule = Schedule::new();
+        for woke_ms in [10_250, 10_253, 10_999] {
+            assert!(schedule.begin());
+            schedule.end(next_second_ms(woke_ms));
+            assert!(!schedule.is_due(10_999) && schedule.is_due(11_250));
+        }
     }
 
     #[test]

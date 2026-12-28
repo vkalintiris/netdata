@@ -16,7 +16,7 @@ def pytest_configure(config):
 
 def pytest_addoption(parser):
     parser.addoption("--agent", default=os.environ.get("HEALTH_ENGINE_AGENT"),
-                     help="a netdata binary built with unit tests and NETDATA_INTERNAL_CHECKS")
+                     help="a netdata binary, a Debug build with unit tests")
     parser.addoption("--reference", default=os.environ.get("HEALTH_ENGINE_REFERENCE"),
                      help="a netdata binary with the C engine, which every scenario is compared with")
     parser.addoption("--health-check", default=os.environ.get("HEALTH_CHECK"),

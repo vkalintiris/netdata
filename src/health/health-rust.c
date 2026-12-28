@@ -38,6 +38,13 @@ void health_chart_relabeled(RRDSET *st) {
     note_change(st, RRDSET_FLAG_PENDING_LABEL_RECHECK);
 }
 
+void health_chart_named(RRDSET *st) {
+    // Still marked as new: health will see the name. If not, health took the mark and maybe read the texts without the name, and
+    // then an alert of another rule can have the place of the one that names the chart. So its alerts are made anew.
+    if(!rrdset_flag_check(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION))
+        health_chart_relabeled(st);
+}
+
 void health_explain(RRDSET *st, const char *name, BUFFER *wb) {
     buffer_flush(wb);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
