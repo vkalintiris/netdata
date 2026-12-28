@@ -71,7 +71,7 @@ int rrdset_reset_name(RRDSET *st, const char *name) {
         string_freez(name_string);
     }
     else
-        st->name = name_string;
+        rrdset_text_replace(st, &st->name, name_string);
 
     rrdset_index_add_name(host, st);
 

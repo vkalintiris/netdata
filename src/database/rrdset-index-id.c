@@ -592,11 +592,15 @@ RRDSET *rrdset_create_custom(
 
     bool name_updated = false;
     if(!st->name) {
-        st->name = rrdset_fix_name(host, chart_full_id, ctr.type, NULL, ctr.name);
-        if(!st->name)
-            st->name = rrdset_fix_name(host, chart_full_id, ctr.type, NULL, ctr.id);
+        STRING *first_name = rrdset_fix_name(host, chart_full_id, ctr.type, NULL, ctr.name);
+        if(!first_name)
+            first_name = rrdset_fix_name(host, chart_full_id, ctr.type, NULL, ctr.id);
 
-        if(st->name) {
+        if(first_name) {
+            // the chart is in the index already, so others can read it
+            rrdset_text_replace(st, &st->name, first_name);
+            // health may have looked at it without a name, and the rule of an alert can name a chart
+            health_chart_changed(st);
             name_updated = true;
             rrdset_index_add_name(host, st);
         }
@@ -608,9 +612,7 @@ RRDSET *rrdset_create_custom(
         rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
         rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_UPDATE);
         rrdset_metadata_updated(st);
-        // health re-evaluation on rename is queued by rrdset_reset_name() itself;
-        // the branch above only assigns the initial name of a chart we just created,
-        // which rrdset_insert_callback() has already flagged for initialization
+        // health re-evaluation on rename is queued by rrdset_reset_name() itself
     }
 
     dictionary_acquired_item_release(host->rrdset_root_index, st_item);
