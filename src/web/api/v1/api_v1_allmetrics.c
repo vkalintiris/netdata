@@ -118,8 +118,9 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
         }
         shell_comment(wb, alert->units);
 
-        buffer_sprintf(
-            wb, "NETDATA_ALARM_%s_%s_STATUS=\"%s\"\n", chart, alarm, rrdcalc_status2string(alert->status));
+        buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_STATUS=\"", chart, alarm);
+        health_write_text(wb, netdata_health_status_name(alert->status));
+        buffer_strcat(wb, "\"\n");
     }
 
     simple_pattern_free(filter);

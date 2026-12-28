@@ -336,8 +336,6 @@ set(HEALTH_PLUGIN_FILES
         src/health/alert-rules.h
         src/health/health_log.c
         src/health/health_internals.h
-        src/health/rrdcalc.c
-        src/health/rrdcalc.h
 )
 
 set(IDLEJITTER_PLUGIN_FILES src/collectors/idlejitter.plugin/plugin_idlejitter.c)

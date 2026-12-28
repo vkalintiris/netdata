@@ -733,7 +733,7 @@ static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN
         SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
         if(ret == SP_NOT_MATCHED) {
             buffer_fast_strcat(wb, ":", 1);
-            buffer_strcat(wb, rrdcalc_status2string(alert->status));
+            health_write_text(wb, netdata_health_status_name(alert->status));
 
             ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
         }

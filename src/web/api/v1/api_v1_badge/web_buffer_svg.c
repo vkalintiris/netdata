@@ -1129,23 +1129,23 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
 
         if(!value_color) {
             switch(rc->status) {
-                case RRDCALC_STATUS_CRITICAL:
+                case NETDATA_HEALTH_STATUS_CRITICAL:
                     value_color = "red";
                     break;
 
-                case RRDCALC_STATUS_WARNING:
+                case NETDATA_HEALTH_STATUS_WARNING:
                     value_color = "orange";
                     break;
 
-                case RRDCALC_STATUS_CLEAR:
+                case NETDATA_HEALTH_STATUS_CLEAR:
                     value_color = "brightgreen";
                     break;
 
-                case RRDCALC_STATUS_UNDEFINED:
+                case NETDATA_HEALTH_STATUS_UNDEFINED:
                     value_color = "lightgrey";
                     break;
 
-                case RRDCALC_STATUS_UNINITIALIZED:
+                case NETDATA_HEALTH_STATUS_UNINITIALIZED:
                     value_color = "#000";
                     break;
 

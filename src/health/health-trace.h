@@ -57,7 +57,7 @@ void health_trace_variable(uint32_t alert, const char *name, NETDATA_DOUBLE valu
 void health_trace_expression(uint32_t alert, const char *part, NETDATA_DOUBLE value, const char *error);
 void health_trace_entry(const netdata_health_entry_t *entry);
 void health_trace_loaded(RRDHOST *host);
-void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, RRDCALC_STATUS status);
+void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, int32_t status);
 void health_trace_notification(uint32_t entry, const char *outcome);
 void health_trace_message(const netdata_health_message_t *message);
 #ifdef ENABLE_PROMQL

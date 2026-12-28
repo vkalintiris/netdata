@@ -61,7 +61,7 @@ struct trace_chart {
 struct trace_alert {
     bool written;
     size_t pass;                    // the last one that saw it
-    RRDCALC_STATUS status, old_status;
+    int32_t status, old_status;
     NETDATA_DOUBLE value, old_value, change_value;
     time_t updated, next, change, delay_until, last_repeat, after, before;
     int delay_up, delay_down, delay_last;
@@ -706,7 +706,7 @@ void health_trace_entry(const netdata_health_entry_t *entry) {
     out_int("e", entry_number(entry->number));
     out_int("a", alert_number(entry->alert));
     out_int("event", entry->event);
-    if(entry->old_status == RRDCALC_STATUS_REMOVED) {
+    if(entry->old_status == NETDATA_HEALTH_STATUS_REMOVED) {
         nd_uuid_t uuid;
         memcpy(uuid, entry->hash, sizeof(uuid));
         char hash[UUID_STR_LEN];
@@ -716,8 +716,8 @@ void health_trace_entry(const netdata_health_entry_t *entry) {
         out_text("hash", hash);
     }
     out_int("when", entry->when);
-    out_text("from", rrdcalc_status2string(entry->old_status));
-    out_text("to", rrdcalc_status2string(entry->status));
+    out_string("from", netdata_health_status_name(entry->old_status));
+    out_string("to", netdata_health_status_name(entry->status));
     out_double("old", entry->old_value);
     out_double("new", entry->value);
     out_value("old_text", entry->old_value, entry->units);
@@ -740,8 +740,8 @@ static void write_loaded_entry(void *context __maybe_unused, const netdata_healt
     out_string("name", entry->name);
     out_string("chart", entry->chart);
     out_int("when", entry->when);
-    out_text("from", rrdcalc_status2string(entry->old_status));
-    out_text("to", rrdcalc_status2string(entry->status));
+    out_string("from", netdata_health_status_name(entry->old_status));
+    out_string("to", netdata_health_status_name(entry->status));
     out_int("delay_until", entry->due);
     out_int("sent", entry->sent_at);
     out_int("last_repeat", entry->last_repeat);
@@ -761,11 +761,11 @@ void health_trace_loaded(RRDHOST *host) {
     netdata_health_test_log(host->health_engine, write_loaded_entry, NULL);
 }
 
-void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, RRDCALC_STATUS status) {
+void health_trace_last_sent(uint32_t entry, bool has_failed, bool is_found, int32_t status) {
     out_begin("last_notified");
     out_int("e", entry_number(entry));
     if(is_found)
-        out_text("status", rrdcalc_status2string(status));
+        out_string("status", netdata_health_status_name(status));
     else if(has_failed)
         out_int("failed", 1);
     out_end();
@@ -886,7 +886,7 @@ static void write_changed_state(void *data, const netdata_health_whole_alert_t *
 #define STATE_DOUBLE(field) \
     do { if(all || !same_double(now.field, old->field)) { BEGIN_STATE(); out_double(#field, now.field); } } while(0)
 #define STATE_STATUS(field) \
-    do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, rrdcalc_status2string(now.field)); } } while(0)
+    do { if(all || now.field != old->field) { BEGIN_STATE(); out_string(#field, netdata_health_status_name(now.field)); } } while(0)
 #define STATE_STRING(field) \
     do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, string2str(now.field)); } } while(0)
 
@@ -1313,7 +1313,7 @@ static void write_entry_in_memory(void *context __maybe_unused, const netdata_he
     out_begin("in_memory");
     out_int("e", entry_number(entry->number));
     out_int("a", alert_number(entry->alert));
-    out_text("status", rrdcalc_status2string(entry->status));
+    out_string("status", netdata_health_status_name(entry->status));
     out_int("when", entry->when);
     if(entry->replaced_by)
         out_int("replaced_by", entry_number(entry->replaced_by));
@@ -2458,7 +2458,7 @@ static void write_saved_entries(void) {
         out_begin("saved");
         out_int("e", entry_number((uint32_t)sqlite3_column_int64(res, 0)));
         out_int("a", alert_number((uint32_t)sqlite3_column_int64(res, 1)));
-        out_text("status", rrdcalc_status2string((RRDCALC_STATUS)sqlite3_column_int(res, 2)));
+        out_string("status", netdata_health_status_name(sqlite3_column_int(res, 2)));
         out_int("when", sqlite3_column_int64(res, 3));
         if(sqlite3_column_int64(res, 4))
             out_int("replaced_by", entry_number((uint32_t)sqlite3_column_int64(res, 4)));

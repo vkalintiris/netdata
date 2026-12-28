@@ -105,7 +105,6 @@ static inline uint32_t get_uint32_id() {
 #include "web/api/queries/query.h"
 #include "web/api/queries/rrdr.h"
 #include "rrdvar.h"
-#include "health/rrdcalc.h"
 #include "rrdlabels.h"
 #include "pattern-array.h"
 #include "streaming/stream-capabilities.h"

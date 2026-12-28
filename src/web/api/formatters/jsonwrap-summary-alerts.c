@@ -20,22 +20,22 @@ void query_target_summary_alerts_v2(BUFFER *wb, QUERY_TARGET *qt, const char *ke
                 z = dictionary_set(dict, string2str(name), NULL, sizeof(*z));
 
                 switch(alert->status) {
-                    case RRDCALC_STATUS_CLEAR:
+                    case NETDATA_HEALTH_STATUS_CLEAR:
                         z->clear++;
                         break;
 
-                    case RRDCALC_STATUS_WARNING:
+                    case NETDATA_HEALTH_STATUS_WARNING:
                         z->warning++;
                         break;
 
-                    case RRDCALC_STATUS_CRITICAL:
+                    case NETDATA_HEALTH_STATUS_CRITICAL:
                         z->critical++;
                         break;
 
                     default:
-                    case RRDCALC_STATUS_UNINITIALIZED:
-                    case RRDCALC_STATUS_UNDEFINED:
-                    case RRDCALC_STATUS_REMOVED:
+                    case NETDATA_HEALTH_STATUS_UNINITIALIZED:
+                    case NETDATA_HEALTH_STATUS_UNDEFINED:
+                    case NETDATA_HEALTH_STATUS_REMOVED:
                         z->other++;
                         break;
                 }

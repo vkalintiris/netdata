@@ -28,7 +28,7 @@ use uuid::Uuid;
 const WAIT_MS: i64 = 10_000;
 /// How long an end waits for the first status of an alert of `health.d` that goes on in its place. One without data has none.
 const HEIR_WAIT_S: i64 = 60;
-/// `RRDCALC_STATUS_UNINITIALIZED`, which no entry of ours has.
+/// The status of an alert that was not evaluated yet, which no entry of ours has.
 const UNINITIALIZED: i64 = 0;
 /// The longest context that Cloud takes, in letters.
 const LONGEST_CONTEXT: usize = 255;
@@ -61,7 +61,7 @@ impl Key {
     }
 }
 
-/// The `RRDCALC_STATUS` that the tables have.
+/// Those that the tables have, with the numbers of `health.d`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Status {
     Removed = -2,

@@ -316,7 +316,7 @@ delay: down 5m multiplier 1.5 max 1h
 
 - `up` is selected when the new numeric status is greater than the old; `down` otherwise.
   This includes `UNDEFINED (-1)` → `CLEAR (1)` using `up`, not just warning/critical escalation.
-  Owners: `src/crates/health-engine/src/engine/mod.rs` (delay selection), `src/health/rrdcalc.h` (status values).
+  Owners: `src/crates/health-engine/src/engine/mod.rs` (delay selection), `src/crates/health-engine/src/engine/node.rs` (status values).
 - `multiplier` grows the delay when the state changes during the delay.
 - `max` caps the accumulated delay.
 

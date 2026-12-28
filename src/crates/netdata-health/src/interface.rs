@@ -23,7 +23,7 @@
 //! - A chart that has alerts stays valid while the engine is locked. Before it leaves the index of its host, C calls
 //!   `netdata_health_chart_leaves`, and after that `netdata_health_end_left`. Neither waits for an evaluation.
 //! - Who calls a function with a host keeps that host until the function is back.
-//! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
+//! - A status is a number of [`Status`]; one from the database can be any number. Times are seconds since 1970, 0 for never.
 //! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
 //!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::answers::history;
@@ -36,6 +36,7 @@ use crate::{
 use netdata_health_engine::answers as written;
 use netdata_health_engine::cloud::read_id;
 use netdata_health_engine::definition::uuid;
+use netdata_health_engine::engine;
 use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::silencers::{Silence, Subject};
 use std::ffi::{CStr, c_char, c_void};
@@ -255,6 +256,21 @@ pub enum Severity {
     Warning,
     Error,
     Critical,
+}
+
+/// Rules compare these numbers, and the database has them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[expect(dead_code, reason = "C says them")]
+pub enum Status {
+    Removed = -2,
+    Undefined = -1,
+    Uninitialized = 0,
+    Clear = 1,
+    /// No alert has it: in a question it stands for the two that follow.
+    Raised = 2,
+    Warning = 3,
+    Critical = 4,
 }
 
 /// Whether an alert has a name.
@@ -1695,8 +1711,7 @@ pub unsafe extern "C" fn netdata_health_alarms(
     }
 }
 
-/// The number that `/api/v1/alarm_count` gives: how many alerts of a host have a status, or are raised, with
-/// `RRDCALC_STATUS_RAISED`. With `contexts`, which are words between `,`, `|` and spaces, only those of charts with one of them.
+/// The number that `/api/v1/alarm_count` gives: how many alerts of a host have a status, or are raised. With `contexts`, which are words between `,`, `|` and spaces, only those of charts with one of them.
 /// `engine` is null for a host that never had alerts.
 ///
 /// # Safety
@@ -1704,14 +1719,20 @@ pub unsafe extern "C" fn netdata_health_alarms(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn netdata_health_count_alarms(
     engine: *const Engine,
-    status: i32,
+    status: Status,
     contexts: Bytes,
 ) -> usize {
     // SAFETY: the caller follows the rules above.
     let (engine, contexts) = unsafe { (engine.as_ref(), contexts.get()) };
     engine.map_or(0, |engine| {
-        answers::count_alarms(&engine.host.alerts, status, contexts)
+        answers::count_alarms(&engine.host.alerts, status as i32, contexts)
     })
+}
+
+/// `UNKNOWN` for a number that is no status.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_status_name(status: i32) -> Bytes {
+    Bytes::of(engine::Status::name_of(status).as_bytes())
 }
 
 /// Gives the parts of `/api/v1/alarm_log` to the visitor: the entries of a host after a number, only those of a chart if there is one.

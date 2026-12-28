@@ -37,7 +37,7 @@ int api_v1_alarms_values(RRDHOST *host, struct web_client *w, char *url) {
 }
 
 int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
-    RRDCALC_STATUS status = RRDCALC_STATUS_RAISED;
+    netdata_health_status_t status = NETDATA_HEALTH_STATUS_RAISED;
     BUFFER *contexts = NULL;
 
     buffer_flush(w->response.data);
@@ -47,12 +47,12 @@ int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url) {
         char* p = value;
         if(!strcmp(name, "status")) {
             while ((*p = (char)toupper((uint8_t)*p))) p++;
-            if (!strcmp("CRITICAL", value)) status = RRDCALC_STATUS_CRITICAL;
-            else if (!strcmp("WARNING", value)) status = RRDCALC_STATUS_WARNING;
-            else if (!strcmp("UNINITIALIZED", value)) status = RRDCALC_STATUS_UNINITIALIZED;
-            else if (!strcmp("UNDEFINED", value)) status = RRDCALC_STATUS_UNDEFINED;
-            else if (!strcmp("REMOVED", value)) status = RRDCALC_STATUS_REMOVED;
-            else if (!strcmp("CLEAR", value)) status = RRDCALC_STATUS_CLEAR;
+            if (!strcmp("CRITICAL", value)) status = NETDATA_HEALTH_STATUS_CRITICAL;
+            else if (!strcmp("WARNING", value)) status = NETDATA_HEALTH_STATUS_WARNING;
+            else if (!strcmp("UNINITIALIZED", value)) status = NETDATA_HEALTH_STATUS_UNINITIALIZED;
+            else if (!strcmp("UNDEFINED", value)) status = NETDATA_HEALTH_STATUS_UNDEFINED;
+            else if (!strcmp("REMOVED", value)) status = NETDATA_HEALTH_STATUS_REMOVED;
+            else if (!strcmp("CLEAR", value)) status = NETDATA_HEALTH_STATUS_CLEAR;
         }
         else if(!strcmp(name, "context") || !strcmp(name, "ctx")) {
             if(!contexts) contexts = buffer_create(255, &netdata_buffers_statistics.buffers_api);
@@ -163,13 +163,13 @@ void api_v1_alarm_variables2json(RRDSET *st, BUFFER *wb) {
         buffer_json_member_add_double(wb, "after", (NETDATA_DOUBLE)now - 1);
         buffer_json_member_add_double(wb, "before", (NETDATA_DOUBLE)now);
         buffer_json_member_add_double(wb, "now", (NETDATA_DOUBLE)now);
-        buffer_json_member_add_double(wb, "status", (NETDATA_DOUBLE)RRDCALC_STATUS_REMOVED);
-        buffer_json_member_add_double(wb, "REMOVED", (NETDATA_DOUBLE)RRDCALC_STATUS_REMOVED);
-        buffer_json_member_add_double(wb, "UNDEFINED", (NETDATA_DOUBLE)RRDCALC_STATUS_UNDEFINED);
-        buffer_json_member_add_double(wb, "UNINITIALIZED", (NETDATA_DOUBLE)RRDCALC_STATUS_UNINITIALIZED);
-        buffer_json_member_add_double(wb, "CLEAR", (NETDATA_DOUBLE)RRDCALC_STATUS_CLEAR);
-        buffer_json_member_add_double(wb, "WARNING", (NETDATA_DOUBLE)RRDCALC_STATUS_WARNING);
-        buffer_json_member_add_double(wb, "CRITICAL", (NETDATA_DOUBLE)RRDCALC_STATUS_CRITICAL);
+        buffer_json_member_add_double(wb, "status", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_REMOVED);
+        buffer_json_member_add_double(wb, "REMOVED", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_REMOVED);
+        buffer_json_member_add_double(wb, "UNDEFINED", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_UNDEFINED);
+        buffer_json_member_add_double(wb, "UNINITIALIZED", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_UNINITIALIZED);
+        buffer_json_member_add_double(wb, "CLEAR", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_CLEAR);
+        buffer_json_member_add_double(wb, "WARNING", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_WARNING);
+        buffer_json_member_add_double(wb, "CRITICAL", (NETDATA_DOUBLE)NETDATA_HEALTH_STATUS_CRITICAL);
         buffer_json_member_add_double(wb, "green", NAN);
         buffer_json_member_add_double(wb, "red", NAN);
     }

@@ -2143,7 +2143,7 @@ type cephObservedPoint struct {
 	value *int
 }
 
-// cephObservationWindowState mirrors the relevant gates in rrdcalc_isrunnable()
+// cephObservationWindowState mirrors the relevant gates in is_due() of the health engine
 // and the numeric-point selection of a relative unaligned health lookup. The
 // query window remains relative to the evaluation time, not the latest stored
 // sample. Tests pass timestamps; there is deliberately no synthetic "window

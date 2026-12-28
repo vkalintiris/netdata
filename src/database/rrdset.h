@@ -16,7 +16,6 @@ typedef struct ml_chart rrd_ml_chart_t;
 // --------------------------------------------------------------------------------------------------------------------
 
 struct rrdhost;
-struct rrdcalc;
 struct pluginsd_rrddim;
 struct pluginsd_rrddim_array;  // Reference-counted array for pluginsd dimension caching
 struct rrdinstance_acquired;
