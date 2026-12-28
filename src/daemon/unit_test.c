@@ -3,6 +3,7 @@
 #include "common.h"
 #include "web/api/formatters/rrd2json.h"
 #include "web/api/queries/query-internal.h"
+#include "web/api/v1/api_v1_calls.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/sqlite/sqlite_db_migration.h"
 #include "unit_test_bridge.h"
@@ -1336,7 +1337,7 @@ static int test_variable_renames_check_variables(RRDSET *st, const char *dim1, c
     int errors = 0;
 
     BUFFER *buf = buffer_create(1, NULL);
-    health_api_v1_chart_variables2json(st, buf);
+    api_v1_alarm_variables2json(st, buf);
     const char *json = buffer_tostring(buf);
 
     for(size_t i = 0; i < _countof(present); i++) {

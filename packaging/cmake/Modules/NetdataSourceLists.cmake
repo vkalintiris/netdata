@@ -338,8 +338,6 @@ set(HEALTH_PLUGIN_FILES
         src/health/health_internals.h
         src/health/rrdcalc.c
         src/health/rrdcalc.h
-        src/health/rrdvar.c
-        src/health/rrdvar.h
 )
 
 set(IDLEJITTER_PLUGIN_FILES src/collectors/idlejitter.plugin/plugin_idlejitter.c)
@@ -431,6 +429,8 @@ set(RRD_PLUGIN_FILES
         src/database/rrd-retention.c
         src/database/rrd-retention.h
         src/database/rrdset.c
+        src/database/rrdvar.c
+        src/database/rrdvar.h
         src/database/storage-engine.c
         src/database/storage-engine.h
         src/database/ram/rrddim_mem.c

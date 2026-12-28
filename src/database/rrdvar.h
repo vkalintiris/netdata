@@ -5,8 +5,6 @@
 
 #include "libnetdata/libnetdata.h"
 
-#define RRDVAR_MAX_LENGTH 1024
-
 #include "database/rrd.h"
 
 STRING *rrdvar_name_to_string(const char *name);
@@ -30,6 +28,8 @@ void rrdvariables_destroy(DICTIONARY *dict);
 void rrdvar_delete_all(DICTIONARY *dict);
 
 const char *rrdvar_name(const RRDVAR_ACQUIRED *rva);
+
+void rrdvar_to_json_members(DICTIONARY *dict, BUFFER *wb);
 
 void rrdvar_print_to_streaming_custom_chart_variables(RRDSET *st, BUFFER *wb);
 

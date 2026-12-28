@@ -104,7 +104,7 @@ static inline uint32_t get_uint32_id() {
 #include "daemon/common.h"
 #include "web/api/queries/query.h"
 #include "web/api/queries/rrdr.h"
-#include "health/rrdvar.h"
+#include "rrdvar.h"
 #include "health/rrdcalc.h"
 #include "rrdlabels.h"
 #include "pattern-array.h"

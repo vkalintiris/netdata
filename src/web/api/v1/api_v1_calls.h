@@ -26,6 +26,7 @@ int api_v1_alarms_values(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_alarm_count(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_alarm_log(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_variable(RRDHOST *host, struct web_client *w, char *url);
+void api_v1_alarm_variables2json(RRDSET *st, BUFFER *wb);
 int api_v1_alarm_variables(RRDHOST *host, struct web_client *w, char *url);
 
 int api_v1_ml_info(RRDHOST *host, struct web_client *w, char *url);

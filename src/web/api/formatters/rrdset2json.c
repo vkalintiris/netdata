@@ -72,7 +72,7 @@ void rrdset2json(RRDSET *st, BUFFER *wb, size_t *dimensions_count, size_t *memor
     if(memory_used) *memory_used += memory;
 
     buffer_json_member_add_object(wb, "chart_variables");
-    health_api_v1_chart_custom_variables2json(st, wb);
+    rrdvar_to_json_members(st->rrdvars, wb);
     buffer_json_object_close(wb);
 
     buffer_json_member_add_double(wb, "green", st->green);

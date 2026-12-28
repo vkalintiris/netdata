@@ -17,9 +17,6 @@ void health_plugin_destroy(void);
 
 void health_plugin_reload(void);
 
-void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb);
-void health_api_v1_chart_custom_variables2json(RRDSET *st, BUFFER *buf);
-
 const char *health_user_config_dir(void);
 const char *health_stock_config_dir(void);
 

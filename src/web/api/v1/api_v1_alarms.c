@@ -135,7 +135,117 @@ cleanup:
     return ret;
 }
 
+void api_v1_alarm_variables2json(RRDSET *st, BUFFER *wb) {
+
+    // FIXME this list is incomplete
+    // alerts can also access {context}.{dimension} from the entire host database
+
+    RRDHOST *host = st->rrdhost;
+
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
+
+    CLEAN_STRING *chart_name = rrdset_text_dup(st, &st->name);
+    CLEAN_STRING *context = rrdset_text_dup(st, &st->context);
+    CLEAN_STRING *family = rrdset_text_dup(st, &st->family);
+    buffer_json_member_add_string(wb, "chart", rrdset_id(st));
+    buffer_json_member_add_string(wb, "chart_name", string2str(chart_name));
+    buffer_json_member_add_string(wb, "chart_context", string2str(context));
+    buffer_json_member_add_string(wb, "family", string2str(family));
+    RRDHOST_IDENTITY identity = rrdhost_identity_acquire(host);
+    buffer_json_member_add_string(wb, "host", string2str(identity.hostname));
+    rrdhost_identity_release(&identity);
+
+    time_t now = now_realtime_sec();
+
+    buffer_json_member_add_object(wb, "current_alert_values");
+    {
+        buffer_json_member_add_double(wb, "this", NAN);
+        buffer_json_member_add_double(wb, "after", (NETDATA_DOUBLE)now - 1);
+        buffer_json_member_add_double(wb, "before", (NETDATA_DOUBLE)now);
+        buffer_json_member_add_double(wb, "now", (NETDATA_DOUBLE)now);
+        buffer_json_member_add_double(wb, "status", (NETDATA_DOUBLE)RRDCALC_STATUS_REMOVED);
+        buffer_json_member_add_double(wb, "REMOVED", (NETDATA_DOUBLE)RRDCALC_STATUS_REMOVED);
+        buffer_json_member_add_double(wb, "UNDEFINED", (NETDATA_DOUBLE)RRDCALC_STATUS_UNDEFINED);
+        buffer_json_member_add_double(wb, "UNINITIALIZED", (NETDATA_DOUBLE)RRDCALC_STATUS_UNINITIALIZED);
+        buffer_json_member_add_double(wb, "CLEAR", (NETDATA_DOUBLE)RRDCALC_STATUS_CLEAR);
+        buffer_json_member_add_double(wb, "WARNING", (NETDATA_DOUBLE)RRDCALC_STATUS_WARNING);
+        buffer_json_member_add_double(wb, "CRITICAL", (NETDATA_DOUBLE)RRDCALC_STATUS_CRITICAL);
+        buffer_json_member_add_double(wb, "green", NAN);
+        buffer_json_member_add_double(wb, "red", NAN);
+    }
+    buffer_json_object_close(wb);
+
+    buffer_json_member_add_object(wb, "dimensions_last_stored_values");
+    {
+        RRDDIM *rd;
+        dfe_start_read(st->rrddim_root_index, rd) {
+            buffer_json_member_add_double(wb, string2str(rd->id), rd->collector.last_stored_value);
+            if(rd->name != rd->id)
+                buffer_json_member_add_double(wb, string2str(rd->name), rd->collector.last_stored_value);
+        }
+        dfe_done(rd);
+    }
+    buffer_json_object_close(wb);
+
+    buffer_json_member_add_object(wb, "dimensions_last_collected_values");
+    {
+        char name[RRD_ID_LENGTH_MAX + 1 + 100];
+        RRDDIM *rd;
+        dfe_start_read(st->rrddim_root_index, rd) {
+            snprintfz(name, sizeof(name), "%s_raw", string2str(rd->id));
+            if(rrddim_is_float(rd))
+                buffer_json_member_add_double(wb, name, rrddim_last_collected_as_double(rd));
+            else
+                buffer_json_member_add_int64(wb, name, rd->collector.collected.i.last_collected_value);
+            if(rd->name != rd->id) {
+                snprintfz(name, sizeof(name), "%s_raw", string2str(rd->name));
+                if(rrddim_is_float(rd))
+                    buffer_json_member_add_double(wb, name, rrddim_last_collected_as_double(rd));
+                else
+                    buffer_json_member_add_int64(wb, name, rd->collector.collected.i.last_collected_value);
+            }
+        }
+        dfe_done(rd);
+    }
+    buffer_json_object_close(wb);
+
+    buffer_json_member_add_object(wb, "dimensions_last_collected_time");
+    {
+        char name[RRD_ID_LENGTH_MAX + 1 + 100];
+        RRDDIM *rd;
+        dfe_start_read(st->rrddim_root_index, rd) {
+            snprintfz(name, sizeof(name), "%s_last_collected_t", string2str(rd->id));
+            buffer_json_member_add_int64(wb, name, rd->collector.last_collected_time.tv_sec);
+            if(rd->name != rd->id) {
+                snprintfz(name, sizeof(name), "%s_last_collected_t", string2str(rd->name));
+                buffer_json_member_add_int64(wb, name, rd->collector.last_collected_time.tv_sec);
+            }
+        }
+        dfe_done(rd);
+    }
+    buffer_json_object_close(wb);
+
+    buffer_json_member_add_object(wb, "chart_variables");
+    {
+        buffer_json_member_add_int64(wb, "update_every", st->update_every);
+        buffer_json_member_add_uint64(wb, "last_collected_t", st->last_collected_time.tv_sec);
+
+        rrdvar_to_json_members(st->rrdvars, wb);
+    }
+    buffer_json_object_close(wb);
+
+    buffer_json_member_add_object(wb, "host_variables");
+    {
+        rrdvar_to_json_members(st->rrdhost->rrdvars, wb);
+    }
+    buffer_json_object_close(wb);
+
+    netdata_health_chart_variables(st->rrdhost->health_engine, st, health_place_in(wb), health_write_text, wb);
+
+    buffer_json_finalize(wb);
+}
+
 int api_v1_alarm_variables(RRDHOST *host, struct web_client *w, char *url) {
-    return api_v1_single_chart_helper(host, w, url, health_api_v1_chart_variables2json);
+    return api_v1_single_chart_helper(host, w, url, api_v1_alarm_variables2json);
 }
 
