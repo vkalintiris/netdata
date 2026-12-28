@@ -9,7 +9,7 @@ use crate::number;
 const DEPTH: usize = 31;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Value {
+pub enum Value {
     Null,
     Boolean(bool),
     Integer(i64),
@@ -24,7 +24,7 @@ pub(crate) enum Value {
 impl Value {
     /// Reads the first value of the text, and ignores what follows it, but for a comment that is wrong or does not end. An error
     /// is said in the words of json-c.
-    pub(crate) fn parse(text: &[u8]) -> Result<Self, &'static str> {
+    pub fn parse(text: &[u8]) -> Result<Self, &'static str> {
         let mut reader = Reader { text, at: 0 };
         let value = reader.value(0)?;
         match reader.skip_all(COMMENT) {
@@ -34,7 +34,7 @@ impl Value {
     }
 
     /// Of a member that is there twice, the last one. `None` also if this is no object.
-    pub(crate) fn get(&self, name: &str) -> Option<&Value> {
+    pub fn get(&self, name: &str) -> Option<&Value> {
         let Self::Object(members) = self else {
             return None;
         };
@@ -43,7 +43,7 @@ impl Value {
     }
 
     /// What is in an object. Of a member that is there twice, the last one.
-    pub(crate) fn members(&self) -> impl Iterator<Item = (&[u8], &Value)> {
+    pub fn members(&self) -> impl Iterator<Item = (&[u8], &Value)> {
         let members = match self {
             Self::Object(members) => &members[..],
             _ => &[],
@@ -55,7 +55,7 @@ impl Value {
     }
 
     /// The text of a text, number or boolean, up to a NUL. Empty for null, `None` for a list or an object.
-    pub(crate) fn scalar_text(&self) -> Option<Vec<u8>> {
+    pub fn scalar_text(&self) -> Option<Vec<u8>> {
         Some(match self {
             Self::Null => Vec::new(),
             Self::Boolean(value) => value.to_string().into(),

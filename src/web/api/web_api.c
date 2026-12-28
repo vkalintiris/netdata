@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "web_api.h"
-#include "health/health-trace.h"
+#include "netdata-health-engine.h"
 
 void host_labels2json(RRDHOST *host, BUFFER *wb, const char *key) {
     buffer_json_member_add_object(wb, key);
@@ -133,9 +133,9 @@ void web_client_ensure_proper_authorization(struct web_client *w) {
 
 #ifdef NETDATA_GOD_MODE
     bool has_all_rights = true;
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
     // a scenario says which rights each request has
-    has_all_rights = !health_trace_enabled;
+    has_all_rights = !netdata_health_play_is_on();
 #endif
     if(has_all_rights) {
         web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);

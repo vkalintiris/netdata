@@ -4,6 +4,7 @@
 mod read;
 mod write;
 
-pub(crate) use read::{Value, c_text};
+pub use read::Value;
+pub(crate) use read::c_text;
 pub(crate) use write::{Json, PIECE};
 pub use write::{Place, Sink};

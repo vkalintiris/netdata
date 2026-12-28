@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the alert engine in Rust and the Agent's C code call of each other. `build.rs` makes `netdata-health-engine.h` from
 //! `src/interface.rs`, with all of its comments. The C side is in `src/health`: `health.c` and `health-rust.c`, and for tests
-//! `health-trace.c` and `health-unittest.c`.
+//! `health-unittest.c`.
 //!
 //! The rules for both sides:
 //! - A function that is named `netdata_health_*` is written in Rust and called by C. The other way round goes through the crate
-//!   `netdata-agent`, which has rules of its own, and in tests also through functions that are named `nd_health_*`.
+//!   `netdata-agent`, which has rules of its own.
 //! - Each host has an engine with its own lock. Who calls `netdata_health_*` MUST NOT hold a lock that a function of the crate
 //!   `netdata-agent` takes, but that of the charts. One thread at a time saves events and definitions: it holds a
 //!   lock during statements of SQL and `Host::is_in_cloud`. Who tells Cloud of a node, or changes many alerts of `alerts.d` in the tables, holds a lock
 //!   during most functions that are about Cloud or the database, and the second one also while it pins a host. So nobody
 //!   waits for that lock with that of the hosts.
+//! - `netdata_health_close` is the exception: C calls it with the lock of the hosts, for writes. So what it does MUST NOT go over
+//!   the hosts, find one or pin one.
 //! - What is known of a host besides its alerts, from `netdata_health_switch_host` to `netdata_health_settings_of`, is asked and told under
 //!   any lock: these functions wait for nobody. Only `netdata_health_disconnected` does.
 //! - Rust has the log, and the scripts of the messages.
@@ -31,7 +33,7 @@ use crate::life::Changes;
 use crate::log::NodeLog;
 use crate::others::Which;
 #[cfg(feature = "agent-tests")]
-use crate::{agent_tests, trace};
+use crate::{agent_tests, player};
 use crate::{answers, cloud, configuration, entry, log, others, round, settings, shown, silencers};
 use netdata_agent::log::Priority;
 pub use netdata_agent::{Bytes, RRDHOST, RRDSET, RRDSET_ACQUIRED};
@@ -44,20 +46,6 @@ use std::ffi::c_void;
 #[cfg(feature = "agent-tests")]
 use std::ffi::{CStr, c_char};
 use std::ptr::NonNull;
-
-/// Whether the health thread waits, or a test plays its scenario instead.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub enum Scenario {
-    /// There is none.
-    #[expect(dead_code, reason = "C says it")]
-    None,
-    /// It was played until the time.
-    #[expect(dead_code, reason = "C says it")]
-    Goes,
-    #[expect(dead_code, reason = "C says it")]
-    Ended,
-}
 
 /// What `netdata.conf` says about alerts, of both kinds. Whether there are any is not here, see `netdata_health_is_on`.
 #[repr(C)]
@@ -105,20 +93,6 @@ pub enum Status {
 pub const FIRST_OF_ALERTS_D: u32 = 0x8000_0000;
 
 const _: () = assert!(FIRST_OF_ALERTS_D == netdata_health_engine::log::FIRST_OF_ALERTS_D);
-
-/// How many charts of the Agent a test finds in memory.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Charts {
-    /// How many times somebody uses one.
-    pub used: usize,
-    /// Those that are deleted and not freed yet.
-    pub deleted: usize,
-}
-
-/// A part of a test.
-#[cfg(feature = "agent-tests")]
-pub type TestStep = unsafe extern "C" fn(context: *mut c_void);
 
 /// How many alerts of a host have each status.
 #[repr(C)]
@@ -370,52 +344,6 @@ pub struct AlertsOwner {
 /// The answer of `/api/v3/alerts` while C looks for the alerts. Only one thread uses it.
 pub struct List {
     list: answers::list::List,
-}
-
-unsafe extern "C" {
-    /// Plays the scenario of a test until this time.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_until(time: i64) -> Scenario;
-
-    /// Whether a second takes a second: not in a scenario that waits for no time.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_has_real_time() -> bool;
-
-    /// Gives other threads the time to do something, in a test with threads.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_pause();
-
-    /// The message of an alert with this name goes out: plays the steps of the scenario that wait for it.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_told(name: Bytes);
-
-    /// Keeps a message that health wants to get again. Returns false if it can have it at once. The name is never freed.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_ask_later(name: *const c_char, message: Bytes) -> bool;
-
-    /// Reads a number of a dimension, by its place in what `netdata_health_trace_chart` got. An id can also be the name of another one.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_play_dimension(
-        chart: usize,
-        dimension: usize,
-        reading: netdata_agent::Reading,
-    ) -> f64;
-
-    /// Makes a chart of the Agent for a test. The id has one dot.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_test_chart(id: Bytes) -> *mut RRDSET;
-
-    /// Deletes a chart of the Agent, as the service thread does with one that is obsolete.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_test_delete_chart(chart: *mut RRDSET);
-
-    /// Frees the charts of the Agent that are deleted and that nobody uses any more, and counts the others.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_test_charts() -> Charts;
-
-    /// Calls `run` in a transaction of METASYNC, which fails after that.
-    #[cfg(feature = "agent-tests")]
-    pub fn nd_health_test_failed_transaction(run: TestStep, context: *mut c_void);
 }
 
 /// Keeps a copy of what was read from `netdata.conf`. Only the first call counts.
@@ -1186,13 +1114,6 @@ pub unsafe extern "C" fn netdata_health_test_threads(host: *mut RRDHOST) -> usiz
     agent_tests::run(unsafe { of_host(host) }.expect("the Agent has an engine"))
 }
 
-/// Waits until all messages are sent, or the Agent ends. Only the health thread may call it.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_wait_for_scripts() {
-    crate::messages::wait_for_all();
-}
-
 /// Whether the charts of the host can get alerts.
 ///
 /// # Safety
@@ -1416,211 +1337,62 @@ pub extern "C" fn netdata_health_alert_memory() -> usize {
     shown::memory()
 }
 
-// The player of a scenario (`src/health/health-trace.c`) writes the trace with these. They do nothing without a trace.
+// A test plays a scenario, see `player.rs`: it takes the place of other parts of the Agent, which ask it.
 
-/// Begins the file `trace.jsonl` in a directory, and returns false if it cannot. `has_same_numbers`: the numbers of the alerts and
-/// entries of each node begin at the same one.
+/// Reads the first step of `scenario.jsonl` in the directory, a path that ends with a NUL. Returns false, after a word on stderr, if
+/// there is none. This comes before anything else of the Agent is made.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_open(
-    directory: Bytes,
-    has_same_numbers: bool,
-) -> bool {
+pub unsafe extern "C" fn netdata_health_play_open(directory: *const c_char) -> bool {
     // SAFETY: the caller follows the rules above.
-    trace::open(unsafe { directory.get() }, has_same_numbers)
+    let directory = unsafe { CStr::from_ptr(directory) };
+    let is_open = player::open(directory.to_bytes());
+    is_open.map_err(|error| eprintln!("{error}")).is_ok()
 }
 
-/// Writes the last record.
+/// Plays the scenario that was opened, on the same thread, and writes `trace.jsonl` in its directory. The Agent has its own host and a
+/// database in memory, and no threads. Returns 0, or 1 after a word on stderr.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_close() {
-    trace::close();
+pub extern "C" fn netdata_health_play_run() -> i32 {
+    let is_done = player::run();
+    is_done
+        .map_err(|error| eprintln!("{error}"))
+        .is_err()
+        .into()
 }
 
-/// Begins a record of the player. All texts for it end with a NUL.
+/// A scenario is played now.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_play_is_on() -> bool {
+    player::is_on()
+}
+
+/// METASYNC saves only when the scenario says so.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_play_decides_scans() -> bool {
+    player::decides_scans()
+}
+
+/// The scenario has a connection to Cloud.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_play_is_cloud_online() -> bool {
+    player::is_cloud_online()
+}
+
+/// Takes a message in place of the connection to Cloud, and returns what that would: 0 if it was taken, else an error of MQTT.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[cfg(feature = "agent-tests")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_begin(kind: *const c_char) {
+pub unsafe extern "C" fn netdata_health_play_to_cloud(name: Bytes, message: Bytes) -> i32 {
     // SAFETY: the caller follows the rules above.
-    trace::begin_played(unsafe { CStr::from_ptr(kind) });
-}
-
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_text(key: *const c_char, text: *const c_char) {
-    // SAFETY: the caller follows the rules above.
-    let (key, text) = unsafe { (CStr::from_ptr(key), CStr::from_ptr(text)) };
-    trace::with_played(|record| record.text(&key.to_string_lossy(), text.to_bytes()));
-}
-
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_integer(key: *const c_char, number: i64) {
-    // SAFETY: the caller follows the rules above.
-    let key = unsafe { CStr::from_ptr(key) };
-    trace::with_played(|record| record.integer(&key.to_string_lossy(), number));
-}
-
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_real(key: *const c_char, number: f64) {
-    // SAFETY: the caller follows the rules above.
-    let key = unsafe { CStr::from_ptr(key) };
-    trace::with_played(|record| record.real(&key.to_string_lossy(), number));
-}
-
-/// `json` is written as it is.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_json(key: *const c_char, json: Bytes) {
-    // SAFETY: the caller follows the rules above.
-    let (key, json) = unsafe { (CStr::from_ptr(key), json.get()) };
-    trace::with_played(|record| record.json(&key.to_string_lossy(), json));
-}
-
-/// Parses, prints and evaluates an expression, and writes to the record what became of it. `step` is a JSON object with its `text`,
-/// `constants` and `values`.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_expression(step: Bytes) {
-    // SAFETY: the caller follows the rules above.
-    let step = unsafe { step.get() };
-    trace::with_played(|record| trace::write_expression(record, step));
-}
-
-/// Writes the record.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_end() {
-    trace::end_played();
-}
-
-/// Has a person switch an alert on or off on the configuration page. Whether that was done.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_switch(alert: Bytes, is_on: bool) -> bool {
-    // SAFETY: the caller follows the rules above.
-    crate::page::switch::<configuration::HealthD>(unsafe { alert.get() }, is_on)
-}
-
-/// Writes the settings. `is_restart`: the log has entries of the run before.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_settings(is_restart: bool) {
-    trace::settings(is_restart);
-}
-
-/// Writes the rules in use, in the order in which the names came first.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_rules() {
-    trace::rules();
-}
-
-/// Writes a node, which is new, is back, or has other labels. The Agent itself has the number 0, the others count from there.
-///
-/// # Safety
-/// The arguments must follow the rules of this file. The host is valid until `netdata_health_trace_node_gone` or
-/// `netdata_health_trace_saved`.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_node(number: usize, host: *mut RRDHOST) {
-    // SAFETY: the caller follows the rules above.
-    unsafe { trace::node(number, host) }
-}
-
-/// Writes that a node was freed.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_node_gone(number: usize) {
-    trace::node_gone(number);
-}
-
-/// The id and the name of a dimension, for the trace of a test.
-#[cfg(feature = "agent-tests")]
-#[repr(C)]
-pub struct Dimension {
-    pub id: Bytes,
-    pub name: Bytes,
-}
-
-/// Writes a chart of a node, which is new or has changed. The numbers count from 0, over all nodes.
-///
-/// # Safety
-/// The arguments must follow the rules of this file. The chart is valid until `netdata_health_trace_chart_gone` or
-/// `netdata_health_trace_saved`.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_health_trace_chart(
-    number: usize,
-    node: usize,
-    chart: *mut RRDSET,
-    dimensions: *const Dimension,
-    count: usize,
-) {
-    // SAFETY: the caller follows the rules above.
-    unsafe {
-        let dimensions = std::slice::from_raw_parts(dimensions, count).iter();
-        let dimensions: Vec<_> = dimensions
-            .map(|one| (one.id.get(), one.name.get()))
-            .collect();
-        trace::chart(number, node, ChartRef::from_ptr(chart), &dimensions);
-    }
-}
-
-/// The chart is freed.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_chart_gone(number: usize) {
-    trace::chart_gone(number);
-}
-
-/// Writes what is new of the data of the charts.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_data() {
-    trace::data();
-}
-
-/// Writes what is new of the alerts.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_states() {
-    trace::states();
-}
-
-/// Writes the log as it is in memory and in the database.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_log() {
-    trace::log();
-}
-
-/// Writes the log as it is in the database, at the end of the Agent: after this, nodes and charts may be freed.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_health_trace_saved() {
-    trace::saved();
-    trace::forget_all();
+    unsafe { player::send_to_cloud(name.get(), message.get()) }
 }

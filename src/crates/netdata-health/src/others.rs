@@ -52,6 +52,10 @@ pub trait OtherAlerts: Send + Sync {
     /// How many of them there are, and numbers that change with them.
     fn sums(&self, node: &[u8; 16]) -> Sums;
 
+    /// One of the runs that come each second.
+    #[cfg(feature = "agent-tests")]
+    fn tick(&self);
+
     /// The computer slept: for some time there is no run, and it does not count.
     fn pause(&self);
 

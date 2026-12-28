@@ -10,31 +10,6 @@
 
 #ifdef NETDATA_RUST_AGENT_TESTS
 
-RRDSET *nd_health_test_chart(nd_agent_bytes_t id) {
-    CLEAN_CHAR_P *type = strndupz((const char *)id.data, id.len);
-    char *name = strchr(type, '.');
-    fatal_assert(name);
-    *name++ = '\0';
-    return rrdset_create_localhost(type, name, NULL, "family", "unittest.health", "title", "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
-}
-
-void nd_health_test_delete_chart(RRDSET *chart) {
-    rrdset_free(chart);
-    rrdset_index_collect_garbage(localhost);
-}
-
-netdata_health_charts_t nd_health_test_charts(void) {
-    rrdset_index_collect_garbage(localhost);
-    return (netdata_health_charts_t){
-        .used = dictionary_referenced_items(localhost->rrdset_root_index),
-        .deleted = dictionary_pending_deletes(localhost->rrdset_root_index),
-    };
-}
-
-void nd_health_test_failed_transaction(netdata_health_test_step_t run, void *context) {
-    metadata_unittest_failed_transaction(run, context);
-}
-
 int health_unittest(void) {
     if(!localhost) {
         fprintf(stderr, "FAILED [health]: no localhost\n");

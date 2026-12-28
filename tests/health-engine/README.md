@@ -8,7 +8,7 @@ python3 -m pytest tests/health-engine --agent <netdata>
 ```
 
 `<netdata>` is a binary built with `CMAKE_BUILD_TYPE=Debug`, `ENABLE_UNITTESTS` (the default) and `-DNETDATA_INTERNAL_CHECKS=1` in `CFLAGS`. Other
-builds do not contain the driver. Without `--agent` the tests are skipped.
+builds do not contain the player. Without `--agent` the tests are skipped.
 
 - `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`.
   If there is a `before.jsonl`, it is played first, and `scenario.jsonl` is the run after a restart. If a change of
@@ -27,6 +27,8 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 - `test_answers.py` does the same with the answers that come from the databases, the history of alerts, the definitions and the log of a node, and with the
   tools of the MCP server. Many rows there are made with SQL, since no alert leads to them. `outside/answers_*.txt` has the answers, and of the largest
   ones only a digest. Random questions about random rows need a `--reference`.
+- `test_outside.py` is about what others get from the alerts of `health.d`: arguments of scripts, tables, answers of the API, messages to Netdata Cloud.
+  `outside/` has what an Agent with the C engine gave.
 - `test_configuration.py` is about where the alerts of `health.d` come from: files of the user and of the stock, damaged requests of
   the configuration page, and files that an older Agent saved for that page. Fixed cases are compared with `outside/`, random ones
   with the `--reference`. `outside/damaged.txt` and `left_by_older.txt` have the messages and a digest for each case; run it with
@@ -59,7 +61,7 @@ a second time, on the C engine of that binary, and both have to write the same t
 noticed this way, so run it after a change of the engine. Tests with the mark `reference` do nothing without it.
 
 The C engine is not in the source any more. A binary that has it is a test build, as above, of commit `3466588264` or of an
-earlier one of the branch that brought the Rust engine, with the driver of the present source for steps and records that came later. `engine = c` in the section `[health]` of `netdata.conf` selects it
+earlier one of the branch that brought the Rust engine, with the player of the present source for steps and records that came later. `engine = c` in the section `[health]` of `netdata.conf` selects it
 there.
 
 A build without `ENABLE_PROMQL` does not have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
@@ -70,8 +72,8 @@ program. `cargo test -p netdata-health-engine` does the same with the stored tra
 
 ## How it works
 
-`netdata -c <netdata.conf> -W health-trace=DIR` (`src/health/health-trace.c`) reads `DIR/scenario.jsonl` and the alerts in
-`DIR/health.d`, runs the real loop of the health thread, and has Rust write `DIR/trace.jsonl` (`src/crates/netdata-health/src/trace.rs`). If there is a directory `DIR/stock.d`, it has the stock alerts. Where the loop would sleep, the driver
+`netdata -c <netdata.conf> -W health-trace=DIR` (`src/crates/netdata-health/src/player.rs`) reads `DIR/scenario.jsonl` and the alerts in
+`DIR/health.d`, runs the real loop of the health thread, and writes `DIR/trace.jsonl` (`trace.rs` beside it). If there is a directory `DIR/stock.d`, it has the stock alerts. Where the loop would sleep, the player
 plays the scenario until the time of the next pass. Notifications run `/bin/true`, unless `netdata.conf` names a script.
 
 ## Scenario
@@ -116,6 +118,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `reload` | reads the alert files again |
 | `reload_alerts` | reads only those of `alerts.d` again, as `netdatacli reload-alerts` |
 | `end_queries` | the Agent ends: no query of PromQL begins any more, as the first thing that its end does |
+| `online` | `node` or the first one: the Agent takes it as collected, or with `on`: 0 not, without a word to anybody |
 | `unread` | `node` or the first one: what the database knows of it is not read yet, as after a start, until the same step with `on`: 0 |
 | `expression` | `text`; `values`: name to number; `constants`: a list of name and number, put in place of the names first, one after the other, as for `$green`. No alert is involved |
 | `promql` | `queries`; `every` seconds, 1 by default: from now on asks these PromQL queries after the samples of each such second, on the data that the alerts see. Replaces the last such step |
@@ -154,7 +157,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `memory` | the resident memory in bytes, after what is free was given back; how often the texts that are kept once are in use |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |
-| `cloud_refused`, `cloud_state`, `cloud_late` | a message that a step refused, with the error; the answer to `aclk-state`; the step `late` |
+| `cloud_refused`, `cloud_state`, `cloud_late`, `cloud_later` | a message that a step refused, with the error; the answer to `aclk-state`; the step `late`; a message of Cloud that waits until its node is there again |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
 | `metasync`, `gone_node` | this step; a node that does not exist any more, since the metadata thread or a step removed it |

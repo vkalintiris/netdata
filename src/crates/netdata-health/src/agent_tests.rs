@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What `-W healthconfigtest` of the Agent runs, and `-W unittest` too: health beside other threads. A scenario has only one.
 
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use netdata_agent::ChartRef;
+use netdata_agent::play::{self, NewChart};
 use netdata_agent::sql::{Prepared, Statement, before_each};
-use netdata_agent::{Bytes, ChartRef};
 
 use crate::configuration::HealthD;
-use crate::entry::{Host, Pinned, agent, clock, lock};
-use crate::interface::{self as c, ChartCounts};
+use crate::entry::{Host, Pinned, agent, clock, lock, terminated};
+use crate::interface::ChartCounts;
 use crate::node::shown_chart_of;
 use crate::page::{self, Command, Kind};
 use crate::{answers, shown};
@@ -92,8 +92,19 @@ fn remove_alert(name: &str) -> bool {
 
 /// A new chart of the Agent. It is valid until it is deleted, and its memory stays until the next collection.
 fn chart(id: &str) -> ChartRef<'static> {
-    // SAFETY: the text is valid for the call, and no test uses the chart longer.
-    unsafe { ChartRef::from_ptr(c::nd_health_test_chart(Bytes::of(id.as_bytes()))) }
+    let (kind, id) = id.split_once('.').expect("an id has a dot");
+    let made = agent().own_host().make_chart(&NewChart {
+        kind: &terminated(kind.as_bytes()),
+        id: &terminated(id.as_bytes()),
+        name: None,
+        family: c"family",
+        context: Some(c"unittest.health"),
+        units: c"units",
+        module: None,
+        every: 1,
+    });
+    // SAFETY: no test uses the chart longer.
+    unsafe { ChartRef::from_ptr(made.as_ptr()) }
 }
 
 fn counts(chart: ChartRef<'_>) -> ChartCounts {
@@ -137,8 +148,7 @@ impl Test {
         before_each::set(None);
 
         let has_alert = counts(chart).other == 1;
-        // SAFETY: nobody uses the chart after this.
-        unsafe { c::nd_health_test_delete_chart(chart.as_ptr()) };
+        chart.delete();
         remove_alert(NAME) && has_alert && *lock(&was_read) == [true]
     }
 
@@ -151,8 +161,7 @@ impl Test {
         if !add_alert(NAME, CHART) {
             return false;
         }
-        // SAFETY: nothing is asked of the caller.
-        let before = unsafe { c::nd_health_test_charts() };
+        let before = agent().own_host().free_charts();
 
         let chart = chart(CHART);
         // an edit of a rule can come while the node goes offline
@@ -164,15 +173,13 @@ impl Test {
         Self::attach(chart);
         let has_alert = counts(chart).other == 1;
         let host = agent().own_host();
-        // SAFETY: the memory of the chart stays until the next collection, which is below.
-        Pinned::of_host(&host)
-            .with_engine(|_| unsafe { c::nd_health_test_delete_chart(chart.as_ptr()) });
+        // the memory of the chart stays until the next collection, which is below
+        Pinned::of_host(&host).with_engine(|_| chart.delete());
         let after = counts(chart);
         let is_deleted = host.chart(CHART.as_bytes()).is_none();
         let has_no_alert = after.clear + after.warning + after.critical + after.other == 0;
 
-        // SAFETY: nothing is asked of the caller.
-        let charts = unsafe { c::nd_health_test_charts() };
+        let charts = host.free_charts();
         let is_freed = charts.deleted == 0 && charts.used == before.used;
         remove_alert(NAME)
             && has_none_while_off
@@ -190,21 +197,16 @@ fn row_stays() -> bool {
     const DELETE: Statement =
         Statement::new("DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'");
 
-    /// The thread that writes.
-    type Writer = Option<JoinHandle<bool>>;
-
-    /// Lets another thread write a row. `context` points to a `Writer`.
-    unsafe extern "C" fn start(context: *mut c_void) {
+    /// Lets another thread write a row.
+    fn start() -> JoinHandle<bool> {
         static IS_WRITTEN: AtomicBool = AtomicBool::new(false);
 
-        // SAFETY: the caller gave it, and does not use it meanwhile.
-        let writer = unsafe { &mut *context.cast::<Writer>() };
         IS_WRITTEN.store(false, Ordering::Release);
-        *writer = Some(thread::spawn(|| {
+        let writer = thread::spawn(|| {
             let is_written = write();
             IS_WRITTEN.store(true, Ordering::Release);
             is_written
-        }));
+        });
         // one that does not wait for the transaction is done long before
         for _ in 0..200 {
             if IS_WRITTEN.load(Ordering::Acquire) {
@@ -212,6 +214,7 @@ fn row_stays() -> bool {
             }
             thread::sleep(Duration::from_millis(1));
         }
+        writer
     }
 
     fn write() -> bool {
@@ -221,9 +224,8 @@ fn row_stays() -> bool {
         Prepared::new(&INSERT).run_only(&[]).is_ok()
     }
 
-    let mut writer: Writer = None;
-    // SAFETY: the function gets what it expects, during the call.
-    unsafe { c::nd_health_test_failed_transaction(start, (&raw mut writer).cast()) };
+    let mut writer = None;
+    play::in_failed_transaction(|| writer = Some(start()));
     let is_written = writer.is_some_and(|it| it.join().unwrap_or(false));
 
     let mut rows = 0;

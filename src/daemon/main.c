@@ -7,7 +7,7 @@
 #include "static_threads.h"
 #include "health/health-unittest.h"
 #include "database/contexts/rrdcontext-rust-test.h"
-#include "health/health-trace.h"
+#include "netdata-health-engine.h"
 #include "web/api/queries/backfill.h"
 #include "web/mcp/mcp.h"
 
@@ -903,11 +903,11 @@ int netdata_main(int argc, char **argv) {
                             return unittest_run_with_rrd(rust_agent_unittest) ? 1 : 0;
                         else if(strcmp(optarg, "healthconfigtest") == 0)
                             return unittest_run_with_rrd(health_unittest_with_dyncfg);
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
                         else if(strncmp(optarg, "health-trace=", 13) == 0) {
-                            if(!health_trace_open(&optarg[13]))
+                            if(!netdata_health_play_open(&optarg[13]))
                                 return 1;
-                            return unittest_run_with_rrd(health_trace_run);
+                            return unittest_run_with_rrd(netdata_health_play_run);
                         }
 #endif
 #ifdef ENABLE_DBENGINE

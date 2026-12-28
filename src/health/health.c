@@ -2,7 +2,6 @@
 
 #include "health.h"
 #include "health_internals.h"
-#include "health-trace.h"
 
 #define HEALTH_LOG_ENTRIES_MAX 100000U
 #define HEALTH_LOG_ENTRIES_MIN 10U

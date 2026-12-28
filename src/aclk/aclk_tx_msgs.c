@@ -4,7 +4,8 @@
 #include "aclk_util.h"
 #include "aclk.h"
 #include "aclk_capas.h"
-#include "health/health-trace.h"
+#include "daemon/rust-bytes.h"
+#include "netdata-health-engine.h"
 
 #include "schema-wrappers/proto_2_json.h"
 #ifdef ENABLE_PROMQL
@@ -44,9 +45,12 @@ int aclk_send_bin_message_subtopic_pid(mqtt_wss_client client, char *msg, size_t
 #ifndef ACLK_LOG_CONVERSATION_DIR
     UNUSED(msgname);
 #endif
-#ifdef NETDATA_HEALTH_TRACE
-    if (health_trace_enabled)
-        return health_trace_to_cloud(msgname, msg, msg_len);
+#ifdef NETDATA_RUST_AGENT_TESTS
+    if (netdata_health_play_is_on()) {
+        int error = netdata_health_play_to_cloud(nd_bytes_of_text(msgname), nd_bytes_of(msg, msg_len));
+        freez(msg);
+        return error;
+    }
 #endif
     uint16_t pid = 0;
     const char *topic = aclk_get_topic(subtopic);

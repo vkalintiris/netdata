@@ -148,7 +148,7 @@ int now_boottime_timeval(struct timeval *tv);
 time_t now_boottime_sec(void);
 usec_t now_boottime_usec(void);
 
-#if defined(ENABLE_UNITTESTS) && defined(NETDATA_INTERNAL_CHECKS)
+#ifdef NETDATA_RUST_AGENT_TESTS
 #define NETDATA_TEST_CLOCK 1
 
 // Replaces all the clocks above with two values that only the caller moves. Every read adds one microsecond, because

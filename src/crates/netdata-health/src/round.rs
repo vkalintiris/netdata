@@ -13,13 +13,11 @@ use netdata_agent::{HostEntry, Scratch, Unavailable};
 
 use crate::cloud;
 use crate::entry::{Pinned, agent, clock, clocks, log};
-#[cfg(feature = "agent-tests")]
-use crate::interface as c;
 use crate::life::{self, Changes};
 use crate::messages;
 use crate::others;
 #[cfg(feature = "agent-tests")]
-use crate::trace;
+use crate::{player, trace};
 use crate::{settings, silencers};
 
 thread_local! {
@@ -137,11 +135,8 @@ fn after_sleep() {
 /// Waits, or plays the scenario of a test instead. Returns false once that is over.
 fn wait_until(time: i64, wait: impl FnOnce()) -> bool {
     #[cfg(feature = "agent-tests")]
-    // SAFETY: it has no conditions.
-    match unsafe { c::nd_health_play_until(time) } {
-        c::Scenario::None => {}
-        c::Scenario::Goes => return true,
-        c::Scenario::Ended => return false,
+    if player::is_on() {
+        return player::wait(time);
     }
     #[cfg(not(feature = "agent-tests"))]
     let _ = time;
@@ -277,8 +272,7 @@ impl Round {
 /// Not in a scenario that plays a second at once: its scripts end before the next one.
 pub fn has_real_time() -> bool {
     #[cfg(feature = "agent-tests")]
-    // SAFETY: it has no conditions.
-    return unsafe { c::nd_health_play_has_real_time() };
+    return player::has_real_time();
     #[cfg(not(feature = "agent-tests"))]
     true
 }

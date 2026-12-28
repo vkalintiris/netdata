@@ -53,6 +53,7 @@ set(_nd_agent_crate_files
     src/database/contexts/rrdcontext-rust-test.h
     src/health/health-fields-rust.c
     src/daemon/daemon-service-rust.c
+    src/daemon/play-rust-test.c
     src/web/api/queries/query-rust.c
     src/database/sqlite/sqlite-rust.c
     src/aclk/aclk-rust.c
@@ -303,6 +304,8 @@ target_include_directories(netdata PRIVATE "${_nd_rust_include}")
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND ENABLE_UNITTESTS)
     corrosion_set_features(netdata_rust FEATURES agent-tests)
     target_compile_definitions(netdata PRIVATE NETDATA_RUST_AGENT_TESTS=1)
+    # the clocks that a test sets
+    target_compile_definitions(libnetdata PRIVATE NETDATA_RUST_AGENT_TESTS=1)
 endif()
 
 # Rust calls functions of libnetdata by name. GNU ld reads the libraries once and in order, so libnetdata must also

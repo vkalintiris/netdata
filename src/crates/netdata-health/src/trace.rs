@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The trace of a test, see `tests/health-engine/README.md`: a line of JSON for all that the engine reads and decides. The player of
-//! the scenario is `src/health/health-trace.c`. Nothing is written unless it has opened a trace.
+//! the scenario is `player.rs`. Nothing is written unless it has opened a trace.
 //!
 //! The trace of the C engine is the yardstick, so a line has to be the same to the byte.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::CStr;
 use std::fs::File;
 use std::io::Write as _;
 use std::sync::Mutex;
 
+use netdata_agent::play::Dimension;
 use netdata_agent::sql::Statement;
 use netdata_agent::{ChartRef, LookupAnswer, RRDHOST, RRDSET, Reading, value_in_words};
 use netdata_health_engine::check;
@@ -26,6 +26,7 @@ use crate::entry::{Host, Pinned, clock, lock};
 use crate::interface as c;
 use crate::node::{Agent, chart_id, shown_chart_of};
 use crate::page::OK;
+use crate::player;
 use crate::shown::Picture;
 use crate::{configuration, settings, silencers};
 
@@ -83,7 +84,7 @@ struct Alert {
 struct Chart {
     chart: *mut RRDSET,
     node: usize,
-    dimensions: usize,
+    dimensions: Vec<Dimension>,
     /// As in the last record of each kind. That of a context is at its first chart.
     context: Vec<u8>,
     data: Vec<Value>,
@@ -201,6 +202,14 @@ impl Record {
             // at once: a scenario can have the Agent crash
             file.write_all(&self.text).expect("the trace is written");
         }
+    }
+}
+
+/// Writes a record.
+pub(crate) fn tell(kind: &str, write: impl FnOnce(&mut Record)) {
+    if let Some(mut record) = Record::new(kind) {
+        write(&mut record);
+        record.end();
     }
 }
 
@@ -513,7 +522,7 @@ pub(crate) fn node_gone(number: usize) {
     }
 }
 
-/// A chart is new, or has changed. `dimensions` are their ids and names.
+/// A chart is new, or has changed.
 ///
 /// # Safety
 /// The chart is one of the node, and valid until `chart_gone`, which is longer than its type says.
@@ -521,7 +530,7 @@ pub(crate) unsafe fn chart(
     number: usize,
     node: usize,
     chart: ChartRef<'_>,
-    dimensions: &[(&[u8], &[u8])],
+    dimensions: &[Dimension],
 ) {
     let mut seen = lock(&SEEN);
     if let Some(mut record) = Record::new("chart") {
@@ -540,7 +549,8 @@ pub(crate) unsafe fn chart(
         record.integer("every", state.every);
         record.integer("labels_version", state.labels_version);
         record.labels(agent.labels(id));
-        record.list("dims", b"[]", dimensions, |text, (id, name)| {
+        record.list("dims", b"[]", dimensions, |text, dimension| {
+            let (id, name) = dimension.texts();
             text.push(b'[');
             write_text(text, id);
             text.push(b',');
@@ -554,7 +564,7 @@ pub(crate) unsafe fn chart(
         seen.charts.push(Some(Chart {
             chart: chart.as_ptr(),
             node,
-            dimensions: dimensions.len(),
+            dimensions: dimensions.into(),
             context: Vec::new(),
             data: Vec::new(),
             alerts: Vec::new(),
@@ -628,12 +638,10 @@ pub(crate) fn data() {
             Value::Integer(state.obsolete.into()),
         ];
         let numbers = data.len();
-        for dimension in 0..chart.dimensions {
-            // SAFETY: the player knows the chart, and as many dimensions of it.
-            let read = |reading| unsafe { c::nd_health_play_dimension(number, dimension, reading) };
-            data.push(Value::Real(read(Reading::Stored)));
-            data.push(Value::Real(read(Reading::Collected)));
-            data.push(Value::Integer(read(Reading::CollectedAt) as i64));
+        for dimension in &chart.dimensions {
+            data.push(Value::Real(dimension.read(Reading::Stored)));
+            data.push(Value::Real(dimension.read(Reading::Collected)));
+            data.push(Value::Integer(dimension.read(Reading::CollectedAt) as i64));
         }
         if data != chart.data
             && let Some(mut record) = Record::new("data")
@@ -865,8 +873,7 @@ pub(crate) fn message(command: &Command<'_>, is_sent: bool) {
         record.text("warnings", command.warnings);
         record.text("criticals", command.criticals);
         record.end();
-        // SAFETY: the name is valid for the call.
-        unsafe { c::nd_health_play_told(c::Bytes::of(command.name)) }
+        player::told(command.name);
     }
 }
 
@@ -1130,26 +1137,4 @@ pub fn name_of_node(guid: &[u8]) -> Option<Vec<u8>> {
     });
     // a node that is gone has only that
     (!is_own).then(|| c::node_of(guid).map_or(guid.into(), |node| node.name))
-}
-
-thread_local! {
-    /// The record that the player writes.
-    static PLAYED: std::cell::RefCell<Option<Record>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Begins a record of the player.
-pub(crate) fn begin_played(kind: &CStr) {
-    let record = Record::new(&kind.to_string_lossy());
-    let unfinished = PLAYED.with(|played| played.replace(record));
-    assert!(unfinished.is_none(), "a record begins inside another one");
-}
-
-pub(crate) fn with_played(write: impl FnOnce(&mut Record)) {
-    PLAYED.with(|played| played.borrow_mut().as_mut().map(write));
-}
-
-pub(crate) fn end_played() {
-    if let Some(record) = PLAYED.with(|played| played.borrow_mut().take()) {
-        record.end();
-    }
 }

@@ -79,6 +79,12 @@ impl OtherAlerts for Log {
         readers::sums(node)
     }
 
+    #[cfg(feature = "agent-tests")]
+    fn tick(&self) {
+        // SAFETY: the player of the scenario stops the runs before the hosts go, and holds no lock.
+        unsafe { entry::tick() }
+    }
+
     fn pause(&self) {
         entry::pause();
     }

@@ -103,7 +103,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Up to the first NUL, as C reads it.
-fn terminated(text: &[u8]) -> CString {
+pub(crate) fn terminated(text: &[u8]) -> CString {
     let text = [text, b"\0"].concat();
     CStr::from_bytes_until_nul(&text).map_or_else(|_| CString::default(), CStr::to_owned)
 }

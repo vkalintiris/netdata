@@ -5,7 +5,7 @@
 #include "sqlite3recover.h"
 #endif
 #include "health/health_internals.h"
-#include "health/health-trace.h"
+#include "netdata-health-engine.h"
 
 #include "sqlite_db_migration.h"
 #ifdef ENABLE_PROMQL
@@ -2344,7 +2344,7 @@ static void ctx_hosts_load(uv_work_t *req)
 }
 
 // Callback after scan of hosts is done
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
 // the scenario that waits for the end of the scan that it asked for, or NULL
 static struct completion *scan_for_scenario = NULL;
 #endif
@@ -2357,7 +2357,7 @@ static void after_metadata_hosts(uv_work_t *req, int status __maybe_unused)
     config->metadata_running = false;
     return_worker(&config->worker_pool, worker);
 
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
     if (scan_for_scenario) {
         struct completion *ended = scan_for_scenario;
         scan_for_scenario = NULL;
@@ -2366,11 +2366,11 @@ static void after_metadata_hosts(uv_work_t *req, int status __maybe_unused)
 #endif
 }
 
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
 static bool scenario_lets_scan_begin(struct meta_config_s *config, enum metadata_opcode opcode, cmd_data_t *cmd)
 {
     if (opcode == METADATA_STORE)
-        return !health_trace_decides_scans();
+        return !netdata_health_play_decides_scans();
 
     if (config->metadata_running) {
         // that scan began before this command, and may lack rows that were waiting
@@ -3192,7 +3192,7 @@ static void metadata_event_loop(void *arg)
                     break;
                 case METADATA_STORE_FOR_SCENARIO:
                 case METADATA_STORE:
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
                     if (!scenario_lets_scan_begin(config, opcode, &cmd))
                         break;
 #endif

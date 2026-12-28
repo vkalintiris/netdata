@@ -80,6 +80,8 @@ pub mod lookup;
 #[cfg(feature = "operations")]
 pub mod operations;
 pub mod page;
+#[cfg(feature = "agent-tests")]
+pub mod play;
 pub mod processes;
 pub mod services;
 pub mod sql;

@@ -14,7 +14,7 @@
 #include "schema-wrappers/schema_wrappers.h"
 #include "aclk_capas.h"
 #include "aclk_proxy.h"
-#include "health/health-trace.h"
+#include "netdata-health-engine.h"
 
 #ifdef ACLK_LOG_CONVERSATION_DIR
 #include <sys/types.h>
@@ -88,9 +88,9 @@ bool aclk_online_for_contexts(void) {
 }
 
 bool aclk_online_for_alerts(void) {
-#ifdef NETDATA_HEALTH_TRACE
-    if(health_trace_enabled)
-        return health_trace_is_cloud_online();
+#ifdef NETDATA_RUST_AGENT_TESTS
+    if(netdata_health_play_is_on())
+        return netdata_health_play_is_cloud_online();
 #endif
     return aclk_online() && aclk_query_scope_has(HTTP_ACL_ALERTS);
 }

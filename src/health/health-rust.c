@@ -4,7 +4,6 @@
 
 #include "health.h"
 #include "health_internals.h"
-#include "health-trace.h"
 
 void health_write_text(void *wb, nd_agent_bytes_t text) {
     buffer_memcat(wb, text.data, text.len);
@@ -51,42 +50,3 @@ void health_explain(RRDSET *st, const char *name, BUFFER *wb) {
 
     buffer_json_finalize(wb);
 }
-
-// ----------------------------------------------------------------------------
-// the scenario of a test
-
-#ifdef NETDATA_RUST_AGENT_TESTS
-#ifndef NETDATA_HEALTH_TRACE
-void nd_health_play_pause(void) { }
-
-void nd_health_play_told(nd_agent_bytes_t alert __maybe_unused) { }
-
-bool nd_health_play_ask_later(const char *name __maybe_unused, nd_agent_bytes_t message __maybe_unused) {
-    return false;
-}
-
-double nd_health_play_dimension(size_t chart __maybe_unused, size_t dimension __maybe_unused, nd_agent_reading_t reading __maybe_unused) {
-    return NAN;
-}
-#endif
-
-bool nd_health_play_has_real_time(void) {
-#ifdef NETDATA_HEALTH_TRACE
-    return !health_trace_enabled || health_trace_is_real();
-#else
-    return true;
-#endif
-}
-
-netdata_health_scenario_t nd_health_play_until(int64_t time __maybe_unused) {
-#ifdef NETDATA_HEALTH_TRACE
-    if(health_trace_enabled) {
-        if(!health_trace_is_real())
-            netdata_health_wait_for_scripts();
-
-        return health_trace_wait(time) ? NETDATA_HEALTH_SCENARIO_GOES : NETDATA_HEALTH_SCENARIO_ENDED;
-    }
-#endif
-    return NETDATA_HEALTH_SCENARIO_NONE;
-}
-#endif

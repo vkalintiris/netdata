@@ -68,25 +68,6 @@ pub unsafe extern "C" fn netdata_alerts_run() {
     unsafe { entry::go() }
 }
 
-/// One of the runs, for the player of a scenario.
-///
-/// # Safety
-/// - The hosts and the storage engine are initialised, and neither is torn down before the call returns.
-/// - The caller may wait for the lock of the hosts and for SQLite.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_tick() {
-    // SAFETY: the caller follows the rules above.
-    unsafe { entry::tick() }
-}
-
-/// As after a sleep of the computer: for some time there is no run, and it does not count.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_alerts_pause() {
-    entry::pause();
-}
-
 /// The answer to `/api/v1/rules` or `/api/v1/alerts`, as Prometheus gives it: the HTTP status, and to `write` the JSON.
 /// `node`: empty for the alerts of all nodes. `query`: the parameters as in the URL.
 ///
@@ -111,11 +92,4 @@ pub unsafe extern "C" fn netdata_alerts_respond(
     // SAFETY: as above.
     unsafe { write(context, Bytes::of(body.as_bytes())) };
     status
-}
-
-/// Stores and frees everything, at the end of the Agent.
-#[cfg(feature = "agent-tests")]
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_alerts_stop() {
-    entry::stop();
 }

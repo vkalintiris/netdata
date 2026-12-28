@@ -36,6 +36,8 @@ mod node;
 pub mod nodes;
 pub mod others;
 pub mod page;
+#[cfg(feature = "agent-tests")]
+mod player;
 mod round;
 pub mod scripts;
 pub mod settings;

@@ -32,7 +32,7 @@ What is left in C reads or changes something that only C has. It decides nothing
 | `health-rust.c` | the flags of a chart that changed; `BUFFER` for who reads the alerts in C |
 | `health-fields-rust.c` | what a host and a chart keep for the alerts: a pointer that only Rust uses, and the flags. For the crate `netdata-agent` |
 | `alert-rules.c` | only in builds with PromQL: the entry of their thread, two answers of the API |
-| `health-trace.c`, `health-unittest.c` | only in builds with tests: they play what other parts of the Agent do, such as collectors and streaming. Rust writes the trace (`trace.rs` of [netdata-health](../crates/netdata-health)) and has the tests (`agent_tests.rs`) |
+| `health-unittest.c` | only in builds with tests: starts those that need the Agent, which are in Rust (`agent_tests.rs` of [netdata-health](../crates/netdata-health)). The scenarios of `tests/health-engine` are played and traced there too (`player.rs`, `trace.rs`) |
 
 A new function there needs a reason of this kind. What Rust calls is declared in the crate
 [netdata-agent](../crates/netdata-agent/AGENTS.md), and nowhere else. What C calls is in `interface.rs` of the crate that has it.

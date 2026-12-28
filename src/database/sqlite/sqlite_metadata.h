@@ -88,4 +88,9 @@ int metadata_transaction_unittest(void);
 
 // Calls `run` during a transaction of METASYNC that fails.
 void metadata_unittest_failed_transaction(void (*run)(void *), void *context);
+
+#ifdef NETDATA_RUST_AGENT_TESTS
+// Saves what waits now, and returns when that is done.
+void metadata_scan_for_scenario(void);
+#endif
 #endif //NETDATA_SQLITE_METADATA_H

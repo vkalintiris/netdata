@@ -12,7 +12,7 @@ void sanity_check(void) {
 #include "aclk/aclk_query_queue.h"
 #include "aclk/aclk_query.h"
 #include "aclk/aclk_tx_msgs.h"
-#include "health/health-trace.h"
+#include "netdata-health-engine.h"
 #include "netdata-health-engine.h"
 #include "daemon/rust-bytes.h"
 
@@ -1463,9 +1463,9 @@ int aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, 
     mqtt_wss_client client = __atomic_load_n(&aclk_sync_config.client, __ATOMIC_RELAXED);
 
     bool can_send = client != NULL;
-#ifdef NETDATA_HEALTH_TRACE
+#ifdef NETDATA_RUST_AGENT_TESTS
     // the test takes the message
-    can_send = can_send || health_trace_enabled;
+    can_send = can_send || netdata_health_play_is_on();
 #endif
 
     if (unlikely(!can_send)) {
@@ -1495,8 +1495,8 @@ void aclk_execute_query(aclk_query_t *query)
     if (unlikely(!query))
         return;
 
-#ifdef NETDATA_HEALTH_TRACE
-    if (health_trace_enabled) {
+#ifdef NETDATA_RUST_AGENT_TESTS
+    if (netdata_health_play_is_on()) {
         // there is no event loop
         (void)send_bin_msg(NULL, query);
         aclk_query_free(query);
@@ -1516,8 +1516,8 @@ void aclk_add_job(aclk_query_t *query)
     if (unlikely(!query))
         return;
 
-#ifdef NETDATA_HEALTH_TRACE
-    if (health_trace_enabled) {
+#ifdef NETDATA_RUST_AGENT_TESTS
+    if (netdata_health_play_is_on()) {
         aclk_run_query(&aclk_sync_config, query);
         return;
     }

@@ -325,8 +325,6 @@ set(EXPORTING_ENGINE_FILES
 set(HEALTH_PLUGIN_FILES
         src/health/health.c
         src/health/health.h
-        src/health/health-trace.c
-        src/health/health-trace.h
         src/health/health-rust.h
         src/health/health-unittest.c
         src/health/health-unittest.h

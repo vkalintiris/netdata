@@ -23,3 +23,7 @@ pub mod rule;
 pub mod silencers;
 mod text;
 pub mod time;
+
+/// JSON as json-c reads it, for the scenarios.
+#[cfg(feature = "fixtures")]
+pub use json::Value;

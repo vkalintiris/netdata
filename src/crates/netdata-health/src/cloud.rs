@@ -59,10 +59,7 @@ pub fn hold() -> MutexGuard<'static, ()> {
 /// In a test with threads the others go on here, after something is read and before the reader notes anything.
 fn pause() {
     #[cfg(feature = "agent-tests")]
-    // SAFETY: it has no conditions.
-    unsafe {
-        c::nd_health_play_pause();
-    }
+    crate::player::pause();
 }
 
 /// An event of an alert that is in the tables.
@@ -606,9 +603,8 @@ fn log_access(priority: Priority, parts: &[&[u8]]) {
 /// Has the message come again, as if Cloud had sent it now.
 fn ask_later(kind: Kind, message: &[u8]) {
     // here a job is done at once
-    // SAFETY: the name and the message are valid for the call.
     #[cfg(feature = "agent-tests")]
-    if unsafe { c::nd_health_play_ask_later(kind.name().as_ptr(), c::Bytes::of(message)) } {
+    if crate::player::ask_later(kind.name().to_bytes(), message) {
         return;
     }
     agent_cloud::ask_later(kind.name(), message);
