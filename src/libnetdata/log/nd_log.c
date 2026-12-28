@@ -473,7 +473,8 @@ void netdata_logger_with_limit(ERROR_LIMIT *erl, ND_LOG_SOURCES source, ND_LOG_F
 
     erl->count++;
     time_t now = now_boottime_sec();
-    if(now - erl->last_logged < erl->log_every) {
+    // 0: it never logged, and the computer may have booted just now
+    if(erl->last_logged && now - erl->last_logged < erl->log_every) {
         if(!nd_log.single_threaded_child)
             spinlock_unlock(&erl->spinlock);
         return;

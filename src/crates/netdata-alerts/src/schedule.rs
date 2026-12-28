@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! When the rules run. Their thread looks each second. The files can be loaded meanwhile, and the thread HEALTH can see first that
 //! the computer slept.
-use std::sync::{
-    Mutex, PoisonError,
-    atomic::{AtomicI64, AtomicU64, Ordering::SeqCst},
+use std::{
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicI64, AtomicU64, Ordering::SeqCst},
+    },
+    time::Duration,
 };
 
 /// The computer slept when its clock went on by so much more than its uptime.
 const SLEPT_US: u64 = 10_000_000;
+/// The thread looks so much after each full second. Most collectors have stored the values of that second by then, and no jitter of a
+/// sleep moves a look into another second, where the rules of one second would have two runs or none.
+const AFTER_SECOND_US: u64 = 250_000;
 /// In place of the time of the next run.
 const RUNS_NOW: i64 = -1;
+
+/// How long to sleep before the next look, by the time of day in microseconds. Seconds that a long run took have no look.
+pub(crate) fn until_next_look(time_of_day: u64) -> Duration {
+    const SECOND_US: u64 = 1_000_000;
+
+    let since_last = (time_of_day % SECOND_US + SECOND_US - AFTER_SECOND_US) % SECOND_US;
+    Duration::from_micros(SECOND_US - since_last)
+}
 
 /// In microseconds.
 #[derive(Clone, Copy, Debug)]
@@ -135,6 +149,22 @@ mod tests {
 
     fn look(schedule: &Schedule, time_of_day: u64, uptime: u64) -> Look {
         schedule.look(at(time_of_day, uptime), false, 60)
+    }
+
+    #[test]
+    fn there_is_one_look_in_each_second() {
+        let next = |time_of_day: u64| {
+            time_of_day + u64::try_from(until_next_look(time_of_day).as_micros()).unwrap()
+        };
+        let looks = |start| [next(start), next(next(start)), next(next(next(start)))];
+        let expected = [10_250_000, 11_250_000, 12_250_000];
+        for start in [9_250_000, 9_999_999, 10_000_000, 10_249_999] {
+            assert_eq!(looks(start), expected, "from {start}");
+        }
+        // a sleep takes a little longer, and a run some time
+        assert_eq!(next(10_250_900), 11_250_000);
+        assert_eq!(next(10_900_000), 11_250_000);
+        assert_eq!(next(12_400_000), 13_250_000);
     }
 
     #[test]

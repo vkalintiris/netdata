@@ -17,9 +17,9 @@ pub struct Lookup<'a> {
     pub time_group: &'a CStr,
     /// What the time group does with the samples. Empty for one that needs nothing.
     pub condition: &'a CStr,
-    /// Where the time starts, in seconds since 1970, or relative to `before` when it is not above 0.
+    /// Where the time starts, in seconds since 1970. Below 0 it is relative to `before`, and 0 is the first sample.
     pub after: i64,
-    /// Where it ends, in seconds since 1970, or relative to the last sample when it is not above 0.
+    /// Where it ends, in seconds since 1970. Below 0 it is relative to the clock, and 0 is the last sample.
     pub before: i64,
     /// Bits of the options of a query, `src/web/api/maps/rrdr_options.h`.
     pub options: u64,

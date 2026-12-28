@@ -13,8 +13,9 @@ pub struct Lookup {
     pub time_group: *const c_char,
     /// What the time group does with the samples, or null. Only some time groups have it.
     pub condition: *const c_char,
-    /// Where the time starts and ends: seconds since 1970, or relative to the last sample when it is not above 0.
+    /// Where the time starts: seconds since 1970. Below 0 it is relative to `before`, and 0 is the first sample.
     pub after: i64,
+    /// Where it ends: seconds since 1970. Below 0 it is relative to the clock, and 0 is the last sample.
     pub before: i64,
     /// Bits of `RRDR_OPTIONS`.
     pub options: u64,

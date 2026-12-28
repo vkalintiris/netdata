@@ -570,10 +570,12 @@ def test_definition_refused(pytestconfig, tmp_path):
     left(agent, tmp_path, "rust", [steps], [ONE, TWO], KINDS)
     assert [query(tmp_path, f"SELECT name FROM {when}") for when in ("soon", "new", "later", "last", "after")] == [[("good",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",), ("bad",)]]
     assert ("bad",) in query(tmp_path, "SELECT name FROM events_soon")
-    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "SQL: " in line and "INTO alert_hash" in line]
-    assert lines and all("refused by the test" in line for line in lines), lines
+    # each try is one line at most, whatever the function in C that sees the error
+    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "nd_agent_sql" in line or "SQL: " in line]
+    assert lines and all("refused by the test" in line and "INTO alert_hash" in line for line in lines), lines
     times = [time for time, in query(tmp_path, "SELECT time FROM tries ORDER BY rowid")]
     assert len(times) in (4, 5) and all(60 <= later - sooner <= 75 for sooner, later in itertools.pairwise(times[1:])), times
+    assert len(lines) <= len(times)
 
 
 def test_refused_before_the_archive(pytestconfig, tmp_path):

@@ -70,7 +70,8 @@ unsafe extern "C" {
 
     /// Gives back a reference. The host of the chart is still there.
     ///
-    /// The last one of a chart that is not in the index any more frees it. May take the lock of the index inside.
+    /// After the last one, a chart that is not in the index any more is freed by whoever changes the index next, on that thread. May
+    /// take the lock of the index inside.
     pub fn rrdset_acquired_release(chart: *mut RRDSET_ACQUIRED);
 
     /// The chart of a reference. It is valid as long as the reference is held. Takes no lock.

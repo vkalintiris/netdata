@@ -159,7 +159,7 @@ unsafe extern "C" {
     pub fn nd_agent_host_is_online(host: *mut RRDHOST) -> bool;
 
     /// The second since which the host is online: for a child the time when it connected, for others the start of the Agent.
-    /// Says nothing about one that is not online. Takes the same lock.
+    /// Says nothing about one that is not online, and is 0 for a child that has gone. Takes the same lock.
     pub fn nd_agent_host_online_since(host: *mut RRDHOST) -> i64;
 
     /// Writes the id that Cloud has given to the host, zeros without one. Takes no lock.

@@ -45,7 +45,7 @@ nd_agent_sql_end_t nd_agent_sql_open(const char *filename, bool is_reader, sqlit
     }
     else {
         rc = sqlite3_open(filename, &db);
-        if(rc == SQLITE_OK && configure_sqlite_database(db, 1, name_of(filename)) != 0)
+        if(rc == SQLITE_OK && configure_sqlite_database(db, 1, "alerts_config") != 0)
             rc = sqlite3_errcode(db) == SQLITE_OK ? SQLITE_ERROR : sqlite3_errcode(db);
         // a power cut must not take back what was told
         if(rc == SQLITE_OK)
@@ -180,14 +180,16 @@ nd_agent_sql_end_t nd_agent_sql_run(
     if(writes)
         metadata_write_apart_begin();
     nd_agent_sql_end_t end = run_statement(connection, res, values, count, visit, context, poll);
+    // This gives the last error again. A new one is that of a statement that its visitor stopped: it is committed only here.
+    int rc = sqlite3_reset(res);
+    if(end == ND_AGENT_SQL_END_DONE && rc != SQLITE_OK && rc != SQLITE_INTERRUPT)
+        end = statement_failed(connection, rc, sqlite3_sql(res));
     if(writes)
         metadata_write_apart_end();
 
-    if(place) {
-        SQLITE_RESET(res);
+    if(place)
         // the texts of the values are the caller's
         sqlite3_clear_bindings(res);
-    }
     else
         SQLITE_FINALIZE(res);
     return end;

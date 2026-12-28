@@ -286,7 +286,8 @@ impl Host {
         unsafe { sys::nd_agent_host_is_online(self.as_ptr()) }
     }
 
-    /// The second since which the host is online. It says nothing about one that is not. This can wait for the network.
+    /// The second since which the host is online. It says nothing about one that is not, and is 0 for a child
+    /// that has gone. This can wait for the network.
     pub fn online_since(&self) -> i64 {
         // SAFETY: the host is kept.
         unsafe { sys::nd_agent_host_online_since(self.as_ptr()) }

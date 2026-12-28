@@ -16,7 +16,7 @@ use crate::{
     post::{Raised, Script},
     published::{Published, refusal},
     readers,
-    schedule::{Clocks, Look, Schedule},
+    schedule::{Clocks, Look, Schedule, until_next_look},
     store::{News, State, Store, end_readers},
     transition::{Origin, Shown, Transition},
 };
@@ -343,13 +343,16 @@ fn read_nodes(time_ms: i64) -> Option<Nodes> {
         let has_health = node.is_on();
         let is_ready =
             host.has_contexts() == HostContexts::Loaded && node.postponed_until() <= time_ms / 1000;
-        let (is_own, is_online) = (host.is_own(), host.is_online());
+        let is_own = host.is_own();
+        // no time: it has gone since the first question
+        let online_since = host.is_online().then(|| host.online_since());
+        let online_since = online_since.filter(|since| *since > 0);
         let read = Node {
             guid: String::from_utf8_lossy(host.guid()).into_owned(),
             name: String::from_utf8_lossy(&node.name()).into_owned(),
             has_health,
-            runs: is_online && has_health && is_ready,
-            online_since_ms: is_online.then(|| host.online_since() * 1000),
+            runs: online_since.is_some() && has_health && is_ready,
+            online_since_ms: online_since.map(|since| since * 1000),
             is_in_cloud: host.cloud_id().is_some() && node.is_in_cloud(),
         };
         // the first one is the own
@@ -404,21 +407,17 @@ pub(crate) unsafe fn tick() {
 /// # Safety
 /// The caller must follow the rules of `netdata_alerts_run`.
 pub(crate) unsafe fn go() {
-    const SECOND: Duration = Duration::from_secs(1);
     const WAIT: Duration = Duration::from_millis(15);
 
     let _worker = Worker::new(c"ALERTRULES", &[c"run"]); // `RUN`
     // until the collectors run and the nodes are back, missing data says nothing
     pause();
-    let mut next = Instant::now();
     while services::goes_on(Service::Health) {
         if services::alerts_have_to_wait() {
             thread::sleep(WAIT);
             continue;
         }
-        // after a long run it goes on at once, but does not catch up
-        next = (next + SECOND).max(Instant::now());
-        thread::sleep(next.saturating_duration_since(Instant::now()));
+        thread::sleep(until_next_look(clocks().0));
         // SAFETY: the caller promises it.
         unsafe { tick() }
     }
