@@ -130,6 +130,11 @@ static nd_agent_cell_t column_cell(sqlite3_stmt *res, int column) {
 static nd_agent_sql_end_t run_statement(
     sqlite3 *db, sqlite3_stmt *res, const nd_agent_cell_t *values, size_t count, nd_agent_row_visitor_t visit, void *context,
     const nd_agent_poll_t *poll) {
+    // A kept statement still has the values of its last run, and their texts are gone: each run has to give all of them. To clear
+    // them after a run instead would have SQLite compile some statements again each time.
+    if(count != (size_t)sqlite3_bind_parameter_count(res))
+        return statement_failed(db, SQLITE_RANGE, sqlite3_sql(res));
+
     for(size_t i = 0; i < count; i++) {
         int rc = bind_cell(res, (int)i + 1, &values[i]);
         if(rc != SQLITE_OK)
@@ -187,10 +192,7 @@ nd_agent_sql_end_t nd_agent_sql_run(
     if(writes)
         metadata_write_apart_end();
 
-    if(place)
-        // the texts of the values are the caller's
-        sqlite3_clear_bindings(res);
-    else
+    if(!place)
         SQLITE_FINALIZE(res);
     return end;
 }

@@ -88,7 +88,7 @@ unsafe extern "C" {
     ///
     /// - `place`: null for a statement that runs once. Else where the prepared one is, or null for the first time: then it is left
     ///   there. The caller frees it with `nd_agent_sql_free` before it closes the connection, on the same thread.
-    /// - `values`: one for each parameter, in the order in which the text names them. A parameter without one is NULL.
+    /// - `values`: one for each parameter, in the order in which the text names them. Any other number is a failure.
     /// - `is_of_thread`: `finalize_self_prepared_sql_statements` frees the one that is left at `place`, and not the caller.
     /// - `poll`: null, or asked from time to time, also while there is no row to give. When it says that the work must end the
     ///   statement ends, which is no failure. It works on the connection to the Agent's database only.

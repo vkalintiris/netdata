@@ -52,6 +52,31 @@ static void host_free(RRDHOST *host) {
     freez(host);
 }
 
+static bool count_row(void *rows, const nd_agent_cell_t *cells __maybe_unused, size_t count __maybe_unused) {
+    ++*(size_t *)rows;
+    return true;
+}
+
+// Of nd_agent_sql_run(). With an order, SQLite makes other plans for the numbers 0 and 1 than for others. So it compiles this one
+// again when such a number is replaced, and when the values are cleared.
+static void test_kept_statement(void) {
+    nd_agent_bytes_t sql = nd_bytes_of_text(
+        "SELECT COUNT(*) FROM (SELECT rowid FROM alert_queue WHERE host_id = ?1 ORDER BY rowid)");
+    nd_agent_cell_t value = { .kind = ND_AGENT_CELL_KIND_NUMBER, .number = 5 };
+    sqlite3_stmt *kept = NULL;
+    size_t rows = 0;
+
+    bool runs = true;
+    for(size_t i = 0; i < 3; i++)
+        runs = nd_agent_sql_run(db_meta, sql, &kept, false, &value, 1, count_row, &rows, NULL) == ND_AGENT_SQL_END_DONE && runs;
+    report(nd_bytes_of_text("a kept statement runs again"), runs && rows == 3);
+    report(nd_bytes_of_text("it is compiled once"), kept && sqlite3_stmt_status(kept, SQLITE_STMTSTATUS_REPREPARE, 0) == 0);
+
+    bool fails = nd_agent_sql_run(db_meta, sql, &kept, false, NULL, 0, count_row, &rows, NULL) == ND_AGENT_SQL_END_FAILED;
+    report(nd_bytes_of_text("it does not run with the values of the last time"), fails && rows == 3);
+    nd_agent_sql_free(kept);
+}
+
 int health_cloud_unittest(void) {
     if(sqlite_library_init())
         return 1;
@@ -62,6 +87,7 @@ int health_cloud_unittest(void) {
         netdata_health_test_saves(host, (const uint8_t (*)[16])&host->host_id.uuid, report);
         netdata_health_test_cloud(
             host, (const uint8_t (*)[16])&host->host_id.uuid, unknown, (const uint8_t (*)[16])&unknown->host_id.uuid, report);
+        test_kept_statement();
         report(nd_bytes_of_text("no statement is left"), !sqlite3_next_stmt(db_meta, NULL));
         host_free(host);
         host_free(unknown);
