@@ -3,6 +3,7 @@
 //!
 //! Dashboards and scripts of users read it: each name, the order of the members and the form of each number stay as they are.
 
+pub mod charts;
 pub mod definition;
 pub mod history;
 pub mod list;

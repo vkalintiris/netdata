@@ -56,24 +56,26 @@ void health_write_text(void *wb, netdata_health_bytes_t text);
 netdata_health_place_t health_place_in(BUFFER *wb);
 
 // The alerts of a host or of a chart as they are now, in the order in which they were made:
-//     CLEAN_HEALTH_WALK *walk = health_walk_host(host);
-//     health_foreach_alert(walk, alert) { ... }
-// The caller of health_walk_chart() holds a reference to the chart.
-netdata_health_walk_t *health_walk_host(RRDHOST *host);
-netdata_health_walk_t *health_walk_chart(RRDSET *st);
+//     CLEAN_HEALTH_ALERTS alerts = health_alerts_of_host(host);
+//     health_foreach_alert(alerts, alert) { ... }
+// The caller of health_alerts_of_chart() holds a reference to the chart.
+netdata_health_alerts_t health_alerts_of_host(RRDHOST *host);
+netdata_health_alerts_t health_alerts_of_chart(RRDSET *st);
 
-static inline void health_walk_cleanup(netdata_health_walk_t **walk) {
-    netdata_health_walk_end(*walk);
+static inline void health_alerts_cleanup(netdata_health_alerts_t *alerts) {
+    netdata_health_alerts_free(*alerts);
 }
 
-#define CLEAN_HEALTH_WALK _cleanup_(health_walk_cleanup) netdata_health_walk_t
+#define CLEAN_HEALTH_ALERTS _cleanup_(health_alerts_cleanup) netdata_health_alerts_t
 
-#define health_foreach_alert(walk, alert) \
-    for(const netdata_health_alert_t *alert; (alert = netdata_health_walk_next(walk)) != NULL; )
+#define health_foreach_alert(alerts, alert) \
+    for(const netdata_health_alert_t *alert = (alerts).all; alert != (alerts).all + (alerts).count; alert++)
 
 // How many alerts of a chart have each status. The caller holds a reference to the chart.
 netdata_health_chart_counts_t health_chart_counts(RRDSET *st);
 
+// Of both kinds of alerts.
+netdata_health_node_counts_t health_counts(RRDHOST *host);
 netdata_health_versions_t health_versions(RRDHOST *host);
 
 #endif // NETDATA_HEALTH_RUST_H

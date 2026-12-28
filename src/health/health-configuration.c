@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The C side of the configuration of the alerts, which is in Rust: the settings of netdata.conf, the configuration page
-// (DynCfg), and what the alerts of a rule are made from. The contract of each function that Rust calls (nd_health_*) is in
+// (DynCfg), and the log. The contract of each function that Rust calls (nd_health_*) is in
 // src/crates/netdata-health/src/interface.rs.
 
 #include "health.h"
@@ -16,10 +16,6 @@
 // free with freez()
 static char *text_of(netdata_health_bytes_t text) {
     return text.len ? strndupz((const char *)text.data, text.len) : strdupz("");
-}
-
-static STRING *string_of(netdata_health_bytes_t text) {
-    return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
 }
 
 void nd_health_log(netdata_health_journal_t journal, netdata_health_severity_t severity, netdata_health_bytes_t text) {
@@ -44,46 +40,6 @@ void health_configuration_load(void) {
 
 // ----------------------------------------------------------------------------
 // rules
-
-RRD_ALERT_CONFIG *nd_health_config_new(const netdata_health_definition_t *d) {
-    CLEAN_CHAR_P *time_group = text_of(d->time_group), *comparison = text_of(d->comparison);
-
-    RRD_ALERT_CONFIG *ac = callocz(1, sizeof(*ac));
-    memcpy(ac->hash_id, d->hash, sizeof(ac->hash_id));
-    ac->name = string_of(d->name);
-    ac->recipient = string_of(d->recipient);
-    ac->classification = string_of(d->class_);
-    ac->component = string_of(d->component);
-    ac->type = string_of(d->type);
-    ac->source = string_of(d->source);
-    ac->summary = string_of(d->summary);
-    ac->info = string_of(d->info);
-    ac->update_every = d->every;
-
-    ac->dimensions = string_of(d->dimensions);
-    ac->time_group = time_grouping_txt2id(time_group);
-    ac->time_group_condition = alerts_group_condition2id(comparison);
-    ac->time_group_value = d->operand;
-    ac->time_group_options = string_of(d->condition);
-    ac->after = d->after;
-    ac->before = d->before;
-    ac->options = d->options;
-    return ac;
-}
-
-void nd_health_config_free(RRD_ALERT_CONFIG *ac) {
-    string_freez(ac->name);
-    string_freez(ac->recipient);
-    string_freez(ac->classification);
-    string_freez(ac->component);
-    string_freez(ac->type);
-    string_freez(ac->source);
-    string_freez(ac->summary);
-    string_freez(ac->info);
-    string_freez(ac->dimensions);
-    string_freez(ac->time_group_options);
-    freez(ac);
-}
 
 void nd_health_store(const netdata_health_definition_t *definition) {
     sql_alert_store_config(definition);

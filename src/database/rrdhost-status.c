@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdhost-status.h"
-#include "health/alert-rules.h"
 #include "health/health-rust.h"
 #include "streaming/stream-receiver-internals.h"
 #include "streaming/stream-sender-internals.h"
@@ -374,48 +373,12 @@ static void rrdhost_status_health_internal(RRDHOST_STATUS *s) {
         else
             s->health.status = RRDHOST_HEALTH_STATUS_RUNNING;
 
-        CLEAN_HEALTH_WALK *walk = health_walk_host(host);
-        health_foreach_alert(walk, alert) {
-            RRDSET *st = netdata_health_hold_chart(alert->chart);
-            if (unlikely(!st))
-                continue;
-
-            bool is_collected = st->last_collected_time.tv_sec != 0;
-            netdata_health_let_go_chart(alert->chart);
-            if (unlikely(!is_collected))
-                continue;
-
-            switch (alert->state.status) {
-                default:
-                case RRDCALC_STATUS_REMOVED:
-                    break;
-
-                case RRDCALC_STATUS_CLEAR:
-                    s->health.alerts.clear++;
-                    break;
-
-                case RRDCALC_STATUS_WARNING:
-                    s->health.alerts.warning++;
-                    break;
-
-                case RRDCALC_STATUS_CRITICAL:
-                    s->health.alerts.critical++;
-                    break;
-
-                case RRDCALC_STATUS_UNDEFINED:
-                    s->health.alerts.undefined++;
-                    break;
-
-                case RRDCALC_STATUS_UNINITIALIZED:
-                    s->health.alerts.uninitialized++;
-                    break;
-            }
-        }
-
-        netdata_health_counts_t rules = alert_rules_counts(host);
-        s->health.alerts.clear += rules.clear;
-        s->health.alerts.warning += rules.warning;
-        s->health.alerts.critical += rules.critical;
+        netdata_health_node_counts_t counts = health_counts(host);
+        s->health.alerts.clear = counts.of_health_d.clear + counts.of_alerts_d.clear;
+        s->health.alerts.warning = counts.of_health_d.warning + counts.of_alerts_d.warning;
+        s->health.alerts.critical = counts.of_health_d.critical + counts.of_alerts_d.critical;
+        s->health.alerts.undefined = counts.of_health_d.undefined;
+        s->health.alerts.uninitialized = counts.of_health_d.uninitialized;
     }
     else
         s->health.status = RRDHOST_HEALTH_STATUS_DISABLED;

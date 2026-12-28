@@ -902,7 +902,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     int group = RRDR_GROUPING_AVERAGE;
     uint32_t options = 0x00000000;
 
-    CLEAN_HEALTH_WALK *walk = NULL;
+    CLEAN_HEALTH_ALERTS alerts = { 0 };
     const netdata_health_alert_t *rc = NULL;
     // own references: a collector can replace the texts of its chart at any time
     CLEAN_STRING *chart_name = NULL, *own_units = NULL;
@@ -981,9 +981,13 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     rrdset_touch_last_accessed_time_s(st);
 
     if(alarm) {
-        walk = health_walk_chart(st);
-        while((rc = netdata_health_walk_next(walk)) && strcmp(string2str(rc->rule->name), alarm) != 0)
-            ;
+        alerts = health_alerts_of_chart(st);
+        health_foreach_alert(alerts, alert) {
+            if(alert->name.len == strlen(alarm) && memcmp(alert->name.data, alarm, alert->name.len) == 0) {
+                rc = alert;
+                break;
+            }
+        }
 
         if (!rc) {
             buffer_no_cacheable(w->response.data);
@@ -1006,7 +1010,7 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
     int refresh = 0;
     if(refresh_str && *refresh_str) {
         if(!strcmp(refresh_str, "auto")) {
-            if(rc) refresh = rc->rule->update_every;
+            if(rc) refresh = rc->every;
             else if(options & RRDR_OPTION_NOT_ALIGNED)
                 refresh = st->update_every;
             else {
@@ -1121,10 +1125,10 @@ int api_v1_badge(RRDHOST *host, struct web_client *w, char *url) {
         else
             buffer_no_cacheable(w->response.data);
 
-        NETDATA_DOUBLE value = rc->state.value;
+        NETDATA_DOUBLE value = rc->value;
 
         if(!value_color) {
-            switch(rc->state.status) {
+            switch(rc->status) {
                 case RRDCALC_STATUS_CRITICAL:
                     value_color = "red";
                     break;

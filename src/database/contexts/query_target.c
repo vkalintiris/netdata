@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-internal.h"
-#include "health/alert-rules.h"
 #include "health/health-rust.h"
 #include "database/pattern-array.h"
 
@@ -723,21 +722,18 @@ static void query_target_eval_instance_alerts(QUERY_NODE *qn, QUERY_CONTEXT *qc,
 }
 
 static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN *pattern) {
-    CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
-    CLEAN_BUFFER *wb = NULL;
+    CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(st);
+    if(!alerts.count)
+        return false;
 
-    health_foreach_alert(walk, alert) {
-        STRING *name = alert->rule->name;
-        SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_string_extract(pattern, name, NULL, 0);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    health_foreach_alert(alerts, alert) {
+        buffer_flush(wb);
+        health_write_text(wb, alert->name);
+        SIMPLE_PATTERN_RESULT ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
         if(ret == SP_NOT_MATCHED) {
-            if(!wb)
-                wb = buffer_create(0, NULL);
-            else
-                buffer_flush(wb);
-
-            buffer_fast_strcat(wb, string2str(name), string_strlen(name));
             buffer_fast_strcat(wb, ":", 1);
-            buffer_strcat(wb, rrdcalc_status2string(alert->state.status));
+            buffer_strcat(wb, rrdcalc_status2string(alert->status));
 
             ret = simple_pattern_matches_buffer_extract(pattern, wb, NULL, 0);
         }
@@ -1522,7 +1518,6 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
         netdata_health_versions_t alerts = health_versions(host);
         qt->versions.alerts_hard_hash = alerts.alerts;
         qt->versions.alerts_soft_hash = alerts.events;
-        alert_rules_add_versions(host, &qt->versions.alerts_hard_hash, &qt->versions.alerts_soft_hash);
         query_node_add(&qtl, host, true);
     }
     else {

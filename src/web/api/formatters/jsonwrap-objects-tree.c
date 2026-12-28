@@ -4,29 +4,15 @@
 #include "jsonwrap-internal.h"
 #include "health/health-rust.h"
 
-static void rrdset_alert_entries_v2(BUFFER *wb, QUERY_INSTANCE *qi) {
+static void rrdset_alert_entries_v2(BUFFER *wb, QUERY_INSTANCE *qi, RRDR_OPTIONS options) {
     RRDSET *st = query_instance_rrdset(qi);
     if(!st)
         return;
 
     rrdset_touch_last_accessed_time_s(st);
-    CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
-    if(!walk)
-        return;
-
-    buffer_json_member_add_object(wb, "alerts");
-    health_foreach_alert(walk, alert) {
-        if(alert->state.status < RRDCALC_STATUS_CLEAR)
-            continue;
-
-        CLEAN_STRING *units = health_string_of(alert->units);
-        buffer_json_member_add_object(wb, string2str(alert->rule->name));
-        buffer_json_member_add_string(wb, JSKEY(status), rrdcalc_status2string(alert->state.status));
-        buffer_json_member_add_double(wb, JSKEY(value), alert->state.value);
-        buffer_json_member_add_string(wb, JSKEY(units), string2str(units));
-        buffer_json_object_close(wb);
-    }
-    buffer_json_object_close(wb);
+    // the object has members already, so it may stay as it is
+    netdata_health_chart_details(nd_health_shown_chart(st), options & RRDR_OPTION_LONG_JSON_KEYS,
+                                 health_place_in(wb), health_write_text, wb);
 }
 
 void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS options) {
@@ -135,7 +121,7 @@ void query_target_detailed_objects_tree(BUFFER *wb, RRDR *r, RRDR_OPTIONS option
                             buffer_json_object_close(wb);
                         }
                         rrdinstance_labels_release(&lref);
-                        rrdset_alert_entries_v2(wb, qi);
+                        rrdset_alert_entries_v2(wb, qi, options);
                         buffer_json_member_add_object(wb, "dimensions");
 
                         last_ria = ria;

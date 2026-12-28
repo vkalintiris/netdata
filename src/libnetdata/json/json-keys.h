@@ -27,7 +27,6 @@ typedef struct json_key_names {
     const char *hostname;           // "nm" / "hostname"
 
     // Values
-    const char *value;              // "vl" / "value"
     const char *label_values;       // "vl" / "label_values"
 
     // Alert levels
@@ -54,7 +53,6 @@ typedef struct json_key_names {
     const char *status;             // "st" / "status"
     const char *first_entry;        // "fe" / "first_entry"
     const char *last_entry;         // "le" / "last_entry"
-    const char *units;              // "un" / "units"
     const char *weight;             // "wg" / "weight"
 
     // indexes

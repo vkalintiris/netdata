@@ -262,62 +262,7 @@ void health_api_v1_chart_variables2json(RRDSET *st, BUFFER *wb) {
     }
     buffer_json_object_close(wb);
 
-    buffer_json_member_add_object(wb, "alerts");
-    {
-        struct scored {
-            bool existing;
-            STRING *chart;
-            STRING *context;
-            NETDATA_DOUBLE value;
-            size_t score;
-        } tmp, *z;
-        DICTIONARY *dict = dictionary_create(DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE);
-
-        CLEAN_HEALTH_WALK *walk = health_walk_host(st->rrdhost);
-        health_foreach_alert(walk, alert) {
-            RRDSET *alert_st = netdata_health_hold_chart(alert->chart);
-            if(unlikely(!alert_st))
-                continue;
-
-            tmp = (struct scored) {
-                .existing = false,
-                .chart = string_dup(alert_st->id),
-                .context = rrdset_text_dup(alert_st, &alert_st->context),
-                .value = alert->state.value,
-                .score = rrdlabels_common_count(alert_st->rrdlabels, st->rrdlabels),
-            };
-            netdata_health_let_go_chart(alert->chart);
-            z = dictionary_set(dict, string2str(alert->rule->name), &tmp, sizeof(tmp));
-
-            if(z->existing) {
-                if(tmp.score > z->score)
-                    SWAP(*z, tmp);
-                z->existing = true;
-                string_freez(tmp.chart);
-                string_freez(tmp.context);
-            }
-            else
-                z->existing = true;
-        }
-
-        dfe_start_read(dict, z) {
-            buffer_json_member_add_object(wb, z_dfe.name);
-            {
-                buffer_json_member_add_double(wb, "value", z->value);
-                buffer_json_member_add_string(wb, "instance", string2str(z->chart));
-                buffer_json_member_add_string(wb, "context", string2str(z->context));
-                buffer_json_member_add_uint64(wb, "score", z->score);
-            }
-            buffer_json_object_close(wb);
-
-            string_freez(z->chart);
-            string_freez(z->context);
-        }
-        dfe_done(z);
-
-        dictionary_destroy(dict);
-    }
-    buffer_json_object_close(wb);
+    netdata_health_chart_variables(st->rrdhost->health_engine, st, health_place_in(wb), health_write_text, wb);
 
     buffer_json_finalize(wb);
 }

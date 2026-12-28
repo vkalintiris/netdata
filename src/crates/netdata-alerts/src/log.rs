@@ -10,7 +10,7 @@ use crate::{
     transition::Transition,
 };
 use netdata_alert_rules::settings::Level;
-use netdata_health::others::{OtherAlerts, Which};
+use netdata_health::others::{OtherAlerts, Sums, Which};
 use netdata_health_engine::{
     answers::{definition, history, list},
     engine::Status,
@@ -80,6 +80,10 @@ impl OtherAlerts for Log {
 
     fn alerts(&self, node: &[u8; 16], visit: &mut dyn FnMut(&list::Alert<'_>)) {
         readers::alerts(node, visit);
+    }
+
+    fn sums(&self, node: &[u8; 16]) -> Sums {
+        readers::sums(node)
     }
 }
 

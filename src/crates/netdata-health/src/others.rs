@@ -24,6 +24,18 @@ pub enum Which<'a> {
     One([u8; 16]),
 }
 
+/// The alerts of a node in short.
+#[derive(Clone, Copy, Default)]
+pub struct Sums {
+    pub clear: u32,
+    pub warning: u32,
+    pub critical: u32,
+    /// Another number when there are other alerts, or their rules say something else.
+    pub alerts: u32,
+    /// Another number after each transition.
+    pub transitions: u32,
+}
+
 /// Who answers for the alerts of `alerts.d`. It is called while C may hold any lock, and does not wait for a run of the rules.
 pub trait OtherAlerts: Send + Sync {
     /// Without a recipient if the rule names none.
@@ -33,6 +45,9 @@ pub trait OtherAlerts: Send + Sync {
 
     /// The alerts of a node as they are now.
     fn alerts(&self, node: &[u8; 16], visit: &mut dyn FnMut(&Alert<'_>));
+
+    /// How many of them there are, and numbers that change with them.
+    fn sums(&self, node: &[u8; 16]) -> Sums;
 }
 
 static OTHERS: OnceLock<&'static dyn OtherAlerts> = OnceLock::new();
@@ -40,6 +55,11 @@ static OTHERS: OnceLock<&'static dyn OtherAlerts> = OnceLock::new();
 /// Only the first call counts.
 pub fn set(others: &'static dyn OtherAlerts) {
     OTHERS.get_or_init(|| others);
+}
+
+/// Nothing in a build without them.
+pub(crate) fn sums(node: &[u8; 16]) -> Sums {
+    get().map(|others| others.sums(node)).unwrap_or_default()
 }
 
 pub(crate) fn get() -> Option<&'static dyn OtherAlerts> {

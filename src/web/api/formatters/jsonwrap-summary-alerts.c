@@ -14,11 +14,12 @@ void query_target_summary_alerts_v2(BUFFER *wb, QUERY_TARGET *qt, const char *ke
         RRDSET *st = query_instance_rrdset(qi);
         if (st) {
             rrdset_touch_last_accessed_time_s(st);
-            CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
-            health_foreach_alert(walk, alert) {
-                z = dictionary_set(dict, string2str(alert->rule->name), NULL, sizeof(*z));
+            CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(st);
+            health_foreach_alert(alerts, alert) {
+                CLEAN_STRING *name = health_string_of(alert->name);
+                z = dictionary_set(dict, string2str(name), NULL, sizeof(*z));
 
-                switch(alert->state.status) {
+                switch(alert->status) {
                     case RRDCALC_STATUS_CLEAR:
                         z->clear++;
                         break;

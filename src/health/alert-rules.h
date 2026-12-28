@@ -33,12 +33,6 @@ void alert_rules_pause(void);
 // Stores the state. No run comes after it.
 void alert_rules_stop(void);
 
-// The alerts of a node as the last run left them. It never waits for a run.
-netdata_health_counts_t alert_rules_counts(RRDHOST *host);
-
-// Adds numbers that change with the alerts of the node and with their transitions.
-void alert_rules_add_versions(RRDHOST *host, uint64_t *alerts, uint64_t *transitions);
-
 // /api/v1/rules and /api/v1/alerts of Prometheus. They have no alerts of health.d.
 int api_v1_rules(RRDHOST *host, struct web_client *w, char *url);
 int api_v1_alerts(RRDHOST *host, struct web_client *w, char *url);
@@ -48,11 +42,6 @@ int api_v1_alerts(RRDHOST *host, struct web_client *w, char *url);
 static inline void alert_rules_load(void) { }
 static inline void alert_rules_pause(void) { }
 static inline void alert_rules_stop(void) { }
-static inline netdata_health_counts_t alert_rules_counts(RRDHOST *host __maybe_unused) {
-    return (netdata_health_counts_t){ 0 };
-}
-static inline void alert_rules_add_versions(RRDHOST *host __maybe_unused, uint64_t *alerts __maybe_unused,
-                                            uint64_t *transitions __maybe_unused) { }
 
 #endif
 

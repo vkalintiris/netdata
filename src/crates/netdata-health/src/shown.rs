@@ -87,6 +87,16 @@ impl Chart {
         })
     }
 
+    /// Whether it was ever collected. Not if it is freed already.
+    pub(crate) fn is_collected(&self) -> bool {
+        self.hold().is_some_and(|chart| {
+            // SAFETY: the chart is held.
+            let state = unsafe { c::nd_health_chart_state(chart) };
+            self.let_go();
+            state.last != 0
+        })
+    }
+
     pub(crate) fn has_alerts(&self) -> bool {
         !lock(&self.alerts).is_empty()
     }
@@ -288,64 +298,6 @@ impl Alerts {
             alerts: self.set_version.load(Ordering::Relaxed),
             events: self.events.load(Ordering::Relaxed),
         }
-    }
-}
-
-/// The alerts that there were when the walk began, one after the other.
-pub(crate) struct Walk {
-    alerts: std::vec::IntoIter<Arc<Picture>>,
-    at: Option<At>,
-}
-
-/// The alert that a walk is at.
-struct At {
-    /// Points into the other members.
-    alert: c::Alert,
-    _picture: Arc<Picture>,
-    _now: Now,
-}
-
-impl Walk {
-    /// `None` if there is none.
-    fn new(alerts: Vec<Arc<Picture>>) -> Option<Self> {
-        let is_any = !alerts.is_empty();
-        is_any.then(|| Self {
-            alerts: alerts.into_iter(),
-            at: None,
-        })
-    }
-
-    /// In the order in which they were made.
-    pub(crate) fn of_host(alerts: &Alerts) -> Option<Self> {
-        Self::new(alerts.list())
-    }
-
-    /// The same.
-    pub(crate) fn of_chart(chart: &Chart) -> Option<Self> {
-        Self::new(chart.alerts())
-    }
-
-    /// Valid until the next call.
-    pub(crate) fn next(&mut self) -> Option<&c::Alert> {
-        let picture = self.alerts.next()?;
-        let now = picture.now();
-        let alert = c::Alert {
-            number: picture.number,
-            rule: picture.config.pointer(),
-            chart: Arc::as_ptr(&picture.chart).cast(),
-            chart_id: c::Bytes::of(&picture.chart.id),
-            units: c::Bytes::of(picture.units()),
-            summary: c::Bytes::of(picture.summary(&now)),
-            info: c::Bytes::of(picture.info(&now)),
-            state: now.state,
-            last: now.last,
-        };
-        let at = self.at.insert(At {
-            alert,
-            _picture: picture,
-            _now: now,
-        });
-        Some(&at.alert)
     }
 }
 

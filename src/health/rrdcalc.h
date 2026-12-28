@@ -2,7 +2,6 @@
 
 #include "database/rrd.h"
 #include "web/api/queries/rrdr.h"
-#include "health_prototypes.h"
 
 #ifndef NETDATA_RRDCALC_H
 #define NETDATA_RRDCALC_H 1

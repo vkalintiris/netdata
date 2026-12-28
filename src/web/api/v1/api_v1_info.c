@@ -79,31 +79,9 @@ static inline void web_client_api_request_v1_info_mirrored_hosts(BUFFER *wb) {
 static void web_client_api_request_v1_info_summary_alarm_statuses(RRDHOST *host, BUFFER *wb, const char *key) {
     buffer_json_member_add_object(wb, key);
 
-    size_t normal = 0, warning = 0, critical = 0;
-    CLEAN_HEALTH_WALK *walk = health_walk_host(host);
-    health_foreach_alert(walk, alert) {
-        RRDSET *st = netdata_health_hold_chart(alert->chart);
-        if(unlikely(!st))
-            continue;
-
-        bool is_collected = st->last_collected_time.tv_sec != 0;
-        netdata_health_let_go_chart(alert->chart);
-        if(unlikely(!is_collected))
-            continue;
-
-        switch(alert->state.status) {
-            case RRDCALC_STATUS_WARNING:
-                warning++;
-                break;
-            case RRDCALC_STATUS_CRITICAL:
-                critical++;
-                break;
-            default:
-                normal++;
-        }
-    }
-
-    buffer_json_member_add_uint64(wb, "normal", normal);
+    netdata_health_node_counts_t counts = health_counts(host);
+    uint32_t warning = counts.of_health_d.warning, critical = counts.of_health_d.critical;
+    buffer_json_member_add_uint64(wb, "normal", counts.collected - warning - critical);
     buffer_json_member_add_uint64(wb, "warning", warning);
     buffer_json_member_add_uint64(wb, "critical", critical);
 

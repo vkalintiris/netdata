@@ -231,18 +231,6 @@ bool nd_alerts_has_test_clock(void) {
 // ----------------------------------------------------------------------------
 // what the API shows
 
-netdata_health_counts_t alert_rules_counts(RRDHOST *host) {
-    netdata_alerts_counts_t counts = netdata_alerts_counts(bytes_of(host->machine_guid));
-    return (netdata_health_counts_t){
-        .clear = counts.clear, .warning = counts.warning, .critical = counts.critical };
-}
-
-void alert_rules_add_versions(RRDHOST *host, uint64_t *alerts, uint64_t *transitions) {
-    netdata_alerts_counts_t counts = netdata_alerts_counts(bytes_of(host->machine_guid));
-    *alerts += counts.alerts_hash;
-    *transitions += counts.transitions_hash;
-}
-
 static void write_answer(void *wb, netdata_alerts_bytes_t text) {
     buffer_memcat(wb, text.data, text.len);
 }

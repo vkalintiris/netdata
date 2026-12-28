@@ -51,7 +51,7 @@ const char* get_release_channel() {
 
 void charts2json(RRDHOST *host, BUFFER *wb) {
     static const char *custom_dashboard_info_js_filename = NULL;
-    size_t c = 0, dimensions = 0, memory = 0, alarms = 0;
+    size_t c = 0, dimensions = 0, memory = 0;
     RRDSET *st;
 
     time_t now = now_realtime_sec();
@@ -93,13 +93,9 @@ void charts2json(RRDHOST *host, BUFFER *wb) {
     rrdset_foreach_done(st);
     buffer_json_object_close(wb);
 
-    CLEAN_HEALTH_WALK *walk = health_walk_host(host);
-    health_foreach_alert(walk, alert)
-        alarms++;
-
     buffer_json_member_add_int64(wb, "charts_count", (int64_t) c);
     buffer_json_member_add_int64(wb, "dimensions_count", (int64_t) dimensions);
-    buffer_json_member_add_int64(wb, "alarms_count", (int64_t)alarms);
+    buffer_json_member_add_int64(wb, "alarms_count", (int64_t)health_counts(host).all);
     buffer_json_member_add_int64(wb, "rrd_memory_bytes", (int64_t)memory);
     buffer_json_member_add_int64(wb, "hosts_count", (int64_t) rrdhost_hosts_available());
 

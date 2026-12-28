@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-internal.h"
-#include "health/alert-rules.h"
 #include "health/health-rust.h"
 
 typedef enum {
@@ -131,7 +130,6 @@ static void query_scope_versions_add(struct query_versions *versions, RRDHOST *h
     netdata_health_versions_t alerts = health_versions(host);
     versions->alerts_hard_hash += alerts.alerts;
     versions->alerts_soft_hash += alerts.events;
-    alert_rules_add_versions(host, &versions->alerts_hard_hash, &versions->alerts_soft_hash);
 }
 
 ssize_t query_scope_foreach_host(SIMPLE_PATTERN *scope_hosts_sp, SIMPLE_PATTERN *hosts_sp,

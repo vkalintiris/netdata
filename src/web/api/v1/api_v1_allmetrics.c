@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v1_calls.h"
-#include "health/health-rust.h"
+#include "health/health_internals.h"
 
 #define ALLMETRICS_FORMAT_SHELL                 "shell"
 #define ALLMETRICS_FORMAT_PROMETHEUS            "prometheus"
@@ -30,14 +30,14 @@ struct prometheus_output_options {
 // BASH
 // /api/v1/allmetrics?format=bash
 
-static inline size_t shell_name_copy(char *d, const char *s, size_t usable) {
+static inline size_t shell_name_copy(char *d, netdata_health_bytes_t text, size_t usable) {
     size_t n;
 
-    for(n = 0; *s && n < usable ; d++, s++, n++) {
-        register char c = *s;
+    for(n = 0; n < text.len && n < usable ; d++, n++) {
+        uint8_t c = text.data[n];
 
-        if(unlikely(!isalnum((uint8_t)c))) *d = '_';
-        else *d = (char)toupper((uint8_t)c);
+        if(unlikely(!isalnum(c))) *d = '_';
+        else *d = (char)toupper(c);
     }
     *d = '\0';
 
@@ -45,10 +45,10 @@ static inline size_t shell_name_copy(char *d, const char *s, size_t usable) {
 }
 
 // Scripts run the answer: a line break in the text would begin a line that is not a comment any more.
-static void shell_comment(BUFFER *wb, const char *text) {
+static void shell_comment(BUFFER *wb, netdata_health_bytes_t text) {
     buffer_strcat(wb, "      # ");
-    for(; *text; text++)
-        buffer_putc(wb, iscntrl((uint8_t)*text) ? ' ' : *text);
+    for(size_t i = 0; i < text.len; i++)
+        buffer_putc(wb, iscntrl(text.data[i]) ? ' ' : (char)text.data[i]);
     buffer_putc(wb, '\n');
 }
 
@@ -67,7 +67,7 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
             NETDATA_DOUBLE total = 0.0;
 
             char chart[SHELL_ELEMENT_MAX + 1];
-            shell_name_copy(chart, st->name ? rrdset_name(st) : rrdset_id(st), SHELL_ELEMENT_MAX);
+            shell_name_copy(chart, health_bytes_of(st->name ? rrdset_name(st) : rrdset_id(st)), SHELL_ELEMENT_MAX);
 
             buffer_sprintf(wb, "\n# chart: %s (name: %s)\n", rrdset_id(st), rrdset_name(st));
 
@@ -76,7 +76,7 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
             rrddim_foreach_read(rd, st) {
                 if(rd->collector.counter && !rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE)) {
                     char dimension[SHELL_ELEMENT_MAX + 1];
-                    shell_name_copy(dimension, rd->name?rrddim_name(rd):rrddim_id(rd), SHELL_ELEMENT_MAX);
+                    shell_name_copy(dimension, health_bytes_of(rd->name?rrddim_name(rd):rrddim_id(rd)), SHELL_ELEMENT_MAX);
 
                     NETDATA_DOUBLE n = rd->collector.last_stored_value;
 
@@ -100,19 +100,15 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
 
     buffer_strcat(wb, "\n# NETDATA ALARMS RUNNING\n");
 
-    CLEAN_HEALTH_WALK *walk = health_walk_host(host);
-    health_foreach_alert(walk, alert) {
-        RRDSET *alert_st = netdata_health_hold_chart(alert->chart);
-        if(!alert_st) continue;
-
+    CLEAN_HEALTH_ALERTS alerts = health_alerts_of_host(host);
+    health_foreach_alert(alerts, alert) {
         char chart[SHELL_ELEMENT_MAX + 1];
-        shell_name_copy(chart, alert_st->name?rrdset_name(alert_st):rrdset_id(alert_st), SHELL_ELEMENT_MAX);
-        netdata_health_let_go_chart(alert->chart);
+        shell_name_copy(chart, alert->chart, SHELL_ELEMENT_MAX);
 
         char alarm[SHELL_ELEMENT_MAX + 1];
-        shell_name_copy(alarm, string2str(alert->rule->name), SHELL_ELEMENT_MAX);
+        shell_name_copy(alarm, alert->name, SHELL_ELEMENT_MAX);
 
-        NETDATA_DOUBLE n = alert->state.value;
+        NETDATA_DOUBLE n = alert->value;
 
         if(isnan(n) || isinf(n))
             buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"\"", chart, alarm);
@@ -120,11 +116,10 @@ void rrd_stats_api_v1_charts_allmetrics_shell(RRDHOST *host, const char *filter_
             n = roundndd(n);
             buffer_sprintf(wb, "NETDATA_ALARM_%s_%s_VALUE=\"" NETDATA_DOUBLE_FORMAT_ZERO "\"", chart, alarm, n);
         }
-        CLEAN_STRING *units = health_string_of(alert->units);
-        shell_comment(wb, string2str(units));
+        shell_comment(wb, alert->units);
 
         buffer_sprintf(
-            wb, "NETDATA_ALARM_%s_%s_STATUS=\"%s\"\n", chart, alarm, rrdcalc_status2string(alert->state.status));
+            wb, "NETDATA_ALARM_%s_%s_STATUS=\"%s\"\n", chart, alarm, rrdcalc_status2string(alert->status));
     }
 
     simple_pattern_free(filter);

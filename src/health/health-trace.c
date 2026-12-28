@@ -836,84 +836,80 @@ static int64_t published_transition(RRDHOST *host, const netdata_health_recorded
     return wanted.number;
 }
 
-static void write_changed_states_of(size_t node) {
-    struct trace_node *tn = &trace.node[node];
-    if(!tn->host)
-        return;
+static void write_changed_state(void *data, const netdata_health_whole_alert_t *alert) {
+    struct trace_node *tn = data;
+    size_t node = tn - trace.node;
+    size_t n = alert_number(alert->number) - first_number(node);
 
-    CLEAN_HEALTH_WALK *walk = health_walk_host(tn->host);
-    health_foreach_alert(walk, alert) {
-        size_t n = alert_number(alert->number) - first_number(node);
+    if(n >= tn->alerts) {
+        size_t alerts = MAX(n + 1, tn->alerts * 2);
+        tn->alert = reallocz(tn->alert, alerts * sizeof(*tn->alert));
+        memset(&tn->alert[tn->alerts], 0, (alerts - tn->alerts) * sizeof(*tn->alert));
+        tn->alerts = alerts;
+    }
 
-        if(n >= tn->alerts) {
-            size_t alerts = MAX(n + 1, tn->alerts * 2);
-            tn->alert = reallocz(tn->alert, alerts * sizeof(*tn->alert));
-            memset(&tn->alert[tn->alerts], 0, (alerts - tn->alerts) * sizeof(*tn->alert));
-            tn->alerts = alerts;
-        }
+    const netdata_health_alert_state_t *seen = &alert->state;
+    struct trace_alert *old = &tn->alert[n];
+    struct trace_alert now = {
+        .written = true,
+        .pass = trace.passes,
+        .status = seen->status,
+        .old_status = seen->old_status,
+        .value = seen->value,
+        .old_value = seen->old_value,
+        .change_value = seen->changed_value,
+        .updated = seen->updated,
+        .next = seen->next,
+        .change = seen->changed,
+        .delay_until = seen->delay_until,
+        .last_repeat = seen->last_repeat,
+        .after = seen->after,
+        .before = seen->before,
+        .delay_up = seen->delay_up,
+        .delay_down = seen->delay_down,
+        .delay_last = seen->last_delay,
+        .repeats = seen->repeats,
+        .flags = seen->flags,
+        .transition = old->transition,
+        .transition_at = alert->last.global_id,
+        .summary = health_string_of(alert->summary),
+        .info = health_string_of(alert->info),
+    };
+    // later the log may not have it any more
+    if(!old->written || now.transition_at != old->transition_at)
+        now.transition = published_transition(tn->host, &alert->last);
 
-        const netdata_health_alert_state_t *seen = &alert->state;
-        struct trace_alert *old = &tn->alert[n];
-        struct trace_alert now = {
-            .written = true,
-            .pass = trace.passes,
-            .status = seen->status,
-            .old_status = seen->old_status,
-            .value = seen->value,
-            .old_value = seen->old_value,
-            .change_value = seen->changed_value,
-            .updated = seen->updated,
-            .next = seen->next,
-            .change = seen->changed,
-            .delay_until = seen->delay_until,
-            .last_repeat = seen->last_repeat,
-            .after = seen->after,
-            .before = seen->before,
-            .delay_up = seen->delay_up,
-            .delay_down = seen->delay_down,
-            .delay_last = seen->last_delay,
-            .repeats = seen->repeats,
-            .flags = seen->flags,
-            .transition = old->transition,
-            .transition_at = alert->last.global_id,
-            .summary = health_string_of(alert->summary),
-            .info = health_string_of(alert->info),
-        };
-        // later the log may not have it any more
-        if(!old->written || now.transition_at != old->transition_at)
-            now.transition = published_transition(tn->host, &alert->last);
-
-        bool all = !old->written, begun = false;
+    bool all = !old->written, begun = false;
 
 #define BEGIN_STATE() do { if(!begun) { begun = true; out_begin("state"); out_int("a", (int64_t)(n + node * NUMBERS_PER_NODE)); } } while(0)
 #define STATE_INT(field) do { if(all || now.field != old->field) { BEGIN_STATE(); out_int(#field, now.field); } } while(0)
 #define STATE_DOUBLE(field) \
-        do { if(all || !same_double(now.field, old->field)) { BEGIN_STATE(); out_double(#field, now.field); } } while(0)
+    do { if(all || !same_double(now.field, old->field)) { BEGIN_STATE(); out_double(#field, now.field); } } while(0)
 #define STATE_STATUS(field) \
-        do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, rrdcalc_status2string(now.field)); } } while(0)
+    do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, rrdcalc_status2string(now.field)); } } while(0)
 #define STATE_STRING(field) \
-        do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, string2str(now.field)); } } while(0)
+    do { if(all || now.field != old->field) { BEGIN_STATE(); out_text(#field, string2str(now.field)); } } while(0)
 
-        STATE_STATUS(status);
-        STATE_STATUS(old_status);
-        STATE_DOUBLE(value);
-        STATE_DOUBLE(old_value);
-        STATE_DOUBLE(change_value);
-        STATE_INT(change);
-        STATE_INT(updated);
-        STATE_INT(next);
-        STATE_INT(after);
-        STATE_INT(before);
-        STATE_INT(delay_until);
-        STATE_INT(delay_up);
-        STATE_INT(delay_down);
-        STATE_INT(delay_last);
-        STATE_INT(last_repeat);
-        STATE_INT(repeats);
-        STATE_INT(flags);
-        STATE_INT(transition);
-        STATE_STRING(summary);
-        STATE_STRING(info);
+    STATE_STATUS(status);
+    STATE_STATUS(old_status);
+    STATE_DOUBLE(value);
+    STATE_DOUBLE(old_value);
+    STATE_DOUBLE(change_value);
+    STATE_INT(change);
+    STATE_INT(updated);
+    STATE_INT(next);
+    STATE_INT(after);
+    STATE_INT(before);
+    STATE_INT(delay_until);
+    STATE_INT(delay_up);
+    STATE_INT(delay_down);
+    STATE_INT(delay_last);
+    STATE_INT(last_repeat);
+    STATE_INT(repeats);
+    STATE_INT(flags);
+    STATE_INT(transition);
+    STATE_STRING(summary);
+    STATE_STRING(info);
 
 #undef STATE_STRING
 #undef STATE_STATUS
@@ -921,13 +917,20 @@ static void write_changed_states_of(size_t node) {
 #undef STATE_INT
 #undef BEGIN_STATE
 
-        if(begun)
-            out_end();
+    if(begun)
+        out_end();
 
-        string_freez(old->summary);
-        string_freez(old->info);
-        *old = now;
-    }
+    string_freez(old->summary);
+    string_freez(old->info);
+    *old = now;
+}
+
+static void write_changed_states_of(size_t node) {
+    struct trace_node *tn = &trace.node[node];
+    if(!tn->host)
+        return;
+
+    netdata_health_test_alerts(tn->host->health_engine, write_changed_state, tn);
 
     for(size_t n = 0; n < tn->alerts; n++) {
         if(tn->alert[n].written && tn->alert[n].pass != trace.passes) {
@@ -938,8 +941,7 @@ static void write_changed_states_of(size_t node) {
         }
     }
 
-    netdata_health_counts_t counts = { 0 };
-    netdata_health_counts(tn->host->health_engine, &counts);
+    netdata_health_counts_t counts = netdata_health_test_counts(tn->host->health_engine);
     if(memcmp(&counts, &tn->counts, sizeof(counts)) != 0) {
         tn->counts = counts;
         out_begin("counts");
@@ -963,10 +965,12 @@ static void write_changed_lists(void) {
             continue;
 
         buffer_flush(names);
-        CLEAN_HEALTH_WALK *walk = health_walk_chart(tc->st);
         buffer_strcat(names, tc->st->health ? "linked:" : "");
-        health_foreach_alert(walk, alert)
-            buffer_sprintf(names, " %s", string2str(alert->rule->name));
+        CLEAN_HEALTH_ALERTS alerts = health_alerts_of_chart(tc->st);
+        health_foreach_alert(alerts, alert) {
+            buffer_strcat(names, " ");
+            health_write_text(names, alert->name);
+        }
 
         if(strcmp(buffer_tostring(names), tc->alerts ? tc->alerts : "") == 0)
             continue;

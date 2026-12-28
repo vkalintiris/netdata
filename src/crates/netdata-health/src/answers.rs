@@ -15,6 +15,7 @@ use crate::settings;
 use crate::shown::Alerts;
 use crate::sql::{self, Row, Statement};
 
+pub(crate) mod charts;
 pub(crate) mod history;
 pub(crate) mod list;
 

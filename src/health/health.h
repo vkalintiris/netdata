@@ -23,8 +23,6 @@ void health_api_v1_chart_custom_variables2json(RRDSET *st, BUFFER *buf);
 const char *health_user_config_dir(void);
 const char *health_stock_config_dir(void);
 
-#include "health_prototypes.h"
-
 void health_load_config_defaults(void);
 
 // Nothing is silenced before the file is loaded, which health_plugin_init() does.

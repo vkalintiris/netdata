@@ -58,6 +58,8 @@ impl<'a> Json<'a> {
     /// Members of an object that somebody else has begun, and ends.
     pub(crate) fn inside(place: Place, sink: &'a mut Sink<'a>) -> Self {
         Self {
+            // enough for the alerts of a chart: an answer about charts asks for each of them
+            text: Vec::with_capacity(1024),
             sink: Some(sink),
             has_lines: place.has_lines,
             depth: place.depth,

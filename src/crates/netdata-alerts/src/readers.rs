@@ -2,13 +2,13 @@
 //! The alerts as the last run left them, for the threads that show them. A run can take long, and nobody waits for it here.
 use crate::{
     definition::text_of,
-    interface as c,
     log::{or_other, status_of},
     post::words,
     prometheus,
     published::{One, Published},
 };
 use netdata_alert_rules::settings::Level;
+use netdata_health::others::Sums;
 use netdata_health_engine::{answers::list, time::rfc3339};
 use std::{
     borrow::Cow,
@@ -28,7 +28,7 @@ struct Shelf {
 #[derive(Default)]
 struct Node {
     alerts: Vec<Arc<One>>,
-    counts: c::Counts,
+    sums: Sums,
 }
 
 /// Held only to take or to change the pointer.
@@ -61,20 +61,20 @@ pub(crate) fn publish(all: Arc<Published>) {
         nodes.entry(node).or_default().alerts.push(one.clone());
     }
     for node in nodes.values_mut() {
-        node.counts = count(&node.alerts);
+        node.sums = sums_of(&node.alerts);
     }
     exchange(Some(Arc::new(Shelf { all, nodes })));
 }
 
-fn count(alerts: &[Arc<One>]) -> c::Counts {
-    let mut counts = c::Counts::default();
+fn sums_of(alerts: &[Arc<One>]) -> Sums {
+    let mut sums = Sums::default();
     let (mut definitions, mut transitions) = (Vec::new(), Vec::new());
     for one in alerts {
         let One { alert, shown, .. } = &**one;
         *match alert.told {
-            Level::Clear => &mut counts.clear,
-            Level::Warning => &mut counts.warning,
-            Level::Critical => &mut counts.critical,
+            Level::Clear => &mut sums.clear,
+            Level::Warning => &mut sums.warning,
+            Level::Critical => &mut sums.critical,
         } += 1;
         definitions.extend(alert.id.to_le_bytes());
         definitions.extend(shown.origin.definition.as_bytes());
@@ -82,16 +82,17 @@ fn count(alerts: &[Arc<One>]) -> c::Counts {
     }
     // Numbers that JavaScript can read, also as a sum over many nodes.
     let hash = |bytes: &[u8]| (XxHash64::oneshot(0, bytes) >> 32) as u32;
-    counts.alerts_hash = hash(&definitions);
-    counts.transitions_hash = hash(&transitions);
-    counts
+    sums.alerts = hash(&definitions);
+    sums.transitions = hash(&transitions);
+    sums
 }
 
-pub(crate) fn counts(node: &str) -> c::Counts {
+pub(crate) fn sums(node: &[u8; 16]) -> Sums {
     let shelf = shelf();
-    let node = Uuid::parse_str(node).unwrap_or_default();
-    let node = shelf.as_ref().and_then(|shelf| shelf.nodes.get(&node));
-    node.map_or_else(c::Counts::default, |node| node.counts)
+    let node = shelf
+        .as_ref()
+        .and_then(|shelf| shelf.nodes.get(&Uuid::from_bytes(*node)));
+    node.map_or_else(Sums::default, |node| node.sums)
 }
 
 /// Gives the alerts of a node to `visit`, as the dashboard shows them.

@@ -359,9 +359,9 @@ impl Node for Agent<'_> {
             after: 0,
             before: 0,
         };
-        let (rule, chart) = (alert.config.pointer(), chart_of(chart));
-        // SAFETY: the rule and the chart are valid, and there are queries only in a pass, which has the scratch.
-        unsafe { c::nd_health_query(alert.number, rule, chart, self.scratch, &mut answer) };
+        let (lookup, chart) = (alert.config.lookup(), chart_of(chart));
+        // SAFETY: the texts and the chart are valid, and there are queries only in a pass, which has the scratch.
+        unsafe { c::nd_health_query(alert.number, &lookup, chart, self.scratch, &mut answer) };
         Answer {
             value: (!answer.has_failed).then_some(answer.value),
             empty: answer.is_empty,
@@ -596,7 +596,7 @@ impl c::Entry {
     }
 }
 
-fn terminated(text: &[u8]) -> Vec<u8> {
+pub(crate) fn terminated(text: &[u8]) -> Vec<u8> {
     [text, b"\0"].concat()
 }
 

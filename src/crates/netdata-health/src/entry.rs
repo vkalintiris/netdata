@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use netdata_health_engine::answers::v1::Printed;
 use netdata_health_engine::configuration::{Alert, Configuration, Identified};
+use netdata_health_engine::definition::Definition;
 use netdata_health_engine::engine::{Engine, Explained, Node, Pass, Reminder, Rules, Status};
 use netdata_health_engine::pattern::Pattern;
 
@@ -15,11 +16,11 @@ use crate::cloud;
 use crate::interface as c;
 use crate::life::Life;
 use crate::log::NodeLog;
-use crate::node::{Agent, Letters, chart_id, name_of, who};
+use crate::node::{Agent, Letters, chart_id, name_of, terminated, who};
 use crate::shown::{Alerts, Chart, Picture};
 use crate::silencers;
 
-/// The rules in use, with what C needs of them.
+/// The rules in use, with what was made of them.
 #[derive(Clone, Default)]
 struct RuleSet {
     rules: Rules,
@@ -53,40 +54,44 @@ impl RuleSet {
     }
 }
 
-/// A rule, and what C needs of it: the same for all its alerts.
+/// A rule, and what was made of it for all its alerts.
 pub(crate) struct Config {
     pub(crate) rule: Arc<Identified>,
     /// For the API.
     pub(crate) printed: Printed,
-    of_c: *mut c::RRD_ALERT_CONFIG,
+    /// For the queries. Each ends with a NUL.
+    dimensions: Vec<u8>,
+    time_group: Vec<u8>,
+    comparison: Vec<u8>,
+    condition: Vec<u8>,
 }
 
 impl Config {
     fn new(rule: &Arc<Identified>) -> Self {
-        // SAFETY: the texts are valid for the call.
-        let new = |definition: &_| unsafe { c::nd_health_config_new(definition) };
+        let lookup = &rule.definition.lookup;
         Self {
             rule: rule.clone(),
             printed: Printed::of(&rule.definition.rule),
-            of_c: c::Definition::with(rule, new),
+            dimensions: terminated(&lookup.dimensions),
+            time_group: terminated(lookup.group.name().as_bytes()),
+            comparison: terminated(lookup.comparison.name().as_bytes()),
+            condition: terminated(&lookup.condition),
         }
     }
 
     /// Valid as long as the value.
-    pub(crate) fn pointer(&self) -> *const c::RRD_ALERT_CONFIG {
-        self.of_c
-    }
-}
-
-// SAFETY: nobody changes it, and C frees it on any thread.
-unsafe impl Send for Config {}
-// SAFETY: as above.
-unsafe impl Sync for Config {}
-
-impl Drop for Config {
-    fn drop(&mut self) {
-        // SAFETY: it belongs to this value.
-        unsafe { c::nd_health_config_free(self.of_c) }
+    pub(crate) fn lookup(&self) -> c::Lookup {
+        let Definition { rule, lookup, .. } = &self.rule.definition;
+        c::Lookup {
+            dimensions: self.dimensions.as_ptr().cast(),
+            time_group: self.time_group.as_ptr().cast(),
+            condition: self.condition.as_ptr().cast(),
+            comparison: self.comparison.as_ptr().cast(),
+            operand: lookup.operand,
+            after: rule.after,
+            before: rule.before,
+            options: lookup.options.0,
+        }
     }
 }
 

@@ -138,20 +138,24 @@ void health_rust_explain(RRDSET *st, const char *name, BUFFER *wb) {
 // ----------------------------------------------------------------------------
 // who reads the alerts
 
-netdata_health_walk_t *health_walk_host(RRDHOST *host) {
-    return netdata_health_walk_host(host->health_engine);
+netdata_health_alerts_t health_alerts_of_host(RRDHOST *host) {
+    return netdata_health_alerts_of_host(host->health_engine);
 }
 
-netdata_health_walk_t *health_walk_chart(RRDSET *st) {
-    return netdata_health_walk_chart(nd_health_shown_chart(st));
+netdata_health_alerts_t health_alerts_of_chart(RRDSET *st) {
+    return netdata_health_alerts_of_chart(nd_health_shown_chart(st));
 }
 
 netdata_health_chart_counts_t health_chart_counts(RRDSET *st) {
     return netdata_health_chart_counts(nd_health_shown_chart(st));
 }
 
+netdata_health_node_counts_t health_counts(RRDHOST *host) {
+    return netdata_health_counts(host->health_engine, (const uint8_t (*)[16])&host->host_id.uuid);
+}
+
 netdata_health_versions_t health_versions(RRDHOST *host) {
-    return netdata_health_versions(host->health_engine);
+    return netdata_health_versions(host->health_engine, (const uint8_t (*)[16])&host->host_id.uuid);
 }
 
 const netdata_health_chart_t *nd_health_shown_chart(RRDSET *chart) {
@@ -364,19 +368,20 @@ void nd_health_charts_of(RRDHOST *host, const char *name, netdata_health_chart_v
 }
 
 // The query of the lookup of a rule. Returns 200 if it worked; what it does not write to answer stays.
-static int query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer) {
+static int query_lookup(const netdata_health_lookup_t *lookup, RRDSET *st, ONEWAYALLOC *owa, netdata_health_answer_t *answer) {
     // the condition as the user wrote it; only the groupings
     // that take a bare number still need formatting
     char group_options_buf[100];
-    const char *group_options = rule->time_group_options ? string2str(rule->time_group_options) : NULL;
+    const char *group_options = *lookup->condition ? lookup->condition : NULL;
+    const RRDR_TIME_GROUPING time_group = time_grouping_txt2id(lookup->time_group);
     if(!group_options) {
-        switch(rule->time_group) {
+        switch(time_group) {
             case RRDR_GROUPING_PERCENTILE:
             case RRDR_GROUPING_TRIMMED_MEAN:
             case RRDR_GROUPING_TRIMMED_MEDIAN:
                 snprintfz(group_options_buf, sizeof(group_options_buf),
                           NETDATA_DOUBLE_FORMAT_AUTO,
-                          rule->time_group_value);
+                          lookup->operand);
                 group_options = group_options_buf;
                 break;
 
@@ -388,8 +393,8 @@ static int query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *o
                 // existed carries only the condition/value pair
                 snprintfz(group_options_buf, sizeof(group_options_buf),
                           "%s" NETDATA_DOUBLE_FORMAT_AUTO,
-                          alerts_group_conditions_id2txt(rule->time_group_condition),
-                          rule->time_group_value);
+                          lookup->comparison,
+                          lookup->operand);
                 group_options = group_options_buf;
                 break;
 
@@ -401,9 +406,9 @@ static int query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *o
     int is_empty = 0;
     time_t after = answer->after, before = answer->before;
     int code = rrdset2value_api_v1_with_owa(owa,
-                                  st, NULL, &answer->value, string2str(rule->dimensions), 1,
-                                  rule->after, rule->before, rule->time_group, group_options,
-                                  0, rule->options | RRDR_OPTION_SELECTED_TIER,
+                                  st, NULL, &answer->value, lookup->dimensions, 1,
+                                  lookup->after, lookup->before, time_group, group_options,
+                                  0, lookup->options | RRDR_OPTION_SELECTED_TIER,
                                   &after, &before,
                                   NULL, NULL, NULL,
                                   &is_empty, NULL, 0, 0,
@@ -416,13 +421,13 @@ static int query_lookup(const RRD_ALERT_CONFIG *rule, RRDSET *st, ONEWAYALLOC *o
     return code;
 }
 
-void nd_health_query(uint32_t alert __maybe_unused, const RRD_ALERT_CONFIG *rule, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
+void nd_health_query(uint32_t alert __maybe_unused, const netdata_health_lookup_t *lookup, RRDSET *chart, void *scratch, netdata_health_answer_t *answer) {
     worker_is_busy(NETDATA_HEALTH_JOB_QUERY);
 
     // the result of the previous query is not used any more
     onewayalloc_reset(scratch);
 
-    int code = query_lookup(rule, chart, scratch, answer);
+    int code = query_lookup(lookup, chart, scratch, answer);
     HEALTH_TRACE(lookup(alert, code, answer));
 
     worker_is_busy(NETDATA_HEALTH_JOB_EVALUATION);

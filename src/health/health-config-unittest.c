@@ -315,40 +315,8 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     rrdset_done(st);
     netdata_health_test_attach(localhost->health_engine, localhost, st);
 
-    // what the serializers must reproduce: the stored values
-    char key[1024] = "", alert_name[512] = "", summary[512] = "", info[512] = "", units[512] = "";
-    char recipient[512] = "", classification[512] = "", component[512] = "", type[512] = "";
-    {
-        CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
-        health_foreach_alert(walk, alert) {
-            const RRD_ALERT_CONFIG *rule = alert->rule;
-            CLEAN_STRING *s = health_string_of(alert->summary), *i = health_string_of(alert->info);
-            CLEAN_STRING *u = health_string_of(alert->units);
-            snprintfz(key, sizeof(key), "%s.%s", rrdset_id(st), string2str(rule->name));
-            strncpyz(alert_name, string2str(rule->name), sizeof(alert_name) - 1);
-            strncpyz(summary, string2str(s), sizeof(summary) - 1);
-            strncpyz(info, string2str(i), sizeof(info) - 1);
-            strncpyz(units, string2str(u), sizeof(units) - 1);
-            strncpyz(recipient, string2str(rule->recipient), sizeof(recipient) - 1);
-            strncpyz(classification, string2str(rule->classification), sizeof(classification) - 1);
-            strncpyz(component, string2str(rule->component), sizeof(component) - 1);
-            strncpyz(type, string2str(rule->type), sizeof(type) - 1);
-        }
-    }
-
-    if(!*key) {
-        fprintf(stderr, "FAILED [alarms json]: the alert was not linked to %s\n", chart);
-        failed++;
-        goto cleanup_chart;
-    }
-
-    // the test is only meaningful if the awkward characters survived into the stored values
-    if(!strchr(alert_name, '"') || !strchr(summary, '"') || !strchr(summary, '\\') || !strchr(info, '\n')) {
-        fprintf(stderr, "FAILED [alarms json]: stored values lost the characters under test: name='%s' summary='%s'\n",
-                alert_name, summary);
-        failed++;
-        goto cleanup_chart;
-    }
+    char key[1024];
+    snprintfz(key, sizeof(key), "%s.%s", rrdset_id(st), name);
 
     STRING *saved_hostname = localhost->hostname;
     localhost->hostname = string_strdupz(UNITTEST_JSON_AWKWARD);
@@ -377,15 +345,15 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
             errors += unittest_json_check_type(alert, where, "status", json_type_string);
         }
         else {
-            errors += unittest_json_check_string(alert, where, "name", alert_name);
+            errors += unittest_json_check_string(alert, where, "name", name);
             errors += unittest_json_check_string(alert, where, "chart", chart);
-            errors += unittest_json_check_string(alert, where, "summary", summary);
-            errors += unittest_json_check_string(alert, where, "info", info);
-            errors += unittest_json_check_string(alert, where, "units", units);
-            errors += unittest_json_check_string(alert, where, "recipient", recipient);
-            errors += unittest_json_check_string(alert, where, "class", classification);
-            errors += unittest_json_check_string(alert, where, "component", component);
-            errors += unittest_json_check_string(alert, where, "type", type);
+            errors += unittest_json_check_string(alert, where, "summary", UNITTEST_JSON_AWKWARD);
+            errors += unittest_json_check_string(alert, where, "info", UNITTEST_JSON_AWKWARD);
+            errors += unittest_json_check_string(alert, where, "units", UNITTEST_JSON_AWKWARD);
+            errors += unittest_json_check_string(alert, where, "recipient", UNITTEST_JSON_AWKWARD);
+            errors += unittest_json_check_string(alert, where, "class", UNITTEST_JSON_AWKWARD);
+            errors += unittest_json_check_string(alert, where, "component", UNITTEST_JSON_AWKWARD);
+            errors += unittest_json_check_string(alert, where, "type", UNITTEST_JSON_AWKWARD);
             errors += unittest_json_check_string(alert, where, "warn", "$this > 80");
 
             // member types that clients rely on, including the three that have always been strings
@@ -411,7 +379,6 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     string_freez(localhost->hostname);
     localhost->hostname = saved_hostname;
 
-cleanup_chart:
     netdata_health_test_detach(localhost->health_engine, localhost, st);
     rrdset_is_obsolete___safe_from_collector_thread(st);
 
@@ -429,41 +396,41 @@ cleanup:
     return failed;
 }
 
-// a new alert may need its id from the database; that lookup must not keep alert walkers out
-// (the 3600 s rw-spinlock deadlock: /api/v1/info waiting behind HEALTH in SQLite I/O)
+// a new alert may need its id from the database; that lookup must not keep out who reads the
+// alerts (the 3600 s rw-spinlock deadlock: /api/v1/info waiting behind HEALTH in SQLite I/O)
 static struct {
     RRDHOST *host;
-    ND_THREAD *walker;
+    ND_THREAD *reader;
     size_t lookups;
-    bool walker_started;
-    bool walk_done;
-    bool walk_done_during_lookup;
+    bool reader_started;
+    bool read_done;
+    bool read_done_during_lookup;
 } alarm_id_probe;
 
-static void alarm_id_probe_walker(void *arg __maybe_unused) {
-    netdata_health_walk_end(health_walk_host(alarm_id_probe.host));
-    __atomic_store_n(&alarm_id_probe.walk_done, true, __ATOMIC_RELEASE);
+static void alarm_id_probe_reader(void *arg __maybe_unused) {
+    health_counts(alarm_id_probe.host);
+    __atomic_store_n(&alarm_id_probe.read_done, true, __ATOMIC_RELEASE);
 }
 
 static void alarm_id_probe_hook(const char *sql) {
     if(!strstr(sql, "FROM health_log WHERE host_id = @host_id AND chart = @chart") || alarm_id_probe.lookups++)
         return;
 
-    alarm_id_probe.walker = nd_thread_create("HLTEST_WALK", NETDATA_THREAD_OPTION_DONT_LOG, alarm_id_probe_walker, NULL);
-    if(!alarm_id_probe.walker)
+    alarm_id_probe.reader = nd_thread_create("HLTEST_READ", NETDATA_THREAD_OPTION_DONT_LOG, alarm_id_probe_reader, NULL);
+    if(!alarm_id_probe.reader)
         return;
-    alarm_id_probe.walker_started = true;
+    alarm_id_probe.reader_started = true;
 
-    // a walker that is not blocked finishes at once; the limit only bounds a blocked one
+    // a reader that is not blocked finishes at once; the limit only bounds a blocked one
     usec_t started = now_monotonic_usec();
-    while(!__atomic_load_n(&alarm_id_probe.walk_done, __ATOMIC_ACQUIRE) &&
+    while(!__atomic_load_n(&alarm_id_probe.read_done, __ATOMIC_ACQUIRE) &&
           now_monotonic_usec() - started < 10 * USEC_PER_SEC)
         sleep_usec(USEC_PER_MS);
 
-    alarm_id_probe.walk_done_during_lookup = __atomic_load_n(&alarm_id_probe.walk_done, __ATOMIC_ACQUIRE);
+    alarm_id_probe.read_done_during_lookup = __atomic_load_n(&alarm_id_probe.read_done, __ATOMIC_ACQUIRE);
 }
 
-static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
+static int test_alarm_id_lookup_does_not_block_readers(int *passed) {
     static const char *name = "unittest_alarm_id_lookup";
     static const char *chart_type = "unittest_alarm_id_lookup";
     char chart_id[64];
@@ -506,30 +473,25 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     netdata_health_test_attach(localhost->health_engine, localhost, st);
     __atomic_store_n(&health_sql_test_hook, NULL, __ATOMIC_RELEASE);
 
-    // the alert is linked by now, so the walker is no longer blocked either way
-    if(alarm_id_probe.walker)
-        nd_thread_join(alarm_id_probe.walker);
-
-    uint32_t alarm_id = 0;
-    CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
-    health_foreach_alert(walk, alert)
-        alarm_id = alert->number;
+    // the alert is linked by now, so the reader is no longer blocked either way
+    if(alarm_id_probe.reader)
+        nd_thread_join(alarm_id_probe.reader);
 
     if(alarm_id_probe.lookups != 1) {
         fprintf(stderr, "FAILED [alarm id lookup]: the alert looked up its id in the database %zu times, expected 1\n",
                 alarm_id_probe.lookups);
         failed++;
     }
-    else if(!alarm_id_probe.walker_started) {
-        fprintf(stderr, "FAILED [alarm id lookup]: cannot start the walker thread\n");
+    else if(!alarm_id_probe.reader_started) {
+        fprintf(stderr, "FAILED [alarm id lookup]: cannot start the reader thread\n");
         failed++;
     }
-    else if(!alarm_id_probe.walk_done_during_lookup) {
-        fprintf(stderr, "FAILED [alarm id lookup]: an alert walker was blocked during the database lookup\n");
+    else if(!alarm_id_probe.read_done_during_lookup) {
+        fprintf(stderr, "FAILED [alarm id lookup]: a reader was blocked during the database lookup\n");
         failed++;
     }
-    else if(!alarm_id) {
-        fprintf(stderr, "FAILED [alarm id lookup]: the alert was not linked to %s with an id\n", chart);
+    else if(health_chart_counts(st).other != 1) {
+        fprintf(stderr, "FAILED [alarm id lookup]: the alert was not linked to %s\n", chart);
         failed++;
     }
     else
@@ -638,7 +600,7 @@ int health_config_unittest(void) {
     netdata_health_switch_host(localhost->health_engine, true);
 
     failed += test_alarms_json_escapes_alert_text(&passed);
-    failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
+    failed += test_alarm_id_lookup_does_not_block_readers(&passed);
     failed += test_chart_deleted_during_evaluation(&passed);
 
     if(netdata_health_test_freeing())

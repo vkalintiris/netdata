@@ -113,6 +113,21 @@ static int bind_text_or_null(sqlite3_stmt *res, int param, netdata_health_bytes_
     return sqlite3_bind_text(res, param, (const char *)text.data, (int)text.len, SQLITE_TRANSIENT);
 }
 
+// The table has the places of these names as numbers: a new one goes to the end.
+static const char *const alert_comparisons[] = { "=", "!=", ">", "<", ">=", "<=" };
+static const char *const alert_dimension_groups[] = { "sum", "min", "max", "average", "min2max" };
+static const char *const alert_data_sources[] = { "samples", "percentages", "anomalies" };
+
+static int number_of(const char *const *names, size_t count, netdata_health_bytes_t name)
+{
+    for (size_t i = 0; i < count; i++)
+        if (strlen(names[i]) == name.len && memcmp(names[i], name.data, name.len) == 0)
+            return (int)i;
+    return 0;
+}
+
+#define NUMBER_OF(names, name) number_of(names, _countof(names), name)
+
 // bound but not executed, so the unit test can run the same binds against a
 // database of its own instead of the metadata thread's
 static sqlite3_stmt *alert_config_bind(const netdata_health_definition_t *d)
@@ -124,9 +139,6 @@ static sqlite3_stmt *alert_config_bind(const netdata_health_definition_t *d)
         return NULL;
 
     CLEAN_BUFFER *buf = buffer_create(128, NULL);
-    CLEAN_CHAR_P *comparison = strndupz((const char *)d->comparison.data, d->comparison.len);
-    CLEAN_CHAR_P *dimension_group = strndupz((const char *)d->dimension_group.data, d->dimension_group.len);
-    CLEAN_CHAR_P *data_source = strndupz((const char *)d->data_source.data, d->data_source.len);
     const netdata_health_bytes_t none = { 0 };
 
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, d->hash, sizeof(d->hash), SQLITE_TRANSIENT));
@@ -197,11 +209,11 @@ static sqlite3_stmt *alert_config_bind(const netdata_health_definition_t *d)
     SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->chart_labels));
     SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->summary));
 
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, alerts_group_condition2id(comparison)));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, NUMBER_OF(alert_comparisons, d->comparison)));
     SQLITE_BIND_FAIL(done, sqlite3_bind_double(res, ++param, d->operand));
     SQLITE_BIND_FAIL(done, bind_text_or_null(res, ++param, d->condition));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, alerts_dims_grouping2id(dimension_group)));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, alerts_data_sources2id(data_source)));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, NUMBER_OF(alert_dimension_groups, d->dimension_group)));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, NUMBER_OF(alert_data_sources, d->data_source)));
 
     return res;
 done:

@@ -7,8 +7,7 @@
 //!   way round.
 //! - There is one engine for all nodes, with one lock. Rust holds it when it calls `nd_alerts_*`, so these MUST NOT call
 //!   `netdata_alerts_*`, and who calls `netdata_alerts_*` MUST NOT hold a lock of the Agent.
-//! - `netdata_alerts_counts` is for the threads that show alerts: it reads a copy of what the last run left, never waits for a run,
-//!   and may be called with any lock. The crate `netdata-health` gives them the alerts and the log, see `log.rs`.
+//! - The threads that show alerts get them, and the log, from the crate `netdata-health`, see `log.rs`.
 //! - `netdata_alerts_configure` never waits for a run either. `nd_alerts_list` calls it, by way of the dynamic configuration, and
 //!   is the only function that may do so.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text is UTF-8 without
@@ -174,19 +173,6 @@ pub struct Transition {
     pub duration_ms: i64,
     /// For how long it has been raised, or was.
     pub raised_for_ms: i64,
-}
-
-/// The alerts of a node.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Counts {
-    pub clear: u32,
-    pub warning: u32,
-    pub critical: u32,
-    /// Another number when there are other alerts, or their rules say something else.
-    pub alerts_hash: u32,
-    /// Another number after each transition.
-    pub transitions_hash: u32,
 }
 
 /// Gets a text, which is valid for the call.
@@ -455,14 +441,6 @@ pub unsafe extern "C" fn netdata_alerts_try(
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_alerts_after_outage(time_ms: i64) {
     entry::after_outage(time_ms);
-}
-
-/// # Safety
-/// The argument must follow the rules of this file.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_counts(node: Bytes) -> Counts {
-    // SAFETY: the caller follows the rules above.
-    readers::counts(&unsafe { node.text() })
 }
 
 /// The answer to `/api/v1/rules` or `/api/v1/alerts`, as Prometheus gives it: the HTTP status, and to `write` the JSON.

@@ -15,7 +15,6 @@ static const JSON_KEY_NAMES json_short_keys = {
     .name = "nm",
     .hostname = "nm",
     .node_id = "nd",
-    .value = "vl",
     .label_values = "vl",
     .machine_guid = "mg",
     .agent_index = "ai",
@@ -39,7 +38,6 @@ static const JSON_KEY_NAMES json_short_keys = {
     .first_entry = "fe",
     .last_entry = "le",
     .node_index = "ni",
-    .units = "un",
     .weight = "wg",
 };
 
@@ -55,7 +53,6 @@ static const JSON_KEY_NAMES json_long_keys = {
     .name = "name",
     .hostname = "hostname",
     .node_id = "node_id",
-    .value = "value",
     .label_values = "label_values",
     .machine_guid = "machine_guid",
     .agent_index = "agents_array_index",
@@ -79,7 +76,6 @@ static const JSON_KEY_NAMES json_long_keys = {
     .first_entry = "first_entry",
     .last_entry = "last_entry",
     .node_index = "nodes_array_index",
-    .units = "units",
     .weight = "weight",
 };
 

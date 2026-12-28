@@ -78,21 +78,7 @@ void rrdset2json(RRDSET *st, BUFFER *wb, size_t *dimensions_count, size_t *memor
     buffer_json_member_add_double(wb, "green", st->green);
     buffer_json_member_add_double(wb, "red", st->red);
 
-    {
-        buffer_json_member_add_object(wb, "alarms");
-        CLEAN_HEALTH_WALK *walk = health_walk_chart(st);
-        health_foreach_alert(walk, alert) {
-            const char *name = string2str(alert->rule->name);
-            CLEAN_STRING *units = health_string_of(alert->units);
-            buffer_json_member_add_object(wb, name);
-            buffer_json_member_add_string_or_empty(wb, "id", name);
-            buffer_json_member_add_string_or_empty(wb, "status", rrdcalc_status2string(alert->state.status));
-            buffer_json_member_add_string_or_empty(wb, "units", string2str(units));
-            buffer_json_member_add_int64(wb, "duration", (int64_t)alert->rule->update_every);
-            buffer_json_object_close(wb);
-        }
-        buffer_json_object_close(wb);
-    }
+    netdata_health_chart_alarms(nd_health_shown_chart(st), health_place_in(wb), health_write_text, wb);
 
     buffer_json_member_add_object(wb, "chart_labels");
     chart_labels2json(st, wb);
