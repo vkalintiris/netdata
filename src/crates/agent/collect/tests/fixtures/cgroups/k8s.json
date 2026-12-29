@@ -1,0 +1,88 @@
+{
+ "calls": [
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "network --cgroup /sys/fs/cgroup/cpuacct/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "network --cgroup /sys/fs/cgroup/cpuacct/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+ ],
+ "cgroups": [
+  "/kubepods",
+  "/kubepods/burstable",
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555",
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "/kubepods.slice",
+  "/kubepods.slice/kubepods-besteffort.slice",
+  "/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice",
+  "/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "/kubelet",
+  "/system.slice",
+  "/system.slice/kubelet.service"
+ ],
+ "expected": {
+  "cgroup_k8s_ns_pod_app": {
+   "context": "k8s.",
+   "labels": {
+    "k8s_namespace": "ns",
+    "k8s_netdata.cloud/note": "n",
+    "k8s_pod_name": "pod"
+   }
+  },
+  "cgroup_kubepods-slice/kubepods-besteffort-slice/kubepods-besteffort-pod1-slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-scope": {
+   "context": "k8s.",
+   "labels": {}
+  },
+  "systemd_kubelet": {
+   "context": "",
+   "labels": {
+    "service_name": "kubelet"
+   }
+  }
+ },
+ "kubernetes": true,
+ "names": [
+  [
+   "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "*",
+   "0",
+   "k8s_ns_pod_app k8s_namespace=\"ns\",k8s_pod_name=\"pod\",k8s_netdata.cloud/note=\"n\",k8s_netdata.cloud/ignore=\"no\""
+  ],
+  [
+   "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "1",
+   "2",
+   ""
+  ],
+  [
+   "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "5",
+   "0",
+   "slow k8s_namespace=\"ns\""
+  ]
+ ],
+ "names_pattern": null,
+ "network": [
+  [
+   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "veth5",
+   "eth0"
+  ]
+ ],
+ "procs": {
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": "nginx",
+  "/kubepods/burstable/pod11111111-2222-3333-4444-555555555555/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210": "6"
+ },
+ "proxmox": false,
+ "timeout": 120,
+ "version": 1
+}

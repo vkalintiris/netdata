@@ -190,7 +190,7 @@ pub enum Switch {
     OnDemand(&'static str, Toggle),
 }
 
-/// One chart. In `type_id`, `id` and `family`, `{}` stands for the field of the same name of the
+/// One chart. In `type_id`, `id`, `family` and `title`, `{}` stands for the field of the same name of the
 /// [`Instance`](crate::Instance), and in `context` for its prefix. Write one with `..ChartDef::LINE` and the like.
 pub struct ChartDef<S: 'static> {
     /// The part of the chart id before the first dot.

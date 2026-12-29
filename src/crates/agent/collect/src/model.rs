@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! [`Sink`] over a host of the data model.
 //!
-//! The model cleans titles, units, families, contexts and names; ids and labels are cleaned here. A chart sink keeps the
+//! The model cleans titles, units, families, contexts and names; labels are cleaned here, ids are kept. A chart sink keeps the
 //! handles of its dimensions by position, so an update needs no lookup and no memory.
 
 use std::sync::Arc;
@@ -11,7 +11,6 @@ use nd_model::{
     Chart, ChartFlags, Dimension, Host, LabelSource, Labels,
     collect::{Now, Timing},
 };
-use nd_text::sanitize;
 
 use crate::{ChartSink, ChartSpec, DimensionSpec, Gone, Label, Reading, Sink, Stored};
 
@@ -40,19 +39,12 @@ fn seconds(now: Now) -> Seconds {
     Seconds::try_from(now.wall / 1_000_000).unwrap_or(Seconds::MAX)
 }
 
-/// One part of a chart id. `netdata_fix_chart_id()`.
-fn id_text(text: &str) -> String {
-    String::from_utf8_lossy(&sanitize::fix_chart_name(text)).into_owned()
-}
-
 /// None, and then updates say [`Gone`], when the host takes no charts or an id is empty.
 fn define(host: &Arc<Host>, spec: &ChartSpec<'_>, now: Now) -> Option<Arc<Chart>> {
-    let type_id = id_text(spec.type_id);
-    let id = id_text(spec.id);
     let chart = host.define_chart(
         &nd_model::ChartSpec {
-            type_id: &type_id,
-            id: &id,
+            type_id: spec.type_id,
+            id: spec.id,
             name: spec.name,
             title: spec.title,
             units: spec.units,
@@ -73,6 +65,7 @@ fn define(host: &Arc<Host>, spec: &ChartSpec<'_>, now: Now) -> Option<Arc<Chart>
             Some(chart)
         }
         Err(error) => {
+            let (type_id, id) = (spec.type_id, spec.id);
             tracing::debug!("cannot create the chart {type_id}.{id}: {error}");
             None
         }
@@ -486,12 +479,12 @@ mod tests {
         chart.set_variable("The Max", 5.0);
         f.sink.host_variable("cpus", 8.0);
 
-        let model = f.chart("test.an_id");
+        let model = f.chart("test.an id");
         let info = model.info().clone();
         assert_eq!(&*info.name, "test.the_name");
         assert_eq!(&*info.title, "A 'title' of two lines");
         assert_eq!(&*info.family, "test");
-        assert_eq!(&*info.context, "test.an_id");
+        assert_eq!(&*info.context, "test.an id");
         assert_eq!((&*info.plugin, &*info.module), ("plugin", "module"));
         let known = model.labels();
         assert_eq!(known.get("a_label").map(|v| &**v), Some("x:_1_"));

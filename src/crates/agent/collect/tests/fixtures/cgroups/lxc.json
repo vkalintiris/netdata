@@ -1,0 +1,208 @@
+{
+ "calls": [
+  "name /custom custom",
+  "name /custom custom",
+  "name /custom/one.two custom/one.two",
+  "name /custom/one.two custom/one.two",
+  "name /custom/one.two/leaf custom/one.two/leaf",
+  "name /custom/one.two/leaf custom/one.two/leaf",
+  "name /init.scope init.scope",
+  "name /init.scope init.scope",
+  "name /lxc lxc",
+  "name /lxc lxc",
+  "name /lxc.monitor lxc.monitor",
+  "name /lxc.monitor lxc.monitor",
+  "name /lxc.monitor.db lxc.monitor.db",
+  "name /lxc.monitor.db lxc.monitor.db",
+  "name /lxc.payload lxc.payload",
+  "name /lxc.payload lxc.payload",
+  "name /lxc.payload.db lxc.payload.db",
+  "name /lxc.payload/x lxc.payload/x",
+  "name /lxc.payload/x lxc.payload/x",
+  "name /lxc.payload/x/y lxc.payload/x/y",
+  "name /lxc.payload/x/y lxc.payload/x/y",
+  "name /lxc.pivot lxc.pivot",
+  "name /lxc.pivot lxc.pivot",
+  "name /lxc/web lxc/web",
+  "name /lxc/web/ns lxc/web/ns",
+  "name /lxc/web/ns lxc/web/ns",
+  "name /machine.slice/machine-lxc\\x2d7\\x2dct.scope machine.slice/machine-lxc/x2d7/x2dct.scope",
+  "name /machine.slice/machine-lxc\\x2d7\\x2dct.scope machine.slice/machine-lxc/x2d7/x2dct.scope",
+  "name /system.slice/run-r12.scope system.slice/run-r12.scope",
+  "name /system.slice/run-r12.scope system.slice/run-r12.scope",
+  "name /user.slice/user-1000.slice/session-3.scope user.slice/user-1000.slice/session-3.scope",
+  "name /user.slice/user-1000.slice/session-3.scope user.slice/user-1000.slice/session-3.scope",
+  "network --cgroup /sys/fs/cgroup/custom",
+  "network --cgroup /sys/fs/cgroup/custom/one.two",
+  "network --cgroup /sys/fs/cgroup/custom/one.two/leaf",
+  "network --cgroup /sys/fs/cgroup/lxc.payload.db",
+  "network --cgroup /sys/fs/cgroup/lxc.payload/x",
+  "network --cgroup /sys/fs/cgroup/lxc.payload/x/y",
+  "network --cgroup /sys/fs/cgroup/lxc/web",
+  "network --cgroup /sys/fs/cgroup/machine.slice/machine-lxc\\x2d7\\x2dct.scope"
+ ],
+ "cgroups": [
+  "/init.scope",
+  "/system.slice",
+  "/system.slice/ssh.service",
+  "/system.slice/cron.service",
+  "/system.slice/system-getty.slice",
+  "/system.slice/system-getty.slice/getty@tty1.service",
+  "/system.slice/foo.service",
+  "/system.slice/foo.service/bar.service",
+  "/system.slice/run-r12.scope",
+  "/system.slice/a.slice",
+  "/system.slice/a.slice/dup.service",
+  "/system.slice/b.slice",
+  "/system.slice/b.slice/dup.service",
+  "/dev-hugepages.mount",
+  "/user.slice",
+  "/user.slice/user-1000.slice",
+  "/user.slice/user-1000.slice/session-3.scope",
+  "/system.slice/systemd-fsck\\x2droot.service",
+  "/system.slice/odd name&more.service",
+  "/custom",
+  "/custom/one.two",
+  "/custom/one.two/leaf",
+  "/lxc",
+  "/lxc/web",
+  "/lxc/web/ns",
+  "/lxc.payload.db",
+  "/lxc.payload.db/init.scope",
+  "/lxc.monitor.db",
+  "/lxc.monitor",
+  "/lxc.pivot",
+  "/lxc.payload",
+  "/lxc.payload/x",
+  "/lxc.payload/x/y",
+  "/machine.slice",
+  "/machine.slice/machine-lxc\\x2d7\\x2dct.scope"
+ ],
+ "expected": {
+  "cgroup_custom": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom/one-two": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom/one.two",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom/one-two/leaf": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom/one.two/leaf",
+    "image": "[none]"
+   }
+  },
+  "cgroup_db": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "db",
+    "image": "[none]"
+   }
+  },
+  "cgroup_lxc-payload/x": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/lxc.payload/x",
+    "image": "[none]"
+   }
+  },
+  "cgroup_lxc-payload/x/y": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/lxc.payload/x/y",
+    "image": "[none]"
+   }
+  },
+  "cgroup_machine-slice/machine-lxc/x2d7/x2dct-scope": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/machine.slice/machine-lxc/x2d7/x2dct.scope",
+    "image": "[none]"
+   }
+  },
+  "cgroup_web": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "web",
+    "image": "[none]"
+   }
+  },
+  "systemd_cron": {
+   "context": "",
+   "labels": {
+    "service_name": "cron"
+   }
+  },
+  "systemd_dup": {
+   "context": "",
+   "labels": {
+    "service_name": "dup"
+   }
+  },
+  "systemd_foo": {
+   "context": "",
+   "labels": {
+    "service_name": "foo"
+   }
+  },
+  "systemd_getty_tty1": {
+   "context": "",
+   "labels": {
+    "service_name": "getty@tty1"
+   }
+  },
+  "systemd_odd_name_more": {
+   "context": "",
+   "labels": {
+    "service_name": "odd name_more"
+   }
+  },
+  "systemd_ssh": {
+   "context": "",
+   "labels": {
+    "service_name": "ssh"
+   }
+  },
+  "systemd_systemd-fsck/x2droot": {
+   "context": "",
+   "labels": {
+    "service_name": "systemd-fsck/x2droot"
+   }
+  }
+ },
+ "kubernetes": false,
+ "names": [
+  [
+   "/lxc/web",
+   "*",
+   "0",
+   "web"
+  ],
+  [
+   "/lxc.payload.db",
+   "*",
+   "0",
+   "db"
+  ]
+ ],
+ "names_pattern": null,
+ "network": [
+  [
+   "lxc.payload.db",
+   "veth4",
+   "eth0"
+  ]
+ ],
+ "procs": {},
+ "proxmox": false,
+ "timeout": 120,
+ "version": 2
+}

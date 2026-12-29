@@ -11,11 +11,12 @@ workspace = true
 
 [dependencies]
 indexmap = { workspace = true }
+libc = { workspace = true }
 nd-base = { workspace = true }
 nd-functions = { workspace = true }
 nd-model = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true, features = ["feature", "poll", "signal", "time"] }
+nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]

@@ -67,7 +67,7 @@
 //! - Do not skip `visit` for a device that has nothing to show: it would be gone. Skip its `update`.
 //! - Do not calculate rates or percentages of counters: the algorithm of the dimension does. When the source of counters is
 //!   replaced, call [`Charts::restart_rates`].
-//! - Do not sanitize names or cut them: the sink does. Do not add labels `_collect_*`.
+//! - Do not sanitize names or cut them: the sink does. It keeps ids as they are. Do not add labels `_collect_*`.
 //! - Do not write a path without [`Env::host_path`] or [`Env::path`]: the host may be under a prefix.
 //! - Do not copy what C does with words: here a line that ends in a separator has no empty last word.
 
@@ -77,15 +77,18 @@ pub mod common;
 mod devices;
 mod env;
 mod file;
+pub mod functions;
 mod interfaces;
 mod model;
 pub mod modules;
 pub mod mountinfo;
+mod network_interfaces;
 mod options;
 mod record;
 mod rig;
 mod schedule;
 mod sink;
+mod sys;
 mod table;
 
 pub use charts::{Charts, DynChart, DynDim, DynTable, Instance, Table};
@@ -97,6 +100,7 @@ pub use file::{
 };
 pub use interfaces::{ContainerInterface, Interfaces};
 pub use model::HostSink;
+pub use network_interfaces::{NetworkInterfaces, register_network_interfaces};
 pub use options::{MemoryOptions, Options, Section};
 pub use record::{Recorded, RecordedDimension, Recorder};
 pub use rig::Rig;

@@ -8,8 +8,9 @@ use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePatter
 
 use crate::{
     Attribute, ChartDef, Charts, ContainerInterface, Cx, Device, Devices, Env, Failure, Instance,
-    KeptFile, Module, ModuleDef, Reading, Separators, Start, Switch, Table, Toggle, Value, Var,
-    dim, number,
+    KeptFile, Module, ModuleDef, Separators, Start, Switch, Table, Toggle, Value, Var, dim,
+    network_interfaces::{Row, Traffic},
+    number,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
@@ -96,6 +97,17 @@ impl Operstate {
             "testing" => Self::Testing,
             "dormant" => Self::Dormant,
             _ => Self::Unknown,
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::NotPresent => "notpresent",
+            Self::LowerLayerDown => "lowerlayerdown",
+            Self::Testing => "testing",
+            Self::Dormant => "dormant",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -350,8 +362,9 @@ const fn in_container(mut charts: [ChartDef<Sample>; 12]) -> [ChartDef<Sample>; 
 
 static HOST_CHARTS: [ChartDef<Sample>; 12] = HOST;
 static CONTAINER_CHARTS: [ChartDef<Sample>; 12] = in_container(HOST);
-/// The context of the chart whose values cgroups reads.
-const CONTAINER_BANDWIDTH: &str = "{}cgroup.net_net";
+/// The contexts whose values the Function and cgroups read: bandwidth, packets and drops.
+const HOST_READ: [&str; 3] = [HOST[0].context, HOST[1].context, HOST[3].context];
+const CONTAINER_READ: [&str; 3] = [IN_CONTAINER[0].1, IN_CONTAINER[1].1, IN_CONTAINER[3].1];
 
 static SYSTEM_CHART: [ChartDef<Pair>; 1] = [ChartDef {
     type_id: "system",
@@ -374,6 +387,7 @@ static SYSTEM_CHART: [ChartDef<Pair>; 1] = [ChartDef {
 }];
 
 struct Interface {
+    name: Arc<str>,
     enabled: bool,
     /// The label `interface_type`.
     kind: &'static str,
@@ -387,20 +401,19 @@ struct Interface {
     operstate: Option<Attribute>,
     carrier: Option<Attribute>,
     mtu: Option<Attribute>,
-    container: Option<InContainer>,
-}
-
-struct InContainer {
-    interface: Arc<ContainerInterface>,
-    received: Reading,
-    sent: Reading,
+    container: Option<Arc<ContainerInterface>>,
+    /// The last sample. There is none until the interface was charted.
+    last: Option<Sample>,
+    traffic: Arc<Traffic>,
+    /// The generation of the charts that `traffic` reads.
+    traffic_of: Option<u32>,
 }
 
 impl Device for Interface {
     fn gone(&mut self) {
         self.charts.obsolete();
         if let Some(container) = &self.container {
-            container.interface.set_traffic(f64::NAN, f64::NAN);
+            container.set_traffic(f64::NAN, f64::NAN);
         }
     }
 }
@@ -427,6 +440,7 @@ impl Interface {
             .label("interface_type", kind)
             .label("device", name);
         Self {
+            name: name.into(),
             enabled: options.toggle("enabled", enabled) != Toggle::No,
             kind,
             is_virtual,
@@ -447,28 +461,37 @@ impl Interface {
             ),
             mtu: sys("mtu", is_on("mtu")),
             container: None,
+            last: None,
+            traffic: Arc::default(),
+            traffic_of: None,
         }
     }
 
-    fn move_to(&mut self, container: Arc<ContainerInterface>, host_labels: [(&str, &str); 2]) {
+    /// Shows the interface among the charts of a container. cgroups may say the same thing again, or other things about
+    /// the same container: then the charts stay.
+    fn move_to(&mut self, container: Arc<ContainerInterface>) {
         let mut instance = Instance::new(&*container.device)
             .type_id(&*container.type_id)
-            .context(&*container.context);
-        for (name, value) in host_labels {
-            instance = instance.label(name, value);
-        }
-        self.charts.obsolete();
-        self.charts = self.container_table.charts(
-            instance
-                .labels(container.labels.iter().cloned())
-                .label("container_device", &*container.device),
-        );
-        self.wait_until = Duration::ZERO;
-        self.container = Some(InContainer {
-            interface: container,
-            received: Reading::NONE,
-            sent: Reading::NONE,
+            .context(&*container.context)
+            .label("interface_type", self.kind)
+            .label("device", &*self.name);
+        instance = instance
+            .labels(container.labels.iter().cloned())
+            .label("container_device", &*container.device);
+        let same_charts = self.container.as_ref().is_some_and(|known| {
+            known.type_id == container.type_id && known.device == container.device
         });
+        if same_charts {
+            self.charts.set_instance(instance);
+        } else {
+            self.charts.obsolete();
+            self.charts = self.container_table.charts(instance);
+            self.traffic_of = None;
+        }
+        self.wait_until = Duration::ZERO;
+        if let Some(old) = self.container.replace(container) {
+            old.set_traffic(f64::NAN, f64::NAN);
+        }
     }
 
     /// Adds what is not in `/proc/net/dev`.
@@ -493,17 +516,58 @@ impl Interface {
     }
 
     fn update(&mut self, cx: &Cx<'_>, sample: &Sample) {
-        let Some(container) = &mut self.container else {
+        if self.container.is_some() {
+            self.charts.update(cx, &sample.seen_from_inside());
+        } else {
             self.charts.update(cx, sample);
-            return;
-        };
-        self.charts.update(cx, &sample.seen_from_inside());
-        if container.received.is_none() {
-            container.received = self.charts.reading(CONTAINER_BANDWIDTH, "received");
-            container.sent = self.charts.reading(CONTAINER_BANDWIDTH, "sent");
         }
-        let (received, sent) = (container.received.get(), container.sent.get());
-        container.interface.set_traffic(received, -sent);
+        self.last = Some(*sample);
+        if self.traffic_of != Some(self.charts.generation()) {
+            self.traffic = Arc::new(self.read_back());
+            self.traffic_of = Some(self.charts.generation());
+        }
+        if let Some(container) = &self.container {
+            let traffic = &self.traffic;
+            container.set_traffic(traffic.received.get(), -traffic.sent.get());
+        }
+    }
+
+    fn read_back(&self) -> Traffic {
+        let [bandwidth, packets, drops] = if self.container.is_some() {
+            CONTAINER_READ
+        } else {
+            HOST_READ
+        };
+        let of = |context, dimension| self.charts.reading(context, dimension);
+        Traffic {
+            received: of(bandwidth, "received"),
+            sent: of(bandwidth, "sent"),
+            packets_received: of(packets, "received"),
+            packets_sent: of(packets, "sent"),
+            multicast: of(packets, "multicast"),
+            drops_inbound: of(drops, "inbound"),
+            drops_outbound: of(drops, "outbound"),
+        }
+    }
+
+    /// The row of the Function.
+    fn row(&self) -> Option<Row> {
+        let last = self.last.as_ref()?;
+        Some(Row {
+            name: self.name.clone(),
+            is_virtual: self.is_virtual,
+            in_container: self.container.is_some(),
+            carrier_up: last.carrier == Some(true),
+            operstate: last.operstate.map_or("unknown", Operstate::word),
+            duplex: match last.duplex {
+                Some(b'f') => "full",
+                Some(b'h') => "half",
+                _ => "unknown",
+            },
+            speed: last.speed,
+            mtu: last.mtu,
+            traffic: self.traffic.clone(),
+        })
     }
 }
 
@@ -522,6 +586,8 @@ struct Collector {
     net_dev: NetDev,
     interfaces: Devices<String, Interface>,
     system: Charts<Pair>,
+    /// The memory of the rows of the Function.
+    rows: Vec<Row>,
 }
 
 fn pattern(list: &str) -> SimplePattern {
@@ -551,6 +617,7 @@ impl Collector {
                 container: env.table(&CONTAINER_CHARTS),
             },
             interfaces: Devices::default(),
+            rows: Vec::new(),
             system: env.table(&SYSTEM_CHART).charts(Instance::default()),
             file: KeptFile::open(env.host_path(path))?,
         })
@@ -565,6 +632,7 @@ impl Module for Collector {
             net_dev,
             interfaces,
             system,
+            rows,
         } = self;
         let now = cx.tick.uptime;
         let assigned = &net_dev.env.setup.shared.interfaces;
@@ -587,10 +655,9 @@ impl Module for Collector {
                     && !interface
                         .container
                         .as_ref()
-                        .is_some_and(|known| Arc::ptr_eq(&known.interface, &container))
+                        .is_some_and(|known| Arc::ptr_eq(known, &container))
                 {
-                    let labels = [("interface_type", interface.kind), ("device", name)];
-                    interface.move_to(container, labels);
+                    interface.move_to(container);
                 }
                 if now < interface.wait_until {
                     continue;
@@ -606,6 +673,13 @@ impl Module for Collector {
             Ok::<_, Failure>(())
         })?;
         system.update(cx, &total);
+        rows.clear();
+        rows.extend(
+            interfaces
+                .iter()
+                .filter_map(|(_, interface)| interface.row()),
+        );
+        net_dev.env.setup.shared.network_interfaces.publish(rows);
         Ok(())
     }
 }

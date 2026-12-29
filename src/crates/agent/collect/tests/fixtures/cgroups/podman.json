@@ -1,0 +1,184 @@
+{
+ "calls": [
+  "name /custom custom",
+  "name /custom custom",
+  "name /custom/one.two custom/one.two",
+  "name /custom/one.two custom/one.two",
+  "name /custom/one.two/leaf custom/one.two/leaf",
+  "name /custom/one.two/leaf custom/one.two/leaf",
+  "name /init.scope init.scope",
+  "name /init.scope init.scope",
+  "name /machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
+  "name /machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
+  "name /machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "name /podman podman",
+  "name /podman podman",
+  "name /podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "name /podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "name /system.slice/run-r12.scope system.slice/run-r12.scope",
+  "name /system.slice/run-r12.scope system.slice/run-r12.scope",
+  "name /user.slice/user-1000.slice/session-3.scope user.slice/user-1000.slice/session-3.scope",
+  "name /user.slice/user-1000.slice/session-3.scope user.slice/user-1000.slice/session-3.scope",
+  "network --cgroup /sys/fs/cgroup/custom",
+  "network --cgroup /sys/fs/cgroup/custom/one.two",
+  "network --cgroup /sys/fs/cgroup/custom/one.two/leaf",
+  "network --cgroup /sys/fs/cgroup/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "network --cgroup /sys/fs/cgroup/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
+  "network --cgroup /sys/fs/cgroup/machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "network --cgroup /sys/fs/cgroup/podman",
+  "network --cgroup /sys/fs/cgroup/podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+ ],
+ "cgroups": [
+  "/init.scope",
+  "/system.slice",
+  "/system.slice/ssh.service",
+  "/system.slice/cron.service",
+  "/system.slice/system-getty.slice",
+  "/system.slice/system-getty.slice/getty@tty1.service",
+  "/system.slice/foo.service",
+  "/system.slice/foo.service/bar.service",
+  "/system.slice/run-r12.scope",
+  "/system.slice/a.slice",
+  "/system.slice/a.slice/dup.service",
+  "/system.slice/b.slice",
+  "/system.slice/b.slice/dup.service",
+  "/dev-hugepages.mount",
+  "/user.slice",
+  "/user.slice/user-1000.slice",
+  "/user.slice/user-1000.slice/session-3.scope",
+  "/system.slice/systemd-fsck\\x2droot.service",
+  "/system.slice/odd name&more.service",
+  "/custom",
+  "/custom/one.two",
+  "/custom/one.two/leaf",
+  "/machine.slice",
+  "/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
+  "/machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+  "/podman",
+  "/podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+ ],
+ "expected": {
+  "cgroup_cache": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "cache",
+    "image": "redis"
+   }
+  },
+  "cgroup_custom": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom/one-two": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom/one.two",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom/one-two/leaf": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom/one.two/leaf",
+    "image": "[none]"
+   }
+  },
+  "cgroup_machine-slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-scope/container": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
+    "image": "[none]"
+   }
+  },
+  "cgroup_machine-slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-scope": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+    "image": "[none]"
+   }
+  },
+  "cgroup_podman": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/podman",
+    "image": "[none]"
+   }
+  },
+  "cgroup_podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "image": "[none]"
+   }
+  },
+  "systemd_cron": {
+   "context": "",
+   "labels": {
+    "service_name": "cron"
+   }
+  },
+  "systemd_dup": {
+   "context": "",
+   "labels": {
+    "service_name": "dup"
+   }
+  },
+  "systemd_foo": {
+   "context": "",
+   "labels": {
+    "service_name": "foo"
+   }
+  },
+  "systemd_getty_tty1": {
+   "context": "",
+   "labels": {
+    "service_name": "getty@tty1"
+   }
+  },
+  "systemd_odd_name_more": {
+   "context": "",
+   "labels": {
+    "service_name": "odd name_more"
+   }
+  },
+  "systemd_ssh": {
+   "context": "",
+   "labels": {
+    "service_name": "ssh"
+   }
+  },
+  "systemd_systemd-fsck/x2droot": {
+   "context": "",
+   "labels": {
+    "service_name": "systemd-fsck/x2droot"
+   }
+  }
+ },
+ "kubernetes": false,
+ "names": [
+  [
+   "/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+   "*",
+   "0",
+   "cache image=\"redis\""
+  ]
+ ],
+ "names_pattern": null,
+ "network": [
+  [
+   "libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
+   "veth3",
+   "eth0"
+  ]
+ ],
+ "procs": {},
+ "proxmox": false,
+ "timeout": 120,
+ "version": 2
+}

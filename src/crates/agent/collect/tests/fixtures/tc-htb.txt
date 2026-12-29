@@ -1,0 +1,33 @@
+BEGIN eth0
+class htb 1:1 root rate 100Mbit ceil 100Mbit burst 1600b cburst 1600b
+ Sent 9000 bytes 90 pkt (dropped 0, overlimits 0 requeues 0)
+ backlog 0b 0p requeues 0
+ lended: 0 borrowed: 0 giants: 0
+ tokens: 1000 ctokens: 2000
+class htb 1:10 parent 1:1 leaf 10: prio 0 rate 50Mbit ceil 100Mbit burst 1600b cburst 1600b
+ Sent 6000 bytes 60 pkt (dropped 1, overlimits 0 requeues 0)
+ backlog 0b 0p requeues 0
+ lended: 60 borrowed: 0 giants: 0
+ tokens: 3000 ctokens: 4000
+class htb 1:20 parent 1:1 prio 0 rate 50Mbit ceil 100Mbit burst 1600b cburst 1600b
+ Sent 3000 bytes 30 pkt (dropped 2, overlimits 0 requeues 0)
+ lended: 30 borrowed: 0 giants: 0
+ tokens: -5 ctokens: 6000
+class fq_codel 10:1 parent 10: 
+ Sent 100 bytes 1 pkt (dropped 0, overlimits 0 requeues 0)
+SETDEVICENAME wan
+SETCLASSNAME 1:10 web
+SETCLASSNAME 1:20 bulk
+SETDEVICEGROUP internet
+END eth0
+BEGIN eth1
+qdisc htb 1: root refcnt 2 r2q 10 default 0x10 direct_packets_stat 0 direct_qlen 1000
+ Sent 500 bytes 5 pkt (dropped 0, overlimits 0 requeues 0)
+qdisc ingress ffff: parent ffff:fff1 ----------------
+ Sent 999 bytes 9 pkt (dropped 9, overlimits 0 requeues 0)
+qdisc fq_codel 10: parent 1:10 limit 10240p flows 1024 quantum 1514
+ Sent 300 bytes 3 pkt (dropped 0, overlimits 0 requeues 0)
+qdisc sfq 20: parent 1:20 limit 127p quantum 1514b
+ Sent 200 bytes 2 pkt (dropped 4, overlimits 0 requeues 0)
+END eth1
+WORKTIME 12

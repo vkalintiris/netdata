@@ -17,7 +17,7 @@ pub struct Label {
     pub kubernetes: bool,
 }
 
-/// All texts are as the module gave them: the sink sanitizes them.
+/// All texts are as the module gave them: the sink sanitizes them, except the ids.
 #[derive(Clone, Copy, Debug)]
 pub struct ChartSpec<'a> {
     pub type_id: &'a str,
@@ -86,7 +86,7 @@ pub trait Stored: Send + Sync {
 }
 
 /// The last stored value of a dimension, after its algorithm and factors, for Functions and other modules.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Reading(Option<Arc<dyn Stored>>);
 
 impl Reading {

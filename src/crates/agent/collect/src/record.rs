@@ -128,9 +128,9 @@ fn clean_label(label: &Label) -> Label {
     }
 }
 
-fn full_id(type_id: &str, id: &str) -> String {
-    let id = sanitize::chart_name(format!("{type_id}.{id}"), ID_MAX);
-    String::from_utf8_lossy(&id).into_owned()
+fn full_name(type_id: &str, name: &str) -> String {
+    let name = sanitize::chart_name(format!("{type_id}.{name}"), ID_MAX);
+    String::from_utf8_lossy(&name).into_owned()
 }
 
 impl Recorder {
@@ -168,12 +168,12 @@ impl Recorder {
 }
 
 fn described(spec: &ChartSpec<'_>) -> Recorded {
-    let id = full_id(spec.type_id, spec.id);
+    let id = format!("{}.{}", spec.type_id, spec.id);
     Recorded {
         name: if spec.name.is_empty() {
             id.clone()
         } else {
-            full_id(spec.type_id, spec.name)
+            full_name(spec.type_id, spec.name)
         },
         context: or(spec.context, &id),
         family: or(spec.family, spec.type_id),
@@ -197,7 +197,7 @@ fn described(spec: &ChartSpec<'_>) -> Recorded {
 impl Sink for Recorder {
     fn chart(&self, spec: &ChartSpec<'_>) -> Box<dyn ChartSink> {
         let chart = Arc::new(Mutex::new(described(spec)));
-        lock(&self.charts).insert(full_id(spec.type_id, spec.id), chart.clone());
+        lock(&self.charts).insert(format!("{}.{}", spec.type_id, spec.id), chart.clone());
         Box::new(RecordedSink(chart))
     }
     fn host_variable(&self, name: &str, value: f64) {

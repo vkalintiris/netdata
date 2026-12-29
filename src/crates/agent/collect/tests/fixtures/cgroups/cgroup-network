@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stands for the helper of interfaces in tests. It answers from $HELPER_DIR or $NETDATA_HOST_PREFIX/helper, network, lines of
+# end of the directory <TAB> interface of the host <TAB> interface of the cgroup
+dir="${HELPER_DIR:-$NETDATA_HOST_PREFIX/helper}"
+printf 'network %s %s\n' "$1" "$2" >>"$dir/calls"
+DIR="$2" awk -F '\t' '
+    length(ENVIRON["DIR"]) >= length($1) && substr(ENVIRON["DIR"], length(ENVIRON["DIR"]) - length($1) + 1) == $1 {
+        print $2 " " $3
+    }
+' "$dir/network" 2>/dev/null
+exit 0

@@ -1,0 +1,162 @@
+{
+ "calls": [
+  "name /custom custom",
+  "name /custom custom",
+  "name /custom/one.two custom/one.two",
+  "name /custom/one.two custom/one.two",
+  "name /custom/one.two/leaf custom/one.two/leaf",
+  "name /custom/one.two/leaf custom/one.two/leaf",
+  "name /init.scope init.scope",
+  "name /init.scope init.scope",
+  "name /machine.slice/machine-demo.service machine.slice/machine-demo.service",
+  "name /machine.slice/systemd-nspawn@a.service machine.slice/systemd-nspawn_a.service",
+  "name /machine.slice/systemd-nspawn@a.service/payload machine.slice/systemd-nspawn_a.service/payload",
+  "name /machine.slice/systemd-nspawn@a.service/payload machine.slice/systemd-nspawn_a.service/payload",
+  "name /machine.slice/systemd-nspawn@a.service/supervisor machine.slice/systemd-nspawn_a.service/supervisor",
+  "name /machine.slice/systemd-nspawn@a.service/supervisor machine.slice/systemd-nspawn_a.service/supervisor",
+  "name /system.slice/run-r12.scope system.slice/run-r12.scope",
+  "name /system.slice/run-r12.scope system.slice/run-r12.scope",
+  "name /user.slice/user-1000.slice/session-3.scope user.slice/user-1000.slice/session-3.scope",
+  "name /user.slice/user-1000.slice/session-3.scope user.slice/user-1000.slice/session-3.scope",
+  "network --cgroup /sys/fs/cgroup/custom",
+  "network --cgroup /sys/fs/cgroup/custom/one.two",
+  "network --cgroup /sys/fs/cgroup/custom/one.two/leaf",
+  "network --cgroup /sys/fs/cgroup/machine.slice/machine-demo.service",
+  "network --cgroup /sys/fs/cgroup/machine.slice/systemd-nspawn@a.service"
+ ],
+ "cgroups": [
+  "/init.scope",
+  "/system.slice",
+  "/system.slice/ssh.service",
+  "/system.slice/cron.service",
+  "/system.slice/system-getty.slice",
+  "/system.slice/system-getty.slice/getty@tty1.service",
+  "/system.slice/foo.service",
+  "/system.slice/foo.service/bar.service",
+  "/system.slice/run-r12.scope",
+  "/system.slice/a.slice",
+  "/system.slice/a.slice/dup.service",
+  "/system.slice/b.slice",
+  "/system.slice/b.slice/dup.service",
+  "/dev-hugepages.mount",
+  "/user.slice",
+  "/user.slice/user-1000.slice",
+  "/user.slice/user-1000.slice/session-3.scope",
+  "/system.slice/systemd-fsck\\x2droot.service",
+  "/system.slice/odd name&more.service",
+  "/custom",
+  "/custom/one.two",
+  "/custom/one.two/leaf",
+  "/machine.slice",
+  "/machine.slice/systemd-nspawn@a.service",
+  "/machine.slice/systemd-nspawn@a.service/payload",
+  "/machine.slice/systemd-nspawn@a.service/supervisor",
+  "/machine.slice/machine-demo.service"
+ ],
+ "expected": {
+  "cgroup_a": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "a",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom/one-two": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom/one.two",
+    "image": "[none]"
+   }
+  },
+  "cgroup_custom/one-two/leaf": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "/custom/one.two/leaf",
+    "image": "[none]"
+   }
+  },
+  "cgroup_demo": {
+   "context": "",
+   "labels": {
+    "cgroup_name": "demo",
+    "image": "[none]"
+   }
+  },
+  "systemd_cron": {
+   "context": "",
+   "labels": {
+    "service_name": "cron"
+   }
+  },
+  "systemd_dup": {
+   "context": "",
+   "labels": {
+    "service_name": "dup"
+   }
+  },
+  "systemd_foo": {
+   "context": "",
+   "labels": {
+    "service_name": "foo"
+   }
+  },
+  "systemd_getty_tty1": {
+   "context": "",
+   "labels": {
+    "service_name": "getty@tty1"
+   }
+  },
+  "systemd_odd_name_more": {
+   "context": "",
+   "labels": {
+    "service_name": "odd name_more"
+   }
+  },
+  "systemd_ssh": {
+   "context": "",
+   "labels": {
+    "service_name": "ssh"
+   }
+  },
+  "systemd_systemd-fsck/x2droot": {
+   "context": "",
+   "labels": {
+    "service_name": "systemd-fsck/x2droot"
+   }
+  }
+ },
+ "kubernetes": false,
+ "names": [
+  [
+   "/machine.slice/machine-demo.service",
+   "*",
+   "0",
+   "demo"
+  ],
+  [
+   "/machine.slice/systemd-nspawn@a.service",
+   "*",
+   "0",
+   "a"
+  ]
+ ],
+ "names_pattern": null,
+ "network": [
+  [
+   "machine-demo.service",
+   "vb-demo",
+   "host0"
+  ]
+ ],
+ "procs": {},
+ "proxmox": false,
+ "timeout": 120,
+ "version": 2
+}

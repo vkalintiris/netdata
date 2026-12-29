@@ -8,8 +8,13 @@ use std::{
 };
 
 use crate::{
-    ChartDef, DynTable, Interfaces, ModuleDef, Options, Section, Stop, Table, Toggle, Worker,
-    charts::Origin, file, schedule::Threads,
+    ChartDef, DynTable, Interfaces, ModuleDef, NetworkInterfaces, Options, Section, Stop, Table,
+    Toggle, Worker,
+    charts::Origin,
+    file,
+    functions::Published,
+    modules::{diskspace, diskstats},
+    schedule::Threads,
 };
 
 /// What all modules share.
@@ -30,11 +35,18 @@ pub struct Setup {
 pub struct Shared {
     /// Network interfaces that belong to containers: written by cgroups, read by `/proc/net/dev`.
     pub interfaces: Interfaces,
+    /// The cgroups of the host, as the last scan of the cgroups module found them.
+    pub cgroups: crate::modules::cgroups::Registry,
+    /// The rows of the Function `network-interfaces`: written by `/proc/net/dev`.
+    pub network_interfaces: NetworkInterfaces,
     /// Bytes of the cache of ZFS that it gives back under pressure: written by its module, read by `/proc/meminfo`.
     pub zfs_shrinkable: Number,
     /// The label `_virtualization` of the host, which the daemon sets before it starts the collectors. `/sys/devices/pci`
     /// looks at root ports by default only on `none`.
     pub virtualization: OnceLock<String>,
+    /// The disks and the mount points of the Functions `block-devices` and `mount-points`.
+    pub(crate) block_devices: Published<diskstats::Source>,
+    pub(crate) mount_points: Published<diskspace::Source>,
 }
 
 /// A number that one module writes and others read. Zero at the start.

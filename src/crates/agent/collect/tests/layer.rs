@@ -119,29 +119,29 @@ fn charts_appear_when_there_is_something_to_show() {
     };
     charts.update(&bench.cx(), &pool);
     // the space is not good for an id, but for a name of a family it is
-    let used = bench.recorder.chart("pool.a_b").unwrap();
+    let used = bench.recorder.chart("pool.a b").unwrap();
     assert_eq!((&*used.family, &*used.context), ("a b", "pool.used"));
     assert_eq!(used.dimensions.len(), 1);
     assert_eq!(used.dimensions[0].multiplier, 4096);
     assert_eq!(used.variables["limit"], 1.5);
-    assert!(bench.recorder.chart("pool_faults.a_b").is_none());
+    assert!(bench.recorder.chart("pool_faults.a b").is_none());
 
     pool.faults = Some(0);
     charts.update(&bench.cx(), &pool);
-    let used = bench.recorder.chart("pool.a_b").unwrap();
+    let used = bench.recorder.chart("pool.a b").unwrap();
     assert_eq!((used.value("faults"), used.updates), (Some(0), 2));
-    assert!(bench.recorder.chart("pool_faults.a_b").is_none());
+    assert!(bench.recorder.chart("pool_faults.a b").is_none());
 
     pool.faults = Some(1);
     charts.update(&bench.cx(), &pool);
-    assert!(bench.recorder.chart("pool_faults.a_b").is_some());
+    assert!(bench.recorder.chart("pool_faults.a b").is_some());
 
     // a dimension that was there gets a gap, and a chart without any value no update
     pool.faults = None;
     charts.update(&bench.cx(), &pool);
-    let used = bench.recorder.chart("pool.a_b").unwrap();
+    let used = bench.recorder.chart("pool.a b").unwrap();
     assert_eq!((used.value("faults"), used.updates), (None, 4));
-    let faults = bench.recorder.chart("pool_faults.a_b").unwrap();
+    let faults = bench.recorder.chart("pool_faults.a b").unwrap();
     assert_eq!((faults.value("faults"), faults.updates), (Some(1), 1));
 }
 
@@ -153,7 +153,7 @@ fn an_explicit_yes_does_not_wait() {
         ..Pool::default()
     };
     bench.pool().update(&bench.cx(), &pool);
-    assert!(bench.recorder.chart("pool_faults.a_b").is_some());
+    assert!(bench.recorder.chart("pool_faults.a b").is_some());
 }
 
 #[test]
@@ -184,17 +184,17 @@ fn charts_end_and_come_back() {
     charts.obsolete();
     assert!(bench.recorder.live().is_empty());
     charts.update(&bench.cx(), &Pool::default());
-    assert_eq!(bench.recorder.live(), ["pool.a_b"]);
+    assert_eq!(bench.recorder.live(), ["pool.a b"]);
 
     // removed by the daemon: one update is lost
-    bench.recorder.remove("pool.a_b");
+    bench.recorder.remove("pool.a b");
     charts.update(&bench.cx(), &Pool::default());
     charts.update(&bench.cx(), &Pool::default());
-    assert_eq!(bench.recorder.chart("pool.a_b").unwrap().updates, 1);
+    assert_eq!(bench.recorder.chart("pool.a b").unwrap().updates, 1);
 
     // a new name keeps the chart, a new id does not
     charts.set_instance(Instance::new("a b").name("fast").label("k", "v"));
-    let chart = bench.recorder.chart("pool.a_b").unwrap();
+    let chart = bench.recorder.chart("pool.a b").unwrap();
     assert_eq!((&*chart.name, chart.updates), ("pool.fast", 1));
     assert_eq!((chart.label("k"), chart.update_every), (Some("v"), 1));
     charts.set_instance(Instance::new("c"));

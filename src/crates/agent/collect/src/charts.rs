@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tables at work: options, creation, updates and the end of charts.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Every, Label, Reading, Section, Switch,
@@ -16,6 +16,7 @@ pub struct Instance {
     name: String,
     family: String,
     context: String,
+    title: String,
     priority: i32,
     labels: Vec<Label>,
 }
@@ -57,6 +58,13 @@ impl Instance {
             ..self
         }
     }
+    /// What `{}` in the titles stands for.
+    pub fn title(self, title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..self
+        }
+    }
     /// Added to the priorities of the table.
     pub fn priority(self, priority: i32) -> Self {
         Self { priority, ..self }
@@ -82,6 +90,7 @@ struct Texts {
     name: String,
     context: String,
     family: String,
+    title: String,
 }
 
 impl Texts {
@@ -103,6 +112,7 @@ impl Texts {
             },
             context: def.context.replace("{}", &instance.context),
             family: fill(def.family, &instance.family),
+            title: fill(def.title, &instance.title),
         }
     }
     fn same_chart(&self, other: &Self) -> bool {
@@ -132,7 +142,7 @@ fn with_spec<S, T>(
         name: &texts.name,
         context: &texts.context,
         family: &texts.family,
-        title: def.title,
+        title: &texts.title,
         units: def.units,
         plugin: if def.plugin.is_empty() {
             origin.plugin
@@ -228,6 +238,7 @@ impl<S> Table<S> {
             values: Vec::new(),
             table: self.clone(),
             instance,
+            generation: 0,
         }
     }
 }
@@ -250,9 +261,15 @@ pub struct Charts<S: 'static> {
     instance: Instance,
     live: Vec<Option<Live>>,
     values: Vec<Option<i64>>,
+    generation: u32,
 }
 
 impl<S> Charts<S> {
+    /// Changes when charts are created or ended: a [`Reading`] that was taken before may be of a chart that is gone.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
     /// Creates the charts that are due and updates those there are. A chart for which `s` has no value at all is left alone.
     pub fn update(&mut self, cx: &Cx<'_>, s: &S) {
         let Table {
@@ -280,12 +297,19 @@ impl<S> Charts<S> {
                     dimensions: 0,
                     variables: vec![None; def.vars.len()].into(),
                 });
+                self.generation = self.generation.wrapping_add(1);
             }
             let Some(chart) = live else { continue };
             if !chart.every.due(&cx.tick) {
                 continue;
             }
-            if chart.update(def, s, &mut self.values).is_err() {
+            let dimensions = chart.dimensions;
+            let updated = chart.update(def, s, &mut self.values);
+            // a dimension that appears later has a reading only from now on
+            if updated.is_err() || chart.dimensions != dimensions {
+                self.generation = self.generation.wrapping_add(1);
+            }
+            if updated.is_err() {
                 *live = None;
             }
         }
@@ -296,6 +320,7 @@ impl<S> Charts<S> {
         for live in &mut self.live {
             if let Some(live) = live.take() {
                 live.chart.obsolete();
+                self.generation = self.generation.wrapping_add(1);
             }
         }
     }
@@ -325,6 +350,7 @@ impl<S> Charts<S> {
                 *slot = Some(live);
             } else {
                 live.chart.obsolete();
+                self.generation = self.generation.wrapping_add(1);
             }
         }
         self.instance = instance;
@@ -426,6 +452,7 @@ impl DynTable {
             chart: None,
             every: Every::new(self.0.defs.first().map_or(0, |def| def.min_every)),
             known: Vec::new(),
+            positions: HashMap::new(),
             values: Vec::new(),
         }
     }
@@ -446,8 +473,13 @@ pub struct DynChart {
     every: Every,
     /// By their positions in the sink.
     known: Vec<KnownDimension>,
+    /// The positions by id, made when they come in another order than the last time and there are many.
+    positions: HashMap<Box<str>, usize>,
     values: Vec<Option<i64>>,
 }
+
+/// Fewer dimensions than this are searched without an index.
+const INDEXED_FROM: usize = 32;
 
 impl DynChart {
     /// The dimensions that exist now; one that is absent or left out becomes obsolete, and so does the chart without any.
@@ -479,8 +511,14 @@ impl DynChart {
             let is_it = |known: &KnownDimension| *known.id == *spec.id;
             let found = if self.known.get(next).is_some_and(is_it) {
                 Some(next)
-            } else {
+            } else if self.known.len() < INDEXED_FROM {
                 self.known.iter().position(is_it)
+            } else {
+                if self.positions.len() != self.known.len() {
+                    let ids = self.known.iter().enumerate();
+                    self.positions = ids.map(|(at, known)| (known.id.clone(), at)).collect();
+                }
+                self.positions.get(spec.id).copied()
             };
             let at = found.unwrap_or_else(|| {
                 chart.add_dimension(&spec);
@@ -492,6 +530,9 @@ impl DynChart {
                     divisor: spec.divisor,
                     seen: true,
                 });
+                if !self.positions.is_empty() {
+                    self.positions.insert(spec.id.into(), self.known.len() - 1);
+                }
                 self.known.len() - 1
             });
             if let (Some(known), Some(slot)) = (self.known.get_mut(at), self.values.get_mut(at)) {
@@ -514,6 +555,7 @@ impl DynChart {
             if self.known.get(at).is_some_and(|known| !known.seen) {
                 self.known.remove(at);
                 self.values.remove(at);
+                self.positions.clear();
                 if !self.known.is_empty() {
                     chart.remove_dimension(at);
                 }
@@ -524,11 +566,13 @@ impl DynChart {
         } else if self.values.iter().any(Option::is_some) && chart.update(&self.values).is_err() {
             self.chart = None;
             self.known.clear();
+            self.positions.clear();
         }
     }
 
     pub fn obsolete(&mut self) {
         self.known.clear();
+        self.positions.clear();
         if let Some(chart) = self.chart.take() {
             chart.obsolete();
         }

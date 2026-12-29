@@ -330,16 +330,13 @@ fn drm_gives_up_what_it_cannot_read() {
     let mut rig = start("/sys/class/drm", &host);
     rig.collect().unwrap();
     // the first of the two names of this id in the list
-    let name = "AMD_Radeon_Vega_3_Graphics";
+    let name = "AMD Radeon Vega 3 Graphics";
     assert_eq!(rig.recorder.live().len(), 6);
     let used = rig.recorder.live();
-    assert!(used.contains(&"amdgpu.gpu_mem_utilization_unknown_AMD_GPU_card1".to_owned()));
+    assert!(used.contains(&"amdgpu.gpu_mem_utilization_unknown AMD GPU_card1".to_owned()));
     let clock = chart(&rig, &format!("amdgpu.gpu_clk_frequency_{name}_card0"));
     assert_eq!(clock.value("frequency"), Some(700));
-    assert_eq!(
-        clock.label("product_name"),
-        Some("AMD Radeon Vega 3 Graphics")
-    );
+    assert_eq!(clock.label("product_name"), Some(name));
     let asleep = chart(&rig, &format!("amdgpu.gpu_mem_clk_frequency_{name}_card0"));
     assert_eq!(asleep.value("frequency"), Some(0));
     let share = chart(

@@ -9,6 +9,8 @@ use std::{
 use indexmap::IndexMap;
 use nd_base::Algorithm;
 
+use nd_text::sanitize;
+
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
     Module, ModuleDef, Separators, Start, Value, number,
@@ -187,8 +189,8 @@ fn source(base: &Path, path: PathBuf, kind: &'static Kind, table: &DynTable) -> 
     let dir = path.parent()?;
     let device = dir.strip_prefix(base).unwrap_or(dir).to_string_lossy();
     let context = kind.chart.context.strip_prefix("pci.")?;
-    let mut instance =
-        Instance::new(format!("{context}_{device}")).label("device", device.as_ref());
+    let id = sanitize::fix_chart_name(format!("{context}_{device}"));
+    let mut instance = Instance::new(String::from_utf8_lossy(&id)).label("device", device.as_ref());
     if let Ok(driver) = fs::read_link(dir.join("driver"))
         && let Some(driver) = driver.file_name()
     {

@@ -75,9 +75,14 @@ fn loadavg_has_a_slower_chart() {
 #[test]
 fn a_file_that_is_missing_stops_the_module_at_the_start() {
     let host = host(&[]);
-    // btrfs looks for file systems for as long as it runs, as they may be mounted later
-    for module in modules::ALL.iter().filter(|m| m.name != "/sys/fs/btrfs") {
-        assert!(Rig::start(module, host.path(), []).is_err());
+    // some modules need no file, and modules with a loop of their own do not run in a rig
+    for name in [
+        "/proc/net/dev",
+        "/proc/loadavg",
+        "/proc/sys/fs/file-nr",
+        "/proc/net/wireless",
+    ] {
+        assert!(Rig::start(module(name), host.path(), []).is_err());
     }
 }
 

@@ -71,6 +71,10 @@ impl<K: Hash + Eq, D: Device> Devices<K, D> {
 }
 
 impl<K: Hash + Eq, D> Scan<'_, K, D> {
+    /// Also those that are not visited stay, as when the user keeps the charts of devices that are gone.
+    pub fn keep_all(&mut self) {
+        self.all.values_mut().for_each(|(_, seen)| *seen = true);
+    }
     /// The device with this key; `new` makes it when it is seen for the first time.
     pub fn visit<Q>(&mut self, key: &Q, new: impl FnOnce() -> D) -> &mut D
     where
