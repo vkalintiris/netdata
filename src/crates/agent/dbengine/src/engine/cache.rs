@@ -3,10 +3,15 @@
 //!
 //! Each shard is an S3-FIFO: a value enters a small queue, moves to the main queue if it was used again when it reaches
 //! the front, and else leaves. So reading a year of one chart does not push out what dashboards read all the time.
+//!
+//! A query over all metrics of a time needs each extent again for each of its up to 109 metrics. When the extents do not
+//! fit, every page costs the reading of a whole extent. So the cache remembers which extents have left, and one that comes
+//! back shows that it was too small: it then grows by that extent, up to a limit that depends on the free memory of the
+//! system. It shrinks again when no extent has come back for a while.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nd_base::Seconds;
@@ -79,10 +84,15 @@ struct Shard {
     main: VecDeque<Key>,
     small_bytes: u64,
     bytes: u64,
+    /// Extents that have left, oldest first, and their weights.
+    left: VecDeque<Key>,
+    left_weights: HashMap<Key, u64>,
+    left_bytes: u64,
 }
 
 impl Shard {
-    fn insert(&mut self, key: Key, value: Value) {
+    /// Returns the weight of an extent that came back.
+    fn insert(&mut self, key: Key, value: Value) -> u64 {
         let weight = value.weight();
         if let Some(slot) = self.slots.get_mut(&key) {
             self.bytes = self.bytes - slot.weight + weight;
@@ -91,24 +101,49 @@ impl Shard {
             }
             slot.value = value;
             slot.weight = weight;
-            return;
+            return 0;
         }
+        let came_back = self.left_weights.remove(&key).unwrap_or(0);
+        self.left_bytes -= came_back;
+        let main = came_back > 0;
         self.slots.insert(
             key,
             Slot {
                 value,
                 weight,
                 uses: 0,
-                main: false,
+                main,
             },
         );
-        self.small.push_back(key);
-        self.small_bytes += weight;
+        if main {
+            self.main.push_back(key);
+        } else {
+            self.small.push_back(key);
+            self.small_bytes += weight;
+        }
         self.bytes += weight;
+        came_back
     }
 
-    /// Returns how many values left.
-    fn shrink(&mut self, capacity: u64) -> u64 {
+    /// Remembers an extent that leaves, among the last `limit` bytes of them.
+    fn remember(&mut self, key: Key, weight: u64, limit: u64) {
+        self.left.push_back(key);
+        self.left_bytes += weight;
+        self.left_bytes -= self.left_weights.insert(key, weight).unwrap_or(0);
+        while self.left_bytes > limit
+            && let Some(oldest) = self.left.pop_front()
+        {
+            self.left_bytes -= self.left_weights.remove(&oldest).unwrap_or(0);
+        }
+        // those that came back are still in the queue
+        if self.left.len() > 2 * self.left_weights.len() + 16 {
+            let known = &self.left_weights;
+            self.left.retain(|key| known.contains_key(key));
+        }
+    }
+
+    /// Returns how many values left. The extents among them are remembered up to `remembered` bytes.
+    fn shrink(&mut self, capacity: u64, remembered: u64) -> u64 {
         let mut evicted = 0;
         while self.bytes > capacity {
             let from_small = self.small_bytes > capacity / 10 || self.main.is_empty();
@@ -132,8 +167,12 @@ impl Shard {
                 self.main.push_back(key);
                 continue;
             }
-            self.bytes -= slot.weight;
+            let weight = slot.weight;
+            self.bytes -= weight;
             self.slots.remove(&key);
+            if matches!(key, Key::Extent { .. }) {
+                self.remember(key, weight, remembered);
+            }
             evicted += 1;
         }
         evicted
@@ -156,7 +195,12 @@ type Loading = Arc<OnceLock<Result<SharedExtent, ReadError>>>;
 pub struct Cache {
     shards: Box<[Mutex<Shard>]>,
     hasher: RandomState,
+    /// The wanted size, what the cache has grown beyond it, and the most that it may.
     capacity: AtomicU64,
+    growth: AtomicU64,
+    max_growth: AtomicU64,
+    /// Extents have come back since the last look.
+    came_back: AtomicBool,
     bytes: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
@@ -172,6 +216,9 @@ impl Cache {
             shards: (0..shards).map(|_| Mutex::default()).collect(),
             hasher: RandomState::new(),
             capacity: AtomicU64::new(capacity),
+            growth: AtomicU64::new(0),
+            max_growth: AtomicU64::new(0),
+            came_back: AtomicBool::new(false),
             bytes: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -188,7 +235,10 @@ impl Cache {
     fn change(&self, shard: &mut Shard, change: impl FnOnce(&mut Shard)) {
         let before = shard.bytes;
         change(shard);
-        let evicted = shard.shrink(self.capacity.load(Relaxed) / self.shards.len() as u64);
+        let shards = self.shards.len() as u64;
+        let capacity = self.total_capacity() / shards;
+        // one that would have left a cache of the largest size too says nothing
+        let evicted = shard.shrink(capacity, self.max_growth.load(Relaxed) / shards);
         self.evicted.fetch_add(evicted, Relaxed);
         // wraps for a shrinking shard, and so does the sum
         self.bytes
@@ -197,8 +247,23 @@ impl Cache {
 
     pub fn insert(&self, key: Key, value: Value) {
         self.change(&mut lock(self.shard(&key)), |shard| {
-            shard.insert(key, value)
+            let came_back = shard.insert(key, value);
+            if came_back > 0 {
+                self.grow(came_back);
+            }
         });
+    }
+
+    fn total_capacity(&self) -> u64 {
+        self.capacity.load(Relaxed) + self.growth.load(Relaxed)
+    }
+
+    fn grow(&self, bytes: u64) {
+        let max = self.max_growth.load(Relaxed);
+        // two threads at once may add only one of the extents: the next one adds more
+        let growth = self.growth.load(Relaxed).saturating_add(bytes).min(max);
+        self.growth.store(growth, Relaxed);
+        self.came_back.store(true, Relaxed);
     }
 
     pub fn get(&self, key: &Key) -> Option<Value> {
@@ -249,9 +314,32 @@ impl Cache {
         result
     }
 
-    pub fn set_capacity(&self, capacity: u64) {
-        let before = self.capacity.swap(capacity, Relaxed);
-        if capacity < before {
+    /// Sets the wanted size, and how far the cache may grow beyond it.
+    pub fn set_capacity(&self, capacity: u64, max_growth: u64) {
+        let before = self.total_capacity();
+        self.capacity.store(capacity, Relaxed);
+        self.max_growth.store(max_growth, Relaxed);
+        self.growth.fetch_min(max_growth, Relaxed);
+        self.shrink_from(before);
+    }
+
+    /// Whether an extent has come back since the last call.
+    pub fn was_too_small(&self) -> bool {
+        self.came_back.swap(false, Relaxed)
+    }
+
+    /// Gives back a part of the growth.
+    pub fn give_back(&self) {
+        const LEAST: u64 = 1 << 20;
+        let before = self.total_capacity();
+        let growth = self.growth.load(Relaxed);
+        self.growth
+            .store(growth.saturating_sub((growth / 16).max(LEAST)), Relaxed);
+        self.shrink_from(before);
+    }
+
+    fn shrink_from(&self, before: u64) {
+        if self.total_capacity() < before {
             for shard in &self.shards {
                 self.change(&mut lock(shard), |_| {});
             }
@@ -265,7 +353,7 @@ impl Cache {
     pub fn statistics(&self) -> CacheStatistics {
         CacheStatistics {
             bytes: self.bytes(),
-            capacity: self.capacity.load(Relaxed),
+            capacity: self.total_capacity(),
             entries: self.shards.iter().map(|s| lock(s).slots.len() as u64).sum(),
             hits: self.hits.load(Relaxed),
             misses: self.misses.load(Relaxed),
@@ -310,9 +398,9 @@ mod tests {
             cache.insert(key, value);
         }
         assert!(cache.bytes() > 40_000_000);
-        cache.set_capacity(1 << 20);
+        cache.set_capacity(1 << 20, 0);
         assert!(cache.bytes() <= 1 << 20);
-        cache.set_capacity(0);
+        cache.set_capacity(0, 0);
         let statistics = cache.statistics();
         assert_eq!((statistics.bytes, statistics.entries), (0, 0));
         // values pass through an empty cache
@@ -334,5 +422,47 @@ mod tests {
             assert_eq!((result.err(), loads), (Some(error), 1));
         }
         assert!(lock(&cache.loading).is_empty());
+    }
+
+    #[test]
+    fn values_that_come_back_make_the_cache_grow_and_time_makes_it_shrink() {
+        // blocks take the part of extents
+        let key = |n: u64| Key::Extent { file: 1, offset: n };
+        let read_all = |cache: &Cache| {
+            let mut missing = 0;
+            for n in 0..1000 {
+                if cache.get(&key(n)).is_none() {
+                    missing += 1;
+                    cache.insert(key(n), block(0).1);
+                }
+            }
+            missing
+        };
+        let cache = Cache::new(1 << 20);
+        cache.set_capacity(1 << 20, 0);
+        assert_eq!((0..4).map(|_| read_all(&cache)).max(), Some(1000));
+        assert!(!cache.was_too_small());
+
+        // not enough for all of them: growing would not help
+        cache.set_capacity(1 << 20, 1 << 20);
+        read_all(&cache);
+        read_all(&cache);
+        assert!(!cache.was_too_small());
+        assert_eq!(cache.statistics().capacity, 1 << 20);
+
+        cache.set_capacity(1 << 20, 16 << 20);
+        for _ in 0..3 {
+            read_all(&cache);
+        }
+        assert!(cache.was_too_small());
+        assert!(read_all(&cache) < 10);
+        let statistics = cache.statistics();
+        assert!(statistics.capacity <= 6 << 20, "{statistics:?}");
+        for _ in 0..100 {
+            cache.give_back();
+        }
+        let statistics = cache.statistics();
+        assert_eq!(statistics.capacity, 1 << 20);
+        assert!(statistics.bytes <= 1 << 20);
     }
 }

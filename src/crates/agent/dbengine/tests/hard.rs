@@ -14,7 +14,7 @@ use std::time::Duration;
 use common::*;
 use nd_base::Seconds;
 use nd_dbengine::EngineConfig;
-use nd_storage::{Priority, Tier};
+use nd_storage::Tier;
 
 /// What metric `n` has at `time`. All values fit the number format, so they are exact.
 fn sample(n: u128, time: Seconds) -> f64 {
@@ -156,6 +156,41 @@ fn a_small_cache_serves_a_large_query() {
     });
     let cache = engine.statistics().cache;
     assert!(cache.evicted > 0 && cache.hits > 0, "{cache:?}");
+}
+
+#[test]
+fn a_query_over_all_metrics_does_not_read_the_extents_again_and_again() {
+    let temp = tempfile::tempdir().unwrap();
+    // the pages take four times the memory of the cache
+    let config = || EngineConfig {
+        page_cache_bytes: 4 << 20,
+        available_memory: || Some(4 << 30),
+        memory_protection_bytes: 1 << 30,
+        ..config(temp.path(), &[quota(0)])
+    };
+    let start = now() - 200_000;
+    let metrics = 2000;
+    {
+        let (_engine, tier) = open(config());
+        let mut collectors: Vec<_> = (0..metrics).map(|n| (n, collect(&tier, n, 1))).collect();
+        for time in start..start + 2000 {
+            for (n, collector) in &mut collectors {
+                collector.store(gauge(time, sample(*n, time)));
+            }
+        }
+    }
+    let (engine, tier) = open(config());
+    let on_disk = tier.statistics().disk_used;
+    // the maintenance has to look at the memory once
+    thread::sleep(Duration::from_millis(200));
+    for round in 0..2 {
+        // in an order that no extent has
+        for n in 0..metrics {
+            assert_eq!(check(&tier, n * 1009 % metrics, 0, i64::MAX, "all"), 2000);
+        }
+        let read = engine.statistics().tiers[0].bytes_read;
+        assert!(read < on_disk * 7 / 2, "round {round}: {read} of {on_disk}");
+    }
 }
 
 // ---- a daemon that dies
@@ -315,16 +350,17 @@ fn a_disk_that_takes_nothing_loses_the_samples_and_nothing_else() {
             collector.store(gauge(time, sample(5000, time)));
         }
         engine.flush();
+        // they stay in memory as long as there is room
+        assert_eq!(engine.statistics().tiers[0].pages_lost, 0);
+        assert_eq!(check(&tier, 1, 0, i64::MAX, "waiting"), 5000);
+        engine.shutdown();
         let statistics = engine.statistics();
         let tier_statistics = statistics.tiers[0];
         assert!(tier_statistics.pages_lost > 400, "{statistics:?}");
         assert_eq!(statistics.dirty_bytes, 0);
         // failed pairs do not pile up
         assert!(tier_statistics.files <= 1, "{statistics:?}");
-        // what is in memory is served
-        assert_eq!(check(&tier, 5000, 0, i64::MAX, "in memory"), 100);
-        let metric = tier.metric(&id(1)).unwrap();
-        assert_eq!(metric.query(0, i64::MAX, Priority::Normal).next(), None);
+        assert!(tier.metric(&id(1)).is_none());
         return;
     }
     let temp = tempfile::tempdir().unwrap();

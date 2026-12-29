@@ -3,12 +3,10 @@
 //!
 //! The C daemon never calls fsync on Linux, and neither does this.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
 
 use super::extent::{Extent, valid_extent_size};
 use super::journal_v1::Transaction;
@@ -21,8 +19,6 @@ const MAGIC_BYTES: usize = 32;
 const VERSION_BYTES: usize = 16;
 /// The datafile superblock says tier 1 in every tier, and every file name starts with it.
 const FILE_TIER: u8 = 1;
-const WRITE_ATTEMPTS: usize = 9;
-const RETRY_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileKind {
@@ -136,6 +132,43 @@ impl TierDir {
     }
 }
 
+/// Keeps other engines away from a tier directory. It is a `flock` on the directory itself, so there is no file that C would
+/// wonder about. C takes no lock and sees none.
+#[derive(Debug)]
+pub struct DirLock {
+    directory: File,
+    unsupported: Option<io::Error>,
+}
+
+impl DirLock {
+    /// `None` when another engine has it, of this process or of another.
+    pub fn take(dir: &TierDir) -> io::Result<Option<Self>> {
+        let directory = File::open(dir.path())?;
+        let unsupported = match directory.try_lock() {
+            Ok(()) => None,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            // some network filesystems have no locks
+            Err(TryLockError::Error(error)) => Some(error),
+        };
+        Ok(Some(Self {
+            directory,
+            unsupported,
+        }))
+    }
+
+    /// Why the filesystem does not lock the directory, if it does not.
+    pub fn unsupported(&self) -> Option<&io::Error> {
+        self.unsupported.as_ref()
+    }
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        // closing would do, but a process that is being started right now may have inherited the directory
+        let _ = self.directory.unlock();
+    }
+}
+
 /// A buffer at a block aligned address, as direct I/O requires.
 pub(crate) struct Aligned {
     storage: Vec<u8>,
@@ -168,6 +201,8 @@ impl Aligned {
 
 /// Reads whole blocks at `offset` and returns how many bytes the file had there.
 pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Result<usize> {
+    #[cfg(all(test, target_os = "linux"))]
+    faults::on_read(file, offset)?;
     let out = out.bytes_mut();
     let mut done = 0;
     while done < out.len() {
@@ -185,31 +220,11 @@ pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Re
     Ok(done)
 }
 
-/// Writes with C's retry policy: some errors cannot heal and are returned at once.
+/// Writes once. C tries for 2.4 seconds here; the writer of the engine keeps the pages in memory and tries again later.
 fn write_blocks(file: &File, offset: u64, bytes: &Aligned) -> io::Result<()> {
-    let mut attempt = 1;
-    loop {
-        let Err(error) = file.write_all_at(bytes.bytes(), offset) else {
-            return Ok(());
-        };
-        let permanent = matches!(
-            error.raw_os_error(),
-            Some(
-                libc::ENOSPC
-                    | libc::EDQUOT
-                    | libc::EFBIG
-                    | libc::EBADF
-                    | libc::EACCES
-                    | libc::EROFS
-                    | libc::EINVAL
-            )
-        );
-        if permanent || attempt == WRITE_ATTEMPTS {
-            return Err(error);
-        }
-        attempt += 1;
-        thread::sleep(RETRY_DELAY);
-    }
+    #[cfg(all(test, target_os = "linux"))]
+    faults::on_write(file)?;
+    file.write_all_at(bytes.bytes(), offset)
 }
 
 fn superblock(magic: &[u8], tier: Option<u8>) -> Aligned {
@@ -380,8 +395,10 @@ pub fn write_journal_v2(dir: &TierDir, fileno: u32, bytes: &[u8]) -> io::Result<
     })
 }
 
-/// Removes the journals v2 that were being written when a daemon died.
-pub(crate) fn remove_unfinished(dir: &TierDir) -> io::Result<()> {
+/// Removes the journals v2 that were being written when a daemon died, and returns those that could not be removed. They do
+/// no harm.
+pub(crate) fn remove_unfinished(dir: &TierDir) -> io::Result<Vec<(PathBuf, io::Error)>> {
+    let mut left = Vec::new();
     for entry in fs::read_dir(dir.path())? {
         let entry = entry?;
         let name = entry.file_name();
@@ -389,9 +406,80 @@ pub(crate) fn remove_unfinished(dir: &TierDir) -> io::Result<()> {
         if matches!(
             journal.and_then(FileKind::parse),
             Some((FileKind::JournalV2, _))
-        ) {
-            fs::remove_file(entry.path())?;
+        ) && let Err(error) = fs::remove_file(entry.path())
+        {
+            left.push((entry.path(), error));
         }
     }
-    Ok(())
+    Ok(left)
+}
+
+/// A disk that fails, for tests. It is looked up by the path of the file, so that nothing of it is in the real code.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod faults {
+    use std::collections::HashMap;
+    use std::os::fd::AsRawFd;
+    use std::sync::{Condvar, Mutex, PoisonError};
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Fault {
+        /// Writing fails with this error number.
+        Write(i32),
+        /// Writing does not return until the fault is gone.
+        HangWrite,
+        HangRead,
+        /// Reading behind the first block fails.
+        Read(i32),
+        /// The next write panics.
+        Panic,
+    }
+
+    static FAULTS: Mutex<Option<HashMap<PathBuf, Fault>>> = Mutex::new(None);
+    static CHANGED: Condvar = Condvar::new();
+
+    /// Sets or removes the fault of a tier directory.
+    pub fn set(dir: &Path, fault: Option<Fault>) {
+        let dir = fs::canonicalize(dir).unwrap();
+        let mut faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = faults.get_or_insert_default();
+        match fault {
+            Some(fault) => map.insert(dir, fault),
+            None => map.remove(&dir),
+        };
+        CHANGED.notify_all();
+    }
+
+    fn wait_while(file: &File, hangs: Fault) -> Option<Fault> {
+        let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let dir = path.parent()?;
+        let mut faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let fault = *faults.as_ref()?.get(dir)?;
+            if fault != hangs {
+                return Some(fault);
+            }
+            faults = CHANGED.wait(faults).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub fn on_write(file: &File) -> io::Result<()> {
+        match wait_while(file, Fault::HangWrite) {
+            Some(Fault::Write(code)) => Err(io::Error::from_raw_os_error(code)),
+            Some(Fault::Panic) => {
+                let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+                set(path.parent().unwrap(), None);
+                panic!("a panic for the test");
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn on_read(file: &File, offset: u64) -> io::Result<()> {
+        match wait_while(file, Fault::HangRead) {
+            Some(Fault::Read(code)) if offset > 0 => Err(io::Error::from_raw_os_error(code)),
+            _ => Ok(()),
+        }
+    }
 }

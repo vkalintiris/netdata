@@ -542,3 +542,76 @@ fn a_new_pair_skips_the_number_of_an_orphan_that_cannot_be_moved() {
     assert_eq!(state.last_fileno, 4);
     assert_eq!(files(&dir, 4), [true, true, false]);
 }
+
+/// Permissions, a full table of open files or a disk with errors may be better at the next start.
+#[test]
+fn a_pair_that_cannot_be_read_for_now_is_left_where_it_is() {
+    for kind in [DATA, V1] {
+        for newest in [false, true] {
+            let (_temp, dir) = tier(&[(4, "gorilla-tier0", false), (7, "raw-tier0", false)]);
+            let fileno = if newest { 7 } else { 4 };
+            let path = dir.file(kind, fileno);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+            // root is not stopped by permissions
+            if fs::File::open(&path).is_ok() {
+                return;
+            }
+            let (state, _) = run(&dir, 0);
+            let denied = ErrorKind::PermissionDenied;
+            let error = match kind {
+                DATA => PairError::DatafileUnreadable(denied),
+                _ => PairError::JournalUnreadable(denied),
+            };
+            assert!(state.events.contains(&Event::PairLeftOut(fileno, error)));
+            assert_eq!(aside(&dir), [] as [String; 0]);
+            assert!(files(&dir, fileno)[0] && files(&dir, fileno)[1]);
+            assert!(state.datafiles.iter().all(|file| file.fileno != fileno));
+            // new samples go behind it
+            if newest {
+                assert_eq!(state.datafiles.last().unwrap().fileno, 8);
+            }
+
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let (state, table) = run(&dir, 0);
+            assert!(state.datafiles.iter().any(|file| file.fileno == fileno));
+            assert!(table.0.contains_key(&plain()));
+        }
+    }
+}
+
+#[test]
+fn a_tier_whose_files_cannot_be_read_numbers_its_new_one_above_them() {
+    let (_temp, dir) = tier(&[(4, "gorilla-tier0", false)]);
+    let path = dir.file(DATA, 4);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        return;
+    }
+    let (state, _) = run(&dir, 0);
+    assert_eq!((state.datafiles.len(), state.last_fileno), (1, 5));
+    assert_eq!(files(&dir, 4), [true, true, false]);
+}
+
+#[test]
+fn an_index_that_cannot_be_read_for_now_is_neither_replaced_nor_moved() {
+    let (_temp, dir) = two();
+    let path = dir.file(V2, 1);
+    let index = fs::read(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        return;
+    }
+    // the journal v1 has the same
+    let (state, table) = run(&dir, 0);
+    assert!(table.0.contains_key(&plain()));
+    assert!(!state.datafiles[0].may_index());
+    assert_eq!(aside(&dir), [] as [String; 0]);
+    // without it the index may be the only one that is good
+    edit(&dir, V1, 1, |journal| journal.truncate(100));
+    let (state, _) = run(&dir, 0);
+    let left = Event::PairLeftOut(1, PairError::JournalInvalid);
+    assert!(state.events.contains(&left), "{:?}", state.events);
+    assert_eq!(aside(&dir), [] as [String; 0]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), index);
+}

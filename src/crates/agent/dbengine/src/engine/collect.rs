@@ -3,19 +3,30 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use nd_base::{Seconds, SnFlags};
-use nd_storage::{Collector, Sample};
-use tracing::warn;
+use nd_storage::{Collector, Priority, Sample};
+use tracing::{error, warn};
 
+use super::charge::Charge;
 use super::live::{Hot, MetricRef, State};
+use super::now_s;
 use super::tier::TierState;
 use crate::page::{self, Cursor, Page, PageType, TIER_PAGE_SIZE};
 
 const USEC_PER_SEC: u64 = 1_000_000;
 
+/// How long a collector waits for its last page to be read.
+const MAX_WAIT: Duration = Duration::from_millis(100);
+/// Clocks that differ by less are not worth to lose samples for.
+const MAX_AHEAD: Seconds = 60;
+
 pub struct PageCollector {
     metric: MetricRef,
+    /// False while another collector stores the samples of this metric. This one then does nothing.
+    is_first: bool,
     update_every: u32,
     /// Decides when the pages of a chart are full.
     seed: u64,
@@ -23,43 +34,169 @@ pub struct PageCollector {
     last: Seconds,
     /// The counter after the last sample, NAN when it is not known. `None` until the metric has a counter sample.
     counter: Option<f64>,
+    /// The counter that `counter` starts from, while the disk is slow to tell it. Until then the samples go to ordinary
+    /// pages, which say how much the counter grows but not where it stands.
+    base: Option<Receiver<Option<f64>>>,
 }
 
 impl PageCollector {
     pub fn new(metric: MetricRef, update_every: u32, seed: u64) -> Self {
-        let update_every = update_every.max(1);
-        let last = {
-            let mut state = metric.state();
-            state.update_every = update_every;
-            state.latest()
-        };
-        metric.tier.collected.fetch_add(1, Relaxed);
-        Self {
+        let mut collector = Self {
             metric,
-            update_every,
+            is_first: false,
+            update_every: update_every.max(1),
             seed,
-            last,
+            last: 0,
             counter: None,
+            base: None,
+        };
+        if !collector.take_over() {
+            let tier = &collector.metric.tier;
+            tier.counters.duplicate_collectors.fetch_add(1, Relaxed);
+            if tier.logs.duplicates.ready() {
+                error!(
+                    tier = tier.number,
+                    metric = %uuid::Uuid::from_bytes(collector.metric.entry.uuid),
+                    "DBENGINE: a metric is collected twice; the samples of the second collector are ignored until the \
+                     first one ends"
+                );
+            }
         }
+        collector
+    }
+
+    /// Becomes the collector of the metric if there is no other.
+    fn take_over(&mut self) -> bool {
+        let mut state = self.metric.state();
+        if state.collected {
+            return false;
+        }
+        state.collected = true;
+        state.update_every = self.update_every;
+        self.last = state.latest();
+        drop(state);
+        self.metric.tier.collected.fetch_add(1, Relaxed);
+        self.is_first = true;
+        true
     }
 
     fn close(&self) {
-        TierState::close_page(&self.metric, &mut self.metric.state());
-        self.metric.tier.wait_for_room();
+        if self.is_first {
+            TierState::close_page(&self.metric, &mut self.metric.state());
+            self.metric.tier.wait_for_room();
+        }
+    }
+
+    /// Whether the counter is known. If not, the samples of this counter are stored as ordinary ones.
+    fn has_counter(&mut self) -> bool {
+        if self.counter.is_none() {
+            self.counter = Some(0.0);
+            self.base = recover_counter(&self.metric);
+            if let Some(base) = &self.base {
+                // once one collector has waited in vain, the others do not
+                let slow = &self.metric.tier.slow_counters;
+                let wait = match slow.load(Relaxed) {
+                    true => Duration::ZERO,
+                    false => MAX_WAIT,
+                };
+                let base = base.recv_timeout(wait);
+                slow.store(base.is_err(), Relaxed);
+                if let Ok(base) = base {
+                    self.start_from(base);
+                }
+            }
+        } else if let Some(base) = &self.base {
+            match base.try_recv() {
+                Ok(base) => self.start_from(base),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.start_from(None),
+            }
+        }
+        self.base.is_none()
+    }
+
+    fn start_from(&mut self, base: Option<f64>) {
+        self.base = None;
+        if let (Some(counter), Some(base)) = (&mut self.counter, base) {
+            *counter += base;
+            return;
+        }
+        let tier = &self.metric.tier;
+        if tier.logs.counters.ready() {
+            warn!(
+                tier = tier.number,
+                metric = %uuid::Uuid::from_bytes(self.metric.entry.uuid),
+                "DBENGINE: the last page does not say where the counter stands; it goes on from zero"
+            );
+        }
+    }
+
+    /// After a clock that was ahead was set back, no sample would be newer than the last one. So this forgets the samples of
+    /// the future. False when the clock was not ahead.
+    fn rewind(&mut self, time: Seconds) -> bool {
+        let now = now_s();
+        let tier = &self.metric.tier;
+        let mut state = self.metric.state();
+        let last = self.last.max(state.latest());
+        if last <= now + MAX_AHEAD || time > now + 1 {
+            return false;
+        }
+        let (hot, closed) = state.rewind(now, time);
+        let mut lost = 0;
+        // what was collected before the clock jumped can be on the same page
+        for data in closed {
+            lost += u64::from(data.slots());
+            if let Some(hot) = Hot::until(&data, now, &tier.shared.hot_bytes) {
+                lost -= u64::from(hot.page.used());
+                TierState::close(&self.metric, &mut state, hot);
+            }
+        }
+        if let Some(hot) = hot {
+            let data = hot.data();
+            hot.charge.end(&tier.shared.hot_bytes);
+            lost += u64::from(data.slots());
+            if let Some(hot) = Hot::until(&data, now, &tier.shared.hot_bytes) {
+                lost -= u64::from(hot.page.used());
+                TierState::close(&self.metric, &mut state, hot);
+            }
+        }
+        state.tidy();
+        self.last = state.latest();
+        drop(state);
+        tier.counters.samples_lost.fetch_add(lost, Relaxed);
+        if tier.logs.clock.ready() {
+            warn!(
+                tier = tier.number,
+                "DBENGINE: the clock was set back by {} seconds; samples of the future are dropped",
+                last - time
+            );
+        }
+        true
     }
 }
 
 impl Collector for PageCollector {
     fn store(&mut self, sample: Sample) {
-        let tier = &self.metric.tier;
         let time = Seconds::try_from(sample.end_time / USEC_PER_SEC).unwrap_or(Seconds::MAX);
-        let is_counter = sample.flags.contains(SnFlags::COUNTER_SOURCE)
+        if !self.is_first && !self.take_over() {
+            return;
+        }
+        let mut is_counter = sample.flags.contains(SnFlags::COUNTER_SOURCE)
             && !sample.flags.contains(SnFlags::ORDINARY_SOURCE);
-        if is_counter && self.counter.is_none() {
-            // may read the disk, so not under the lock
-            self.counter = Some(recover_counter(&self.metric));
+        if is_counter && (self.counter.is_none() || self.base.is_some()) {
+            if sample.flags.contains(SnFlags::RESET) {
+                // whatever it was, it starts again
+                self.base = None;
+                self.counter.get_or_insert(0.0);
+            }
+            // may wait for the disk, so not under the lock
+            is_counter = self.has_counter();
+        }
+        if time <= self.last && !self.rewind(time) {
+            return;
         }
 
+        let tier = &self.metric.tier;
         let kind = tier.page_type.for_counter(is_counter);
         let update_every = Seconds::from(self.update_every);
         let mut state = self.metric.state();
@@ -93,9 +230,8 @@ impl Collector for PageCollector {
                 Some(counter) if is_counter => Page::new_counter(kind, slots, counter),
                 _ => Page::new(kind, slots),
             };
-            let bytes = page.memory_len() as u64;
-            tier.shared.hot_bytes.fetch_add(bytes, Relaxed);
             state.live_mut().hot = Some(Hot {
+                charge: Charge::new(&tier.shared.hot_bytes, page.memory_len()),
                 page: Arc::new(page),
                 start: time,
                 last: time - update_every,
@@ -134,7 +270,9 @@ impl Collector for PageCollector {
         if update_every != self.update_every {
             self.close();
             self.update_every = update_every;
-            self.metric.state().update_every = update_every;
+            if self.is_first {
+                self.metric.state().update_every = update_every;
+            }
         }
     }
 
@@ -146,8 +284,11 @@ impl Collector for PageCollector {
 
 impl Drop for PageCollector {
     fn drop(&mut self) {
-        self.close();
-        self.metric.tier.collected.fetch_sub(1, Relaxed);
+        if self.is_first {
+            self.close();
+            self.metric.state().collected = false;
+            self.metric.tier.collected.fetch_sub(1, Relaxed);
+        }
     }
 }
 
@@ -169,31 +310,19 @@ impl Writer<'_> {
         let Some(hot) = &mut state.live_mut().hot else {
             return;
         };
-        let shared = Arc::strong_count(&hot.page) > 1;
+        // a page that is copied because a reader shares it has another capacity, so its size is always looked at
         let page = Arc::make_mut(&mut hot.page);
         let slot = u32::from(page.used());
-        // a page that was copied for a reader has another capacity
-        let before = if shared { page.memory_len() } else { 0 };
-        let Ok(grown) = page.append(slot, sample) else {
+        if page.append(slot, sample).is_err() {
             // the slot is the next one, and a full page is closed at once
             debug_assert!(false, "a page refused its next sample");
             return;
-        };
-        let grown = if shared {
-            page.memory_len().saturating_sub(before)
-        } else {
-            grown
-        };
-        if grown > 0 {
-            metric
-                .tier
-                .shared
-                .hot_bytes
-                .fetch_add(grown as u64, Relaxed);
         }
+        let bytes = page.memory_len();
+        hot.charge.set(&metric.tier.shared.hot_bytes, bytes);
         hot.last += self.update_every;
-        let (kind, start) = (page.kind(), hot.start);
-        let (full, has_value) = (page.used() >= page.slots(), !page.is_empty());
+        let kind = page.kind();
+        let full = page.used() >= page.slots();
         if let Some(counter) = self.counter {
             let mut point = kind.retained(&sample);
             if !kind.is_counter() {
@@ -202,9 +331,6 @@ impl Writer<'_> {
             if !point.advance_counter(counter, self.update_every, true) {
                 *counter = f64::NAN;
             }
-        }
-        if has_value {
-            state.lower_first(start);
         }
         if full {
             self.close(metric, state);
@@ -237,34 +363,48 @@ fn slots_of_new_page(
     slots.max(max / 3).max(3) as u16
 }
 
-/// The counter after the last stored sample of a metric, from its last page. Zero when that page cannot say it.
-fn recover_counter(metric: &MetricRef) -> f64 {
-    let tier = &metric.tier;
-    let last = metric.state().latest();
+/// Finds the counter after the last stored sample of a metric. `None` when there is no sample, so that it starts from zero.
+/// Another thread reads, because a disk that hangs must not stop collection.
+fn recover_counter(metric: &MetricRef) -> Option<Receiver<Option<f64>>> {
+    let (last, is_in_memory) = {
+        let state = metric.state();
+        let live = state.live();
+        let last = state.latest();
+        (
+            last,
+            live.is_some_and(|live| live.closed.last().is_some_and(|page| page.end == last)),
+        )
+    };
     if last == 0 {
-        return 0.0;
+        return None;
     }
-    let (pages, _) = tier.pages(&metric.entry, last, last);
-    let counter = pages.last().and_then(|page| {
-        let data = tier.load(&metric.entry, page).ok()?;
-        data.page.counter_anchor()?;
-        let mut cursor = Cursor::new(&data.page, 0, data.update_every);
-        for _ in 0..data.slots() {
-            let point = cursor.next(&data.page)?;
-            if point.flags.contains(SnFlags::COUNTER_INVALID) {
-                return None;
-            }
-        }
-        cursor.counter()
+    let (sender, receiver) = mpsc::sync_channel(1);
+    if is_in_memory {
+        let _ = sender.send(counter_at(metric, last));
+        return Some(receiver);
+    }
+    let metric = metric.clone();
+    let pool = &Arc::clone(&metric.tier.shared).pool;
+    pool.submit(Priority::Internal, move || {
+        let _ = sender.send(counter_at(&metric, last));
     });
-    counter.unwrap_or_else(|| {
-        warn!(
-            tier = tier.number,
-            metric = %uuid::Uuid::from_bytes(metric.entry.uuid),
-            "DBENGINE: the last page does not say where the counter stands; it goes on from zero"
-        );
-        0.0
-    })
+    Some(receiver)
+}
+
+/// The counter after the sample at `last`, if its page can say it.
+fn counter_at(metric: &MetricRef, last: Seconds) -> Option<f64> {
+    let tier = &metric.tier;
+    let (pages, _) = tier.pages(&metric.entry, last, last);
+    let data = tier.load(&metric.entry, pages.last()?).ok()?;
+    data.page.counter_anchor()?;
+    let mut cursor = Cursor::new(&data.page, 0, data.update_every);
+    for _ in 0..data.slots() {
+        let point = cursor.next(&data.page)?;
+        if point.flags.contains(SnFlags::COUNTER_INVALID) {
+            return None;
+        }
+    }
+    cursor.counter()
 }
 
 #[cfg(test)]

@@ -3186,6 +3186,21 @@ name = "nd-pulse"
 version = "0.1.3"
 dependencies = [
  "nd-base",
+ "nd-collect",
+ "nd-dbengine",
+ "nd-exporting",
+ "nd-memdb",
+ "nd-ml",
+ "nd-model",
+ "nd-mqtt",
+ "nd-registry",
+ "nd-sqlite",
+ "nd-storage",
+ "nd-stream-proto",
+ "nd-system-info",
+ "nix",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

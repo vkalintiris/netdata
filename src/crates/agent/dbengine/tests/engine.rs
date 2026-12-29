@@ -328,7 +328,12 @@ fn rotation_keeps_the_quota_and_the_retention() {
     let statistics = tier.statistics();
     assert!(statistics.disk_used <= max, "{}", statistics.disk_used);
     assert!(statistics.disk_used > max / 2);
-    assert!(rotated.load(Ordering::Relaxed) > 3);
+    // it is told by another thread
+    let start_of_wait = std::time::Instant::now();
+    while rotated.load(Ordering::Relaxed) <= 3 {
+        assert!(start_of_wait.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(tier.metric(&id(1000)).is_none());
     assert_eq!(statistics.metrics, 109);
 
@@ -392,6 +397,20 @@ fn rotation_by_time() {
         engine.statistics().tiers[0].files
     };
     assert!(files > 5);
+    // zero is no limit
+    for max_retention in [Some(0), Some(-1), None] {
+        let no_limit = TierConfig {
+            max_disk_bytes: 0,
+            max_retention,
+        };
+        let (engine, tier) = open(config(temp.path(), &[no_limit]));
+        engine.check_files();
+        engine.flush();
+        let statistics = engine.statistics().tiers[0];
+        assert_eq!((statistics.files, statistics.files_deleted), (files, 0));
+        assert_eq!(tier.statistics().max_retention, None);
+        assert_eq!(tier.retention(&id(1000)).unwrap().first, old);
+    }
     let (engine, tier) = open(config(temp.path(), &[limited]));
     engine.shutdown();
     // only the file that also has newer samples is left of the old ones

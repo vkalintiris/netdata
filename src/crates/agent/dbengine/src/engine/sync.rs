@@ -5,7 +5,8 @@
 use std::sync::{
     Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
-use std::time::Duration;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -34,4 +35,23 @@ pub fn wait_for<'a, T>(
         .wait_timeout(guard, time)
         .unwrap_or_else(PoisonError::into_inner)
         .0
+}
+
+/// Waits for a thread to end. False when it has not ended at the deadline; it is then left alone.
+pub fn join_until(thread: JoinHandle<()>, deadline: Option<Instant>) -> bool {
+    if thread.thread().id() == thread::current().id() {
+        return false;
+    }
+    if let Some(deadline) = deadline {
+        while !thread.is_finished() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+    // a panic was logged by its thread
+    let _ = thread.join();
+    true
 }

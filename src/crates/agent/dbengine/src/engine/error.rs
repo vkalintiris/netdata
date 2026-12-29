@@ -58,6 +58,11 @@ impl ReadError {
         }
     }
 
+    /// Whether the system may be able to read it later. A file that is too short or gone will not come back.
+    pub(crate) fn may_pass(&self) -> bool {
+        self.cause == ReadCause::Io && self.os_error.is_some_and(|error| error != libc::ENOENT)
+    }
+
     pub(crate) fn at(self, file: u32, offset: Option<u64>) -> Self {
         Self {
             file: Some(file),

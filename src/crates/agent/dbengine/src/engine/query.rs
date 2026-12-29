@@ -18,23 +18,37 @@ use crate::page;
 const AHEAD: usize = 8;
 
 /// The pages that serve a range. Where pages overlap, the finest wins, then the one that starts first; the others go on
-/// where it ends. With `every_second` a page may start before the next sample of the page before it is due.
-pub fn select(
-    pages: Vec<PageRef>,
-    first: Seconds,
-    last: Seconds,
-    every_second: bool,
-) -> Vec<PageRef> {
+/// where it ends. The choice at a time is that of C, but here a page is also left when a finer one starts inside of it,
+/// so that the points of a time do not depend on where the query starts.
+fn parts(pages: Vec<PageRef>, first: Seconds, last: Seconds) -> Vec<Part> {
+    choose(pages, first, last, false)
+}
+
+/// The same for a reader of whole pages, as in C: a page is read to its end. A page may start before the next sample of
+/// the page before it is due.
+pub fn select(pages: Vec<PageRef>, first: Seconds, last: Seconds) -> Vec<PageRef> {
+    let parts = choose(pages, first, last, true);
+    parts.into_iter().map(|part| part.page).collect()
+}
+
+/// A page, and the last second that it is read for if another one goes on inside of it.
+struct Part {
+    page: PageRef,
+    until: Seconds,
+}
+
+fn choose(pages: Vec<PageRef>, first: Seconds, last: Seconds, whole: bool) -> Vec<Part> {
     let mut later: VecDeque<_> = pages.into();
     let mut covering: Vec<PageRef> = Vec::new();
     let mut selected = Vec::with_capacity(later.len());
     let mut now = first;
+    // the one whose frequency is not known is the coarsest
+    let fineness = |page: &PageRef| page.update_every.wrapping_sub(1);
     while now <= last {
         let started = later.iter().take_while(|page| page.start <= now).count();
         covering.extend(later.drain(..started));
         covering.retain(|page| page.end >= now);
-        let fineness = |page: &PageRef| (page.update_every.wrapping_sub(1), page.start);
-        let best = (0..covering.len()).min_by_key(|&i| fineness(&covering[i]));
+        let best = (0..covering.len()).min_by_key(|&i| (fineness(&covering[i]), covering[i].start));
         let page = match best {
             Some(best) => covering.swap_remove(best),
             None => match later.pop_front() {
@@ -42,13 +56,27 @@ pub fn select(
                 _ => break,
             },
         };
-        let step = if every_second {
-            1
-        } else {
-            page.update_every.max(1)
-        };
-        now = page.end + Seconds::from(step);
-        selected.push(page);
+        let step = Seconds::from(page.update_every.max(1));
+        let finer = later
+            .iter()
+            .take_while(|other| !whole && other.start <= page.end)
+            .find(|other| fineness(other) < fineness(&page));
+        // to the end of the sample in which the finer page starts, so that there is no hole between them
+        let until = finer.map(|finer| {
+            let missing = finer.start - Seconds::from(finer.update_every) - page.start;
+            page.start + (missing + step - 1).div_euclid(step).max(0) * step
+        });
+        if let Some(until) = until.filter(|&until| until >= now && until < page.end) {
+            covering.push(page.clone());
+            now = until + 1;
+            selected.push(Part { page, until });
+            continue;
+        }
+        now = page.end + if whole { 1 } else { step };
+        selected.push(Part {
+            page,
+            until: Seconds::MAX,
+        });
     }
     selected
 }
@@ -61,7 +89,7 @@ enum Loaded {
 }
 
 struct Plan {
-    pages: Vec<(PageRef, Mutex<Loaded>)>,
+    pages: Vec<(Part, Mutex<Loaded>)>,
     /// The query can stop here without leaving a page half read.
     optimal_end: Seconds,
 }
@@ -88,9 +116,9 @@ impl Query {
             if let Some(error) = error {
                 warn_read(&error);
             }
-            let pages = select(pages, self.after, self.before, false);
+            let pages = parts(pages, self.after, self.before);
             Plan {
-                optimal_end: pages.last().map_or(0, |page| page.end),
+                optimal_end: pages.last().map_or(0, |part| part.page.end.min(part.until)),
                 pages: pages
                     .into_iter()
                     .map(|page| (page, Mutex::new(Loaded::Waiting)))
@@ -108,9 +136,9 @@ impl Query {
     }
 
     fn take(&self, index: usize) -> Option<PageData> {
-        let (page, place) = self.plan().pages.get(index)?;
+        let (part, place) = self.plan().pages.get(index)?;
         let mut place = lock(place);
-        self.load(page, &mut place);
+        self.load(&part.page, &mut place);
         match std::mem::replace(&mut *place, Loaded::Taken) {
             Loaded::Ready(data) => data,
             _ => None,
@@ -128,9 +156,9 @@ impl Query {
             let mut index = query.taken.load(Ordering::Relaxed);
             while index < query.taken.load(Ordering::Relaxed) + AHEAD
                 && !query.dropped.load(Ordering::Relaxed)
-                && let Some((page, place)) = plan.pages.get(index)
+                && let Some((part, place)) = plan.pages.get(index)
             {
-                query.load(page, &mut lock(place));
+                query.load(&part.page, &mut lock(place));
                 index += 1;
             }
             query.reading.store(false, Ordering::Release);
@@ -146,7 +174,13 @@ pub struct QueryCursor {
     now: Seconds,
     end: Seconds,
     next_page: usize,
-    page: Option<(PageData, page::Cursor)>,
+    page: Option<OpenPage>,
+}
+
+struct OpenPage {
+    data: PageData,
+    cursor: page::Cursor,
+    until: Seconds,
 }
 
 impl QueryCursor {
@@ -192,13 +226,17 @@ impl QueryCursor {
             if self.next_page >= plan.pages.len() {
                 return false;
             }
+            let until = plan
+                .pages
+                .get(self.next_page)
+                .map_or(0, |(part, _)| part.until);
             let data = self.query.take(self.next_page);
             self.next_page += 1;
             self.query.taken.store(self.next_page, Ordering::Relaxed);
             let on_disk = plan
                 .pages
                 .get(self.next_page)
-                .is_some_and(|(page, _)| matches!(page.place, Place::Disk { .. }));
+                .is_some_and(|(part, _)| matches!(part.page.place, Place::Disk { .. }));
             if self.reads_ahead && on_disk {
                 self.query.read_ahead();
             }
@@ -217,7 +255,11 @@ impl QueryCursor {
             let position = u32::try_from(position).unwrap_or(u32::MAX);
             if position < data.slots() {
                 let cursor = page::Cursor::new(&data.page, position, data.update_every);
-                self.page = Some((data, cursor));
+                self.page = Some(OpenPage {
+                    data,
+                    cursor,
+                    until,
+                });
                 return true;
             }
         }
@@ -226,7 +268,12 @@ impl QueryCursor {
 
     /// Fills `out` from the open page.
     fn read_page(&mut self, out: &mut [StoragePoint]) -> usize {
-        let Some((data, cursor)) = &mut self.page else {
+        let Some(OpenPage {
+            data,
+            cursor,
+            until,
+        }) = &mut self.page
+        else {
             return 0;
         };
         // a page with one sample may not know its frequency
@@ -235,7 +282,7 @@ impl QueryCursor {
         for place in out {
             let position = cursor.position();
             let time = data.start + Seconds::from(position) * step;
-            if position >= data.slots() || time > self.end {
+            if position >= data.slots() || time > self.end.min(*until) {
                 break;
             }
             let Some(point) = cursor.next(&data.page) else {
@@ -250,7 +297,7 @@ impl QueryCursor {
                     point
                 }
             };
-            self.now = time + step;
+            self.now = (time + step).min(until.saturating_add(1));
             count += 1;
         }
         count
@@ -318,8 +365,8 @@ mod tests {
     }
 
     fn selected(list: &[(Seconds, Seconds, u32)], first: Seconds, last: Seconds) -> Vec<Seconds> {
-        let pages = select(pages(list), first, last, false);
-        pages.iter().map(|page| page.start).collect()
+        let parts = parts(pages(list), first, last);
+        parts.iter().map(|part| part.page.start).collect()
     }
 
     #[test]
@@ -335,6 +382,13 @@ mod tests {
     fn the_finest_page_wins_and_the_others_go_on_after_it() {
         // a coarse page around a fine one
         assert_eq!(selected(&[(10, 100, 10), (50, 60, 1)], 55, 100), [50, 10]);
+        // also from before the fine one
+        let parts = parts(pages(&[(10, 100, 10), (50, 60, 1)]), 10, 100);
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|p| (p.page.start, p.until.min(100)))
+            .collect();
+        assert_eq!(parts, [(10, 50), (50, 100), (10, 100)]);
         // the frequency of a single sample may not be known
         assert_eq!(selected(&[(10, 10, 0), (10, 20, 1)], 10, 20), [10]);
         // of the same frequency, the first

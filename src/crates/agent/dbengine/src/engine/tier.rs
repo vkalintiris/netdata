@@ -2,7 +2,6 @@
 //! One tier: what its collectors, its writer and its readers share.
 
 use std::any::Any;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
@@ -16,34 +15,16 @@ use super::cache::{SharedExtent, Value};
 use super::collect::PageCollector;
 use super::error::{ReadCause, ReadError};
 use super::file::{DataFile, PageRef, Place};
-use super::live::{Entry, MetricRef, PageData, Registry, State};
+use super::guard::RateLimit;
+use super::live::{Entry, MetricRef, PageData, Registry};
 use super::query::QueryCursor;
-use super::sync::{lock, read, wait, wait_for, write};
+use super::queue::Queue;
+use super::sync::{read, write};
 use super::{Shared, TierConfig, now_s};
 use crate::Uuid;
 use crate::format::TierDir;
 use crate::format::extent::DecodedExtent;
 use crate::page::PageType;
-
-/// A closed page that the metric still holds.
-pub struct Dirty {
-    pub metric: MetricRef,
-    pub start: Seconds,
-    pub bytes: u64,
-}
-
-#[derive(Default)]
-pub struct Queue {
-    pub pages: VecDeque<Dirty>,
-    /// The writer is at work: it has taken pages that are not on disk yet, or changes the files.
-    pub busy: bool,
-    /// Someone waits until everything is written, so extents need not be full.
-    pub flushing: u32,
-    /// Look at rotation, and at files that could not be indexed.
-    pub check: bool,
-    /// Write everything and end.
-    pub stop: bool,
-}
 
 /// Counters since the start.
 #[derive(Debug, Default)]
@@ -54,10 +35,40 @@ pub struct Counters {
     pub bytes_before_compression: AtomicU64,
     pub bytes_after_compression: AtomicU64,
     pub write_errors: AtomicU64,
-    /// Pages that could not be written anywhere.
+    /// Pages that could not be written anywhere, and their samples.
     pub pages_lost: AtomicU64,
+    pub samples_lost: AtomicU64,
+    /// Panics in the writer.
+    pub writer_panics: AtomicU64,
+    /// Collectors for a metric that had one.
+    pub duplicate_collectors: AtomicU64,
     pub files_created: AtomicU64,
     pub files_deleted: AtomicU64,
+}
+
+/// What may go wrong again and again.
+#[derive(Debug)]
+pub struct Logs {
+    pub writes: RateLimit,
+    pub losses: RateLimit,
+    pub duplicates: RateLimit,
+    pub clock: RateLimit,
+    pub counters: RateLimit,
+    pub index: RateLimit,
+}
+
+impl Default for Logs {
+    fn default() -> Self {
+        let limit = || RateLimit::new(Duration::from_secs(60));
+        Self {
+            writes: limit(),
+            losses: limit(),
+            duplicates: limit(),
+            clock: limit(),
+            counters: limit(),
+            index: limit(),
+        }
+    }
 }
 
 pub struct TierState {
@@ -81,6 +92,9 @@ pub struct TierState {
     pub collected: AtomicU64,
     pub opened_at: Seconds,
     pub counters: Counters,
+    /// The disk was slow to tell where a counter stands.
+    pub slow_counters: AtomicBool,
+    pub logs: Logs,
 }
 
 impl TierState {
@@ -105,16 +119,15 @@ impl TierState {
             registry,
             files: RwLock::new(Arc::new(files)),
             // the writer starts with a look at the files
-            queue: Mutex::new(Queue {
-                check: true,
-                ..Queue::default()
-            }),
+            queue: Mutex::new(Queue::with_check()),
             work: Condvar::new(),
             written: Condvar::new(),
             closing: AtomicBool::new(false),
             collected: AtomicU64::new(0),
             opened_at: now_s(),
             counters: Counters::default(),
+            slow_counters: AtomicBool::new(false),
+            logs: Logs::default(),
         }
     }
 
@@ -129,71 +142,9 @@ impl TierState {
         *write(&self.files) = Arc::new(files);
     }
 
-    /// Closes the page being collected and gives it to the writer. A page with only gaps is dropped.
-    pub fn close_page(metric: &MetricRef, state: &mut State) {
-        let tier = &metric.tier;
-        let Some(hot) = state.live_mut().hot.take() else {
-            state.tidy();
-            return;
-        };
-        let bytes = hot.page.memory_len() as u64;
-        tier.shared.hot_bytes.fetch_sub(bytes, Relaxed);
-        let mut queue = lock(&tier.queue);
-        // The writer stops after the last page is closed, unless it has panicked.
-        if hot.page.is_empty() || queue.stop {
-            state.tidy();
-            return;
-        }
-        // counter pages with only gaps are kept, and have retention too
-        state.lower_first(hot.start);
-        state.raise_last(hot.last);
-        let start = hot.start;
-        state.live_mut().closed.push(hot.data());
-        tier.shared.dirty_bytes.fetch_add(bytes, Relaxed);
-        queue.pages.push_back(Dirty {
-            metric: metric.clone(),
-            start,
-            bytes,
-        });
-        let ready = queue.pages.len() >= tier.shared.config.pages_per_extent || queue.flushing > 0;
-        drop(queue);
-        if ready {
-            tier.work.notify_one();
-        }
-    }
-
-    /// Makes collection wait for a disk that cannot keep up, instead of filling the memory.
-    pub fn wait_for_room(&self) {
-        let too_much = || {
-            let dirty = self.shared.dirty_bytes.load(Relaxed);
-            let hot = self.shared.hot_bytes.load(Relaxed);
-            dirty > hot.max(self.shared.config.page_cache_bytes)
-        };
-        if !too_much() {
-            return;
-        }
-        let mut queue = lock(&self.queue);
-        while too_much() && queue.pages.len() >= self.shared.config.pages_per_extent && !queue.stop
-        {
-            // the pages in excess may be those of another tier
-            queue = wait_for(&self.written, queue, Duration::from_millis(100));
-        }
-    }
-
-    /// Waits until all closed pages are written, and the files are indexed and rotated.
-    pub fn flush(&self) {
-        let mut queue = lock(&self.queue);
-        queue.flushing += 1;
-        self.work.notify_one();
-        while (queue.busy || queue.check || !queue.pages.is_empty()) && !queue.stop {
-            queue = wait(&self.written, queue);
-        }
-        queue.flushing -= 1;
-    }
-
-    pub fn ask_for_check(&self) {
-        lock(&self.queue).check = true;
-        self.work.notify_one();
+    /// Memory of the pages of this tier that wait for the writer.
+    pub fn dirty_bytes(&self) -> &AtomicU64 {
+        &self.shared.dirty_bytes[self.number]
     }
 
     /// The pages of a metric that overlap `first..=last`: one for each start time, in order. An index that cannot be
@@ -329,11 +280,9 @@ impl Tier for DbTier {
         let Some(metric) = MetricRef::find(&self.0, id.as_bytes()) else {
             return;
         };
-        // the pages in the queue of the writer are not found any more, and so are not written
-        let (hot, _closed) = metric.state().delete();
+        let hot = metric.state().delete();
         if let Some(hot) = hot {
-            let bytes = hot.page.memory_len() as u64;
-            self.0.shared.hot_bytes.fetch_sub(bytes, Relaxed);
+            hot.charge.end(&self.0.shared.hot_bytes);
         }
     }
 

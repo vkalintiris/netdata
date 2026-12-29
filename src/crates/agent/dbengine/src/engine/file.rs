@@ -117,8 +117,10 @@ pub struct DataFile {
     pub data_bytes: AtomicU64,
     /// The bytes of its journal v1.
     pub journal_bytes: AtomicU64,
-    /// Bytes of a journal v2 that cannot be used and could not be set aside. The file is then never indexed.
+    /// Bytes of a journal v2 that cannot be used and could not be set aside.
     pub rejected_index_bytes: u64,
+    /// False when an index is in the way, or when the pages that are known are not all.
+    pub may_index: bool,
     /// Rotation has removed it.
     retired: AtomicBool,
 }
@@ -129,6 +131,7 @@ pub struct FileParts {
     pub data_bytes: u64,
     pub journal_bytes: u64,
     pub rejected_index_bytes: u64,
+    pub may_index: bool,
     /// Size, first and last time of the journal v2.
     pub sealed: Option<(u64, Seconds, Seconds)>,
     pub open_pages: Vec<IndexPage>,
@@ -159,6 +162,7 @@ impl DataFile {
             data_bytes: AtomicU64::new(parts.data_bytes),
             journal_bytes: AtomicU64::new(parts.journal_bytes),
             rejected_index_bytes: parts.rejected_index_bytes,
+            may_index: parts.may_index,
             retired: AtomicBool::new(false),
         };
         file.add(&parts.open_pages, parts.samples);

@@ -222,6 +222,14 @@ impl Series {
         Ok(Some(Self(Arc::new(series))))
     }
 
+    /// The samples of a host that has nothing on disk. It needs no engine. `None`: there is no data in this range.
+    pub fn from_memory(
+        samples: MemorySamples,
+        request: &SeriesRequest,
+    ) -> Result<Option<Self>, ReadError> {
+        Self::open(vec![None], request, Some(samples), &|| false)
+    }
+
     /// The parts of the range that have data, in time order.
     pub fn spans(&self) -> &[Span] {
         &self.0.spans
@@ -275,7 +283,7 @@ impl Inner {
                 pages
             }
         };
-        Ok(select(pages, first, last, true))
+        Ok(select(pages, first, last))
     }
 
     /// Whether all pages from the start of a span up to `last` have its cadence, and one has a sample at `endpoint`.

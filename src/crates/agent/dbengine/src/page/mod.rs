@@ -428,6 +428,40 @@ impl Page {
         Ok(grown)
     }
 
+    /// A copy with the first `slots` samples, without the gaps at its end. `None` when nothing is left.
+    pub fn truncated(&self, slots: u16) -> Option<Self> {
+        let mut cursor = Cursor::new(self, 0, 1);
+        let points = std::iter::from_fn(|| cursor.next(self)).take(slots.into());
+        let used = (1..)
+            .zip(points)
+            .filter(|(_, point)| !point.sum.is_nan())
+            .last()?
+            .0;
+        let data = match &self.data {
+            Data::Array(bytes) => {
+                let length = usize::from(used) * self.kind.point_size();
+                Data::Array(bytes.get(..length)?.to_vec())
+            }
+            Data::Gorilla(gorilla) => {
+                let mut reader = gorilla::Reader::new(gorilla);
+                let mut shorter = Gorilla::new();
+                for _ in 0..used {
+                    shorter.push(reader.read(gorilla)?);
+                }
+                Data::Gorilla(shorter)
+            }
+        };
+        Some(Self {
+            kind: self.kind,
+            used,
+            slots: self.slots,
+            all_empty: false,
+            loaded: self.loaded,
+            anchor: self.anchor,
+            data,
+        })
+    }
+
     /// The point of slot `at` of an array page.
     fn array_point(&self, bytes: &[u8], at: usize) -> Option<StoragePoint> {
         Some(match self.kind {

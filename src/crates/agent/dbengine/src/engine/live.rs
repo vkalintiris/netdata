@@ -10,6 +10,7 @@ use hashbrown::hash_table::Entry as TableEntry;
 use nd_base::Seconds;
 use nd_storage::Retention;
 
+use super::charge::Charge;
 use super::sync::lock;
 use super::tier::TierState;
 use crate::Uuid;
@@ -61,9 +62,28 @@ pub struct Hot {
     pub start: Seconds,
     pub last: Seconds,
     pub update_every: u32,
+    /// Its bytes among those of all pages being collected.
+    pub charge: Charge,
 }
 
 impl Hot {
+    /// A copy of a page with only the samples up to `now`, if there are any.
+    pub fn until(data: &PageData, now: Seconds, hot_bytes: &AtomicU64) -> Option<Self> {
+        if data.start > now {
+            return None;
+        }
+        let step = Seconds::from(data.update_every.max(1));
+        let slots = u16::try_from((now - data.start) / step + 1).ok()?;
+        let page = data.page.truncated(slots)?;
+        Some(Self {
+            charge: Charge::new(hot_bytes, page.memory_len()),
+            start: data.start,
+            last: data.start + Seconds::from(page.used() - 1) * step,
+            update_every: data.update_every,
+            page: Arc::new(page),
+        })
+    }
+
     pub fn data(&self) -> PageData {
         PageData {
             start: self.start,
@@ -85,10 +105,13 @@ pub struct Live {
 /// Times are kept in 32 bits, because there can be millions of metrics.
 #[derive(Debug, Default)]
 pub struct State {
+    /// The first and last sample on disk, zero when there is none. Those in memory are looked up, so that a page that is
+    /// lost leaves no trace here.
     first: u32,
-    /// The last sample of the closed pages.
     last: u32,
     pub update_every: u32,
+    /// A collector stores samples. There can be only one.
+    pub collected: bool,
     live: Option<Box<Live>>,
 }
 
@@ -97,14 +120,31 @@ fn second(time: Seconds) -> u32 {
 }
 
 impl State {
+    /// The first sample, zero when there is none.
     pub fn first(&self) -> Seconds {
+        let in_memory = self.live.as_deref().and_then(|live| {
+            let closed = live.closed.first().map(|page| page.start);
+            let hot = live.hot.as_ref().filter(|hot| !hot.page.is_empty());
+            closed.or(hot.map(|hot| hot.start))
+        });
+        match (Seconds::from(self.first), in_memory) {
+            (0, first) => first.unwrap_or(0),
+            (disk, first) => first.map_or(disk, |first| first.min(disk)),
+        }
+    }
+
+    /// The first sample on disk, zero when there is none.
+    pub fn first_on_disk(&self) -> Seconds {
         self.first.into()
     }
 
     /// The last sample, also when it is only in the page being collected.
     pub fn latest(&self) -> Seconds {
-        let hot = self.live.as_ref().and_then(|live| live.hot.as_ref());
-        hot.map_or(0, |hot| hot.last).max(self.last.into())
+        let in_memory = self.live.as_deref().map_or(0, |live| {
+            let closed = live.closed.last().map_or(0, |page| page.end);
+            live.hot.as_ref().map_or(0, |hot| hot.last).max(closed)
+        });
+        in_memory.max(self.last.into())
     }
 
     pub fn retention(&self) -> Option<Retention> {
@@ -130,14 +170,58 @@ impl State {
         }
     }
 
-    pub fn lower_first(&mut self, time: Seconds) {
+    /// Takes out a closed page.
+    pub fn remove_closed(&mut self, page: &Arc<Page>) -> Option<PageData> {
+        let closed = &mut self.live.as_deref_mut()?.closed;
+        let at = closed
+            .iter()
+            .position(|data| Arc::ptr_eq(&data.page, page))?;
+        Some(closed.remove(at))
+    }
+
+    /// A closed page, unless it was deleted.
+    pub fn closed(&self, page: &Arc<Page>) -> Option<&PageData> {
+        let closed = &self.live.as_deref()?.closed;
+        closed.iter().find(|data| Arc::ptr_eq(&data.page, page))
+    }
+
+    /// A closed page is on disk now.
+    pub fn stored(&mut self, page: &Arc<Page>) {
+        if let Some(data) = self.remove_closed(page) {
+            self.lower_first(data.start);
+            self.raise_last(data.end);
+        }
+        self.tidy();
+    }
+
+    /// Forgets everything after `now`, for a clock that was ahead. The next sample is at `next`. Returns the pages that end
+    /// after `now`, taken out of the metric: the one being collected, and closed ones.
+    pub fn rewind(&mut self, now: Seconds, next: Seconds) -> (Option<Hot>, Vec<PageData>) {
+        let live = self.live.as_deref_mut();
+        let pages = live.map_or_else(Default::default, |live| {
+            let hot = live.hot.take_if(|hot| hot.last > now);
+            (
+                hot,
+                live.closed.extract_if(.., |page| page.end > now).collect(),
+            )
+        });
+        if Seconds::from(self.last) > now {
+            self.last = second(now.min(next - 1));
+            if self.first > self.last {
+                (self.first, self.last) = (0, 0);
+            }
+        }
+        pages
+    }
+
+    fn lower_first(&mut self, time: Seconds) {
         let time = second(time);
         if time != 0 && (self.first == 0 || time < self.first) {
             self.first = time;
         }
     }
 
-    pub fn raise_last(&mut self, time: Seconds) {
+    fn raise_last(&mut self, time: Seconds) {
         self.last = self.last.max(second(time));
     }
 
@@ -153,30 +237,17 @@ impl State {
 
     /// Nothing is on disk any more before `first`, or at all. What is in memory stays.
     pub fn set_oldest_on_disk(&mut self, first: Option<Seconds>) {
-        if let Some(first) = first {
-            self.first = self.first.max(second(first));
-            return;
-        }
-        let live = self.live.as_deref();
-        let closed = live.and_then(|live| live.closed.first());
-        let hot = live
-            .and_then(|live| live.hot.as_ref())
-            .filter(|hot| !hot.page.is_empty());
-        self.first = closed
-            .map(|page| page.start)
-            .or(hot.map(|hot| hot.start))
-            .map_or(0, second);
-        if closed.is_none() {
-            self.last = 0;
+        match first {
+            Some(first) if self.first != 0 => self.first = self.first.max(second(first)),
+            Some(_) => {}
+            None => (self.first, self.last) = (0, 0),
         }
     }
 
-    /// Forgets all samples. The page being collected starts again by itself.
-    pub fn delete(&mut self) -> (Option<Hot>, Vec<PageData>) {
+    /// Forgets all samples, and returns the page being collected. The writer finds the closed pages gone.
+    pub fn delete(&mut self) -> Option<Hot> {
         (self.first, self.last) = (0, 0);
-        self.live
-            .take()
-            .map_or_else(Default::default, |live| (live.hot, live.closed))
+        self.live.take().and_then(|live| live.hot)
     }
 
     fn is_unused(&self) -> bool {
@@ -281,6 +352,18 @@ impl Registry {
             let entries: Vec<_> = lock(shard).iter().cloned().collect();
             entries.iter().for_each(&mut work);
         }
+    }
+
+    /// The metrics that may have samples on disk up to `time`, sorted.
+    pub fn stored_until(&self, time: Seconds) -> Vec<Uuid> {
+        let mut found = Vec::new();
+        self.for_each(|entry| {
+            if (1..=time).contains(&entry.state().first_on_disk()) {
+                found.push(entry.uuid);
+            }
+        });
+        found.sort_unstable();
+        found
     }
 
     fn remove_unused(&self, uuid: &Uuid) {

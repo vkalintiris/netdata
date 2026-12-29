@@ -454,7 +454,7 @@ fn a_group_reads_an_extent_once() {
         .map(|series| series.unwrap().unwrap())
         .collect();
     // the writer leaves its pages in the cache
-    engine.shared.cache.set_capacity(0);
+    engine.shared.cache.set_capacity(0, 0);
     let mut readers: Vec<_> = series.iter().map(|s| s.reader(&group, OPTIONS)).collect();
     readers[0].open(0, GO_ON).unwrap();
     readers[0].next_page(0, 0, GO_ON).unwrap();
@@ -519,4 +519,34 @@ fn the_finest_tier_can_be_in_memory() {
             .is_none()
     );
     assert!(MemorySamples::new(start, 1, &[], None).is_none());
+}
+
+#[test]
+fn a_series_in_memory_needs_no_engine() {
+    let start = start();
+    let numbers = vec![StorageNumber::pack(2.0, SnFlags::NOT_ANOMALOUS); 2500];
+    for counter in [None, Some(400.0)] {
+        let samples = MemorySamples::new(start + 1, 1, &numbers, counter).unwrap();
+        let request = request(start + 1001, Seconds::MAX, counter.is_some());
+        let series = Series::from_memory(samples.clone(), &request);
+        let series = series.unwrap().unwrap();
+        assert_eq!(series.spans().len(), 1);
+        let mut reader = series.reader(&ReadGroup::new(), OPTIONS);
+        reader.open(0, GO_ON).unwrap();
+        let mut total = Counter::default();
+        let mut slots = Vec::new();
+        while let Found::Page(page) = reader.next_page(0, 0, GO_ON).unwrap() {
+            for position in 0..page.entries {
+                let total = counter.is_some().then_some(&mut total);
+                let slot = reader.slot(0, position, total).unwrap();
+                slots.push((slot.time - start, slot.value));
+            }
+        }
+        slots.retain(|(time, _)| *time > 1000);
+        let value = |time: Seconds| counter.map_or(2.0, |c| c + 2.0 * time as f64);
+        assert_eq!(slots.len(), 1500);
+        assert!(slots.iter().all(|(time, v)| *v == value(*time)));
+        let later = self::request(start + 2501, Seconds::MAX, false);
+        assert!(Series::from_memory(samples, &later).unwrap().is_none());
+    }
 }

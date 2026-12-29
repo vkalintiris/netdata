@@ -8,7 +8,8 @@
 //! reports each of them. The space they take is not charged to the tier.
 //!
 //! A file that cannot be renamed keeps its name and its content: nothing is written over it or removes it, and new
-//! pairs take higher numbers.
+//! pairs take higher numbers. So does a pair that cannot be read for now, because of permissions, a full table of open
+//! files or a disk with errors: the tier goes on without it, and the next start tries it again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -117,6 +118,8 @@ pub enum Event {
     UnknownFile(String),
     OrphanJournalSetAside(u32, FileKind),
     PairSetAside(u32, PairError),
+    /// A pair that cannot be read for now stays where it is.
+    PairLeftOut(u32, PairError),
     /// An invalid journal v2 made way for a new one.
     JournalV2SetAside(u32),
     /// A file that should have been set aside is still there.
@@ -150,6 +153,17 @@ pub enum PairError {
     JournalInvalid,
 }
 
+impl PairError {
+    /// Whether the files may be good, and only the system could not read them.
+    fn may_pass(self) -> bool {
+        let kind = match self {
+            Self::DatafileUnreadable(kind) | Self::JournalUnreadable(kind) => kind,
+            Self::DatafileInvalid | Self::JournalInvalid => return false,
+        };
+        !matches!(kind, io::ErrorKind::NotFound | io::ErrorKind::IsADirectory)
+    }
+}
+
 /// The journal v2 of a datafile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndexFile {
@@ -175,6 +189,9 @@ pub struct RecoveredDatafile {
     pub samples_estimated: bool,
     /// Its journal v1 was replayed in this run.
     pub replayed: bool,
+    /// Not all of its pages are known, because a journal could not be read for now. An index of them would hide the others
+    /// for good.
+    pub incomplete: bool,
     /// Times of the replayed pages, 0 when there were none.
     pub first_time_s: Seconds,
     pub last_time_s: Seconds,
@@ -185,6 +202,11 @@ impl RecoveredDatafile {
     /// journal closed, so a first write to such a last datafile fails and rotates to a new pair.
     pub fn is_sealed(&self) -> bool {
         self.journal_v2.is_some()
+    }
+
+    /// Whether it may take new extents and be indexed later.
+    pub fn may_index(&self) -> bool {
+        self.rejected_v2_size == 0 && !self.incomplete
     }
 
     pub fn disk_space(&self) -> u64 {
@@ -232,7 +254,9 @@ struct Recovery<'a, R> {
     invalid_v2: BTreeSet<u32>,
     /// Those of them whose invalid journal v2 could not be renamed.
     stuck_v2: BTreeSet<u32>,
-    /// The highest number of a file that could not be renamed, 0 when there is none.
+    /// Datafiles whose journal v2 is there and cannot be read for now.
+    unread_v2: BTreeSet<u32>,
+    /// The highest number of a file that could not be renamed or read, 0 when there is none.
     stuck_fileno: u32,
 }
 
@@ -262,6 +286,7 @@ pub fn recover<R: Registry>(
         },
         invalid_v2: BTreeSet::new(),
         stuck_v2: BTreeSet::new(),
+        unread_v2: BTreeSet::new(),
         stuck_fileno: 0,
     };
     recovery.run()?;
@@ -381,6 +406,17 @@ impl<R: Registry> Recovery<'_, R> {
         self.state.events.push(Event::PairSetAside(fileno, error));
     }
 
+    /// Goes on without a pair. Returns true when new extents need a new pair.
+    fn leave_out(&mut self, fileno: u32, error: PairError) -> bool {
+        if error.may_pass() || self.unread_v2.contains(&fileno) {
+            self.stuck_fileno = self.stuck_fileno.max(fileno);
+            self.state.events.push(Event::PairLeftOut(fileno, error));
+            return fileno == self.state.last_fileno;
+        }
+        self.set_pair_aside(fileno, error);
+        false
+    }
+
     /// Loads one pair. Returns true when new extents need a new pair.
     fn load(&mut self, fileno: u32) -> bool {
         let mut datafile = RecoveredDatafile {
@@ -389,20 +425,14 @@ impl<R: Registry> Recovery<'_, R> {
         };
         match self.datafile_position(fileno) {
             Ok(position) => datafile.position = position,
-            Err(error) => {
-                self.set_pair_aside(fileno, error);
-                return false;
-            }
+            Err(error) => return self.leave_out(fileno, error),
         }
         match self.load_journal(&mut datafile) {
             Ok(create) => {
                 self.state.datafiles.push(datafile);
                 create
             }
-            Err(error) => {
-                self.set_pair_aside(fileno, error);
-                false
-            }
+            Err(error) => self.leave_out(fileno, error),
         }
     }
 
@@ -474,9 +504,7 @@ impl<R: Registry> Recovery<'_, R> {
             Err(error) => {
                 // a datafile that was never indexed has no journal v2
                 if error.kind() != io::ErrorKind::NotFound {
-                    self.state
-                        .events
-                        .push(Event::JournalV2Unreadable(fileno, error.kind()));
+                    self.cannot_read_v2(fileno, error.kind());
                 }
                 return None;
             }
@@ -488,6 +516,16 @@ impl<R: Registry> Recovery<'_, R> {
                 None
             }
         }
+    }
+
+    fn cannot_read_v2(&mut self, fileno: u32, error: io::ErrorKind) {
+        // what is no file at all will never be read
+        if error != io::ErrorKind::InvalidData {
+            self.unread_v2.insert(fileno);
+        }
+        self.state
+            .events
+            .push(Event::JournalV2Unreadable(fileno, error));
     }
 
     fn reject_v2(&mut self, fileno: u32, reason: Rejected) {
@@ -571,6 +609,7 @@ impl<R: Registry> Recovery<'_, R> {
                 .push(Event::JournalDamaged(fileno, damage));
         }
         if let Some(error) = replayed.read_error {
+            datafile.incomplete = true;
             self.state
                 .events
                 .push(Event::JournalReadFailed(fileno, error));
@@ -594,6 +633,12 @@ impl<R: Registry> Recovery<'_, R> {
 
     /// Writes the journal v2 from the open pages. On failure they stay open.
     fn index(&mut self, datafile: &mut RecoveredDatafile) {
+        if self.unread_v2.contains(&datafile.fileno) {
+            datafile.incomplete = true;
+        }
+        if datafile.incomplete {
+            return;
+        }
         let mut builder = IndexBuilder::new();
         for page in &datafile.open_pages {
             builder.add(*page);
@@ -663,9 +708,20 @@ impl<R: Registry> Recovery<'_, R> {
 
     fn populate_one(&mut self, datafile: &mut RecoveredDatafile) -> bool {
         let fileno = datafile.fileno;
-        let loaded = datafile.journal_v2.expect("the caller checked");
-        let journal = self
-            .read_journal_v2(fileno)
+        let Some(loaded) = datafile.journal_v2 else {
+            return true;
+        };
+        let read = self.read_journal_v2(fileno);
+        if let Err(error) = &read
+            && error.kind() != io::ErrorKind::InvalidData
+        {
+            self.cannot_read_v2(fileno, error.kind());
+            datafile.journal_v2 = None;
+            datafile.samples_estimated = true;
+            datafile.incomplete = true;
+            return false;
+        }
+        let journal = read
             .ok()
             .and_then(|bytes| JournalV2::parse(bytes, 0, false).ok())
             .filter(JournalV2::metric_list_is_intact);
@@ -714,6 +770,9 @@ impl<R: Registry> Recovery<'_, R> {
         self.index(datafile);
         if datafile.journal_v2.is_some() {
             datafile.rejected_v2_size = 0;
+            return;
+        }
+        if datafile.incomplete {
             return;
         }
         // move the bad file away, so that the next start replays the journal v1

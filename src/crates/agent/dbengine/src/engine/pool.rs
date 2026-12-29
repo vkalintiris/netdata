@@ -6,10 +6,13 @@ use std::collections::BinaryHeap;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use nd_storage::Priority;
+use tracing::error;
 
-use super::sync::{lock, wait};
+use super::guard::contain;
+use super::sync::{join_until, lock, wait};
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -61,7 +64,7 @@ impl Pool {
             shared: Arc::default(),
             threads: Mutex::default(),
         };
-        for i in 0..threads {
+        for i in 0..threads.max(1) {
             let shared = Arc::clone(&pool.shared);
             let thread = thread::Builder::new()
                 .name(format!("DBENGINE-R{i}"))
@@ -86,7 +89,8 @@ impl Pool {
         self.shared.work.notify_one();
     }
 
-    pub fn stop(&self) {
+    /// Waits for the jobs that run, at most until `deadline`.
+    pub fn stop(&self, deadline: Option<Instant>) {
         let jobs = {
             let mut queue = lock(&self.shared.queue);
             queue.stop = true;
@@ -97,16 +101,14 @@ impl Pool {
         let threads = std::mem::take(&mut *lock(&self.threads));
         for thread in threads {
             // the last user of the engine can be a job of this pool
-            if thread.thread().id() != thread::current().id() {
-                let _ = thread.join();
-            }
+            join_until(thread, deadline);
         }
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.stop();
+        self.stop(None);
     }
 }
 
@@ -119,11 +121,32 @@ impl Shared {
             }
             if let Some(job) = queue.jobs.pop() {
                 drop(queue);
-                (job.work)();
+                if let Err(panic) = contain(job.work) {
+                    error!("DBENGINE: a query that read ahead panicked: {panic}");
+                }
                 queue = lock(&self.queue);
             } else {
                 queue = wait(&self.work, queue);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_job_that_panics_ends_no_thread() {
+        let pool = Pool::new(1).unwrap();
+        pool.submit(Priority::Normal, || panic!("a job"));
+        let (sender, receiver) = mpsc::channel();
+        pool.submit(Priority::Normal, move || {
+            let _ = sender.send(1);
+        });
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(20)), Ok(1));
     }
 }
