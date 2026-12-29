@@ -1,0 +1,12 @@
+[package]
+name = "nd-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "HTTP and WebSocket server: listeners, parsing, TLS, compression, access lists"
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+[package]
+name = "nd-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Connections, schemas, migrations and recovery of the SQLite databases"
+
+[lints]
+workspace = true
+
+[dependencies]

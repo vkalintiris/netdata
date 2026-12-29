@@ -1,0 +1,12 @@
+[package]
+name = "nd-timegroup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Time grouping methods of the query engine and their condition grammar"
+
+[lints]
+workspace = true
+
+[dependencies]

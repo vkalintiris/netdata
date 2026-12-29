@@ -1,0 +1,12 @@
+[package]
+name = "nd-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Text formats of the daemon: patterns, sanitizers, numbers, JSON, durations, sizes and dates"
+
+[lints]
+workspace = true
+
+[dependencies]

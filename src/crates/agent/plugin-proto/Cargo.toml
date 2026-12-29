@@ -1,0 +1,12 @@
+[package]
+name = "nd-plugin-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The text protocol of external plugins: parsing and writing lines"
+
+[lints]
+workspace = true
+
+[dependencies]

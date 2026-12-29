@@ -1,0 +1,12 @@
+[package]
+name = "nd-dbengine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The dbengine storage engine: page codecs, files on disk, cache and queries"
+
+[lints]
+workspace = true
+
+[dependencies]

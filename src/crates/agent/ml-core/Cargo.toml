@@ -1,0 +1,12 @@
+[package]
+name = "nd-ml-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Machine learning without the daemon: features, k-means, models and their storage format"
+
+[lints]
+workspace = true
+
+[dependencies]
