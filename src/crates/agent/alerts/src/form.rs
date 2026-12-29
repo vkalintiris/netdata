@@ -535,10 +535,14 @@ fn write_yaml(value: &Value, indent: usize, text: &mut String) {
     match value {
         Value::Object(fields) => {
             let mut fields: Vec<_> = fields.iter().collect();
-            fields.sort_by_key(|(name, _)| match &***name {
-                "alert" | "name" => 0,
-                "expr" | "labels" => 1,
-                _ => 2,
+            fields.sort_by_key(|(name, _)| {
+                let rank = match &***name {
+                    "alert" | "name" => 0,
+                    "expr" | "labels" => 1,
+                    _ => 2,
+                };
+                // the order in the map depends on a feature of `serde_json` that any crate can turn on
+                (rank, *name)
             });
             for (name, value) in fields {
                 let name = match is_plain(name) {
