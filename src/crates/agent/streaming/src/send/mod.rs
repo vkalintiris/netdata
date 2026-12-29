@@ -53,11 +53,12 @@ use host::{HostStream, Session, Stage};
 use live::Live;
 use outbox::Traffic;
 pub use parents::{Ban, ParentStatus, Rank};
-use parents::{Blocked, Waits};
+use parents::{KnownParents, Waits};
 use replicate::Replicator;
 pub use settings::{Route, Settings};
+use status::LiveCounters;
 pub(crate) use status::Reasons;
-pub use status::{State, Status, TrafficBytes};
+pub use status::{Counters, State, Status, TrafficBytes};
 use tls::Trust;
 
 /// Hosts that look for a parent at the same time.
@@ -71,7 +72,8 @@ pub(crate) struct Shared {
     environment: Arc<dyn Environment>,
     runtime: Handle,
     connector: Arc<Connector>,
-    blocked: Blocked,
+    known_parents: KnownParents,
+    counters: LiveCounters,
     connecting: Semaphore,
     replicator: Replicator,
     reasons: Reasons,
@@ -138,7 +140,8 @@ impl Sender {
                 settings,
                 environment,
                 runtime,
-                blocked: Blocked::default(),
+                known_parents: KnownParents::default(),
+                counters: LiveCounters::default(),
                 connecting: Semaphore::new(CONNECTING),
                 replicator: Replicator::default(),
                 reasons: Reasons::default(),
@@ -321,7 +324,7 @@ impl Sender {
             .map(|bytes| bytes.load(Ordering::Relaxed));
         let session = stream.session();
         let parents = stream.run().map_or_else(Vec::new, |run| {
-            run.parents.lock().status(&self.shared.blocked)
+            run.parents.lock().status(&self.shared.known_parents)
         });
         Some(Status {
             state,
@@ -340,9 +343,19 @@ impl Sender {
                 functions,
                 replication,
             },
+            received: stream.received.load(Ordering::Relaxed),
             parents,
             buffer: (stream.outbox.used(), stream.outbox.max()),
         })
+    }
+    /// What all hosts did together.
+    pub fn counters(&self) -> Counters {
+        self.shared.counters.now()
+    }
+    /// How often a parent gave no useful answer to `/api/v3/stream_info`, or one that says that it does not take the host
+    /// now, by reason.
+    pub fn info_failures(&self) -> Vec<(HandshakeReason, u64)> {
+        self.shared.counters.info_failures()
     }
     /// How often attempts and connections ended since the start, by reason.
     pub fn endings(&self) -> Vec<(HandshakeReason, u64)> {

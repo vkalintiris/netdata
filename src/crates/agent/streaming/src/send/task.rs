@@ -15,9 +15,9 @@ use nd_stream_proto::{
     handshake::{ChildRequest, HandshakeReason, parse_reply},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
     task::JoinSet,
-    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout, timeout_at},
 };
 
 use super::{
@@ -34,6 +34,10 @@ use super::{
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
 /// Parents let new children wait for some seconds.
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
+/// For the rest of a reply that began.
+const REPLY_LIMIT: Duration = Duration::from_secs(5);
+/// Nothing marks the end of a reply. One that makes sense ends when nothing follows for so long.
+const REPLY_ENDS: Duration = Duration::from_millis(200);
 const REPLY_MAX: usize = 4095;
 /// Replication without any progress for so long is broken.
 const REPLICATION_LIMIT: Duration = Duration::from_secs(600);
@@ -129,7 +133,11 @@ impl Task<'_> {
 
     async fn wait_for_a_parent(&self) {
         loop {
-            let next = self.run.parents.lock().next_check(&self.shared().blocked);
+            let next = self
+                .run
+                .parents
+                .lock()
+                .next_check(&self.shared().known_parents);
             let Some(next) = next else {
                 // all of them are where the host comes from, or on its way here
                 self.stream
@@ -148,17 +156,19 @@ impl Task<'_> {
     /// Asks all candidates what they have, and connects to the first that takes the connection.
     async fn connect(&self, host: &Arc<Host>) -> Option<(Connection, String)> {
         let shared = self.shared();
-        let candidates = self.run.parents.lock().begin(&shared.blocked);
-        if candidates.is_empty() {
+        let known = &shared.known_parents;
+        let to_ask = self.run.parents.lock().begin(known);
+        let asks_nobody = to_ask.is_empty();
+        self.stream
+            .stage(Stage::Connecting, HandshakeReason::CONNECTING);
+        self.probe(host, to_ask).await;
+
+        let ranked = self.run.parents.lock().rank();
+        if asks_nobody && ranked.is_empty() {
             // others found out meanwhile that nobody is there
             sleep(shared.waits.seconds(1)).await;
             return None;
         }
-        self.stream
-            .stage(Stage::Connecting, HandshakeReason::CONNECTING);
-        self.probe(host, candidates).await;
-
-        let ranked = self.run.parents.lock().rank();
         for id in ranked {
             let address = {
                 let mut parents = self.run.parents.lock();
@@ -168,6 +178,8 @@ impl Task<'_> {
             let Some(address) = address else {
                 continue;
             };
+            let attempts = &shared.counters.connection_attempts;
+            attempts.fetch_add(1, Ordering::Relaxed);
             match shared.connector.connect(&address, shared.timeout()).await {
                 Ok(connection) => {
                     self.run.parents.lock().connected(id);
@@ -175,7 +187,7 @@ impl Task<'_> {
                 }
                 Err(error) => {
                     let mut parents = self.run.parents.lock();
-                    parents.connect_failed(id, error, &shared.blocked);
+                    parents.connect_failed(id, error, known);
                 }
             }
         }
@@ -207,6 +219,10 @@ impl Task<'_> {
             let connector = shared.connector.clone();
             let guid = host.machine_guid_text.to_string();
             let user_agent = user_agent.clone();
+            shared
+                .counters
+                .info_requests
+                .fetch_add(1, Ordering::Relaxed);
             probes.spawn(async move {
                 let answer =
                     probe::fetch(&connector, &address, &guid, &user_agent, PROBE_LIMIT).await;
@@ -215,8 +231,14 @@ impl Task<'_> {
         }
         while let Some(done) = probes.join_next().await {
             if let Ok((id, answer)) = done {
+                let is_useful = answer.is_ok();
                 let mut parents = self.run.parents.lock();
-                parents.answered(id, answer, &place, &shared.blocked);
+                let is_candidate = parents.answered(id, answer, &place, &shared.known_parents);
+                if !(is_useful && is_candidate)
+                    && let Some(reason) = parents.reason_of(id)
+                {
+                    shared.counters.info_failed(reason);
+                }
             }
         }
     }
@@ -246,18 +268,14 @@ impl Task<'_> {
                 retry_after: 60,
             });
         };
-        let mut reply = vec![0; REPLY_MAX];
-        let read = timeout(HANDSHAKE_LIMIT, connection.stream.read(&mut reply)).await;
-        let length = match read {
-            Ok(Ok(length)) if length > 0 => length,
-            Ok(_) | Err(_) => {
-                return Err(Refused {
-                    reason: HandshakeReason::RECEIVE_TIMEOUT,
-                    retry_after: 30,
-                });
-            }
-        };
-        reply.truncate(length);
+        let mut reply = read_reply(&mut connection.stream).await;
+        self.stream.count_received(reply.len());
+        if reply.is_empty() {
+            return Err(Refused {
+                reason: HandshakeReason::RECEIVE_TIMEOUT,
+                retry_after: 30,
+            });
+        }
         // the first commands of the parent may have come together with it
         let rest = reply.split_off(end_of_prompt(&reply));
         match parse_reply(&reply) {
@@ -337,9 +355,8 @@ impl Task<'_> {
             if self.run.stop.is_cancelled() {
                 return self.run.reason();
             }
-            report.stage = Stage::Connected;
-            report.since = wall_seconds();
-            report.reason = HandshakeReason::CONNECTED;
+            report.enter(Stage::Connected, HandshakeReason::CONNECTED);
+            report.session = session.id;
             report.hops = hops(&host, shared);
             report.ends = connection.ends;
             report.tls = connection.tls;
@@ -395,6 +412,36 @@ impl Drop for Requests<'_> {
 fn hops(host: &Host, shared: &Shared) -> i16 {
     let started = shared.environment.agent().started;
     host.status(wall_seconds(), started).hops.saturating_add(1)
+}
+
+/// All that the parent answers, or what came until it closed the connection or the time was over.
+async fn read_reply(stream: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
+    let mut reply = Vec::with_capacity(256);
+    let mut until = Instant::now() + HANDSHAKE_LIMIT;
+    let mut has_begun = false;
+    while reply.len() < REPLY_MAX {
+        let mut limited = (&mut *stream).take((REPLY_MAX - reply.len()) as u64);
+        match timeout_at(until, limited.read_buf(&mut reply)).await {
+            Ok(Ok(length)) if length > 0 => {}
+            Ok(_) | Err(_) => break,
+        }
+        if !std::mem::replace(&mut has_begun, true) {
+            until = Instant::now() + REPLY_LIMIT;
+        }
+        let end = end_of_prompt(&reply);
+        if end < reply.len() {
+            // the next command follows the version
+            break;
+        }
+        let is_known = match parse_reply(&reply) {
+            Ok(_) => true,
+            Err(error) => error.reason != HandshakeReason::HANDSHAKE_FAILED,
+        };
+        if is_known {
+            until = until.min(Instant::now() + REPLY_ENDS);
+        }
+    }
+    reply
 }
 
 /// The version of an acceptance ends with its last digit; every other reply is one text.
@@ -508,7 +555,7 @@ impl<'a> Wire<'a> {
         let mut input = vec![0; 4096];
         let mut checks = interval(CHECK_EVERY);
         checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut last_traffic = Instant::now();
+        let mut last_sent = Instant::now();
         let mut progress = (0, Instant::now());
         let mut has_text = true;
         loop {
@@ -530,7 +577,7 @@ impl<'a> Wire<'a> {
                 read = reader.read(&mut input) => match read {
                     Ok(0) => return HandshakeReason::CLOSED_BY_REMOTE,
                     Ok(length) => {
-                        last_traffic = Instant::now();
+                        self.stream.count_received(length);
                         if commands.receive(input.get(..length).unwrap_or_default()).is_err() {
                             return HandshakeReason::PARSER_FAILED;
                         }
@@ -542,7 +589,7 @@ impl<'a> Wire<'a> {
                 },
                 written = write_or_flush(&mut self.writer, ready), if must_write => match written {
                     Ok(length) => {
-                        last_traffic = Instant::now();
+                        last_sent = Instant::now();
                         self.sent += length;
                         self.needs_flush = length > 0;
                         self.update_unsent();
@@ -552,8 +599,10 @@ impl<'a> Wire<'a> {
                 () = tokio::task::yield_now(), if has_text => {}
                 () = outbox.changed(), if !has_text => has_text = true,
                 _ = checks.tick() => {
-                    let idle = last_traffic.elapsed();
-                    if let Err(reason) = self.check(idle, &mut progress) {
+                    if self.unsent() == 0 && !self.needs_flush {
+                        last_sent = Instant::now();
+                    }
+                    if let Err(reason) = self.check(last_sent.elapsed(), &mut progress) {
                         return reason;
                     }
                 }
@@ -561,10 +610,15 @@ impl<'a> Wire<'a> {
         }
     }
 
-    fn check(&self, idle: Duration, progress: &mut (u32, Instant)) -> Result<(), HandshakeReason> {
+    /// `stuck` is for how long there was something to send and the parent took nothing.
+    fn check(&self, stuck: Duration, progress: &mut (u32, Instant)) -> Result<(), HandshakeReason> {
         let shared = &self.stream.shared;
         if self.stream.host.strong_count() == 0 {
             return Err(HandshakeReason::HOST_CLEANUP);
+        }
+        // whatever it asks for: requests that wait for room in the buffer wait for the parent
+        if stuck > shared.timeout() {
+            return Err(HandshakeReason::TIMEOUT);
         }
         let replicating = self.stream.replication.now.load(Ordering::Relaxed);
         let steps = replication_steps(self.stream);
@@ -575,9 +629,6 @@ impl<'a> Wire<'a> {
         if progress.1.elapsed() > REPLICATION_LIMIT && !has_requests() {
             tracing::error!("{replicating} charts do not finish replication: connecting again");
             return Err(HandshakeReason::REPLICATION_STALLED);
-        }
-        if replicating == 0 && self.unsent() > 0 && idle > shared.timeout() && !has_requests() {
-            return Err(HandshakeReason::TIMEOUT);
         }
         Ok(())
     }

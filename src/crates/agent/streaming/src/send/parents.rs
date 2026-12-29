@@ -5,6 +5,8 @@
 //!   again later. A parent that is before us in the path of the host is not used by this connection of the host.
 //! - The parents that have the most recent samples of the host come first, because they need the least replication. Those
 //!   that differ by less than two minutes are equal, and are tried in random order.
+//! - A parent that took the connection but did not answer the question comes after all that did: it may still take the host.
+//!   For a minute no host asks it again, because every question that gets no answer costs seconds.
 //! - A parent that failed is left alone for a while, and one that is unreachable also by all other hosts. The waits are
 //!   random, so that many children do not come back together.
 
@@ -30,6 +32,8 @@ const WAIT_MIN: u32 = 5;
 /// Doubling stops here: 64 minutes, cut to the limits below.
 const BACKOFFS: u32 = 7;
 const AN_HOUR: u32 = 3600;
+/// In seconds. So long nobody asks a parent that did not answer.
+const SILENT: u32 = 60;
 
 /// Why a parent is not used at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +88,7 @@ struct Parent {
     last_time: Seconds,
     rank: Option<Rank>,
     has_info: bool,
+    is_silent: bool,
     is_skipped: bool,
 }
 
@@ -118,12 +123,20 @@ fn random_part() -> f64 {
     f64::from((high >> 32) as u32) / f64::from(u32::MAX)
 }
 
-/// Parents that no host should try now, by their entry in the configuration.
+/// What one host found out about parents and all others should know for some time, by their entry in the configuration.
 #[derive(Debug, Default)]
-pub(crate) struct Blocked(Mutex<HashMap<String, Instant>>);
+pub(crate) struct KnownParents {
+    /// No host should try them now.
+    pub blocked: Marks,
+    /// They do not answer questions, but may take hosts.
+    silent: Marks,
+}
 
-impl Blocked {
-    fn block(&self, address: &Address, time: Duration) {
+#[derive(Debug, Default)]
+pub(crate) struct Marks(Mutex<HashMap<String, Instant>>);
+
+impl Marks {
+    fn mark(&self, address: &Address, time: Duration) {
         let now = Instant::now();
         let mut all = self.0.lock();
         all.retain(|_, until| *until > now);
@@ -162,6 +175,7 @@ impl Parents {
                 last_time: 0,
                 rank: None,
                 has_info: false,
+                is_silent: false,
                 is_skipped: false,
             })
             .collect();
@@ -194,9 +208,10 @@ impl Parents {
         Some(parent.address.clone())
     }
 
-    /// Starts a selection. The answer is whom to ask what it has.
-    pub fn begin(&mut self, blocked: &Blocked) -> Vec<usize> {
+    /// Starts a selection. The answer is whom to ask what it has. Those that would not answer are candidates already.
+    pub fn begin(&mut self, known: &KnownParents) -> Vec<usize> {
         let now = Instant::now();
+        let blocked = &known.blocked;
         let mut candidates = Vec::new();
         for parent in &mut self.list {
             parent.rank = None;
@@ -205,7 +220,11 @@ impl Parents {
             parent.last_time = 0;
             if parent.ban.is_none() && !parent.waits(now) && !blocked.has(&parent.address, now) {
                 parent.reason = HandshakeReason::CONNECTING;
-                candidates.push(parent.id);
+                parent.is_silent = known.silent.has(&parent.address, now);
+                parent.is_skipped = !parent.is_silent;
+                if !parent.is_silent {
+                    candidates.push(parent.id);
+                }
             }
         }
         candidates
@@ -217,7 +236,7 @@ impl Parents {
         id: usize,
         answer: Result<StreamInfo, ProbeError>,
         place: &Place,
-        blocked: &Blocked,
+        known: &KnownParents,
     ) -> bool {
         let clock = self.clock;
         let Some(parent) = self.get(id) else {
@@ -226,8 +245,15 @@ impl Parents {
         let info = match answer {
             Ok(info) => info,
             Err(ProbeError::Connect(error)) => {
-                parent.failed(error, clock, blocked);
+                parent.failed(error, clock, &known.blocked);
                 return false;
+            }
+            Err(ProbeError::Silent(reason)) => {
+                known.silent.mark(&parent.address, clock.seconds(SILENT));
+                parent.reason = reason;
+                parent.is_silent = true;
+                parent.is_skipped = false;
+                return true;
             }
             Err(ProbeError::NoInfo { reason, nodes }) => {
                 parent.reason = reason;
@@ -284,18 +310,19 @@ impl Parents {
             .list
             .iter()
             .filter(|parent| !parent.is_skipped)
-            .map(|parent| (parent.last_time, parent.since, parent.attempts, parent.id))
+            .map(|parent| {
+                let order = (parent.is_silent, std::cmp::Reverse(parent.last_time));
+                (order, parent.since, parent.attempts, parent.id)
+            })
             .collect();
-        order.sort_by_key(|&(last_time, since, attempts, _)| {
-            (std::cmp::Reverse(last_time), since, attempts)
-        });
+        order.sort();
         let mut ranked = Vec::with_capacity(order.len());
         let mut batch = 0;
-        while let Some(&(newest, ..)) = order.first() {
+        while let Some(&((is_silent, newest), ..)) = order.first() {
             batch += 1;
-            let similar = order
-                .iter()
-                .take_while(|(time, ..)| newest - time <= SIMILAR);
+            let similar = order.iter().take_while(|((silent, time), ..)| {
+                *silent == is_silent && newest.0 - time.0 <= SIMILAR
+            });
             let similar = similar.count();
             let mut equals: Vec<_> = order.drain(..similar).map(|(.., id)| id).collect();
             if similar > 1 {
@@ -322,10 +349,10 @@ impl Parents {
             parent.attempts = parent.attempts.saturating_add(1);
         }
     }
-    pub fn connect_failed(&mut self, id: usize, error: ConnectError, blocked: &Blocked) {
+    pub fn connect_failed(&mut self, id: usize, error: ConnectError, known: &KnownParents) {
         let clock = self.clock;
         if let Some(parent) = self.get(id) {
-            parent.failed(error, clock, blocked);
+            parent.failed(error, clock, &known.blocked);
         }
     }
     /// The parent goes to the end of the list, so that a parent that refuses after it connected does not keep the others
@@ -353,9 +380,9 @@ impl Parents {
     }
 
     /// The time of the next selection; None when no parent can ever be used by this connection of the host.
-    pub fn next_check(&self, blocked: &Blocked) -> Option<Instant> {
+    pub fn next_check(&self, known: &KnownParents) -> Option<Instant> {
         let now = Instant::now();
-        let all = blocked.0.lock();
+        let all = known.blocked.0.lock();
         self.list
             .iter()
             .filter(|parent| parent.ban.is_none())
@@ -364,6 +391,10 @@ impl Parents {
                 parent.postponed.max(block).unwrap_or(now)
             })
             .min()
+    }
+    pub fn reason_of(&self, id: usize) -> Option<HandshakeReason> {
+        let parent = self.list.iter().find(|parent| parent.id == id)?;
+        Some(parent.reason)
     }
     /// Why a parent that may be used later is not used now.
     pub fn reason(&self) -> Option<HandshakeReason> {
@@ -374,7 +405,7 @@ impl Parents {
             .map(|parent| parent.reason)
     }
 
-    pub fn status(&self, blocked: &Blocked) -> Vec<ParentStatus> {
+    pub fn status(&self, known: &KnownParents) -> Vec<ParentStatus> {
         let (now, now_wall) = (Instant::now(), SystemTime::now());
         self.list
             .iter()
@@ -388,7 +419,7 @@ impl Parents {
                     .and_then(|until| until.checked_duration_since(now))
                     .and_then(|wait| now_wall.checked_add(wait)),
                 ban: parent.ban,
-                is_blocked: blocked.has(&parent.address, now),
+                is_blocked: known.blocked.has(&parent.address, now),
                 rank: parent.rank,
                 has_info: parent.has_info,
                 is_skipped: parent.is_skipped,
@@ -406,7 +437,7 @@ impl Parent {
         self.since = Some(SystemTime::now());
         self.postponed = Some(until);
     }
-    fn failed(&mut self, error: ConnectError, clock: Waits, blocked: &Blocked) {
+    fn failed(&mut self, error: ConnectError, clock: Waits, blocked: &Marks) {
         let timeout_max = if self.nodes < 10 { 600 } else { 900 };
         let (reason, min, max, block) = match error {
             ConnectError::Refused => (HandshakeReason::CONNECTION_REFUSED, 30, 60, 30),
@@ -424,7 +455,7 @@ impl Parent {
         self.is_skipped = true;
         self.refuse(reason, clock.random(min, max));
         if block > 0 {
-            blocked.block(&self.address, clock.seconds(block));
+            blocked.mark(&self.address, clock.seconds(block));
         }
     }
 }
@@ -453,9 +484,12 @@ mod tests {
             is_before_us: Box::new(move |id| before_us && id == PARENT),
         }
     }
-    fn parents(list: &str) -> (Parents, Blocked) {
+    fn parents(list: &str) -> (Parents, KnownParents) {
         let clock = Waits(Duration::from_secs(1));
-        (Parents::new(parse_list(list), clock), Blocked::default())
+        (
+            Parents::new(parse_list(list), clock),
+            KnownParents::default(),
+        )
     }
     /// The seconds until the next check of the only parent.
     fn wait(parents: &Parents) -> f64 {
@@ -465,10 +499,10 @@ mod tests {
 
     #[test]
     fn the_newest_samples_come_first() {
-        let (mut parents, blocked) = parents("a b c d");
-        assert_eq!(parents.begin(&blocked), [0, 1, 2, 3]);
+        let (mut parents, known) = parents("a b c d");
+        assert_eq!(parents.begin(&known), [0, 1, 2, 3]);
         for (id, last_time) in [(0, 0), (1, 1000), (2, 5000), (3, 1100)] {
-            assert!(parents.answered(id, Ok(info(last_time)), &place(false, false), &blocked));
+            assert!(parents.answered(id, Ok(info(last_time)), &place(false, false), &known));
         }
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..200 {
@@ -488,15 +522,39 @@ mod tests {
 
     #[test]
     fn a_parent_without_an_answer_to_the_question_stays() {
-        let (mut parents, blocked) = parents("a b");
-        parents.begin(&blocked);
+        let (mut parents, known) = parents("a b");
+        parents.begin(&known);
         let no_info = ProbeError::NoInfo {
             reason: HandshakeReason::NO_STREAM_INFO,
             nodes: 0,
         };
-        assert!(parents.answered(0, Err(no_info), &place(false, false), &blocked));
-        assert!(parents.answered(1, Ok(info(1000)), &place(false, false), &blocked));
+        assert!(parents.answered(0, Err(no_info), &place(false, false), &known));
+        assert!(parents.answered(1, Ok(info(1000)), &place(false, false), &known));
         assert_eq!(parents.rank(), [1, 0]);
+    }
+
+    #[test]
+    fn a_silent_parent_is_the_last_choice() {
+        let (mut parents, known) = parents("a b c");
+        assert_eq!(parents.begin(&known), [0, 1, 2]);
+        let silent = ProbeError::Silent(HandshakeReason::CONNECT_TIMEOUT);
+        let no_info = ProbeError::NoInfo {
+            reason: HandshakeReason::NO_STREAM_INFO,
+            nodes: 0,
+        };
+        let place = place(false, false);
+        for _ in 0..50 {
+            assert!(parents.answered(0, Err(silent), &place, &known));
+            assert!(parents.answered(1, Err(no_info), &place, &known));
+            assert!(parents.answered(2, Ok(info(1000)), &place, &known));
+            assert_eq!(parents.rank(), [2, 1, 0]);
+        }
+        assert!(!parents.status(&known)[0].is_blocked);
+        // it is not asked again, by nobody, but stays a choice
+        let (mut other, _) = self::parents("a");
+        assert!(other.begin(&known).is_empty());
+        assert_eq!(other.rank(), [0]);
+        assert!(other.next_check(&known).unwrap() <= Instant::now());
     }
 
     #[test]
@@ -505,21 +563,21 @@ mod tests {
             ingest_type: IngestType::Virtual,
             ..info(5)
         };
-        let (mut a, blocked) = parents("a");
-        a.begin(&blocked);
-        assert!(!a.answered(0, Ok(origin.clone()), &place(false, false), &blocked));
-        assert_eq!(a.next_check(&blocked), None);
+        let (mut a, known) = parents("a");
+        a.begin(&known);
+        assert!(!a.answered(0, Ok(origin.clone()), &place(false, false), &known));
+        assert_eq!(a.next_check(&known), None);
         a.reset(HandshakeReason::NEVER, 15);
-        assert_eq!(a.next_check(&blocked), None, "an origin stays one");
+        assert_eq!(a.next_check(&known), None, "an origin stays one");
 
         // our own virtual node: ask again, later each time
-        let (mut a, blocked) = parents("a");
+        let (mut a, known) = parents("a");
         for (min, max) in [(30.0, 60.0), (60.0, 120.0), (120.0, 240.0)] {
-            assert!(!a.answered(0, Ok(origin.clone()), &place(true, false), &blocked));
+            assert!(!a.answered(0, Ok(origin.clone()), &place(true, false), &known));
             assert!((min - 1.0..=max).contains(&wait(&a)), "{}", wait(&a));
         }
         for _ in 0..40 {
-            a.answered(0, Ok(origin.clone()), &place(true, false), &blocked);
+            a.answered(0, Ok(origin.clone()), &place(true, false), &known);
         }
         assert!((3599.0..=7200.0).contains(&wait(&a)));
 
@@ -527,28 +585,28 @@ mod tests {
             ingest_status: IngestStatus::Receiving,
             ..info(5)
         };
-        let (mut a, blocked) = parents("a");
-        assert!(a.answered(0, Ok(online.clone()), &place(false, false), &blocked));
-        assert!(!a.answered(0, Ok(online), &place(false, true), &blocked));
-        assert_eq!(a.next_check(&blocked), None);
+        let (mut a, known) = parents("a");
+        assert!(a.answered(0, Ok(online.clone()), &place(false, false), &known));
+        assert!(!a.answered(0, Ok(online), &place(false, true), &known));
+        assert_eq!(a.next_check(&known), None);
         a.reset(HandshakeReason::NEVER, 15);
-        assert!(a.next_check(&blocked).is_some());
+        assert!(a.next_check(&known).is_some());
     }
 
     #[test]
     fn failures_postpone_and_block() {
-        let (mut a, blocked) = parents("a:1 b:1");
-        a.begin(&blocked);
-        a.connect_failed(0, ConnectError::Refused, &blocked);
+        let (mut a, known) = parents("a:1 b:1");
+        a.begin(&known);
+        a.connect_failed(0, ConnectError::Refused, &known);
         assert!((29.0..=60.0).contains(&wait(&a)));
         // other hosts leave it alone too
         let (mut other, _) = parents("b:1 a:1 c:1");
-        assert_eq!(other.begin(&blocked), [0, 2]);
-        assert_eq!(a.begin(&blocked), [1]);
-        assert!(a.status(&blocked)[0].is_blocked);
+        assert_eq!(other.begin(&known), [0, 2]);
+        assert_eq!(a.begin(&known), [1]);
+        assert!(a.status(&known)[0].is_blocked);
         a.list[0].nodes = 50;
         for _ in 0..50 {
-            a.connect_failed(0, ConnectError::Timeout, &blocked);
+            a.connect_failed(0, ConnectError::Timeout, &known);
             assert!((299.0..=900.0).contains(&wait(&a)));
         }
     }

@@ -89,6 +89,18 @@ pub(crate) struct Report {
     pub destination: String,
     pub tls: bool,
     pub connections: u32,
+    /// The connection whose end is not told yet, zero when there is none.
+    pub session: u64,
+}
+
+impl Report {
+    pub fn enter(&mut self, stage: Stage, reason: HandshakeReason) {
+        if self.stage != stage {
+            self.since = wall_seconds();
+        }
+        self.stage = stage;
+        self.reason = reason;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +132,8 @@ pub(crate) struct HostStream {
     pub report: Mutex<Report>,
     /// Bytes on the wire since the host exists.
     pub traffic: [AtomicU64; 4],
+    /// Bytes from parents since the host exists.
+    pub received: AtomicU64,
     /// Compressions that failed for this host.
     pub disabled: Mutex<Capabilities>,
     /// The tasks of an old and a new run do not overlap.
@@ -153,8 +167,10 @@ impl HostStream {
                     destination: String::new(),
                     tls: false,
                     connections: 0,
+                    session: 0,
                 }),
                 traffic: Default::default(),
+                received: AtomicU64::new(0),
                 disabled: Mutex::new(Capabilities::empty()),
                 turn: tokio::sync::Mutex::new(()),
                 capabilities: AtomicU32::new(0),
@@ -210,23 +226,21 @@ impl HostStream {
         self.shared.runs.fetch_add(1, Ordering::Relaxed);
         Some(run)
     }
+    /// Nothing is sent after it. The task tells the end of the connection, and the task of a new run waits for that.
     pub fn end(&self, reason: HandshakeReason) {
-        let run = self.run.lock().take();
+        // held to the end, so that a run that begins meanwhile is not taken for this one
+        let mut current = self.run.lock();
         self.is_running.store(false, Ordering::Relaxed);
-        if let Some(run) = run {
+        if let Some(run) = current.take() {
             run.end(reason);
-            self.disconnect(reason);
-            self.stage(Stage::Off, reason);
+            let mut report = self.report.lock();
+            report.enter(Stage::Off, reason);
+            self.outbox.close();
         }
     }
 
     pub fn stage(&self, stage: Stage, reason: HandshakeReason) {
-        let mut report = self.report.lock();
-        if report.stage != stage {
-            report.since = wall_seconds();
-        }
-        report.stage = stage;
-        report.reason = reason;
+        self.report.lock().enter(stage, reason);
     }
 
     /// Samples can be sent from here on.
@@ -238,18 +252,15 @@ impl HostStream {
             .store(session.capabilities.bits(), Ordering::Relaxed);
         self.outbox.open(session.id, self.shared.buffer_max());
     }
-    /// Safe to call twice.
+    /// Only for the task whose turn it is. Safe to call twice.
     pub fn disconnect(&self, reason: HandshakeReason) {
         let was_connected = {
             let mut report = self.report.lock();
-            let was = report.stage == Stage::Connected;
-            if was {
-                report.stage = Stage::Offline;
-                report.since = wall_seconds();
-                report.reason = reason;
-                report.ends = None;
+            if report.stage == Stage::Connected {
+                report.enter(Stage::Offline, reason);
             }
-            was
+            report.ends = None;
+            std::mem::take(&mut report.session) != 0
         };
         self.outbox.close();
         if !was_connected {
@@ -360,6 +371,11 @@ impl HostStream {
         }
     }
 
+    pub fn count_received(&self, bytes: usize) {
+        self.received.fetch_add(bytes as u64, Ordering::Relaxed);
+        let all = &self.shared.counters.received;
+        all.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
     pub fn count_traffic(&self, bytes: ByTraffic) {
         for (total, bytes) in self.traffic.iter().zip(bytes) {
             total.fetch_add(bytes, Ordering::Relaxed);

@@ -2,6 +2,7 @@
 //! A child with a model and a parent of a few hundred lines, over real sockets.
 
 pub mod child;
+mod faults;
 mod parent;
 
 use std::{
@@ -102,6 +103,14 @@ fn history_then_live() {
     assert_eq!((status.replicating.now, status.replicating.started), (0, 1));
     assert!(status.traffic.data > 0 && status.traffic.replication > 0);
     assert_eq!(status.hops, 1);
+    let counters = child.sender.counters();
+    assert_eq!(
+        (counters.connection_attempts, counters.info_requests),
+        (1, 1)
+    );
+    assert!(child.sender.info_failures().is_empty());
+    // the reply and a request for history
+    assert!(status.received > 50 && status.received == counters.received);
 }
 
 /// Several threads collect, charts and dimensions come and go, and the connection is cut again and again.
@@ -324,7 +333,9 @@ fn the_host_introduces_itself() {
         Some(Uuid::from_u128(5))
     );
     child.sender.stop(&child.local, HandshakeReason::SHUTDOWN);
-    assert_eq!(child.sender.link(&child.local).claim_of_parent(), None);
+    eventually("the parent is forgotten", || {
+        child.sender.link(&child.local).claim_of_parent().is_none()
+    });
 }
 
 #[test]

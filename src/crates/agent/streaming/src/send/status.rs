@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the API and the charts about this daemon show of streaming.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use nd_base::Seconds;
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason};
@@ -77,9 +80,68 @@ pub struct Status {
     /// Charts that replicate, and all that were defined.
     pub replicating: nd_model::Replicating,
     pub traffic: TrafficBytes,
+    /// Bytes from the parent since the host exists.
+    pub received: u64,
     pub parents: Vec<ParentStatus>,
     /// Bytes that wait to be sent, and how many may.
     pub buffer: (usize, usize),
+}
+
+/// Of all hosts, since the daemon started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Connections that were tried, to carry the samples of a host.
+    pub connection_attempts: u64,
+    /// Requests to `/api/v3/stream_info` of parents.
+    pub info_requests: u64,
+    /// Bytes from parents, but for the answers to these requests.
+    pub received: u64,
+}
+
+/// More than there are reasons.
+const REASONS: usize = 64;
+
+#[derive(Debug)]
+pub(crate) struct LiveCounters {
+    pub connection_attempts: AtomicU64,
+    pub info_requests: AtomicU64,
+    /// By the number of the reason, without its sign.
+    info_failures: [AtomicU64; REASONS],
+    pub received: AtomicU64,
+}
+
+impl Default for LiveCounters {
+    fn default() -> Self {
+        Self {
+            connection_attempts: AtomicU64::new(0),
+            info_requests: AtomicU64::new(0),
+            info_failures: [const { AtomicU64::new(0) }; REASONS],
+            received: AtomicU64::new(0),
+        }
+    }
+}
+
+impl LiveCounters {
+    pub fn now(&self) -> Counters {
+        let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        Counters {
+            connection_attempts: get(&self.connection_attempts),
+            info_requests: get(&self.info_requests),
+            received: get(&self.received),
+        }
+    }
+    pub fn info_failed(&self, reason: HandshakeReason) {
+        if let Some(count) = self.info_failures.get(reason.0.unsigned_abs() as usize) {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    pub fn info_failures(&self) -> Vec<(HandshakeReason, u64)> {
+        (0..)
+            .zip(&self.info_failures)
+            .map(|(number, count)| (HandshakeReason(-number), count.load(Ordering::Relaxed)))
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
 }
 
 /// How often attempts and connections ended, by reason.

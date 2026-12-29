@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     address::Address,
-    connect::{ConnectError, Connector},
+    connect::{ConnectError, Connection, Connector},
 };
 
 /// The longest answer, with its headers.
@@ -54,9 +54,11 @@ pub(crate) enum ProbeError {
         reason: HandshakeReason,
         nodes: u64,
     },
+    /// It did not answer in time, or closed the connection. It may still take the host.
+    Silent(HandshakeReason),
 }
 
-/// `limit` is for each step: the connection, the request, and each part of the answer.
+/// `limit` is for all of it.
 pub(crate) async fn fetch(
     connector: &Connector,
     address: &Address,
@@ -64,27 +66,36 @@ pub(crate) async fn fetch(
     user_agent: &str,
     limit: Duration,
 ) -> Result<StreamInfo, ProbeError> {
-    let failed = |error| ProbeError::Connect(error);
-    let mut stream = connector
-        .connect(address, limit)
+    // a longer limit, so that it is always the outer one that ends it
+    let connection = connector.connect(address, limit * 2);
+    timeout(limit, ask(connection, address, machine_guid, user_agent))
         .await
-        .map_err(failed)?
-        .stream;
+        .unwrap_or(Err(ProbeError::Silent(HandshakeReason::CONNECT_TIMEOUT)))
+}
+
+async fn ask(
+    connection: impl Future<Output = Result<Connection, ConnectError>>,
+    address: &Address,
+    machine_guid: &str,
+    user_agent: &str,
+) -> Result<StreamInfo, ProbeError> {
+    let closed = |_| ProbeError::Silent(HandshakeReason::INTERNAL_ERROR);
+    let mut stream = match connection.await {
+        Ok(connection) => connection.stream,
+        // the connection for the samples may wait longer
+        Err(ConnectError::Timeout) => {
+            return Err(ProbeError::Silent(HandshakeReason::CONNECT_TIMEOUT));
+        }
+        Err(error) => return Err(ProbeError::Connect(error)),
+    };
     let request = format!(
         "GET /api/v3/stream_info?machine_guid={machine_guid} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {user_agent}\r\n\
          Accept: */*\r\nAccept-Encoding: identity\r\nTE: identity\r\nPragma: no-cache\r\nCache-Control: no-cache\r\n\
          Connection: close\r\n\r\n",
         address.text
     );
-    let send = async {
-        stream.write_all(request.as_bytes()).await?;
-        stream.flush().await
-    };
-    match timeout(limit, send).await {
-        Err(_) => return Err(failed(ConnectError::Timeout)),
-        Ok(Err(_)) => return Err(failed(ConnectError::Other)),
-        Ok(Ok(())) => {}
-    }
+    stream.write_all(request.as_bytes()).await.map_err(closed)?;
+    stream.flush().await.map_err(closed)?;
 
     let broken = ProbeError::NoInfo {
         reason: HandshakeReason::INTERNAL_ERROR,
@@ -100,10 +111,8 @@ pub(crate) async fn fetch(
         }
         let room = ANSWER_MAX - answer.len();
         let mut limited = (&mut stream).take(room as u64);
-        match timeout(limit, limited.read_buf(&mut answer)).await {
-            Err(_) => return Err(failed(ConnectError::Timeout)),
-            Ok(Err(_) | Ok(0)) => return Err(failed(ConnectError::Other)),
-            Ok(Ok(_)) => {}
+        if limited.read_buf(&mut answer).await.map_err(closed)? == 0 {
+            return Err(ProbeError::Silent(HandshakeReason::INTERNAL_ERROR));
         }
     }
 }
