@@ -35,7 +35,7 @@ pub use dimension::{
 pub use hooks::{Hooks, UpdateStream};
 pub use host::{Host, HostFlags, HostInfo, HostTier};
 pub use hosts::{Backfill, Hosts, Settings};
-pub use labels::{Label, LabelSource, Labels};
+pub use labels::{Label, LabelFilter, LabelSource, LabelSummary, Labels};
 pub use lifetime::{Connection, ConnectionGuard, HostPin, HostRemoval};
 pub use slots::{ALL_SLOTS, DIMENSION_SLOTS, SlotId, Slots};
 pub use text::Text;

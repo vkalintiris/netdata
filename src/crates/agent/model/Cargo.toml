@@ -19,4 +19,5 @@ nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 parking_lot = { version = "0.12", features = ["arc_lock", "send_guard"] }
 rustc-hash = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true }
