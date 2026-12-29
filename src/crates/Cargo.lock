@@ -3038,7 +3038,24 @@ dependencies = [
 name = "nd-mcp"
 version = "0.1.3"
 dependencies = [
+ "libc",
+ "nd-api",
  "nd-base",
+ "nd-contexts",
+ "nd-functions",
+ "nd-http",
+ "nd-memdb",
+ "nd-model",
+ "nd-query",
+ "nd-storage",
+ "nd-system-info",
+ "nd-text",
+ "nd-timegroup",
+ "nd-weights",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

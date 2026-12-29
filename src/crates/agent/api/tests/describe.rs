@@ -3,6 +3,7 @@
 //! `fixtures/describe/c.jsonl`: an agent with a child that is connected, one that left and one that is only stored. A
 //! `fix.plugin` made the charts of each, with the names that `define` repeats here.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -866,7 +867,7 @@ fn the_answers_are_those_of_c() {
         if url == "/api/v1/info" {
             let names = ours
                 .as_object()
-                .map(|o| o.keys().cloned().collect::<Vec<_>>());
+                .map(|o| o.keys().cloned().collect::<BTreeSet<_>>());
             ours = json!(names.unwrap_or_default());
             c.as_array_mut()
                 .unwrap()

@@ -1,0 +1,23 @@
+FILTERING INSTRUCTIONS:
+• **columns**: Select specific columns to reduce width (e.g., ["Column1", "Column2", "Column3"])
+• **conditions**: Filter rows using [ [column1, operator1, value1], [column2, operator2, value2], ... ]
+• **limit**: Control number of rows returned (e.g., 10)
+• **q**: Full-text search across all columns (supports wildcards like "*term1*|*term2*")
+• **sort_column** + **sort_order**: Order results by a column ('asc' or 'desc')
+
+Example filtering:
+```json
+{
+  "columns": ["CmdLine", "CPU", "Memory", "Status"],
+  "conditions": [
+    ["Memory", ">", 1.0],
+    ["CmdLine", "match", "*systemd*|*postgresql*|*docker*"],
+  ],
+  "sort_column": "CPU",
+  "sort_order": "desc",
+  "limit": 10
+}
+```
+
+Operators: ==, !=, <, <=, >, >=, match (simple pattern), not match (simple pattern)
+Simple patterns: '*this*|*that*|*other*' (wildcard search to find strings that include 'this', or 'that', or 'other')

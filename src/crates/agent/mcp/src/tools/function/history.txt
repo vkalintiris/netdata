@@ -1,0 +1,27 @@
+FILTERING INSTRUCTIONS:
+• **columns**: Select specific columns to reduce width (e.g., ["Column1", "Column2", "Column3"])
+• **conditions**: Filter rows using exact matches and value sets:
+  - Single value: ["column", "==", "exact_value"]
+  - Multiple values: ["column", "match", "value1|value2|value3"] (values are OR'd)
+• **limit**: Control number of rows returned (e.g., 10)
+• **q**: Full-text search across all columns (simple patterns like "*term1*|*term2*")
+• **direction**: Controls time-based sorting ("forward" or "backward")
+
+Example filtering:
+```json
+{
+  "columns": ["MESSAGE", "PRIORITY", "_HOSTNAME"],
+  "conditions": [
+    ["PRIORITY", "match", "1|2|3"],
+    ["_HOSTNAME", "=", "server1"]
+  ],
+  "q": "*systemd*|*logind*|*dbus*",
+  "direction": "backward",
+  "limit": 20
+}
+```
+
+Valid operators for history functions: == (exact match), match (value set with | separator)
+Invalid operators: !=, <>, not match, <, <=, >, >=
+Full-text search: Use 'q' parameter with wildcards like '*pattern1*|*pattern2*' to search all columns
+Sorting: Use 'direction' parameter only - column sorting is not supported for history functions

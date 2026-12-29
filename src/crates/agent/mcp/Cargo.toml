@@ -11,3 +11,22 @@ workspace = true
 
 [dependencies]
 nd-base = { workspace = true }
+nd-api = { workspace = true }
+nd-functions = { workspace = true }
+nd-http = { workspace = true }
+nd-query = { workspace = true }
+nd-text = { workspace = true }
+nd-timegroup = { workspace = true }
+nd-weights = { workspace = true }
+libc = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+nd-contexts = { workspace = true }
+nd-memdb = { workspace = true }
+nd-model = { workspace = true }
+nd-storage = { workspace = true }
+tempfile = { workspace = true }
+nd-system-info = { workspace = true }
