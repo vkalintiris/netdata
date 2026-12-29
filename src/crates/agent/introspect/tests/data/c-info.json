@@ -1,0 +1,1 @@
+{"accepted_params":["info"],"has_history":false,"help":"Shows streaming topology relations across Netdata agents, including directional parent/child links and transport metadata.","required_params":[],"status":200,"type":"topology","update_every":10}

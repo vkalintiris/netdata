@@ -10,4 +10,18 @@ description = "The functions in which the agent shows itself: streaming, its top
 workspace = true
 
 [dependencies]
+indexmap = { workspace = true }
 nd-base = { workspace = true }
+nd-contexts = { workspace = true }
+nd-functions = { workspace = true }
+nd-model = { workspace = true }
+nd-stream-proto = { workspace = true }
+nd-streaming = { workspace = true }
+nd-system-info = { workspace = true }
+nd-text = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+nd-memdb = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

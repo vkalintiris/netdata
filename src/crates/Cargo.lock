@@ -3032,7 +3032,19 @@ dependencies = [
 name = "nd-introspect"
 version = "0.1.3"
 dependencies = [
+ "indexmap",
  "nd-base",
+ "nd-contexts",
+ "nd-functions",
+ "nd-memdb",
+ "nd-model",
+ "nd-stream-proto",
+ "nd-streaming",
+ "nd-system-info",
+ "nd-text",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
