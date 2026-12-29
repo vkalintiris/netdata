@@ -10,3 +10,15 @@ description = "Connections, schemas, migrations and recovery of the SQLite datab
 workspace = true
 
 [dependencies]
+# Only for the calls that rusqlite does not wrap, and for the path of the bundled amalgamation (see build.rs).
+# Must be the version that rusqlite uses, so that there is one linked copy.
+libsqlite3-sys = { version = "0.41.0", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache", "functions"] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[build-dependencies]
+cc = "1.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }

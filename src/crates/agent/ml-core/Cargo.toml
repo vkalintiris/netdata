@@ -10,3 +10,8 @@ description = "Machine learning without the daemon: features, k-means, models an
 workspace = true
 
 [dependencies]
+fastrand = "2"
+nd-base = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

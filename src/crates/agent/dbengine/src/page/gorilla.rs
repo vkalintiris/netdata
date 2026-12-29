@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Gorilla encoding of 32-bit values: a chain of 512-byte buffers, each decodable on its own.
+//!
+//! A buffer is `u64 next`, `u32 entries`, `u32 nbits` and 124 data words. In C `next` is a heap pointer that
+//! reaches the disk; only whether it is zero matters when a page is read.
+
+/// Bytes of one buffer.
+pub const BUFFER_BYTES: usize = 512;
+const HEADER_BYTES: usize = 16;
+const DATA_WORDS: usize = (BUFFER_BYTES - HEADER_BYTES) / 4;
+/// Bits of data a buffer holds. A write must leave at least one of them free.
+const CAPACITY: u32 = DATA_WORDS as u32 * 32;
+/// What is written in `next` of every buffer but the last one.
+const LINKED: u64 = 1;
+
+#[derive(Clone, Debug)]
+struct Buffer {
+    entries: u32,
+    nbits: u32,
+    data: [u32; DATA_WORDS],
+}
+
+impl Buffer {
+    const EMPTY: Self = Self {
+        entries: 0,
+        nbits: 0,
+        data: [0; DATA_WORDS],
+    };
+
+    /// Appends the low `bits` bits of `value` unless that would fill the buffer.
+    fn push(&mut self, value: u32, bits: u32) -> bool {
+        if self.nbits + bits >= CAPACITY {
+            return false;
+        }
+        let index = (self.nbits / 32) as usize;
+        let offset = self.nbits % 32;
+        self.data[index] |= value << offset;
+        if offset + bits > 32 {
+            self.data[index + 1] |= value >> (32 - offset);
+        }
+        self.nbits += bits;
+        true
+    }
+
+    /// `bits` bits (1..=32) at `position`. The caller keeps `position + bits` within the data.
+    fn get(&self, position: u32, bits: u32) -> u32 {
+        let index = (position / 32) as usize;
+        let offset = position % 32;
+        let mut value = u64::from(self.data[index]) >> offset;
+        if offset + bits > 32 {
+            value |= u64::from(self.data[index + 1]) << (32 - offset);
+        }
+        (value & ((1u64 << bits) - 1)) as u32
+    }
+}
+
+/// An encoded sequence of values, being written or loaded from disk.
+#[derive(Clone, Debug)]
+pub struct Gorilla {
+    // never empty
+    buffers: Vec<Buffer>,
+    previous: u32,
+    previous_lzc: u32,
+}
+
+impl Default for Gorilla {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gorilla {
+    pub fn new() -> Self {
+        Self {
+            buffers: vec![Buffer::EMPTY],
+            previous: 0,
+            previous_lzc: 0,
+        }
+    }
+
+    /// Appends a value. Returns true when it needed a new buffer.
+    pub fn push(&mut self, value: u32) -> bool {
+        if self.try_push(value) {
+            return false;
+        }
+        // every buffer restarts the encoder state
+        self.buffers.push(Buffer::EMPTY);
+        self.previous = 0;
+        self.previous_lzc = 0;
+        let written = self.try_push(value);
+        debug_assert!(written, "an empty buffer takes any value");
+        true
+    }
+
+    /// The capacity is checked before each field: a value that does not fit leaves its first fields in the
+    /// buffer, counted in `nbits` but not in `entries`, exactly as C does.
+    fn try_push(&mut self, value: u32) -> bool {
+        let (previous, previous_lzc) = (self.previous, self.previous_lzc);
+        let buffer = self.buffers.last_mut().expect("never empty");
+
+        if buffer.entries == 0 {
+            if !buffer.push(value, 32) {
+                return false;
+            }
+        } else if value == previous {
+            if !buffer.push(1, 1) {
+                return false;
+            }
+            buffer.entries += 1;
+            return true;
+        } else {
+            let xor = previous ^ value;
+            let lzc = xor.leading_zeros();
+            let same_lzc = lzc == previous_lzc;
+            if !buffer.push(0, 1) || !buffer.push(u32::from(same_lzc), 1) {
+                return false;
+            }
+            if !same_lzc && !buffer.push(lzc, 5) {
+                return false;
+            }
+            if !buffer.push(xor, 32 - lzc) {
+                return false;
+            }
+            self.previous_lzc = lzc;
+        }
+
+        buffer.entries += 1;
+        self.previous = value;
+        true
+    }
+
+    /// The number of values, over all buffers. A loaded page may claim more than its bits hold.
+    pub fn entries(&self) -> u32 {
+        self.buffers
+            .iter()
+            .fold(0u32, |sum, b| sum.wrapping_add(b.entries))
+    }
+
+    /// Bytes of the encoded form.
+    pub fn byte_len(&self) -> usize {
+        self.buffers.len() * BUFFER_BYTES
+    }
+
+    /// Writes the disk form. `dst` must be exactly [`Self::byte_len`] bytes.
+    pub fn write_to(&self, dst: &mut [u8]) {
+        assert_eq!(dst.len(), self.byte_len());
+        let last = self.buffers.len() - 1;
+        for (i, (buffer, out)) in self
+            .buffers
+            .iter()
+            .zip(dst.as_chunks_mut::<BUFFER_BYTES>().0)
+            .enumerate()
+        {
+            let next = if i == last { 0 } else { LINKED };
+            out[0..8].copy_from_slice(&next.to_le_bytes());
+            out[8..12].copy_from_slice(&buffer.entries.to_le_bytes());
+            out[12..16].copy_from_slice(&buffer.nbits.to_le_bytes());
+            for (word, out) in buffer
+                .data
+                .iter()
+                .zip(out[HEADER_BYTES..].as_chunks_mut::<4>().0)
+            {
+                out.copy_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+
+    /// Reads the disk form. `None` when the length is not a positive number of buffers, a buffer claims
+    /// too many bits, or the chain runs past the end. A chain may end before the bytes do.
+    pub fn from_bytes(src: &[u8]) -> Option<Self> {
+        if src.is_empty() || !src.len().is_multiple_of(BUFFER_BYTES) {
+            return None;
+        }
+        let mut buffers = Vec::new();
+        for raw in src.as_chunks::<BUFFER_BYTES>().0 {
+            let next = u64::from_le_bytes(raw[0..8].try_into().expect("8 bytes"));
+            let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().expect("4 bytes"));
+            let mut buffer = Buffer::EMPTY;
+            buffer.entries = word(8);
+            buffer.nbits = word(12);
+            if buffer.nbits >= CAPACITY {
+                return None;
+            }
+            for (i, w) in buffer.data.iter_mut().enumerate() {
+                *w = word(HEADER_BYTES + i * 4);
+            }
+            buffers.push(buffer);
+            if next == 0 {
+                return Some(Self {
+                    buffers,
+                    previous: 0,
+                    previous_lzc: 0,
+                });
+            }
+        }
+        None
+    }
+}
+
+/// The position of a reader. It holds no reference, so values can be appended between reads.
+#[derive(Clone, Debug)]
+pub struct Reader {
+    buffer: usize,
+    // of the current buffer, as last looked at
+    entries: u32,
+    nbits: u32,
+    index: u32,
+    position: u32,
+    previous: u32,
+    previous_lzc: u32,
+}
+
+impl Reader {
+    pub fn new(source: &Gorilla) -> Self {
+        Self::at(source, 0)
+    }
+
+    fn at(source: &Gorilla, buffer: usize) -> Self {
+        let b = &source.buffers[buffer];
+        Self {
+            buffer,
+            entries: b.entries,
+            nbits: b.nbits,
+            index: 0,
+            position: 0,
+            previous: 0,
+            previous_lzc: 0,
+        }
+    }
+
+    fn bits(&mut self, buffer: &Buffer, bits: u32) -> Option<u32> {
+        if self.position > self.nbits || bits > self.nbits - self.position {
+            return None;
+        }
+        let value = buffer.get(self.position, bits);
+        self.position += bits;
+        Some(value)
+    }
+
+    /// The next value of `source`, which must be the sequence this reader was made for. `None` at the end,
+    /// or where the bits run out before the entries do.
+    pub fn read(&mut self, source: &Gorilla) -> Option<u32> {
+        while self.index >= self.entries {
+            let buffer = &source.buffers[self.buffer];
+            self.entries = buffer.entries;
+            self.nbits = buffer.nbits;
+            if self.index < self.entries {
+                break;
+            }
+            if self.buffer + 1 >= source.buffers.len() {
+                return None;
+            }
+            *self = Self::at(source, self.buffer + 1);
+        }
+
+        let buffer = &source.buffers[self.buffer];
+        if self.index == 0 {
+            let value = self.bits(buffer, 32)?;
+            self.index += 1;
+            self.previous = value;
+            return Some(value);
+        }
+
+        if self.bits(buffer, 1)? != 0 {
+            self.index += 1;
+            return Some(self.previous);
+        }
+        let mut lzc = self.previous_lzc;
+        if self.bits(buffer, 1)? == 0 {
+            lzc = self.bits(buffer, 5)?;
+        }
+        let value = self.previous ^ self.bits(buffer, 32 - lzc)?;
+        self.index += 1;
+        self.previous = value;
+        self.previous_lzc = lzc;
+        Some(value)
+    }
+}

@@ -10,3 +10,12 @@ description = "Protobuf messages between the daemon and Netdata Cloud"
 workspace = true
 
 [dependencies]
+nd-base = { workspace = true }
+prost = { workspace = true }
+# The protobuf well-known types (Timestamp, Duration) of the generated code.
+prost-types = "0.14"
+
+[dev-dependencies]
+# Only to regenerate `src/generated`; building the crate needs neither protoc nor the submodule.
+prost-build = "0.14"
+prost-types = "0.14"

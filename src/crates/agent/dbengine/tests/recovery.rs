@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Startup recovery. Expectations follow `journalfile_load` and `datafile.c`; the same kinds of damage were given to the
+//! C daemon (revision 6b3acfe8ab), which kept and removed the same files and wrote the same journals v2, also for
+//! a newest datafile a day old.
+
+mod common;
+
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::symlink;
+
+use common::*;
+use nd_dbengine::format::journal_v1::Damage;
+use nd_dbengine::format::journal_v2::Rejected;
+use nd_dbengine::format::recovery::{Event, PairError};
+use nd_dbengine::format::{FileKind, MetricTable, TierDir};
+
+const V1: FileKind = FileKind::Journal;
+const V2: FileKind = FileKind::JournalV2;
+const DATA: FileKind = FileKind::Datafile;
+
+/// Two fixture pairs: an older indexed one and the newest one.
+fn two() -> (tempfile::TempDir, TierDir) {
+    tier(&[(1, "gorilla-tier0", true), (2, "raw-tier0", false)])
+}
+
+fn edit(dir: &TierDir, kind: FileKind, fileno: u32, change: impl FnOnce(&mut Vec<u8>)) {
+    let path = dir.file(kind, fileno);
+    let mut bytes = fs::read(&path).unwrap();
+    change(&mut bytes);
+    fs::write(path, bytes).unwrap();
+}
+
+fn files(dir: &TierDir, fileno: u32) -> [bool; 3] {
+    [DATA, V1, V2].map(|kind| dir.file(kind, fileno).exists())
+}
+
+fn c_index() -> Vec<u8> {
+    fixture("gorilla-tier0", V2)
+}
+
+#[test]
+fn an_empty_directory_gets_its_first_pair() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = TierDir::new(temp.path().join("dbengine"), true);
+    dir.create().unwrap();
+    let (state, table) = run(&dir, 0);
+    assert_eq!(
+        names(&dir),
+        ["datafile-1-0000000001.ndf", "journalfile-1-0000000001.njf"]
+    );
+    assert_eq!((state.last_fileno, state.next_transaction_id), (1, 1));
+    assert_eq!(state.disk_space(), 8192);
+    assert!(table.0.is_empty() && state.events.is_empty() && state.first_time_s.is_none());
+
+    // and it is readable again
+    let (again, _) = run(&dir, 0);
+    assert_eq!(again.datafiles.len(), 1);
+    assert_eq!(again.next_transaction_id, 2);
+}
+
+#[test]
+fn a_healthy_directory() {
+    let (_temp, dir) = two();
+    let (state, table) = run(&dir, 0);
+    assert!(state.events.is_empty(), "{:?}", state.events);
+    assert_eq!(state.last_fileno, 2);
+    assert_eq!(state.first_time_s, Some(FIRST));
+
+    let [old, new] = &state.datafiles[..] else {
+        panic!("two datafiles")
+    };
+    assert!(old.is_sealed() && !new.is_sealed());
+    assert_eq!(
+        (old.samples, old.samples_estimated, old.replayed),
+        (872, false, false)
+    );
+    assert_eq!((old.position, old.journal_position), (8192, 8192));
+    assert_eq!(old.disk_space(), 8192 + 8192 + 4864);
+    assert_eq!(
+        (new.open_pages.len(), new.samples, new.replayed),
+        (8, 8 * 29, true)
+    );
+    assert_eq!(table.0.len(), 16);
+    let metric = table.0[&plain()];
+    assert_eq!(
+        (
+            metric.first_time_s,
+            metric.last_time_s,
+            metric.update_every_s
+        ),
+        (FIRST, FIRST + 108, 1)
+    );
+}
+
+#[test]
+fn a_replayed_journal_is_indexed_as_c_indexes_it() {
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    let (state, _) = run(&dir, 0);
+    assert_eq!(state.events, [Event::JournalV2Written(1)]);
+    assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+    assert!(state.datafiles[0].open_pages.is_empty());
+    assert_eq!(state.next_transaction_id, 2);
+
+    // and the same for the newest datafile, once it is a day old
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
+    let mut table = MetricTable::default();
+    let mut options = options(0);
+    options.now_s = FIRST + 200_000;
+    let state = nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
+    assert_eq!(state.events, [Event::JournalV2Written(1)]);
+    assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+    assert_eq!(state.last_fileno, 2);
+    assert_eq!(files(&dir, 2), [true, true, false]);
+}
+
+#[test]
+fn files_without_a_datafile_and_unknown_files() {
+    let (_temp, dir) = two();
+    fs::write(dir.path().join("journalfile-1-0000000009.njf"), []).unwrap();
+    fs::write(dir.path().join("journalfile-1-0000000009.njfv2"), []).unwrap();
+    fs::write(dir.path().join("datafile-1-3.ndf"), []).unwrap();
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [
+            Event::UnknownFile("datafile-1-3.ndf".into()),
+            Event::OrphanJournalDeleted(9, V1),
+            Event::OrphanJournalDeleted(9, V2),
+        ]
+    );
+    assert!(dir.path().join("datafile-1-3.ndf").exists());
+}
+
+#[test]
+fn a_bad_datafile_takes_its_pair_with_it() {
+    for damage in [
+        (|d: &mut Vec<u8>| d[0] ^= 1) as fn(&mut Vec<u8>),
+        |d| d[48] = 2,
+        |d| d.truncate(100),
+    ] {
+        let (_temp, dir) = two();
+        edit(&dir, DATA, 1, damage);
+        let (state, _) = run(&dir, 0);
+        assert_eq!(
+            state.events,
+            [Event::PairDeleted(1, PairError::DatafileInvalid)]
+        );
+        assert_eq!(files(&dir, 1), [false; 3]);
+        assert_eq!(state.datafiles.len(), 1);
+    }
+}
+
+#[test]
+fn the_journal_of_an_indexed_datafile() {
+    // missing or with a bad superblock: the index is enough
+    let (_temp, dir) = two();
+    fs::remove_file(dir.file(V1, 1)).unwrap();
+    assert!(run(&dir, 0).0.events.is_empty());
+
+    let (_temp, dir) = two();
+    edit(&dir, V1, 1, |j| j[0] ^= 1);
+    assert!(run(&dir, 0).0.events.is_empty());
+
+    // too short to be a journal: C deletes the pair, index and all
+    for length in [0, 100] {
+        let (_temp, dir) = two();
+        edit(&dir, V1, 1, |j| j.truncate(length));
+        let (state, _) = run(&dir, 0);
+        assert!(
+            state
+                .events
+                .contains(&Event::PairDeleted(1, PairError::JournalInvalid))
+        );
+        assert_eq!(files(&dir, 1), [false; 3]);
+    }
+}
+
+#[test]
+fn a_datafile_without_a_usable_journal() {
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    fs::remove_file(dir.file(V1, 1)).unwrap();
+    let (state, _) = run(&dir, 0);
+    let missing = PairError::JournalUnreadable(std::io::ErrorKind::NotFound);
+    assert_eq!(state.events, [Event::PairDeleted(1, missing)]);
+    assert_eq!(files(&dir, 1), [false; 3]);
+
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
+    edit(&dir, V1, 1, |j| j[0] ^= 1);
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [Event::PairDeleted(1, PairError::JournalInvalid)]
+    );
+    // numbering starts over when nothing is left
+    assert_eq!(state.last_fileno, 1);
+    assert_eq!(files(&dir, 1), [true, true, false]);
+}
+
+#[test]
+fn an_unusable_index_is_rebuilt_from_the_journal() {
+    for (damage, reason) in [
+        // the file asks for it
+        (
+            (|v: &mut Vec<u8>| v[0..4].copy_from_slice(&0x0023_0317u32.to_le_bytes()))
+                as fn(&mut Vec<u8>),
+            Rejected::Rebuild,
+        ),
+        (
+            |v| v[0..4].copy_from_slice(&0x0223_0317u32.to_le_bytes()),
+            Rejected::Skip,
+        ),
+        // header, then extent list
+        (|v| v[24] ^= 1, Rejected::Invalid),
+        (|v| v[4096] ^= 1, Rejected::Invalid),
+        // metric list: found only while filling the registry
+        (|v| v[4096 + 16 + 4 + 20] ^= 1, Rejected::Invalid),
+        (|v| v.truncate(60), Rejected::Invalid),
+    ] {
+        let (_temp, dir) = two();
+        edit(&dir, V2, 1, damage);
+        let (state, table) = run(&dir, 0);
+        assert_eq!(
+            state.events,
+            [
+                Event::JournalV2Rejected(1, reason),
+                Event::JournalV2Written(1)
+            ]
+        );
+        assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+        assert_eq!(table.0.len(), 16);
+        assert_eq!(state.datafiles[0].rejected_v2_size, 0);
+    }
+}
+
+#[test]
+fn page_lists_are_only_checked_on_request() {
+    let (_temp, dir) = two();
+    let pages = u32::from_le_bytes(c_index()[44..48].try_into().unwrap()) as usize;
+    edit(&dir, V2, 1, |v| v[pages + 30] ^= 1);
+    assert!(run(&dir, 0).0.events.is_empty());
+
+    let mut checking = options(0);
+    checking.journal_integrity_check = true;
+    let state = nd_dbengine::format::recover(&dir, checking, &mut MetricTable::default()).unwrap();
+    assert_eq!(
+        state.events[0],
+        Event::JournalV2Rejected(1, Rejected::Invalid)
+    );
+    assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+}
+
+#[test]
+fn torn_and_damaged_journals() {
+    // a trailing partial block makes the recorded size wrong: replayed and indexed again
+    let (_temp, dir) = two();
+    edit(&dir, V1, 1, |j| j.extend([7; 100]));
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [
+            Event::JournalV2Rejected(1, Rejected::Invalid),
+            Event::JournalV2Written(1)
+        ]
+    );
+    assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+
+    // a damaged record is skipped, and with nothing left there is no index
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    edit(&dir, V1, 1, |j| j[4096 + 40] ^= 1);
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [Event::JournalDamaged(1, Damage::Checksum(4096))]
+    );
+    assert_eq!(files(&dir, 1), [true, true, false]);
+    assert_eq!(state.datafiles[0].samples, 0);
+}
+
+#[test]
+fn only_the_newest_datafile_is_lost() {
+    let (_temp, dir) = two();
+    edit(&dir, DATA, 2, |d| d[0] ^= 1);
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [Event::PairDeleted(2, PairError::DatafileInvalid)]
+    );
+    // no new pair: the older one is sealed and the first write rotates
+    assert_eq!((state.datafiles.len(), state.last_fileno), (1, 2));
+    assert!(state.datafiles[0].is_sealed());
+}
+
+/// C bounds end times by `max_acceptable_collected_time`, one second past the clock. The fixtures end at
+/// `FIRST + 108`.
+#[test]
+fn a_sample_stamped_a_second_ahead_is_kept() {
+    for (ahead, kept) in [(1, true), (2, false)] {
+        let mut options = options(0);
+        options.now_s = FIRST + 108 - ahead;
+
+        let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
+        let mut table = MetricTable::default();
+        let state = nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
+        assert_eq!(table.0.contains_key(&plain()), kept);
+        assert_eq!(state.datafiles[0].open_pages.len(), usize::from(kept) * 8);
+
+        // the last time of a journal v2 is clamped to the same bound
+        let (_temp, dir) = two();
+        let mut table = MetricTable::default();
+        nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
+        assert_eq!(table.0[&plain()].last_time_s, options.now_s + 1);
+    }
+}
+
+#[test]
+fn rejected_pages_are_reported() {
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
+    let mut options = options(0);
+    // before the pages of the fixture: all eight are from the future
+    options.now_s = FIRST;
+    let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default()).unwrap();
+    let [
+        Event::PagesRejected {
+            fileno,
+            count,
+            first,
+        },
+    ] = &state.events[..]
+    else {
+        panic!("{:?}", state.events)
+    };
+    assert_eq!((*fileno, *count), (1, 8));
+    assert_eq!(first.start_time_ut, FIRST as u64 * 1_000_000);
+}
+
+#[test]
+fn a_journal_v2_that_cannot_be_read_is_reported() {
+    // a directory under its name: it can be neither read nor replaced
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    fs::create_dir(dir.file(V2, 1)).unwrap();
+    let (state, table) = run(&dir, 0);
+    assert_eq!(
+        state.events[0],
+        Event::JournalV2Unreadable(1, ErrorKind::InvalidData)
+    );
+    assert!(matches!(state.events[1], Event::JournalV2NotWritten(1, _)));
+    // the journal v1 has given the pages, and they stay open
+    assert_eq!(state.datafiles[0].open_pages.len(), 8);
+    assert!(table.0.contains_key(&plain()));
+
+    // a link to itself cannot even be looked at; writing over it fails too
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    symlink(dir.file(V2, 1), dir.file(V2, 1)).unwrap();
+    let (state, _) = run(&dir, 0);
+    assert!(matches!(
+        state.events[0],
+        Event::JournalV2Unreadable(1, kind) if kind != ErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn files_that_cannot_be_deleted_or_created_are_reported() {
+    let (_temp, dir) = two();
+    fs::create_dir(dir.file(V1, 9)).unwrap();
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [Event::DeleteFailed(9, V1, ErrorKind::IsADirectory)]
+    );
+
+    // the newest datafile is indexed, so a new pair is needed, and its journal name is taken by a directory
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
+    fs::create_dir(dir.file(V1, 2)).unwrap();
+    let mut options = options(0);
+    options.now_s = FIRST + 200_000;
+    let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default()).unwrap();
+    assert!(
+        state
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PairNotCreated(..))),
+        "{:?}",
+        state.events
+    );
+}

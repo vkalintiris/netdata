@@ -10,3 +10,4 @@ description = "Time grouping methods of the query engine and their condition gra
 workspace = true
 
 [dependencies]
+nd-base = { workspace = true }

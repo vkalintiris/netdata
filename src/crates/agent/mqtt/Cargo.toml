@@ -10,3 +10,19 @@ description = "MQTT 5 over WebSocket over TLS, with proxies, as the Cloud connec
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+getrandom = "0.3"
+openssl-probe = "0.2"
+rustls = { workspace = true, features = ["std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+sha1 = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+x509-parser = "0.18"
+zeroize = "1"
+
+[dev-dependencies]
+rcgen = { workspace = true }

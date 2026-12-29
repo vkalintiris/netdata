@@ -10,3 +10,22 @@ description = "HTTP and WebSocket server: listeners, parsing, TLS, compression, 
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
+libc = { workspace = true }
+nd-text = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+sha1 = "0.10"
+socket2 = { workspace = true, features = ["all"] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true, default-features = false, features = ["ring", "tls12"] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+zlib-rs = "0.6"
+
+[dev-dependencies]
+flate2 = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

@@ -10,3 +10,5 @@ description = "The text protocol of external plugins: parsing and writing lines"
 workspace = true
 
 [dependencies]
+memchr = { workspace = true }
+nd-base = { workspace = true }

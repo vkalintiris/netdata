@@ -10,3 +10,13 @@ description = "The dbengine storage engine: page codecs, files on disk, cache an
 workspace = true
 
 [dependencies]
+nd-base = { workspace = true }
+crc32fast = { workspace = true }
+libc = { workspace = true }
+lz4_flex = { workspace = true }
+thiserror = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+crc32fast = { workspace = true }
+tempfile = { workspace = true }
