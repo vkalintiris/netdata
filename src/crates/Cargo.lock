@@ -2960,20 +2960,17 @@ dependencies = [
 name = "nd-health"
 version = "0.1.3"
 dependencies = [
- "indexmap",
  "nd-base",
  "nd-config",
- "nd-memdb",
+ "nd-metadata",
  "nd-model",
  "nd-process",
  "nd-query",
  "nd-sqlite",
+ "nd-storage",
  "nd-text",
+ "nd-timegroup",
  "netdata-health-engine",
- "prost",
- "serde_json",
- "tempfile",
- "tokio",
  "tracing",
  "uuid",
 ]

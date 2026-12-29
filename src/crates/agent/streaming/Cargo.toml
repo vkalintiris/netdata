@@ -11,10 +11,28 @@ workspace = true
 
 [dependencies]
 nd-base = { workspace = true }
+nd-functions = { workspace = true }
+nd-http = { workspace = true }
+nd-ingest = { workspace = true }
 nd-model = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-storage = { workspace = true }
 nd-stream-proto = { workspace = true }
+nd-system-info = { workspace = true }
 nd-text = { workspace = true }
+nix = { workspace = true, features = ["net"] }
+parking_lot = "0.12"
+rustls = { workspace = true, features = ["std", "tls12"] }
+rustls-native-certs = "0.8"
+serde_json = { workspace = true }
+socket2 = { workspace = true, features = ["all"] }
+thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-rustls = { workspace = true, default-features = false, features = ["ring", "tls12"] }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+nd-memdb = { workspace = true }
+rcgen = { workspace = true }
