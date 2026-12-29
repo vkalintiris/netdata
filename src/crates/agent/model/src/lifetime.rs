@@ -108,19 +108,27 @@ impl Connection {
     pub fn id(&self) -> u32 {
         self.state.lock().id
     }
-    /// False when it was active already. The id changes in any case.
-    pub fn activate(&self) -> bool {
+    /// The id of the new connection. None while one is active, or while holders of the last one are not done.
+    pub fn activate(&self) -> Option<u32> {
         let mut state = self.state.lock();
+        if state.active || state.holders > 0 {
+            return None;
+        }
         state.id = state.id.wrapping_add(1);
-        !std::mem::replace(&mut state.active, true)
+        state.active = true;
+        Some(state.id)
     }
-    /// Refuses new holders and waits for those there are.
-    pub fn deactivate(&self) {
+    /// Refuses new holders and waits for those there are. False when the connection of `id` is over already.
+    pub fn deactivate(&self, id: u32) -> bool {
         let mut state = self.state.lock();
+        if !state.active || state.id != id {
+            return false;
+        }
         state.id = state.id.wrapping_add(1);
         state.active = false;
         self.released
             .wait_while(&mut state, |state| state.holders > 0);
+        true
     }
     /// None when the connection of `id` is over. Do not call [`Self::deactivate`] while holding the guard.
     pub fn acquire(&self, id: u32) -> Option<ConnectionGuard<'_>> {
@@ -153,18 +161,21 @@ mod tests {
     fn a_connection_ends_when_its_holders_are_done() {
         let connection = Connection::default();
         assert!(connection.acquire(connection.id()).is_none());
-        assert!(connection.activate());
-        assert!(!connection.activate());
-        let id = connection.id();
+        let id = connection.activate().unwrap();
+        assert!(connection.activate().is_none());
+        assert!(!connection.deactivate(id.wrapping_sub(1)));
         let guard = connection.acquire(id).unwrap();
         assert!(connection.acquire(id.wrapping_sub(1)).is_none());
         std::thread::scope(|scope| {
-            let end = scope.spawn(|| connection.deactivate());
+            let end = scope.spawn(|| connection.deactivate(id));
             std::thread::sleep(Duration::from_millis(50));
             assert!(!end.is_finished());
             assert!(connection.acquire(id).is_none());
+            assert!(connection.activate().is_none(), "a holder is not done");
             drop(guard);
+            assert!(end.join().unwrap());
         });
+        assert!(connection.activate().is_some());
         assert_ne!(connection.id(), id);
     }
 }

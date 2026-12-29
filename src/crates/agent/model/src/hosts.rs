@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::sync::Arc;
+mod clean;
+mod define;
+mod report;
+
+pub use clean::CleanupReport;
+pub use define::{HostError, HostSpec, machine_guid};
+pub use report::{Counts, TierLimits, TierReport};
+
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use nd_base::Seconds;
@@ -30,10 +38,11 @@ pub struct Settings {
     pub cleanup_ephemeral_hosts_after: Seconds,
 }
 
-/// All hosts of this daemon, itself first, then in the order they appeared.
+/// All hosts of this daemon, itself first when it is defined first, then in the order they appeared.
 pub struct Hosts {
     pub settings: Settings,
     pub hooks: Arc<dyn Hooks>,
+    pub(crate) localhost: OnceLock<Arc<Host>>,
     pub(crate) index: RwLock<IndexMap<Uuid, Arc<Host>, FxBuildHasher>>,
 }
 
@@ -42,12 +51,13 @@ impl Hosts {
         Arc::new(Self {
             settings,
             hooks,
+            localhost: OnceLock::new(),
             index: RwLock::default(),
         })
     }
     /// The host this daemon runs on. None until it is created at startup.
     pub fn localhost(&self) -> Option<Arc<Host>> {
-        self.index.read().first().map(|(_, host)| host.clone())
+        self.localhost.get().cloned()
     }
     /// A copy of the list, so that callers hold no lock while they work.
     pub fn all(&self) -> Vec<Arc<Host>> {
@@ -55,5 +65,22 @@ impl Hosts {
     }
     pub fn by_guid(&self, guid: &Uuid) -> Option<Arc<Host>> {
         self.index.read().get(guid).cloned()
+    }
+    /// By host name; `localhost` is this daemon. The first one when several have the name.
+    pub fn by_hostname(&self, hostname: &str) -> Option<Arc<Host>> {
+        if hostname == "localhost" {
+            return self.localhost();
+        }
+        let index = self.index.read();
+        let found = index.values().find(|h| &*h.info().hostname == hostname);
+        found.cloned()
+    }
+    /// By the identity that Netdata Cloud gave it.
+    pub fn by_node_id(&self, node_id: &Uuid) -> Option<Arc<Host>> {
+        let index = self.index.read();
+        let found = index
+            .values()
+            .find(|host| host.node_id.load().as_deref() == Some(node_id));
+        found.cloned()
     }
 }

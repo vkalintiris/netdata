@@ -4,13 +4,18 @@ use std::sync::Arc;
 use nd_base::{Microseconds, Seconds, SnFlags};
 use uuid::Uuid;
 
-use crate::{Chart, ChartCollection, Dimension, DimensionCollection, Host};
+use crate::{Chart, ChartCollection, Dimension, DimensionCollection, Host, HostData};
 
 /// What the model tells and asks the subsystems above it. The daemon gives one implementation that calls contexts,
 /// machine learning, health, streaming and metadata in the order the C daemon does. The defaults do nothing, for tests.
 ///
-/// Hooks named `collect_*` run with the collection lock of the chart held: they must not wait, nor lock the collection of
-/// any chart. All others run without any lock of the model; collection calls them after it unlocked the chart.
+/// Hooks named `collect_*`, [`Self::chart_removed`] and [`Self::dimension_removed`] run with the collection lock of the
+/// chart held: they must not wait, nor lock the collection of any chart. So a removal is told before an object with the
+/// same identity can exist. All others run without any lock of the model; collection calls them after it unlocked the
+/// chart.
+///
+/// Because of that a change can be told after the removal of the object. Whoever adds an object to a list of its own does
+/// it under its own lock, and there looks for the flag `REMOVED` first: it is set before the removal is told.
 #[expect(unused_variables, reason = "the names document the arguments")]
 pub trait Hooks: Send + Sync {
     /// The identity a chart had before, so that its history goes on.
@@ -30,9 +35,18 @@ pub trait Hooks: Send + Sync {
     /// An archived host is collected again.
     fn host_revived(&self, host: &Arc<Host>) {}
     fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {}
-    fn host_removed(&self, host: &Arc<Host>) {}
+    /// It was archived before and leaves the index next. `replaced` when a host with this identity takes its place, so
+    /// nothing may be forgotten: it only needs other storage.
+    fn host_removed(&self, host: &Arc<Host>, replaced: bool) {}
+    /// A virtual node takes the place of a child with the same identity: end the connection of the child. May wait.
+    fn disconnect_child(&self, host: &Arc<Host>) {}
+    /// What the subsystems know of a host. It is asked for reports, and before a host is archived or deleted.
+    fn host_data(&self, host: &Host) -> HostData {
+        HostData::default()
+    }
     /// Created, revived, made obsolete, or described differently.
     fn chart_changed(&self, chart: &Arc<Chart>) {}
+    /// It still has its dimensions. [`Self::dimension_removed`] follows for each.
     fn chart_removed(&self, chart: &Arc<Chart>) {}
     /// Created, revived, made obsolete, or described differently.
     fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {}

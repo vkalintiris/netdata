@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod labels;
+mod life;
+mod status;
+#[cfg(test)]
+mod tests;
+
+pub use labels::{HostLabels, expand_variables};
+pub use status::{HostData, HostStatus, IngestStatus, IngestType, Replicating};
+
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicI64, AtomicU32},
+    atomic::{AtomicI64, AtomicU32, Ordering},
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption, Guard};
 use indexmap::IndexMap;
-use nd_base::DbMode;
+use nd_base::{DbMode, Seconds};
 use nd_storage::Tier;
 use nd_system_info::SystemInfo;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
@@ -37,8 +46,6 @@ bitflags::bitflags! {
         const METADATA_CLAIM_ID = 1 << 27;
         const GLOBAL_FUNCTIONS_UPDATED = 1 << 28;
         const CONTEXTS_NEED_RETENTION = 1 << 29;
-        /// All its charts are being made obsolete: a child that connects must try again later.
-        const OBSOLETE_ALL_IN_PROGRESS = 1 << 30;
     }
 }
 
@@ -65,6 +72,8 @@ type ChartIndex = IndexMap<Text, Arc<Chart>, FxBuildHasher>;
 pub(crate) struct Charts {
     pub by_id: ChartIndex,
     pub by_name: ChartIndex,
+    /// The host is archived: nobody can add a chart.
+    pub closed: bool,
 }
 
 /// Where a host keeps its samples at one resolution.
@@ -80,6 +89,8 @@ pub struct Host {
     /// The machine GUID as the host wrote it: it is an identity in protocols and databases.
     pub machine_guid_text: Text,
     pub hosts: Weak<Hosts>,
+    /// The host this daemon runs on.
+    pub is_localhost: bool,
     pub mode: DbMode,
     /// How many samples a memory engine keeps for each dimension.
     pub history: u32,
@@ -89,12 +100,17 @@ pub struct Host {
     pub connection: Connection,
     /// Seconds of the wall clock, also for archived hosts; zero when unknown.
     pub last_connected: AtomicI64,
+    /// Zero while it is connected.
     pub last_disconnected: AtomicI64,
+    /// How often a child connected since the daemon started.
+    pub connections: AtomicU32,
     pub node_id: ArcSwapOption<Uuid>,
     pub slots: Slots,
     pub(crate) info: ArcSwap<HostInfo>,
     pub(crate) labels: ArcSwap<Labels>,
     pub(crate) pins: Pins,
+    /// Who changes whether the host is connected, virtual or archived.
+    pub(crate) presence: Mutex<()>,
     pub(crate) charts: RwLock<Charts>,
     pub(crate) flags: AtomicU32,
 }
@@ -128,5 +144,82 @@ impl Host {
     /// By name only, obsolete charts included.
     pub fn chart_by_name(&self, name: &str) -> Option<Arc<Chart>> {
         self.charts.read().by_name.get(name).cloned()
+    }
+    /// For viewers: by id, or else by name. Obsolete charts are not found, except while they replicate. It counts as an
+    /// access, which keeps the cleanup away for a while.
+    pub fn find_chart(&self, id_or_name: &str, now: Seconds) -> Option<Arc<Chart>> {
+        let chart = {
+            let charts = self.charts.read();
+            let is_there = |chart: &&Arc<Chart>| chart.is_discoverable();
+            let by_id = charts.by_id.get(id_or_name).filter(is_there);
+            by_id
+                .or_else(|| charts.by_name.get(id_or_name).filter(is_there))
+                .cloned()
+        }?;
+        chart.touch_accessed(now);
+        Some(chart)
+    }
+
+    /// The last step of removing a chart, with its collection locked.
+    pub(crate) fn forget_chart(&self, chart: &Arc<Chart>) {
+        let mut charts = self.charts.write();
+        charts.by_id.shift_remove(&chart.id);
+        charts.by_name.shift_remove(&chart.info().name);
+    }
+
+    /// Changes the labels in one step for readers. Returns whether anything changed; subsystems learn of it.
+    /// `change` may run more than once when others change the labels too.
+    pub fn change_labels(self: &Arc<Self>, change: impl Fn(&mut Labels)) -> bool {
+        let changed = crate::chart::change_labels(&self.labels, change);
+        if changed {
+            self.described(HostFlags::METADATA_LABELS);
+        }
+        changed
+    }
+    /// Changes the description in one step for readers. Returns whether anything changed; subsystems learn of it.
+    /// `change` may run more than once when others change it too.
+    pub fn change_info(self: &Arc<Self>, change: impl Fn(&mut HostInfo)) -> bool {
+        let changed = self.replace_info(change);
+        if changed {
+            self.described(HostFlags::METADATA_INFO);
+        }
+        changed
+    }
+    pub(crate) fn replace_info(&self, change: impl Fn(&mut HostInfo)) -> bool {
+        let mut changed = false;
+        self.info.rcu(|known| {
+            let mut info = HostInfo::clone(known);
+            change(&mut info);
+            changed = info != **known;
+            if changed {
+                Arc::new(info)
+            } else {
+                known.clone()
+            }
+        });
+        changed
+    }
+    fn described(self: &Arc<Self>, what: HostFlags) {
+        self.set_flags(what | HostFlags::METADATA_UPDATE);
+        if let Some(hosts) = self.hosts.upgrade() {
+            hosts.hooks.host_changed(self);
+        }
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.flags().contains(HostFlags::VIRTUAL)
+    }
+    /// It is collected now: by this daemon, by a plugin for a virtual node, or by a child.
+    pub fn is_online(&self) -> bool {
+        let flags = self.flags();
+        self.is_localhost
+            || flags.contains(HostFlags::VIRTUAL)
+            || (flags.contains(HostFlags::COLLECTOR_ONLINE) && !flags.contains(HostFlags::ORPHAN))
+    }
+    pub fn last_connected(&self) -> Seconds {
+        self.last_connected.load(Ordering::Relaxed)
+    }
+    pub fn last_disconnected(&self) -> Seconds {
+        self.last_disconnected.load(Ordering::Relaxed)
     }
 }

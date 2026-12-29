@@ -124,6 +124,24 @@ pub enum Lane {
     },
 }
 
+impl Lane {
+    pub(crate) fn zero(float: bool) -> Self {
+        if float {
+            Self::Float {
+                collected: 0.0,
+                last: 0.0,
+                max: 0.0,
+            }
+        } else {
+            Self::Integer {
+                collected: 0,
+                last: 0,
+                max: 0,
+            }
+        }
+    }
+}
+
 /// The collection state of one dimension. It lives in [`crate::ChartCollection`], under the lock of the chart.
 pub struct DimensionCollection {
     pub dimension: Arc<Dimension>,

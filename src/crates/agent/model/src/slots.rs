@@ -28,7 +28,7 @@ pub const DIMENSION_SLOTS: usize = SlotId::StreamSender as usize + 1;
 type Entry = Box<dyn Any + Send + Sync>;
 
 /// Data that subsystems above the model attach to an object. Each subsystem uses only its own [`SlotId`], with one type:
-/// another type is a bug and panics. The data must not hold its owner, or neither would ever be freed.
+/// data of another type reads as none. The data must not hold its owner, or neither would ever be freed.
 pub struct Slots<const N: usize = ALL_SLOTS>([ArcSwapOption<Entry>; N]);
 
 impl<const N: usize> Default for Slots<N> {
@@ -37,22 +37,34 @@ impl<const N: usize> Default for Slots<N> {
     }
 }
 
-fn typed<T: Send + Sync + 'static>(entry: &Entry) -> &Arc<T> {
-    entry.downcast_ref().expect("a slot holds one type")
+fn typed<T: Send + Sync + 'static>(entry: &Entry) -> Option<&Arc<T>> {
+    let typed = entry.downcast_ref();
+    debug_assert!(typed.is_some(), "a slot holds one type");
+    typed
 }
 
 impl<const N: usize> Slots<N> {
+    /// None for a subsystem that has no room on dimensions.
+    fn slot(&self, id: SlotId) -> Option<&ArcSwapOption<Entry>> {
+        let slot = self.0.get(id as usize);
+        debug_assert!(slot.is_some(), "{id:?} has no room here");
+        slot
+    }
     pub fn set<T: Send + Sync + 'static>(&self, id: SlotId, value: Arc<T>) {
-        self.0[id as usize].store(Some(Arc::new(Box::new(value))));
+        if let Some(slot) = self.slot(id) {
+            slot.store(Some(Arc::new(Box::new(value))));
+        }
     }
     pub fn clear(&self, id: SlotId) {
-        self.0[id as usize].store(None);
+        if let Some(slot) = self.slot(id) {
+            slot.store(None);
+        }
     }
     pub fn get<T: Send + Sync + 'static>(&self, id: SlotId) -> Option<Arc<T>> {
-        self.0[id as usize]
+        self.slot(id)?
             .load()
             .as_ref()
-            .map(|entry| typed::<T>(entry).clone())
+            .and_then(|entry| typed::<T>(entry).cloned())
     }
     /// All callers get the same data. `make` may run more than once when they come together.
     pub fn get_or_init<T: Send + Sync + 'static>(
@@ -63,14 +75,17 @@ impl<const N: usize> Slots<N> {
         if let Some(known) = self.get(id) {
             return known;
         }
-        let slot = &self.0[id as usize];
         let made = make();
+        let Some(slot) = self.slot(id) else {
+            return made;
+        };
         let entry: Arc<Entry> = Arc::new(Box::new(made.clone()));
         let nothing: Option<Arc<Entry>> = None;
         let before = slot.compare_and_swap(&nothing, Some(entry));
         before
             .as_ref()
-            .map_or(made, |known| typed::<T>(known).clone())
+            .and_then(|known| typed::<T>(known).cloned())
+            .unwrap_or(made)
     }
     /// Reads without sharing: cheaper than [`get`](Self::get) for each sample.
     pub fn with<T: Send + Sync + 'static, R>(
@@ -78,10 +93,10 @@ impl<const N: usize> Slots<N> {
         id: SlotId,
         read: impl FnOnce(&T) -> R,
     ) -> Option<R> {
-        self.0[id as usize]
+        self.slot(id)?
             .load()
             .as_ref()
-            .map(|entry| read(typed(entry)))
+            .and_then(|entry| typed(entry).map(|data| read(data)))
     }
 }
 

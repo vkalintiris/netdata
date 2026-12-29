@@ -1,4 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod collectors;
+mod define;
+mod name;
+mod retention;
+mod retire;
+#[cfg(test)]
+mod tests;
+
+pub use define::{ChartSpec, DefineError, DimensionSpec};
+use retire::Told;
+pub(crate) use retire::change_labels;
+
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicI64, AtomicU32, Ordering},
@@ -13,7 +25,8 @@ use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
 use crate::{
-    Dimension, DimensionCollection, Host, Labels, Slots, Text, Variables, flags::atomic_flags,
+    Dimension, DimensionCollection, DimensionFlags, Host, Labels, Slots, Text, Variables,
+    flags::atomic_flags,
 };
 
 bitflags::bitflags! {
@@ -159,6 +172,12 @@ impl Chart {
         self.dimensions.read().get(id).cloned()
     }
 
+    /// Obsolete dimensions are not found.
+    pub fn find_dimension(&self, id: &str) -> Option<Arc<Dimension>> {
+        self.dimension(id)
+            .filter(|found| !found.flags().contains(DimensionFlags::OBSOLETE))
+    }
+
     /// Not reentrant: hooks that run under this lock get what they need as arguments.
     pub fn lock_collection(&self) -> MutexGuard<'_, ChartCollection> {
         self.collection.lock()
@@ -168,13 +187,14 @@ impl Chart {
     }
 
     pub fn is_replicating(&self) -> bool {
-        let flags = self.flags();
-        flags.intersects(
+        self.flags().intersects(
             ChartFlags::SENDER_REPLICATION_IN_PROGRESS
                 | ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS,
-        ) && !flags.intersects(
-            ChartFlags::SENDER_REPLICATION_FINISHED | ChartFlags::RECEIVER_REPLICATION_FINISHED,
         )
+    }
+    /// Viewers can find it by its id or name.
+    pub fn is_discoverable(&self) -> bool {
+        !self.flags().contains(ChartFlags::OBSOLETE) || self.is_replicating()
     }
     pub fn is_available_for_viewers(&self) -> bool {
         !self
@@ -207,7 +227,8 @@ impl ChartCollection {
     }
     /// The only two ways to change the list, because dimensions know their places.
     pub(crate) fn push_dimension(&mut self, state: DimensionCollection) {
-        let position = u32::try_from(self.dimensions.len()).expect("dimensions fit in memory");
+        // cannot fail: so many do not fit in memory
+        let position = u32::try_from(self.dimensions.len()).unwrap_or(u32::MAX);
         state.dimension.position.store(position, Ordering::Relaxed);
         self.dimensions.push(state);
     }
@@ -217,10 +238,11 @@ impl ChartCollection {
     ) -> Option<DimensionCollection> {
         self.dimension_mut(dimension)?;
         let at = dimension.position.swap(u32::MAX, Ordering::Relaxed) as usize;
-        let removed = self.dimensions.remove(at);
-        for later in &self.dimensions[at..] {
-            later.dimension.position.fetch_sub(1, Ordering::Relaxed);
+        let mut later = self.dimensions.split_off(at).into_iter();
+        let removed = later.next();
+        for state in later {
+            self.push_dimension(state);
         }
-        Some(removed)
+        removed
     }
 }

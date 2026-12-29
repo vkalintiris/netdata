@@ -6,7 +6,7 @@ use rustc_hash::FxBuildHasher;
 use crate::Text;
 
 /// Named numbers that collectors publish on a host or a chart for alerts, exporters and parents. In the order of
-/// creation; they are never removed.
+/// creation. They stay until their host is archived.
 #[derive(Debug, Default)]
 pub struct Variables(RwLock<IndexMap<Text, f64, FxBuildHasher>>);
 
@@ -29,6 +29,9 @@ impl Variables {
         let changed = *known != value;
         *known = value;
         changed
+    }
+    pub(crate) fn clear(&self) {
+        self.0.write().clear();
     }
     /// By the name after sanitizing.
     pub fn get(&self, name: &str) -> Option<f64> {
