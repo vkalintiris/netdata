@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Virtual nodes of a plugin, against what the C daemon had: their points, labels and staleness.
+
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use std::sync::Arc;
+
+use nd_model::Host;
+use support::{Daemon, dimension_points, replay};
+
+const A: &str = "55555555-5555-5555-5555-555555555555";
+const B: &str = "66666666-6666-6666-6666-666666666666";
+
+fn host(daemon: &Daemon, guid: &str) -> Arc<Host> {
+    let guid = nd_model::machine_guid(guid).unwrap();
+    daemon.hosts.by_guid(&guid).unwrap()
+}
+
+#[test]
+fn virtual_nodes_as_in_c() {
+    let log = include_str!("fixtures/plugin-vnodes.log");
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/plugin-vnodes.json")).unwrap();
+    let start: u64 = log.split_once(' ').unwrap().0.parse().unwrap();
+
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    let mut done = 0;
+    // the times at which the C daemon was asked about its nodes
+    for (moment, after) in [("early", 3), ("stale", 14), ("back", 29)] {
+        let until = log
+            .split_inclusive('\n')
+            .take_while(|line| {
+                let time: u64 = line.split_once(' ').unwrap().0.parse().unwrap();
+                time <= start + after * 1_000_000
+            })
+            .map(str::len)
+            .sum();
+        replay(&daemon, &mut session, &log[done..until]);
+        done = until;
+        for (name, guid) in [("vnode-a", A), ("vnode-b", B)] {
+            let wanted = expected["states"][moment][name].as_str().unwrap();
+            let is_virtual = host(&daemon, guid).is_virtual();
+            assert_eq!(is_virtual, wanted == "reachable", "{moment}: {name}");
+        }
+    }
+
+    for (key, guid) in [(A, A), (B, B), ("local", support::LOCAL)] {
+        let labels = host(&daemon, guid).labels().clone();
+        let have: serde_json::Map<_, _> = labels
+            .iter()
+            .map(|l| (l.name.as_str().to_owned(), l.value.as_str().into()))
+            .collect();
+        assert_eq!(
+            serde_json::Value::from(have),
+            expected["labels"][key],
+            "{key}"
+        );
+    }
+    for guid in [A, B] {
+        let chart = host(&daemon, guid).chart_by_id("v.one").unwrap();
+        let have = dimension_points(&chart.dimension("x").unwrap());
+        let wanted = expected["points"][guid].as_array().unwrap();
+        assert_eq!(have.len(), wanted.len(), "{guid}: {have:?}");
+        for (have, wanted) in have.iter().zip(wanted) {
+            assert_eq!(have.0, wanted[0].as_i64().unwrap(), "{guid}");
+            assert!(
+                (have.1 - wanted[1].as_f64().unwrap()).abs() < 1e-2,
+                "{guid}: {have:?}"
+            );
+        }
+    }
+
+    session.close();
+    assert!(!host(&daemon, A).is_virtual() && !host(&daemon, B).is_virtual());
+}

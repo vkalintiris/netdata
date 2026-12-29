@@ -1,0 +1,207 @@
+# Lines given to the C daemon (revision 5e09cda807), one block for each plugin run.
+# 'accept': the parser went past them. 'reject': it ended the plugin at one of them.
+== accept 0
+SET a = 1
+== reject 1
+BEGIN t.c1
+SET b = 1
+== reject 2
+BEGIN t.nosuch
+== reject 3
+BEGIN t.c3
+END
+END
+== reject 4
+BEGIN t.c4
+END
+SET a = 1
+== reject 5
+FLUSH
+DIMENSION x
+== reject 6
+CHART nodot
+== reject 7
+CHART t.
+== accept 8
+VARIABLE v = 
+== reject 9
+VARIABLE
+== accept 10
+VARIABLE CHART v = 1
+== reject 11
+FLUSH
+VARIABLE CHART v = 1
+== accept 12
+FLUSH
+VARIABLE v = 1
+== accept 13
+VARIABLE HOST v = abc
+== reject 14
+CLABEL a b
+== reject 15
+CLABEL_COMMIT
+== accept 16
+CLABEL a b 1
+CLABEL_COMMIT
+== reject 17
+FLUSH
+CLABEL a b 1
+== reject 18
+CLABEL a b 1
+CLABEL_COMMIT
+CLABEL_COMMIT
+== reject 19
+UNKNOWNWORD 1
+== reject 20
+BEGIN2 t.c20 1 1 #
+== reject 21
+END2
+== reject 22
+SET2 a 1 # A
+== reject 23
+RBEGIN ''
+== reject 24
+REND 1 1 1 true 0 0
+== reject 25
+CLAIMED_ID 11111111-2222-3333-4444-555555555555 NULL
+== reject 26
+JSON STREAM_PATH
+{}
+JSON_PAYLOAD_END
+== reject 27
+CHART_DEFINITION_END 1 2 3
+== reject 28
+HOST_LABEL a b
+== reject 29
+HOST_DEFINE_END
+== reject 30
+HOST_DEFINE bad x
+== reject 31
+HOST_DEFINE 11111111-2222-3333-4444-555555555555
+== reject 32
+HOST_DEFINE 11111111-2222-3333-4444-555555555555 h
+HOST_DEFINE 11111111-2222-3333-4444-555555555555 h
+== reject 33
+HOST 99999999-2222-3333-4444-555555555555
+== reject 34
+HOST bad
+== accept 35
+HOST localhost
+== accept 36
+HOST
+== reject 37
+LABEL a
+== reject 38
+LABEL a 1
+== accept 39
+OVERWRITE
+== accept 40
+BEGIN t.c40
+SET a
+END
+== accept 41
+BEGIN t.c41
+SET a = abc
+END
+== accept 42
+BEGIN t.c42 abc
+END abc
+== reject 43
+SET
+== reject 44
+BEGIN t.c44
+SET = 1
+== reject 45
+BEGIN ''
+== reject 46
+BEGIN
+== reject 47
+DIMENSION
+== accept 48
+DIMENSION d '' bogus x y z
+== reject 49
+FUNCTION
+== reject 50
+FUNCTION 'n'
+== reject 51
+FUNCTION GLOBAL 'n' 1
+== accept 52
+FUNCTION GLOBAL 'n52' 1 'h'
+== reject 53
+FUNCTION_DEL
+== accept 54
+FUNCTION_DEL GLOBAL 'nope'
+== accept 55
+FUNCTION_RESULT_BEGIN
+x
+FUNCTION_RESULT_END
+== accept 56
+FUNCTION_RESULT_BEGIN nope 200 text/plain 0
+x
+FUNCTION_RESULT_END
+== accept 57
+FUNCTION_PROGRESS x 1 2
+== reject 58
+TRUST_DURATIONS
+== accept 59
+TRUST_DURATIONS x
+== accept 60
+TRUST_DURATIONS 1
+== reject 61
+CONFIG
+== reject 62
+CONFIG x
+== accept 63
+CONFIG x nope
+== accept 64
+PLUGIN_KEEPALIVE
+== reject 65
+EXIT
+== reject 66
+DISABLE
+== reject 67
+CHART t.d67 '' T u f c line 1 1
+BEGIN t.d67
+SET a = 1
+== accept 68
+CHART t.e68
+BEGIN t.e68
+END
+== accept 69
+   
+== accept 70
+
+== reject 71
+# comment
+== reject 72
+set a = 1
+== accept 73
+DIMENSION a2 '' incremental 0 0 'obsolete hidden'
+== accept 74
+CHART SLOT:1 t.s74 '' T u f c line 1 1
+DIMENSION SLOT:1 a
+BEGIN SLOT:1
+SET SLOT:1 a = 1
+END
+== reject 75
+CHART SLOT:2 t.s75 '' T u f c line 1 1
+DIMENSION SLOT:1 a
+BEGIN SLOT:2 t.s75
+SET SLOT:2 a = 1
+== reject 76
+CHART SLOT:3 t.s76 '' T u f c line 1 1
+DIMENSION SLOT:1 a
+BEGIN SLOT:3 t.s76
+SET a = 1
+== reject 77
+BEGIN SLOT:9
+== accept 78
+CHART t.c78 '' 'T' 'u' f ctx line 1 1 obsolete
+BEGIN t.c78
+SET a = 1
+END
+== accept 79
+BEGIN t.c79
+DIMENSION late
+SET late = 1
+END

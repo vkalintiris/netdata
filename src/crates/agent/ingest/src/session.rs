@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The state of one connection, and the dispatch of its lines.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use nd_base::Seconds;
+use nd_model::collect::Now;
+use nd_model::{ChartFlags, Host, HostPin, Hosts, Labels};
+use nd_plugin_proto::command::{Command, ReplayWindow};
+use nd_plugin_proto::{BodyKind, Event, Parser, Repertoire};
+use uuid::Uuid;
+
+use crate::Outward;
+use crate::cache::{ChartState, HostCache};
+use crate::hosts::{Definition, Vnodes};
+
+/// Labels of one group that a peer may send before it ends the group.
+pub(crate) const MAX_LABELS: usize = 4096;
+
+/// Why the connection has to end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// `DISABLE`: do not run the plugin again.
+    Disable,
+    /// `EXIT`.
+    Exit,
+    /// A virtual node cannot be taken now: try again later.
+    Retry,
+    /// The peer broke the protocol.
+    Protocol(Cow<'static, str>),
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disable => f.write_str("disabled by the plugin"),
+            Self::Exit => f.write_str("the peer ended"),
+            Self::Retry => f.write_str("a virtual node is not available"),
+            Self::Protocol(why) => write!(f, "protocol error: {why}"),
+        }
+    }
+}
+
+pub(crate) fn broken(why: &'static str) -> Stop {
+    Stop::Protocol(Cow::Borrowed(why))
+}
+
+/// How we ask a child for its history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replication {
+    pub enabled: bool,
+    /// How far back we ask at most.
+    pub period: Seconds,
+    /// The longest window of one request.
+    pub step: Seconds,
+}
+
+impl Default for Replication {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            period: 86_400,
+            step: 3600,
+        }
+    }
+}
+
+/// What the handshake with a child decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Child {
+    /// For a `CHART` line without one.
+    pub update_every: u32,
+    /// The child sends the collected values of float dimensions as floats.
+    pub float_baseline: bool,
+    /// The child tells which points are anomalous.
+    pub ml_models: bool,
+    pub replication: Replication,
+}
+
+pub(crate) enum Peer {
+    Plugin { filename: String, update_every: u32 },
+    Child(Child),
+}
+
+pub type Clock = Arc<dyn Fn() -> Now + Send + Sync>;
+
+/// What the next lines belong to.
+#[derive(Clone, Copy)]
+pub(crate) enum Open {
+    Nothing,
+    Begin {
+        elapsed: u64,
+    },
+    Points {
+        update_every: u32,
+        end: Seconds,
+        wall_clock: Seconds,
+    },
+    Replay {
+        window: ReplayWindow,
+        child_now: Option<Seconds>,
+        chart_state: Option<(u64, u64)>,
+    },
+}
+
+/// A host that lines can select.
+pub(crate) struct Selected {
+    pub host: Arc<Host>,
+    pub cache: HostCache,
+}
+
+struct ResultInFlight {
+    transaction: Uuid,
+    status: i32,
+    format: Option<nd_functions::ResultFormat>,
+    expires: i64,
+}
+
+pub struct Session<O> {
+    parser: Parser,
+    pub(crate) hosts: Arc<Hosts>,
+    pub(crate) peer: Peer,
+    pub(crate) out: O,
+    clock: Clock,
+    /// The first is the host of the connection; a plugin may select others.
+    pub(crate) selected: Vec<Selected>,
+    pub(crate) current: usize,
+    /// Keeps the selected virtual node from being removed.
+    pub(crate) pin: Option<HostPin>,
+    /// The index of the current chart in the cache of the current host.
+    pub(crate) scope: Option<usize>,
+    pub(crate) open: Open,
+    pub(crate) chart_labels: Option<Labels>,
+    pub(crate) host_labels: Option<Labels>,
+    pub(crate) definition: Option<Definition>,
+    pub(crate) vnodes: Vnodes,
+    pub(crate) trust_durations: bool,
+    result: Option<ResultInFlight>,
+    pub(crate) collections: u64,
+}
+
+impl<O: Outward> Session<O> {
+    fn new(hosts: Arc<Hosts>, host: Arc<Host>, peer: Peer, out: O) -> Self {
+        let (repertoire, trust_durations) = match peer {
+            Peer::Plugin { .. } => (Repertoire::Plugins, false),
+            Peer::Child(_) => (Repertoire::Streaming, true),
+        };
+        Self {
+            parser: Parser::new(repertoire),
+            hosts,
+            peer,
+            out,
+            clock: Arc::new(Now::read),
+            selected: vec![Selected {
+                host,
+                cache: HostCache::default(),
+            }],
+            current: 0,
+            pin: None,
+            scope: None,
+            open: Open::Nothing,
+            chart_labels: None,
+            host_labels: None,
+            definition: None,
+            vnodes: Vnodes::default(),
+            trust_durations,
+            result: None,
+            collections: 0,
+        }
+    }
+
+    /// For a plugin of this daemon. `filename` names it in charts that name no plugin.
+    pub fn plugin(
+        hosts: Arc<Hosts>,
+        localhost: Arc<Host>,
+        filename: &str,
+        update_every: u32,
+        out: O,
+    ) -> Self {
+        let peer = Peer::Plugin {
+            filename: filename.into(),
+            update_every,
+        };
+        Self::new(hosts, localhost, peer, out)
+    }
+
+    /// For a child, once it is attached to `host`. Call [`Session::close`] when the connection ends.
+    pub fn child(hosts: Arc<Hosts>, host: Arc<Host>, child: Child, out: O) -> Self {
+        reset_replication(&host);
+        Self::new(hosts, host, Peer::Child(child), out)
+    }
+
+    /// Tests replace the clock.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+
+    /// The clocks, the wall one in seconds too.
+    pub(crate) fn now(&self) -> (Now, Seconds) {
+        let now = (self.clock)();
+        (now, (now.wall / 1_000_000) as Seconds)
+    }
+
+    /// How many collections, function changes and configuration lines the peer has completed.
+    pub fn collections(&self) -> u64 {
+        self.collections
+    }
+
+    pub fn outward(&mut self) -> &mut O {
+        &mut self.out
+    }
+
+    /// The host of the lines that follow.
+    pub(crate) fn host(&self) -> Arc<Host> {
+        // `current` only ever takes indexes of `selected`
+        Arc::clone(&self.selected[self.current].host)
+    }
+
+    pub(crate) fn chart_state(&mut self) -> Result<&mut ChartState, Stop> {
+        let at = self.scope.ok_or(broken("no chart is selected"))?;
+        self.selected
+            .get_mut(self.current)
+            .and_then(|s| s.cache.get_mut(at))
+            .ok_or(broken("no chart is selected"))
+    }
+
+    /// Ends what is open for the current chart, and forgets the chart. Points that arrived stay.
+    pub(crate) fn leave_chart(&mut self) {
+        self.apply_open();
+        self.open = Open::Nothing;
+        self.chart_labels = None;
+        self.scope = None;
+    }
+
+    fn apply_open(&mut self) {
+        match self.open {
+            Open::Points { .. } => self.apply_points(false),
+            Open::Replay { .. } => self.apply_replay_point(),
+            Open::Nothing | Open::Begin { .. } => {}
+        }
+    }
+
+    /// Applies one line, with its newline. Appends to `reply` what has to be sent to the peer. After an error, call
+    /// nothing but [`Session::close`].
+    pub fn feed(&mut self, line: &[u8], reply: &mut Vec<u8>) -> Result<(), Stop> {
+        match self.parser.parse(line) {
+            Ok(None) => Ok(()),
+            Ok(Some(Event::Command(command))) => self.command(command, reply),
+            Ok(Some(Event::Body(body))) => {
+                match body.kind {
+                    BodyKind::FunctionResult { .. } => self.result_end(body.data),
+                    BodyKind::Json(kind) => self.json(kind, &body.data),
+                }
+                Ok(())
+            }
+            Err(error) => Err(Stop::Protocol(error.to_string().into())),
+        }
+    }
+
+    fn command(&mut self, command: Command<'_>, reply: &mut Vec<u8>) -> Result<(), Stop> {
+        match command {
+            Command::Begin2(line) => self.begin2(&line),
+            Command::Set2(line) => self.set2(&line),
+            Command::End2 => self.end2(),
+            Command::Begin(line) => self.begin(&line),
+            Command::Set(line) => self.set(&line),
+            Command::End(line) => self.end(line),
+            Command::ReplayBegin(line) => self.replay_begin(&line),
+            Command::ReplaySet(line) => self.replay_set(&line),
+            Command::ReplayDimensionState(line) => self.replay_dimension_state(&line),
+            Command::ReplayChartState(line) => self.replay_chart_state(line),
+            Command::ReplayEnd(line) => self.replay_end(line, reply),
+            Command::ChartDefinitionEnd(line) => self.definition_end(line, reply),
+            Command::Chart(line) => self.define_chart(&line),
+            Command::Dimension(line) => self.define_dimension(&line),
+            Command::Variable(line) => self.variable(&line),
+            Command::ChartLabel(line) => self.chart_label(&line),
+            Command::ChartLabelCommit => self.chart_label_commit(),
+            Command::HostLabel(line) => {
+                self.host_label(&line);
+                Ok(())
+            }
+            Command::Overwrite => {
+                self.overwrite();
+                Ok(())
+            }
+            Command::HostDefine { guid, hostname } => self.host_define(guid, hostname),
+            Command::HostLabelDefine(line) => self.host_define_label(&line),
+            Command::HostDefineEnd => self.host_define_end(),
+            Command::Host(guid) => self.select_host(guid),
+            Command::Function(line) => {
+                let host = self.host();
+                self.out.function_add(
+                    &host,
+                    nd_functions::Definition {
+                        name: line.name,
+                        help: line.help,
+                        tags: line.tags.unwrap_or_default(),
+                        timeout_s: line.timeout_s,
+                        priority: line.priority,
+                        version: line.version,
+                        access: line.access,
+                    },
+                );
+                self.collections += 1;
+                Ok(())
+            }
+            Command::FunctionDel { global, name } => {
+                let host = self.host();
+                self.out.function_del(&host, global, name);
+                self.collections += 1;
+                Ok(())
+            }
+            Command::ResultBegin(line) => {
+                let transaction = line
+                    .transaction
+                    .and_then(nd_functions::parse_transaction)
+                    .filter(|&t| self.out.function_expected(t));
+                if transaction.is_none() {
+                    self.parser.discard_body();
+                }
+                self.result = transaction.map(|transaction| ResultInFlight {
+                    transaction,
+                    status: line.status,
+                    format: line.format,
+                    expires: line.expires,
+                });
+                Ok(())
+            }
+            Command::Progress(line) => {
+                if let Some(t) = line.transaction.and_then(nd_functions::parse_transaction) {
+                    self.out
+                        .function_progress(t, line.done.into(), line.all.into());
+                }
+                Ok(())
+            }
+            Command::Config(line) => {
+                self.collections += 1;
+                if self.out.config(&line) {
+                    Ok(())
+                } else {
+                    Err(broken("the CONFIG line cannot be used"))
+                }
+            }
+            Command::ClaimedId {
+                machine_guid,
+                claim_id,
+                ..
+            } => {
+                let host = self.host();
+                if !host.is_localhost && *host.machine_guid.as_bytes() == machine_guid.0 {
+                    let claim = Some(Uuid::from_bytes(claim_id)).filter(|c| !c.is_nil());
+                    self.out.claimed_id(&host, claim);
+                }
+                Ok(())
+            }
+            Command::TrustDurations(trust) => {
+                self.trust_durations = trust;
+                Ok(())
+            }
+            Command::Flush => {
+                self.leave_chart();
+                Ok(())
+            }
+            Command::Disable => Err(Stop::Disable),
+            Command::Exit => Err(Stop::Exit),
+            // the body follows as an event of its own
+            Command::Json(_) | Command::Keepalive | Command::Obsolete => Ok(()),
+        }
+    }
+
+    fn result_end(&mut self, body: Vec<u8>) {
+        self.collections += 1;
+        let Some(result) = self.result.take() else {
+            return;
+        };
+        let (_, now) = self.now();
+        let status = u16::try_from(result.status).unwrap_or(591);
+        let format = result.format.unwrap_or(nd_functions::ResultFormat::Plain);
+        let mut reply = nd_functions::Reply::new(status, format, body);
+        reply.expires = if result.expires > now {
+            result.expires
+        } else {
+            0
+        };
+        self.out.function_result(result.transaction, reply);
+    }
+
+    fn json(&mut self, kind: nd_plugin_proto::command::JsonKind, data: &[u8]) {
+        use nd_plugin_proto::command::JsonKind;
+        let host = self.host();
+        match kind {
+            JsonKind::StreamPath => self.out.stream_path(&host, data),
+            JsonKind::MlModel => self.out.ml_model(&host, data),
+            JsonKind::Unknown => tracing::warn!("discarding a JSON payload of an unknown kind"),
+        }
+    }
+
+    /// The connection is over. A plugin's virtual nodes go offline and its local charts become obsolete; a child's
+    /// replications end.
+    pub fn close(mut self) {
+        self.leave_chart();
+        match self.peer {
+            Peer::Plugin { .. } => {
+                self.vnodes.release_all();
+                let (_, now) = self.now();
+                if let Some(local) = self.selected.first() {
+                    for state in local.cache.iter() {
+                        if !state.chart.flags().contains(ChartFlags::OBSOLETE) {
+                            state.chart.set_obsolete(now);
+                        }
+                    }
+                }
+            }
+            Peer::Child(_) => {
+                if let Some(child) = self.selected.first() {
+                    reset_replication(&child.host);
+                }
+            }
+        }
+    }
+}
+
+/// No chart waits for history of a connection that is gone.
+fn reset_replication(host: &Host) {
+    for chart in host.charts() {
+        chart.update_flags(
+            ChartFlags::RECEIVER_REPLICATION_FINISHED,
+            ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS,
+        );
+    }
+}

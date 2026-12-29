@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the recorded runs do not reach: replication corners, function results, the end of a connection and hostile
+//! input.
+
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use nd_ingest::{Session, Stop};
+use nd_model::ChartFlags;
+use support::{Daemon, Noted, points};
+
+const NOW: i64 = 1_700_000_000;
+
+fn feed(session: &mut Session<Noted>, lines: &str) -> Result<String, Stop> {
+    let mut reply = Vec::new();
+    for line in lines.split_inclusive('\n') {
+        session.feed(line.as_bytes(), &mut reply)?;
+    }
+    Ok(String::from_utf8(reply).unwrap())
+}
+
+fn define(session: &mut Session<Noted>) {
+    let lines = "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\n";
+    assert_eq!(feed(session, lines), Ok(String::new()));
+}
+
+#[test]
+fn a_child_is_asked_for_what_is_missing() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    let ended = format!("CHART_DEFINITION_END {} {} {NOW}\n", NOW - 10, NOW);
+    let asked = feed(&mut session, &ended).unwrap();
+    assert_eq!(
+        asked,
+        format!("REPLAY_CHART \"t.c\" \"true\" {} {NOW}\n", NOW - 10)
+    );
+    let chart = host.chart_by_id("t.c").unwrap();
+    assert!(chart.is_replicating());
+    // the child repeats the end of the definition when it adds a dimension
+    assert_eq!(feed(&mut session, &ended), Ok(String::new()));
+
+    // an answer with two points, and the state of the collection
+    let answer = format!(
+        "RBEGIN ''\nRBEGIN '' {a} {b} {NOW}\nRSET a 5 A\nRBEGIN '' {b} {c} {NOW}\nRSET a 6 A\n\
+         RDSTATE a {c}000000 6 6 6\nRSSTATE {c}000000 {c}000000\n\
+         REND 1 {a} {c} true {a} {NOW} {NOW}\n",
+        a = NOW - 2,
+        b = NOW - 1,
+        c = NOW,
+    );
+    assert_eq!(feed(&mut session, &answer), Ok(String::new()));
+    assert!(!chart.is_replicating());
+    assert_eq!(points(&host, "t.c", "a"), [(NOW - 1, 5.0), (NOW, 6.0)]);
+}
+
+#[test]
+fn values_outside_a_window_are_ignored() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    // a window of the future is refused, and then even an unknown dimension does not matter
+    let lines = format!(
+        "RBEGIN '' {} {} {NOW}\nRSET nosuch 1 A\n",
+        NOW + 100,
+        NOW + 101
+    );
+    assert_eq!(feed(&mut session, &lines), Ok(String::new()));
+    let lines = format!("RBEGIN '' {} {NOW} {NOW}\nRSET nosuch 1 A\n", NOW - 1);
+    assert!(matches!(feed(&mut session, &lines), Err(Stop::Protocol(_))));
+    session.close();
+}
+
+#[test]
+fn answers_that_bring_nothing_end_after_three() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    let stored = format!("BEGIN2 t.c 1 {NOW} #\nSET2 a 1 # A\nEND2\n");
+    feed(&mut session, &stored).unwrap();
+    // the child keeps saying that it has more, but nothing that we do not have
+    let empty = format!(
+        "RBEGIN t.c\nREND 1 {a} {NOW} false {a} {NOW} {NOW}\n",
+        a = NOW - 5
+    );
+    let chart = host.chart_by_id("t.c").unwrap();
+    for _ in 0..2 {
+        let asked = feed(&mut session, &empty).unwrap();
+        assert_eq!(asked, "REPLAY_CHART \"t.c\" \"true\" 0 0\n");
+    }
+    chart.set_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
+    feed(&mut session, &empty).unwrap();
+    assert!(!chart.is_replicating(), "we let the chart go live");
+}
+
+#[test]
+fn a_lost_connection_ends_replications() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    let ended = format!("CHART_DEFINITION_END {} {NOW} {NOW}\n", NOW - 10);
+    feed(&mut session, &ended).unwrap();
+    session.close();
+    assert!(!host.chart_by_id("t.c").unwrap().is_replicating());
+}
+
+#[test]
+fn points_of_a_group_that_does_not_end_stay() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    let lines = format!(
+        "BEGIN2 t.c 1 {NOW} #\nSET2 a 7 # A\nBEGIN2 t.c 1 {} #\nSET2 a 8 # A\n",
+        NOW + 1
+    );
+    feed(&mut session, &lines).unwrap();
+    session.close();
+    assert_eq!(points(&host, "t.c", "a"), [(NOW, 7.0), (NOW + 1, 8.0)]);
+}
+
+#[test]
+fn a_plugin_that_ends_leaves_its_charts_obsolete() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    define(&mut session);
+    session.close();
+    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
+    assert!(chart.flags().contains(ChartFlags::OBSOLETE));
+}
+
+#[test]
+fn functions_go_out_and_their_results_come_back() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    let id = "00000000000000000000000000000001";
+    let lines = format!(
+        "FUNCTION GLOBAL 'f' 0 'help'\nFUNCTION_PROGRESS {id} 1 2\n\
+         FUNCTION_RESULT_BEGIN {id} 200 application/json {}\n{{}}\nFUNCTION_RESULT_END\n\
+         FUNCTION_RESULT_BEGIN nonsense 200 text/plain 1\nSET\nFUNCTION_RESULT_END\n\
+         FUNCTION_DEL GLOBAL 'f'\nCONFIG a:b delete\n",
+        NOW + 60
+    );
+    feed(&mut session, &lines).unwrap();
+    assert_eq!(
+        session.outward().0,
+        [
+            "function local f timeout=10",
+            "progress 1/2",
+            &format!("result 200 {} \"{{}}\\n\"", NOW + 60),
+            "del f",
+            "config a:b",
+        ]
+    );
+    assert_eq!(session.collections(), 5);
+}
+
+/// The groups that wait for their end do not grow without limit.
+#[test]
+fn hostile_groups_are_bounded() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    define(&mut session);
+    let mut reply = Vec::new();
+    for i in 0..20_000 {
+        let line = format!("CLABEL l{i} v 1\n");
+        session.feed(line.as_bytes(), &mut reply).unwrap();
+        session.feed(b"BEGIN t.c\n", &mut reply).unwrap();
+        session.feed(b"SET a = 1\n", &mut reply).unwrap();
+    }
+    session.feed(b"CHART t.c\n", &mut reply).unwrap();
+    for i in 0..20_000 {
+        let line = format!("CLABEL l{i} v 1\n");
+        session.feed(line.as_bytes(), &mut reply).unwrap();
+    }
+    session.feed(b"CLABEL_COMMIT\n", &mut reply).unwrap();
+    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
+    assert!(chart.labels().len() <= 4096 + 2);
+}
+
+/// Bytes that are not UTF-8 name the same dimension however they are written, and take no memory each time.
+#[test]
+fn ids_that_read_alike_are_one_dimension() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    let mut reply = Vec::new();
+    for line in [
+        &b"CHART t.c\n"[..],
+        b"DIMENSION \xff\n",
+        b"BEGIN t.c\n",
+        b"SET \xfe = 3\n",
+        b"SET \xfd = 4\n",
+        b"END\n",
+    ] {
+        session.feed(line, &mut reply).unwrap();
+    }
+    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
+    assert_eq!(chart.dimensions().len(), 1);
+}

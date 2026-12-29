@@ -15,6 +15,14 @@ nd-functions = { workspace = true }
 nd-model = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-process = { workspace = true }
-nd-storage = { workspace = true }
-nd-text = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true }
+rustc-hash = { workspace = true }
+nd-system-info = { workspace = true }
+
+[dev-dependencies]
+nd-memdb = { workspace = true }
+nd-storage = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
