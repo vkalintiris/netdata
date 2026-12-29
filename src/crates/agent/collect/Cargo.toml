@@ -16,6 +16,7 @@ nd-base = { workspace = true }
 nd-functions = { workspace = true }
 nd-model = { workspace = true }
 nd-text = { workspace = true }
+netipc = { workspace = true }
 nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal", "time"] }
 tracing = { workspace = true }
 

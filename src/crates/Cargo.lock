@@ -2850,6 +2850,7 @@ dependencies = [
  "nd-storage",
  "nd-system-info",
  "nd-text",
+ "netipc",
  "nix",
  "serde_json",
  "tempfile",

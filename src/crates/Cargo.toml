@@ -188,6 +188,7 @@ nd-streaming = { path = "agent/streaming" }
 nd-system-info = { path = "agent/system-info" }
 nd-text = { path = "agent/text" }
 nd-timegroup = { path = "agent/timegroup" }
+netipc = { path = "netipc" }
 
 # External crates used by more than one group (plugin SDK, OTel, NetFlow,
 # netipc).
