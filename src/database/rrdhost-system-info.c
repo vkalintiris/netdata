@@ -941,36 +941,36 @@ void rrdhost_system_info_mc_version_set(struct rrdhost_system_info *system_info,
     system_info->mc_version = version;
 }
 
-int rrdhost_system_info_foreach(struct rrdhost_system_info *system_info, add_host_sysinfo_key_value_t cb, nd_uuid_t *uuid) {
+int rrdhost_system_info_foreach(struct rrdhost_system_info *system_info, add_host_sysinfo_key_value_t cb, void *data) {
     int ret = 0;
 
-    ret += cb("NETDATA_CONTAINER_OS_NAME", system_info->container_os_name, uuid);
-    ret += cb("NETDATA_CONTAINER_OS_ID", system_info->container_os_id, uuid);
-    ret += cb("NETDATA_CONTAINER_OS_ID_LIKE", system_info->container_os_id_like, uuid);
-    ret += cb("NETDATA_CONTAINER_OS_VERSION", system_info->container_os_version, uuid);
-    ret += cb("NETDATA_CONTAINER_OS_VERSION_ID", system_info->container_os_version_id, uuid);
-    ret += cb("NETDATA_CONTAINER_OS_DETECTION", system_info->container_os_detection, uuid);
-    ret += cb("NETDATA_HOST_OS_NAME", system_info->host_os_name, uuid);
-    ret += cb("NETDATA_HOST_OS_ID", system_info->host_os_id, uuid);
-    ret += cb("NETDATA_HOST_OS_ID_LIKE", system_info->host_os_id_like, uuid);
-    ret += cb("NETDATA_HOST_OS_VERSION", system_info->host_os_version, uuid);
-    ret += cb("NETDATA_HOST_OS_VERSION_ID", system_info->host_os_version_id, uuid);
-    ret += cb("NETDATA_HOST_OS_DETECTION", system_info->host_os_detection, uuid);
-    ret += cb("NETDATA_SYSTEM_KERNEL_NAME", system_info->kernel_name, uuid);
-    ret += cb("NETDATA_SYSTEM_CPU_LOGICAL_CPU_COUNT", system_info->host_cores, uuid);
-    ret += cb("NETDATA_SYSTEM_CPU_FREQ", system_info->host_cpu_freq, uuid);
-    ret += cb("NETDATA_SYSTEM_TOTAL_RAM", system_info->host_ram_total, uuid);
-    ret += cb("NETDATA_SYSTEM_TOTAL_DISK_SIZE", system_info->host_disk_space, uuid);
-    ret += cb("NETDATA_SYSTEM_KERNEL_VERSION", system_info->kernel_version, uuid);
-    ret += cb("NETDATA_SYSTEM_ARCHITECTURE", system_info->architecture, uuid);
-    ret += cb("NETDATA_SYSTEM_VIRTUALIZATION", system_info->virtualization, uuid);
-    ret += cb("NETDATA_SYSTEM_VIRT_DETECTION", system_info->virt_detection, uuid);
-    ret += cb("NETDATA_SYSTEM_CONTAINER", system_info->container, uuid);
-    ret += cb("NETDATA_SYSTEM_CONTAINER_DETECTION", system_info->container_detection, uuid);
-    ret += cb("NETDATA_HOST_IS_K8S_NODE", system_info->is_k8s_node, uuid);
-    ret += cb("NETDATA_SYSTEM_DEFAULT_INTERFACE_NAME", system_info->network_default_iface, uuid);
-    ret += cb("NETDATA_SYSTEM_DEFAULT_INTERFACE_IP", system_info->network_default_iface_ip, uuid);
-    ret += cb("NETDATA_SYSTEM_DEFAULT_INTERFACE_DETECTION", system_info->network_default_iface_detection, uuid);
+    ret += cb("NETDATA_CONTAINER_OS_NAME", system_info->container_os_name, data);
+    ret += cb("NETDATA_CONTAINER_OS_ID", system_info->container_os_id, data);
+    ret += cb("NETDATA_CONTAINER_OS_ID_LIKE", system_info->container_os_id_like, data);
+    ret += cb("NETDATA_CONTAINER_OS_VERSION", system_info->container_os_version, data);
+    ret += cb("NETDATA_CONTAINER_OS_VERSION_ID", system_info->container_os_version_id, data);
+    ret += cb("NETDATA_CONTAINER_OS_DETECTION", system_info->container_os_detection, data);
+    ret += cb("NETDATA_HOST_OS_NAME", system_info->host_os_name, data);
+    ret += cb("NETDATA_HOST_OS_ID", system_info->host_os_id, data);
+    ret += cb("NETDATA_HOST_OS_ID_LIKE", system_info->host_os_id_like, data);
+    ret += cb("NETDATA_HOST_OS_VERSION", system_info->host_os_version, data);
+    ret += cb("NETDATA_HOST_OS_VERSION_ID", system_info->host_os_version_id, data);
+    ret += cb("NETDATA_HOST_OS_DETECTION", system_info->host_os_detection, data);
+    ret += cb("NETDATA_SYSTEM_KERNEL_NAME", system_info->kernel_name, data);
+    ret += cb("NETDATA_SYSTEM_CPU_LOGICAL_CPU_COUNT", system_info->host_cores, data);
+    ret += cb("NETDATA_SYSTEM_CPU_FREQ", system_info->host_cpu_freq, data);
+    ret += cb("NETDATA_SYSTEM_TOTAL_RAM", system_info->host_ram_total, data);
+    ret += cb("NETDATA_SYSTEM_TOTAL_DISK_SIZE", system_info->host_disk_space, data);
+    ret += cb("NETDATA_SYSTEM_KERNEL_VERSION", system_info->kernel_version, data);
+    ret += cb("NETDATA_SYSTEM_ARCHITECTURE", system_info->architecture, data);
+    ret += cb("NETDATA_SYSTEM_VIRTUALIZATION", system_info->virtualization, data);
+    ret += cb("NETDATA_SYSTEM_VIRT_DETECTION", system_info->virt_detection, data);
+    ret += cb("NETDATA_SYSTEM_CONTAINER", system_info->container, data);
+    ret += cb("NETDATA_SYSTEM_CONTAINER_DETECTION", system_info->container_detection, data);
+    ret += cb("NETDATA_HOST_IS_K8S_NODE", system_info->is_k8s_node, data);
+    ret += cb("NETDATA_SYSTEM_DEFAULT_INTERFACE_NAME", system_info->network_default_iface, data);
+    ret += cb("NETDATA_SYSTEM_DEFAULT_INTERFACE_IP", system_info->network_default_iface_ip, data);
+    ret += cb("NETDATA_SYSTEM_DEFAULT_INTERFACE_DETECTION", system_info->network_default_iface_detection, data);
     return ret;
 }
 

@@ -42,7 +42,7 @@ This is the single most important invariant to understand:
 
 Why the asymmetry exists: `rrdhost_stream_path_self()` reads `first_time_t`
 from `rrdhost_retention()` and `start_time_ms` / `shutdown_time_ms` from
-`get_agent_event_time_median()`. These change continuously. Storing them
+`netdata_database_median_of_agent_event()`. These change continuously. Storing them
 would either require a watcher to keep storage current, or accept that
 storage always lags the live values. Appending self at emit time avoids
 both problems by always emitting current self while keeping the stored array

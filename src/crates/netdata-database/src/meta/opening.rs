@@ -163,7 +163,27 @@ pub(super) fn open(file: &Arc<File>) -> Result<Writer, Trouble> {
     all(&writer, "meta_config", &Writer::settings(version, None))?;
     all(&writer, "meta_init", TABLES)?;
     all(&writer, "meta_cleanup", CLEAN_UP)?;
+    if writer.write(drop_old_alert_tables).is_err() {
+        told::error("Failed to drop unused ACLK tables");
+    }
     Ok(writer)
+}
+
+/// Old Agents had tables for each node, with what Cloud was to get of its alerts. Without them the file is as good, so a failure is
+/// none of the opening.
+fn drop_old_alert_tables(work: &Work<'_>) -> Result<(), Failure> {
+    let mut drops = Vec::new();
+    // %w: as a name in double quotes
+    work.each(
+        "SELECT printf('DROP %s IF EXISTS \"%w\"', type, name) FROM sqlite_schema \
+         WHERE name LIKE 'aclk_alert_%' AND type IN ('table', 'trigger', 'index')",
+        [],
+        |row| {
+            drops.extend(loose::text(row, 0));
+            true
+        },
+    )?;
+    drops.iter().try_for_each(|sql| work.run_once(sql))
 }
 
 /// Opens it, and says of which version it is: `None` if there is nothing in it. Nothing in it changes, unless it is one that this

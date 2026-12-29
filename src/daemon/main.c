@@ -1602,9 +1602,11 @@ int netdata_main(int argc, char **argv) {
     // import it before the medians are cached
     usec_t last_shutdown_ut = daemon_status_file_last_shutdown_duration_ut();
     if(last_shutdown_ut)
-        add_agent_event(EVENT_AGENT_SHUTDOWN_TIME, (int64_t)last_shutdown_ut);
+        netdata_database_add_agent_event(NETDATA_DATABASE_AGENT_EVENT_END, nd_bytes_of_text(NETDATA_VERSION), (int64_t)last_shutdown_ut);
 
-    get_agent_event_time_median_init();
+    // streaming threads ask for both, and may not run SQL
+    netdata_database_median_of_agent_event(NETDATA_DATABASE_AGENT_EVENT_START);
+    netdata_database_median_of_agent_event(NETDATA_DATABASE_AGENT_EVENT_END);
 
     netdata_conf_section_web();
 
@@ -1625,15 +1627,15 @@ int netdata_main(int argc, char **argv) {
     delta_startup_time("agent start timings");
 
     usec_t ready_ut = now_monotonic_usec();
-    add_agent_event(EVENT_AGENT_START_TIME, (int64_t ) (ready_ut - started_ut));
-    usec_t median_start_time = get_agent_event_time_median(EVENT_AGENT_START_TIME);
+    netdata_database_add_agent_event(NETDATA_DATABASE_AGENT_EVENT_START, nd_bytes_of_text(NETDATA_VERSION), (int64_t)(ready_ut - started_ut));
+    usec_t median_start_time = netdata_database_median_of_agent_event(NETDATA_DATABASE_AGENT_EVENT_START);
     netdata_log_info(
         "NETDATA STARTUP: version '%s', sqlite '%s', completed in %llu ms (median start up time is %llu ms). "
         "Netdata, full-stack observability: the AI SRE that learns your stack!",
         NETDATA_VERSION, sqlite3_libversion(),
         (ready_ut - started_ut) / USEC_PER_MS, median_start_time / USEC_PER_MS);
 
-    cleanup_agent_event_log();
+    netdata_database_clean_agent_events();
     netdata_ready_store(true);
 
     // ----------------------------------------------------------------------------------------------------------------

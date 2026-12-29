@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "claim.h"
+#include "netdata-database.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 // keep track of the last claiming failure reason
@@ -176,7 +177,8 @@ bool load_claiming_state(void) {
         have_claimed_id = true;
     }
 
-    invalidate_node_instances(&localhost->host_id.uuid, have_claimed_id ? &uuid.uuid : NULL);
+    if (unlikely(!netdata_database_forget_node_ids(localhost->host_id.uuid, have_claimed_id ? uuid.uuid : NULL)))
+        error_report("Failed to invalidate node instance information");
     metaqueue_store_claim_id(&localhost->host_id.uuid, have_claimed_id ? &uuid.uuid : NULL);
 
     if (reconnect_aclk)

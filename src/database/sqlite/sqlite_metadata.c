@@ -22,8 +22,6 @@ sqlite3 *db_meta = NULL;
 
 // SQL statements
 
-#define SQL_CLEANUP_AGENT_EVENT_LOG "DELETE FROM agent_event_log WHERE date_created < UNIXEPOCH() - 30 * 86400"
-
 #define SQL_DELETE_ORPHAN_HEALTH_LOG "DELETE FROM health_log WHERE host_id NOT IN (SELECT host_id FROM host)"
 
 #define SQL_DELETE_ORPHAN_HEALTH_LOG_DETAIL                                                                            \
@@ -33,13 +31,6 @@ sqlite3 *db_meta = NULL;
     "DELETE FROM alert_version WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)"
 
 #define SQL_DELETE_ORPHAN_ALERT_QUEUE "DELETE FROM alert_queue WHERE host_id NOT IN (SELECT host_id FROM host)"
-
-#define SQL_STORE_CLAIM_ID                                                                                             \
-    "INSERT INTO node_instance "                                                                                       \
-    "(host_id, claim_id, date_created) VALUES (@host_id, @claim_id, UNIXEPOCH()) "                                     \
-    "ON CONFLICT(host_id) DO UPDATE SET claim_id = excluded.claim_id"
-
-#define SQL_DELETE_HOST_LABELS  "DELETE FROM host_label WHERE host_id = @uuid"
 
 #define SQL_STORE_HOST_LABEL                                                                                           \
     "INSERT INTO host_label (host_id, source_type, label_key, label_value, date_created) VALUES "
@@ -54,12 +45,6 @@ sqlite3 *db_meta = NULL;
     "DO UPDATE SET source_type = excluded.source_type, label_value = excluded.label_value, date_created = UNIXEPOCH()"
 
 #define DELETE_DIMENSION_UUID   "DELETE FROM dimension WHERE dim_id = @uuid"
-
-#define SQL_STORE_HOST_INFO                                                                                              \
-    "INSERT OR REPLACE INTO host (host_id, hostname, registry_hostname, update_every, os, timezone, tags, hops, "        \
-    "memory_mode, abbrev_timezone, utc_offset, program_name, program_version, entries, health_enabled, last_connected) " \
-    "VALUES (@host_id, @hostname, @registry_hostname, @update_every, @os, @timezone, @tags, @hops, "                     \
-    "@memory_mode, @abbrev_tz, @utc_offset, @prog_name, @prog_version, @entries, @health_enabled, @last_connected)"
 
 #define SQL_STORE_CHART                                                                                                \
     "INSERT INTO chart (chart_id, host_id, type, id, name, family, context, title, unit, plugin, module, priority, "   \
@@ -80,13 +65,6 @@ sqlite3 *db_meta = NULL;
 #define SELECT_DIMENSION_LIST "SELECT dim_id, rowid FROM dimension WHERE rowid > @row_id AND rowid <= @max_row_id"
 #define SELECT_CHART_LIST "SELECT chart_id, rowid FROM chart WHERE rowid > @row_id AND rowid <= @max_row_id"
 #define SELECT_CHART_LABEL_LIST "SELECT chart_id, rowid FROM chart_label WHERE rowid > @row_id AND rowid <= @max_row_id"
-
-#define SQL_STORE_HOST_SYSTEM_INFO_VALUES                                                                              \
-    "INSERT OR REPLACE INTO host_info (host_id, system_key, system_value, date_created) VALUES "                       \
-    "(@uuid, @name, @value, UNIXEPOCH())"
-
-#define CONVERT_EXISTING_LOCALHOST "UPDATE host SET hops = 1 WHERE hops = 0 AND host_id <> @host_id"
-#define DELETE_MISSING_NODE_INSTANCES "DELETE FROM node_instance WHERE host_id NOT IN (SELECT host_id FROM host)"
 
 #define METADATA_MAINTENANCE_FIRST_CHECK (1800)     // Maintenance first run after agent startup in seconds
 #define METADATA_MAINTENANCE_REPEAT (60)            // Repeat if last run for dimensions, charts, labels needs more work
@@ -325,44 +303,21 @@ done:
     SQLITE_RESET(*res);
 }
 
-#define SQL_SET_HOST_LABEL                                                                                             \
-    "INSERT INTO host_label (host_id, source_type, label_key, label_value, date_created) "                             \
-    "VALUES (@host_id, @source_type, @label_key, @label_value, UNIXEPOCH()) ON CONFLICT (host_id, label_key) "         \
-    " DO UPDATE SET source_type = excluded.source_type, label_value=excluded.label_value, date_created=UNIXEPOCH()"
-
 bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *label_value)
 {
-    sqlite3_stmt *res = NULL;
-    bool status = false;
-
-    if (!label_key || !label_value || !host_id)
-        return false;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_SET_HOST_LABEL, &res))
-        return false;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, RRDLABEL_SRC_AUTO));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, label_key, -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, label_value, -1, SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    status = (rc == SQLITE_DONE);
-    if (false == status)
-        error_report("Failed to store node instance information, rc = %d", rc);
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    return status;
+    netdata_database_label_t label = {
+        .key = nd_bytes_of_text(label_key),
+        .value = nd_bytes_of_text(label_value),
+        .source = RRDLABEL_SRC_AUTO,
+    };
+    bool is_stored = netdata_database_store_node_label(*host_id, &label);
+    if (unlikely(!is_stored))
+        error_report("Failed to store a host label");
+    return is_stored;
 }
-
-#define SQL_UPDATE_NODE_ID  "UPDATE node_instance SET node_id = @node_id WHERE host_id = @host_id"
 
 void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id)
 {
-    sqlite3_stmt *res = NULL;
     RRDHOST *host = NULL;
     RRDHOST_ACQUIRED *acquired_host = NULL;
 
@@ -376,158 +331,15 @@ void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id)
         rrdhost_acquired_release(acquired_host);
     }
 
-    if (!PREPARE_STATEMENT(db_meta, SQL_UPDATE_NODE_ID, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, node_id, sizeof(*node_id), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to store node instance information, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
+    if (unlikely(!netdata_database_set_node_id(*host_id, *node_id)))
+        error_report("Failed to store node instance information");
 }
-
-#define SQL_INVALIDATE_NODE_INSTANCES                                                                                  \
-    "UPDATE node_instance SET node_id = NULL WHERE EXISTS "                                                            \
-    "(SELECT host_id FROM node_instance WHERE host_id = @host_id AND (@claim_id IS NULL OR claim_id <> @claim_id))"
-
-void invalidate_node_instances(nd_uuid_t *host_id, nd_uuid_t *claim_id)
-{
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_INVALIDATE_NODE_INSTANCES, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-
-    if (claim_id)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, claim_id, sizeof(*claim_id), SQLITE_STATIC));
-    else
-        SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to invalidate node instance information, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
-#define SQL_GET_HOST_NODE_ID "SELECT node_id FROM node_instance WHERE host_id = @host_id"
 
 void sql_load_node_id(RRDHOST *host)
 {
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_GET_HOST_NODE_ID, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    if (likely(rc == SQLITE_ROW)) {
-        nd_uuid_t node_id;
-        if (likely(sqlite3_column_uuid_copy(res, 0, node_id)))
-            set_host_node_id(host, &node_id);
-        else
-            set_host_node_id(host, NULL);
-    }
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
-#define SELECT_HOST_INFO "SELECT system_key, system_value FROM host_info WHERE host_id = @host_id " \
-    "AND system_key IS NOT NULL AND system_value IS NOT NULL"
-
-void sql_build_host_system_info(nd_uuid_t *host_id, struct rrdhost_system_info *system_info)
-{
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SELECT_HOST_INFO, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-
-    param = 0;
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-        rrdhost_system_info_set_by_name(
-            system_info, (char *)sqlite3_column_text(res, 0), (char *)sqlite3_column_text(res, 1));
-    }
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
-#define SELECT_HOST_LABELS "SELECT label_key, label_value, source_type FROM host_label WHERE host_id = @host_id " \
-    "AND label_key IS NOT NULL AND label_value IS NOT NULL"
-
-RRDLABELS *sql_load_host_labels(nd_uuid_t *host_id)
-{
-    RRDLABELS *labels = NULL;
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SELECT_HOST_LABELS, &res))
-        return NULL;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-
-    param = 0;
-    labels = rrdlabels_create();
-
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-        rrdlabels_add(
-            labels,
-            (const char *)sqlite3_column_text(res, 0),
-            (const char *)sqlite3_column_text(res, 1),
-            sqlite3_column_int(res, 2));
-    }
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    return labels;
-}
-
-static int exec_statement_with_uuid(const char *sql, nd_uuid_t *uuid)
-{
-    int result = 1;
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, sql, &res)) {
-        error_report("Failed to prepare statement %s", sql);
-        return 1;
-    }
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, uuid, sizeof(*uuid), SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    if (likely(rc == SQLITE_DONE))
-        result = SQLITE_OK;
-    else
-        error_report("Failed to execute %s, rc = %d", sql, rc);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    return result;
+    nd_uuid_t node_id;
+    if (netdata_database_node_id(host->host_id.uuid, node_id))
+        set_host_node_id(host, &node_id);
 }
 
 static int64_t sql_get_wal_size(const char *database_file)
@@ -762,43 +574,12 @@ static int check_and_update_chart_labels(RRDSET *st, BUFFER *work_buffer)
     return rc;
 }
 
-// If the machine guid has changed, then existing one with hops 0 will be marked as hops 1 (child)
-void detect_machine_guid_change(nd_uuid_t *host_uuid)
+static bool store_claim_id(const uint8_t *host_id, const uint8_t *claim_id)
 {
-    int rc;
-
-    rc = exec_statement_with_uuid(CONVERT_EXISTING_LOCALHOST, host_uuid);
-    if (!rc) {
-        if (unlikely(db_execute(db_meta, DELETE_MISSING_NODE_INSTANCES, NULL)))
-            error_report("Failed to remove deleted hosts from node instances");
-    }
-}
-
-static int store_claim_id(nd_uuid_t *host_id, nd_uuid_t *claim_id)
-{
-    sqlite3_stmt *res = NULL;
-    int rc = 0;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_STORE_CLAIM_ID, &res))
-        return 1;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-
-    if (claim_id)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param,claim_id, sizeof(*claim_id), SQLITE_STATIC));
-    else
-        SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
-
-    param = 0;
-    rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to store host claim id rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    return rc != SQLITE_DONE;
+    bool is_stored = netdata_database_store_claim(host_id, claim_id);
+    if (unlikely(!is_stored))
+        error_report("Failed to store host claim id");
+    return is_stored;
 }
 
 #define SQL_DELETE_DIMENSION_BY_ID   "DELETE FROM dimension WHERE rowid = @dimension_row AND dim_id = @uuid"
@@ -850,78 +631,51 @@ done:
 
 //
 // Store host and host system info information in the database
-static int store_host_metadata(RRDHOST *host)
+static bool store_host_metadata(RRDHOST *host)
 {
-    sqlite3_stmt *res = NULL;
-    RRDHOST_TZ host_tz = { 0 };
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_STORE_HOST_INFO, &res))
-        return 1;
-
     RRDHOST_METADATA_IDENTITY identity = rrdhost_metadata_identity_acquire(host);
+    RRDHOST_TZ host_tz = rrdhost_tz_get(host);
 
-    int param = 0;
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.common.hostname), 0));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.registry_hostname), 1));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, host->rrd_update_every));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.os), 1));
-    host_tz = rrdhost_tz_get(host);
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, host_tz.timezone, 1));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, "", 1));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, rrdhost_ingestion_hops(host)));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, host->rrd_memory_mode));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, host_tz.abbrev_timezone, 1));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, host_tz.utc_offset));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.common.prog_name), 1));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, string2str(identity.common.prog_version), 1));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int64(res, ++param, host->rrd_history_entries));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(res, ++param, (int)netdata_health_is_host_on(host)));
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int64(res, ++param, (sqlite3_int64) host->stream.snd.status.last_connected));
+    netdata_database_node_t node = {
+        .hostname = nd_bytes_of_string(identity.common.hostname),
+        .registry_hostname = nd_bytes_of_string(identity.registry_hostname),
+        .os = nd_bytes_of_string(identity.os),
+        .timezone = nd_bytes_of_text(host_tz.timezone),
+        .abbrev_timezone = nd_bytes_of_text(host_tz.abbrev_timezone),
+        .program_name = nd_bytes_of_string(identity.common.prog_name),
+        .program_version = nd_bytes_of_string(identity.common.prog_version),
+        .update_every = host->rrd_update_every,
+        .utc_offset = host_tz.utc_offset,
+        .hops = rrdhost_ingestion_hops(host),
+        .memory_mode = host->rrd_memory_mode,
+        .entries = host->rrd_history_entries,
+        .has_health = netdata_health_is_host_on(host),
+        .last_connected_s = host->stream.snd.status.last_connected,
+    };
+    uuid_copy(node.uuid, host->host_id.uuid);
+    bool is_stored = netdata_database_store_node(&node);
 
-    int store_rc = sqlite3_step_monitored(res);
-
-    if (unlikely(store_rc != SQLITE_DONE))
-        error_report("Failed to store host %s, rc = %d", string2str(identity.common.hostname), store_rc);
-
-    SQLITE_FINALIZE(res);
     rrdhost_metadata_identity_release(&identity);
     rrdhost_tz_free(&host_tz);
-
-    return store_rc != SQLITE_DONE;
-
-bind_fail:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    rrdhost_metadata_identity_release(&identity);
-    rrdhost_tz_free(&host_tz);
-    return 1;
+    return is_stored;
 }
 
-static int add_host_sysinfo_key_value(const char *name, const char *value, nd_uuid_t *uuid)
-{
-    sqlite3_stmt *res = NULL;
+struct host_sysinfo {
+    netdata_database_info_t info[RRDHOST_SYSTEM_INFO_KEY_COUNT];
+    size_t count;
+};
 
-    if (!PREPARE_STATEMENT(db_meta, SQL_STORE_HOST_SYSTEM_INFO_VALUES, &res))
+static int add_host_sysinfo_key_value(const char *name, const char *value, void *data)
+{
+    struct host_sysinfo *all = data;
+    if (unlikely(all->count == RRDHOST_SYSTEM_INFO_KEY_COUNT))
         return 0;
 
-    int param = 0;
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_blob(res, ++param, uuid, sizeof(*uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, name, 0));
-    SQLITE_BIND_FAIL(bind_fail, bind_text_null(res, ++param, value ? value : "unknown", 0));
-
-    int store_rc = sqlite3_step_monitored(res);
-    if (unlikely(store_rc != SQLITE_DONE))
-        error_report("Failed to store host info value %s, rc = %d", name, store_rc);
-
-    SQLITE_FINALIZE(res);
-
-    return store_rc == SQLITE_DONE;
-
-bind_fail:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-    return 0;
+    all->info[all->count++] = (netdata_database_info_t){
+        .key = nd_bytes_of_text(name),
+        .value = nd_bytes_of_text(value ? value : "unknown"),
+    };
+    return 1;
 }
 
 static bool store_host_systeminfo(RRDHOST *host)
@@ -931,13 +685,14 @@ static bool store_host_systeminfo(RRDHOST *host)
     spinlock_unlock(&host->rrdhost_update_lock);
 
     if (unlikely(!system_info))
-        return false;
+        return true;
 
-    bool ret =
-        (RRDHOST_SYSTEM_INFO_KEY_COUNT != rrdhost_system_info_foreach(system_info, add_host_sysinfo_key_value, &host->host_id.uuid));
+    struct host_sysinfo all = { .count = 0 };
+    bool are_all = rrdhost_system_info_foreach(system_info, add_host_sysinfo_key_value, &all) == RRDHOST_SYSTEM_INFO_KEY_COUNT;
+    bool is_stored = netdata_database_store_node_info(host->host_id.uuid, all.info, all.count);
     rrdhost_system_info_free(system_info);
 
-    return ret;
+    return are_all && is_stored;
 }
 
 
@@ -2399,12 +2154,12 @@ static void store_host_and_system_info(RRDHOST *host)
 {
     rrdhost_flag_clear(host, RRDHOST_FLAG_METADATA_INFO);
 
-    if (unlikely(store_host_systeminfo(host))) {
+    if (unlikely(!store_host_systeminfo(host))) {
         error_report("METADATA: 'host:%s': Failed to store host updated system information in the database", rrdhost_hostname(host));
         rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_UPDATE);
     }
 
-    if (unlikely(store_host_metadata(host))) {
+    if (unlikely(!store_host_metadata(host))) {
         error_report("METADATA: 'host:%s': Failed to store host info in the database", rrdhost_hostname(host));
         rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_UPDATE);
     }
@@ -2513,45 +2268,53 @@ static void store_alert_transitions(void)
     worker_is_idle();
 }
 
-static void meta_store_host_labels(RRDHOST *host, BUFFER *work_buffer)
+static void meta_store_host_labels(RRDHOST *host)
 {
     rrdhost_flag_clear(host, RRDHOST_FLAG_METADATA_LABELS);
 
-    // Delete existing labels first to handle label removal
-    int rc = exec_statement_with_uuid(SQL_DELETE_HOST_LABELS, &host->host_id.uuid);
-    if (unlikely(rc)) {
-        error_report("METADATA: 'host:%s': failed to delete old host labels", rrdhost_hostname(host));
-        rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_UPDATE);
-        return;
-    }
+    // The labels have a spinlock, so nothing is stored during the walk.
+    struct label_collect_ctx all = {
+        .entries = mallocz(LABEL_COLLECT_INITIAL_CAPACITY * sizeof(*all.entries)),
+        .count = 0,
+        .capacity = LABEL_COLLECT_INITIAL_CAPACITY,
+    };
+    if (likely(host->rrdlabels))
+        rrdlabels_walkthrough_read_string(host->rrdlabels, collect_label_callback, &all);
 
-    // Store all current labels using prepared statements
-    rc = store_labels(&host->host_id.uuid, host->rrdlabels, STORE_HOST_LABELS, work_buffer);
-    if (unlikely(rc)) {
+    netdata_database_label_t *labels = mallocz(all.capacity * sizeof(*labels));
+    for (size_t i = 0; i < all.count; i++)
+        labels[i] = (netdata_database_label_t){
+            .key = nd_bytes_of_string(all.entries[i].name),
+            .value = nd_bytes_of_string(all.entries[i].value),
+            .source = (int)(all.entries[i].ls & ~(RRDLABEL_FLAG_INTERNAL)),
+        };
+
+    if (unlikely(!netdata_database_store_node_labels(host->host_id.uuid, labels, all.count))) {
         error_report("METADATA: 'host:%s': failed to store host labels", rrdhost_hostname(host));
         rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_UPDATE);
     }
+
+    for (size_t i = 0; i < all.count; i++) {
+        string_freez(all.entries[i].name);
+        string_freez(all.entries[i].value);
+    }
+    freez(all.entries);
+    freez(labels);
 }
 
 static void store_host_claim_id(RRDHOST *host)
 {
     rrdhost_flag_clear(host, RRDHOST_FLAG_METADATA_CLAIMID);
-    int rc;
     ND_UUID uuid = claim_id_get_uuid();
-    if (!UUIDiszero(uuid))
-        rc = store_claim_id(&host->host_id.uuid, &uuid.uuid);
-    else
-        rc = store_claim_id(&host->host_id.uuid, NULL);
-
-    if (unlikely(rc))
+    if (unlikely(!store_claim_id(host->host_id.uuid, UUIDiszero(uuid) ? NULL : uuid.uuid)))
         rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_CLAIMID | RRDHOST_FLAG_METADATA_UPDATE);
 }
 
-static void store_host_info_and_metadata_with_buffer(RRDHOST *host, BUFFER *work_buffer)
+void store_host_info_and_metadata(RRDHOST *host)
 {
     // Store labels (if needed)
     if (unlikely(rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_LABELS)))
-        meta_store_host_labels(host, work_buffer);
+        meta_store_host_labels(host);
 
     // Store claim id (if needed)
     if (unlikely(rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_CLAIMID)))
@@ -2560,12 +2323,6 @@ static void store_host_info_and_metadata_with_buffer(RRDHOST *host, BUFFER *work
     // Store host and system info (if needed);
     if (rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_INFO))
         store_host_and_system_info(host);
-}
-
-// Public API - creates buffer internally if needed
-void store_host_info_and_metadata(RRDHOST *host)
-{
-    store_host_info_and_metadata_with_buffer(host, NULL);
 }
 
 static void store_hosts_metadata(struct meta_config_s *config, bool is_worker, bool final)
@@ -2628,7 +2385,7 @@ static void store_hosts_metadata(struct meta_config_s *config, bool is_worker, b
                     worker_is_busy(UV_EVENT_STORE_HOST);
 
                 // store labels, claim_id, host and system info (if needed)
-                store_host_info_and_metadata_with_buffer(host, work_buffer);
+                store_host_info_and_metadata(host);
 
                 if (is_worker)
                     worker_is_idle();
@@ -2809,7 +2566,7 @@ static void metadata_event_loop(void *arg)
                         *Pvalue = uuid;
                     break;
                 case METADATA_STORE_CLAIM_ID:
-                    store_claim_id((nd_uuid_t *)cmd.param[0], (nd_uuid_t *)cmd.param[1]);
+                    (void)store_claim_id(cmd.param[0], cmd.param[1]);
                     freez((void *)cmd.param[0]);
                     freez((void *)cmd.param[1]);
                     break;
@@ -3110,79 +2867,6 @@ bool metadata_is_running(void)
 void commit_alert_transitions(void)
 {
     (void) queue_metadata_cmd(METADATA_STORE, NULL, NULL);
-}
-
-#define SQL_ADD_AGENT_EVENT_LOG      \
-    "INSERT INTO agent_event_log (event_type, version, value, date_created) VALUES " \
-    " (@event_type, @version, @value, UNIXEPOCH())"
-
-void add_agent_event(event_log_type_t event_id, int64_t value)
-{
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_ADD_AGENT_EVENT_LOG, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, event_id));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, NETDATA_VERSION, -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, value));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    if (rc != SQLITE_DONE)
-        error_report("Failed to store agent event information, rc = %d", rc);
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
-void cleanup_agent_event_log(void)
-{
-    (void) db_execute(db_meta, SQL_CLEANUP_AGENT_EVENT_LOG, NULL);
-}
-
-#define SQL_GET_AGENT_EVENT_TYPE_MEDIAN                                                                                \
-    "SELECT AVG(value) AS median FROM "                                                                                \
-    "(SELECT value FROM agent_event_log WHERE event_type = @event ORDER BY value "                                     \
-    " LIMIT 2 - (SELECT COUNT(*) FROM agent_event_log WHERE event_type = @event) % 2 "                                 \
-    "OFFSET(SELECT(COUNT(*) - 1) / 2 FROM agent_event_log WHERE event_type = @event)) "
-
-usec_t get_agent_event_time_median(event_log_type_t event_id)
-{
-    static bool initialized[EVENT_AGENT_MAX] = { 0 };
-    static usec_t median[EVENT_AGENT_MAX] = { 0 };
-
-    if(event_id >= EVENT_AGENT_MAX)
-        return 0;
-
-    if(initialized[event_id])
-        return median[event_id];
-
-    sqlite3_stmt *res = NULL;
-    if (!PREPARE_STATEMENT(db_meta, SQL_GET_AGENT_EVENT_TYPE_MEDIAN, &res))
-        return 0;
-
-    usec_t avg_time = 0;
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(res, ++param, event_id));
-
-    param = 0;
-    if (sqlite3_step_monitored(res) == SQLITE_ROW)
-        avg_time = sqlite3_column_int64(res, 0);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-
-    median[event_id] = avg_time;
-    initialized[event_id] = true;
-    return avg_time;
-}
-
-void get_agent_event_time_median_init(void) {
-    for(event_log_type_t event_id = 1; event_id < EVENT_AGENT_MAX; event_id++)
-        get_agent_event_time_median(event_id);
 }
 
 //

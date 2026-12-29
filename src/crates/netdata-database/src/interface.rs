@@ -11,17 +11,18 @@
 //! - Rows come one by one to a function of C, with the `data` of the call, until it returns false. It must not keep their texts.
 //! - A panic never reaches C: it stops the Agent.
 use crate::{
+    charts,
     checkpoints::Checkpoints,
     contexts,
     failure::Failure,
-    meta::{self, TURNS},
+    meta::{self, Meta, TURNS},
     models::Models,
-    settings,
+    nodes, settings, told,
     turns::Haste,
 };
 use netdata_agent::Bytes;
 use std::{
-    ffi::{c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     path::Path,
     ptr, slice,
     sync::{Arc, OnceLock},
@@ -628,6 +629,383 @@ pub unsafe extern "C" fn netdata_database_meta_cache(cache: *mut Cache) -> bool 
     true
 }
 
+/// A node.
+#[repr(C)]
+pub struct Node {
+    pub uuid: [u8; 16],
+    /// Without it nothing is stored.
+    pub hostname: Bytes,
+    pub registry_hostname: Bytes,
+    pub os: Bytes,
+    pub timezone: Bytes,
+    pub abbrev_timezone: Bytes,
+    pub program_name: Bytes,
+    pub program_version: Bytes,
+    /// In seconds.
+    pub update_every: i64,
+    /// In seconds.
+    pub utc_offset: i64,
+    /// How many Agents are between the node and this one: 0 for the own node.
+    pub hops: i64,
+    pub memory_mode: i64,
+    pub entries: i64,
+    pub has_health: bool,
+    /// In seconds.
+    pub last_connected_s: i64,
+}
+
+/// A part of the system information of a node.
+#[repr(C)]
+pub struct Info {
+    /// As `NETDATA_HOST_OS_NAME`.
+    pub key: Bytes,
+    pub value: Bytes,
+}
+
+/// A node that an earlier run stored.
+#[repr(C)]
+pub struct ArchivedNode {
+    pub uuid: [u8; 16],
+    pub hostname: Bytes,
+    pub registry_hostname: Bytes,
+    pub os: Bytes,
+    pub timezone: Bytes,
+    pub abbrev_timezone: Bytes,
+    pub program_name: Bytes,
+    pub program_version: Bytes,
+    /// In seconds.
+    pub update_every: i64,
+    /// In seconds.
+    pub utc_offset: i64,
+    /// How many Agents are between the node and this one.
+    pub hops: i64,
+    pub entries: i64,
+    /// In seconds.
+    pub last_connected_s: i64,
+    pub is_ephemeral: bool,
+    /// Whether Netdata Cloud has given it an id.
+    pub is_registered: bool,
+    pub info: *const Info,
+    pub info_count: usize,
+    pub labels: *const Label,
+    pub label_count: usize,
+}
+
+/// What the Agent notes how long it took.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub enum AgentEvent {
+    // the numbers are in the files of users
+    Start = 1,
+    End = 2,
+}
+
+fn with_meta<T>(work: impl FnOnce(&Meta) -> Result<T, Failure>) -> Result<T, Failure> {
+    work(&*meta::of_agent()?)
+}
+
+/// Stores a node in place of its earlier row. A text that is null becomes the default of its column. Returns whether it is stored.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_node(node: *const Node) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let node = unsafe { node_of_c(&*node) };
+    with_meta(|meta| meta.store_node(&node)).is_ok()
+}
+
+/// Stores the system information of a node, all of it or, when it returns false, nothing.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `node` has the 16 bytes of a UUID, and `info` has `count` parts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_node_info(
+    node: *const u8,
+    info: *const Info,
+    count: usize,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (node, info) = unsafe { (uuid(node), slice::from_raw_parts(info, count)) };
+    // SAFETY: as above.
+    let pair = |info: &Info| unsafe { (info.key.get(), info.value.get()) };
+    let info: Vec<_> = info.iter().map(pair).collect();
+    with_meta(|meta| meta.store_node_info(node, &info, told::now_s())).is_ok()
+}
+
+/// Stores these labels of a node in place of all that it has. When it returns false, the node has those of before.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `node` has the 16 bytes of a UUID, and `labels` has `count` labels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_node_labels(
+    node: *const u8,
+    labels: *const Label,
+    count: usize,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (node, labels) = unsafe { (uuid(node), slice::from_raw_parts(labels, count)) };
+    // SAFETY: as above.
+    let label = |label: &Label| unsafe { label_of_c(label) };
+    let labels: Vec<_> = labels.iter().map(label).collect();
+    with_meta(|meta| meta.store_node_labels(node, &labels, told::now_s())).is_ok()
+}
+
+/// Stores one label of a node, which keeps its other ones. Returns whether it is stored.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `node` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_node_label(
+    node: *const u8,
+    label: *const Label,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (node, label) = unsafe { (uuid(node), label_of_c(&*label)) };
+    with_meta(|meta| meta.store_node_label(node, &label, told::now_s())).is_ok()
+}
+
+/// Stores with a node the claim of this Agent, which is null if it has none. Returns whether it is stored.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. Both have the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_claim(node: *const u8, claim: *const u8) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (node, claim) = unsafe { (uuid(node), uuid_if_any(claim)) };
+    with_meta(|meta| meta.store_claim(node, claim, told::now_s())).is_ok()
+}
+
+/// Stores the id that Netdata Cloud gave a node, if the node is stored. Returns false after a failure.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. Both have the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_set_node_id(node: *const u8, id: *const u8) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (node, id) = unsafe { (uuid(node), uuid(id)) };
+    with_meta(|meta| meta.set_node_id(node, id)).is_ok()
+}
+
+/// Takes the ids of Netdata Cloud away from all nodes, when `own`, the node of this Agent, was stored with another claim than this
+/// one, or when `claim` is null: there is none any more. It MUST come before `netdata_database_store_claim`. Returns false after a
+/// failure.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. Both have the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_forget_node_ids(
+    own: *const u8,
+    claim: *const u8,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (own, claim) = unsafe { (uuid(own), uuid_if_any(claim)) };
+    with_meta(|meta| meta.forget_node_ids(own, claim)).is_ok()
+}
+
+/// Takes the id of Netdata Cloud away from a node. If it is ephemeral, the next start leaves it out. Returns false after a failure.
+///
+/// # Safety
+/// The argument must follow the rules of this file. It has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_unregister_node(node: *const u8) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let node = unsafe { uuid(node) };
+    with_meta(|meta| meta.unregister_node(node)).is_ok()
+}
+
+/// Says which node is that of this Agent. The one of an earlier machine GUID becomes a child. Returns false after a failure.
+///
+/// # Safety
+/// The argument must follow the rules of this file. It has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_own_node(node: *const u8) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let node = unsafe { uuid(node) };
+    with_meta(|meta| meta.own_node(node)).is_ok()
+}
+
+/// Writes the id that Netdata Cloud gave a node to `id`. Returns false if there is none, or nobody can say it.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. Both have the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_node_id(node: *const u8, id: *mut u8) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let node = unsafe { uuid(node) };
+    let Ok(Some(found)) = with_meta(|meta| meta.node_id(node)) else {
+        return false;
+    };
+    // SAFETY: as above.
+    unsafe { id.cast::<[u8; 16]>().write(found) };
+    true
+}
+
+/// Gives all nodes but that of this Agent to `visit`, which can call all functions here. Returns false if nodes or parts of them are
+/// left out, because they cannot be read.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_archived_nodes(
+    visit: unsafe extern "C" fn(data: *mut c_void, node: *const ArchivedNode),
+    data: *mut c_void,
+) -> bool {
+    let give = |node: &nodes::ArchivedNode| {
+        with_node_for_c(node, |node| {
+            // SAFETY: `node` and all that it has live until C returns.
+            unsafe { visit(data, node) }
+        });
+    };
+    with_meta(|meta| meta.archived_nodes(give)).is_ok()
+}
+
+/// Gives all nodes that have an id of Netdata Cloud to `visit`, which can call all functions here. Both are the 16 bytes of a UUID.
+/// Returns false if some are left out, because they cannot be read.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_node_ids(
+    visit: unsafe extern "C" fn(data: *mut c_void, node: *const u8, id: *const u8),
+    data: *mut c_void,
+) -> bool {
+    let give = |node: &[u8; 16], id: &[u8; 16]| {
+        // SAFETY: both live until C returns.
+        unsafe { visit(data, node.as_ptr(), id.as_ptr()) }
+    };
+    with_meta(|meta| meta.node_ids(give)).is_ok()
+}
+
+/// Notes how long a start or an end of this version of the Agent took, in microseconds.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_add_agent_event(
+    event: AgentEvent,
+    version: Bytes,
+    took_us: i64,
+) {
+    // SAFETY: the caller follows the rules above.
+    let version = unsafe { version.get() };
+    // the log has what does not work
+    let _ = with_meta(|meta| meta.add_agent_event(event, version, took_us, told::now_s()));
+}
+
+/// How long the starts or ends of the Agent usually take, in microseconds, 0 if nobody knows. Only the first call for each of the two
+/// reads the database, and all others get the same number. So it comes once before there are threads that may not wait for the disk.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_median_of_agent_event(event: AgentEvent) -> u64 {
+    with_meta(|meta| Ok(meta.median_of_agent_event(event))).unwrap_or_default()
+}
+
+/// Deletes the events of the Agent that are older than 30 days.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_clean_agent_events() {
+    // the log has what does not work
+    let _ = with_meta(|meta| meta.clean_agent_events(told::now_s()));
+}
+
+/// # Safety
+/// The texts follow the rules of this file, and stay valid for `'a`.
+unsafe fn node_of_c(node: &Node) -> nodes::Node<'_> {
+    // SAFETY: the caller follows the rule above.
+    let text = |text: Bytes| unsafe { text_if_any(text) };
+    nodes::Node {
+        uuid: &node.uuid,
+        hostname: text(node.hostname),
+        registry_hostname: text(node.registry_hostname),
+        os: text(node.os),
+        timezone: text(node.timezone),
+        abbrev_timezone: text(node.abbrev_timezone),
+        program_name: text(node.program_name),
+        program_version: text(node.program_version),
+        update_every: node.update_every,
+        utc_offset: node.utc_offset,
+        hops: node.hops,
+        memory_mode: node.memory_mode,
+        entries: node.entries,
+        has_health: node.has_health,
+        last_connected_s: node.last_connected_s,
+    }
+}
+
+/// # Safety
+/// The texts follow the rules of this file, and stay valid for `'a`.
+unsafe fn label_of_c<'a>(label: &Label) -> charts::Label<'a> {
+    // SAFETY: the caller follows the rule above.
+    let [key, value] = [label.key, label.value].map(|text| unsafe { text_if_any(text) });
+    let source = label.source;
+    charts::Label { key, value, source }
+}
+
+/// Gives the node to `visit` in the form that C knows. Nothing of it is valid afterwards.
+fn with_node_for_c(node: &nodes::ArchivedNode, visit: impl FnOnce(&ArchivedNode)) {
+    let if_any = |text: &Option<CString>| {
+        let none = Bytes {
+            data: ptr::null(),
+            len: 0,
+        };
+        text.as_deref().map_or(none, text_for_c)
+    };
+    let info = node.info.iter().map(|(key, value)| Info {
+        key: text_for_c(key),
+        value: text_for_c(value),
+    });
+    let info: Vec<_> = info.collect();
+    let labels = node.labels.iter().map(|(key, value, source)| Label {
+        key: text_for_c(key),
+        value: text_for_c(value),
+        source: *source,
+    });
+    let labels: Vec<_> = labels.collect();
+    visit(&ArchivedNode {
+        uuid: node.uuid,
+        hostname: if_any(&node.hostname),
+        registry_hostname: if_any(&node.registry_hostname),
+        os: if_any(&node.os),
+        timezone: if_any(&node.timezone),
+        abbrev_timezone: if_any(&node.abbrev_timezone),
+        program_name: if_any(&node.program_name),
+        program_version: if_any(&node.program_version),
+        update_every: node.update_every,
+        utc_offset: node.utc_offset,
+        hops: node.hops,
+        entries: node.entries,
+        last_connected_s: node.last_connected_s,
+        is_ephemeral: node.is_ephemeral,
+        is_registered: node.is_registered,
+        info: info.as_ptr(),
+        info_count: info.len(),
+        labels: labels.as_ptr(),
+        label_count: labels.len(),
+    });
+}
+
+/// With the zero after it, which the length does not count.
+fn text_for_c(text: &CStr) -> Bytes {
+    let len = text.count_bytes();
+    let data = text.to_bytes_with_nul().as_ptr();
+    Bytes { data, len }
+}
+
+/// `None` for one that is null.
+///
+/// # Safety
+/// It follows the rules of this file, and stays valid for `'a`.
+unsafe fn text_if_any<'a>(text: Bytes) -> Option<&'a [u8]> {
+    // SAFETY: the caller follows the rule above.
+    (!text.data.is_null()).then(|| unsafe { text.get() })
+}
+
+/// # Safety
+/// It is null, or there are 16 bytes, valid for `'a`.
+unsafe fn uuid_if_any<'a>(bytes: *const u8) -> Option<&'a [u8; 16]> {
+    // SAFETY: the caller follows the rule above.
+    (!bytes.is_null()).then(|| unsafe { uuid(bytes) })
+}
+
 /// Waits until the caller may write `netdata-meta.db`, on any connection. It MUST give the turn back, and MUST NOT ask for another one
 /// before. `is_patient`: it writes much, so others go first, and it should end its turn when one of them waits.
 #[unsafe(no_mangle)]
@@ -746,5 +1124,129 @@ mod tests {
             // SAFETY: as above, and the zero is there too.
             assert_eq!(unsafe { *found.data.add(found.len) }, 0);
         }
+    }
+
+    fn bytes(text: &'static CStr) -> Bytes {
+        text_for_c(text)
+    }
+
+    #[test]
+    fn a_node_of_c_keeps_each_value_in_its_place() {
+        let none = Bytes {
+            data: ptr::null(),
+            len: 0,
+        };
+        let node = Node {
+            uuid: [7; 16],
+            hostname: bytes(c"hostname"),
+            registry_hostname: bytes(c"registry"),
+            os: bytes(c"os"),
+            timezone: bytes(c""),
+            abbrev_timezone: none,
+            program_name: bytes(c"program"),
+            program_version: bytes(c"version"),
+            update_every: 1,
+            utc_offset: 2,
+            hops: 3,
+            memory_mode: 4,
+            entries: 5,
+            has_health: true,
+            last_connected_s: 6,
+        };
+        let expected = nodes::Node {
+            uuid: &[7; 16],
+            hostname: Some(b"hostname"),
+            registry_hostname: Some(b"registry"),
+            os: Some(b"os"),
+            timezone: Some(b""),
+            abbrev_timezone: None,
+            program_name: Some(b"program"),
+            program_version: Some(b"version"),
+            update_every: 1,
+            utc_offset: 2,
+            hops: 3,
+            memory_mode: 4,
+            entries: 5,
+            has_health: true,
+            last_connected_s: 6,
+        };
+        // SAFETY: the texts are constants.
+        assert_eq!(unsafe { node_of_c(&node) }, expected);
+    }
+
+    #[test]
+    fn c_gets_each_value_of_an_archived_node_in_its_place() {
+        let text = |text: &CStr| Some(text.to_owned());
+        let node = nodes::ArchivedNode {
+            uuid: [7; 16],
+            hostname: text(c"hostname"),
+            registry_hostname: text(c"registry"),
+            os: text(c"os"),
+            timezone: text(c""),
+            abbrev_timezone: None,
+            program_name: text(c"program"),
+            program_version: text(c"version"),
+            update_every: 1,
+            utc_offset: 2,
+            hops: 3,
+            entries: 4,
+            last_connected_s: 5,
+            is_ephemeral: true,
+            is_registered: false,
+            info: vec![(c"key".into(), c"value".into())],
+            labels: vec![
+                (c"label".into(), c"its value".into(), 6),
+                (c"b".into(), c"".into(), 7),
+            ],
+        };
+        // as C reads them
+        let text = |text: Bytes| {
+            // SAFETY: it is null or ends with a zero, and `node` lives long enough.
+            (!text.data.is_null()).then(|| unsafe { CStr::from_ptr(text.data.cast()) })
+        };
+        with_node_for_c(&node, |of_c| {
+            let texts = [
+                (of_c.hostname, &node.hostname),
+                (of_c.registry_hostname, &node.registry_hostname),
+                (of_c.os, &node.os),
+                (of_c.timezone, &node.timezone),
+                (of_c.abbrev_timezone, &node.abbrev_timezone),
+                (of_c.program_name, &node.program_name),
+                (of_c.program_version, &node.program_version),
+            ];
+            for (found, expected) in texts {
+                assert_eq!(text(found), expected.as_deref());
+                assert_eq!(found.len, expected.as_deref().map_or(0, CStr::count_bytes));
+            }
+            let numbers = [
+                of_c.update_every,
+                of_c.utc_offset,
+                of_c.hops,
+                of_c.entries,
+                of_c.last_connected_s,
+            ];
+            assert_eq!((of_c.uuid, numbers), (node.uuid, [1, 2, 3, 4, 5]));
+            assert_eq!((of_c.is_ephemeral, of_c.is_registered), (true, false));
+            // SAFETY: there are so many of both, as long as this runs.
+            let (info, labels) = unsafe {
+                (
+                    slice::from_raw_parts(of_c.info, of_c.info_count),
+                    slice::from_raw_parts(of_c.labels, of_c.label_count),
+                )
+            };
+            let info: Vec<_> = info
+                .iter()
+                .map(|one| (text(one.key), text(one.value)))
+                .collect();
+            assert_eq!(info, [(Some(c"key"), Some(c"value"))]);
+            let labels = labels
+                .iter()
+                .map(|one| (text(one.key), text(one.value), one.source));
+            let expected = [
+                (Some(c"label"), Some(c"its value"), 6),
+                (Some(c"b"), Some(c""), 7),
+            ];
+            assert_eq!(labels.collect::<Vec<_>>(), expected);
+        });
     }
 }

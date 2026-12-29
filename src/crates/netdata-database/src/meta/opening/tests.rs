@@ -316,3 +316,42 @@ fn a_user_can_make_it_smaller_and_have_it_counted() {
     assert!(care(test.directory.path(), Care::Analyze));
     assert_eq!(test.number("SELECT stat = '9 1' FROM sqlite_stat1"), 1);
 }
+
+/// The names are those of nodes, some with a dash.
+#[test]
+fn the_alert_tables_of_old_agents_go() {
+    let test = Test::new();
+    drop(test.open().unwrap());
+    test.sql(
+        "CREATE TABLE \"aclk_alert_a-1\" (a); CREATE INDEX \"aclk_alert_index_a-1\" ON \"aclk_alert_a-1\" (a);
+         CREATE TABLE \"aclk_alert_\"\"b\" (a); INSERT INTO \"aclk_alert_a-1\" VALUES (1);
+         CREATE TRIGGER aclk_alert_t AFTER INSERT ON alert_queue BEGIN DELETE FROM alert_queue; END;
+         CREATE INDEX aclk_alert_i ON alert_queue (status); CREATE TABLE aclk_alert (a);",
+    );
+    drop(test.open().unwrap());
+    let old = "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'aclk_alert%'";
+    assert_eq!(test.number(old), 1);
+    assert_eq!(
+        test.number(
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('aclk_alert', 'alert_queue')"
+        ),
+        2
+    );
+    assert!(ERRORS.take().is_empty());
+}
+
+#[test]
+fn a_file_opens_with_an_alert_table_that_cannot_go() {
+    let test = Test::new();
+    drop(test.open().unwrap());
+    test.sql(
+        "PRAGMA writable_schema = ON; INSERT INTO sqlite_schema VALUES \
+         ('table', 'aclk_alert_a', 'aclk_alert_a', 0, 'CREATE VIRTUAL TABLE aclk_alert_a USING gone (a)')",
+    );
+    drop(test.open().unwrap());
+    let errors = ERRORS.take();
+    assert!(
+        errors[0].contains("no such module: gone")
+            && errors[1].contains("Failed to drop unused ACLK tables")
+    );
+}

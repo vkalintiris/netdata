@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `netdata-meta.db`: the nodes, their charts, and the alerts. C still writes a part of it, on a connection of its own.
 //!
-//! [`crate::charts`] and [`crate::health`] have the functions for what is stored.
+//! [`crate::nodes`], [`crate::charts`], [`crate::health`] and [`crate::events`] have the functions for what is stored.
 use crate::{
     checkpoints::Checkpoints,
     connection::File,
     database::{Database, turn},
+    events::Medians,
     failure::Failure,
     interface::{Cache, Care},
     told,
@@ -91,6 +92,7 @@ pub struct Meta {
     /// `None`: SQLite copies the log.
     checkpoints: Arc<Mutex<Option<Arc<Checkpoints>>>>,
     is_marked: AtomicBool,
+    medians: Medians,
 }
 
 impl Meta {
@@ -104,6 +106,7 @@ impl Meta {
             database: Database::with_turns(path, turns),
             checkpoints: Arc::default(),
             is_marked: AtomicBool::new(false),
+            medians: Medians::default(),
         };
         let checkpoints = Arc::clone(&meta.checkpoints);
         let has_to_copy = move |pages: i32| {
@@ -191,6 +194,10 @@ impl Meta {
     /// `None` while a thread writes, or when it is closed.
     pub(crate) fn cache(&self) -> Option<Cache> {
         self.database.cache()
+    }
+
+    pub(crate) fn medians(&self) -> &Medians {
+        &self.medians
     }
 
     /// Nothing is stored or read here from now on. C may still use the file.

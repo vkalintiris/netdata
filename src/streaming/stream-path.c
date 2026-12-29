@@ -6,6 +6,7 @@
 #include "stream-sender-internals.h"
 #include "plugins.d/pluginsd_internals.h"
 #include "health/health-rust.h"
+#include "netdata-database.h"
 
 #define STREAM_PATH_MAX_ENTRIES UINT16_MAX
 
@@ -107,8 +108,8 @@ static STREAM_PATH rrdhost_stream_path_self(RRDHOST *host) {
     p.host_id = localhost->host_id;
     p.node_id = localhost->node_id;
     p.claim_id = claim_id_get_uuid();
-    p.start_time_ms = get_agent_event_time_median(EVENT_AGENT_START_TIME) / USEC_PER_MS;
-    p.shutdown_time_ms = get_agent_event_time_median(EVENT_AGENT_SHUTDOWN_TIME) / USEC_PER_MS;
+    p.start_time_ms = netdata_database_median_of_agent_event(NETDATA_DATABASE_AGENT_EVENT_START) / USEC_PER_MS;
+    p.shutdown_time_ms = netdata_database_median_of_agent_event(NETDATA_DATABASE_AGENT_EVENT_END) / USEC_PER_MS;
 
     p.flags = STREAM_PATH_FLAG_NONE;
     if(!UUIDiszero(p.claim_id))

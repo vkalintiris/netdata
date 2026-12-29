@@ -3,7 +3,8 @@
 //!
 //! - [`alerts`]: `alerts.db`, the alerts of `alerts.d`.
 //! - [`meta`]: `netdata-meta.db`. C makes this file, and has a part of it. Whose turn it is to write, and the copying of its log, are
-//!   here. [`charts`]: the charts of all nodes, only to read. [`health`]: the alerts, their history and what Cloud gets of them.
+//!   here. [`nodes`]: the nodes, and what Cloud knows them by. [`charts`]: the charts of all nodes, only to read. [`health`]: the alerts,
+//!   their history and what Cloud gets of them. [`events`]: how long the starts and ends of the Agent took.
 //! - [`contexts`]: `context-meta.db`, the contexts of all nodes.
 //! - [`models`]: `ml.db`, the trained models of machine learning.
 //!
@@ -24,12 +25,14 @@ mod checkpoints;
 mod connection;
 pub mod contexts;
 mod database;
+pub mod events;
 mod failure;
 pub mod health;
 pub mod interface;
 mod loose;
 pub mod meta;
 pub mod models;
+pub mod nodes;
 mod settings;
 mod told;
 mod turns;

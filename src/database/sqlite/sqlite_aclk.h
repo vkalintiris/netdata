@@ -3,8 +3,6 @@
 #ifndef NETDATA_SQLITE_ACLK_H
 #define NETDATA_SQLITE_ACLK_H
 
-#define ACLK_SYNC_QUERY_SIZE 512
-
 static inline int uuid_parse_fix(char *in, nd_uuid_t uuid)
 {
     in[8] = '-';

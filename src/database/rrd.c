@@ -199,7 +199,8 @@ int rrd_init(const char *hostname, struct rrdhost_system_info *system_info, bool
     global_functions_add();
 
     if (likely(system_info)) {
-        detect_machine_guid_change(&localhost->host_id.uuid);
+        if (unlikely(!netdata_database_own_node(localhost->host_id.uuid)))
+            error_report("Failed to make the host of an earlier machine GUID a child");
         aclk_synchronization_init();
         api_v1_management_init();
     }

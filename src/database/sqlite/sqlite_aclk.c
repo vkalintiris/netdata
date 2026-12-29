@@ -15,6 +15,7 @@ void sanity_check(void) {
 #include "netdata-health-engine.h"
 #include "netdata-health-engine.h"
 #include "daemon/rust-bytes.h"
+#include "netdata-database.h"
 
 static void create_node_instance_result_job(const char *machine_guid, const char *node_id)
 {
@@ -101,69 +102,22 @@ static bool aclk_database_enq_cmd(cmd_data_t *cmd, bool wait_on_full)
     return added;
 }
 
-// Column indices for SQL_FETCH_ALL_HOSTS — keep in lock-step with the SELECT list.
-enum {
-    COL_FETCH_HOST_ID = 0,
-    COL_FETCH_HOSTNAME,
-    COL_FETCH_REGISTRY,
-    COL_FETCH_UPDATE_EVERY,
-    COL_FETCH_OS,
-    COL_FETCH_TIMEZONE,
-    COL_FETCH_HOPS,
-    COL_FETCH_ABBREV_TIMEZONE,
-    COL_FETCH_UTC_OFFSET,
-    COL_FETCH_PROGRAM_NAME,
-    COL_FETCH_PROGRAM_VERSION,
-    COL_FETCH_ENTRIES,
-    COL_FETCH_LAST_CONNECTED,
-    COL_FETCH_IS_EPHEMERAL,
-    COL_FETCH_IS_REGISTERED,
-};
-
-// Materialise one archived host row from SQL_FETCH_ALL_HOSTS into rrdhost_root_index.
-// Returns the host (or NULL if creation skipped/failed) so the caller can update counters.
-static RRDHOST *load_archived_host_from_row(sqlite3_stmt *res)
+// Makes the host of an earlier run again, and counts it.
+static void load_archived_host(void *data, const netdata_database_archived_node_t *node)
 {
-    // The COL_FETCH_* enum is in lock-step with SQL_FETCH_ALL_HOSTS' SELECT list.
-    // Catch drift early in debug builds; release builds compile this out.
-    internal_fatal(sqlite3_column_count(res) != COL_FETCH_IS_REGISTERED + 1,
-                   "SQL_FETCH_ALL_HOSTS column count (%d) does not match COL_FETCH_* enum (%d)",
-                   sqlite3_column_count(res), COL_FETCH_IS_REGISTERED + 1);
-
-    nd_uuid_t host_uuid;
-    if (!sqlite3_column_uuid_copy(res, COL_FETCH_HOST_ID, host_uuid)) {
-        nd_log_daemon(
-            NDLP_ERR,
-            "Skipping archived host: host_id column is not a valid 16-byte UUID blob (type=%d, bytes=%d). Possible DB corruption.",
-            sqlite3_column_type(res, COL_FETCH_HOST_ID),
-            sqlite3_column_bytes(res, COL_FETCH_HOST_ID));
-        return NULL;
-    }
+    struct archived_hosts *node_data = data;
 
     char guid[UUID_STR_LEN];
-    uuid_unparse_lower(host_uuid, guid);
+    uuid_unparse_lower(node->uuid, guid);
 
-    const char *hostname     = (const char *)sqlite3_column_text(res, COL_FETCH_HOSTNAME);
-    const char *registry     = (const char *)sqlite3_column_text(res, COL_FETCH_REGISTRY);
-    const char *os           = (const char *)sqlite3_column_text(res, COL_FETCH_OS);
-    const char *host_tz      = (const char *)sqlite3_column_text(res, COL_FETCH_TIMEZONE);
-    const char *abbrev_tz    = (const char *)sqlite3_column_text(res, COL_FETCH_ABBREV_TIMEZONE);
-    const char *prog_name    = (const char *)sqlite3_column_text(res, COL_FETCH_PROGRAM_NAME);
-    const char *prog_version = (const char *)sqlite3_column_text(res, COL_FETCH_PROGRAM_VERSION);
-    int hops          = sqlite3_column_int(res, COL_FETCH_HOPS);
-    int utc_offset    = sqlite3_column_int(res, COL_FETCH_UTC_OFFSET);
-    int entries       = sqlite3_column_int(res, COL_FETCH_ENTRIES);
-    // update_every defaults to 1 only when the column is SQL NULL — preserves
-    // the pre-refactor `argv[i] ? str2i(argv[i]) : 1` fallback exactly. A
-    // stored 0 stays 0 (matches the original str2i path).
-    int update_every = (sqlite3_column_type(res, COL_FETCH_UPDATE_EVERY) == SQLITE_NULL)
-        ? 1
-        : sqlite3_column_int(res, COL_FETCH_UPDATE_EVERY);
-    int64_t last_connected_db = sqlite3_column_int64(res, COL_FETCH_LAST_CONNECTED);
-    int is_ephemeral  = sqlite3_column_int(res, COL_FETCH_IS_EPHEMERAL);
-    int is_registered = sqlite3_column_int(res, COL_FETCH_IS_REGISTERED);
+    // NULL where the database has none
+    const char *hostname = (const char *)node->hostname.data;
+    const char *prog_name = (const char *)node->program_name.data;
+    const char *prog_version = (const char *)node->program_version.data;
+    bool is_ephemeral = node->is_ephemeral;
+    bool is_registered = node->is_registered;
 
-    time_t last_connected = (time_t)last_connected_db;
+    time_t last_connected = (time_t)node->last_connected_s;
     if (!last_connected)
         last_connected = now_realtime_sec();
 
@@ -180,25 +134,27 @@ static RRDHOST *load_archived_host_from_row(sqlite3_stmt *res)
             (int64_t)rrdhost_free_ephemeral_time_s);
 
         if (!is_registered)
-           return NULL;
+            return;
     }
 
     struct rrdhost_system_info *system_info = rrdhost_system_info_create();
-    rrdhost_system_info_hops_set(system_info, (int16_t)hops);
-    sql_build_host_system_info(&host_uuid, system_info);
+    rrdhost_system_info_hops_set(system_info, (int16_t)node->hops);
+    for (size_t i = 0; i < node->info_count; i++)
+        rrdhost_system_info_set_by_name(
+            system_info, (const char *)node->info[i].key.data, (const char *)node->info[i].value.data);
 
     RRDHOST *host = rrdhost_find_or_create(
         hostname,
-        registry,
+        (const char *)node->registry_hostname.data,
         guid,
-        os,
-        host_tz,
-        abbrev_tz,
-        (int32_t)utc_offset,
+        (const char *)node->os.data,
+        (const char *)node->timezone.data,
+        (const char *)node->abbrev_timezone.data,
+        (int32_t)node->utc_offset,
         prog_name    ? prog_name    : "unknown",
         prog_version ? prog_version : "unknown",
-        update_every,
-        entries,
+        (int)node->update_every,
+        (int)node->entries,
         default_rrd_memory_mode,
         0,              // rrdpush enabled
         NULL,           // destination
@@ -213,7 +169,7 @@ static RRDHOST *load_archived_host_from_row(sqlite3_stmt *res)
     rrdhost_system_info_free(system_info);
 
     if (unlikely(!host))
-        return NULL;
+        return;
 
     if (is_ephemeral) {
         rrdhost_option_set(host, RRDHOST_OPTION_EPHEMERAL_HOST);
@@ -222,14 +178,15 @@ static RRDHOST *load_archived_host_from_row(sqlite3_stmt *res)
 
     // A new archived host has no labels yet. One that rrdhost_find_or_create() found already has a set, which
     // other threads may be reading: refill it, never replace it (the replaced set would also leak).
-    RRDLABELS *loaded_labels = sql_load_host_labels(&host_uuid);
-    if (loaded_labels) {
-        if (!host->rrdlabels)
-            host->rrdlabels = loaded_labels;
-        else {
-            rrdlabels_migrate_to_these(host->rrdlabels, loaded_labels);
-            rrdlabels_destroy(loaded_labels);
-        }
+    RRDLABELS *loaded_labels = rrdlabels_create();
+    for (size_t i = 0; i < node->label_count; i++)
+        rrdlabels_add(loaded_labels, (const char *)node->labels[i].key.data, (const char *)node->labels[i].value.data,
+                      (RRDLABEL_SRC)node->labels[i].source);
+    if (!host->rrdlabels)
+        host->rrdlabels = loaded_labels;
+    else {
+        rrdlabels_migrate_to_these(host->rrdlabels, loaded_labels);
+        rrdlabels_destroy(loaded_labels);
     }
     host->stream.snd.status.last_connected = last_connected;
 
@@ -243,96 +200,26 @@ static RRDHOST *load_archived_host_from_row(sqlite3_stmt *res)
                    rrdhost_hostname(host), host->machine_guid, node_str, is_ephemeral);
 #endif
 
+    if (IS_VIRTUAL_HOST_OS(host))
+        node_data->vnodes++;
+    else
+        node_data->normal++;
+
     // the pin from rrdhost_find_or_create() covered the initialization above; from here on an
     // archived host is kept by RRDHOST_FLAG_PENDING_CONTEXT_LOAD, which every remover skips
     rrdhost_pin_release(host);
-    return host;
 }
-
-
-#define SQL_SELECT_ACLK_ALERT_TABLES                                                                                   \
-    "SELECT 'DROP '||type||' IF EXISTS '||name||';' FROM sqlite_schema WHERE name LIKE 'aclk_alert_%' AND type IN ('table', 'trigger', 'index')"
-
-static void sql_delete_aclk_table_list(void)
-{
-    sqlite3_stmt *res = NULL;
-
-    BUFFER *sql = buffer_create(ACLK_SYNC_QUERY_SIZE, NULL);
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_ACLK_ALERT_TABLES, &res))
-        goto fail;
-
-    while (sqlite3_step_monitored(res) == SQLITE_ROW)
-        buffer_strcat(sql, (char *) sqlite3_column_text(res, 0));
-
-    SQLITE_FINALIZE(res);
-
-    int rc = db_execute(db_meta, buffer_tostring(sql), NULL);
-    if (unlikely(rc))
-        netdata_log_error("Failed to drop unused ACLK tables");
-
-fail:
-    buffer_free(sql);
-}
-
-#define SQL_INVALIDATE_HOST_LAST_CONNECTED "UPDATE host SET last_connected = 1 WHERE host_id = @host_id"
-
-static void invalidate_host_last_connected(nd_uuid_t *host_uuid)
-{
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_INVALIDATE_HOST_LAST_CONNECTED, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_blob(res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE)) {
-        char wstr[UUID_STR_LEN];
-        uuid_unparse_lower(*host_uuid, wstr);
-        error_report("Failed invalidate last_connected time for host with GUID %s, rc = %d", wstr, rc);
-    }
-
-bind_fail:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
 
 // OPCODE: ACLK_DATABASE_NODE_UNREGISTER
 static void sql_unregister_node(char *machine_guid)
 {
-    int rc;
-    nd_uuid_t host_uuid;
-
     if (unlikely(!machine_guid))
         return;
 
-    rc = uuid_parse(machine_guid, host_uuid);
-    if (rc)
-        goto skip;
-
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, "UPDATE node_instance SET node_id = NULL WHERE host_id = @host_id", &res))
-        goto skip;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host_uuid, sizeof(host_uuid), SQLITE_STATIC));
-    param = 0;
-
-    rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE))
+    nd_uuid_t host_uuid;
+    if (!uuid_parse(machine_guid, host_uuid) && unlikely(!netdata_database_unregister_node(host_uuid)))
         error_report("Failed to execute command to remove host node id");
-    else
-       invalidate_host_last_connected(&host_uuid);
 
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-skip:
     freez(machine_guid);
 }
 
@@ -740,8 +627,6 @@ static void aclk_synchronization_event_loop(void *arg)
     fatal_assert(0 == uv_timer_start(&config->timer_req, timer_cb, TIMER_PERIOD_MS, TIMER_PERIOD_MS));
 
     netdata_log_info("Starting ACLK synchronization thread");
-
-    sql_delete_aclk_table_list();
 
     int query_thread_count = (int) netdata_conf_cloud_query_threads();
     netdata_log_info("Starting ACLK synchronization thread with %d parallel query threads", query_thread_count);
@@ -1254,32 +1139,6 @@ void create_aclk_config(RRDHOST *host, nd_uuid_t *host_uuid __maybe_unused, nd_u
     }
 }
 
-// Replaces two correlated subqueries (host_label, node_instance) with LEFT JOINs
-// so the planner does the lookup once per row instead of 2N extra index probes.
-// memory_mode and health_enabled are intentionally omitted — they were SELECTed
-// in the previous shape but never read by the consumer.
-//
-// Both LEFT JOINs are guaranteed to match at most one row per host by the
-// schema (netdata-database/src/meta/tables.rs): host_label has
-// PRIMARY KEY (host_id, label_key), and node_instance has host_id PRIMARY KEY.
-// Row multiplication is therefore impossible here without a SQLite invariant
-// violation; no DISTINCT / GROUP BY / EXISTS wrapper needed.
-#define SQL_FETCH_ALL_HOSTS                                                                                            \
-    "SELECT h.host_id, h.hostname, h.registry_hostname, h.update_every, h.os, "                                        \
-    "h.timezone, h.hops, h.abbrev_timezone, h.utc_offset, h.program_name, "                                            \
-    "h.program_version, h.entries, h.last_connected, "                                                                 \
-    "CASE WHEN hl.label_value = 'true' THEN 1 ELSE 0 END, "                                                            \
-    "CASE WHEN ni.node_id IS NULL THEN 0 ELSE 1 END "                                                                  \
-    "FROM host h "                                                                                                     \
-    "LEFT JOIN host_label hl ON hl.host_id = h.host_id AND hl.label_key = '_is_ephemeral' "                            \
-    "LEFT JOIN node_instance ni ON ni.host_id = h.host_id "                                                            \
-    "WHERE h.hops > 0"
-
-#define SQL_FETCH_ALL_INSTANCES                                                                                        \
-    "SELECT ni.host_id, ni.node_id FROM host h, node_instance ni "                                                     \
-    "WHERE h.host_id = ni.host_id AND ni.node_id IS NOT NULL"
-
-
 uv_sem_t ctx_sem;
 
 struct archived_hosts aclk_load_archived_hosts(void)
@@ -1287,30 +1146,8 @@ struct archived_hosts aclk_load_archived_hosts(void)
     nd_log_daemon(NDLP_INFO, "Creating archived hosts");
     struct archived_hosts node_data = { 0, 0 };
 
-    sqlite3_stmt *res = NULL;
-    if (PREPARE_STATEMENT(db_meta, SQL_FETCH_ALL_HOSTS, &res)) {
-        int step_rc;
-        while ((step_rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
-            RRDHOST *host = load_archived_host_from_row(res);
-            if (!host)
-                continue;
-            if (IS_VIRTUAL_HOST_OS(host))
-                node_data.vnodes++;
-            else
-                node_data.normal++;
-        }
-        if (step_rc != SQLITE_DONE)
-            nd_log_daemon(
-                NDLP_ERR,
-                "SQLite error while loading archived hosts, rc = %d (%s); load may be partial",
-                step_rc,
-                sqlite3_errmsg(db_meta));
-        SQLITE_FINALIZE(res);
-    }
-    else
-        nd_log_daemon(NDLP_ERR,
-                      "SQLite error when preparing statement to load archived hosts: %s",
-                      sqlite3_errmsg(db_meta));
+    if (!netdata_database_archived_nodes(load_archived_host, &node_data))
+        nd_log_daemon(NDLP_ERR, "SQLite error while loading archived hosts; load may be partial");
 
     nd_log_daemon(
         NDLP_INFO,
@@ -1320,6 +1157,21 @@ struct archived_hosts aclk_load_archived_hosts(void)
         node_data.vnodes);
 
     return node_data;
+}
+
+static void configure_host_of_node_id(void *data __maybe_unused, const uint8_t *host_id, const uint8_t *node_id)
+{
+    nd_uuid_t host_uuid, node_uuid;
+    uuid_copy(host_uuid, host_id);
+    uuid_copy(node_uuid, node_id);
+
+    char uuid_str[UUID_STR_LEN];
+    uuid_unparse_lower(host_uuid, uuid_str);
+    RRDHOST *host = rrdhost_find_by_guid(uuid_str);
+    // create_aclk_config() already null-checks `host`, but the explicit
+    // guard makes the intent clear and skips the call for unknown GUIDs.
+    if (host && host != localhost)
+        create_aclk_config(host, &host_uuid, &node_uuid);
 }
 
 void aclk_synchronization_init(void)
@@ -1338,48 +1190,10 @@ void aclk_synchronization_init(void)
         sem_init = false;
     }
 
-    sqlite3_stmt *res_inst = NULL;
-    if (PREPARE_STATEMENT(db_meta, SQL_FETCH_ALL_INSTANCES, &res_inst)) {
-        int step_rc;
-        while ((step_rc = sqlite3_step_monitored(res_inst)) == SQLITE_ROW) {
-            nd_uuid_t host_uuid, node_uuid;
-            if (!sqlite3_column_uuid_copy(res_inst, 0, host_uuid)) {
-                nd_log_daemon(
-                    NDLP_ERR,
-                    "Skipping node_instance row: host_id (col 0) is not a valid 16-byte UUID blob (type=%d, bytes=%d). ACLK config not configured for this host.",
-                    sqlite3_column_type(res_inst, 0),
-                    sqlite3_column_bytes(res_inst, 0));
-                continue;
-            }
-            if (!sqlite3_column_uuid_copy(res_inst, 1, node_uuid)) {
-                nd_log_daemon(
-                    NDLP_ERR,
-                    "Skipping node_instance row: node_id (col 1) is not a valid 16-byte UUID blob (type=%d, bytes=%d). ACLK config not configured for this host.",
-                    sqlite3_column_type(res_inst, 1),
-                    sqlite3_column_bytes(res_inst, 1));
-                continue;
-            }
-
-            char uuid_str[UUID_STR_LEN];
-            uuid_unparse_lower(host_uuid, uuid_str);
-            RRDHOST *host = rrdhost_find_by_guid(uuid_str);
-            // create_aclk_config() already null-checks `host`, but the explicit
-            // guard makes the intent clear and skips the call for unknown GUIDs.
-            if (host && host != localhost)
-                create_aclk_config(host, &host_uuid, &node_uuid);
-        }
-        if (step_rc != SQLITE_DONE)
-            nd_log_daemon(
-                NDLP_ERR,
-                "SQLite error while configuring host ACLK synchronization parameters, rc = %d (%s); some configs may be missing",
-                step_rc,
-                sqlite3_errmsg(db_meta));
-        SQLITE_FINALIZE(res_inst);
-    }
-    else
-        nd_log_daemon(NDLP_ERR,
-                      "SQLite error when preparing statement to configure host ACLK synchronization parameters: %s",
-                      sqlite3_errmsg(db_meta));
+    if (!netdata_database_node_ids(configure_host_of_node_id, NULL))
+        nd_log_daemon(
+            NDLP_ERR,
+            "SQLite error while configuring host ACLK synchronization parameters; some configs may be missing");
 
     aclk_initialize_event_loop();
 
