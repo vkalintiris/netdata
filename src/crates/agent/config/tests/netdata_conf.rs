@@ -264,3 +264,17 @@ fn unused_reformatted_invalid_and_duplicate_values() {
 fn dbengine_settings() {
     check("dbengine");
 }
+
+#[test]
+fn a_profile_may_be_quoted() {
+    let facts = facts();
+    for (text, expected) in [
+        ("\"parent\"", profile::Profile::Parent),
+        ("'child' 'child'", profile::Profile::Child),
+        ("iot", profile::Profile::Iot),
+    ] {
+        let config = Config::new();
+        config.set("global", "profile", text);
+        assert_eq!(profile::detect(&config, &facts), expected, "{text}");
+    }
+}

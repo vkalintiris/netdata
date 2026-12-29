@@ -18,7 +18,6 @@ mod netdata_conf;
 pub mod paths;
 pub mod sections;
 
-pub use compat::apply as apply_compat_moves;
 pub use facts::{BuildPaths, Facts, HostFs, Memory};
 pub use ini::{Config, OnDemand, parse_boolean};
 pub use netdata_conf::{NetdataConf, Startup};

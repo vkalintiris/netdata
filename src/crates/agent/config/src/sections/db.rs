@@ -207,7 +207,7 @@ fn default_protection(facts: &Facts) -> u64 {
 /// The dbengine settings, for an agent that runs dbengine: its mode is [`DbMode::DbEngine`], or
 /// [`Config::stream_needs_dbengine`].
 ///
-/// `legacy_disk_space` is what [`crate::apply_compat_moves`] returned.
+/// `legacy_disk_space` is [`crate::Startup::legacy_disk_space`].
 pub fn dbengine(
     config: &Config,
     facts: &Facts,

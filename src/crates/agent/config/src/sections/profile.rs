@@ -91,8 +91,10 @@ pub fn detect(config: &Config, facts: &Facts) -> Profile {
     };
 
     let value = config.get("global", "profile", detected.name());
+    // the names may be quoted, together or one by one
     let mut listed: Vec<Profile> = value
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+        .filter(|word| !word.is_empty())
         .filter_map(|word| {
             let profile = Profile::ALL.into_iter().find(|p| p.name() == word);
             if profile.is_none() {

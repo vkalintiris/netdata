@@ -23,7 +23,7 @@ pub struct Startup {
     pub files: NetdataConf,
     /// A file was read. Without one the daemon runs on its defaults.
     pub loaded: bool,
-    /// See [`crate::apply_compat_moves`].
+    /// The file has a size limit of old versions for the database, so no default limits in time apply.
     pub legacy_disk_space: bool,
     pub directories: Directories,
     /// The user to drop privileges to.
