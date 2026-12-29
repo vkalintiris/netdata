@@ -1,0 +1,16 @@
+[package]
+name = "nd-cloud"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The connection to Netdata Cloud: claiming, authentication, the session and its messages"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-cloud-proto = { workspace = true }
+nd-mqtt = { workspace = true }
+nd-text = { workspace = true }

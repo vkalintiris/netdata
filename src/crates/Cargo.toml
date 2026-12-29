@@ -54,6 +54,7 @@ members = [
 
     # The Netdata daemon.
     "agent/base",
+    "agent/cloud",
     "agent/cloud-proto",
     "agent/config",
     "agent/dbengine",
@@ -61,6 +62,7 @@ members = [
     "agent/http",
     "agent/log",
     "agent/memdb",
+    "agent/metadata",
     "agent/ml-core",
     "agent/model",
     "agent/mqtt",
@@ -130,6 +132,7 @@ netdata-promql-engine = { path = "promql-engine" }
 
 # Internal crates: the Netdata daemon.
 nd-base = { path = "agent/base" }
+nd-cloud = { path = "agent/cloud" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
 nd-config = { path = "agent/config" }
 nd-dbengine = { path = "agent/dbengine" }
@@ -137,6 +140,7 @@ nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
 nd-log = { path = "agent/log" }
 nd-memdb = { path = "agent/memdb" }
+nd-metadata = { path = "agent/metadata" }
 nd-ml-core = { path = "agent/ml-core" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }

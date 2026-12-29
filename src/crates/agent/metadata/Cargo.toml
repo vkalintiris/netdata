@@ -1,0 +1,14 @@
+[package]
+name = "nd-metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What the daemon remembers in its databases about hosts, charts, dimensions, contexts and itself"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-sqlite = { workspace = true }
