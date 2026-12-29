@@ -3022,6 +3022,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-introspect"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+]
+
+[[package]]
 name = "nd-log"
 version = "0.1.3"
 dependencies = [

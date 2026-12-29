@@ -104,7 +104,7 @@ impl PageStore for Samples {
         let cancelled = || stop.check().is_err();
         let series = match (&self.engine, finest) {
             (Some(engine), finest) => engine.series(uuid, &asked, finest, &cancelled),
-            (None, Some(samples)) => db::Series::of_memory(samples, &asked, &cancelled),
+            (None, Some(samples)) => db::Series::from_memory(samples, &asked),
             (None, None) => return Ok(None),
         };
         Ok(series.map_err(read_error)?.map(StoredOne::new))

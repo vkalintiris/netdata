@@ -1,0 +1,13 @@
+[package]
+name = "nd-introspect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The functions in which the agent shows itself: streaming, its topology and the cardinality of metrics"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }

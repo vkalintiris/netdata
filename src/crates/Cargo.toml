@@ -69,6 +69,7 @@ members = [
     "agent/http",
     "agent/health",
     "agent/ingest",
+    "agent/introspect",
     "agent/log",
     "agent/mcp",
     "agent/memdb",
@@ -167,6 +168,7 @@ nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
 nd-health = { path = "agent/health" }
 nd-ingest = { path = "agent/ingest" }
+nd-introspect = { path = "agent/introspect" }
 nd-log = { path = "agent/log" }
 nd-mcp = { path = "agent/mcp" }
 nd-memdb = { path = "agent/memdb" }
