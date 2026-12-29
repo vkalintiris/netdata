@@ -12,10 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_base::STORAGE_TIERS;
+use nd_base::{STORAGE_TIERS, Seconds};
 use nd_query::{
     Control, DimFlags, MetricInput, Options, QueryError, Request as Query, Role, Table,
-    TimeGrouping, ValueFlags, execute,
+    TimeGrouping, Timeframe, ValueFlags, execute,
 };
 
 use crate::ks2::Samples;
@@ -103,6 +103,8 @@ struct Engine<'a> {
     control: Control<'a>,
     /// The options every query has.
     options: Options,
+    /// See [`Query::shortest_update_every`].
+    shortest_update_every: Option<Seconds>,
 }
 
 impl Engine<'_> {
@@ -116,6 +118,7 @@ impl Engine<'_> {
         query.smoothing = self.request.smoothing;
         query.tier = self.request.tier;
         query.priority = self.request.priority;
+        query.shortest_update_every = self.shortest_update_every;
         query
     }
 
@@ -393,6 +396,30 @@ impl Engine<'_> {
         }
     }
 
+    /// The shortest collection interval of the metrics that C asks by one query and that have data in the window.
+    /// The jobs keep slower metrics apart, and each of them has to make the rows of the whole.
+    fn shortest(&self) -> Option<Seconds> {
+        if !self.request.together() {
+            return None;
+        }
+        let span = self.windows.highlight;
+        let window = Timeframe::new(span.after, span.before, self.request.now);
+        self.metrics
+            .iter()
+            .filter(|m| m.role != Role::Excluded)
+            .filter(|m| {
+                let kept = m.tiers.iter().flatten();
+                let kept = kept.filter_map(|t| t.metric.retention());
+                let (first, last) = kept.fold((Seconds::MAX, 0), |(first, last), r| {
+                    (first.min(r.first), last.max(r.last))
+                });
+                window.matches(first, last, Seconds::from(m.instance.update_every))
+            })
+            .map(|m| Seconds::from(m.instance.update_every))
+            .filter(|&u| u > 0)
+            .min()
+    }
+
     /// The metrics in jobs: those of a job make the same rows.
     fn jobs(&self) -> Vec<Vec<usize>> {
         let rows = self
@@ -469,7 +496,7 @@ pub fn run(
     if request.method == Method::Volume {
         options |= Options::ABSOLUTE;
     }
-    let engine = Engine {
+    let mut engine = Engine {
         request,
         windows,
         metrics,
@@ -480,7 +507,9 @@ pub fn run(
             threads: 1,
         },
         options,
+        shortest_update_every: None,
     };
+    engine.shortest_update_every = engine.shortest();
 
     let jobs = engine.jobs();
     let examined = metrics.iter().filter(|m| request.examines(m.role)).count();

@@ -330,6 +330,12 @@ pub fn execute(
         });
     }
 
+    if let Some(whole) = request.shortest_update_every.filter(|&u| u > 0)
+        && (db.update_every == 0 || whole < db.update_every)
+    {
+        db.update_every = whole;
+    }
+
     let has_percentage = request.group_by.as_ref().is_some_and(percentage_of_group);
     let mut options = request.options;
     let passes: Option<[Pass; 2]> = request.group_by.as_ref().map(|passes| {

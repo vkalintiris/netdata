@@ -44,6 +44,9 @@ pub struct Request {
     /// The most columns; the rest are folded into one. 0 for no limit.
     pub cardinality_limit: usize,
     pub priority: Priority,
+    /// For one part of a larger query: the shortest collection interval of the whole, which natural points are
+    /// spaced by. `None` when the metrics given are all there is.
+    pub shortest_update_every: Option<Seconds>,
 }
 
 impl Request {
@@ -63,6 +66,7 @@ impl Request {
             group_by: None,
             cardinality_limit: 0,
             priority: Priority::Normal,
+            shortest_update_every: None,
         }
     }
 

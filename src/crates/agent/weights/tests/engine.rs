@@ -205,3 +205,24 @@ fn a_percentage_of_one_query_is_of_all_of_it_whatever_the_threads() {
     let alone = run(&request, &metrics, &control, None).unwrap();
     assert!(alone.results.iter().all(|w| w.value == 100.0));
 }
+
+#[test]
+fn a_slow_metric_of_one_query_has_the_rows_of_the_fast_ones() {
+    let mut metrics = fixture();
+    // every sample, not the buckets of a higher tier
+    metrics.iter_mut().for_each(|m| m.tiers.truncate(1));
+    let slow = metrics
+        .iter()
+        .position(|m| m.instance.update_every == 5)
+        .unwrap();
+    let mut request = request(Method::Value);
+    let samples = |request: &Request| {
+        let weights = run(request, &metrics, &Control::default(), None).unwrap();
+        let slow = weights.results.iter().find(|w| w.metric == slow).unwrap();
+        slow.highlighted.count
+    };
+    // 2400..2700: alone its rows are 5 seconds, and the sample that ends where the window begins is left out
+    assert_eq!(samples(&request), 60);
+    request.as_one_query = true;
+    assert_eq!(samples(&request), 61);
+}
