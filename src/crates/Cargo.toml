@@ -80,6 +80,7 @@ members = [
     "agent/plugin-proto",
     "agent/process",
     "agent/promql",
+    "agent/promql-store",
     "agent/query",
     "agent/weights",
     "agent/registry",
@@ -174,6 +175,7 @@ nd-mqtt = { path = "agent/mqtt" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
 nd-process = { path = "agent/process" }
 nd-promql = { path = "agent/promql" }
+nd-promql-store = { path = "agent/promql-store" }
 nd-query = { path = "agent/query" }
 nd-weights = { path = "agent/weights" }
 nd-registry = { path = "agent/registry" }
