@@ -1,0 +1,14 @@
+[package]
+name = "nd-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The interface between the data model and the storage engines"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+uuid = { workspace = true }

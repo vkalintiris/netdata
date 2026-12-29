@@ -1,0 +1,20 @@
+[package]
+name = "nd-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Hosts, charts and dimensions, and the collection of their samples"
+
+[lints]
+workspace = true
+
+[dependencies]
+arc-swap = "1"
+bitflags = { workspace = true }
+indexmap = { workspace = true }
+nd-base = { workspace = true }
+nd-storage = { workspace = true }
+parking_lot = "0.12"
+rustc-hash = { workspace = true }
+uuid = { workspace = true }
