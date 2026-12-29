@@ -139,6 +139,15 @@ struct Inner {
 }
 
 impl Series {
+    /// The series of a metric that has only samples in memory, for a daemon without an engine on disk.
+    pub fn of_memory(
+        samples: MemorySamples,
+        request: &SeriesRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, ReadError> {
+        Self::open(vec![None], request, Some(samples), cancelled)
+    }
+
     pub(super) fn open(
         metrics: Vec<Option<MetricRef>>,
         request: &SeriesRequest,

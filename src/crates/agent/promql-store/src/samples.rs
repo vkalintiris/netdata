@@ -23,12 +23,16 @@ use crate::{
 #[derive(Clone)]
 pub struct Samples {
     hosts: Arc<Hosts>,
-    engine: Arc<Engine>,
+    engine: Option<Arc<Engine>>,
 }
 
 impl Samples {
-    pub fn new(hosts: Arc<Hosts>, engine: Arc<Engine>) -> Self {
-        Self { hosts, engine }
+    /// Without an engine only the hosts that keep their samples in memory have any.
+    pub fn new(hosts: Arc<Hosts>, engine: impl Into<Option<Arc<Engine>>>) -> Self {
+        Self {
+            hosts,
+            engine: engine.into(),
+        }
     }
 }
 
@@ -98,7 +102,11 @@ impl PageStore for Samples {
             }),
         };
         let cancelled = || stop.check().is_err();
-        let series = self.engine.series(uuid, &asked, finest, &cancelled);
+        let series = match (&self.engine, finest) {
+            (Some(engine), finest) => engine.series(uuid, &asked, finest, &cancelled),
+            (None, Some(samples)) => db::Series::of_memory(samples, &asked, &cancelled),
+            (None, None) => return Ok(None),
+        };
         Ok(series.map_err(read_error)?.map(StoredOne::new))
     }
 }

@@ -117,7 +117,12 @@ fn define(host: &Arc<Host>, def: &Arc<ChartDef>, now: Seconds) -> Option<Known> 
             &nd_model::ChartSpec {
                 type_id: &def.type_id,
                 id: without_type(&def.id, &def.type_id),
-                name: without_type(&def.name, &def.type_id),
+                // a name that only repeats the id would be kept as one of its own, and shown so after a restart
+                name: if def.name == def.id {
+                    ""
+                } else {
+                    without_type(&def.name, &def.type_id)
+                },
                 title: &def.title,
                 units: &def.units,
                 family: &def.family,
@@ -339,6 +344,7 @@ mod tests {
         let chart = d.chart("statsd_a.temp_gauge");
         let info = chart.info().clone();
         assert_eq!(&*info.name, "statsd_a.temp_gauge");
+        assert_eq!(&*chart.name_part, "");
         assert_eq!(&*info.title, "statsd private chart for gauge a.temp");
         assert_eq!(&*info.context, "statsd_a.temp_gauge");
         assert_eq!(

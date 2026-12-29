@@ -163,6 +163,8 @@ pub struct Daemon {
     pub hosts: Arc<Hosts>,
     pub contexts: Arc<Catalogue>,
     pub engine: Arc<Engine>,
+    /// Whether PromQL is given the engine.
+    pub with_disk: bool,
     pub meta: Arc<Meta>,
     pub directory: PathBuf,
 }
@@ -198,6 +200,7 @@ impl Daemon {
             hosts,
             contexts,
             engine,
+            with_disk: true,
             meta,
             directory,
         }
@@ -208,7 +211,8 @@ impl Daemon {
     }
 
     pub fn samples(&self) -> Samples {
-        Samples::new(self.hosts.clone(), self.engine.clone())
+        let engine = self.with_disk.then(|| self.engine.clone());
+        Samples::new(self.hosts.clone(), engine)
     }
 
     fn tiers(&self, mode: DbMode) -> Box<[HostTier]> {

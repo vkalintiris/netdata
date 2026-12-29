@@ -9,7 +9,7 @@
 //! - run [`nd_contexts::Catalogue::tick`] and [`work`](nd_contexts::Catalogue::work): a query waits for a host that was not
 //!   surveyed, and finds only what a tick has added up;
 //! - give [`Samples`] the engine whose tiers the hosts use. A host that keeps tier 0 in memory needs it too, for the
-//!   merge of its ring with the tiers on disk.
+//!   merge of its ring with the tiers on disk. A daemon that keeps nothing on disk gives `None`.
 //!
 //! Nothing here takes the collection lock of a chart, and no lock is held between two steps of a walk. A walk reads each
 //! list as it was when it came to it, so it can miss what was added after that.

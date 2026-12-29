@@ -250,9 +250,12 @@ fn a_host_in_memory_gives_the_same_answers() {
     for mode in [DbMode::Ram, DbMode::Alloc] {
         let directory = tempfile::tempdir().unwrap();
         let meta = Arc::new(Meta::default());
-        let daemon = Daemon::new(directory.path().to_owned(), meta, scenario.end);
+        let mut daemon = Daemon::new(directory.path().to_owned(), meta, scenario.end);
         collect(&daemon, &scenario, mode);
         let live = recorded(include_str!("fixtures/live.json"));
+        compare(&daemon, &scenario.guid, &live);
+        // a daemon without an engine on disk
+        daemon.with_disk = false;
         compare(&daemon, &scenario.guid, &live);
     }
 }
