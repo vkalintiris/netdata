@@ -52,6 +52,13 @@ endif()
 
 string(JOIN " " CONFIGURE_COMMAND "cmake" ${CONFIGURE_OPTIONS})
 
+if(ENABLE_RUST_DAEMON)
+    # A semicolon would split the value into two arguments.
+    string(REPLACE ";" " " _nd_rust_configure "${CONFIGURE_COMMAND}")
+    corrosion_set_env_vars(netdata "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
+    unset(_nd_rust_configure)
+endif()
+
 set(BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME "build-info-cmake-cache.gz")
 set(BUILD_INFO_CMAKE_CACHE_ARCHIVE_PATH "usr/share/netdata")
 
@@ -61,7 +68,14 @@ configure_file(packaging/cmake/config.cmake.h.in config.h)
 # install
 #
 
-install(TARGETS netdata COMPONENT netdata DESTINATION "${BINDIR}")
+if(ENABLE_RUST_DAEMON)
+    corrosion_install(TARGETS netdata netdatacli
+            RUNTIME DESTINATION "${BINDIR}"
+            COMPONENT netdata
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+else()
+    install(TARGETS netdata COMPONENT netdata DESTINATION "${BINDIR}")
+endif()
 
 install(DIRECTORY COMPONENT netdata DESTINATION ${CACHE_DEST})
 install(DIRECTORY COMPONENT netdata DESTINATION ${LOG_DEST})

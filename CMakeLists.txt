@@ -292,13 +292,17 @@ include(NetdataPluginLocalListeners)
 include(NetdataPluginNetworkViewer)
 include(NetdataSystemdCatNative)
 include(NetdataLog2Journal)
-include(NetdataCli)
+if(NOT ENABLE_RUST_DAEMON) # else NetdataRust imports netdatacli
+    include(NetdataCli)
+endif()
 
 # Test executables, built on demand and never installed.
 include(NetdataTests)
 
 # The daemon itself, and the Windows artifacts that ship beside it.
-include(NetdataDaemon)
+if(NOT ENABLE_RUST_DAEMON) # else NetdataRust imports netdata
+    include(NetdataDaemon)
+endif()
 include(NetdataClaim)
 include(NetdataWindowsDriver)
 include(NetdataMSI)

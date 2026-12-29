@@ -189,6 +189,29 @@ set(NETDATA_SENTRY_DIST "" CACHE STRING "Sentry distribution channel reported wi
 set(NETDATA_SENTRY_DSN "" CACHE STRING "Sentry DSN crash events are submitted to")
 mark_as_advanced(NETDATA_SENTRY_ENVIRONMENT NETDATA_SENTRY_DIST NETDATA_SENTRY_DSN)
 
+# The C plugins and helpers are built either way; only netdata and netdatacli change.
+option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux x86_64)" OFF)
+if(ENABLE_RUST_DAEMON)
+  if(NOT OS_LINUX OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux x86_64. Pass -DENABLE_RUST_DAEMON=Off.")
+  endif()
+  # Its default "run as user" is fixed, so another account would be silently ignored.
+  if(NOT NETDATA_USER STREQUAL "netdata")
+    message(FATAL_ERROR "ENABLE_RUST_DAEMON supports only the user 'netdata', not NETDATA_USER='${NETDATA_USER}'.")
+  endif()
+  foreach(_nd_option ENABLE_ML ENABLE_DBENGINE ENABLE_EXPORTER_PROMETHEUS_REMOTE_WRITE)
+    if(NOT ${_nd_option})
+      message(STATUS "${_nd_option}=Off is ignored: the Rust daemon always includes it")
+    endif()
+  endforeach()
+  unset(_nd_option)
+  message(STATUS "The Rust daemon has no 'netdata -W unittest': ENABLE_UNITTESTS does not apply to it")
+  if(ENABLE_SENTRY)
+    message(STATUS "ENABLE_SENTRY is ignored: the Rust daemon does not use Sentry")
+    set(ENABLE_SENTRY False) # shadows the cache entry, so it is not fetched and built for nothing
+  endif()
+endif()
+
 # One enum selects the install-tree layout: bundle (self-contained - the static
 # installer, kickstart-from-source, dev builds, plain cmake --install), or a
 # native package kind. packaging/build-package.sh passes deb/rpm; the Windows

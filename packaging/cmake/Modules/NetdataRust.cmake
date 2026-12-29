@@ -6,7 +6,7 @@
 
 include_guard()
 
-if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW)
+if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW OR ENABLE_RUST_DAEMON)
     # Check for the toolchain before fetching Corrosion: without this, a missing
     # rustc surfaces as an error deep inside Corrosion's FindRust with no hint of
     # which option to turn off (#23315). Corrosion's own Rust_COMPILER knob wins
@@ -21,7 +21,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
         find_program(RUSTC_EXECUTABLE rustc HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin")
     endif()
     if(NOT RUSTC_EXECUTABLE)
-        message(FATAL_ERROR "A Rust toolchain (rustc) is required by the enabled Rust-based features but was not found. Install one (e.g. via rustup), or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_NETDATA_JOURNAL_FILE_READER=Off to build without them.")
+        message(FATAL_ERROR "A Rust toolchain (rustc) is required by the enabled Rust-based features but was not found. Install one (e.g. via rustup), or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_NETDATA_JOURNAL_FILE_READER=Off -DENABLE_RUST_DAEMON=Off to build without them.")
     endif()
 
     file(STRINGS src/crates/Cargo.toml _nd_rust_version_line REGEX "^rust-version = \"")
@@ -37,7 +37,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
                     OUTPUT_STRIP_TRAILING_WHITESPACE)
     string(REGEX REPLACE "^rustc ([0-9.]+).*$" "\\1" _nd_rustc_version "${_nd_rustc_version}")
     if(_nd_rustc_result OR _nd_rustc_version VERSION_LESS _nd_min_rust_version)
-        message(FATAL_ERROR "The enabled Rust-based features need rustc >= ${_nd_min_rust_version}, but ${RUSTC_EXECUTABLE} reports '${_nd_rustc_version}'. Update the toolchain, or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_NETDATA_JOURNAL_FILE_READER=Off to build without them.")
+        message(FATAL_ERROR "The enabled Rust-based features need rustc >= ${_nd_min_rust_version}, but ${RUSTC_EXECUTABLE} reports '${_nd_rustc_version}'. Update the toolchain, or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_NETDATA_JOURNAL_FILE_READER=Off -DENABLE_RUST_DAEMON=Off to build without them.")
     endif()
     unset(_nd_rust_version_line)
     unset(_nd_min_rust_version)
@@ -74,6 +74,12 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     if(_WORKSPACE_CRATES)
         corrosion_import_crate(MANIFEST_PATH src/crates/Cargo.toml
                                CRATES ${_WORKSPACE_CRATES})
+    endif()
+    # The targets take the names of the binaries, those of the C daemon which is not declared then.
+    if(ENABLE_RUST_DAEMON)
+        corrosion_import_crate(MANIFEST_PATH src/crates/Cargo.toml
+                               CRATES netdatad nd-cli
+                               LOCKED)
     endif()
 
     # Cargo links the Rust executables through the bare compiler driver, so CMAKE_EXE_LINKER_FLAGS never reach those
@@ -141,6 +147,36 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
       endif()
 
       corrosion_set_env_vars(netflow-plugin ${NETFLOW_PLUGIN_ENV_VARS})
+    endif()
+
+    # The release profile unwinds on panic, which the daemon needs; it must never get release-min.
+    if(ENABLE_RUST_DAEMON)
+      foreach(_nd_bin netdata netdatacli)
+        if(_nd_rust_plugin_rustflags)
+          corrosion_add_target_rustflags(${_nd_bin} ${_nd_rust_plugin_rustflags})
+        endif()
+
+        if(_nd_rust_release_env)
+          corrosion_set_env_vars(${_nd_bin} ${_nd_rust_release_env})
+        endif()
+      endforeach()
+      unset(_nd_bin)
+
+      # NetdataSystemFiles adds NETDATA_BUILD_CONFIGURE, which is not known yet.
+      corrosion_set_env_vars(netdata
+              "NETDATA_BUILD_VERSION=${NETDATA_VERSION_STRING}"
+              "NETDATA_BUILD_CONFIG_DIR=${CONFIG_DIR}"
+              "NETDATA_BUILD_STOCK_CONFIG_DIR=${LIBCONFIG_DIR}"
+              "NETDATA_BUILD_STOCK_DATA_DIR=${STOCK_DATA_DIR}"
+              "NETDATA_BUILD_LOG_DIR=${LOG_DIR}"
+              "NETDATA_BUILD_WEB_DIR=${WEB_DIR}"
+              "NETDATA_BUILD_CACHE_DIR=${CACHE_DIR}"
+              "NETDATA_BUILD_LIB_DIR=${VARLIB_DIR}"
+              "NETDATA_BUILD_PLUGINS_DIR=${PLUGINS_DIR}")
+
+      if(ENABLE_EXPORTER_MONGODB)
+        corrosion_set_features(netdata FEATURES mongodb)
+      endif()
     endif()
 
     unset(_nd_rust_release_env)
