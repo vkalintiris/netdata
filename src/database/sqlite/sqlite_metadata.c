@@ -2533,6 +2533,8 @@ static bool charts_transaction_must_end(void)
 
 static void charts_transaction_begin(void)
 {
+    metadata_checkpoint_wait();
+
     // who waits goes first, as the mutex does not see to it; but charts have to be stored too
     for (size_t i = 0; i < 1000 && charts_transaction_must_end(); i++)
         tinysleep();
