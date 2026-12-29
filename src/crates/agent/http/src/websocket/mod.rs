@@ -18,13 +18,12 @@ use tokio::time::Instant;
 
 use crate::acl::{Acl, Auth, AuthMethod, Role, access};
 use crate::handler::Handler;
+use crate::memory::Share;
 use crate::request::{Bearer, MAX_REQUEST_SIZE, Request};
 use crate::response::Response;
 use crate::workers::{Key, Workers};
 use compression::Options;
 use engine::{Engine, Limits, Outbound, State};
-
-pub use compression::MAX_DECOMPRESSED_SIZE;
 
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const DEFAULT_FRAME_SIZE: usize = 4 * 1024 * 1024;
@@ -83,6 +82,8 @@ pub(crate) enum Command {
     Close(u16, String),
     /// A message did not fit in the backlog.
     Overflow,
+    /// The session may take messages again.
+    Wake,
 }
 
 /// Sends to one client, from any thread.
@@ -102,6 +103,11 @@ impl Sender {
         self.tx.send(Command::Data(frames)).is_ok()
     }
 
+    /// Makes the connection ask [`Session::full`] again. Every [`Sender::send`] does so too.
+    pub fn wake(&self) {
+        let _ = self.tx.send(Command::Wake);
+    }
+
     pub fn close(&self, code: u16, reason: impl Into<String>) {
         let _ = self.tx.send(Command::Close(code, reason.into()));
     }
@@ -112,6 +118,12 @@ impl Sender {
 pub trait Session: Send + 'static {
     fn on_connect(&mut self, _ws: &Sender) {}
     fn on_message(&mut self, ws: &Sender, message: Message);
+    /// While it says so the session gets no messages and nothing is read from the client, except that it may have
+    /// left, which [`Request::cancelled`] of its request knows. Asked often on an async thread, so it must not block.
+    /// Whoever ends it calls [`Sender::wake`].
+    fn full(&self) -> bool {
+        false
+    }
     /// A close frame is about to be sent.
     fn on_close(&mut self, _ws: &Sender, _reason: &str) {}
     fn on_disconnect(&mut self) {}
@@ -229,7 +241,6 @@ pub(crate) fn handshake(
         return refuse(resp, 400);
     };
 
-    let mut max_inbound_message = MAX_DECOMPRESSED_SIZE;
     if protocol == Protocol::Mcp {
         if !req.acl.contains(Acl::MCP) {
             resp.denied_by_acl();
@@ -242,7 +253,6 @@ pub(crate) fn handshake(
             );
             return None;
         }
-        max_inbound_message = MAX_REQUEST_SIZE;
     } else if !req.acl.contains(Acl::DASHBOARD) {
         resp.denied_by_acl();
         return None;
@@ -288,7 +298,8 @@ pub(crate) fn handshake(
 
     let limits = Limits {
         max_outbound_frame: max_frame_size(&req.query),
-        max_inbound_message,
+        // what a POST may bring; C allows 200 MiB to protocols that nothing serves
+        max_inbound_message: MAX_REQUEST_SIZE,
     };
     // the preview key raises the identity of the session, not that of the logged request
     let session = if preview_key {
@@ -358,7 +369,8 @@ impl Callbacks {
     }
 }
 
-/// Serves an upgraded connection until either side ends it. The 101 has already been written.
+/// Serves an upgraded connection until either side ends it. The 101 has already been written. `share` counts what
+/// waits to be processed or written.
 pub(crate) async fn serve<S>(
     stream: S,
     accepted: Accepted,
@@ -366,6 +378,7 @@ pub(crate) async fn serve<S>(
     mut shutdown: watch::Receiver<bool>,
     timers: Timers,
     callbacks: Callbacks,
+    share: Arc<Share>,
 ) where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -388,15 +401,10 @@ pub(crate) async fn serve<S>(
     while !engine.remove {
         let pending = engine.sent < engine.out.len();
         tokio::select! {
-            read = reader.read(&mut buf) => {
+            read = reader.read(&mut buf), if !engine.full() => {
                 let Ok(n @ 1..) = read else { break };
                 activity = Instant::now();
-                let bytes = buf[..n].to_vec();
-                let Some(e) = callbacks.run(engine, move |e| e.receive(&bytes)).await else {
-                    clients.remove(id);
-                    return;
-                };
-                engine = e;
+                engine.push(&buf[..n]);
             }
             // Writing never stops the reading, and has no deadline: a slow client is dropped
             // only when its backlog overflows or it goes quiet.
@@ -433,6 +441,20 @@ pub(crate) async fn serve<S>(
                 engine.close_and_wait(close_code::GOING_AWAY, "Server shutting down");
                 break;
             }
+        }
+        // most reads are a part of a message, or a ping
+        if engine.needs_thread() {
+            let Some(e) = callbacks.run(engine, Engine::process).await else {
+                clients.remove(id);
+                return;
+            };
+            engine = e;
+        } else {
+            engine.process();
+        }
+        if !share.hold(engine.held()) {
+            tracing::warn!("websocket: no memory for the messages of a client, dropping it");
+            break;
         }
     }
 

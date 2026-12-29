@@ -12,9 +12,12 @@
 //!
 //! - The server has its own threads. [`Handler::lane`] keeps requests with little work apart from the others, which
 //!   take turns by client.
-//! - All answers together have a limited memory. A handler that makes a large answer tells its [`Room`] how it grows.
-//! - A client has to read its answer at a minimum pace.
-//! - A handler that waits for somebody else returns a [`Later`], which holds no thread.
+//! - All requests and answers together have a limited memory. A handler that makes a large answer asks its [`Room`]
+//!   while it grows, and gives up when there is none. What is made without asking counts, but is never refused.
+//! - A client has to take its answer: it is dropped after a time in which it took nothing.
+//! - A handler that waits for somebody else returns a [`Later`], which holds no thread. Once it was polled its answer is
+//!   not refused, so what changes something belongs inside it.
+//! - A handler that takes long asks [`Request::cancelled`], also when the server stops.
 
 mod acl;
 mod conn;
@@ -52,6 +55,4 @@ pub use server::{
     CloudReply, CloudScope, Config, Limits, Load, LoadFigures, Server, ServerError, execute_cloud,
 };
 pub use tls::TlsConfig;
-pub use websocket::{
-    Clients, MAX_DECOMPRESSED_SIZE, Message, Protocol, Sender, Session, close_code,
-};
+pub use websocket::{Clients, Message, Protocol, Sender, Session, close_code};

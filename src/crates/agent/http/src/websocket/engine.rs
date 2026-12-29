@@ -223,6 +223,7 @@ impl Engine {
             Command::Data(frames) => self.push_data(&frames),
             Command::Close(code, reason) => self.close_and_wait(code, &reason),
             Command::Overflow => self.overflow(),
+            Command::Wake => {}
         }
         self.limit_backlog();
     }
@@ -332,12 +333,48 @@ impl Engine {
         self.remove = true;
     }
 
-    /// Processes received bytes.
-    pub fn receive(&mut self, bytes: &[u8]) {
+    /// Bytes that wait to be processed or written.
+    pub fn held(&self) -> usize {
+        self.input.len() + self.message.len() + self.out.len() - self.sent
+    }
+
+    /// Takes received bytes, for [`Engine::process`].
+    pub fn push(&mut self, bytes: &[u8]) {
         self.input.extend_from_slice(bytes);
+    }
+
+    /// Whether processing may call the session. Everything can but a part of a frame that is not too large, and pings.
+    pub fn needs_thread(&self) -> bool {
+        if self.remove || self.full() {
+            return false;
+        }
+        let mut rest = self.input.as_slice();
+        while let Some(frame) = parse_header(rest) {
+            if self.oversized(&frame).is_some() {
+                return true;
+            }
+            let Some(next) = rest.get(frame.header + frame.payload as usize..) else {
+                return false;
+            };
+            let plain = frame.fin && !frame.rsv1 && frame.rsv23 == 0 && frame.payload <= 125;
+            if !plain || !matches!(frame.opcode, PING | PONG) {
+                return true;
+            }
+            rest = next;
+        }
+        false
+    }
+
+    /// The session takes no messages for now.
+    pub fn full(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.full())
+    }
+
+    /// Processes the frames that are complete, as long as the session takes them.
+    pub fn process(&mut self) {
         let input = std::mem::take(&mut self.input);
         let mut at = 0;
-        while !self.remove {
+        while !self.remove && !self.full() {
             let Some(used) = self.frame(&input[at..]) else {
                 break;
             };
@@ -349,37 +386,38 @@ impl Engine {
         self.limit_backlog();
     }
 
-    /// Consumes one frame; `None` when more bytes are needed or the connection is done.
-    fn frame(&mut self, buf: &[u8]) -> Option<usize> {
-        let frame = parse_header(buf)?;
+    /// Why a frame is refused from its header, before its payload is kept.
+    fn oversized(&self, frame: &Frame) -> Option<&'static str> {
         if frame.payload > MAX_FRAME as u64
             || frame.header as u64 + frame.payload >= MAX_FRAME as u64
         {
-            self.frame_error(close_code::MESSAGE_TOO_BIG, "Frame too large");
+            return Some("Frame too large");
+        }
+        if !matches!(frame.opcode, CONTINUATION | TEXT | BINARY) {
+            return None;
+        }
+        let (so_far, compressed) = if frame.opcode == CONTINUATION {
+            (self.message.len(), self.compressed)
+        } else {
+            (0, frame.rsv1)
+        };
+        let mut limit = self.limits.max_inbound_message;
+        if compressed {
+            // deflate can grow incompressible data a little
+            limit += limit / 16;
+        }
+        (so_far + frame.payload as usize > limit).then_some("Message too large")
+    }
+
+    /// Consumes one frame; `None` when more bytes are needed or the connection is done.
+    fn frame(&mut self, buf: &[u8]) -> Option<usize> {
+        let frame = parse_header(buf)?;
+        if let Some(reason) = self.oversized(&frame) {
+            self.frame_error(close_code::MESSAGE_TOO_BIG, reason);
             return None;
         }
         let payload_len = frame.payload as usize;
         let total = frame.header + payload_len;
-
-        // refuse an oversized message from the header, before buffering its payload
-        if matches!(frame.opcode, CONTINUATION | TEXT | BINARY) {
-            let continuation = frame.opcode == CONTINUATION;
-            let so_far = if continuation { self.message.len() } else { 0 };
-            let mut limit = self.limits.max_inbound_message;
-            let compressed = if continuation {
-                self.compressed
-            } else {
-                frame.rsv1
-            };
-            if compressed {
-                // deflate can grow incompressible data a little
-                limit += limit / 16;
-            }
-            if so_far + payload_len > limit {
-                self.frame_error(close_code::MESSAGE_TOO_BIG, "Message too large");
-                return None;
-            }
-        }
         let payload = buf.get(frame.header..total)?;
 
         if frame.rsv23 != 0 || (frame.rsv1 && self.decompressor.is_none()) {

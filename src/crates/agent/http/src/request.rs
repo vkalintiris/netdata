@@ -3,7 +3,9 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Weak;
+use std::time::Instant;
 
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::acl::{Acl, Auth, AuthMethod, Role, access};
@@ -138,18 +140,39 @@ pub struct Request {
 /// handler must neither keep the connection open nor hold memory.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Link {
-    pub socket: Weak<OwnedFd>,
+    /// Not there for a request that came another way.
+    pub socket: Option<Weak<OwnedFd>>,
     pub room: Room,
+    pub stopping: Option<watch::Receiver<bool>>,
+    pub received: Option<Instant>,
+}
+
+impl Link {
+    /// The client left, or its connection was given up.
+    pub fn gone(&self) -> bool {
+        self.socket.as_ref().is_some_and(|socket| {
+            socket
+                .upgrade()
+                .is_none_or(|fd| crate::sys::peer_closed(fd.as_fd()))
+        })
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.as_ref().is_some_and(|stop| *stop.borrow())
+    }
 }
 
 impl Request {
-    /// The client closed the connection while the request was being served. Meaningful only
-    /// while the handler runs.
+    /// The client closed the connection while the request was being served, or the server stops: the handler has to
+    /// end. Of a WebSocket it is that of the whole session.
     pub fn cancelled(&self) -> bool {
-        self.link
-            .socket
-            .upgrade()
-            .is_some_and(|fd| crate::sys::peer_closed(fd.as_fd()))
+        self.link.stopping() || self.link.gone()
+    }
+
+    /// When the request was complete, before it waited for its turn: what a `timeout` counts from. `None` when it did
+    /// not come through a socket.
+    pub fn received(&self) -> Option<Instant> {
+        self.link.received
     }
 
     /// The memory for the answer. A handler that makes a large one asks for it while the answer grows.
@@ -159,7 +182,8 @@ impl Request {
 
     /// Whether the server takes a [`Later`](crate::Later). Cloud and tests do not.
     pub fn can_wait(&self) -> bool {
-        self.link.socket.strong_count() > 0
+        let socket = self.link.socket.as_ref();
+        socket.is_some_and(|socket| socket.strong_count() > 0)
     }
 
     /// `X-Forwarded-For` when present, else the address of the connection.
@@ -318,6 +342,8 @@ pub struct RequestReader {
     last_len: usize,
     /// Total length of a POST or PUT: 0 unknown, `usize::MAX` never complete.
     expected: usize,
+    /// More came with the last request than belongs to it.
+    surplus: bool,
 }
 
 impl RequestReader {
@@ -338,6 +364,10 @@ impl RequestReader {
         &self.buf
     }
 
+    pub(crate) fn surplus(&self) -> bool {
+        self.surplus
+    }
+
     /// Ready for the next request of a kept-alive connection.
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -352,7 +382,7 @@ impl RequestReader {
     }
 
     /// Whether everything has arrived, searching for the end of the headers from `from`.
-    /// Sets the body of a complete POST or PUT.
+    /// Moves the body of a complete POST or PUT to the request.
     fn complete(&mut self, from: usize, req: &mut Request) -> bool {
         let len = self.buf.len();
         if len < 4 {
@@ -361,7 +391,9 @@ impl RequestReader {
         let from = from.max(4) - 4;
         let text = c_text(&self.buf);
         if !self.is_post_or_put() {
-            return find(text, from, b"\r\n\r\n").is_some();
+            let end = find(text, from, b"\r\n\r\n");
+            self.surplus = end.is_some_and(|end| end + 4 < len);
+            return end.is_some();
         }
         if self.expected == usize::MAX {
             return false;
@@ -383,15 +415,13 @@ impl RequestReader {
             }
             self.expected = framing().map_or(usize::MAX, |(_, total)| total);
         }
-        if len != self.expected {
+        if len < self.expected {
             return false;
         }
         let Some((end, total)) = framing() else {
             return false;
         };
-        if total != len {
-            return false;
-        }
+        self.surplus = len > total;
         req.body_type = header_values(&text[..end], "Content-Type").next().map_or(
             ContentType::TextPlain,
             |v| {
@@ -406,7 +436,13 @@ impl RequestReader {
             .next()
             .unwrap_or_default()
             .to_vec();
-        req.body = self.buf[end + 4..].to_vec();
+        // the reader keeps the headers only: a body can be large
+        let headers = self.buf[..end + 4].to_vec();
+        let mut body = std::mem::replace(&mut self.buf, headers);
+        body.truncate(total);
+        body.drain(..end + 4);
+        body.shrink_to_fit();
+        req.body = body;
         true
     }
 
@@ -446,7 +482,7 @@ impl RequestReader {
             }
             true
         } else {
-            self.complete(len, req)
+            self.complete(0, req)
         };
 
         const METHODS: [(&str, Method); 6] = [

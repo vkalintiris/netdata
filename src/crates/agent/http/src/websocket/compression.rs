@@ -5,7 +5,7 @@ use zlib_rs::{Deflate, Inflate, InflateFlush, Status};
 use crate::response::deflate_sync;
 
 /// An inbound message never inflates beyond this.
-pub const MAX_DECOMPRESSED_SIZE: usize = 200 * 1024 * 1024;
+const MAX_DECOMPRESSED_SIZE: usize = 200 * 1024 * 1024;
 const MAX_RATIO: usize = 100;
 const RATIO_FLOOR: usize = 1024 * 1024;
 /// Smaller messages are not worth compressing.

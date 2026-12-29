@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Threads for work that blocks, with a queue that is fair to the clients.
 //!
+//! There is one rule, for the threads and for the places in the queue: a client may have one more as long as it has
+//! fewer than are free. Alone it gets half of them, `n` busy clients get an equal part each, and as much stays free
+//! for the next one. No number of requests of a few clients takes everything.
+//!
 //! The server has its own threads, so that neither its requests hold up the rest of the daemon nor the other way round.
 
 use std::collections::VecDeque;
@@ -12,15 +16,14 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-/// Jobs that wait, of all clients and of one. A dashboard sends dozens at once, and many users can share an address.
+/// Jobs that wait. A dashboard sends dozens at once, and many users can share an address.
 const MAX_WAITING: usize = 4096;
-const MAX_WAITING_PER_CLIENT: usize = 2048;
 /// How often a job that waits looks whether its client is still there.
 const LOOK: Duration = Duration::from_millis(100);
 /// A thread without work ends after this.
 const LINGER: Duration = Duration::from_secs(10);
 
-/// Whom a job is for: the address of the connection.
+/// Whom a job is for: the address of the connection, or the network of an IPv6 one.
 pub(crate) type Key = Arc<str>;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -37,6 +40,7 @@ struct State {
     clients: VecDeque<Client>,
     next_id: u64,
     waiting: usize,
+    running: usize,
     idle: usize,
     threads: usize,
     closed: bool,
@@ -45,7 +49,6 @@ struct State {
 struct Inner {
     name: &'static str,
     threads: usize,
-    per_client: usize,
     stack_size: usize,
     state: Mutex<State>,
     wake: Condvar,
@@ -66,12 +69,17 @@ pub(crate) enum NotRun {
 }
 
 impl State {
-    /// The next job, of the client whose turn it is among those that may have one more.
-    fn take(&mut self, per_client: usize) -> Option<(Key, Job)> {
-        let at = self
-            .clients
+    /// The client whose turn it is.
+    fn next(&self, threads: usize) -> Option<usize> {
+        let free = threads.saturating_sub(self.running);
+        self.clients
             .iter()
-            .position(|c| !c.jobs.is_empty() && c.running < per_client)?;
+            .position(|c| !c.jobs.is_empty() && c.running < free)
+    }
+
+    /// The next job, of the client whose turn it is among those that may have one more.
+    fn take(&mut self, threads: usize) -> Option<(Key, Job)> {
+        let at = self.next(threads)?;
         let mut client = self.clients.remove(at)?;
         let job = client.jobs.pop_front();
         client.running += usize::from(job.is_some());
@@ -79,10 +87,12 @@ impl State {
         self.clients.push_back(client);
         let (_, job) = job?;
         self.waiting -= 1;
+        self.running += 1;
         Some((key, job))
     }
 
     fn done(&mut self, key: &Key) {
+        self.running -= 1;
         if let Some(at) = self.clients.iter().position(|c| c.key == *key)
             && let Some(client) = self.clients.get_mut(at)
         {
@@ -111,8 +121,13 @@ impl Inner {
     fn work(&self) {
         let mut state = self.lock();
         loop {
-            if let Some((key, job)) = state.take(self.per_client) {
+            if let Some((key, job)) = state.take(self.threads) {
+                // a thread that became free can have made room for more than one client
+                let more = state.idle > 0 && state.next(self.threads).is_some();
                 drop(state);
+                if more {
+                    self.wake.notify_one();
+                }
                 // the caller learns of a panic from the answer that does not come
                 let _ = catch_unwind(AssertUnwindSafe(job));
                 state = self.lock();
@@ -170,12 +185,10 @@ impl Drop for Queued<'_> {
 }
 
 impl Workers {
-    /// One client never has more than `per_client` of the threads.
-    pub fn new(name: &'static str, threads: usize, per_client: usize, stack_size: usize) -> Self {
+    pub fn new(name: &'static str, threads: usize, stack_size: usize) -> Self {
         Self(Arc::new(Inner {
             name,
             threads: threads.max(1),
-            per_client: per_client.max(1),
             stack_size,
             state: Mutex::default(),
             wake: Condvar::new(),
@@ -188,7 +201,7 @@ impl Workers {
         let of_client = at
             .and_then(|at| state.clients.get(at))
             .map_or(0, |c| c.jobs.len());
-        if limited && (state.waiting >= MAX_WAITING || of_client >= MAX_WAITING_PER_CLIENT) {
+        if limited && of_client >= MAX_WAITING.saturating_sub(state.waiting) {
             return None;
         }
         // sleeping threads may have been woken for others already, so all that waits counts
@@ -217,8 +230,11 @@ impl Workers {
                 jobs: VecDeque::from([(id, job)]),
             }),
         }
+        let ready = state.next(self.0.threads).is_some();
         drop(state);
-        self.0.wake.notify_one();
+        if ready {
+            self.0.wake.notify_one();
+        }
         Some(id)
     }
 
@@ -273,8 +289,7 @@ impl Workers {
     /// How many jobs wait, and how many run.
     pub fn load(&self) -> (usize, usize) {
         let state = self.0.lock();
-        let running = state.clients.iter().map(|c| c.running).sum();
-        (state.waiting, running)
+        (state.waiting, state.running)
     }
 }
 
@@ -296,8 +311,8 @@ mod tests {
         Arc::from(name)
     }
 
-    fn workers(threads: usize, per_client: usize) -> Arc<Workers> {
-        Arc::new(Workers::new("TEST", threads, per_client, 256 * 1024))
+    fn workers(threads: usize) -> Arc<Workers> {
+        Arc::new(Workers::new("TEST", threads, 256 * 1024))
     }
 
     /// Starts `count` jobs of a client that run until `release`.
@@ -335,7 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_client_cannot_take_all_threads() {
-        let workers = workers(3, 2);
+        let workers = workers(4);
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 50, &release, &running);
         until(|| running.load(Ordering::SeqCst) == 2).await;
@@ -353,8 +368,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn busy_clients_have_equal_parts_and_leave_one() {
+        let workers = workers(12);
+        let release = Arc::default();
+        let counts: Vec<Arc<AtomicUsize>> = (0..3).map(|_| Arc::default()).collect();
+        let running =
+            || -> Vec<usize> { counts.iter().map(|c| c.load(Ordering::SeqCst)).collect() };
+        for (client, expected) in [("a", [6, 0, 0]), ("b", [6, 3, 0]), ("c", [6, 3, 2])] {
+            let count = &counts[expected.iter().rposition(|n| *n > 0).unwrap()];
+            block(&workers, client, 3000, &release, count);
+            until(|| running() == expected).await;
+        }
+        // the places in the queue are shared like the threads
+        assert!(workers.0.lock().waiting < MAX_WAITING);
+        let d = workers.run(&key("d"), SOON, || false, || 1).await;
+        assert_eq!(d, Ok(1));
+        release.store(true, Ordering::SeqCst);
+        until(|| workers.load() == (0, 0)).await;
+    }
+
+    #[tokio::test]
     async fn clients_take_turns() {
-        let workers = workers(1, 1);
+        let workers = workers(1);
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 1, &release, &running);
         until(|| running.load(Ordering::SeqCst) == 1).await;
@@ -384,7 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn waiting_ends_with_patience_or_with_the_client() {
-        let workers = workers(1, 1);
+        let workers = workers(1);
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 1, &release, &running);
         until(|| running.load(Ordering::SeqCst) == 1).await;
@@ -413,7 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_queue_has_an_end_and_a_panic_costs_no_thread() {
-        let workers = workers(1, 1);
+        let workers = workers(1);
         let a = key("a");
         let panics = workers.run(&a, SOON, || false, || panic!("on purpose"));
         assert_eq!(panics.await, Err::<(), _>(NotRun::Failed));
@@ -422,7 +457,7 @@ mod tests {
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 1, &release, &running);
         until(|| running.load(Ordering::SeqCst) == 1).await;
-        for _ in 0..MAX_WAITING_PER_CLIENT {
+        for _ in 0..MAX_WAITING / 2 {
             assert!(workers.submit(&a, true, Box::new(|| ())).is_some());
         }
         assert_eq!(

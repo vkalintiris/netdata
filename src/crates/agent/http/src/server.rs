@@ -2,7 +2,9 @@
 //! `static-threaded.c` and `web_client_process_request_from_web_server()`.
 
 use std::future::Future;
-use std::os::fd::AsFd;
+use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,19 +25,28 @@ use crate::request::{
     Validation,
 };
 use crate::response::{Encoded, Gzip, HTTPS_UPGRADE, HeaderSettings, Later, Response, encode};
-use crate::sys::peer_closed;
 use crate::tls::TlsConfig;
 use crate::websocket::{self, Callbacks, Clients};
 use crate::workers::{Key, NotRun, Workers};
 
 const READ_SIZE: usize = 16 * 1024;
 /// Threads for light requests, and for looking up the names of clients.
-const LIGHT_THREADS: usize = 4;
-const NAME_THREADS: usize = 4;
+const LIGHT_THREADS: usize = 8;
+const NAME_THREADS: usize = 8;
 /// A body up to this size is compressed on an async thread, when no other is at hand.
 const SMALL_BODY: usize = 64 * 1024;
 /// How often a client that waits for a [`Later`] is looked at.
 const LOOK: Duration = Duration::from_millis(100);
+/// The memory that a [`Later`] needs before it starts. Its answer is taken whatever its size, so this is what limits how
+/// many there can be.
+const ROOM_OF_LATER: usize = 1024 * 1024;
+/// Bytes that the kernel takes of an answer beyond what is on its way. With more, a slow client would seem to take
+/// nothing for long, and the memory of one that never reads would not be counted.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const UNSENT: u32 = 64 * 1024;
+/// How long the end of the server waits, for the answers that are on their way and for the handlers. Less than the 3 s
+/// that the daemon gives to this step of its shutdown.
+const STOP: Duration = Duration::from_millis(2500);
 
 /// The `[web]` section.
 #[derive(Debug, Clone)]
@@ -75,18 +86,15 @@ impl Default for Config {
 /// What requests may use of the machine. None of it is an option of netdata.conf, except where noted.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Threads of heavy requests: `[web] web server threads`. A quarter more run only for a client when others have
-    /// that many.
+    /// Threads of heavy requests that one client may have: `[web] web server threads`. There are twice as many, and of
+    /// `n` busy clients each gets an equal part, with as much left for the next one.
     pub threads: usize,
     /// Of each of the threads.
     pub stack_size: usize,
     /// How long a request waits for a thread before it is refused with 503.
     pub queue_wait: Duration,
-    /// Bytes of all the answers that are made or sent. One answer at a time may go beyond.
+    /// Bytes of all requests, and of all answers that are made or sent. One at a time may go beyond.
     pub answer_memory: usize,
-    /// A client has this long for its answer, and a second more for every `send_pace` bytes.
-    pub send_grace: Duration,
-    pub send_pace: usize,
 }
 
 impl Default for Limits {
@@ -100,8 +108,6 @@ impl Default for Limits {
             stack_size: 2 * 1024 * 1024,
             queue_wait: Duration::from_secs(30),
             answer_memory: memory as usize,
-            send_grace: Duration::from_secs(60),
-            send_pace: 64 * 1024,
         }
     }
 }
@@ -146,7 +152,7 @@ pub struct LoadFigures {
     /// Heavy requests that wait for a thread, and that run.
     pub waiting: usize,
     pub running: usize,
-    /// Bytes of the answers that are made or sent.
+    /// Bytes of the requests, and of the answers that are made or sent.
     pub answer_bytes: usize,
     /// Requests refused since the start because the server was busy.
     pub refused: u64,
@@ -154,11 +160,10 @@ pub struct LoadFigures {
 
 impl Load {
     fn new(limits: &Limits) -> Self {
-        let of_one = limits.threads.max(1);
-        let all = of_one + of_one.div_ceil(4);
+        let threads = limits.threads.max(1).saturating_mul(2);
         Self {
             memory: Memory::new(limits.answer_memory),
-            heavy: Arc::new(Workers::new("WEB", all, of_one, limits.stack_size)),
+            heavy: Arc::new(Workers::new("WEB", threads, limits.stack_size)),
             refused: Arc::default(),
         }
     }
@@ -237,10 +242,11 @@ impl Server {
         self.clients.clone()
     }
 
-    /// Serves until `stop` completes, then closes the WebSockets and every connection.
-    pub async fn run(self, stop: impl Future<Output = ()> + Send) {
+    /// Serves until `stop` completes, then closes the WebSockets and every connection. Every handler learns of it from
+    /// [`Request::cancelled`]. Returns how many of them did not end in time and still run: 0, unless one does not ask.
+    pub async fn run(self, stop: impl Future<Output = ()> + Send) -> usize {
         let limits = self.limits;
-        let light = |name, threads| Workers::new(name, threads, threads - 1, limits.stack_size);
+        let light = |name, threads| Workers::new(name, threads, limits.stack_size);
         let shared = Arc::new(Shared {
             config: self.config,
             handler: self.handler,
@@ -295,13 +301,26 @@ impl Server {
         let _ = stopping.send(true);
         let mut connections =
             std::mem::take(&mut *connections.lock().unwrap_or_else(|e| e.into_inner()));
+        let end = tokio::time::Instant::now() + STOP;
+        // the handlers get some of the time for themselves
         let drain = async { while connections.join_next().await.is_some() {} };
-        if tokio::time::timeout(Duration::from_secs(5), drain)
+        if tokio::time::timeout_at(end - STOP / 5, drain)
             .await
             .is_err()
         {
             connections.shutdown().await;
         }
+        let running = || shared.load.heavy.load().1 + shared.light.load().1;
+        while running() > 0 && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let left = running();
+        if left > 0 {
+            tracing::error!(
+                "{left} handlers of web requests still run after the web server stopped"
+            );
+        }
+        left
     }
 }
 
@@ -354,7 +373,10 @@ impl Acceptor {
                 }
             };
             let _ = stream.set_nodelay(true);
-            let _ = socket2::SockRef::from(&stream).set_keepalive(true);
+            let socket = socket2::SockRef::from(&stream);
+            let _ = socket.set_keepalive(true);
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let _ = socket.set_tcp_notsent_lowat(UNSENT);
             let mut client = self.client(Transport::Tcp);
             let ip = peer.ip().to_canonical();
             client.ip = if ip.is_loopback() && (ip.is_ipv6() || ip.to_string() == "127.0.0.1") {
@@ -479,17 +501,26 @@ fn process(req: &mut Request, resp: &mut Response, handler: &dyn Handler) -> Act
     Action::Respond
 }
 
-/// Makes the bytes of an answer that has its place in the memory, or of a refusal.
+/// The key that a client shares the threads by. Whoever has an IPv6 address has a /64 of them.
+fn key(client: &Client) -> Key {
+    match client.peer {
+        Some(SocketAddr::V6(peer)) if peer.ip().to_ipv4_mapped().is_none() => {
+            let network = peer.ip().segments();
+            Key::from(format!("{:x?}", network.get(..4).unwrap_or_default()))
+        }
+        _ => Key::from(client.ip.as_str()),
+    }
+}
+
+/// Makes the bytes of an answer. It is not refused any more: the request may have changed something.
 fn finish(req: &Request, resp: &mut Response, share: &Share, shared: &Shared) -> Encoded {
     let config = &shared.config;
-    if share.refused() || !share.grow(resp.body.len()) {
-        *resp = shared.load.refuse();
-    }
+    share.charge(resp.body.len());
     let gzip = config.gzip.unwrap_or_default();
-    let encoded = encode(req, resp, &config.headers, gzip, &|| req.cancelled())
+    let encoded = encode(req, resp, &config.headers, gzip, &|| req.link.gone())
         .or_else(|| encode(req, &mut left(), &config.headers, gzip, &|| false))
         .unwrap_or_default();
-    share.send(encoded.header.len() + encoded.body.len());
+    share.charge(encoded.header.len() + encoded.body.len());
     encoded
 }
 
@@ -497,6 +528,24 @@ fn finish(req: &Request, resp: &mut Response, share: &Share, shared: &Shared) ->
 fn left() -> Response {
     let mut resp = new_response();
     resp.text(499, "The client left.");
+    resp
+}
+
+/// The answer of a handler that panicked.
+fn failed() -> Response {
+    let mut resp = new_response();
+    resp.text(500, "The request failed.");
+    resp
+}
+
+/// The answer to a request that waited for somebody else when the server stopped. Not a refusal that invites to try
+/// again: nobody knows what was done.
+fn interrupted() -> Response {
+    let mut resp = new_response();
+    resp.text(
+        503,
+        "The agent is stopping. What was asked for may have been done.",
+    );
     resp
 }
 
@@ -516,19 +565,33 @@ fn new_response() -> Response {
     }
 }
 
+/// A request as it was received.
+struct Received {
+    /// `None` when there was no memory for it.
+    verdict: Option<Validation>,
+    bytes: usize,
+    at: Instant,
+}
+
 struct Session {
     shared: Arc<Shared>,
     stopped: watch::Receiver<bool>,
     port_acl: Acl,
 }
 
-/// Writes everything, giving up when nothing moves for `idle`.
-async fn send(stream: &mut Stream, mut bytes: &[u8], idle: Duration) -> std::io::Result<()> {
+/// Writes everything, giving up when nothing moves for `idle`. `share` is told of each step.
+async fn send(
+    stream: &mut Stream,
+    mut bytes: &[u8],
+    idle: Duration,
+    share: &Share,
+) -> std::io::Result<()> {
     while !bytes.is_empty() {
         let n = within(idle, stream.write(bytes)).await?;
         if n == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
         }
+        share.progress();
         bytes = &bytes[n..];
     }
     within(idle, stream.flush()).await
@@ -593,7 +656,7 @@ impl Session {
         let shared = self.shared.clone();
         let port_acl = self.port_acl;
         let slow = shared.config.access.need_name(&client.ip);
-        let key = Key::from(client.ip.as_str());
+        let key = key(&client);
         let judge = move || {
             let lists = &shared.config.access;
             if !lists
@@ -665,11 +728,6 @@ impl Session {
             _ => Lane::Light,
         };
         let link = req.link.clone();
-        let gone = || {
-            link.socket
-                .upgrade()
-                .is_some_and(|fd| peer_closed(fd.as_fd()))
-        };
         // the request comes back when it has to be refused
         let shelf = Arc::new(Mutex::new(Some(req)));
         let take = |shelf: &Mutex<Option<Request>>| {
@@ -680,7 +738,21 @@ impl Session {
         let work = move || {
             let mut req = take(&inside)?;
             let mut resp = new_response();
-            let action = process(&mut req, &mut resp, shared.handler.as_ref());
+            let served = AssertUnwindSafe(|| process(&mut req, &mut resp, shared.handler.as_ref()));
+            let action = match catch_unwind(served) {
+                Ok(action) => action,
+                Err(_) => {
+                    tracing::error!("the handler of a request panicked");
+                    resp = failed();
+                    Action::Respond
+                }
+            };
+            // the handler gave up when it was told so
+            if matches!(action, Action::Respond) && share.refused() {
+                resp = shared.load.refuse();
+            }
+            // whoever needs it for longer has it
+            req.body = Vec::new();
             // the server has more to say to a handshake that failed
             let complete = matches!(action, Action::Respond)
                 && resp.later.is_none()
@@ -695,7 +767,7 @@ impl Session {
         };
         let wait = Some(self.shared.limits.queue_wait);
         let workers = self.shared.workers(lane);
-        let resp = match workers.run(key, wait, gone, work).await {
+        let resp = match workers.run(key, wait, || link.gone(), work).await {
             Ok(done) => return done,
             Err(NotRun::Failed) => return None,
             Err(NotRun::Busy) => self.shared.load.refuse(),
@@ -710,55 +782,65 @@ impl Session {
     }
 
     /// Waits for an answer without a thread, as long as the client does.
-    async fn wait(&self, later: Later, req: &Request) -> Response {
-        let mut later = later;
+    async fn wait(&self, mut later: Later, req: &Request, share: &Share) -> Response {
+        if !share.grow(ROOM_OF_LATER) {
+            return self.shared.load.refuse();
+        }
+        let answer = std::future::poll_fn(|context| {
+            let poll = AssertUnwindSafe(|| Pin::new(&mut later).poll(context));
+            catch_unwind(poll).unwrap_or_else(|_| {
+                tracing::error!("an answer that was waited for panicked");
+                std::task::Poll::Ready(failed())
+            })
+        });
+        tokio::pin!(answer);
         let mut look = tokio::time::interval(LOOK);
         let mut stopped = self.stopped.clone();
         loop {
             tokio::select! {
                 biased;
-                resp = &mut later => return resp,
-                _ = look.tick() => if req.cancelled() {
+                resp = &mut answer => {
+                    share.charge(resp.body.len());
+                    return resp;
+                }
+                () = websocket::stopped(&mut stopped) => return interrupted(),
+                _ = look.tick() => if req.link.gone() {
                     return left();
                 },
-                () = websocket::stopped(&mut stopped) => return self.shared.load.refuse(),
             }
         }
     }
 
-    /// Encodes an answer that the thread of the handler did not. Never refused: the work is done.
+    /// Encodes an answer that the thread of the handler did not. Never refused: the work is done. `None` when the
+    /// client left.
     async fn encode(
         &self,
-        req: Request,
+        req: &Request,
         mut resp: Response,
         key: &Key,
         share: &Arc<Share>,
-    ) -> Option<(Request, Encoded)> {
-        let (shared, share) = (self.shared.clone(), share.clone());
+    ) -> Option<Encoded> {
+        let (shared, share, owned) = (self.shared.clone(), share.clone(), req.clone());
         let size = resp.body.len();
-        let work = move || {
-            let encoded = finish(&req, &mut resp, &share, &shared);
-            (req, encoded)
-        };
+        let mut work = move || finish(&owned, &mut resp, &share, &shared);
         if size <= SMALL_BODY {
             return Some(work());
         }
         let heavy = &self.shared.load.heavy;
-        heavy.run(key, None, || false, work).await.ok()
+        heavy.run(key, None, || req.link.gone(), work).await.ok()
     }
 
-    /// Sends an answer, and gives up when the client reads too slowly or others need the memory.
+    /// Sends an answer, and gives up when the client takes nothing for long: for the idle timeout, or for less when
+    /// others need the memory.
     async fn send(&self, stream: &mut Stream, encoded: &Encoded, share: &Share) -> bool {
-        let limits = &self.shared.limits;
         let idle = self.shared.config.idle_timeout;
-        let total = encoded.header.len() + encoded.body.len();
-        let pace = (total / limits.send_pace.max(1)) as u64;
+        share.progress();
         let whole = async {
-            send(stream, &encoded.header, idle).await?;
-            send(stream, &encoded.body, idle).await
+            send(stream, &encoded.header, idle, share).await?;
+            send(stream, &encoded.body, idle, share).await
         };
         tokio::select! {
-            sent = within(limits.send_grace + Duration::from_secs(pace), whole) => sent.is_ok(),
+            sent = whole => sent.is_ok(),
             () = share.evicted() => false,
         }
     }
@@ -773,6 +855,54 @@ impl Session {
         }
     }
 
+    /// Reads until a request is complete or wrong. `None` when the connection is to be closed. `deadline` is that of the
+    /// whole request; without one it counts from the first byte.
+    async fn receive(
+        &mut self,
+        stream: &mut Stream,
+        reader: &mut RequestReader,
+        req: &mut Request,
+        mut deadline: Option<tokio::time::Instant>,
+        served: bool,
+        share: &Share,
+    ) -> Option<Received> {
+        let shared = self.shared.clone();
+        let config = &shared.config;
+        let mut buf = vec![0u8; READ_SIZE];
+        loop {
+            // as in C, the idle timeout counts as soon as anything has arrived
+            let received = served || !reader.is_empty() || matches!(stream, Stream::Tls(_));
+            let idle = (received && !config.idle_timeout.is_zero())
+                .then(|| tokio::time::Instant::now() + config.idle_timeout);
+            let read = tokio::select! {
+                r = until(idle.into_iter().chain(deadline).min(), stream.read(&mut buf)) => r,
+                () = websocket::stopped(&mut self.stopped) => return None,
+            };
+            let Some(Ok(n @ 1..)) = read else { return None };
+            reader.push(&buf[..n]);
+            let all = config.first_request_timeout;
+            if deadline.is_none() && !all.is_zero() {
+                deadline = Some(tokio::time::Instant::now() + all);
+            }
+
+            let (at, bytes) = (Instant::now(), reader.len());
+            let verdict = share.hold(bytes).then(|| {
+                let bearer = |token: &str| shared.handler.bearer(token);
+                let rules = ParseRules {
+                    respect_do_not_track: config.headers.respect_do_not_track,
+                    gzip: config.gzip.is_some(),
+                    tls_available: shared.tls.is_some(),
+                    bearer: &bearer,
+                };
+                reader.validate(req, &rules)
+            });
+            if verdict == Some(Validation::Incomplete) && bytes <= MAX_REQUEST_SIZE {
+                continue;
+            }
+            return Some(Received { verdict, bytes, at });
+        }
+    }
+
     async fn serve(
         &mut self,
         mut stream: Stream,
@@ -784,67 +914,61 @@ impl Session {
         let shared = self.shared.clone();
         let config = &shared.config;
         let mut reader = RequestReader::default();
-        let mut req = self.request(&client, acl);
-        let mut buf = vec![0u8; READ_SIZE];
+        let mut deadline = first_deadline;
         let mut served = false;
-        let key = Key::from(client.ip.as_str());
+        let key = key(&client);
 
         loop {
-            // As in C, the idle timeout counts as soon as anything has arrived, and the first
-            // request also has its own, whichever ends first.
-            let received = served || !reader.is_empty() || matches!(stream, Stream::Tls(_));
-            let idle = (received && !config.idle_timeout.is_zero())
-                .then(|| tokio::time::Instant::now() + config.idle_timeout);
-            let deadline = if served {
-                idle
-            } else {
-                idle.into_iter().chain(first_deadline).min()
-            };
-            let read = tokio::select! {
-                r = until(deadline, stream.read(&mut buf)) => r,
-                () = websocket::stopped(&mut self.stopped) => return,
-            };
-            let Some(Ok(n @ 1..)) = read else { return };
-            reader.push(&buf[..n]);
-
-            let started = Instant::now();
-            let verdict = {
-                let bearer = |token: &str| shared.handler.bearer(token);
-                let rules = ParseRules {
-                    respect_do_not_track: config.headers.respect_do_not_track,
-                    gzip: config.gzip.is_some(),
-                    tls_available: shared.tls.is_some(),
-                    bearer: &bearer,
-                };
-                reader.validate(&mut req, &rules)
-            };
-            if verdict == Validation::Incomplete && reader.len() <= MAX_REQUEST_SIZE {
-                continue;
-            }
-            served = true;
-
             let share = shared.load.memory.share();
+            let mut req = self.request(&client, acl);
+            let received = self
+                .receive(
+                    &mut stream,
+                    &mut reader,
+                    &mut req,
+                    deadline.take(),
+                    served,
+                    &share,
+                )
+                .await;
+            let Some(Received {
+                verdict,
+                bytes: received,
+                at: started,
+            }) = received
+            else {
+                return;
+            };
+            served = true;
+            // The answer says that the connection ends, so the client asks again for what came behind the request. C
+            // drops it and lets the client wait.
+            req.keep_alive &= verdict.is_some() && !reader.surplus();
+
             let mut resp = new_response();
             let mut action = Action::Respond;
             let mut encoded = None;
             // a descriptor of its own, so that a handler never polls a reused one
             let mut socket = None;
-            if verdict == Validation::Ok {
+            if verdict == Some(Validation::Ok) {
                 socket = stream.fd().try_clone_to_owned().ok().map(Arc::new);
                 req.link = Link {
-                    socket: socket.as_ref().map(Arc::downgrade).unwrap_or_default(),
+                    socket: socket.as_ref().map(Arc::downgrade),
                     room: Room(Arc::downgrade(&share)),
+                    stopping: Some(self.stopped.clone()),
+                    received: Some(started),
                 };
-                let Some(done) = self.handle(std::mem::take(&mut req), &key, &share).await else {
-                    tracing::error!("the request handler failed");
+                let Some(done) = self.handle(req, &key, &share).await else {
+                    tracing::error!("the answer to a request could not be made");
                     return;
                 };
                 (req, resp, action, encoded) = (done.req, done.resp, done.action, done.encoded);
                 if let Some(later) = resp.later.take() {
-                    resp = self.wait(later, &req).await;
+                    resp = self.wait(later, &req, &share).await;
                 }
+            } else if let Some(verdict) = verdict {
+                refusal(verdict, received, &mut req, &mut resp);
             } else {
-                refusal(verdict, reader.len(), &mut req, &mut resp);
+                resp = shared.load.refuse();
             }
 
             match action {
@@ -852,12 +976,12 @@ impl Session {
                 Action::Close => return,
                 Action::Raw(code, body) => {
                     let size = body.len();
-                    let sent = send(&mut stream, &body, config.idle_timeout).await;
+                    let sent = send(&mut stream, &body, config.idle_timeout, &share).await;
                     let sent = sent.map_or(0, |()| size);
                     self.completed(
                         &req,
                         code,
-                        reader.len(),
+                        received,
                         (size, sent, sent),
                         started,
                         Instant::now(),
@@ -866,7 +990,7 @@ impl Session {
                     return;
                 }
                 Action::Takeover(owner) => {
-                    self.completed(&req, 200, reader.len(), (0, 0, 0), started, Instant::now());
+                    self.completed(&req, 200, received, (0, 0, 0), started, Instant::now());
                     drop(permit);
                     let client = req.client;
                     owner(Connection { stream, client });
@@ -874,20 +998,23 @@ impl Session {
                 }
                 Action::WebSocket(accepted) => {
                     let header = &accepted.response;
-                    if send(&mut stream, header, config.idle_timeout)
+                    if send(&mut stream, header, config.idle_timeout, &share)
                         .await
                         .is_err()
                     {
                         return;
                     }
                     let bytes = (0, 0, header.len());
-                    self.completed(&req, 101, reader.len(), bytes, started, Instant::now());
-                    drop(permit);
+                    self.completed(&req, 101, received, bytes, started, Instant::now());
                     let clients = shared.clients.clone();
                     let stopped = self.stopped.clone();
                     let callbacks = Callbacks::Workers(shared.load.heavy.clone(), key);
                     let timers = Default::default();
-                    websocket::serve(stream, *accepted, clients, stopped, timers, callbacks).await;
+                    // it keeps its place among the connections, and its share of the memory
+                    websocket::serve(
+                        stream, *accepted, clients, stopped, timers, callbacks, share,
+                    )
+                    .await;
                     return;
                 }
             }
@@ -899,14 +1026,13 @@ impl Session {
 
             let encoded = match encoded {
                 Some(encoded) => encoded,
-                None => {
-                    let owned = std::mem::take(&mut req);
-                    let Some(done) = self.encode(owned, resp, &key, &share).await else {
+                None => match self.encode(&req, resp, &key, &share).await {
+                    Some(encoded) => encoded,
+                    None => {
+                        self.completed(&req, 499, received, (0, 0, 0), started, Instant::now());
                         return;
-                    };
-                    req = done.0;
-                    done.1
-                }
+                    }
+                },
             };
             drop(socket);
             let ready = Instant::now();
@@ -917,14 +1043,21 @@ impl Session {
                 (0, 0)
             };
             let bytes = (encoded.plain, content, wire);
-            self.completed(&req, encoded.code, reader.len(), bytes, started, ready);
+            self.completed(&req, encoded.code, received, bytes, started, ready);
             if wire == 0 || !encoded.keep_alive {
                 let _ = within(Duration::from_secs(1), stream.shutdown()).await;
+                if verdict.is_none() {
+                    // a client that still sends would lose the answer to a reset
+                    let rest = async {
+                        let mut buf = [0; 1024];
+                        while stream.read(&mut buf).await? > 0 {}
+                        Ok(())
+                    };
+                    let _ = within(Duration::from_secs(1), rest).await;
+                }
                 return;
             }
-            // nothing is pipelined: bytes beyond the request are dropped with it
             reader.clear();
-            req = self.request(&client, acl);
         }
     }
 
@@ -1075,5 +1208,26 @@ pub fn execute_cloud(
     CloudReply {
         code: encoded.code,
         data,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ipv6_client_is_its_network() {
+        let of = |peer: &str| {
+            let peer: SocketAddr = peer.parse().unwrap();
+            key(&Client {
+                ip: peer.ip().to_canonical().to_string(),
+                peer: Some(peer),
+                ..Client::default()
+            })
+        };
+        assert_eq!(of("[2001:db8:1:2::3]:1"), of("[2001:db8:1:2:ffff::9]:2"));
+        assert_ne!(of("[2001:db8:1:2::3]:1"), of("[2001:db8:1:3::3]:1"));
+        assert_ne!(of("192.0.2.1:1"), of("192.0.2.2:1"));
+        assert_eq!(of("192.0.2.1:1"), of("[::ffff:192.0.2.1]:1"));
     }
 }

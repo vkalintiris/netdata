@@ -164,7 +164,7 @@ struct Fixture {
     records: Arc<Mutex<Vec<Record>>>,
     certificate: Vec<u8>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    done: Option<tokio::task::JoinHandle<()>>,
+    done: Option<tokio::task::JoinHandle<usize>>,
 }
 
 fn start(change: impl FnOnce(&mut Config)) -> Fixture {

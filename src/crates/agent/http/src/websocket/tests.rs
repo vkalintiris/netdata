@@ -76,6 +76,13 @@ fn close_frame(code: u16, reason: &str) -> Vec<u8> {
     out
 }
 
+impl Engine {
+    fn receive(&mut self, bytes: &[u8]) {
+        self.push(bytes);
+        self.process();
+    }
+}
+
 fn entries(log: &Log) -> Vec<String> {
     log.0.lock().unwrap().clone()
 }
@@ -351,6 +358,7 @@ fn served(timers: Timers) -> (tokio::io::DuplexStream, Log, watch::Sender<bool>)
         stopped,
         timers,
         Callbacks::Runtime,
+        crate::memory::Memory::new(1 << 30).share(),
     );
     tokio::spawn(served);
     (client, log, stop)
@@ -402,4 +410,95 @@ async fn idle_clients_are_pinged_and_closed() {
     // closed after more than 30 min, and dropped at the next check for not answering
     assert_eq!(start.elapsed().as_secs(), 1860);
     assert_eq!(entries(&log), ["close Timeout - no activity", "disconnect"]);
+}
+
+/// Takes one message at a time.
+struct Narrow {
+    full: Arc<std::sync::atomic::AtomicBool>,
+    log: Log,
+}
+
+impl Session for Narrow {
+    fn on_message(&mut self, _: &Sender, message: Message) {
+        self.full.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Message::Text(text) = message {
+            self.log.0.lock().unwrap().push(text);
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.full.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn a_full_session_gets_nothing_until_it_wakes() {
+    let (mut client, server) = tokio::io::duplex(1024);
+    let (full, log) = (Arc::default(), Log::default());
+    let limits = Limits {
+        max_outbound_frame: 1024,
+        max_inbound_message: 4096,
+    };
+    let session = Narrow {
+        full: Arc::clone(&full),
+        log: log.clone(),
+    };
+    let (engine, sender) = Engine::new(None, limits, Some(Box::new(session)));
+    let accepted = Accepted {
+        response: Vec::new(),
+        engine,
+        sender: sender.clone(),
+    };
+    let (_stop, stopped) = watch::channel(false);
+    let share = crate::memory::Memory::new(1 << 30).share();
+    let served = serve(
+        server,
+        accepted,
+        Clients::default(),
+        stopped,
+        Timers::default(),
+        Callbacks::Runtime,
+        share,
+    );
+    tokio::spawn(served);
+    let mut bytes = frame(0x81, b"a");
+    bytes.extend(frame(0x81, b"b"));
+    client.write_all(&bytes).await.unwrap();
+    // more than the pipe holds, so somebody has to read
+    let writing = tokio::spawn(async move {
+        client.write_all(&frame(0x81, &[b'c'; 3000])).await.unwrap();
+        client
+    });
+    for n in 1..=3 {
+        while entries(&log).len() < n {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(entries(&log).len(), n);
+        // what is sent goes out all the same
+        assert!(sender.send(Message::Text("x".into())));
+        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        sender.wake();
+    }
+    let mut client = writing.await.unwrap();
+    let mut got = [0; 9];
+    client.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"\x81\x01x\x81\x01x\x81\x01x");
+}
+
+#[test]
+fn only_what_calls_the_session_needs_a_thread() {
+    let (mut engine, _) = engine(false);
+    let message = frame(0x81, b"hello");
+    let mut bytes = frame(0x89, b"p");
+    bytes.extend(&message[..message.len() - 1]);
+    engine.push(&bytes);
+    assert!(!engine.needs_thread());
+    engine.process();
+    assert_eq!(engine.held(), message.len() - 1 + 3);
+    engine.push(&message[message.len() - 1..]);
+    assert!(engine.needs_thread());
+    engine.process();
+    engine.push(&close_frame(1000, ""));
+    assert!(engine.needs_thread());
 }

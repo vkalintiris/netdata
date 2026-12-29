@@ -166,6 +166,10 @@ impl StaticFiles {
             redirect_to_slash(req, resp);
             return;
         }
+        if !req.room().grow(meta.len() as usize) {
+            // the server answers
+            return;
+        }
         match read_regular(&path, &meta) {
             Ok((body, modified)) => {
                 resp.body = body;

@@ -57,6 +57,24 @@ fn registry_cookie() {
 }
 
 #[test]
+fn the_body_is_moved_and_nothing_behind_it() {
+    let head = "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\n";
+    let mut reader = RequestReader::default();
+    let mut req = Request::default();
+    reader.push(format!("{head}abcGET /b HTTP/1.1\r\n\r\n").as_bytes());
+    assert_eq!(reader.validate(&mut req, &rules()), Validation::Ok);
+    assert_eq!(req.body, b"abc");
+    // the reader does not keep a second copy
+    assert_eq!(reader.len(), head.len());
+}
+
+#[test]
+fn a_get_is_complete_whatever_comes_behind_it() {
+    let (verdict, req) = parse(b"GET /a HTTP/1.1\r\n\r\nGET /b");
+    assert_eq!((verdict, req.path.as_str()), (Validation::Ok, "/a"));
+}
+
+#[test]
 fn malformed_headers() {
     let cases: [&str; 16] = [
         "GET /api/v1/info HTTP/1.1\r\nJunk\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n",
