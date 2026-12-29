@@ -285,3 +285,22 @@ fn authorization() {
     assert_eq!(access_from_name("edit-config"), Access(0x40));
     assert_eq!(access_from_name("none"), Access(0));
 }
+
+#[test]
+fn a_quote_in_a_help_text_does_not_change_the_rights_that_a_parent_reads() {
+    let host = Functions::default().host(());
+    let (remote, _) = plugin();
+    let definition = Definition {
+        help: b"Show \"top\"\nitems\\",
+        tags: b"hidden",
+        access: Access::from_hex_or_role(b"0x13"),
+        ..definition("secret", 10)
+    };
+    assert!(host.register(Origin::Plugin, definition, remote));
+    let line = String::from_utf8(host.stream_update(false, false)).unwrap();
+    assert!(
+        line.contains("\"Show 'top' items\" \"hidden\" 0x13 "),
+        "{line}"
+    );
+    assert_eq!(line.lines().count(), 1);
+}

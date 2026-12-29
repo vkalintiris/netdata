@@ -168,17 +168,19 @@ impl Functions {
     /// Somebody asks how far a call is: its provider is asked, and it gets more time. `false` when it is not
     /// running.
     pub fn request_progress(&self, transaction: Uuid) -> bool {
-        let provider = {
-            let mut running = lock(&self.running);
-            let Some(call) = running.get_mut(&transaction) else {
-                return false;
-            };
-            if !call.provider.is_available() {
-                return true;
-            }
-            call.deadline = call.deadline.max(Instant::now() + PROGRESS_EXTENSION);
-            call.provider.clone()
+        let provider = lock(&self.running)
+            .get(&transaction)
+            .map(|call| call.provider.clone());
+        let Some(provider) = provider else {
+            return false;
         };
+        // providers are asked without the lock: they may call back
+        if !provider.is_available() {
+            return true;
+        }
+        if let Some(call) = lock(&self.running).get_mut(&transaction) {
+            call.deadline = call.deadline.max(Instant::now() + PROGRESS_EXTENSION);
+        }
         provider.progress(transaction);
         true
     }

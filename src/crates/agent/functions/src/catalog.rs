@@ -97,8 +97,8 @@ impl HostFunctions {
                 &FunctionDefinition {
                     name: f.name.as_bytes(),
                     timeout_s: f.timeout_s,
-                    help: f.help.as_bytes(),
-                    tags: f.tags.as_bytes(),
+                    help: quotable(&f.help).as_bytes(),
+                    tags: quotable(&f.tags).as_bytes(),
                     access: f.access,
                     priority: f.priority,
                     version: f.version,
@@ -110,6 +110,21 @@ impl HostFunctions {
         }
         out
     }
+}
+
+/// A text that stays one quoted word of a protocol line. If a quote ended it early, the parent would read the wrong tags
+/// and access rights.
+fn quotable(text: &str) -> String {
+    let mut text: String = text
+        .chars()
+        .map(|c| match c {
+            '"' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    text.truncate(text.trim_end_matches('\\').len());
+    text
 }
 
 /// The `functions` array of the multi node APIs: one item per name and version, with the nodes that have it.

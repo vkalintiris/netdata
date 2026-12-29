@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The functions of one host.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,9 @@ use crate::reply::{Reply, status};
 use crate::sync::lock;
 
 /// The longest command: a longer one does not fit the line that carries it to a plugin.
-const COMMAND_MAX: usize = LINE_MAX - 512;
+const COMMAND_MAX: usize = LINE_MAX - 1024;
+/// The longest source. With the longest command and the rest of the line it stays within a protocol line.
+const SOURCE_MAX: usize = 800;
 /// The priority of a registration that gives none.
 const PRIORITY_DEFAULT: i32 = 100;
 
@@ -103,15 +106,28 @@ pub struct HostFunctions {
 
 /// A name or a source, made safe to log and to put in a protocol line.
 pub(crate) fn sanitize(text: &[u8]) -> String {
-    let size = text.len().min(LINE_MAX) + 1;
-    String::from_utf8_lossy(&function_name(text, size)).into_owned()
+    let size = text.len().min(SOURCE_MAX) + 1;
+    cut(
+        String::from_utf8_lossy(&function_name(text, size)),
+        SOURCE_MAX,
+    )
+}
+
+/// Bytes that are not UTF-8 grow when they are replaced, so the limit counts afterwards.
+fn cut(text: Cow<'_, str>, limit: usize) -> String {
+    let mut text = text.into_owned();
+    text.truncate(text.floor_char_boundary(limit));
+    text
 }
 
 /// A caller's command. Too long a command is cut, not refused: it still names its function.
 pub(crate) fn sanitize_command(command: &[u8]) -> String {
     // invalid UTF-8 is written in hex, so the result can be twice as long as the input
     let size = command.len().saturating_mul(2).min(COMMAND_MAX) + 1;
-    String::from_utf8_lossy(&function_name(command, size)).into_owned()
+    cut(
+        String::from_utf8_lossy(&function_name(command, size)),
+        COMMAND_MAX,
+    )
 }
 
 fn is_dyncfg_name(name: &str) -> bool {

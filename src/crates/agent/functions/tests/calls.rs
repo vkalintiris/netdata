@@ -346,3 +346,29 @@ async fn a_truncated_result_is_not_a_success() {
     assert_eq!(text("half").truncated().status, 503);
     assert_eq!(Reply::json(404, "{}").truncated().status, 404);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_longest_call_fits_a_protocol_line() {
+    let s = setup();
+    for filler in [
+        &b"\xf5\x80\x80\x80"[..],
+        b"\xed\xa0\x80",
+        b"x",
+        "\u{20ac}".as_bytes(),
+    ] {
+        let command = [b"slow ", &filler.repeat(8000)[..]].concat();
+        let source = filler.repeat(8000);
+        let request = Request {
+            command: &command,
+            source: &source,
+            ..request("slow", 1)
+        };
+        s.functions.call(&s.host, request, &()).await;
+    }
+    let lines = s.wire.0.lock().unwrap();
+    let longest = lines.iter().map(String::len).max().unwrap();
+    assert!(
+        (8000..nd_plugin_proto::LINE_MAX).contains(&longest),
+        "{longest}"
+    );
+}
