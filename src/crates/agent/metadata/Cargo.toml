@@ -12,3 +12,8 @@ workspace = true
 [dependencies]
 nd-base = { workspace = true }
 nd-sqlite = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
