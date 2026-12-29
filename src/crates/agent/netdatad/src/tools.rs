@@ -17,8 +17,10 @@ use nd_text::{PatternMatch, PrefixMode, SimplePattern};
 use crate::cmdline::CommandLine;
 use crate::{built, settings};
 
-/// The value of an option, after the sections with calculated defaults were read.
-pub fn get(line: CommandLine, section: &str, name: &str, default: &str) -> String {
+/// The value of an option of netdata.conf, or of cloud.conf when `file` is `cloud`, after the sections with calculated
+/// defaults were read.
+pub fn get(line: CommandLine, file: &str, section: &str, name: &str, default: &str) -> String {
+    let cloud = line.cloud.clone();
     let (config, facts, startup) = line.loaded();
     let facts = settings::with_stream_role(facts, &startup.directories);
     logs::load(&config, &facts, &startup.directories.log);
@@ -26,6 +28,10 @@ pub fn get(line: CommandLine, section: &str, name: &str, default: &str) -> Strin
     global::host(&config, &facts, &LinuxHost);
     global::malloc(&config, &facts, &profile);
     db::load(&config, &profile);
+    if file == "cloud" {
+        settings::load_cloud(&cloud, &startup.directories);
+        return cloud.get(section, name, default);
+    }
     config.get(section, name, default)
 }
 
@@ -65,6 +71,7 @@ pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo 
         },
     });
     info.set_install_type(&InstallType::read(&dirs.config));
+    info.set_installed_plugins(dirs.plugins.iter().map(|path| path.as_path()));
     info.set_runtime(&Runtime {
         profile: profile::detect(config, facts).name().to_owned(),
         stream_parent: facts.stream_parent,
@@ -111,6 +118,18 @@ pub enum Sqlite {
     Recover,
     Compact,
     Analyze,
+    AlertCleanup,
+}
+
+/// Deletes the health log of charts that are not stored any more.
+fn end_deleted_alerts(databases: &nd_sqlite::Config) -> Result<(), String> {
+    let meta = nd_sqlite::open_meta(databases).map_err(|e| e.to_string())?;
+    let conn = meta.lock().map_err(|e| e.to_string())?;
+    if nd_health::end_deleted_charts(&conn) {
+        Ok(())
+    } else {
+        Err("the stored hosts cannot be read".into())
+    }
 }
 
 pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
@@ -130,6 +149,7 @@ pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
                 }
                 Sqlite::Compact => nd_sqlite::compact_meta(&databases).map_err(|e| e.to_string()),
                 Sqlite::Analyze => nd_sqlite::analyze_meta(&databases).map_err(|e| e.to_string()),
+                Sqlite::AlertCleanup => end_deleted_alerts(&databases),
             }
         });
     match result {

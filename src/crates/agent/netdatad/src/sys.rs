@@ -4,6 +4,7 @@
 use std::ffi::{CStr, OsStr, c_int, c_void};
 use std::io;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::unistd::ForkResult;
@@ -229,6 +230,74 @@ pub fn install_crash_handlers(
 pub fn abort() -> ! {
     die_of(libc::SIGABRT);
     exit_now(1)
+}
+
+/// The signals that ask the daemon for something.
+const REQUESTS: [c_int; 5] = [
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGUSR2,
+];
+
+/// One bit for each of [`REQUESTS`] that arrived before anybody listened.
+static HELD: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn hold(signal: c_int) {
+    HELD.fetch_or(1 << signal, Ordering::Relaxed);
+}
+
+extern "C" fn pass(_signal: c_int) {}
+
+fn handle(signal: c_int, handler: extern "C" fn(c_int)) -> io::Result<()> {
+    // SAFETY: zeroes are a valid `sigaction`, with an empty mask.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler as *const () as libc::sighandler_t;
+    action.sa_flags = libc::SA_RESTART;
+    // SAFETY: the handlers of this module do nothing but an atomic operation.
+    match unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Keeps the daemon alive through every signal that C blocks: requests are held until [`raise_held`], the others do
+/// nothing. These are handlers, not `SIG_IGN` or a mask, because a child inherits those two and not a handler.
+///
+/// `SIGTRAP` keeps its default: a handler that returns from a trap instruction can run into it for ever.
+pub fn survive_signals() -> io::Result<()> {
+    for signal in REQUESTS {
+        handle(signal, hold)?;
+    }
+    let others = [
+        libc::SIGUSR1,
+        libc::SIGALRM,
+        libc::SIGVTALRM,
+        libc::SIGPROF,
+        libc::SIGIO,
+        libc::SIGPWR,
+        libc::SIGSTKFLT,
+        libc::SIGTSTP,
+    ];
+    for signal in others
+        .into_iter()
+        .chain(libc::SIGRTMIN()..=libc::SIGRTMAX())
+    {
+        handle(signal, pass)?;
+    }
+    Ok(())
+}
+
+/// Raises again the requests that arrived so far. Call it when their listeners are in place.
+pub fn raise_held() {
+    let held = HELD.swap(0, Ordering::Relaxed);
+    for signal in REQUESTS {
+        if held & (1 << signal) != 0 {
+            // SAFETY: raising a signal that has a handler.
+            unsafe { libc::raise(signal) };
+        }
+    }
 }
 
 pub fn ignore(signal: Signal) -> nix::Result<()> {

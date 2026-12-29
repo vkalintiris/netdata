@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nd_model::{Host, HostLabels, LabelSource, Labels};
+use nd_model::{Host, HostFlags, HostLabels, Hosts, LabelSource, Labels};
 use nd_system_info::timezone::Timezone;
 use nd_system_info::{RuntimeDetection, SCRIPT_TIMEOUT, SystemInfo};
 use tokio::runtime::Handle;
@@ -31,6 +31,7 @@ pub struct About {
 
 pub struct Local {
     pub host: Arc<Host>,
+    pub hosts: Arc<Hosts>,
     pub settings: Arc<Settings>,
     pub scripts: Scripts,
     /// `TZ` of the children.
@@ -49,6 +50,16 @@ impl Local {
             labels.add_pair(line, LabelSource::AUTO | LabelSource::K8S);
         }
         Some(labels)
+    }
+
+    /// Whether a child is connected. A virtual node is none.
+    fn is_parent(&self) -> bool {
+        self.hosts.all().iter().any(|host| {
+            let flags = host.flags();
+            !host.is_localhost
+                && flags.contains(HostFlags::COLLECTOR_ONLINE)
+                && !flags.contains(HostFlags::VIRTUAL)
+        })
     }
 
     /// Reads all labels anew: `[host labels]` from its file, those of Kubernetes from its script.
@@ -71,7 +82,7 @@ impl Local {
             &HostLabels {
                 configured: &configured,
                 kubernetes: kubernetes.as_deref(),
-                is_parent: false,
+                is_parent: self.is_parent(),
                 has_unstable_connection: config.get_bool(
                     "global",
                     "has unstable connection",
@@ -159,4 +170,91 @@ pub async fn start(parts: &mut Parts, local: Local, commands: &Commands) {
             () = work => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_base::DbMode;
+    use nd_config::{Config, NetdataConf};
+    use nd_model::{Hooks, HostSpec, Settings as ModelSettings};
+    use nd_process::{Spawner, StderrLimits, TracingLog};
+
+    use super::*;
+
+    struct NoHooks;
+    impl Hooks for NoHooks {}
+
+    fn settings(dir: &std::path::Path) -> Arc<Settings> {
+        let config = Config::new();
+        for name in ["config", "stock config", "cache", "lib", "log", "web"] {
+            config.set("directories", name, &dir.to_string_lossy());
+        }
+        let config = Arc::new(config);
+        let facts = nd_config::linux::gather(crate::built::paths());
+        let startup = NetdataConf::load(&config, &facts, None, false);
+        Arc::new(Settings::load(config, Arc::default(), facts, startup))
+    }
+
+    #[tokio::test]
+    async fn reloaded_labels_say_whether_children_are_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts = Hosts::new(
+            ModelSettings {
+                gap_when_lost: 3,
+                backfill: nd_model::Backfill::New,
+                cleanup_obsolete_charts_after: 3600,
+                cleanup_orphan_hosts_after: 3600,
+                cleanup_ephemeral_hosts_after: 0,
+            },
+            Arc::new(NoHooks),
+        );
+        let spec = |guid: &'static str| HostSpec {
+            machine_guid: guid,
+            hostname: "node",
+            registry_hostname: "node",
+            os: "linux",
+            timezone: "UTC",
+            abbreviated_timezone: "UTC",
+            utc_offset: 0,
+            program_name: "netdata",
+            program_version: "v0",
+            update_every: 1,
+            ephemeral: false,
+            system: Default::default(),
+            mode: DbMode::None,
+            history: 0,
+            tiers: Vec::new().into(),
+        };
+        let localhost = hosts
+            .define_localhost(&spec("11111111-1111-1111-1111-111111111111"), 1)
+            .unwrap();
+        let log = TracingLog::new(|_| {});
+        let local = Local {
+            host: localhost.clone(),
+            hosts: hosts.clone(),
+            settings: settings(dir.path()),
+            scripts: Scripts {
+                spawner: Spawner::new(Arc::new(log), StderrLimits::default()).unwrap(),
+                directory: dir.path().to_path_buf(),
+                variables: Default::default(),
+            },
+            tz: String::new(),
+        };
+        let is_parent = || {
+            let labels = localhost.labels();
+            labels.get("_is_parent").map(|value| value.to_string())
+        };
+
+        local.reload_labels().await;
+        assert_eq!(is_parent().as_deref(), Some("false"));
+        let child = hosts
+            .define_host(&spec("22222222-2222-2222-2222-222222222222"), 1)
+            .unwrap();
+        let connection = child.attach(1).unwrap();
+        local.reload_labels().await;
+        assert_eq!(is_parent().as_deref(), Some("true"));
+        assert!(child.detach(connection, 2));
+        local.reload_labels().await;
+        assert_eq!(is_parent().as_deref(), Some("false"));
+    }
 }

@@ -8,6 +8,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use nd_health::Health;
 use nd_metadata::{Chart as ChartRow, Dimension as DimensionRow, Host as HostRow, Label, Write};
 use nd_model::{
     Chart, ChartFlags, Dimension, DimensionFlags, Host, HostFlags, Hosts, LabelSource, Labels,
@@ -46,7 +47,7 @@ pub fn labels(rows: Vec<Label>) -> Labels {
     labels
 }
 
-fn host_row(host: &Host) -> HostRow {
+fn host_row(host: &Host, health: &Health) -> HostRow {
     let info = host.info();
     HostRow {
         id: host.machine_guid,
@@ -62,8 +63,7 @@ fn host_row(host: &Host) -> HostRow {
         program_name: info.program_name.to_string(),
         program_version: info.program_version.to_string(),
         history_entries: host.history.into(),
-        // until health is joined
-        health_enabled: false,
+        health_enabled: health.is_host_on(host),
         last_connected: host.last_connected(),
     }
 }
@@ -118,10 +118,10 @@ fn mark_all(host: &Host) {
     );
 }
 
-fn of_host(host: &Host, batch: &mut Vec<Write>) {
+fn of_host(host: &Host, health: &Health, batch: &mut Vec<Write>) {
     let flags = host.clear_flags(HostFlags::METADATA_INFO | HostFlags::METADATA_LABELS);
     if flags.contains(HostFlags::METADATA_INFO) {
-        batch.push(Write::Host(Box::new(host_row(host))));
+        batch.push(Write::Host(Box::new(host_row(host, health))));
         let system = host.info().system.clone();
         let values = SYSTEM_FIELDS.iter().filter_map(|field| {
             let value = system.get(field.field).map(str::to_owned);
@@ -180,7 +180,7 @@ fn submit(metadata: &Metadata, host: &Arc<Host>, batch: Vec<Write>) {
 }
 
 /// Queues everything that is marked.
-fn store(metadata: &Metadata, hosts: &Hosts) {
+fn store(metadata: &Metadata, hosts: &Hosts, health: &Health) {
     for host in hosts.all() {
         let flags = host.flags();
         if flags.intersects(HostFlags::ARCHIVED | HostFlags::REMOVED)
@@ -190,7 +190,7 @@ fn store(metadata: &Metadata, hosts: &Hosts) {
         }
         host.clear_flags(HostFlags::METADATA_UPDATE);
         let mut batch = Vec::new();
-        of_host(&host, &mut batch);
+        of_host(&host, health, &mut batch);
         for chart in host.charts() {
             of_chart(&host, &chart, &mut batch);
             if batch.len() >= BATCH {
@@ -202,13 +202,16 @@ fn store(metadata: &Metadata, hosts: &Hosts) {
 }
 
 /// Stores the changes until collection has ended, and then the last ones.
-pub fn start(parts: &mut Parts, metadata: &Arc<Metadata>, hosts: &Arc<Hosts>) {
-    let (last_metadata, last_hosts) = (metadata.clone(), hosts.clone());
-    parts.on_stop_blocking(Step::Workers, "changes of the metadata", move || {
-        store(&last_metadata, &last_hosts);
-    });
-    let (metadata, hosts) = (metadata.clone(), hosts.clone());
-    parts.every_blocking(Step::Workers, "metadata", EVERY, move || {
-        store(&metadata, &hosts);
-    });
+pub fn start(
+    parts: &mut Parts,
+    metadata: &Arc<Metadata>,
+    hosts: &Arc<Hosts>,
+    health: &Arc<Health>,
+) {
+    let store = {
+        let (metadata, hosts, health) = (metadata.clone(), hosts.clone(), health.clone());
+        move || store(&metadata, &hosts, &health)
+    };
+    parts.on_stop_blocking(Step::Workers, "changes of the metadata", store.clone());
+    parts.every_blocking(Step::Workers, "metadata", EVERY, store);
 }

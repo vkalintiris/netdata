@@ -13,6 +13,8 @@ use crate::{built, help, tools};
 /// How the daemon is to run.
 pub struct Launch {
     pub config: Arc<Config>,
+    /// What `-W set2 cloud` gave.
+    pub cloud: Arc<Config>,
     pub facts: Facts,
     pub startup: Startup,
     /// `-D`.
@@ -30,6 +32,8 @@ pub enum Outcome {
 /// What the options gave so far.
 pub struct CommandLine {
     pub config: Arc<Config>,
+    /// cloud.conf. Only `-W set2` writes it before the file is read.
+    pub cloud: Arc<Config>,
     pub facts: Facts,
     pub startup: Option<Startup>,
 }
@@ -38,6 +42,7 @@ impl CommandLine {
     fn new() -> Self {
         Self {
             config: Arc::new(Config::new()),
+            cloud: Arc::new(Config::new()),
             facts: nd_config::linux::gather(built::paths()),
             startup: None,
         }
@@ -51,6 +56,13 @@ impl CommandLine {
             .unwrap_or_else(|| NetdataConf::load(&self.config, &self.facts, None, false));
         (self.config, self.facts, startup)
     }
+}
+
+/// Whether `-W keepopenfds` is there. It is asked before the parse: the files are closed first of all, so that none
+/// that the daemon opened goes with them.
+pub fn keeps_open_files(arguments: &[String]) -> bool {
+    arguments.iter().any(|a| a == "-Wkeepopenfds")
+        || arguments.windows(2).any(|w| w == ["-W", "keepopenfds"])
 }
 
 fn usage(problem: &str) -> Outcome {
@@ -153,11 +165,13 @@ pub fn parse(arguments: Vec<String>) -> Outcome {
         }
     }
 
+    let cloud = line.cloud.clone();
     let (config, facts, mut startup) = line.loaded();
     // an option after -c changes what the file said
     startup.run_as_user = global::run_as_user(&config, &facts);
     Outcome::Run(Box::new(Launch {
         config,
+        cloud,
         facts,
         startup,
         foreground,
@@ -187,9 +201,43 @@ fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandL
                      default config."
                 );
             }
-            println!("{}", tools::get(line, &section, &key, &default));
+            println!("{}", tools::get(line, "netdata", &section, &key, &default));
             0
         }
+        "set2" => {
+            let Some([file, section, key, value]) = words.values() else {
+                eprint!("{}", help::SET2);
+                return Err(Outcome::Exit(1));
+            };
+            let config = if file == "cloud" {
+                &line.cloud
+            } else {
+                &line.config
+            };
+            config.set_default(&section, &key, &value);
+            return Ok(line);
+        }
+        "get2" => {
+            let Some([file, section, key, default]) = words.values() else {
+                eprint!("{}", help::GET2);
+                return Err(Outcome::Exit(1));
+            };
+            if line.startup.is_none() {
+                eprintln!(
+                    "warning: no configuration file has been loaded. Use -c CONFIG_FILE, before -W get. Using \
+                     default config."
+                );
+            }
+            println!("{}", tools::get(line, &file, &section, &key, &default));
+            0
+        }
+        // there is no CMake cache here: what this build knows of how it was configured
+        "cmakecache" => {
+            println!("{}", built::CONFIGURE);
+            0
+        }
+        // done before anything else, see `keeps_open_files`
+        "keepopenfds" => return Ok(line),
         "simple-pattern" => {
             let Some([pattern, text]) = words.values() else {
                 eprint!("{}", help::SIMPLE_PATTERN);
@@ -202,6 +250,7 @@ fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandL
         "sqlite-meta-recover" => tools::sqlite(line, tools::Sqlite::Recover),
         "sqlite-compact" => tools::sqlite(line, tools::Sqlite::Compact),
         "sqlite-analyze" => tools::sqlite(line, tools::Sqlite::Analyze),
+        "sqlite-alert-cleanup" => tools::sqlite(line, tools::Sqlite::AlertCleanup),
         // service files in use give it; the size of the stacks is `[global] pthread stack size`
         _ if name.starts_with("stacksize=") => {
             if let Some(size) = name.strip_prefix("stacksize=") {

@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the endpoints ask of the daemon. The engines that are not joined yet answer here as they are: health, machine
-//! learning and streaming are off, and the agent is not claimed.
+//! What the endpoints ask of the daemon. The engines that are not joined yet answer here as they are: streaming is off, and
+//! the agent is not claimed.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use nd_api::data::AlertInfo;
 use nd_api::endpoints::{
-    AgentFacts, AlertFacts, DaemonFacts, HealthState, Link, MlFacts, MlMetrics, MlState,
-    NodeFunctions, RegistryFacts, Sender, StreamFacts, write_streaming_path,
+    AgentFacts, DaemonFacts, Link, NodeFunctions, RegistryFacts, Sender, StreamFacts,
+    write_streaming_path,
 };
-use nd_api::selection::{AlertValue, Health};
 use nd_api::{Cloud, Host, Hosts};
 use nd_base::Seconds;
 use nd_functions::HostFunctions;
+use nd_health::Health;
 use nd_model::{Chart, HostFlags};
 use nd_stream_proto::Capabilities;
 use nd_stream_proto::path::{OwnEntry, PathEntry, StreamPath};
@@ -22,6 +21,7 @@ use nd_text::JsonWriter;
 use uuid::Uuid;
 
 use crate::built;
+use crate::parts::ml::Ml;
 use crate::parts::model::functions_of;
 use crate::settings::Settings;
 
@@ -35,7 +35,7 @@ impl Nodes {
         Arc::new(Host {
             machine_guid: host.machine_guid,
             node_id: host.node_id.load().as_deref().copied(),
-            hostname: host.info().registry_hostname.to_string(),
+            hostname: host.info().hostname.to_string(),
             local: host.is_localhost,
         })
     }
@@ -111,6 +111,8 @@ pub struct Facts {
     /// The medians of the last starts and stops, in milliseconds.
     pub start_time_ms: u32,
     pub shutdown_time_ms: u32,
+    health: Arc<Health>,
+    exporting: Option<String>,
     telemetry: bool,
     page_cache_mib: u64,
     channel: &'static str,
@@ -126,6 +128,9 @@ pub struct Known {
     pub started: Seconds,
     pub start_time_ms: u32,
     pub shutdown_time_ms: u32,
+    pub health: Arc<Health>,
+    /// The connectors that are configured, when exporting is on.
+    pub exporting: Option<String>,
 }
 
 impl Facts {
@@ -141,6 +146,8 @@ impl Facts {
             started: known.started,
             start_time_ms: known.start_time_ms,
             shutdown_time_ms: known.shutdown_time_ms,
+            health: known.health,
+            exporting: known.exporting,
             telemetry: settings.telemetry(),
             page_cache_mib: settings.db.page_cache_mib,
             channel: release_channel(&settings.directories.config),
@@ -191,31 +198,6 @@ impl Cloud for Facts {
     }
 }
 
-impl AlertFacts for Facts {
-    fn health(&self, _: &ModelHost) -> HealthState {
-        HealthState::Disabled
-    }
-    fn versions(&self, _: &ModelHost) -> (u64, u64) {
-        (0, 0)
-    }
-    fn write_chart_alarms(&self, _: &Arc<Chart>, json: &mut JsonWriter) {
-        json.member_add_object("alarms");
-        json.object_close();
-    }
-}
-
-impl Health for Facts {
-    fn alerts(&self, _: &Arc<Chart>) -> Vec<AlertInfo> {
-        Vec::new()
-    }
-    fn alert(&self, _: &Arc<Chart>, _: &str) -> Option<AlertValue> {
-        None
-    }
-    fn versions(&self) -> (u64, u64) {
-        (0, 0)
-    }
-}
-
 impl StreamFacts for Facts {
     fn source(&self, _: &ModelHost) -> Option<Link> {
         None
@@ -243,28 +225,13 @@ impl StreamFacts for Facts {
             agent_start: self.started,
             ephemeral: host.info().ephemeral,
             virtual_host: flags.contains(HostFlags::VIRTUAL),
-            health: false,
-            ml: false,
+            health: self.health.is_host_on(host),
+            ml: Ml::is_on(host),
             first_time: nd_contexts::model::host_data(host)
                 .retention
                 .map_or(0, |known| known.first),
         });
         write_streaming_path(json, &StreamPath::default(), &entry);
-    }
-}
-
-impl MlFacts for Facts {
-    fn state(&self, _: &ModelHost) -> MlState {
-        MlState {
-            status: "disabled",
-            kind: "disabled",
-        }
-    }
-    fn metrics(&self, _: &ModelHost) -> Option<MlMetrics> {
-        None
-    }
-    fn write_info(&self, _: &ModelHost, json: &mut JsonWriter) {
-        json.member_add_boolean("enabled", false);
     }
 }
 
@@ -330,10 +297,10 @@ impl DaemonFacts for Facts {
         self.notification_methods.get().cloned()
     }
     fn exporting_enabled(&self) -> bool {
-        false
+        self.exporting.is_some()
     }
     fn exporting_connectors(&self) -> String {
-        String::new()
+        self.exporting.clone().unwrap_or_default()
     }
     fn prometheus_hits(&self) -> u64 {
         self.hits.prometheus.load(Ordering::Relaxed)

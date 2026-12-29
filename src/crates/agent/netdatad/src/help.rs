@@ -36,6 +36,8 @@ const TAIL: &str = "
 
   -W sqlite-analyze        Run update statistics and exit.
 
+  -W sqlite-alert-cleanup  Perform maintenance on the alerts table.
+
   -W set section option value
                            set netdata.conf option from the command line.
 
@@ -52,6 +54,8 @@ const TAIL: &str = "
 
   -W simple-pattern pattern string
                            Check if string matches pattern and exit.
+
+  -W cmakecache            Print how this agent was configured when it was built.
 
 
  Signals netdata handles:
@@ -141,6 +145,33 @@ USAGE: -W set 'section' 'key' 'value'
  If -c netdata.conf is given after (or missing)
  -W set... the user cannot overwrite the command line
  parameters.
+";
+
+pub const GET2: &str = "
+USAGE: -W get2 'conf_file' 'section' 'key' 'value'
+
+ Prints settings of netdata.conf or cloud.conf
+
+ These options interact with: -c netdata.conf
+ -c netdata.conf has to be given before -W get2.
+ conf_file can be \"cloud\" or \"netdata\".
+
+";
+
+pub const SET2: &str = "
+USAGE: -W set2 'conf_file' 'section' 'key' 'value'
+
+ Overwrites settings of netdata.conf or cloud.conf
+
+ These options interact with: -c netdata.conf
+ If -c netdata.conf is given on the command line,
+ before -W set2... the user may overwrite command
+ line parameters at netdata.conf
+ If -c netdata.conf is given after (or missing)
+ -W set2... the user cannot overwrite the command line
+ parameters.
+ conf_file can be \"cloud\" or \"netdata\".
+
 ";
 
 pub const SIMPLE_PATTERN: &str = "

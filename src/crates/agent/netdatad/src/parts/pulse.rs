@@ -1,8 +1,141 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The charts of the daemon about itself (C: `src/daemon/pulse`).
+//! The charts of the daemon about itself: `nd-pulse`.
 //!
-//! - Needs: counters of every other part: `nd_sqlite::Counters`, `Registry::statistics`, `Functions::running`, the engine,
-//!   the web server, `nd_exporting::Report`, `Alerts::figures`; and the model for the charts.
-//! - Gives: `Moment::metrics` of the status file.
-//! - Runs: each second, with `Parts::every_blocking`. `[pulse] extended` adds what is expensive.
-//! - Start: last. Stop: `Step::Workers`, late, so that it sees what the others do; it must not ask a part that is stopped.
+//! - Needs: what the other parts count, in [`Sources`]; and the model for the charts.
+//! - Gives: [`Counters`], for whoever counts as it happens: the web server and its queries.
+//! - Runs: a thread, each `[pulse] update every`. It is not a task, as the engine asks the file system for its figures.
+//! - Start: [`open`] after the model, the thread last. Stop: [`Step::Workers`], late, so that it sees what the others do.
+//!   What it asks then may be stopped, but is still there.
+//! - Not with `[plugins] netdata pulse = no`.
+//! - To join: streaming and Cloud.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use nd_collect::{Cx, HostSink, Tick};
+use nd_config::sections::pulse;
+use nd_functions::Functions;
+use nd_health::Health;
+use nd_model::{Host, Hosts};
+use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
+use nd_registry::Registry;
+use tokio::runtime::Handle;
+
+use super::metadata::Metadata;
+use super::ml::Ml;
+use super::storage;
+use crate::frame::Parts;
+use crate::settings::Settings;
+use crate::shutdown::Step;
+use crate::status::StatusFile;
+
+/// Whom the charts are about.
+pub struct Sources {
+    pub storage: Arc<storage::Joined>,
+    pub metadata: Arc<Metadata>,
+    pub registry: Arc<Registry>,
+    pub functions: Arc<Functions>,
+    pub health: Arc<Health>,
+    pub ml: Option<Arc<Ml>>,
+    pub web: Option<nd_http::Load>,
+    /// Only when dbengine leaves memory for others.
+    pub memory: Option<Arc<StatusFile>>,
+    pub runtime: Handle,
+}
+
+fn count(value: usize) -> Option<u64> {
+    u64::try_from(value).ok()
+}
+
+impl Sources {
+    fn queues(&self) -> Vec<Queue> {
+        let mut queues = vec![
+            Queue {
+                name: "metadata",
+                depth: count(self.metadata.waiting()),
+                dropped: None,
+            },
+            Queue {
+                name: "functions",
+                depth: count(self.functions.running()),
+                dropped: None,
+            },
+        ];
+        if let Some(web) = &self.web {
+            let load = web.figures();
+            queues.push(Queue {
+                name: "web",
+                depth: count(load.waiting),
+                dropped: Some(load.refused),
+            });
+        }
+        queues
+    }
+
+    fn figures(&self) -> Figures {
+        let (logs, shown) = self.health.memory();
+        let engine = self.storage.engine.as_ref();
+        Figures {
+            memory: Memory {
+                ml: self.ml.as_ref().map(|ml| ml.bytes()),
+                health: count(logs + shown),
+                ..Memory::default()
+            },
+            memory_available: self
+                .memory
+                .as_ref()
+                .and_then(|status| status.available_memory()),
+            dbengine: engine.map(|engine| Dbengine {
+                engine: engine.statistics(),
+            }),
+            sqlite: Some(self.metadata.statistics()),
+            registry: self.registry.statistics(),
+            ml: self.ml.as_ref().and_then(|ml| ml.figures()),
+            runtimes: vec![Runtime::of("daemon", &self.runtime)],
+            queues: self.queues(),
+            ..Figures::default()
+        }
+    }
+}
+
+/// The uptime counts from here.
+pub fn open(settings: &Settings, hosts: &Arc<Hosts>) -> Pulse {
+    Pulse::new(hosts.clone(), settings.extended_pulse)
+}
+
+pub fn start(
+    parts: &mut Parts,
+    settings: &Settings,
+    mut pulse: Pulse,
+    localhost: &Arc<Host>,
+    sources: Sources,
+) {
+    if !settings.plugins.pulse {
+        return;
+    }
+    let of_host = localhost.info().update_every;
+    let every = pulse::update_every(&settings.config, of_host.into());
+    let every = u32::try_from(every).unwrap_or(of_host).max(1);
+    let sink = HostSink::new(localhost.clone());
+    let counters: Arc<Counters> = pulse.counters().clone();
+    let mut last: Option<Duration> = None;
+    parts.ticking(
+        Step::Workers,
+        "pulse",
+        "PULSE",
+        Duration::from_secs(every.into()),
+        move |late| {
+            counters.woke_late(late);
+            let tick = Tick::read(every);
+            let before = last.replace(tick.uptime).unwrap_or(tick.uptime);
+            let cx = Cx {
+                sink: &sink,
+                tick: Tick {
+                    elapsed: tick.uptime.saturating_sub(before),
+                    ..tick
+                },
+            };
+            pulse.collect(&cx, &sources.figures(), None);
+        },
+    );
+}

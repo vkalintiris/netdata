@@ -16,6 +16,11 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+#[path = "daemon/gaps.rs"]
+mod gaps;
+#[path = "daemon/signals.rs"]
+mod signals;
+
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Nothing listens there, if a report would ever be sent against the rules.
 const NOWHERE: &str = "http://127.0.0.1:1/";
@@ -78,6 +83,26 @@ impl Agent {
 
     fn at(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
+    }
+
+    /// A script in the directory of the plugins.
+    fn program(&self, name: &str, script: &str) -> PathBuf {
+        let file = self.at("plugins").join(name);
+        fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    /// More lines for netdata.conf.
+    fn configure(&self, lines: &str) {
+        let file = self.at("etc/netdata.conf");
+        let conf = fs::read_to_string(&file).unwrap();
+        fs::write(file, conf + lines).unwrap();
+    }
+
+    /// The JSON of an answer; null when there is none.
+    fn json(&self, path: &str) -> serde_json::Value {
+        serde_json::from_str(&self.get(path).1).unwrap_or_default()
     }
 
     fn text(&self, name: &str) -> String {
@@ -343,14 +368,13 @@ fn samples(agent: &Agent) -> BTreeMap<i64, f64> {
 #[test]
 fn what_a_plugin_collects_is_answered_and_survives_a_restart() {
     let agent = Agent::new();
-    let plugin = agent.at("plugins/test.plugin");
-    let script = "#!/bin/sh\n\
-        echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
-        echo \"DIMENSION one '' absolute 1 10\"\n\
-        echo \"CLABEL colour blue 1\"\necho CLABEL_COMMIT\n\
-        while echo BEGIN test.chart && echo SET one = 425 && echo END; do sleep 1; done\n";
-    fs::write(&plugin, script).unwrap();
-    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755)).unwrap();
+    let plugin = agent.program(
+        "test.plugin",
+        "echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
+         echo \"DIMENSION one '' absolute 1 10\"\n\
+         echo \"CLABEL colour blue 1\"\necho CLABEL_COMMIT\n\
+         while echo BEGIN test.chart && echo SET one = 425 && echo END; do sleep 1; done",
+    );
 
     let running = agent.start();
     let before = wait_for("samples", || Some(samples(&agent)).filter(|s| s.len() > 2));
@@ -371,6 +395,110 @@ fn what_a_plugin_collects_is_answered_and_survives_a_restart() {
     let (_, contexts) = agent.get("/api/v1/context?context=test.context&options=full");
     assert!(contexts.contains("\"colour\":\"blue\""), "{contexts}");
     assert!(running.stop(Signal::SIGTERM).success());
+}
+
+/// Without an engine on disk: alerts and their script, machine learning, exporting, the charts of the daemon, PromQL.
+#[test]
+fn what_is_collected_reaches_all_who_work_with_it() {
+    let agent = Agent::new();
+    agent.program(
+        "test.plugin",
+        "echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
+         echo \"DIMENSION one '' absolute 1 10\"\n\
+         while echo BEGIN test.chart && echo SET one = 425 && echo END; do sleep 1; done",
+    );
+    // it takes the place of the script that sends mail
+    agent.program(
+        "alarm-notify.sh",
+        &format!(
+            // at the start the daemon asks it with one argument what it can do
+            "[ $# -gt 1 ] && echo \"$NETDATA_REGISTRY_UNIQUE_ID $7 $9\" >> '{}'",
+            agent.at("notified").display()
+        ),
+    );
+    agent.configure(
+        "[db]\n db = ram\n[ml]\n enabled = yes\n[health]\n run at least every = 1s\n\
+         postpone alarms during hibernation for = 0\n",
+    );
+    fs::create_dir(agent.at("etc/health.d")).unwrap();
+    fs::write(
+        agent.at("etc/health.d/test.conf"),
+        "template: test_high\n on: test.context\n calc: $one\n units: things\n every: 1s\n warn: $this > 10\n \
+         to: sysadmin\n",
+    )
+    .unwrap();
+    let database = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = database.local_addr().unwrap().port();
+    fs::write(
+        agent.at("etc/exporting.conf"),
+        format!(
+            "[exporting:global]\n enabled = yes\n update every = 1s\n\
+             [graphite:mine]\n enabled = yes\n destination = 127.0.0.1:{port}\n send charts matching = test.*\n"
+        ),
+    )
+    .unwrap();
+    let running = agent.start();
+
+    let (mut stream, _) = database.accept().unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut sent = Vec::new();
+    wait_for("the exporter", || {
+        let mut some = [0; 4096];
+        let n = stream.read(&mut some).unwrap();
+        sent.extend_from_slice(&some[..n]);
+        String::from_utf8_lossy(&sent)
+            .contains("test.chart.one")
+            .then_some(())
+    });
+
+    let raised = wait_for("the alert", || {
+        let alarms = agent.json("/api/v1/alarms");
+        alarms["alarms"]["test.chart.test_high"]
+            .is_object()
+            .then_some(alarms)
+    });
+    assert_eq!(
+        raised["alarms"]["test.chart.test_high"]["status"],
+        "WARNING"
+    );
+    let told = wait_for("the notification", || {
+        Some(agent.text("notified")).filter(|t| t.ends_with('\n'))
+    });
+    let guid = agent.text("lib/registry/netdata.public.unique.id");
+    assert_eq!(
+        told.trim_end(),
+        format!("{} test_high WARNING", guid.trim())
+    );
+
+    let info = agent.json("/api/v1/info");
+    assert_eq!(info["alarms"]["warning"], 1, "{info}");
+    assert_eq!(info["exporting-connectors"], "Graphite");
+    assert_eq!(info["ml-info"]["enabled"], true);
+    let version =
+        option_env!("NETDATA_BUILD_VERSION").unwrap_or(concat!("v", env!("CARGO_PKG_VERSION")));
+    assert_eq!(info["version"], version);
+    wait_for("machine learning", || {
+        let known = agent.json("/api/v1/ml_info");
+        (known["total-dimensions"].as_u64() >= Some(1)).then_some(())
+    });
+    wait_for("the charts of the daemon", || {
+        let charts = agent.json("/api/v1/charts");
+        charts["charts"]["netdata.memory"].is_object().then_some(())
+    });
+    let answer = agent.json("/api/v1/query?query=test_context");
+    assert_eq!(answer["status"], "success", "{answer}");
+    assert_eq!(answer["data"]["result"][0]["value"][1], "42.5", "{answer}");
+    assert!(running.stop(Signal::SIGTERM).success());
+
+    // nothing is kept, and the question is still understood
+    for mode in ["alloc", "none"] {
+        let agent = Agent::new();
+        agent.configure(&format!("[db]\n db = {mode}\n"));
+        let running = agent.start();
+        let answer = agent.json("/api/v1/query?query=test_context");
+        assert_eq!(answer["status"], "success", "{mode}: {answer}");
+        assert!(running.stop(Signal::SIGTERM).success());
+    }
 }
 
 #[test]

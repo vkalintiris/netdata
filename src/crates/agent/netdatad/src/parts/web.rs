@@ -6,42 +6,51 @@
 //! - Start: twice. The sockets are opened by [`Bound::open`] before the change of user; what connects then waits in the
 //!   queue of the kernel. [`start`] serves them, after all that endpoints need. Stop: [`Step::ExportersHealthWeb`],
 //!   which closes the sockets, ends the WebSocket sessions and lets running requests finish.
-//! - To join: `Claim`, `Aclk`, `BearerProtection` and `BearerGetToken` need Cloud, `StreamInfo` streaming, `MlInfo` machine
-//!   learning, and `Manage` with all of alerts health. [`facts`] says what of these the other endpoints ask, until they are
+//! - To join: `Claim`, `Aclk`, `BearerProtection` and `BearerGetToken` need Cloud, `StreamInfo` streaming, and `PromqlRules`
+//!   and `PromqlAlerts` the alerts of `alerts.d`. [`facts`] says what of these the other endpoints ask, until they are
 //!   there. The handler gets `stream()` from streaming, and `websocket()` from the dashboard and MCP. An endpoint that is
 //!   not in the router answers 503 or 404 by itself, see `nd-api`.
 
 mod facts;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use nd_api::endpoints::{
     AgentView, AllMetricsEndpoint, Badge, ChartV1, ChartsV1, ConfigEndpoint, ContextV1, Data,
-    Describe, FunctionCalls, FunctionEndpoint, FunctionsEndpoint, FunctionsV1, InfoV1, Me,
-    MetricWeights, ProgressEndpoint, RegistryEndpoint, Settings as SettingsFile, WeightsShape,
-    What, register_api_calls,
+    Describe, FunctionCalls, FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1,
+    Manage, ManagementKey, Me, MetricWeights, ProgressEndpoint, RegistryEndpoint,
+    Settings as SettingsFile, WeightsShape, What, register_api_calls,
 };
 use nd_api::selection::QueryData;
-use nd_api::{ApiError, BearerTokens, Call, Control, Endpoint, Reply, Router, Site, Transactions};
+use nd_api::{
+    ApiError, BearerTokens, Call, Control, Endpoint, QueryCounter, QuerySource, Reply, Router,
+    Site, Transactions,
+};
 use nd_config::Config;
-use nd_exporting::{AllMetrics, ModelSource};
+use nd_exporting::ModelSource;
 use nd_functions::Functions;
-use nd_http::{Bearer, Completed, Handler, Request, Response, Server, ServerError, StaticFiles};
+use nd_http::{
+    Bearer, Completed, Handler, Lane, Limits, Load, Request, Response, Server, ServerError,
+    StaticFiles,
+};
 use nd_model::Hosts;
 use nd_promql::Api;
 use nd_promql_store::{Contexts as PromqlContexts, Samples};
+use nd_pulse::Counters;
 use nd_query::Smoothing;
 use nd_registry::Registry;
 use nd_status_file::ExitReason;
 use nd_system_info::BuildInfo;
+use nd_text::{JsonOptions, JsonWriter};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 pub use self::facts::Known;
 use self::facts::{Facts, Nodes};
 use super::contexts::Contexts;
+use super::ml::{self, Ml};
 use super::model::functions_of;
 use super::storage;
 use crate::frame::Parts;
@@ -67,11 +76,21 @@ struct Web {
 
 /// The handler that the server has from the beginning. It is filled when the parts are ready.
 #[derive(Default)]
-struct Front(OnceLock<Web>);
+struct Front {
+    web: OnceLock<Web>,
+    /// For the charts of the daemon.
+    counters: OnceLock<Arc<Counters>>,
+}
 
 impl Handler for Front {
+    fn lane(&self, request: &Request) -> Lane {
+        self.web
+            .get()
+            .map_or(Lane::Light, |web| web.site.lane(request))
+    }
+
     fn handle(&self, request: &Request, response: &mut Response) {
-        match self.0.get() {
+        match self.web.get() {
             Some(web) => web.site.serve(&web.files, request, response),
             None => response.code = 503,
         }
@@ -80,7 +99,7 @@ impl Handler for Front {
     /// Cloud gets the API only, no files. The deadline and the cancellation of a request are with the connection to Cloud,
     /// which calls [`Site::serve_cloud`] with them itself; what comes this way ends when the request says so.
     fn handle_cloud(&self, request: &Request, response: &mut Response) {
-        match self.0.get() {
+        match self.web.get() {
             Some(web) => {
                 let gone = || request.cancelled();
                 let control = Control {
@@ -94,20 +113,36 @@ impl Handler for Front {
     }
 
     fn bearer(&self, token: &str) -> Bearer {
-        self.0
+        self.web
             .get()
             .map_or(Bearer::Unknown, |web| web.tokens.lookup(token))
     }
 
     fn bearer_protected(&self) -> bool {
-        self.0.get().is_some_and(|web| web.tokens.is_protected())
+        self.web.get().is_some_and(|web| web.tokens.is_protected())
     }
 
     fn completed(&self, request: &Request, done: &Completed) {
-        if let Some(web) = self.0.get() {
+        if let Some(web) = self.web.get() {
             web.site.transactions.sent(request.transaction, done.sent);
         }
+        if let Some(counters) = self.counters.get() {
+            counters.request_completed(done.prepare + done.send, done.size, done.sent);
+            counters.web_bytes(done.received, done.wire);
+        }
         log_access(request, done);
+    }
+
+    fn connected(&self) {
+        if let Some(counters) = self.counters.get() {
+            counters.client_connected();
+        }
+    }
+
+    fn disconnected(&self) {
+        if let Some(counters) = self.counters.get() {
+            counters.client_disconnected();
+        }
     }
 }
 
@@ -157,12 +192,23 @@ pub struct Bound {
 }
 
 impl Bound {
-    pub fn open(config: nd_http::Config) -> Result<Self, ServerError> {
+    pub fn open(config: nd_http::Config, limits: Limits) -> Result<Self, ServerError> {
         let front = Arc::new(Front::default());
         Ok(Self {
-            server: Server::bind(config, front.clone())?,
+            server: Server::bind(config, front.clone())?.with_limits(limits),
             front,
         })
+    }
+
+    /// How busy the server is, also while it runs.
+    pub fn load(&self) -> Load {
+        self.server.load()
+    }
+
+    /// Whom to tell of clients and requests.
+    pub fn count(&self, counters: Arc<Counters>) {
+        // there is one
+        let _ = self.front.counters.set(counters);
     }
 }
 
@@ -177,6 +223,11 @@ pub struct Needs {
     pub contexts: Contexts,
     pub storage: Arc<storage::Joined>,
     pub build: Arc<BuildInfo>,
+    pub ml: Option<Arc<Ml>>,
+    /// Queries of users that run now.
+    pub queries: Arc<AtomicUsize>,
+    pub counters: Arc<Counters>,
+    pub all_metrics: AllMetricsEndpoint<ModelSource>,
     pub known: Known,
 }
 
@@ -197,24 +248,51 @@ fn smoothing(config: &Config) -> Smoothing {
     }
 }
 
-/// `[prometheus:exporter]` of exporting.conf, that of the user or else the stock one.
-fn all_metrics(settings: &Settings) -> AllMetrics {
-    let config = Config::new();
-    let dirs = &settings.directories;
-    if !config.load(&dirs.config.join("exporting.conf"), false) {
-        config.load(&dirs.stock_config.join("exporting.conf"), false);
+/// Counts the queries of users while they run: nothing is trained meanwhile.
+struct Querying<H> {
+    handler: H,
+    running: Arc<AtomicUsize>,
+}
+
+impl<H: nd_api::Handler> nd_api::Handler for Querying<H> {
+    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
+        struct Running<'a>(&'a AtomicUsize);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.running.fetch_add(1, Ordering::Relaxed);
+        let _running = Running(&self.running);
+        self.handler.handle(call)
     }
-    let sections: Vec<nd_exporting::Section> = config
-        .section_names()
-        .into_iter()
-        .map(|name| nd_exporting::Section {
-            options: config.read_section(&name),
-            name,
-        })
-        .collect();
-    let exporting = nd_exporting::Config::from_sections(&sections, &settings.host.hostname);
-    let prefix = settings.config.get("global", "host access prefix", "");
-    AllMetrics::new(exporting.prometheus, prefix)
+}
+
+/// Tells the charts of the daemon what queries cost.
+struct Costs(Arc<Counters>);
+
+impl QueryCounter for Costs {
+    fn queried(&self, source: QuerySource, metrics: u64, read: u64, made: u64) {
+        let source = match source {
+            QuerySource::Data => nd_pulse::QuerySource::Data,
+            QuerySource::Weights => nd_pulse::QuerySource::Weights,
+            QuerySource::Badge => nd_pulse::QuerySource::Badge,
+        };
+        self.0.queries(source, metrics, read, made);
+    }
+}
+
+/// `/api/v1/ml_info`
+struct MlInfo(Arc<Hosts>);
+
+impl nd_api::Handler for MlInfo {
+    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
+        let mut json = JsonWriter::new(JsonOptions::default());
+        if let Some(host) = self.0.by_guid(&call.caller.host.machine_guid) {
+            Ml::write_detection(&host, &mut json);
+        }
+        Ok(Reply::json(json.finalize()))
+    }
 }
 
 /// Counts what is asked for, by the format of the answer.
@@ -235,15 +313,15 @@ impl nd_api::Handler for Counted {
     }
 }
 
-fn promql(needs: &Needs) -> Option<Promql> {
+fn promql(needs: &Needs) -> Promql {
     let settings = &needs.settings;
     let options = nd_promql::Settings::from_config(&settings.config, settings.facts.stream_parent);
-    let samples = Samples::new(needs.hosts.clone(), needs.storage.engine.clone()?);
+    let samples = Samples::new(needs.hosts.clone(), needs.storage.engine.clone());
     let contexts = PromqlContexts::new(needs.hosts.clone(), needs.contexts.clone());
-    Some(Arc::new(Api::new(contexts, samples, options)))
+    Arc::new(Api::new(contexts, samples, options))
 }
 
-fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
+fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
     let Needs {
         settings,
         guid,
@@ -254,19 +332,29 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
         contexts,
         storage,
         build,
+        ml,
+        queries,
+        counters,
+        all_metrics,
         known,
     } = needs;
     let lib = &settings.directories.lib;
     let nodes = known.nodes.clone();
     let tokens = Arc::new(BearerTokens::open(lib, guid, settings.bearer_protection()));
     let transactions = Transactions::new();
+    let health = known.health.clone();
+    let alerts = Arc::new(HealthFacts {
+        health: health.clone(),
+        hosts: hosts.clone(),
+    });
+    let started = known.started;
     let facts = Arc::new(Facts::new(&settings, known));
     let nodes_version = facts.nodes_version.clone();
     let data = Arc::new(QueryData {
         hosts: hosts.clone(),
         contexts: contexts.clone(),
         agents: nodes.clone(),
-        health: facts.clone(),
+        health: alerts.clone(),
         smoothing: smoothing(&settings.config),
         max_cells: MAX_CELLS,
         threads: settings.threads.cpus,
@@ -279,9 +367,9 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
         build,
         cloud: facts.clone(),
         bearer: tokens.clone(),
-        alerts: facts.clone(),
+        alerts: alerts.clone(),
         streams: facts.clone(),
-        ml: facts.clone(),
+        ml: Arc::new(ml::Facts { ml, started }),
         agent: facts.clone(),
     });
     let describe = |what| Describe {
@@ -293,10 +381,17 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
         daemon: facts.clone(),
         single,
     };
-    let weights = |shape| MetricWeights {
-        data: data.clone(),
-        shape,
-        transactions: transactions.clone(),
+    let weights = |shape| Querying {
+        handler: MetricWeights {
+            data: data.clone(),
+            shape,
+            transactions: transactions.clone(),
+        },
+        running: queries.clone(),
+    };
+    let samples = || Querying {
+        handler: Data(data.clone()),
+        running: queries.clone(),
     };
     let calls = || FunctionCalls {
         functions: functions.clone(),
@@ -311,11 +406,21 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
         register_api_calls(&own, hostname, transactions.clone());
     }
 
+    let key = settings.config.get_filename(
+        "registry",
+        "netdata management api key file",
+        &lib.join("netdata.api.key"),
+    );
+    let manage = Manage {
+        key: ManagementKey::open(&key),
+        health: alerts,
+    };
+
     let mut router = Router::new()
         .on(Endpoint::Me, Me)
         .on(Endpoint::Settings, SettingsFile::new(lib))
-        .on(Endpoint::DataV1, Data(data.clone()))
-        .on(Endpoint::Data, Data(data.clone()))
+        .on(Endpoint::DataV1, samples())
+        .on(Endpoint::Data, samples())
         .on(Endpoint::WeightsV1, weights(WeightsShape::Contexts))
         .on(
             Endpoint::MetricCorrelations,
@@ -350,10 +455,7 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
         .on(
             Endpoint::AllMetrics,
             Counted {
-                metrics: AllMetricsEndpoint {
-                    metrics: all_metrics(&settings),
-                    source: Arc::new(ModelSource::new(hosts.clone(), Arc::new(|_| Vec::new()))),
-                },
+                metrics: all_metrics,
                 facts: facts.clone(),
             },
         )
@@ -382,9 +484,12 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
             }),
         },
     );
-    if let Some(api) = promql {
-        router = router.promql(api, u32::try_from(storage.tiers.len()).unwrap_or(1));
-    }
+    router = router
+        .promql(promql, u32::try_from(storage.tiers.len()).unwrap_or(1))
+        .alerts(&health, &view)
+        .on(Endpoint::Manage, manage)
+        .on(Endpoint::MlInfo, MlInfo(hosts))
+        .count_queries(Arc::new(Costs(counters)));
     let files = StaticFiles::new(settings.directories.web.clone());
     Web {
         site: Site {
@@ -434,15 +539,14 @@ pub fn ask_notification_methods(parts: &mut Parts, scripts: Scripts, told: Arc<O
 pub async fn start(parts: &mut Parts, bound: Bound, needs: Needs) {
     let Bound { server, front } = bound;
     let promql = promql(&needs);
-    if let Some(api) = promql.clone() {
-        parts.on_stop_blocking(Step::RefuseWork, "PromQL", move || {
-            api.operations().shutdown(PROMQL_PATIENCE);
-        });
-    }
+    let api = promql.clone();
+    parts.on_stop_blocking(Step::RefuseWork, "PromQL", move || {
+        api.operations().shutdown(PROMQL_PATIENCE);
+    });
     let runtime = Handle::current();
     let made = tokio::task::spawn_blocking(move || {
         // it is the only one that sets it
-        let _ = front.0.set(site(needs, promql.as_ref(), runtime));
+        let _ = front.web.set(site(needs, &promql, runtime));
     });
     if made.await.is_err() {
         nd_log::fatal!("the web server panicked");

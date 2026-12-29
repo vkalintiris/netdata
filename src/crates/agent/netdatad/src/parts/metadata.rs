@@ -6,7 +6,7 @@
 //!   changes. [`pending`] stores what the model marked as changed.
 //! - Start: before the model. Stop: the writer in [`Step::Metadata`], after everything that submits; the databases in
 //!   [`Step::Databases`], contexts first, as that connection has the other file attached.
-//! - To join: health has tables of its own in the first database.
+//! - Health has tables of its own in the first database, which it writes itself: [`Metadata::database`].
 
 pub mod pending;
 
@@ -19,7 +19,7 @@ use nd_metadata::{
     AgentEvent, DimensionData, Error, Limits, Maintenance, Reader, Store, Write, Writer,
     WriterOptions,
 };
-use nd_sqlite::{Config, Database, Location, open_context, open_meta};
+use nd_sqlite::{Config, Counters, CountersSnapshot, Database, Location, open_context, open_meta};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -36,13 +36,23 @@ const CLOSE_PATIENCE: Duration = Duration::from_secs(5);
 pub struct Metadata {
     store: Arc<Store>,
     writer: Arc<Writer>,
+    /// `netdata-meta.db`.
+    database: Arc<Database>,
+    counters: Arc<Counters>,
     /// Connections that nobody uses now.
     readers: Mutex<Vec<Reader>>,
     /// The databases are files. Those in memory know nothing of an earlier run.
     has_files: bool,
 }
 
-fn open(config: &Config, needed: bool) -> Option<(Arc<Database>, Arc<Database>)> {
+struct Opened {
+    meta: Arc<Database>,
+    context: Arc<Database>,
+    counters: Arc<Counters>,
+    has_files: bool,
+}
+
+fn open(config: &Config, needed: bool) -> Option<Opened> {
     if let Err(e) = nd_sqlite::init_library() {
         fatal!("Cannot set up SQLite: {e}");
     }
@@ -64,7 +74,12 @@ fn open(config: &Config, needed: bool) -> Option<(Arc<Database>, Arc<Database>)>
             *e.database?
         }
     };
-    Some((meta, Arc::new(context)))
+    Some(Opened {
+        meta,
+        context: Arc::new(context),
+        counters: config.counters.clone(),
+        has_files: matches!(config.location, Location::Directory(_)),
+    })
 }
 
 /// Opens and migrates the databases, and starts their writer.
@@ -83,15 +98,18 @@ pub async fn start(
     );
     let needed = settings.db.mode == DbMode::DbEngine;
     let opened = tokio::task::spawn_blocking(move || {
-        match open(&config, needed) {
-            Some(files) => Some((files, true)),
-            // everything else needs databases, so it gets some that nobody will miss
-            None => Some((open(&Config::new(Location::Memory, sqlite), true)?, false)),
-        }
+        // everything else needs databases, so it gets some that nobody will miss
+        open(&config, needed).or_else(|| open(&Config::new(Location::Memory, sqlite), true))
     });
-    let Ok(Some(((meta, context), has_files))) = opened.await else {
+    let Ok(Some(opened)) = opened.await else {
         fatal!("Cannot open the databases of the metadata");
     };
+    let Opened {
+        meta,
+        context,
+        counters,
+        has_files,
+    } = opened;
 
     let store = Arc::new(Store::new(meta.clone(), context.clone()));
     let limits = Limits {
@@ -113,6 +131,8 @@ pub async fn start(
     let joined = Arc::new(Metadata {
         store,
         writer,
+        database: meta.clone(),
+        counters,
         readers: Mutex::default(),
         has_files,
     });
@@ -148,6 +168,20 @@ fn event(kind: AgentEvent, value: i64) -> Write {
 }
 
 impl Metadata {
+    /// `netdata-meta.db`. Who holds it makes the writer of the metadata wait.
+    pub fn database(&self) -> &Arc<Database> {
+        &self.database
+    }
+
+    /// How many batches wait for the writer.
+    pub fn waiting(&self) -> usize {
+        self.writer.waiting()
+    }
+
+    pub fn statistics(&self) -> CountersSnapshot {
+        self.counters.snapshot()
+    }
+
     /// Queues changes that can be made again: `failed` is told on the writing thread, or at once, when they are not stored.
     /// It must not wait.
     pub fn submit(&self, batch: Vec<Write>, failed: impl Fn(&Error) + Send + Sync + 'static) {

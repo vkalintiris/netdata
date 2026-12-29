@@ -4,6 +4,7 @@
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown, lchown};
 use std::path::{Path, PathBuf};
 
@@ -327,7 +328,21 @@ impl Owned<'_> {
         {
             tracing::error!("Cannot chown the pid file to {uid}:{gid}: {e}");
         }
+        // a file that root opened for what the daemon writes there
+        if let Err(e) = give_open(std::io::stderr(), owner) {
+            tracing::error!("Cannot chown the file of stderr to {uid}:{gid}: {e}");
+        }
     }
+}
+
+/// Gives the file behind a descriptor away, if it is a file: a terminal or a pipe stays whose it is.
+fn give_open(open: impl AsFd, (uid, gid): (u32, u32)) -> std::io::Result<()> {
+    let file = File::from(open.as_fd().try_clone_to_owned()?);
+    let has = file.metadata()?;
+    if has.is_file() && (has.uid(), has.gid()) != (uid, gid) {
+        fchown(&file, Some(uid), Some(gid))?;
+    }
+    Ok(())
 }
 
 fn switch_to(user: &User) -> Result<(), String> {
@@ -388,6 +403,19 @@ mod tests {
         ] {
             assert_eq!(wanted_oom_score(setting), expected, "{setting:?}");
         }
+    }
+
+    #[test]
+    fn only_a_file_of_another_owner_is_given_away() {
+        let file = tempfile::tempfile().unwrap();
+        let has = file.metadata().unwrap();
+        assert!(give_open(&file, (has.uid(), has.gid())).is_ok());
+        let other = (has.uid().wrapping_add(1), has.gid());
+        // only root can do it, and it is tried
+        let tried = give_open(&file, other);
+        assert_eq!(tried.is_ok(), Uid::effective().is_root());
+        let pipe = std::io::pipe().unwrap().0;
+        assert!(give_open(&pipe, other).is_ok());
     }
 
     #[test]

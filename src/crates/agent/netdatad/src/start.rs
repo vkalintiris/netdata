@@ -115,7 +115,13 @@ fn log_panics(status: Arc<OnceLock<Arc<StatusFile>>>) {
 
 pub fn main() -> ExitCode {
     let started = Instant::now();
-    sys::close_inherited_files();
+    let arguments: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if !cmdline::keeps_open_files(&arguments) {
+        sys::close_inherited_files();
+    }
     let variable = |name: &str| std::env::var(name).ok();
     let invocation = nd_log::invocation_id(
         variable("NETDATA_INVOCATION_ID").as_deref(),
@@ -129,14 +135,14 @@ pub fn main() -> ExitCode {
     if let Err(e) = sys::ignore(Signal::SIGPIPE) {
         tracing::error!("Cannot ignore SIGPIPE: {e}");
     }
-    let arguments = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
     let launch = match cmdline::parse(arguments) {
         Outcome::Run(launch) => *launch,
         Outcome::Exit(code) => return ExitCode::from(code),
     };
+    // only now: what the command line asks for instead of the daemon ends on these as every program does
+    if let Err(e) = sys::survive_signals() {
+        tracing::error!("Cannot handle signals: {e}");
+    }
     let known = Arc::new(OnceLock::new());
     log_panics(known.clone());
     let run = std::panic::AssertUnwindSafe(|| {
@@ -170,7 +176,7 @@ fn prepare(
     let invocation_text = uuid::Uuid::from_bytes(invocation).simple().to_string();
 
     directories::make_log_dir(&launch.startup.directories);
-    let settings = Settings::load(launch.config, launch.facts, launch.startup);
+    let settings = Settings::load(launch.config, launch.cloud, launch.facts, launch.startup);
     logger.set_flood_protection_enabled(false);
     logger.configure(&settings.log_settings());
 
@@ -248,7 +254,7 @@ fn prepare(
 
     let web = if settings.has_web_server() {
         steps.next("web server sockets");
-        match web::Bound::open(settings.web_server()) {
+        match web::Bound::open(settings.web_server(), settings.web_limits()) {
             Ok(web) => Some(web),
             Err(e) => {
                 status.exit.add(ExitReason::ALREADY_RUNNING);

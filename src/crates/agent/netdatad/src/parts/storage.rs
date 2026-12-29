@@ -51,6 +51,8 @@ pub struct Joined {
     pub engine: Option<Arc<Engine>>,
     /// Of tier 0 on disk, in MiB.
     pub disk_quota: u64,
+    /// The caches leave memory for others.
+    pub leaves_memory: bool,
     listener: Listener,
 }
 
@@ -84,8 +86,14 @@ impl Joined {
         } else {
             DimensionRetention::NoEngine
         };
+        // Also tier 0 on disk, which is none of ours when memory takes its place: children may have written it.
+        let finest = self.engine.as_ref().and_then(|engine| engine.tier(0));
+        let finest = finest.map(|engine| HostTier {
+            engine,
+            grouping: 1,
+        });
         Arc::new(Retained {
-            tiers: self.tiers.clone(),
+            tiers: self.tiers.iter().cloned().chain(finest).collect(),
             otherwise,
         })
     }
@@ -239,6 +247,9 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
     Joined {
         mode,
         history: u32::try_from(settings.db.history_entries).unwrap_or(u32::MAX),
+        leaves_memory: options
+            .as_ref()
+            .is_some_and(|options| options.out_of_memory_protection > 0),
         backfill: options.map_or(Backfill::New, |options| options.backfill),
         tiers,
         engine,
@@ -255,6 +266,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn samples_in_tier_0_on_disk_keep_a_dimension_of_a_daemon_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = EngineConfig {
+            direct_io: false,
+            ..EngineConfig::new(dir.path(), vec![TierConfig::default(); 2])
+        };
+        let engine = Arc::new(Engine::open(config).unwrap());
+        let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Ram, 1024, 1));
+        let joined = Joined {
+            mode: DbMode::Ram,
+            history: 1024,
+            backfill: Backfill::New,
+            tiers: tiers(Some(memory), Some((&engine, &[1, 60]))).collect(),
+            engine: Some(engine.clone()),
+            disk_quota: 0,
+            leaves_memory: false,
+            listener: Listener::default(),
+        };
+        let id = Uuid::from_u128(7);
+        let answer = || joined.retained(dir.path()).retention(id);
+        assert_eq!(answer(), DimensionRetention::Gone);
+        let _held = engine.tier(0).unwrap().metric_or_create(&id, 1, 0);
+        assert_eq!(answer(), DimensionRetention::Stored);
+    }
+
+    #[test]
     fn what_no_engine_knows_depends_on_the_files() {
         let dir = tempfile::tempdir().unwrap();
         let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
@@ -265,6 +302,7 @@ mod tests {
             tiers: tiers(Some(memory.clone()), None).collect(),
             engine: None,
             disk_quota: 0,
+            leaves_memory: false,
             listener: Listener::default(),
         };
         let id = Uuid::from_u128(7);

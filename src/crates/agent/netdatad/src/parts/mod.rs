@@ -10,19 +10,17 @@
 //!
 //! Each part needs only those above it.
 //!
-//! 1. [`metadata`]: databases and their writer. Archived hosts and charts are read from them.
-//! 2. [`functions`]: the calls, and dynamic configuration.
-//! 3. [`storage`]: dbengine or memory. Recovery takes long and needs nobody.
-//! 4. [`ml`]: only its state, so that charts can have it.
-//! 5. [`contexts`]: the catalogue, empty.
-//! 6. [`model`]: the hosts, with the hooks that lead to all others. The local host is created here, with its labels from the
+//! 1. [`storage`]: dbengine or memory. Recovery takes long and needs nobody.
+//! 2. [`metadata`]: databases and their writer. Archived hosts and charts are read from them.
+//! 3. [`functions`]: the calls, and dynamic configuration. [`registry`].
+//! 4. [`health`] and [`ml`]: only their state, so that hosts and charts can have it; and [`contexts`], empty.
+//! 5. [`model`]: the hosts, with the hooks that lead to all others. The local host is created here, with its labels from the
 //!    system information; then the archived hosts are loaded.
-//! 7. [`registry`], [`cloud`] (the claiming state only), [`queries`].
-//! 8. [`health`]: the configuration of alerts and their loops.
-//! 9. [`web`]: the endpoints. The port was open since before the change of user.
-//! 10. [`streaming`]: receivers come through the web server; senders start for hosts that exist.
-//! 11. [`exporting`], [`statsd`], [`collectors`], the threads of [`ml`] and [`contexts`], the connection of [`cloud`].
-//! 12. [`pulse`]: charts of the daemon about the others.
+//! 6. [`health`]: the rules, and the thread that evaluates them. [`cloud`] (the claiming state only), [`queries`].
+//! 7. [`web`]: the endpoints. The port was open since before the change of user.
+//! 8. [`streaming`]: receivers come through the web server; senders start for hosts that exist.
+//! 9. [`statsd`], [`collectors`], the threads of [`ml`], [`exporting`], the connection of [`cloud`].
+//! 10. [`pulse`]: charts of the daemon about the others.
 //!
 //! # The order of the stop
 //!

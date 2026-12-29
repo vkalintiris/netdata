@@ -87,12 +87,10 @@ pub fn sqlite(config: &Config) -> nd_sqlite::Settings {
     }
 }
 
-/// cloud.conf, which claiming writes.
-fn cloud(directories: &Directories) -> Config {
-    let cloud = Config::new();
+/// Reads cloud.conf, which claiming writes, over what the command line set.
+pub fn load_cloud(cloud: &Config, directories: &Directories) {
     // it is there only after claiming
     let _ = cloud.load(&directories.cloud.join("cloud.conf"), true);
-    cloud
 }
 
 /// The limits of the web server on sockets come from the limit of open files, raised by then.
@@ -104,7 +102,8 @@ fn quarter_of_open_files() -> i64 {
 }
 
 impl Settings {
-    pub fn load(config: Arc<Config>, facts: Facts, startup: Startup) -> Self {
+    /// `cloud` has what the command line set for cloud.conf.
+    pub fn load(config: Arc<Config>, cloud: Arc<Config>, facts: Facts, startup: Startup) -> Self {
         let directories = startup.directories;
         let stream = stream(&directories);
         let facts = with_role(facts, &stream);
@@ -116,7 +115,7 @@ impl Settings {
         let db = db::load(&config, &defaults);
         let extended_pulse = pulse::extended(&config);
         let plugins = pulse::plugins(&config);
-        let cloud = Arc::new(cloud(&directories));
+        load_cloud(&cloud, &directories);
         let cloud_url = cloud.get("global", "url", DEFAULT_CLOUD_URL);
         Self {
             config,
@@ -175,6 +174,15 @@ impl Settings {
 
     pub fn has_web_server(&self) -> bool {
         web::mode(&self.config) != Mode::None
+    }
+
+    /// The threads of the web server.
+    pub fn web_limits(&self) -> nd_http::Limits {
+        nd_http::Limits {
+            threads: web::query_threads(&self.config, self.profile, self.threads.cpus),
+            stack_size: usize::try_from(self.threads.stack_size).unwrap_or(1 << 20),
+            ..nd_http::Limits::default()
+        }
     }
 
     /// `[web]`, for the server.

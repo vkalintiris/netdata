@@ -8,8 +8,8 @@
 //!   [`Step::Maintenance`]; [`local`] looks at what changes on this machine.
 //! - Stop: [`Step::HostCollection`] closes the metrics of all hosts in the engine, before [`Step::Storage`] closes that. It
 //!   waits for charts that are locked, up to the limit of the step.
-//! - To join: `remove-stale-node` and `mark-stale-nodes-ephemeral` with streaming, and the parts that the table names and
-//!   that are not joined yet.
+//! - To join: the parts that the table names and that are not joined yet.
+//! - [`removal`]: the commands of `netdatacli` for nodes that do not come back.
 //!
 //! # Who gets a hook, in this order
 //!
@@ -43,6 +43,7 @@
 //! [`pending`](super::metadata::pending) looks for the marks.
 
 pub mod local;
+pub mod removal;
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -53,6 +54,7 @@ use nd_base::{DbMode, Seconds};
 use nd_config::sections::db::{Backfill, Db};
 use nd_contexts::Identity;
 use nd_functions::{Functions, HostFunctions};
+use nd_health::Health;
 use nd_log::fatal;
 use nd_metadata::{ArchivedHost, LoadPolicy, Write};
 use nd_model::{
@@ -64,6 +66,7 @@ use uuid::Uuid;
 
 use super::contexts::{Contexts, Late};
 use super::metadata::{Metadata, pending};
+use super::ml::Ml;
 use super::storage;
 use crate::built;
 use crate::frame::Parts;
@@ -84,6 +87,8 @@ struct Engines {
     contexts: Contexts,
     metadata: Arc<Metadata>,
     functions: Arc<Functions>,
+    health: Arc<Health>,
+    ml: Option<Arc<Ml>>,
     /// Those of the local host exist before it.
     local_functions: Arc<HostFunctions>,
     /// Changes when a host comes or goes.
@@ -97,9 +102,11 @@ fn identity(host: &Host) -> Identity {
     }
 }
 
-/// Whether the catalogue has to look for samples of an earlier run. Those of a memory engine went with it.
+/// Whether the catalogue has to look for samples of an earlier run. Those of a memory engine went with it, but a host
+/// in memory may have higher tiers on disk.
 fn is_stored(host: &Host) -> bool {
-    host.mode == DbMode::DbEngine
+    let on_disk = |tier: &nd_model::HostTier| tier.engine.mode() == DbMode::DbEngine;
+    host.mode == DbMode::DbEngine || host.tiers.iter().any(on_disk)
 }
 
 impl Engines {
@@ -111,6 +118,10 @@ impl Engines {
         let contexts = self
             .contexts
             .add_host(host.machine_guid, identity(host), is_stored(host));
+        if !is_stored(host) {
+            // there is nothing to load, and nobody else says so
+            host.clear_flags(HostFlags::PENDING_CONTEXT_LOAD);
+        }
         if nd_contexts::model::host(host).is_none() {
             nd_contexts::model::attach_host(host, contexts);
             self.nodes_version.fetch_add(1, Ordering::Relaxed);
@@ -139,11 +150,19 @@ impl Hooks for Engines {
 
     fn host_changed(&self, host: &Arc<Host>) {
         self.catalogue(host);
+        if let Some(ml) = &self.ml {
+            ml.host_changed(host);
+        }
+        self.health.host_changed(host);
         if !host.flags().contains(HostFlags::ARCHIVED) {
             self.offer_functions(host);
         }
     }
     fn host_archiving(&self, host: &Arc<Host>) {
+        self.health.host_archiving(host);
+        if let Some(ml) = &self.ml {
+            ml.stop_host(host);
+        }
         if let Some(functions) = functions_of(host) {
             functions.close();
             host.slots.clear(SlotId::Functions);
@@ -151,6 +170,7 @@ impl Hooks for Engines {
     }
     fn host_revived(&self, host: &Arc<Host>) {
         self.offer_functions(host);
+        self.health.host_revived(host);
         self.catalogue(host);
     }
     fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
@@ -160,6 +180,10 @@ impl Hooks for Engines {
             // its successor finds what is stored of it
             self.contexts
                 .add_host(host.machine_guid, identity(host), is_stored(host));
+        } else {
+            // or the next start restores it again
+            self.metadata
+                .submit_or_log(vec![Write::UnregisterNode(host.machine_guid)]);
         }
     }
     fn host_data(&self, host: &Host) -> HostData {
@@ -168,12 +192,20 @@ impl Hooks for Engines {
 
     fn chart_changed(&self, chart: &Arc<Chart>) {
         nd_contexts::model::chart_changed(chart);
+        self.health.chart_changed(chart);
+        if let Some(ml) = &self.ml {
+            ml.chart_changed(chart);
+        }
     }
     fn chart_removed(&self, chart: &Arc<Chart>) {
+        self.health.chart_removed(chart);
         nd_contexts::model::chart_removed(chart);
     }
     fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
         nd_contexts::model::dimension_changed(chart, dimension);
+        if let Some(ml) = &self.ml {
+            ml.dimension_changed(chart, dimension);
+        }
     }
     fn dimension_removed(
         &self,
@@ -189,12 +221,34 @@ impl Hooks for Engines {
         }
     }
 
-    fn collect_is_anomalous(&self, dimension: &Dimension, _: Seconds, _: f64, _: bool) -> bool {
-        nd_contexts::model::collect_sample(dimension);
-        false
+    fn collect_point_begin(&self, chart: &Chart) {
+        if let Some(ml) = &self.ml {
+            ml.point_begins(chart);
+        }
     }
-    fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
+    fn collect_is_anomalous(
+        &self,
+        dimension: &Dimension,
+        _: Seconds,
+        value: f64,
+        exists: bool,
+    ) -> bool {
         nd_contexts::model::collect_sample(dimension);
+        let value = exists.then_some(value);
+        self.ml
+            .as_ref()
+            .is_some_and(|ml| ml.is_anomalous(dimension, value))
+    }
+    fn collect_received_anomaly(&self, dimension: &Dimension, is_anomalous: bool) {
+        nd_contexts::model::collect_sample(dimension);
+        if let Some(ml) = &self.ml {
+            ml.received(dimension, is_anomalous);
+        }
+    }
+    fn collect_point_end(&self, chart: &Chart) {
+        if let Some(ml) = &self.ml {
+            ml.point_ends(chart);
+        }
     }
 }
 
@@ -219,6 +273,8 @@ pub struct Needs {
     pub metadata: Arc<Metadata>,
     pub contexts: Contexts,
     pub functions: Arc<Functions>,
+    pub health: Arc<Health>,
+    pub ml: Option<Arc<Ml>>,
     pub local_functions: Arc<HostFunctions>,
     /// Filled here.
     pub late: Late,
@@ -300,6 +356,8 @@ pub fn open(needs: &Needs) -> Joined {
         contexts: needs.contexts.clone(),
         metadata: needs.metadata.clone(),
         functions: needs.functions.clone(),
+        health: needs.health.clone(),
+        ml: needs.ml.clone(),
         local_functions: needs.local_functions.clone(),
         nodes_version: nodes_version.clone(),
     };
@@ -331,6 +389,18 @@ pub fn open(needs: &Needs) -> Joined {
         Ok(host) => host,
         Err(e) => fatal!("Cannot create the local host: {e}"),
     };
+    let node_id = needs
+        .metadata
+        .read(|reader| reader.node_id(localhost.machine_guid));
+    match node_id {
+        Some(Ok(Some(id))) => {
+            localhost.node_id.store(Some(Arc::new(id)));
+            // the catalogue has it without
+            hosts.hooks.host_changed(&localhost);
+        }
+        Some(Err(e)) => tracing::error!("METADATA: cannot read the node id of this host: {e}"),
+        _ => {}
+    }
     restore_all(&hosts, needs);
     Joined {
         hosts,
@@ -375,4 +445,68 @@ pub fn start(parts: &mut Parts, joined: &Joined, status: &Arc<StatusFile>) {
             status.tell(|moment| moment.metrics = now);
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_dbengine::{Engine, EngineConfig, TierConfig};
+    use nd_memdb::{MemTier, MemoryMode};
+    use nd_model::HostTier;
+
+    use super::*;
+
+    /// A host in memory: what it has on disk decides whether contexts look at the database.
+    #[test]
+    fn higher_tiers_on_disk_make_a_host_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = EngineConfig {
+            direct_io: false,
+            ..EngineConfig::new(dir.path(), vec![TierConfig::default(); 2])
+        };
+        let engine = Engine::open(config).unwrap();
+        let memory = HostTier {
+            engine: Arc::new(MemTier::new(MemoryMode::Ram, 1024, 1)),
+            grouping: 1,
+        };
+        let disk = HostTier {
+            engine: engine.tier(1).unwrap(),
+            grouping: 60,
+        };
+        let options = Settings {
+            gap_when_lost: 3,
+            backfill: nd_model::Backfill::New,
+            cleanup_obsolete_charts_after: 3600,
+            cleanup_orphan_hosts_after: 3600,
+            cleanup_ephemeral_hosts_after: 0,
+        };
+        let hosts = Hosts::new(options, Arc::new(NoHooks));
+        let host = |tiers: Vec<HostTier>| {
+            let spec = HostSpec {
+                machine_guid: "11111111-2222-3333-4444-555555555555",
+                hostname: "child",
+                registry_hostname: "child",
+                os: "linux",
+                timezone: "UTC",
+                abbreviated_timezone: "UTC",
+                utc_offset: 0,
+                program_name: "netdata",
+                program_version: "v0",
+                update_every: 1,
+                ephemeral: false,
+                system: Default::default(),
+                mode: DbMode::Ram,
+                history: 1024,
+                tiers: tiers.into(),
+            };
+            let labels = Default::default();
+            hosts.define_archived_host(&spec, labels, 0, 1).unwrap()
+        };
+        let mixed = host(vec![memory.clone(), disk]);
+        assert!(is_stored(&mixed));
+        hosts.remove_host(&mixed).unwrap();
+        assert!(!is_stored(&host(vec![memory])));
+    }
+
+    struct NoHooks;
+    impl Hooks for NoHooks {}
 }

@@ -1,14 +1,116 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Alerts: `nd-health` for `health.d` and `nd-alerts` for `alerts.d`.
+//! Alerts: `nd-health` for `health.d`.
 //!
-//! - Needs: the model, queries, the contexts and PromQL over them (`nd-promql-store`), the metadata database for its log,
-//!   dynamic configuration, the `Spawner` and the variables of children for the notification script, Cloud for its queue of
-//!   alerts.
-//! - Gives: the answers of the API of alerts, silencing (`Manage` and its key file `netdata.api.key`), the alerts for
-//!   `nd-exporting`. Each of the two needs something of the other (`OtherAlerts`): the daemon gives closures over an
-//!   `OnceLock`, as for the model.
-//! - Runs: `Health::run` and `Alerts::run` each block a thread of their own until they are stopped. Scripts run as child
-//!   processes.
-//! - Start: after the hosts are loaded, so that no alert is evaluated for half a host, and before children can connect.
-//! - Stop: `Step::ExportersHealthWeb` calls `stop` of both and joins their threads. The log is written before that ends.
-//! - Commands: `reload-health` (also the signal USR2), `reload-alerts`.
+//! - Needs: `[health]`, the metadata database for its log, dynamic configuration, the [`Spawner`] and the variables of
+//!   children for the notification script, and the model, of which it hears through the hooks.
+//! - Gives: `Arc<Health>` to the hooks, to the API, to the exporters and to the metadata.
+//! - Runs: [`Health::run`] on a thread of its own. The scripts are child processes.
+//! - Start: [`open`] before the model, [`start`] after the hosts are loaded, so that no alert is evaluated for half a host.
+//! - Stop: [`Step::ExportersHealthWeb`]. The log is written before that ends.
+//! - Command: `reload-health`, also the signal USR2.
+//! - To join: `nd-alerts` for `alerts.d` ([`Health::set_others`]), and Cloud for the queue of alerts
+//!   ([`Health::tell_cloud`]). A child tells `Health` when it comes and goes.
+
+mod page;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nd_dyncfg::DynCfg;
+use nd_health::{Health, Paths, Processes, SystemClock};
+use nd_model::Hosts;
+use nd_process::Spawner;
+use nd_sqlite::Database;
+use tokio::runtime::Handle;
+
+use crate::commands::{Command, Commands};
+use crate::environment::Variables;
+use crate::frame::Parts;
+use crate::protocol::Answer;
+use crate::settings::Settings;
+use crate::shutdown::Step;
+
+const CLEAN_EVERY: Duration = Duration::from_secs(3600);
+
+pub struct Needs<'a> {
+    pub settings: &'a Settings,
+    pub database: Arc<Database>,
+    pub dyncfg: &'a Arc<DynCfg>,
+    pub spawner: &'a Spawner,
+    pub variables: &'a Variables,
+}
+
+pub fn open(needs: &Needs<'_>) -> Arc<Health> {
+    let dirs = &needs.settings.directories;
+    let plugins = dirs.plugins.first().map_or(Path::new(""), |first| first);
+    let settings = nd_health::Settings::load(
+        &needs.settings.config,
+        &Paths {
+            user_config: &dirs.config,
+            stock_config: &dirs.stock_config,
+            plugins,
+            lib: &dirs.lib,
+        },
+    );
+    let page = Arc::new(page::Dashboard::new(needs.dyncfg.clone()));
+    let environment = needs.variables.to_vec();
+    let health = Health::new(nd_health::Parts {
+        settings,
+        clock: Arc::new(SystemClock::default()),
+        database: needs.database.clone(),
+        scripts: Arc::new(Processes::new(
+            needs.spawner.clone(),
+            Handle::current(),
+            environment,
+        )),
+        page: page.clone(),
+        cloud: Arc::new(()),
+    });
+    page.connect(&health);
+    health
+}
+
+/// Reads the rules, and evaluates them from now on.
+pub async fn start(
+    parts: &mut Parts,
+    health: &Arc<Health>,
+    hosts: &Arc<Hosts>,
+    commands: &Commands,
+) {
+    health.set_hosts(hosts);
+    let loading = health.clone();
+    if tokio::task::spawn_blocking(move || loading.load())
+        .await
+        .is_err()
+    {
+        nd_log::fatal!("the start of health panicked");
+    }
+    let reloaded = health.clone();
+    commands.on(Command::ReloadHealth, move |_| {
+        tracing::info!("COMMAND: Reloading HEALTH configuration.");
+        reloaded.reload();
+        Answer::silent()
+    });
+
+    let (running, stopped) = (health.clone(), health.clone());
+    parts.thread(
+        Step::ExportersHealthWeb,
+        "health",
+        "HEALTH",
+        move || stopped.stop(),
+        move || running.run(),
+    );
+    let cleaned = health.clone();
+    let mut is_first = true;
+    parts.every_blocking(
+        Step::Maintenance,
+        "log of the alerts",
+        CLEAN_EVERY,
+        move || {
+            if !std::mem::take(&mut is_first) {
+                cleaned.clean_logs();
+            }
+        },
+    );
+}

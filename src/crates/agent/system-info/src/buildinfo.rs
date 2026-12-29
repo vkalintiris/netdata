@@ -100,6 +100,26 @@ const BUILT_IN: &[BuildSlot] = {
     ]
 };
 
+/// The plugins that are programs of their own, under the names of their files. A packaged build has each of them in a
+/// package that may not be installed, so the plugins directories say what there is.
+const PROGRAMS: [(BuildSlot, &str); 12] = {
+    use BuildSlot as S;
+    [
+        (S::PluginApps, "apps.plugin"),
+        (S::PluginLinuxCgroupNetwork, "cgroup-network"),
+        (S::PluginDebugfs, "debugfs.plugin"),
+        (S::PluginCups, "cups.plugin"),
+        (S::PluginEbpf, "ebpf.plugin"),
+        (S::PluginFreeipmi, "freeipmi.plugin"),
+        (S::PluginNetworkViewer, "network-viewer.plugin"),
+        (S::PluginSystemdJournal, "systemd-journal.plugin"),
+        (S::PluginNfacct, "nfacct.plugin"),
+        (S::PluginPerf, "perf.plugin"),
+        (S::PluginSlabinfo, "slabinfo.plugin"),
+        (S::PluginXen, "xenstat.plugin"),
+    ]
+};
+
 /// The directories as configured. `lock` is the compiled-in `<varlib>/lock`, which C does not reconfigure.
 #[derive(Clone, Debug, Default)]
 pub struct Directories {
@@ -295,6 +315,17 @@ impl BuildInfo {
             info.set_text(slot, text);
         }
         info
+    }
+
+    /// Which plugin programs are in any of these directories.
+    pub fn set_installed_plugins<'a>(
+        &mut self,
+        directories: impl Iterator<Item = &'a Path> + Clone,
+    ) {
+        for (slot, file) in PROGRAMS {
+            let is_there = directories.clone().any(|dir| dir.join(file).is_file());
+            self.set_enabled(slot, is_there);
+        }
     }
 
     /// For what the packaging decides, such as the external plugins it installs.

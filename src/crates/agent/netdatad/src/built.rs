@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the build decides: the version and the default directories.
+//! What the build decides: the version, which `build.rs` finds, and the default directories.
 //!
 //! The packaging sets the variables while it compiles this crate. Without them the directories are those of the
 //! native packages.

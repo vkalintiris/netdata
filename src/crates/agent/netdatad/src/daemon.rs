@@ -4,19 +4,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use nd_api::endpoints::{AllMetricsEndpoint, HealthFacts};
+use nd_exporting::{AllMetrics, ModelSource};
 use nd_log::{Logger, fatal};
 use nd_process::{Command as Program, Spawner, Stderr, StderrLimits, TracingLog};
 use nd_status_file::ExitReason;
 use nd_system_info::{SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use crate::commands::{Command, Commands, Socket};
 use crate::environment::{self, Found, Variables};
 use crate::frame::Parts;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
-    collectors, contexts, functions, metadata, model, registry, statsd, storage, web,
+    collectors, contexts, exporting, functions, health, metadata, ml, model, pulse, registry,
+    statsd, storage, web,
 };
 use crate::protocol::Answer;
 use crate::scripts::Scripts;
@@ -24,7 +28,7 @@ use crate::settings::Settings;
 use crate::shutdown::{Step, Timeline};
 use crate::start::Ground;
 use crate::status::{StatusFile, now_s};
-use crate::tools;
+use crate::{sys, system, tools};
 
 /// The version of the metric correlations, which Cloud and parents get to know (`metric_correlations_version`).
 const METRIC_CORRELATIONS: i32 = 1;
@@ -177,6 +181,25 @@ async fn system_info(
     (info, answer.applied)
 }
 
+/// The line that users look for in the journal.
+fn log_exit(reasons: ExitReason) {
+    let names = reasons.names().collect::<Vec<_>>().join(", ");
+    let id = nd_log::msgid::EXIT;
+    if reasons.is_normal() {
+        tracing::info!(
+            msg_id = %id,
+            priority = "notice",
+            "NETDATA SHUTDOWN: initializing shutdown with code due to: {names}"
+        );
+    } else {
+        tracing::error!(
+            msg_id = %id,
+            priority = "critical",
+            "NETDATA SHUTDOWN: initializing shutdown with code due to: {names}"
+        );
+    }
+}
+
 /// Saves the status file every 15 minutes, and when memory becomes short: that may be the last chance to tell.
 struct Watch {
     status: Arc<StatusFile>,
@@ -242,6 +265,7 @@ pub async fn run(ground: Ground) -> bool {
     } = ground;
     // the signals that arrive during the start wait for its end
     let mut signals = Signals::new();
+    sys::raise_held();
     let settings = Arc::new(settings);
     let started = now_s();
     let mut parts = Parts::default();
@@ -321,6 +345,26 @@ pub async fn run(ground: Ground) -> bool {
     steps.next("registry");
     let registry = registry::start(&settings).await;
 
+    steps.next("health");
+    let health = health::open(&health::Needs {
+        settings: &settings,
+        database: metadata.database().clone(),
+        dyncfg: &dyncfg,
+        spawner: &spawner,
+        variables: &variables,
+    });
+
+    steps.next("ML");
+    let queries = Arc::default();
+    let ml = ml::open(&mut parts, &settings, &queries).await;
+    // parents and Cloud learn it from the system information
+    let mut info = SystemInfo::clone(&info);
+    info.ml_capable = true;
+    info.ml_enabled = ml
+        .as_ref()
+        .is_some_and(|ml| ml.takes(&settings.host.hostname));
+    let info = Arc::new(info);
+
     steps.next("RRD structures");
     let late = contexts::Late::default();
     let contexts = contexts::open(&settings.config, &storage, &metadata, &late);
@@ -330,6 +374,8 @@ pub async fn run(ground: Ground) -> bool {
         metadata: metadata.clone(),
         contexts: contexts.clone(),
         functions: functions.calls.clone(),
+        health: health.clone(),
+        ml: ml.clone(),
         local_functions: functions.localhost.clone(),
         late,
         about: About {
@@ -343,19 +389,37 @@ pub async fn run(ground: Ground) -> bool {
     };
     model::start(&mut parts, &model, &status);
     contexts::start(&mut parts, &contexts);
+    model::removal::start(&commands, &model.hosts, &metadata);
+    let node_id = model.localhost.node_id.load().as_deref().copied();
+    status.tell(|now| now.node_id = node_id.map(Uuid::into_bytes));
 
     steps.next("localhost labels");
     let local = Local {
         host: model.localhost.clone(),
+        hosts: model.hosts.clone(),
         settings: settings.clone(),
         scripts: scripts.clone(),
         tz,
     };
     local::start(&mut parts, local, &commands).await;
-    metadata::pending::start(&mut parts, &metadata, &model.hosts);
+    metadata::pending::start(&mut parts, &metadata, &model.hosts, &health);
+    health::start(&mut parts, &health, &model.hosts, &commands).await;
+
+    let pulse = pulse::open(&settings, &model.hosts);
+    let dirs = &settings.directories;
+    let exporting =
+        exporting::configuration(&dirs.config, &dirs.stock_config, &settings.host.hostname);
+    let connectors = exporting.enabled.then(|| exporting.info_connectors());
+    let alerts = HealthFacts {
+        health: health.clone(),
+        hosts: model.hosts.clone(),
+    };
+    let source = Arc::new(ModelSource::new(model.hosts.clone(), alerts.exporting()));
 
     steps.next("web server api");
+    let web_load = bound.as_ref().map(web::Bound::load);
     if let Some(bound) = bound {
+        bound.count(pulse.counters().clone());
         let notification_methods = Arc::default();
         web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
         let (start_time_ms, shutdown_time_ms) = metadata.restart_times();
@@ -366,11 +430,21 @@ pub async fn run(ground: Ground) -> bool {
             guid: guid.uuid,
             status: status.clone(),
             functions: functions.calls.clone(),
-            registry,
+            registry: registry.clone(),
             hosts: model.hosts.clone(),
             contexts,
-            storage,
+            storage: storage.clone(),
             build: Arc::new(build),
+            ml: ml.clone(),
+            queries,
+            counters: pulse.counters().clone(),
+            all_metrics: AllMetricsEndpoint {
+                metrics: AllMetrics::new(
+                    exporting.prometheus,
+                    settings.config.get("global", "host access prefix", ""),
+                ),
+                source: source.clone(),
+            },
             known: web::Known {
                 nodes: web::nodes(&model.hosts),
                 nodes_version: model.nodes_version,
@@ -379,6 +453,8 @@ pub async fn run(ground: Ground) -> bool {
                 started,
                 start_time_ms,
                 shutdown_time_ms,
+                health: health.clone(),
+                exporting: connectors,
             },
         };
         web::start(&mut parts, bound, needs).await;
@@ -395,6 +471,22 @@ pub async fn run(ground: Ground) -> bool {
         variables: &variables,
     };
     collectors::start(&mut parts, &needs);
+    if let Some(ml) = &ml {
+        ml::start(&mut parts, ml, &model.hosts, &model.localhost);
+    }
+    exporting::start(&mut parts, exporting.instances, source, &model.localhost);
+    let sources = pulse::Sources {
+        memory: storage.leaves_memory.then(|| status.clone()),
+        storage,
+        metadata: metadata.clone(),
+        registry,
+        functions: functions.calls.clone(),
+        health,
+        ml,
+        web: web_load,
+        runtime: tokio::runtime::Handle::current(),
+    };
+    pulse::start(&mut parts, &settings, pulse, &model.localhost, sources);
     let mut watch = Watch::new(status.clone());
     parts.every_blocking(Step::Maintenance, "status file", Watch::EVERY, move || {
         watch.look();
@@ -439,12 +531,13 @@ pub async fn run(ground: Ground) -> bool {
         }
     };
 
-    status.exit.add(reason);
+    if reason == ExitReason::SIGTERM && system::is_stopping(&spawner).await {
+        status.exit.add(ExitReason::SYSTEM_SHUTDOWN);
+    }
+    // `set` also sees the marks of a system that stops, and a binary that was replaced
+    status.exit.set(reason);
     logger.set_flood_protection_enabled(false);
-    tracing::info!(
-        "NETDATA SHUTDOWN: initializing shutdown with code due to: {}",
-        status.exit.get().names().collect::<Vec<_>>().join(", ")
-    );
+    log_exit(status.exit.get());
     parts.on_stop_blocking(Step::PidFile, "pid file", move || leftovers.remove());
     let timeline = Timeline::begin(status);
     let complete = parts.stop(&timeline).await;

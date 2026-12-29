@@ -12,14 +12,16 @@
 //! - What blocks runs on the blocking threads of the runtime, for which [`Parts::every_blocking`] and
 //!   `tokio::task::spawn_blocking` are: files, SQLite, every endpoint of the API.
 //! - What works all the time has a thread of its own, which its crate starts: the writer of the metadata, the writers of
-//!   dbengine, the training of machine learning, a collector that must not be late. As a task it would take a worker of
+//!   dbengine, the training of machine learning, a collector that must not be late; [`Parts::thread`] is for such work. As a task it would take a worker of
 //!   the runtime from everybody else.
 //! - The watcher of the shutdown has a thread, as the runtime may be what hangs.
 //!
 //! A panic in work that the frame started is a fatal error, as the daemon would go on without a part and nobody would
 //! know. A part that can go on without one of its modules catches the panics of that itself.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use nd_log::fatal;
@@ -28,6 +30,7 @@ use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::shutdown::{Step, Timeline};
+use crate::status::now_ut;
 
 type Ending = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -38,6 +41,14 @@ async fn unless_panicked<T>(part: &str, work: JoinHandle<T>) -> Option<T> {
         Err(e) if e.is_panic() => fatal!("'{part}' panicked"),
         Err(_) => None,
     }
+}
+
+/// The time to the next multiple of `every`, and a part of a second more: the kernel and the collectors have finished the
+/// second then.
+fn until_tick(now_us: u64, every: Duration) -> Duration {
+    const LATER: Duration = Duration::from_millis(400);
+    let every = u64::try_from(every.as_micros()).unwrap_or(u64::MAX).max(1);
+    Duration::from_micros(every - now_us % every) + LATER
 }
 
 struct Stop {
@@ -152,6 +163,64 @@ impl Parts {
         });
     }
 
+    /// Runs `work` on a thread of its own until `step`, which calls `stop` and waits for its end. The charts of the daemon
+    /// tell by the name of a thread what it works for (`nd_pulse::subsystem_of`).
+    pub fn thread(
+        &mut self,
+        step: Step,
+        part: &'static str,
+        name: &str,
+        stop: impl FnOnce() + Send + 'static,
+        work: impl FnOnce() + Send + 'static,
+    ) {
+        let guarded = move || {
+            // the hook has logged it
+            if catch_unwind(AssertUnwindSafe(work)).is_err() {
+                fatal!("'{part}' panicked");
+            }
+        };
+        let running = match std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(guarded)
+        {
+            Ok(running) => running,
+            Err(e) => fatal!("cannot start the thread of '{part}': {e}"),
+        };
+        self.on_stop_blocking(step, part, move || {
+            stop();
+            // a panic ends the daemon by itself
+            let _ = running.join();
+        });
+    }
+
+    /// Calls `work` on a thread of its own at each multiple of `every` on the wall clock, until `step`. It gets how late it
+    /// is. Calls that are missed because one takes too long are skipped.
+    pub fn ticking(
+        &mut self,
+        step: Step,
+        part: &'static str,
+        name: &str,
+        every: Duration,
+        mut work: impl FnMut(Duration) + Send + 'static,
+    ) {
+        let (stop, stopped) = mpsc::channel::<()>();
+        self.thread(
+            step,
+            part,
+            name,
+            move || drop(stop),
+            move || loop {
+                let pause = until_tick(now_ut(), every);
+                let begun = std::time::Instant::now();
+                let ended = stopped.recv_timeout(pause);
+                if ended != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+                work(begun.elapsed().saturating_sub(pause));
+            },
+        );
+    }
+
     /// Runs every step. `true` when nothing had to be given up.
     pub async fn stop(self, timeline: &Timeline) -> bool {
         let mut complete = true;
@@ -217,6 +286,33 @@ mod tests {
         assert!(!parts.stop(&timeline).await);
         timeline.end();
         told.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_ticking_thread_ends_in_its_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parts = Parts::default();
+        let (tell, told) = std::sync::mpsc::channel();
+        let every = Duration::from_millis(10);
+        parts.ticking(Step::Workers, "ticks", "TICKS", every, move |_| {
+            tell.send(std::thread::current().name().map(str::to_owned))
+                .unwrap();
+        });
+        let name = told.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(name.as_deref(), Some("TICKS"));
+        let timeline = Timeline::begin(status_in(dir.path()));
+        assert!(parts.stop(&timeline).await);
+        timeline.end();
+        while told.try_recv().is_ok() {}
+        assert!(told.recv().is_err(), "its sender is gone with it");
+    }
+
+    #[test]
+    fn ticks_are_at_multiples_on_the_clock() {
+        let every = Duration::from_secs(5);
+        for (now, after) in [(0, 5_400_000), (4_999_999, 400_001), (5_000_000, 5_400_000)] {
+            assert_eq!(until_tick(now, every).as_micros(), after, "{now}");
+        }
     }
 
     #[tokio::test]

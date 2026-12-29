@@ -286,6 +286,11 @@ impl StatusFile {
         nd_config::linux::gather(self.fixed.facts.paths.clone()).memory
     }
 
+    /// The memory that the machine can still give, in bytes.
+    pub fn available_memory(&self) -> Option<u64> {
+        Some(self.memory()?.available)
+    }
+
     /// The available memory in percent of all.
     pub fn free_memory(&self) -> Option<f64> {
         let memory = self.memory().filter(|m| m.total > 0)?;
@@ -521,7 +526,11 @@ pub(crate) mod tests {
         let config = Arc::new(config);
         let facts = nd_config::linux::gather(built::paths());
         let startup = NetdataConf::load(&config, &facts, None, false);
-        StatusFile::open(&Settings::load(config, facts, startup), [1; 16]).0
+        StatusFile::open(
+            &Settings::load(config, Arc::default(), facts, startup),
+            [1; 16],
+        )
+        .0
     }
 
     #[test]
