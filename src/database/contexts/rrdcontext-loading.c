@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-internal.h"
+#include "rrdcontext-stored.h"
+
+static const RRDCONTEXT_STORED databases = {
+    .contexts = ctx_get_context_list,
+    .charts = ctx_get_chart_list,
+    .dimensions = ctx_get_dimension_list,
+    .dimension_rowid = ctx_get_dimension_rowid,
+    .labels = ctx_get_label_list,
+};
+
+const RRDCONTEXT_STORED *rrdcontext_stored = &databases;
 
 static __thread size_t th_ignored_metrics = 0, th_ignored_instances = 0, th_zero_retention_metrics = 0;
 static __thread size_t th_rowid_lookup_failures = 0;
@@ -40,7 +51,7 @@ bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void 
 
         RRDLABELS *loaded = rrdlabels_create();
         INSTANCE_LABEL_LOAD load = { .labels = loaded, .poll = poll, .control = control };
-        if(!ctx_get_label_list(&uuid, rrdinstance_load_clabel, &load)) {
+        if(!rrdcontext_stored->labels(&uuid, rrdinstance_load_clabel, &load)) {
             rrdlabels_destroy(loaded);
             return false;
         }
@@ -116,7 +127,7 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
         int64_t loaded_rowid = 0;
         bool keep_loaded = false;
         if(loaded_id != id && uuidmap_uuid(loaded_id, loaded_uuid)) {
-            int found = ctx_get_dimension_rowid(&loaded_uuid, &loaded_rowid);
+            int found = rrdcontext_stored->dimension_rowid(&loaded_uuid, &loaded_rowid);
             if(found < 0)
                 th_rowid_lookup_failures++; // the incoming row wins, as when the rows of a chart come in order
             keep_loaded = found > 0 && loaded_rowid > sd->rowid;
@@ -275,7 +286,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     // A failed read is logged and the load goes on as before: what was read is kept and, as on every load, the
     // instances and contexts left without metrics are deleted. Contexts not read are rebuilt from their charts;
     // charts and dimensions not read are not available until a later load reads them.
-    if(!ctx_get_context_list(&host->host_id.uuid, rrdcontext_load_context_callback, host)) {
+    if(!rrdcontext_stored->contexts(&host->host_id.uuid, rrdcontext_load_context_callback, host)) {
         complete = false;
         if(!exit_initiated_get())
             rrdhost_load_rrdcontext_data_failed(host, "contexts");
@@ -283,7 +294,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     if (unlikely(exit_initiated_get()))
         goto completed;
 
-    if(!ctx_get_chart_list(&host->host_id.uuid, rrdinstance_load_instance_callback, host)) {
+    if(!rrdcontext_stored->charts(&host->host_id.uuid, rrdinstance_load_instance_callback, host)) {
         complete = false;
         if(!exit_initiated_get())
             rrdhost_load_rrdcontext_data_failed(host, "charts");
@@ -291,7 +302,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     if (unlikely(exit_initiated_get()))
         goto completed;
 
-    if(!ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host)) {
+    if(!rrdcontext_stored->dimensions(&host->host_id.uuid, rrdinstance_load_dimension_callback, host)) {
         complete = false;
         if(!exit_initiated_get())
             rrdhost_load_rrdcontext_data_failed(host, "dimensions");

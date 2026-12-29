@@ -5,9 +5,8 @@
 #include "database/contexts/rrdcontext-rust-test.h"
 #include "body.h"
 #include "database/contexts/rrdcontext-internal.h"
+#include "database/contexts/rrdcontext-stored-test.h"
 #include "web/server/web_client_cache.h"
-
-extern sqlite3 *db_context_meta;
 
 static bool never_interrupted(struct web_client *client __maybe_unused, void *data __maybe_unused) { return false; }
 
@@ -144,26 +143,19 @@ static int changed_labels_fixture(void) {
 }
 #endif
 
-// Reads of archived chart labels.
-static unsigned sql_reads;
-
-static int label_trace(unsigned event, void *context __maybe_unused, void *statement, void *unused __maybe_unused) {
-    const char *sql = event == SQLITE_TRACE_STMT ? sqlite3_sql(statement) : NULL;
-    if(sql && strstr(sql, "SELECT l.label_key, l.label_value, l.source_type FROM meta.chart_label")) sql_reads++;
-    return 0;
-}
-
 typedef struct {
     const char *name, *target;
     // The complete list of the answer, or, with `rows`, a part of each series.
     const char *data;
-    unsigned rows, sql_reads;
+    unsigned rows;
+    // The reads of stored labels since the start of the fixture.
+    unsigned label_reads;
 } METADATA_CASE;
 
 static int metadata_case(METADATA_CASE test) {
     char *answer = fixture_get(test.target), expected[512];
-    unsigned rows = fixture_count(answer, "\"__name__\":");
-    int errors = rows != test.rows || sql_reads != test.sql_reads;
+    unsigned rows = fixture_count(answer, "\"__name__\":"), label_reads = stored_test_reads(STORED_LABELS);
+    int errors = rows != test.rows || label_reads != test.label_reads;
     if(test.rows) errors += fixture_count(answer, test.data) != test.rows;
     else {
         snprintfz(expected, sizeof(expected), "{\"status\":\"success\",\"data\":%s}", test.data);
@@ -171,7 +163,7 @@ static int metadata_case(METADATA_CASE test) {
     }
     if(errors)
         fprintf(stderr, "%s: expected %s with %u rows and %u reads of labels, got %u reads and %s\n",
-                test.name, test.data, test.rows, test.sql_reads, sql_reads, answer);
+                test.name, test.data, test.rows, test.label_reads, label_reads, answer);
     freez(answer);
     printf("{\"metadata_ref_case\":\"%s\",\"errors\":%d,\"rows\":%u}\n", test.name, errors, rows);
     return errors;
@@ -199,20 +191,6 @@ static int description_case(const char *name, const char *metric, const char *ti
     return errors;
 }
 
-static bool seed_archived_label(RRDSET *chart) {
-    sqlite3_stmt *statement = NULL;
-    const char *schema = "CREATE TABLE IF NOT EXISTS meta.chart_label(chart_id BLOB, source_type INT, label_key TEXT,"
-        "label_value TEXT, date_created INT, PRIMARY KEY(chart_id,label_key))";
-    const char *insert = "INSERT OR REPLACE INTO meta.chart_label(chart_id,source_type,label_key,label_value)"
-        " VALUES(?1,?2,'cache_probe','cache-value')";
-    bool seeded = db_context_meta && sqlite3_exec(db_context_meta, schema, NULL, NULL, NULL) == SQLITE_OK &&
-        sqlite3_prepare_v2(db_context_meta, insert, -1, &statement, NULL) == SQLITE_OK &&
-        sqlite3_bind_blob(statement, 1, chart->chart_uuid, sizeof(chart->chart_uuid), SQLITE_STATIC) == SQLITE_OK &&
-        sqlite3_bind_int(statement, 2, RRDLABEL_SRC_AUTO) == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE;
-    sqlite3_finalize(statement);
-    return seeded;
-}
-
 static int archived_chart_fixture(void) {
     RRDSET *chart = fixture_chart("cached", "fixture.cached", "Cached labels fixture", "KiB", 1);
     RRDDIM *dimension = rrddim_add(chart, "value", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
@@ -221,13 +199,14 @@ static int archived_chart_fixture(void) {
     RRDCONTEXT_ACQUIRED *context_owner = rrdcontext_acquired_dup(chart->rrdcontexts.rrdcontext);
     RRDINSTANCE_ACQUIRED *instance_owner = rrdinstance_acquired_dup(chart->rrdcontexts.rrdinstance);
     RRDINSTANCE *instance = rrdinstance_acquired_value(instance_owner);
-    int errors = !seed_archived_label(chart);
+    stored_test_begin();
+    stored_test_add_label(chart->chart_uuid, "cache_probe", "cache-value");
     // Keep teardown pending after the chart is removed from the ID index.
     RRDSET_ACQUIRED *retiring = rrdset_acquire(localhost, rrdset_id(chart));
     rrdlabels_add(chart->rrdlabels, "cache_probe", "retiring", RRDLABEL_SRC_AUTO);
     rrdset_free(chart);
     RRDSET_ACQUIRED *indexed = rrdset_acquire(localhost, "promql_fixture.cached");
-    errors += !retiring || indexed != NULL;
+    int errors = !retiring || indexed != NULL;
     rrdset_acquired_release(indexed);
     const char *series = "/api/v1/series?match[]={netdata_context=\"fixture.cached\"}";
     errors += metadata_case((METADATA_CASE){"retiring-chart-stored-row", series, "\"cache_probe\":\"retiring\"", .rows = 2});
@@ -241,17 +220,15 @@ static int archived_chart_fixture(void) {
     instance->labels_generation++;
     rrdinstance_metadata_unlock(instance);
 
-    errors += sqlite3_trace_v2(db_context_meta, SQLITE_TRACE_STMT, label_trace, NULL) != SQLITE_OK;
     errors += names_case("destroyed-chart-outside-retention", "fixture_cached", "[]", 4098);
     errors += description_case("archived-description-unloaded", "fixture.cached", "Cached labels fixture", "KiB", 1);
     errors += names_case("names-archived-unloaded", "fixture_cached", "[\"fixture_cached\"]", 0);
-    errors += sql_reads || !rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS);
+    errors += stored_test_reads(STORED_LABELS) || !rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS);
     // One read serves both names, and every later request.
-    errors += metadata_case((METADATA_CASE){"archived-cold", series, "\"cache_probe\":\"cache-value\"", .rows = 2, .sql_reads = 1});
+    errors += metadata_case((METADATA_CASE){"archived-cold", series, "\"cache_probe\":\"cache-value\"", .rows = 2, .label_reads = 1});
     errors += rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS) != 0;
-    errors += metadata_case((METADATA_CASE){"archived-hit", series, "\"cache_probe\":\"cache-value\"", .rows = 2, .sql_reads = 1});
-    sqlite3_trace_v2(db_context_meta, 0, NULL, NULL);
-    sql_reads = 0;
+    errors += metadata_case((METADATA_CASE){"archived-hit", series, "\"cache_probe\":\"cache-value\"", .rows = 2, .label_reads = 1});
+    stored_test_end();
 
     rrdinstance_metadata_lock(instance);
     string_freez(instance->title);

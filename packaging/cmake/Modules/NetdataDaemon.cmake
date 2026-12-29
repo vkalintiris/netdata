@@ -43,6 +43,14 @@ set_source_files_properties(
     src/health/health-rust.c
     PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
 
+# What the contexts of a node load, and its tests.
+list(APPEND RRD_PLUGIN_FILES
+    src/database/contexts/rrdcontext-stored.h
+    src/database/contexts/rrdcontext-stored-test.c
+    src/database/contexts/rrdcontext-stored-test.h
+    src/database/contexts/rrdcontext-unittest.c
+)
+
 # The C functions that the crate netdata-agent calls, and nothing else does. The crate declares them, and their prototypes
 # come from it, so a function that the crate no longer declares is an error.
 set(_nd_agent_crate_files

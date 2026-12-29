@@ -3,72 +3,52 @@
 #include "api.h"
 #include "body.h"
 #include "operations.h"
-#include "database/sqlite/sqlite_functions.h"
+#include "database/contexts/rrdcontext-stored-test.h"
 #include "database/sqlite/sqlite_metadata.h"
 
-extern __thread sqlite3 *db_meta_thread, *db_context_thread;
-
 typedef struct {
-    const char *table, *fragment, *guid;
-    bool prepare, owner;
-    unsigned statements, rows;
+    const char *guid;
     int errors;
-} LOAD_CHECK;
+} OWNER_CHECK;
 
-static int refuse_reader(void *data, int action, const char *table, const char *column __maybe_unused,
-                          const char *database __maybe_unused, const char *trigger __maybe_unused) {
-    LOAD_CHECK *check = data;
-    return check->prepare && action == SQLITE_READ && table && !strcmp(table, check->table) ? SQLITE_DENY : SQLITE_OK;
-}
-
-static int load_trace(unsigned event, void *data, void *statement, void *unused __maybe_unused) {
-    LOAD_CHECK *check = data;
-    const char *sql = sqlite3_sql(statement);
-    if(!sql || !strstr(sql, check->fragment)) return 0;
-    if(event == SQLITE_TRACE_STMT) {
-        check->statements++;
-        if(check->owner) {
-            rrd_rdlock();
-            RRDHOST *host = rrdhost_find_by_guid(check->guid);
-            check->errors += !host || __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_LOADING;
-            if(host) {
-                bool writable = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
-                check->errors += writable;
-                if(writable) rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
-                unsigned before = check->statements;
-                rrdhost_load_rrdcontext_data(host, false);
-                check->errors += check->statements != before ||
-                    __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_LOADING;
-            }
-            rrd_rdunlock();
-        }
+// A second load of the same host, in the middle of the first, does nothing.
+static void load_again(void *data) {
+    OWNER_CHECK *check = data;
+    rrd_rdlock();
+    RRDHOST *host = rrdhost_find_by_guid(check->guid);
+    check->errors += !host || __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_LOADING;
+    if(host) {
+        bool writable = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
+        check->errors += writable;
+        if(writable) rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+        unsigned before = stored_test_reads(STORED_CONTEXTS);
+        rrdhost_load_rrdcontext_data(host, false);
+        check->errors += stored_test_reads(STORED_CONTEXTS) != before ||
+            __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_LOADING;
     }
-    if(event == SQLITE_TRACE_ROW) {
-        check->rows++;
-        if(!check->owner && !check->prepare && check->rows == 1) sqlite3_interrupt(sqlite3_db_handle(statement));
-    }
-    return 0;
+    rrd_rdunlock();
 }
 
-static bool insert_host(sqlite3 *db, const char *sql, nd_uuid_t uuid) {
-    sqlite3_stmt *statement = NULL;
-    bool ok = sqlite3_prepare_v2(db, sql, -1, &statement, NULL) == SQLITE_OK &&
-        sqlite3_bind_blob(statement, 1, uuid, sizeof(nd_uuid_t), SQLITE_STATIC) == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE;
-    if(statement) sqlite3_finalize(statement);
-    return ok;
+static void store_context(nd_uuid_t host, const char *id) {
+    stored_test_add_context(host, (VERSIONED_CONTEXT_DATA){.id = id, .version = 1, .title = "load",
+        .chart_type = "line", .units = "KiB", .family = "fixture", .priority = 1});
 }
 
-static bool seed_readers(nd_uuid_t uuid) {
-    const char *contexts = "INSERT INTO context VALUES('fixture.a',?1,1,'load','line','KiB',1,0,0,0,'fixture'),"
-        "('fixture.b',?1,1,'load','line','KiB',1,0,0,0,'fixture')";
-    const char *charts = "INSERT INTO chart VALUES(X'10000000000040008000000000000001',?1,'load','a','a','fixture.a','load','KiB',1,1,0,'fixture'),"
-        "(X'10000000000040008000000000000002',?1,'load','b','b','fixture.b','load','KiB',1,1,0,'fixture')";
-    const char *dimensions = "INSERT INTO dimension VALUES(X'20000000000040008000000000000001',X'10000000000040008000000000000001','a','a','',0),"
-        "(X'20000000000040008000000000000002',X'10000000000040008000000000000002','b','b','',0)";
-    return sqlite3_exec(db_context_thread, "DELETE FROM context", NULL, NULL, NULL) == SQLITE_OK &&
-        sqlite3_exec(db_meta_thread, "DELETE FROM chart; DELETE FROM dimension", NULL, NULL, NULL) == SQLITE_OK &&
-        insert_host(db_context_thread, contexts, uuid) && insert_host(db_meta_thread, charts, uuid) &&
-        sqlite3_exec(db_meta_thread, dimensions, NULL, NULL, NULL) == SQLITE_OK;
+// `number` makes the UUIDs of the chart and of its dimension.
+static void store_chart(nd_uuid_t host, uint8_t number, const char *id, char *name, const char *context) {
+    SQL_CHART_DATA chart = {.chart_id = {0x10, [6] = 0x40, [8] = 0x80, [15] = number}, .id = id, .name = name,
+        .context = context, .title = "load", .units = "KiB", .family = "fixture", .priority = 1, .update_every = 1};
+    stored_test_add_chart(host, chart);
+    stored_test_add_dimension(chart.chart_id, (SQL_DIMENSION_DATA){
+        .dim_id = {0x20, [6] = 0x40, [8] = 0x80, [15] = number}, .id = name, .name = name});
+}
+
+static void store_host(nd_uuid_t host) {
+    stored_test_reset();
+    store_context(host, "fixture.a");
+    store_context(host, "fixture.b");
+    store_chart(host, 1, "load.a", "a", "fixture.a");
+    store_chart(host, 2, "load.b", "b", "fixture.b");
 }
 
 static int unavailable_response(RRDHOST *host, bool metadata, bool zero_limit) {
@@ -98,34 +78,33 @@ static int unavailable_discovery(RRDHOST *host) {
         unavailable_response(host, true, true);
 }
 
-static int host_case(unsigned number, const char *table, const char *fragment, bool prepare, bool owner) {
+static int host_case(unsigned number, const char *name, STORED_TABLE table, bool prepare, bool owner) {
     char guid[UUID_STR_LEN];
     snprintf(guid, sizeof(guid), "7030f515-956f-49d2-9c86-%012u", number);
     nd_uuid_t uuid;
-    int errors = uuid_parse(guid, uuid) != 0 || !seed_readers(uuid);
-    LOAD_CHECK check = {.table = table, .fragment = fragment, .guid = guid, .prepare = prepare, .owner = owner};
-    sqlite3 *selected = !strcmp(table, "context") ? db_context_thread : db_meta_thread;
-    errors += sqlite3_set_authorizer(selected, refuse_reader, &check) != SQLITE_OK;
-    errors += sqlite3_trace_v2(selected, SQLITE_TRACE_STMT | SQLITE_TRACE_ROW, load_trace, &check) != SQLITE_OK;
+    int errors = uuid_parse(guid, uuid) != 0;
+    store_host(uuid);
+    OWNER_CHECK check = {.guid = guid};
+    if(owner) stored_test_call(table, 0, load_again, &check);
+    else if(prepare) stored_test_refuse(table);
+    else stored_test_fail_after(table, 1);
     RRDHOST *host = errors ? NULL : rrdhost_find_or_create("load-fixture", "load-fixture", guid,
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
         false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(host) {
         // The removal below needs a host that nobody holds.
         rrdhost_pin_release(host);
-        unsigned statements = check.statements;
+        unsigned reads = stored_test_reads(table);
         DICTIONARY *contexts = host->rrdctx.contexts;
         RRD_CONTEXT_LOAD_STATE expected = owner ? RRD_CONTEXT_LOAD_COMPLETE : RRD_CONTEXT_LOAD_UNAVAILABLE;
         errors += __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != expected;
         rrdhost_load_rrdcontext_data(host, false);
-        errors += check.statements != statements || host->rrdctx.contexts != contexts ||
+        errors += stored_test_reads(table) != reads || host->rrdctx.contexts != contexts ||
             __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != expected;
         if(!owner) errors += unavailable_discovery(host);
-        errors += owner ? check.rows != 2 : prepare ? check.rows != 0 : check.rows != 1;
+        errors += stored_test_rows(table) != (owner ? 2 : prepare ? 0 : 1);
     }
     else errors++;
-    sqlite3_trace_v2(selected, 0, NULL, NULL);
-    sqlite3_set_authorizer(selected, NULL, NULL);
     errors += check.errors;
     if(host) {
         bool writable = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
@@ -134,7 +113,7 @@ static int host_case(unsigned number, const char *table, const char *fragment, b
         rrd_rdlock(); errors += rrdhost_find_by_guid(guid) != NULL; rrd_rdunlock();
     }
     printf("{\"host_readiness_case\":\"%s-%s\",\"errors\":%d,\"statements\":%u,\"rows\":%u}\n",
-        table, owner ? "owner" : prepare ? "prepare" : "step", errors, check.statements, check.rows);
+        name, owner ? "owner" : prepare ? "prepare" : "step", errors, stored_test_reads(table), stored_test_rows(table));
     fflush(stdout);
     return errors;
 }
@@ -150,9 +129,7 @@ typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     RRDHOST *host;
-    sqlite3 *meta, *context;
     bool entered, resume;
-    unsigned statements;
     int errors;
 } METADATA_LOADER;
 
@@ -193,12 +170,9 @@ static void metadata_waiter(void *data) {
     pthread_mutex_unlock(&waiter->lock);
 }
 
-static int loader_gate(unsigned event, void *data, void *statement, void *unused __maybe_unused) {
+static void loader_gate(void *data) {
     METADATA_LOADER *loader = data;
-    const char *sql = sqlite3_sql(statement);
-    if(event != SQLITE_TRACE_STMT || !sql || !strstr(sql, "FROM context c")) return 0;
     pthread_mutex_lock(&loader->lock);
-    loader->statements++;
     loader->entered = true;
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline); deadline.tv_sec += 30;
@@ -206,17 +180,11 @@ static int loader_gate(unsigned event, void *data, void *statement, void *unused
         if(pthread_cond_timedwait(&loader->changed, &loader->lock, &deadline)) { loader->errors++; break; }
     }
     pthread_mutex_unlock(&loader->lock);
-    return 0;
 }
 
 static void metadata_loader(void *data) {
     METADATA_LOADER *loader = data;
-    sqlite3 *saved_meta = db_meta_thread, *saved_context = db_context_thread;
-    db_meta_thread = loader->meta; db_context_thread = loader->context;
-    loader->errors += sqlite3_trace_v2(loader->context, SQLITE_TRACE_STMT, loader_gate, loader) != SQLITE_OK;
     rrdhost_load_rrdcontext_data(loader->host, false);
-    sqlite3_trace_v2(loader->context, 0, NULL, NULL);
-    db_meta_thread = saved_meta; db_context_thread = saved_context;
 }
 
 static void loader_resume(METADATA_LOADER *loader) {
@@ -277,7 +245,8 @@ static int waiter_case(const char *name, RRDHOST *host, RRDHOST_ACQUIRED *item,
 static int pending_metadata_case(bool reset_only) {
     const char *guid = reset_only ? "7030f515-956f-49d2-9c86-000000000009" : "7030f515-956f-49d2-9c86-000000000008";
     nd_uuid_t uuid;
-    int errors = uuid_parse(guid, uuid) != 0 || !seed_readers(uuid);
+    int errors = uuid_parse(guid, uuid) != 0;
+    store_host(uuid);
     RRDHOST *host = errors ? NULL : rrdhost_find_or_create("wait-fixture", "wait-fixture", guid,
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
         false, NULL, NULL, NULL, false, 0, 0, NULL, true);
@@ -292,8 +261,8 @@ static int pending_metadata_case(bool reset_only) {
         else {
             errors += waiter_case("unloaded-cancel", host, item, baseline, 499, false, NULL);
             errors += __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_UNLOADED;
-            METADATA_LOADER loader = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER,
-                .host = host, .meta = db_meta_thread, .context = db_context_thread};
+            METADATA_LOADER loader = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .host = host};
+            stored_test_call(STORED_CONTEXTS, 0, loader_gate, &loader);
             ND_THREAD *thread = nd_thread_create("PROMQL_META_LOAD", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN, metadata_loader, &loader);
             usec_t until = now_monotonic_usec() + 5 * USEC_PER_SEC;
             bool entered = false;
@@ -311,7 +280,7 @@ static int pending_metadata_case(bool reset_only) {
             }
             loader_resume(&loader);
             if(thread) errors += nd_thread_join(thread) != 0;
-            errors += loader.errors || loader.statements != 1 ||
+            errors += loader.errors || stored_test_reads(STORED_CONTEXTS) != 1 ||
                 __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) != RRD_CONTEXT_LOAD_COMPLETE;
             pthread_cond_destroy(&loader.changed); pthread_mutex_destroy(&loader.lock);
         }
@@ -327,30 +296,17 @@ static int pending_metadata_case(bool reset_only) {
 }
 
 int promql_host_readiness_fixture(void) {
-    sqlite3 *saved_meta = db_meta_thread, *saved_context = db_context_thread;
-    db_meta_thread = db_context_thread = NULL;
-    int errors = sqlite3_open_v2(":memory:", &db_meta_thread, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
-        sqlite3_open_v2(":memory:", &db_context_thread, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK;
-    const char *context_schema = "CREATE TABLE context(id TEXT,host_id BLOB,version INT,title TEXT,chart_type TEXT,unit TEXT,priority INT,"
-        "first_time_t INT,last_time_t INT,deleted INT,family TEXT)";
-    const char *meta_schema = "CREATE TABLE chart(chart_id BLOB,host_id BLOB,type TEXT,id TEXT,name TEXT,context TEXT,title TEXT,unit TEXT,"
-        "priority INT,update_every INT,chart_type INT,family TEXT);"
-        "CREATE TABLE dimension(dim_id BLOB,chart_id BLOB,id TEXT,name TEXT,options TEXT,algorithm INT)";
-    if(!errors) errors += sqlite3_exec(db_context_thread, context_schema, NULL, NULL, NULL) != SQLITE_OK ||
-        sqlite3_exec(db_meta_thread, meta_schema, NULL, NULL, NULL) != SQLITE_OK;
-    if(!errors) {
-        const char *tables[] = {"context", "chart", "dimension"};
-        const char *fragments[] = {"FROM context c", "FROM chart c WHERE", "CROSS JOIN dimension d"};
-        for(unsigned i = 0; i < 3; i++) {
-            errors += host_case(i * 2 + 1, tables[i], fragments[i], true, false);
-            errors += host_case(i * 2 + 2, tables[i], fragments[i], false, false);
-        }
-        errors += host_case(7, tables[0], fragments[0], false, true);
-        errors += pending_metadata_case(false);
-        errors += pending_metadata_case(true);
+    static const char *const names[] = {
+        [STORED_CONTEXTS] = "context", [STORED_CHARTS] = "chart", [STORED_DIMENSIONS] = "dimension"};
+    stored_test_begin();
+    int errors = 0;
+    for(unsigned i = 0; i < _countof(names); i++) {
+        errors += host_case(i * 2 + 1, names[i], i, true, false);
+        errors += host_case(i * 2 + 2, names[i], i, false, false);
     }
-    sql_close_thread_db_safe(&db_meta_thread);
-    sql_close_thread_db_safe(&db_context_thread);
-    db_meta_thread = saved_meta; db_context_thread = saved_context;
+    errors += host_case(7, "context", STORED_CONTEXTS, false, true);
+    errors += pending_metadata_case(false);
+    errors += pending_metadata_case(true);
+    stored_test_end();
     return errors;
 }

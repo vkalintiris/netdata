@@ -645,6 +645,7 @@ int netdata_main(int argc, char **argv) {
                             if (rrdhost_system_info_unittest()) return 1;
                             if (build_info_system_info_unittest()) return 1;
                             if (ctx_unittest()) return 1;
+                            if (rrdcontext_stored_unittest()) return 1;
                             if (query_plan_unittest()) return 1;
                             if (query_scope_unittest()) return 1;
                             if (uuid_unittest()) return 1;
@@ -929,7 +930,9 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "ctxtest") == 0) {
                             unittest_running = true;
                             rrdlabels_aral_init(true);
-                            return ctx_unittest();
+                            int errors = ctx_unittest();
+                            errors += rrdcontext_stored_unittest();
+                            return errors;
                         }
                         else if(strcmp(optarg, "metatest") == 0) {
                             unittest_running = true;
