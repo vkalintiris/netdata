@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `cloud.d/cloud.conf` and `cloud.d/claimed_id` (`cloud-conf.c`, `claim_id.c`).
+
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use uuid::Uuid;
+
+use crate::ini::Ini;
+
+pub const DEFAULT_URL: &str = "https://app.netdata.cloud";
+const GLOBAL: &str = "global";
+
+/// `cloud.conf`. Missing options have their defaults.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CloudConf {
+    ini: Ini,
+}
+
+impl CloudConf {
+    /// `machine_guid` and `hostname` are filled in when the file has none.
+    pub(crate) fn load(dir: &Path, machine_guid: &str, hostname: &str) -> Self {
+        let path = dir.join("cloud.conf");
+        let mut ini = match Ini::load(&path) {
+            Ok(Some(ini)) => ini,
+            Ok(None) => Ini::default(),
+            Err(e) => {
+                tracing::error!("CLAIM: cannot load cloud config '{}': {e}", path.display());
+                Ini::default()
+            }
+        };
+        // the name before `url`
+        if let Some(url) = ini.remove(GLOBAL, "cloud base url")
+            && ini.get(GLOBAL, "url").is_none()
+        {
+            ini.set(GLOBAL, "url", &url);
+        }
+        let mut conf = Self { ini };
+        for (name, value) in [("machine_guid", machine_guid), ("hostname", hostname)] {
+            if conf.get(name).unwrap_or_default().is_empty() {
+                conf.set(name, value);
+            }
+        }
+        conf
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+        self.ini.get(GLOBAL, name)
+    }
+
+    pub(crate) fn set(&mut self, name: &str, value: &str) {
+        self.ini.set(GLOBAL, name, value);
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        self.get("url").unwrap_or(DEFAULT_URL)
+    }
+
+    pub(crate) fn proxy(&self) -> &str {
+        self.get("proxy").unwrap_or("env")
+    }
+
+    pub(crate) fn insecure(&self) -> bool {
+        self.get("insecure").is_some_and(boolean)
+    }
+
+    pub(crate) fn save(&self, dir: &Path) -> io::Result<()> {
+        // it holds the claiming token
+        write_private(&dir.join("cloud.conf"), self.ini.generate().as_bytes())
+    }
+}
+
+/// `inicfg_test_boolean_value()`.
+pub(crate) fn boolean(value: &str) -> bool {
+    ["yes", "true", "on", "auto", "on demand"]
+        .iter()
+        .any(|v| value.eq_ignore_ascii_case(v))
+}
+
+/// Replaces the file in one step. Not readable by others.
+pub(crate) fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    // a leftover would keep its old mode
+    let _ = std::fs::remove_file(&temp);
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(content)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// A claim id from `cloud.conf`, else from the `claimed_id` file.
+pub(crate) fn claimed_id(conf: &CloudConf, dir: &Path) -> Option<Uuid> {
+    let parse = |text: &str, source: &str| {
+        let id = nd_text::uuid::parse(text.trim_end())
+            .or_else(|| nd_text::uuid::parse_compact(text.trim_end()))
+            .map(Uuid::from_bytes);
+        if id.is_none() {
+            tracing::error!(
+                "CLAIM: claimed_id '{text}' (loaded from '{source}'), is not a valid UUID."
+            );
+        }
+        id.filter(|id| !id.is_nil())
+    };
+    if let Some(text) = conf.get("claimed_id").filter(|t| !t.is_empty())
+        && let Some(id) = parse(text, "cloud.conf")
+    {
+        return Some(id);
+    }
+    let path = dir.join("claimed_id");
+    let text = std::fs::read_to_string(&path).ok()?;
+    parse(&text, &path.display().to_string())
+}

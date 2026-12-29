@@ -10,7 +10,25 @@ description = "The connection to Netdata Cloud: claiming, authentication, the se
 workspace = true
 
 [dependencies]
-nd-base = { workspace = true }
 nd-cloud-proto = { workspace = true }
 nd-mqtt = { workspace = true }
 nd-text = { workspace = true }
+# RSA key files and the OTP challenge (OAEP with SHA-1), which `ring` does not offer. Already built for
+# tokio-rustls.
+aws-lc-rs = "1"
+base64 = { workspace = true }
+# The claim request needs what libcurl gives C: proxies from the environment, a custom CA file.
+reqwest = { workspace = true, features = ["rustls", "socks"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+aws-lc-rs = "1"
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+sha1 = "0.10"
+tempfile = { workspace = true }
+tokio-rustls = { workspace = true }

@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Claiming against a fake Cloud: the request, the files of `cloud.d`, the reasons of failures, the
+//! places the settings come from, and the claim API.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+
+use common::*;
+use nd_cloud::*;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn read(daemon: &Daemon, name: &str) -> String {
+    let path = daemon.dir.path().join("lib/cloud.d").join(name);
+    std::fs::read_to_string(&path).unwrap_or_default()
+}
+
+fn put(daemon: &Daemon, path: &str, content: &str) {
+    std::fs::write(daemon.dir.path().join(path), content).unwrap();
+}
+
+async fn claim_request(fake: &mut FakeCloud) -> (String, Value) {
+    fake.expect("claim", |s| match s {
+        Seen::Claim { id, body } => Some((id, body)),
+        _ => None,
+    })
+    .await
+}
+
+fn claims(fake: &mut FakeCloud) -> usize {
+    let seen = fake.drain();
+    seen.iter()
+        .filter(|s| matches!(s, Seen::Claim { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_claim_sends_the_request_and_writes_cloud_d() {
+    let mut fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let id = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+
+    let (path_id, body) = claim_request(&mut fake).await;
+    assert_eq!(path_id, id.to_string());
+    assert_eq!(
+        body["node"],
+        json!({"id": id.to_string(), "hostname": "testhost"})
+    );
+    assert_eq!(body["token"], "tok");
+    assert_eq!(body["rooms"], json!(["a", "b", "c"]));
+    assert_eq!(body["mGUID"], "11111111-2222-3333-4444-555555555555");
+    assert_eq!(body["publicKey"], read(&daemon, "public.pem"));
+
+    assert_eq!(read(&daemon, "claimed_id"), id.to_string());
+    let conf = read(&daemon, "cloud.conf");
+    for line in [
+        "[global]".to_string(),
+        format!("\turl = {}", fake.url()),
+        "\tproxy = none".into(),
+        "\ttoken = tok".into(),
+        "\trooms =  a, b,,c".into(),
+        "\tinsecure = no".into(),
+        "\tmachine_guid = 11111111-2222-3333-4444-555555555555".into(),
+        format!("\tclaimed_id = {id}"),
+        "\thostname = testhost".into(),
+    ] {
+        assert!(
+            conf.lines().any(|l| l.trim_end() == line.trim_end()),
+            "{line:?} in {conf}"
+        );
+    }
+    for name in ["private.pem", "cloud.conf", "claimed_id"] {
+        let path = daemon.dir.path().join("lib/cloud.d").join(name);
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o007, 0, "{name}");
+    }
+    assert!(daemon.cloud.load_claiming_state().await);
+    assert_eq!(daemon.cloud.claim_id(), Some(id));
+    assert!(
+        daemon
+            .cloud
+            .claim_id_matches(&id.simple().to_string(), false)
+    );
+    for other in ["", "x", "00000000-0000-0000-0000-000000000000"] {
+        assert!(!daemon.cloud.claim_id_matches(other, true));
+    }
+    let parents = Uuid::new_v4();
+    daemon.agent.parent.lock().unwrap().claim_id = Some(parents);
+    assert!(daemon.cloud.claim_id_matches(&parents.to_string(), true));
+    assert!(!daemon.cloud.claim_id_matches(&parents.to_string(), false));
+
+    // claiming again keeps the key and makes a new id
+    let public = read(&daemon, "public.pem");
+    let second = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    assert_ne!(id, second);
+    assert_eq!(read(&daemon, "public.pem"), public);
+    assert_eq!(read(&daemon, "claimed_id"), second.to_string());
+}
+
+#[tokio::test]
+async fn refusals_have_the_texts_of_c_and_only_some_are_retried() {
+    let mut fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let key = |k: &str| json!({"errorMsgKey": k}).to_string();
+    // the texts of claim-with-api.c, send_curl_request()
+    let cases = [
+        (
+            422,
+            key("ErrInvalidNodeID"),
+            "Failed: the node id is invalid",
+            1,
+        ),
+        (
+            422,
+            key("ErrInvalidNodeName"),
+            "Failed: the node name is invalid",
+            1,
+        ),
+        (
+            422,
+            key("ErrInvalidRoomID"),
+            "Failed: one or more room ids are invalid",
+            1,
+        ),
+        (
+            422,
+            key("ErrInvalidPublicKey"),
+            "Failed: the public key is invalid",
+            1,
+        ),
+        (
+            422,
+            key("ErrOther"),
+            "Failed with description 'ErrOther'",
+            1,
+        ),
+        (422, "{}".into(), "Failed with a response code 422", 1),
+        (422, "junk".into(), "Failed with a response code 422", 1),
+        (
+            422,
+            String::new(),
+            "Failed with an empty response, code 422",
+            1,
+        ),
+        (
+            403,
+            String::new(),
+            "Failed: token is expired, not found, or invalid",
+            1,
+        ),
+        (409, String::new(), "Failed: agent is already claimed", 1),
+        (
+            500,
+            String::new(),
+            "Failed: received Internal Server Error",
+            5,
+        ),
+        (
+            503,
+            String::new(),
+            "Failed: Netdata Cloud is unavailable",
+            5,
+        ),
+        (504, String::new(), "Failed: Gateway Timeout", 5),
+        (418, "x".repeat(100_000), "Failed with response code 418", 5),
+    ];
+    for (status, body, reason, attempts) in cases {
+        fake.behave(|b| b.claim = Some((status, body)));
+        let error = daemon
+            .cloud
+            .claim(&Daemon::request(&fake))
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason, reason);
+        assert_eq!(daemon.cloud.claim_failure(), reason);
+        assert_eq!(claims(&mut fake), attempts, "{status}");
+    }
+    assert_eq!(read(&daemon, "claimed_id"), "");
+    assert_eq!(read(&daemon, "cloud.conf"), "");
+
+    let message = daemon.cloud.reload_claiming_state().await;
+    assert_eq!(
+        message,
+        "Netdata Agent is not claimed to Netdata Cloud: Failed with response code 418"
+    );
+}
+
+#[tokio::test]
+async fn transport_failures_say_how_the_request_was_made() {
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let mut request = Daemon::request(&fake);
+    request.url = "https://127.0.0.1:1".into();
+    let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(error.starts_with("Request failed with error: "), "{error}");
+    for part in [
+        "proxy: 'none',",
+        "insecure: false,",
+        "public.pem',",
+        "trusted.pem'",
+    ] {
+        assert!(error.contains(part), "{part} in {error}");
+    }
+    assert!(!error.contains("tok"), "{error}");
+
+    // a proxy password stays out of it
+    request.proxy = "http://bob:secret@127.0.0.1:1".into();
+    let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(!error.contains("secret"), "{error}");
+
+    // an unknown certificate authority is refused, unless the claim is insecure
+    std::fs::remove_file(daemon.dir.path().join("lib/cloud.d/trusted.pem")).unwrap();
+    let mut request = Daemon::request(&fake);
+    let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(error.contains("trusted key file: 'none'"), "{error}");
+    request.insecure = true;
+    daemon.cloud.claim(&request).await.unwrap();
+}
+
+#[tokio::test]
+async fn claim_conf_then_the_environment_then_the_token_file() {
+    let mut fake = FakeCloud::start().await;
+    let url = fake.url();
+
+    // claim.conf
+    let by_file = daemon(&fake, |_| {});
+    put(
+        &by_file,
+        "etc/claim.conf",
+        &format!("[global]\n url = {url}\n token = from-file\n rooms = r1\n proxy = none\n"),
+    );
+    assert!(by_file.cloud.load_claiming_state().await);
+    let (_, body) = claim_request(&mut fake).await;
+    assert_eq!(
+        (&body["token"], &body["rooms"]),
+        (&json!("from-file"), &json!(["r1"]))
+    );
+    // once claimed, nothing claims again
+    assert!(by_file.cloud.load_claiming_state().await);
+    assert_eq!(claims(&mut fake), 0);
+
+    // the environment
+    let env_url = url.clone();
+    let by_env = daemon(&fake, |c| {
+        c.env = Arc::new(move |name| match name {
+            "NETDATA_CLAIM_TOKEN" => Some("from-env".into()),
+            "NETDATA_CLAIM_URL" => Some(env_url.clone()),
+            "NETDATA_CLAIM_PROXY" => Some("none".into()),
+            _ => None,
+        });
+    });
+    assert!(by_env.cloud.load_claiming_state().await);
+    assert_eq!(claim_request(&mut fake).await.1["token"], "from-env");
+
+    // cloud.d/token, which is consumed
+    let by_token = daemon(&fake, |c| c.proxy = None);
+    put(
+        &by_token,
+        "lib/cloud.d/cloud.conf",
+        &format!("[global]\n cloud base url = {url}\n proxy = none\n"),
+    );
+    put(&by_token, "lib/cloud.d/token", "from-token\n");
+    put(&by_token, "lib/cloud.d/rooms", "r2,r3\n");
+    let by_token = Daemon {
+        cloud: Cloud::new(
+            {
+                let mut c = config(by_token.dir.path(), &fake);
+                c.proxy = None;
+                c
+            },
+            by_token.agent.clone(),
+            Arc::new(Executor),
+        )
+        .0,
+        ..by_token
+    };
+    assert!(by_token.cloud.load_claiming_state().await);
+    assert_eq!(
+        claim_request(&mut fake).await.1["rooms"],
+        json!(["r2", "r3"])
+    );
+    assert_eq!(read(&by_token, "token"), "");
+    assert_eq!(read(&by_token, "rooms"), "");
+    assert_eq!(by_token.cloud.url(), url);
+
+    // a failure is remembered
+    fake.behave(|b| b.claim = Some((403, String::new())));
+    let refused = daemon(&fake, |_| {});
+    put(
+        &refused,
+        "etc/claim.conf",
+        &format!("[global]\n url = {url}\n token = x\n proxy = none\n"),
+    );
+    assert!(!refused.cloud.load_claiming_state().await);
+    assert_eq!(
+        refused.cloud.claim_failure(),
+        "Failed: token is expired, not found, or invalid"
+    );
+    assert_eq!(refused.cloud.status(), CloudStatus::Available);
+}
+
+#[tokio::test]
+async fn the_claim_id_of_older_agents_and_bad_files() {
+    let fake = FakeCloud::start().await;
+    let one = daemon(&fake, |_| {});
+    let id = Uuid::new_v4();
+    put(&one, "lib/cloud.d/claimed_id", &format!("{id}\n"));
+    assert!(one.cloud.load_claiming_state().await);
+    assert_eq!(one.cloud.claim_id(), Some(id));
+
+    for bad in ["", "nonsense", "00000000-0000-0000-0000-000000000000"] {
+        put(&one, "lib/cloud.d/claimed_id", bad);
+        assert!(!one.cloud.load_claiming_state().await, "{bad:?}");
+    }
+    std::fs::write(one.dir.path().join("lib/cloud.d/cloud.conf"), [0xff; 1000]).unwrap();
+    std::fs::write(one.dir.path().join("etc/claim.conf"), [0xfe; 1000]).unwrap();
+    assert!(!one.cloud.load_claiming_state().await);
+}
+
+fn answer(reply: ClaimApiReply) -> (u16, Option<bool>, String) {
+    match reply {
+        ClaimApiReply::Json {
+            http_code,
+            success,
+            message,
+        } => (http_code, success, message),
+        ClaimApiReply::Refused(text) => (400, None, text.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn the_claim_api() {
+    let mut fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let file = daemon.dir.path().join("lib/netdata_random_session_id");
+    let key = || std::fs::read_to_string(&file).unwrap().trim().to_string();
+    let url = fake.url();
+    put(
+        &daemon,
+        "lib/cloud.d/cloud.conf",
+        "[global]\n proxy = none\n",
+    );
+    daemon.cloud.set_conf_value("proxy", "none");
+
+    let info = daemon.cloud.claim_api(3, ClaimApiRequest::default()).await;
+    assert_eq!(answer(info), (200, None, String::new()));
+    let mut wb = nd_text::JsonWriter::new(Default::default());
+    daemon
+        .cloud
+        .write_claim_api(&mut wb, None, "", false, 4_000_000_000);
+    let json: Value = serde_json::from_slice(&wb.finalize()).unwrap();
+    assert_eq!(json["cloud"]["status"], "available");
+    assert_eq!(json["cloud"]["reason"], "Agent is not claimed yet");
+    assert_eq!(json["can_be_claimed"], true);
+    assert_eq!(json["key_filename"], file.display().to_string());
+    assert_eq!(json["cmd"], format!("sudo cat {}", file.display()));
+    assert_eq!(json.get("success"), None);
+
+    let request = |key: &'static str, token, url| ClaimApiRequest {
+        key: Some(key),
+        token,
+        rooms: None,
+        url,
+    };
+    // a wrong key does not replace the right one
+    let right = key();
+    let reply = daemon
+        .cloud
+        .claim_api(2, request("wrong", Some("t"), Some("u")))
+        .await;
+    assert_eq!(reply, ClaimApiReply::Refused("invalid key"));
+    let reply = daemon
+        .cloud
+        .claim_api(3, request("wrong", Some("t"), Some("u")))
+        .await;
+    assert_eq!(answer(reply), (400, Some(false), "invalid key".into()));
+    assert_eq!(key(), right);
+
+    // the right key is used once
+    let with = |key, token, url| ClaimApiRequest {
+        key: Some(key),
+        token,
+        rooms: Some("r"),
+        url,
+    };
+    let reply = daemon
+        .cloud
+        .claim_api(3, with(&right, Some("a b"), Some(url.as_str())))
+        .await;
+    assert_eq!(
+        answer(reply),
+        (400, Some(false), "invalid parameters".into())
+    );
+    assert_ne!(key(), right);
+    let reply = daemon
+        .cloud
+        .claim_api(3, with(&right, Some("t"), Some(url.as_str())))
+        .await;
+    assert_eq!(answer(reply).2, "invalid key");
+    assert_eq!(claims(&mut fake), 0);
+
+    fake.behave(|b| b.claim = Some((409, String::new())));
+    let next = key();
+    let reply = daemon
+        .cloud
+        .claim_api(3, with(&next, Some("t"), Some(url.as_str())))
+        .await;
+    assert_eq!(
+        answer(reply),
+        (200, Some(false), "Failed: agent is already claimed".into())
+    );
+    fake.behave(|b| b.claim = None);
+    let next = key();
+    let reply = daemon
+        .cloud
+        .claim_api(3, with(&next, Some("t"), Some(url.as_str())))
+        .await;
+    assert_eq!(answer(reply), (200, Some(true), "ok".into()));
+    assert!(daemon.cloud.claim_id().is_some());
+    let mut wb = nd_text::JsonWriter::new(Default::default());
+    daemon
+        .cloud
+        .write_claim_api(&mut wb, Some(true), "ok", true, 4_000_000_000);
+    let json: Value = serde_json::from_slice(&wb.finalize()).unwrap();
+    assert_eq!(json["success"], true);
+    assert_eq!(json.get("key_filename"), None);
+}
