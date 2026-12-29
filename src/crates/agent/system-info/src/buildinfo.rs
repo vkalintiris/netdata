@@ -147,7 +147,7 @@ impl InstallType {
             return found;
         }
         for line in String::from_utf8_lossy(&text).lines() {
-            let Some((name, value)) = line.split_once('=') else {
+            let Some((name, value)) = line.trim().split_once('=') else {
                 continue;
             };
             let slot = match name {

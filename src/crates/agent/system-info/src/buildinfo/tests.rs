@@ -144,7 +144,7 @@ fn the_install_type_file_is_read() {
     assert_eq!(InstallType::read(dir.path()), InstallType::default());
     std::fs::write(
         dir.path().join(".install-type"),
-        "INSTALL_TYPE='kickstart-static'\nPREBUILT_ARCH='x86_64'\nOTHER='x'\n",
+        "INSTALL_TYPE='kickstart-static'\nPREBUILT_ARCH='x86_64' \nOTHER='x'\n",
     )
     .unwrap();
     let found = InstallType::read(dir.path());

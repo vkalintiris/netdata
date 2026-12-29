@@ -30,7 +30,7 @@ fn machine() -> Machine {
 }
 
 fn at(sources: &Sources, name: &str, now: i64) -> (String, i32) {
-    let timezone = refresh(sources, name, true, now);
+    let timezone = zone_at(sources, name, true, false, now);
     (timezone.abbreviation, timezone.offset)
 }
 
@@ -144,4 +144,33 @@ fn the_configured_name_wins_and_empty_is_not_configured() {
     .resolve(sources, Some("Test/Zone"), 1500);
     assert!(set.user_configured && set.is_tzdb_name);
     assert_eq!((set.abbreviation.as_str(), set.offset), ("DST", 7200));
+}
+
+#[test]
+fn a_rule_in_place_of_a_name_is_followed() {
+    let machine = machine();
+    assert_eq!(at(&machine.sources, "JST-9", 0), ("JST".to_string(), 32400));
+}
+
+#[test]
+fn refreshing_keeps_what_was_configured_and_follows_the_machine() {
+    let machine = machine();
+    let sources = &machine.sources;
+    std::fs::write(&sources.timezone_file, "Test/Zone\n").unwrap();
+    let detected = detect(sources, None, 0);
+
+    let configured = detected.resolve(sources, Some("JST-9"), 0);
+    let twice = configured
+        .refreshed(sources, None, 1500)
+        .refreshed(sources, None, 1500);
+    assert_eq!(twice, configured);
+
+    let summer = detected
+        .resolve(sources, None, 0)
+        .refreshed(sources, None, 1500);
+    assert_eq!((summer.abbreviation.as_str(), summer.offset), ("DST", 7200));
+
+    let from_tz = detect(sources, Some("JST-9"), 0).resolve(sources, None, 0);
+    assert_eq!(from_tz.refreshed(sources, Some("JST-9"), 0), from_tz);
+    assert_eq!(from_tz.refreshed(sources, None, 0).name, "Test/Zone");
 }

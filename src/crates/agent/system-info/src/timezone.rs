@@ -113,17 +113,17 @@ pub fn detect_name(sources: &Sources) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The name that `TZ` gives, unless it is a path, or else the files of the machine.
+fn current_name(sources: &Sources, tz: Option<&str>) -> Option<String> {
+    tz.filter(|tz| !tz.is_empty() && !tz.starts_with(':'))
+        .map(str::to_string)
+        .or_else(|| detect_name(sources))
+}
+
 /// `get_system_timezone()` up to the configuration. `tz` is the `TZ` of the daemon, which is
 /// `[environment variables] TZ` (default `:/etc/localtime`) when the environment has none.
 pub fn detect(sources: &Sources, tz: Option<&str>, now: i64) -> Detected {
-    let named = match tz.filter(|tz| !tz.is_empty() && !tz.starts_with(':')) {
-        Some(tz) => {
-            tracing::info!("TIMEZONE: using TZ variable '{tz}'");
-            Some(tz.to_string())
-        }
-        None => detect_name(sources),
-    };
-    if let Some(name) = named {
+    if let Some(name) = current_name(sources, tz) {
         let name = if is_safe_tzdb_name(&name) {
             name
         } else {
@@ -153,22 +153,52 @@ impl Detected {
     pub fn resolve(&self, sources: &Sources, configured: Option<&str>, now: i64) -> Timezone {
         let configured = configured.filter(|c| !c.is_empty());
         let user_configured = configured.is_some();
-        let mut timezone = refresh(
+        zone_at(
             sources,
             configured.unwrap_or(&self.name),
             self.is_tzdb_name || user_configured,
+            user_configured,
             now,
-        );
-        timezone.user_configured = user_configured;
-        timezone
+        )
     }
 }
 
-/// `refresh_system_timezone()`: the abbreviation and offset of a zone at `now`, which change with summer time. A
-/// zone that cannot be read gives those of the local zone. `user_configured` is false in the result.
-pub fn refresh(sources: &Sources, name: &str, is_tzdb_name: bool, now: i64) -> Timezone {
+impl Timezone {
+    /// The timezone at `now`, to be asked for every half hour: summer time begins and ends, and the zone of the machine
+    /// can change. A name that the user configured stays. `tz` is as in [`detect`].
+    pub fn refreshed(&self, sources: &Sources, tz: Option<&str>, now: i64) -> Self {
+        let detected = if self.user_configured {
+            None
+        } else {
+            current_name(sources, tz).filter(|name| is_safe_tzdb_name(name))
+        };
+        match detected {
+            Some(name) => zone_at(sources, &name, true, false, now),
+            None => zone_at(
+                sources,
+                &self.name,
+                self.is_tzdb_name,
+                self.user_configured,
+                now,
+            ),
+        }
+    }
+}
+
+/// A name without a zone file may be a rule such as `JST-9`, which `TZ` allows. A zone that cannot be read gives the
+/// abbreviation and offset of the local zone.
+fn zone_at(
+    sources: &Sources,
+    name: &str,
+    is_tzdb_name: bool,
+    user_configured: bool,
+    now: i64,
+) -> Timezone {
     let named = (is_tzdb_name && is_safe_tzdb_name(name))
-        .then(|| read_zone(&sources.zoneinfo.join(name), now))
+        .then(|| {
+            read_zone(&sources.zoneinfo.join(name), now)
+                .or_else(|| info_at(&TimeZone::posix(name).ok()?, now))
+        })
         .flatten();
     let (abbreviation, offset) = match named.or_else(|| read_zone(&sources.localtime, now)) {
         Some((abbreviation, offset)) if is_abbreviation(&abbreviation) => (abbreviation, offset),
@@ -180,7 +210,7 @@ pub fn refresh(sources: &Sources, name: &str, is_tzdb_name: bool, now: i64) -> T
         abbreviation,
         offset,
         is_tzdb_name,
-        user_configured: false,
+        user_configured,
     }
 }
 
@@ -192,7 +222,10 @@ fn read_zone(path: &Path, now: i64) -> Option<(String, i32)> {
         .take(ZONE_FILE_MAX)
         .read_to_end(&mut data)
         .ok()?;
-    let zone = TimeZone::tzif("local", &data).ok()?;
+    info_at(&TimeZone::tzif("local", &data).ok()?, now)
+}
+
+fn info_at(zone: &TimeZone, now: i64) -> Option<(String, i32)> {
     let info = zone.to_offset_info(Timestamp::from_second(now).ok()?);
     Some((info.abbreviation().to_string(), info.offset().seconds()))
 }
