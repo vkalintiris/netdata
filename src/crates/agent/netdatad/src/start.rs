@@ -210,7 +210,7 @@ fn prepare(
     });
 
     steps.next("run dir");
-    let run_dir = directories::run_dir(variable("NETDATA_RUN_DIR").as_deref(), true);
+    let run_dir = protocol::run_dir(variable("NETDATA_RUN_DIR").as_deref(), true);
     let Some(run_dir) = run_dir else {
         fatal!("Cannot find or create a directory for the files of this run.");
     };

@@ -3,7 +3,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nd_config::sections::directories::Directories;
@@ -79,39 +79,6 @@ pub fn make_log_dir(dirs: &Directories) {
     let _ = make(&dirs.log, 0o775);
 }
 
-fn writable(dir: &Path) -> bool {
-    dir.is_dir() && access(dir, AccessFlags::W_OK).is_ok()
-}
-
-/// The directory of the pid file and of the socket for commands. `create` for the daemon; `netdatacli` only searches.
-pub fn run_dir(environment: Option<&str>, create: bool) -> Option<PathBuf> {
-    let good = |dir: &Path| {
-        if create { writable(dir) } else { dir.is_dir() }
-    };
-    if let Some(dir) = environment.filter(|d| !d.is_empty()).map(PathBuf::from)
-        && good(&dir)
-    {
-        return Some(dir);
-    }
-    for parent in ["/run", "/var/run"] {
-        let dir = Path::new(parent).join("netdata");
-        if create && !dir.exists() && writable(Path::new(parent)) {
-            let _ = make(&dir, 0o755);
-        }
-        if good(&dir) {
-            return Some(dir);
-        }
-    }
-    let dir = PathBuf::from("/tmp/netdata");
-    if create && !dir.exists() {
-        let _ = make(&dir, 0o755);
-    }
-    // anybody can make a directory in /tmp: one of somebody else would get our files
-    let ours = fs::symlink_metadata(&dir)
-        .is_ok_and(|m| m.is_dir() && (!create || m.uid() == nix::unistd::geteuid().as_raw()));
-    (ours && good(&dir)).then_some(dir)
-}
-
 /// What came of [`lock`].
 pub enum Lock {
     /// Ours until the process ends.
@@ -178,16 +145,5 @@ mod tests {
         drop(first);
         assert!(matches!(lock(dir.path()), Lock::Taken(_)));
         assert!(matches!(lock(&dir.path().join("none")), Lock::Unavailable));
-    }
-
-    #[test]
-    fn the_run_directory_of_the_environment_comes_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_str().unwrap();
-        assert_eq!(run_dir(Some(path), true).as_deref(), Some(dir.path()));
-        assert_ne!(
-            run_dir(Some("/nonexistent"), false).as_deref(),
-            Some(Path::new("/nonexistent"))
-        );
     }
 }

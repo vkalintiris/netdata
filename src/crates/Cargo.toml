@@ -57,6 +57,7 @@ members = [
     "agent/alerts",
     "agent/api",
     "agent/base",
+    "agent/cli",
     "agent/cloud",
     "agent/cloud-nodes",
     "agent/cloud-proto",
@@ -157,6 +158,7 @@ netdata-promql-engine = { path = "promql-engine" }
 nd-alerts = { path = "agent/alerts" }
 nd-api = { path = "agent/api" }
 nd-base = { path = "agent/base" }
+nd-cli = { path = "agent/cli" }
 nd-cloud = { path = "agent/cloud" }
 nd-cloud-nodes = { path = "agent/cloud-nodes" }
 nd-cloud-proto = { path = "agent/cloud-proto" }

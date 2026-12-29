@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Runs the two binaries, each daemon with directories of its own. None listens on a port, sends a report anywhere but
+//! Runs the daemon, each time with directories of its own. None listens on a port, sends a report anywhere but
 //! to the test, or needs root.
 
 use std::collections::BTreeMap;
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use nd_cli::ask;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
@@ -157,13 +158,23 @@ impl Agent {
         self.text("log/daemon.log")
     }
 
+    /// What `netdatacli` prints, and its code.
     fn cli(&self, arguments: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_netdatacli"))
-            .args(arguments)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap()
+        let answer = ask(&self.at("run/netdata.pipe"), &arguments.join(" "));
+        let text = answer
+            .text
+            .map(|t| t + "\n")
+            .unwrap_or_default()
+            .into_bytes();
+        let (stdout, stderr) = match answer.informative {
+            true => (text, Vec::new()),
+            false => (Vec::new(), text),
+        };
+        Output {
+            status: ExitStatus::from_raw(i32::from(answer.code) << 8),
+            stdout,
+            stderr,
+        }
     }
 
     fn status(&self) -> serde_json::Value {

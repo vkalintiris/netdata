@@ -2814,6 +2814,14 @@ name = "nd-base"
 version = "0.1.3"
 
 [[package]]
+name = "nd-cli"
+version = "0.1.3"
+dependencies = [
+ "nix",
+ "tempfile",
+]
+
+[[package]]
 name = "nd-cloud"
 version = "0.1.3"
 dependencies = [
@@ -3549,6 +3557,7 @@ dependencies = [
  "libc",
  "nd-api",
  "nd-base",
+ "nd-cli",
  "nd-collect",
  "nd-config",
  "nd-contexts",

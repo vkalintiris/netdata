@@ -16,10 +16,6 @@ name = "netdatad"
 name = "netdata"
 path = "src/main.rs"
 
-[[bin]]
-name = "netdatacli"
-path = "src/bin/netdatacli.rs"
-
 [features]
 # exporting to MongoDB
 mongodb = ["nd-exporting/mongodb"]
@@ -27,6 +23,7 @@ mongodb = ["nd-exporting/mongodb"]
 [dependencies]
 nd-api = { workspace = true }
 nd-base = { workspace = true }
+nd-cli = { workspace = true }
 nd-collect = { workspace = true }
 nd-config = { workspace = true }
 nd-contexts = { workspace = true }

@@ -15,6 +15,8 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
 )]
 
+pub use nd_cli as protocol;
+
 pub mod built;
 pub mod cmdline;
 pub mod commands;
@@ -25,7 +27,6 @@ pub mod frame;
 mod help;
 pub mod parts;
 pub mod privileges;
-pub mod protocol;
 pub mod report;
 pub mod scripts;
 pub mod settings;

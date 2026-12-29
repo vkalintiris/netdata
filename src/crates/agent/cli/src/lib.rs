@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The protocol between `netdatacli` and the daemon: the client sends one command and closes its side; the answer is
+//! `netdatacli`, and its protocol with the daemon, which uses this crate for its side: the client sends one command and closes its side; the answer is
 //! `X<exit code>\0`, then the text, if there is one, after `O` for stdout or `E` for stderr.
 
+use std::fs::{self, DirBuilder};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use crate::directories;
+use nix::unistd::{AccessFlags, access};
 
 /// With the NUL of C.
 pub const MAX_COMMAND: usize = 8192 - 1;
+
+/// The code when nobody answered.
+const NO_ANSWER: u8 = 255;
 
 /// What a command answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +53,7 @@ impl Answer {
     /// The answer of a daemon that is going away. C closes the socket, for which its client ends with 255.
     pub fn leaving() -> Self {
         Self {
-            code: 255,
+            code: NO_ANSWER,
             ..Self::silent()
         }
     }
@@ -103,10 +110,79 @@ pub fn socket_path(variable: Option<String>, run_dir: &Path) -> PathBuf {
 /// [`socket_path`] of the daemon with the environment of this process, for a client.
 pub fn socket_of_daemon() -> PathBuf {
     let variable = |name: &str| std::env::var(name).ok();
-    let run_dir = directories::run_dir(variable("NETDATA_RUN_DIR").as_deref(), false)
+    let run_dir = run_dir(variable("NETDATA_RUN_DIR").as_deref(), false)
         // where the daemon would make it
         .unwrap_or_else(|| "/run/netdata".into());
     socket_path(variable("NETDATA_PIPENAME"), &run_dir)
+}
+
+fn make(dir: &Path, mode: u32) -> io::Result<()> {
+    DirBuilder::new().mode(mode).create(dir)
+}
+
+fn writable(dir: &Path) -> bool {
+    dir.is_dir() && access(dir, AccessFlags::W_OK).is_ok()
+}
+
+/// The directory of the pid file and of the socket for commands. `create` for the daemon; `netdatacli` only searches.
+pub fn run_dir(environment: Option<&str>, create: bool) -> Option<PathBuf> {
+    let good = |dir: &Path| {
+        if create { writable(dir) } else { dir.is_dir() }
+    };
+    if let Some(dir) = environment.filter(|d| !d.is_empty()).map(PathBuf::from)
+        && good(&dir)
+    {
+        return Some(dir);
+    }
+    for parent in ["/run", "/var/run"] {
+        let dir = Path::new(parent).join("netdata");
+        if create && !dir.exists() && writable(Path::new(parent)) {
+            let _ = make(&dir, 0o755);
+        }
+        if good(&dir) {
+            return Some(dir);
+        }
+    }
+    let dir = PathBuf::from("/tmp/netdata");
+    if create && !dir.exists() {
+        let _ = make(&dir, 0o755);
+    }
+    // anybody can make a directory in /tmp: one of somebody else would get our files
+    let ours = fs::symlink_metadata(&dir)
+        .is_ok_and(|m| m.is_dir() && (!create || m.uid() == nix::unistd::geteuid().as_raw()));
+    (ours && good(&dir)).then_some(dir)
+}
+
+/// Sends one command to the daemon behind `socket`. What goes wrong on the way is an answer too, with the code 255.
+pub fn ask(socket: &Path, command: &str) -> Answer {
+    let failed = |text: String| Answer {
+        code: NO_ANSWER,
+        ..Answer::failed(text)
+    };
+    let mut stream = match UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(e) => {
+            return failed(format!(
+                "{e}\nCannot connect to '{}'.\nMake sure the netdata service is running.",
+                socket.display()
+            ));
+        }
+    };
+    let command = &command[..command.floor_char_boundary(MAX_COMMAND)];
+    let mut talk = || {
+        stream.write_all(command.as_bytes())?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer)?;
+        io::Result::Ok(answer)
+    };
+    match talk() {
+        Err(e) => failed(format!("Cannot talk to the netdata service: {e}")),
+        // a daemon that shuts down closes without an answer
+        Ok(bytes) if bytes.is_empty() => Answer::leaving(),
+        Ok(bytes) => Answer::decode(&bytes)
+            .unwrap_or_else(|| failed("Syntax error, failed to parse command response.".into())),
+    }
 }
 
 #[cfg(test)]
@@ -128,5 +204,16 @@ mod tests {
         }
         // the C daemon ends the text with a NUL
         assert_eq!(Answer::decode(b"X0\0Opong\0"), Some(Answer::ok("pong")));
+    }
+
+    #[test]
+    fn the_run_directory_of_the_environment_comes_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        assert_eq!(run_dir(Some(path), true).as_deref(), Some(dir.path()));
+        assert_ne!(
+            run_dir(Some("/nonexistent"), false).as_deref(),
+            Some(Path::new("/nonexistent"))
+        );
     }
 }

@@ -1,0 +1,20 @@
+[package]
+name = "nd-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "netdatacli, and the protocol in which it speaks with the daemon"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "netdatacli"
+path = "src/main.rs"
+
+[dependencies]
+nix = { workspace = true, features = ["fs", "user"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
