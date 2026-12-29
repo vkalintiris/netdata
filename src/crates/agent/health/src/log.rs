@@ -16,6 +16,7 @@ use netdata_health_engine::log::{
 use uuid::Uuid;
 
 use crate::Health;
+use crate::busy::Db;
 use crate::cloud::{self, queues};
 use crate::health::lock;
 use crate::host::Pinned;
@@ -56,18 +57,48 @@ const SET_LATEST: &str = "UPDATE health_log SET last_transition_id = @transition
      AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld \
      WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id";
 
-/// An event that a start wrote for an alert of before has the flags of the event that it ended, and that one's status as the old one.
-const LAST_SENT: &str = "SELECT hld.new_status, hld.old_status FROM health_log hl, health_log_detail hld \
-     WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags \
-     AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1";
+/// The exit code of a script that the end of the daemon cut off, once its row is loaded. No script has it.
+const CUT_OFF: i32 = -1;
+
+/// Whether a script had to tell people that an alert is over, and was cut off by the end of the daemon. Until the row is loaded it
+/// has the flag of a script that runs. Nobody knows whether people were told, so they are told again, rather than never.
+///
+/// An event that a start wrote for an alert of before has the flags and the code of the event that it ended, and that one's status
+/// as the old one.
+macro_rules! is_end_cut_off {
+    () => {
+        " ((hld.flags & 0x40 OR hld.exec_code = -1) AND \
+         CASE hld.new_status WHEN -2 THEN hld.old_status ELSE hld.new_status END = 1) "
+    };
+}
+
+const LAST_SENT: &str = concat!(
+    "SELECT hld.new_status, hld.old_status FROM health_log hl, health_log_detail hld \
+     WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & 4 \
+     AND (@is_raised OR NOT",
+    is_end_cut_off!(),
+    ") AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1"
+);
 
 /// The latest transitions stay, however old they are. An alert whose first transition is not saved yet has none, and a NULL
 /// in a `NOT IN` list would make it match nothing. No later transition updates a reminder, which has a `last_repeat`: only the
 /// latest one is kept.
-const CLEAN: &str = "DELETE FROM health_log_detail WHERE health_log_id IN \
+///
+/// Of an alert that is still raised, or whose end is not decided, the row stays that says what people were told last: without it they
+/// would not hear of the end. Once it is over the row goes with the others: else one that is raised again after years would count
+/// as told, if nobody hears of its end (`no-clear-notification`).
+const CLEAN: &str = concat!(
+    "DELETE FROM health_log_detail WHERE health_log_id IN \
      (SELECT health_log_id FROM health_log WHERE host_id = @host_id) AND when_key < @oldest \
      AND (updated_by_id <> 0 OR last_repeat <> 0) AND transition_id NOT IN \
-     (SELECT last_transition_id FROM health_log hl WHERE hl.host_id = @host_id AND hl.last_transition_id IS NOT NULL)";
+     (SELECT last_transition_id FROM health_log hl WHERE hl.host_id = @host_id AND hl.last_transition_id IS NOT NULL) \
+     AND unique_id NOT IN (SELECT MAX(hld.unique_id) FROM health_log hl, health_log_detail hld, health_log_detail last \
+     WHERE hl.host_id = @host_id AND last.transition_id = hl.last_transition_id \
+     AND (last.new_status IN (3, 4) OR NOT last.flags & 1) \
+     AND hld.health_log_id = hl.health_log_id AND hld.flags & 4 AND NOT",
+    is_end_cut_off!(),
+    "GROUP BY hld.health_log_id)"
+);
 
 const NODES: &str = "SELECT host_id, hostname FROM host";
 
@@ -232,8 +263,13 @@ impl NodeLog {
     }
 
     /// Reads the log of the time before the start. The alerts of then are gone: those that the database does not have as removed
-    /// get such an event first. Returns the entries whose alert is gone and whose message is not decided.
-    pub(crate) fn load(&self, node: Pinned<'_>, retention: u32) -> Vec<Arc<Entry>> {
+    /// get such an event first. Returns the entries whose alert is gone and whose message is not decided. `Err` if it is to be
+    /// called again: the database is locked, and not for long yet.
+    pub(crate) fn load(
+        &self,
+        node: Pinned<'_>,
+        retention: u32,
+    ) -> Result<Vec<Arc<Entry>>, Refused> {
         let health = node.health;
         let name = node.name();
         let (mut entries, mut errors) = (Vec::new(), 0_usize);
@@ -267,6 +303,9 @@ impl NodeLog {
                 })
             })
         });
+        if read.is_err() && health.busy.is_for_now() {
+            return Err(Refused);
+        }
         let count = entries.len();
         if errors != 0 || read.is_err() {
             tracing::warn!(
@@ -279,7 +318,7 @@ impl NodeLog {
         let mut log = lock(&self.log);
         let undecided = log.load(entries, last, clock);
         log.forget_old(clock, retention.into());
-        undecided
+        Ok(undecided)
     }
 
     /// Gives each alert that the database does not have as removed such an event. Those of a part are written at once, and others
@@ -311,7 +350,7 @@ impl NodeLog {
                         entry = entry.saturating_add(1);
                         self.end_alert(conn, node, last, entry)?;
                     }
-                    Ok::<(), Refused>(())
+                    Ok(())
                 })
             })?;
         }
@@ -320,7 +359,7 @@ impl NodeLog {
 
     fn end_alert(
         &self,
-        conn: &Conn,
+        conn: Db<'_>,
         node: Pinned<'_>,
         last: &Before,
         entry: i64,
@@ -464,7 +503,8 @@ impl NodeLog {
             Value::Id(&self.node),
             Value::number(entry.event.alert),
             Value::number(entry.event.number),
-            Value::number(flags::EXEC_RUN),
+            // people may have heard that it was over
+            Value::number(entry.event.status.is_raised()),
         ];
         let mut last = None;
         health.with_database(|conn| {
@@ -516,7 +556,7 @@ impl NodeLog {
 
     fn try_save(
         &self,
-        conn: &Conn,
+        conn: Db<'_>,
         node: Option<Pinned<'_>>,
         entry: &Entry,
     ) -> Result<(), Refused> {
@@ -573,7 +613,7 @@ impl NodeLog {
                 };
                 queues::queue(conn, node, &queued);
             }
-            Ok::<(), Refused>(())
+            Ok(())
         })?;
         entry.set(flags::SAVED);
         Ok(())
@@ -600,7 +640,31 @@ impl NodeLog {
         let values = [Value::Id(&self.node), Value::number(oldest)];
         // the log of the daemon has what went wrong
         let _ = health.with_database(|conn| run(conn, CLEAN, &values));
-        lock(&self.log).forget_old(now, retention.into());
+        let mut log = lock(&self.log);
+        // the same alerts as in `CLEAN`
+        let open = log.entries().filter(|entry| {
+            let is = entry.flags();
+            is & flags::UPDATED == 0
+                && (entry.event.status.is_raised() || is & flags::PROCESSED == 0)
+        });
+        let sent = |entry: &Arc<Entry>| {
+            let Event { alert, number, .. } = entry.event;
+            let (number, status) = match log.last_sent(alert, number) {
+                // before the entry
+                Some(status) => (number.wrapping_sub(1), status),
+                // either the entry itself, or nothing
+                None => (number, log.last_sent(alert, number.wrapping_sub(1))?),
+            };
+            Some(Event {
+                number,
+                status,
+                when: now,
+                ..entry.event.clone()
+            })
+        };
+        let kept: Vec<Event> = open.filter_map(sent).collect();
+        log.forget_old(now, retention.into());
+        kept.iter().for_each(|event| log.note_sent(event));
     }
 }
 
@@ -616,7 +680,7 @@ impl NodeLog {
     }
 }
 
-fn insert_detail(conn: &Conn, row: i64, event: &Event, state: &State) -> Result<usize, Refused> {
+fn insert_detail(conn: Db<'_>, row: i64, event: &Event, state: &State) -> Result<usize, Refused> {
     let no_text: &[u8] = &[];
     let (summary, info) = state
         .texts
@@ -695,13 +759,18 @@ fn loaded(row: Row<'_>) -> Result<Entry, &'static str> {
         transition: id(21, "invalid transition id")?,
         global_id: row.number(22) as u64,
     };
+    let mut flags = row.number(9) as u32 | flags::SAVED;
+    let mut exit_code = row.number(14) as i32;
     // the script of a message does not survive a restart, and nobody else would clear the flag
-    let flags = row.number(9) as u32 & !flags::EXEC_IN_PROGRESS | flags::SAVED;
+    if flags & flags::EXEC_IN_PROGRESS != 0 {
+        flags = flags & !flags::EXEC_IN_PROGRESS | flags::EXEC_FAILED;
+        exit_code = CUT_OFF;
+    }
     let state = State {
         flags,
         updated_by: row.number(4) as u32,
         sent_at: row.number(10),
-        exit_code: row.number(14) as i32,
+        exit_code,
         texts: None,
     };
     Ok(Entry::new(event, state))
@@ -721,6 +790,11 @@ impl Health {
         waiting.len()
     }
 
+    /// The daemon ends: what the database refused gets a last try.
+    pub(crate) fn save_refused(&self) {
+        self.each_node(|node| node.of.log.save_refused(node));
+    }
+
     pub(crate) fn save_definitions(&self) {
         // the log of the daemon has what went wrong
         let _ = self.with_database(|conn| {
@@ -733,6 +807,7 @@ impl Health {
 /// Deletes the alerts of the charts that the database does not have any more, for `netdata -W sqlite-alert-cleanup`. `false` if the
 /// database refused to say which nodes there are.
 pub fn end_deleted_charts(conn: &Conn) -> bool {
+    let conn = Db::patient(conn);
     tracing::info!("Alert cleanup running ...");
     let mut nodes = Vec::new();
     let is_read = each(conn, NODES, &[], |row| match row.id(0) {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Makes messages to Cloud from the tables.
 
-use nd_sqlite::Conn;
 use netdata_health_engine::cloud::{Definition, Entry, Snapshot, Status, sendable};
 use netdata_health_engine::definition::Options;
 use netdata_health_engine::log::flags;
@@ -10,6 +9,7 @@ use uuid::Uuid;
 
 use super::Known;
 use super::queues::Sent;
+use crate::busy::Db;
 use crate::host::Pinned;
 use crate::node::in_words;
 use crate::settings::Settings;
@@ -244,7 +244,7 @@ fn value_of(row: Row<'_>, column: usize) -> Vec<u8> {
     }
 }
 
-pub(super) fn definition(conn: &Conn, hash: &Id) -> Result<Option<Definition>, Refused> {
+pub(super) fn definition(conn: Db<'_>, hash: &Id) -> Result<Option<Definition>, Refused> {
     let mut definition = None;
     each(conn, DEFINITION, &[Value::Id(hash)], |row| {
         definition = Some(definition_of(row));

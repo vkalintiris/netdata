@@ -63,9 +63,6 @@ pub(crate) struct Agent<'a> {
     kept: HashMap<u32, Arc<Entry>>,
 }
 
-/// So many seconds the clock of a child can be ahead.
-const CLOCKS_DIFFER: i64 = 5;
-
 impl<'a> Agent<'a> {
     pub(crate) fn new(node: Pinned<'a>) -> Self {
         Self {
@@ -186,21 +183,21 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// Whether a sample is from the time before the clock was set back, and later than now.
-    fn is_ahead(&self, sample: i64) -> bool {
+    /// Whether the last sample of a chart is from the time before the clock was set back, and later than now. New ones can be later
+    /// too: the clock of a child can be ahead of this one.
+    fn is_ahead(&self, chart: &Arc<Chart>, sample: i64, samples: u64) -> bool {
         let health = self.node.health;
-        let host = self.node.host;
-        let differ = if host.is_localhost || host.is_virtual() {
-            0
-        } else {
-            CLOCKS_DIFFER
-        };
-        health.engine_time.ahead() != 0 && sample > health.clock().saturating_add(differ)
+        let time = &health.engine_time;
+        time.ahead() != 0
+            && health
+                .of_chart(chart)
+                .has_only_old(time.steps_back(), samples)
+            && sample > health.clock()
     }
 
-    fn engine_time_of_sample(&self, sample: i64) -> i64 {
+    fn engine_time_of_sample(&self, sample: i64, is_ahead: bool) -> i64 {
         let health = self.node.health;
-        if self.is_ahead(sample) {
+        if is_ahead {
             // nobody knows better: it was the last one before the step
             health.engine_clock()
         } else {
@@ -310,10 +307,10 @@ impl Node for Agent<'_> {
         };
         let last = (last / 1_000_000) as i64;
         // The clock was set back, and the chart gets no samples until it is there again: its alerts stay as they are.
-        let is_ahead = self.is_ahead(last);
+        let is_ahead = self.is_ahead(&chart, last, samples.into());
         Collection {
             every: i32::try_from(chart.update_every()).unwrap_or(i32::MAX),
-            last: self.engine_time_of_sample(last),
+            last: self.engine_time_of_sample(last, is_ahead),
             samples: if is_ahead { 0 } else { samples.into() },
             obsolete: chart.flags().contains(ChartFlags::OBSOLETE),
             // another number is enough
@@ -348,7 +345,10 @@ impl Node for Agent<'_> {
                 Collected::Float(value) => value,
             },
             Reading::CollectedAt => {
-                self.engine_time_of_sample((latest.collected_time() / 1_000_000) as i64) as f64
+                let sample = (latest.collected_time() / 1_000_000) as i64;
+                let samples = chart.lock_collection().counter_done;
+                let is_ahead = self.is_ahead(&chart, sample, samples.into());
+                self.engine_time_of_sample(sample, is_ahead) as f64
             }
         })
     }

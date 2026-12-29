@@ -22,6 +22,7 @@ use netdata_health_engine::engine::{ChartId, Node as _, Reading, Status};
 use netdata_health_engine::log::{Event, State, flags};
 use serde_json::{Map, Value, json};
 
+use crate::busy::Db;
 use crate::health::lock;
 use crate::host::Pinned;
 use crate::life::Changes;
@@ -130,11 +131,26 @@ pub(crate) struct Written {
     pub(crate) hangs: std::sync::atomic::AtomicBool,
     /// None can be started.
     pub(crate) fails: std::sync::atomic::AtomicBool,
+    /// Those with this in their line cannot be started.
+    pub(crate) bad: Mutex<Option<&'static str>>,
     /// What they end with.
     pub(crate) code: std::sync::atomic::AtomicI32,
+    /// Those whose end the daemon has not seen, by their number, and whether they hang.
+    pub(crate) running: Arc<Mutex<BTreeMap<usize, bool>>>,
+    started: std::sync::atomic::AtomicUsize,
 }
 
-struct Ended(Option<i32>);
+struct Ended {
+    code: Option<i32>,
+    number: usize,
+    running: Arc<Mutex<BTreeMap<usize, bool>>>,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        lock(&self.running).remove(&self.number);
+    }
+}
 
 impl Script for Ended {
     fn id(&self) -> Option<u32> {
@@ -142,7 +158,7 @@ impl Script for Ended {
     }
 
     fn result(&mut self) -> Option<i32> {
-        self.0
+        self.code
     }
 }
 
@@ -151,11 +167,19 @@ impl Scripts for Written {
         if self.fails.load(Ordering::Relaxed) {
             return None;
         }
+        let bad = lock(&self.bad).map(str::as_bytes);
+        if bad.is_some_and(|bad| line.windows(bad.len()).any(|part| part == bad)) {
+            return None;
+        }
         lock(&self.lines).push(line.to_vec());
+        let number = self.started.fetch_add(1, Ordering::Relaxed);
         let hangs = self.hangs.load(Ordering::Relaxed);
-        Some(Box::new(Ended(
-            (!hangs).then(|| self.code.load(Ordering::Relaxed)),
-        )))
+        lock(&self.running).insert(number, hangs);
+        Some(Box::new(Ended {
+            code: (!hangs).then(|| self.code.load(Ordering::Relaxed)),
+            number,
+            running: self.running.clone(),
+        }))
     }
 }
 
@@ -255,6 +279,7 @@ pub(crate) struct Setup<'a> {
     pub(crate) history: u32,
     /// Seconds until a host that went away is archived.
     pub(crate) cleanup_hosts_after: i64,
+    pub(crate) scripts_at_once: usize,
     pub(crate) database: Arc<Database>,
     pub(crate) page: Arc<dyn crate::Page>,
     pub(crate) cloud: Arc<dyn crate::Cloud>,
@@ -273,6 +298,7 @@ impl<'a> Setup<'a> {
             clock: TestClock::at(1_700_000_000),
             history: 3600,
             cleanup_hosts_after: 1 << 30,
+            scripts_at_once: MOST_AT_ONCE,
             database: database(Location::Memory),
             page: Arc::new(()),
             cloud: Arc::new(()),
@@ -312,6 +338,7 @@ impl Stage {
             clock,
             history,
             cleanup_hosts_after,
+            scripts_at_once,
             database,
             page,
             cloud,
@@ -331,7 +358,7 @@ impl Stage {
                 lib: directory,
             },
         );
-        settings.scripts_at_once = MOST_AT_ONCE;
+        settings.scripts_at_once = scripts_at_once;
         let scripts = Arc::new(Written::default());
         let health = Health::new(Parts {
             settings,
@@ -1047,7 +1074,7 @@ impl Player {
             exec_code, delay_up_to_timestamp, last_repeat FROM health_log_detail ORDER BY unique_id, rowid";
         let conn = self.stage.database.lock().expect("a database");
         let trace = &mut self.trace;
-        let read = each(&conn, SAVED, &[], |row| {
+        let read = each(Db::patient(&conn), SAVED, &[], |row| {
             let status = [
                 Status::Removed,
                 Status::Undefined,

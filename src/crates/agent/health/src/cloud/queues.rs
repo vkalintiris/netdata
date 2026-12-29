@@ -3,10 +3,10 @@
 //! those that are to be sent, one for each alert, and `alert_version` what Cloud has. Both queues put a newer event into the row
 //! of an older one, at any time. So who is done with an event deletes the row only if it still has that event.
 
-use nd_sqlite::Conn;
 use netdata_health_engine::cloud::delay;
 
 use super::Event;
+use crate::busy::Db;
 use crate::host::Pinned;
 use crate::sql::{Id, Refused, Value, each, number, run};
 
@@ -138,7 +138,7 @@ pub(super) struct Sent {
 }
 
 /// Cloud hears of the event later, if the alert has not changed again meanwhile.
-pub(crate) fn queue(conn: &Conn, node: Pinned<'_>, event: &Event) {
+pub(crate) fn queue(conn: Db<'_>, node: Pinned<'_>, event: &Event) {
     if !node.is_in_cloud() {
         return;
     }
@@ -178,7 +178,7 @@ impl Pinned<'_> {
     }
 
     /// The second answer is when the next event is due, `None` if the database did not say or not all were passed on.
-    fn pass_on_with(self, conn: &Conn, which: Which, now: i64) -> (bool, Option<i64>) {
+    fn pass_on_with(self, conn: Db<'_>, which: Which, now: i64) -> (bool, Option<i64>) {
         let mut events = Vec::new();
         let values = [
             Value::Id(self.id()),
@@ -230,7 +230,7 @@ impl Pinned<'_> {
     }
 
     /// Whether the event goes to Cloud.
-    fn submit(self, conn: &Conn, event: &Due, now: i64) -> Result<bool, Refused> {
+    fn submit(self, conn: Db<'_>, event: &Due, now: i64) -> Result<bool, Refused> {
         let values = [Value::number(event.alert_row), Value::Id(self.id())];
         if number(conn, KNOWN, &values)? == Some(event.status) {
             let values = [Value::number(event.entry), Value::number(event.alert_row)];
@@ -300,7 +300,7 @@ impl Pinned<'_> {
 
 /// Returns whether there may be more. `Refused` if an event is still there because it could not be noted: Cloud would never hear of
 /// it, and the sums would not differ.
-fn take_batch_as_sent(conn: &Conn, node: &Id, now: i64) -> Result<bool, Refused> {
+fn take_batch_as_sent(conn: Db<'_>, node: &Id, now: i64) -> Result<bool, Refused> {
     let mut events = Vec::new();
     each(conn, SUBMITTED, &[Value::Id(node)], |row| {
         events.push(Sent {
@@ -323,7 +323,7 @@ fn take_batch_as_sent(conn: &Conn, node: &Id, now: i64) -> Result<bool, Refused>
 }
 
 /// Before `take_off`: between the two, `KNOWN` must not answer with the status of before.
-pub(super) fn note(conn: &Conn, event: &Sent, now: i64) -> Result<(), Refused> {
+pub(super) fn note(conn: Db<'_>, event: &Sent, now: i64) -> Result<(), Refused> {
     let values = [
         Value::number(event.alert_row),
         Value::number(event.entry),
@@ -335,7 +335,7 @@ pub(super) fn note(conn: &Conn, event: &Sent, now: i64) -> Result<(), Refused> {
 }
 
 /// `false` if the row has a newer event by now.
-pub(super) fn take_off(conn: &Conn, node: &Id, event: &Sent) -> Result<bool, Refused> {
+pub(super) fn take_off(conn: Db<'_>, node: &Id, event: &Sent) -> Result<bool, Refused> {
     let values = [
         Value::Id(node),
         Value::number(event.place),
@@ -345,12 +345,12 @@ pub(super) fn take_off(conn: &Conn, node: &Id, event: &Sent) -> Result<bool, Ref
 }
 
 /// The sum of the versions that Cloud has, as far as we know.
-pub(super) fn sum(conn: &Conn, node: &Id) -> Result<u64, Refused> {
+pub(super) fn sum(conn: Db<'_>, node: &Id) -> Result<u64, Refused> {
     Ok(number(conn, SUM, &[Value::Id(node)])?.unwrap_or(0) as u64)
 }
 
 /// Deletes events that can never be sent. Returns how many.
-pub(super) fn reap(conn: &Conn, now: i64) -> Result<usize, Refused> {
+pub(super) fn reap(conn: Db<'_>, now: i64) -> Result<usize, Refused> {
     let mut count = 0;
     let values = [Value::number(now - REAP_AGE), Value::number(REAP_MOST)];
     each(conn, REAP, &values, |_| count += 1)?;

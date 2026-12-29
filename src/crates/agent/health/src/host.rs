@@ -17,7 +17,7 @@ use crate::life::{Changes, Life};
 use crate::log::NodeLog;
 use crate::node::{Agent, Letters, who};
 use crate::shown::{self, Alerts, Counts, Picture};
-use crate::sql::Id;
+use crate::sql::{Id, Refused};
 
 type Alarms = Engine<Arc<Picture>>;
 
@@ -252,8 +252,8 @@ impl<'a> Pinned<'a> {
         left
     }
 
-    pub(crate) fn load_log(self, retention: u32) {
-        let undecided = self.of.log.load(self, retention);
+    pub(crate) fn load_log(self, retention: u32) -> Result<(), Refused> {
+        let undecided = self.of.log.load(self, retention)?;
         self.with_engine(|engine| {
             for entry in undecided {
                 let event = &entry.event;
@@ -261,6 +261,7 @@ impl<'a> Pinned<'a> {
                 engine.restore(event.alert, event.number, due);
             }
         });
+        Ok(())
     }
 
     /// Makes the alerts that a chart does not have yet, only those with this name if there is one.

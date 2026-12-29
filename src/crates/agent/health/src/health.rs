@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use nd_base::DbMode;
 use nd_model::{Chart, Host, HostFlags, Hosts};
-use nd_sqlite::{Conn, Database};
+use nd_sqlite::Database;
 
+use crate::busy::{Busy, Db};
 use crate::clock::{Clock, EngineTime};
 use crate::cloud::{self, Cloud};
 use crate::configuration::State;
@@ -51,6 +52,7 @@ pub struct Health {
     pub(crate) settings: Settings,
     pub(crate) clock: Arc<dyn Clock>,
     database: Arc<Database>,
+    pub(crate) busy: Busy,
     pub(crate) scripts: Arc<dyn Scripts>,
     pub(crate) page: Arc<dyn Page>,
     pub(crate) cloud: Arc<dyn Cloud>,
@@ -91,6 +93,7 @@ impl Health {
         Arc::new(Self {
             settings,
             started: (clock.realtime_us() / 1_000_000) as i64,
+            busy: Busy::new(clock.clone()),
             clock,
             database,
             scripts,
@@ -154,10 +157,10 @@ impl Health {
     /// With the writing connection, which `work` must not ask for again.
     pub(crate) fn with_database<T>(
         &self,
-        work: impl FnOnce(&Conn) -> Result<T, Refused>,
+        work: impl FnOnce(Db<'_>) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
         match self.database.lock() {
-            Ok(conn) => work(&conn),
+            Ok(conn) => work(Db::new(&conn, &self.busy)),
             Err(error) => {
                 tracing::debug!("HEALTH: the metadata database is not there: {error}");
                 Err(Refused)
@@ -168,10 +171,10 @@ impl Health {
     /// With a connection of its own, for what takes long. A database in memory has only one.
     pub(crate) fn with_reader<T>(
         &self,
-        work: impl FnOnce(&Conn) -> Result<T, Refused>,
+        work: impl FnOnce(Db<'_>) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
         match self.database.open_reader() {
-            Ok(conn) => work(&conn),
+            Ok(conn) => work(Db::new(&conn, &self.busy)),
             Err(_) => self.with_database(work),
         }
     }
@@ -184,7 +187,9 @@ impl Health {
     /// Ends [`run`](Self::run), and all that takes long. It does not wait.
     pub fn stop(&self) {
         let _end = lock(&self.end.0);
-        self.has_ended.store(true, Ordering::Release);
+        if !self.has_ended.swap(true, Ordering::AcqRel) {
+            self.busy.end();
+        }
         self.end.1.notify_all();
     }
 
@@ -238,8 +243,9 @@ impl Health {
         }
     }
 
-    /// Removes all alerts of the host, the messages that wait and the log in memory. The host gets no new alerts until it is
-    /// revived. It waits for the evaluation of the host.
+    /// Removes all alerts of the host, and the log in memory. The host gets no new alerts until it is revived. The messages that wait
+    /// for a script are still sent: they are decided, and in C their scripts would run already. It waits for the evaluation of the
+    /// host.
     pub fn host_archiving(&self, host: &Arc<Host>) {
         self.with_node(host, |node| node.detach_all(true));
     }

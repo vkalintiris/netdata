@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use crate::health::lock;
 
 /// The clocks of the alerts. Tests move them.
 pub trait Clock: Send + Sync {
@@ -69,28 +72,76 @@ impl Watch {
 
 /// The time by which the engine evaluates. It is the time of day as long as that is never set back, and does not go back with it:
 /// otherwise all alerts would wait until the clock is there again.
+///
+/// So a clock that went ahead by mistake and is put right leaves the engine ahead: it was there. That does no harm, since only
+/// differences count in the engine; the times of before are shown as they were.
 #[derive(Default)]
-pub(crate) struct EngineTime(AtomicI64);
+pub(crate) struct EngineTime {
+    ahead: AtomicI64,
+    /// How often the clock was set back.
+    steps_back: AtomicU64,
+    /// The latest times when the engine went ahead with the clock, the oldest first.
+    leaps: Mutex<Vec<Leap>>,
+}
+
+/// More of them are of no interest.
+const MOST_LEAPS: usize = 16;
+
+struct Leap {
+    /// The time of the engine before.
+    from: i64,
+    seconds: i64,
+    /// By so many of them the clock was set back later.
+    undone: i64,
+}
 
 impl EngineTime {
     /// So many seconds it is ahead of the time of day.
     pub(crate) fn ahead(&self) -> i64 {
-        self.0.load(Ordering::Relaxed)
+        self.ahead.load(Ordering::Relaxed)
     }
 
-    /// Only the health thread calls it. A clock that is put right again takes the two together.
-    pub(crate) fn follow(&self, step: i64) {
-        let ahead = self.ahead().saturating_sub(step).max(0);
-        self.0.store(ahead, Ordering::Relaxed);
+    pub(crate) fn steps_back(&self) -> u64 {
+        self.steps_back.load(Ordering::Relaxed)
+    }
+
+    /// The time of day is `now`, after a step. Only the health thread calls it. A clock that is put right again takes the two
+    /// together.
+    pub(crate) fn follow(&self, step: i64, now: i64) {
+        let old = self.ahead();
+        let ahead = old.saturating_sub(step).max(0);
+        let mut leaps = lock(&self.leaps);
+        if step < 0 {
+            let mut left = step.saturating_neg();
+            for leap in leaps.iter_mut().rev() {
+                let undone = left.min(leap.seconds - leap.undone);
+                leap.undone += undone;
+                left -= undone;
+            }
+            self.steps_back.fetch_add(1, Ordering::Relaxed);
+        } else if step > old {
+            if leaps.len() >= MOST_LEAPS {
+                leaps.remove(0);
+            }
+            leaps.push(Leap {
+                from: now.saturating_sub(step).saturating_add(old),
+                seconds: step - old,
+                undone: 0,
+            });
+        }
+        self.ahead.store(ahead, Ordering::Relaxed);
     }
 
     /// The time of day of a time of the engine. 0 stays: it stands for never.
     pub(crate) fn time_of_day(&self, time: i64) -> i64 {
-        if time == 0 {
-            0
-        } else {
-            time.saturating_sub(self.ahead())
+        let ahead = self.ahead();
+        if time == 0 || ahead == 0 {
+            return time;
         }
+        let leaps = lock(&self.leaps);
+        let later = leaps.iter().filter(|leap| leap.from >= time);
+        let undone = later.fold(0, |sum: i64, leap| sum.saturating_add(leap.undone));
+        time.saturating_sub(ahead.saturating_sub(undone))
     }
 
     /// The time of the engine for a time in the database.

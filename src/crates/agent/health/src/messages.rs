@@ -55,6 +55,14 @@ const RETRY_US: u64 = SECOND_US;
 /// So often a script is tried, until its message is given up.
 const MOST_TRIES: u32 = 60;
 
+/// So many scripts that do not start one after the other stop the attempts until `RETRY_US`: one alone can be the fault of its line.
+const MOST_FAILURES: usize = 2;
+
+/// A message that waits for so long is late. Each fourth place, also one for the critical ones, is for the latest of them: others that
+/// are more urgent would hold it up for ever if there are enough of them.
+const LATE_US: u64 = 300 * SECOND_US;
+const FOR_LATE: u64 = 4;
+
 /// A message that waits for so long is in the log of the daemon, and again after the same time.
 const LONG_US: u64 = 60 * SECOND_US;
 
@@ -102,7 +110,7 @@ type Who = (Id, u32);
 struct OfAlert {
     is_running: bool,
     waiting: VecDeque<Waiting>,
-    /// `None` while one runs, or while it waits for the database.
+    /// `None` while one runs, while it waits for the database, or for the next attempt.
     turn: Option<Turn>,
 }
 
@@ -114,8 +122,12 @@ struct Queue {
     last_turn: u64,
     /// How many wait, of all alerts.
     count: usize,
+    /// How many scripts were taken from the line.
+    taken: u64,
     /// Alerts whose next message waits for the database.
     unanswered: Vec<Who>,
+    /// Alerts whose script did not start, and when it is tried again.
+    failed: Vec<(u64, Who)>,
     looked: Option<u64>,
     /// Before these times nothing is started, and the database is not asked.
     start_again: u64,
@@ -265,8 +277,8 @@ impl Health {
         queue.pause()
     }
 
-    /// The daemon ends: gives the scripts a last moment, and stops the others. The messages that wait are not marked as sent, so
-    /// the next start decides them again, by what is true then.
+    /// The daemon ends: gives the scripts a last moment, and stops the others. The messages that wait are not marked as sent, and
+    /// those that are cut off stay marked as under way, so the next start decides them again, by what is true then.
     pub(crate) fn stop_messages(&self) {
         let mut queue = lock(&self.messages.0);
         if queue.count != 0 {
@@ -283,13 +295,26 @@ impl Health {
         }
         for running in std::mem::take(&mut queue.running) {
             running.log_stop("is still running while the Agent ends");
-            running.end(self, STOPPED);
+            // Its row stays as it is after `kill -9`: nobody knows whether people were told.
+            drop(running);
         }
     }
 }
 
 #[cfg(test)]
 impl Health {
+    /// How many messages wait of each alert that has any under way, and whether their sum is right.
+    pub(crate) fn waiting_messages(&self) -> (Vec<usize>, bool) {
+        let queue = lock(&self.messages.0);
+        let waiting: Vec<_> = queue
+            .of_alerts
+            .values()
+            .map(|of| of.waiting.len())
+            .collect();
+        let is_right = waiting.iter().sum::<usize>() == queue.count;
+        (waiting, is_right)
+    }
+
     /// Until none runs or waits.
     pub(crate) fn finish_messages(&self) {
         let mut queue = lock(&self.messages.0);
@@ -311,7 +336,8 @@ impl Letter {
 
     fn save(&self, health: &Health) {
         health.with_pinned(&self.log.node, |node| {
-            if node.is_some() {
+            // a host that is gone gets no new row
+            if node.is_some() || self.entry.flags() & flags::SAVED != 0 {
                 self.log.save(health, node, &self.entry);
             }
         });
@@ -338,6 +364,10 @@ impl Waiting {
     /// A newer message of the alert makes it needless.
     fn gives_way(&self) -> bool {
         self.is_unsure || self.letter.entry.event.last_repeat != 0
+    }
+
+    fn says_the_same(&self, other: &Self) -> bool {
+        self.letter.entry.event.status == other.letter.entry.event.status
     }
 
     /// The entry counts as sent from the start of its script on, not before. Gives the message back if it did not start.
@@ -420,12 +450,22 @@ impl Queue {
         self.of_alerts.contains_key(who)
     }
 
-    fn put(&mut self, health: &Health, new: Waiting) {
+    /// Of the messages of an alert only the first one and the newest one wait. An alert that changes all the time, while the scripts
+    /// hang, would fill the memory, and people would get the changes of hours.
+    fn put(&mut self, health: &Health, mut new: Waiting) {
         let who = new.letter.who();
         let of = self.of_alerts.entry(who).or_default();
-        let (needless, kept) = std::mem::take(&mut of.waiting)
+        let (mut needless, mut kept) = std::mem::take(&mut of.waiting)
             .into_iter()
             .partition::<VecDeque<_>, _>(Waiting::gives_way);
+        needless.extend(kept.drain(kept.len().min(1)..));
+        // what was between them is not told, so this one would say the same again
+        if kept.front().is_some_and(|first| first.says_the_same(&new))
+            && let Some(first) = kept.pop_front()
+        {
+            new.since = first.since;
+            needless.push_back(first);
+        }
         of.waiting = kept;
         of.waiting.push_back(new);
         self.count += 1;
@@ -434,6 +474,7 @@ impl Queue {
             waiting.letter.give_up(health, 0);
         }
         self.unanswered.retain(|other| *other != who);
+        self.failed.retain(|(_, other)| *other != who);
         self.line_up(who);
     }
 
@@ -463,28 +504,48 @@ impl Queue {
         self.turns.insert(turn, who);
     }
 
-    /// The first message in the line, if there is a place for it.
-    fn take_next(&mut self, at_once: usize) -> Option<Waiting> {
-        while let Some(first) = self.turns.first_entry() {
-            let is_critical = first.key().0 == Urgency::Critical;
-            let places = if is_critical {
-                at_once
-            } else {
-                at_once - for_critical(at_once)
-            };
-            if self.running.len() >= places {
-                return None;
-            }
-            let who = first.remove();
-            let of = self.of_alerts.get_mut(&who)?;
-            of.turn = None;
-            if let Some(waiting) = of.waiting.pop_front() {
-                self.count -= 1;
-                return Some(waiting);
-            }
-            self.of_alerts.remove(&who);
+    /// The next message, if there is a place for it. After a script that did not start, `is_fresh` asks for one that was not tried
+    /// yet: the lines of others can be what does not start.
+    fn take_next(&mut self, at_once: usize, now: u64, is_fresh: bool) -> Option<Waiting> {
+        let first =
+            |queue: &Self, who: &Who| Some(queue.of_alerts.get(who)?.waiting.front()?.tries);
+        let mut in_line = self.turns.iter();
+        let next = in_line.find(|(_, who)| !is_fresh || first(self, who) == Some(0));
+        let next = next.map(|(turn, _)| *turn);
+        let late = if self.taken % FOR_LATE == FOR_LATE - 1 && !is_fresh {
+            self.latest(now)
+        } else {
+            None
+        };
+        let turn = late.or(next)?;
+        let places = if turn.0 == Urgency::Critical || late.is_some() {
+            at_once
+        } else {
+            at_once - for_critical(at_once)
+        };
+        if self.running.len() >= places {
+            return None;
         }
-        None
+        let who = self.turns.remove(&turn)?;
+        let of = self.of_alerts.get_mut(&who)?;
+        of.turn = None;
+        let waiting = of.waiting.pop_front()?;
+        self.count -= 1;
+        self.taken += 1;
+        Some(waiting)
+    }
+
+    /// The turn of the message that is late the most. Of each urgency the first one can be that.
+    fn latest(&self, now: u64) -> Option<Turn> {
+        use Urgency::{Clear, Critical, Repetition, Warning};
+        let of_urgency = |urgency| {
+            let (turn, who) = self.turns.range((urgency, 0)..).next()?;
+            let since = self.of_alerts.get(who)?.waiting.front()?.since;
+            (turn.0 == urgency).then_some((since, *turn))
+        };
+        let firsts = [Critical, Warning, Clear, Repetition].into_iter();
+        let (since, turn) = firsts.filter_map(of_urgency).min()?;
+        (now.saturating_sub(since) >= LATE_US).then_some(turn)
     }
 
     fn put_back(&mut self, waiting: Waiting) {
@@ -499,7 +560,9 @@ impl Queue {
         if now < self.start_again {
             return;
         }
-        while let Some(mut waiting) = self.take_next(health.settings.scripts_at_once) {
+        let mut failures = 0;
+        let at_once = health.settings.scripts_at_once;
+        while let Some(mut waiting) = self.take_next(at_once, now, failures != 0) {
             let who = waiting.letter.who();
             if waiting.is_unsure {
                 let answer = if now < self.ask_again {
@@ -525,6 +588,7 @@ impl Queue {
             }
             match waiting.start(health) {
                 Ok(running) => {
+                    failures = 0;
                     self.running.push(running);
                     if let Some(of) = self.of_alerts.get_mut(&who) {
                         of.is_running = true;
@@ -534,17 +598,20 @@ impl Queue {
                     waiting.tries += 1;
                     if waiting.tries < MOST_TRIES {
                         self.put_back(waiting);
+                        self.failed.push((now + RETRY_US, who));
                     } else {
                         tracing::error!(
                             "HEALTH: alert notification '{}' is given up, since its script does not start",
                             String::from_utf8_lossy(&waiting.letter.entry.event.name),
                         );
                         waiting.letter.give_up(health, flags::EXEC_FAILED);
+                        self.line_up(who);
                     }
-                    // behind the others of its urgency: its own line can be what does not start
-                    self.line_up(who);
-                    self.start_again = now + RETRY_US;
-                    return;
+                    failures += 1;
+                    if failures == MOST_FAILURES {
+                        self.start_again = now + RETRY_US;
+                        return;
+                    }
                 }
             }
         }
@@ -571,6 +638,13 @@ impl Queue {
         if now >= self.ask_again {
             for who in std::mem::take(&mut self.unanswered) {
                 self.line_up(who);
+            }
+        }
+        for (at, who) in std::mem::take(&mut self.failed) {
+            if now >= at {
+                self.line_up(who);
+            } else {
+                self.failed.push((at, who));
             }
         }
         self.log_long_waits(now);

@@ -75,6 +75,8 @@ pub(crate) struct Chart {
     alerts: Mutex<Vec<Arc<Picture>>>,
     /// How many of them are clear, warning, critical and something else: 16 bits each, so that a reader sees an alert once.
     counts: AtomicU64,
+    /// How often the clock had been set back at the first look since, and how many samples the chart had then.
+    seen: Mutex<(u64, u64)>,
 }
 
 impl Chart {
@@ -86,7 +88,17 @@ impl Chart {
             place: Mutex::default(),
             alerts: Mutex::default(),
             counts: AtomicU64::new(0),
+            seen: Mutex::default(),
         }
+    }
+
+    /// Whether the last sample is from before the clock was set back for the last time.
+    pub(crate) fn has_only_old(&self, steps_back: u64, samples: u64) -> bool {
+        let mut seen = lock(&self.seen);
+        if seen.0 != steps_back {
+            *seen = (steps_back, samples);
+        }
+        seen.1 == samples
     }
 
     /// Whether its context is one of these. Not if it is gone already.

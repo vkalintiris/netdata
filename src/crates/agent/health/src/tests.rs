@@ -18,6 +18,7 @@ use netdata_health_engine::pattern::Pattern;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::busy::Db;
 use crate::health::lock;
 use crate::log::MOST_REFUSED;
 use crate::messages::{MOST_AT_ONCE as AT_ONCE, for_critical};
@@ -28,6 +29,9 @@ use crate::{
     Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Processes, Rounds,
     STOPPED, Scripts, Sums, ToCloud, Which,
 };
+
+/// The queue of the messages.
+mod queue;
 
 const RAISED: &str = "template: high\non: test.load\nclass: Errors\nto: sysadmin\nevery: 1s\ncalc: $value\n\
     units: %\nwarn: $this > 10\ncrit: $this > 20\ninfo: it is high\n";
@@ -103,7 +107,9 @@ impl Daemon {
 
     fn count(&self, sql: &str) -> i64 {
         let conn = self.stage.database.lock().unwrap();
-        number(&conn, sql, &[]).unwrap().unwrap_or_default()
+        number(Db::patient(&conn), sql, &[])
+            .unwrap()
+            .unwrap_or_default()
     }
 }
 
@@ -542,7 +548,9 @@ fn what_was_not_told_is_told_after_a_restart() {
     for is_killed in [false, true] {
         for (values, now, expected) in [
             // the scripts work for the first value; the second message waits behind one that hangs
-            ([15, 1, 1], 1, None),
+            // nobody knows whether the CLEAR arrived
+            ([15, 1, 1], 1, told("CLEAR")),
+            ([15, 1, 1], 15, told("WARNING")),
             ([15, 25, 1], 1, told("CLEAR")),
             // the script of the critical one had started
             ([15, 25, 1], 25, None),
@@ -874,9 +882,12 @@ fn cloud_gets_events_snapshots_and_definitions() {
     let hash = {
         let conn = daemon.stage.database.lock().unwrap();
         let mut hash = None;
-        each(&conn, "SELECT hash_id FROM alert_hash", &[], |row| {
-            hash = row.id(0)
-        })
+        each(
+            Db::patient(&conn),
+            "SELECT hash_id FROM alert_hash",
+            &[],
+            |row| hash = row.id(0),
+        )
         .unwrap();
         Uuid::from_bytes(hash.unwrap()).to_string()
     };
@@ -1327,11 +1338,15 @@ fn messages_have_the_time_of_day() {
     let time = crate::clock::EngineTime::default();
     let list = |time| crate::messages::in_time_of_day(b"one=1000,two=2000", time).into_owned();
     assert_eq!(list(&time), b"one=1000,two=2000");
-    time.follow(-30);
+    time.follow(-30, 3000);
     assert_eq!(list(&time), b"one=970,two=1970");
-    time.follow(20);
+    time.follow(20, 3020);
     assert_eq!(list(&time), b"one=990,two=1990");
-    time.follow(60);
+    time.follow(60, 3080);
+    assert_eq!(list(&time), b"one=1000,two=2000");
+    // the clock was wrong for a while after 3040: what was before has its time again
+    time.follow(-50, 3040);
+    assert_eq!((time.ahead(), time.time_of_day(3041)), (50, 2991));
     assert_eq!(list(&time), b"one=1000,two=2000");
     assert_eq!(crate::messages::in_time_of_day(b"", &time), &b""[..]);
 }
@@ -1397,7 +1412,11 @@ fn alerts_of_a_child_go_on_when_the_clock_is_set_back() {
     assert_eq!(status(), Status::Warning);
     // The clock has made no events: raised, clear, raised. This computer has an alert as well, which is raised all the time.
     let conn = daemon.stage.database.lock().unwrap();
-    let count = |sql: &str| number(&conn, sql, &[]).unwrap().unwrap_or_default();
+    let count = |sql: &str| {
+        number(Db::patient(&conn), sql, &[])
+            .unwrap()
+            .unwrap_or_default()
+    };
     assert_eq!(
         count("SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2"),
         0
@@ -1521,7 +1540,7 @@ fn old_entries_of_a_child_that_is_away_are_deleted() {
         .unwrap();
     let id = away.into_bytes();
     crate::sql::run(
-        &stage.database.lock().unwrap(),
+        Db::patient(&stage.database.lock().unwrap()),
         "UPDATE health_log SET host_id = @host_id",
         &[crate::sql::Value::Id(&id)],
     )
@@ -1573,7 +1592,12 @@ fn numbers_of_a_damaged_log_do_no_harm() {
             };
             for column in columns {
                 let sql = format!("UPDATE OR REPLACE health_log_detail SET {column} = {number}");
-                crate::sql::run(&daemon.stage.database.lock().unwrap(), &sql, &[]).unwrap();
+                crate::sql::run(
+                    Db::patient(&daemon.stage.database.lock().unwrap()),
+                    &sql,
+                    &[],
+                )
+                .unwrap();
             }
             for value in [15, 1] {
                 daemon = daemon.restart(directory.path(), false);

@@ -3,9 +3,11 @@
 
 use std::ops::ControlFlow;
 
+use nd_sqlite::column;
 use nd_sqlite::rusqlite::types::{Assign, ToSql, ValueRef};
 use nd_sqlite::rusqlite::{self, params_from_iter};
-use nd_sqlite::{Conn, column};
+
+use crate::busy::{Access, Db};
 
 pub(crate) type Id = [u8; 16];
 
@@ -87,13 +89,15 @@ impl<'a> Row<'a> {
     }
 }
 
-pub(crate) fn run(conn: &Conn, sql: &str, values: &[Value<'_>]) -> Result<usize, Refused> {
-    Ok(conn.execute(sql, params_from_iter(values))?)
+pub(crate) fn run(conn: Db<'_>, sql: &str, values: &[Value<'_>]) -> Result<usize, Refused> {
+    conn.with(Access::of(sql), |conn| {
+        conn.execute(sql, params_from_iter(values))
+    })
 }
 
 /// Gives each row to `visit`.
 pub(crate) fn each(
-    conn: &Conn,
+    conn: Db<'_>,
     sql: &str,
     values: &[Value<'_>],
     mut visit: impl FnMut(Row<'_>),
@@ -106,23 +110,28 @@ pub(crate) fn each(
 
 /// Until `visit` says `false`.
 pub(crate) fn each_while(
-    conn: &Conn,
+    conn: Db<'_>,
     sql: &str,
     values: &[Value<'_>],
     mut visit: impl FnMut(Row<'_>) -> bool,
 ) -> Result<(), Refused> {
-    conn.query(sql, params_from_iter(values), |row| {
-        if visit(Row(row)) {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    })?;
-    Ok(())
+    conn.with(Access::of(sql), |conn| {
+        conn.query(sql, params_from_iter(values), |row| {
+            if visit(Row(row)) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })
+    })
 }
 
 /// The number in the first column of the first row. `None` for no row and for NULL.
-pub(crate) fn number(conn: &Conn, sql: &str, values: &[Value<'_>]) -> Result<Option<i64>, Refused> {
+pub(crate) fn number(
+    conn: Db<'_>,
+    sql: &str,
+    values: &[Value<'_>],
+) -> Result<Option<i64>, Refused> {
     let mut found = None;
     each(conn, sql, values, |row| {
         if found.is_none() && !row.is_null(0) {

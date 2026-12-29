@@ -8,10 +8,10 @@
 use std::sync::Mutex;
 
 use indexmap::IndexMap;
-use nd_sqlite::Conn;
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::expression::Expression;
 
+use crate::busy::{Access, Db};
 use crate::health::lock;
 use crate::sql::{Id, Refused, Value, run};
 
@@ -51,9 +51,12 @@ impl Definitions {
         waiting.refused_at = None;
     }
 
-    pub(crate) fn save(&self, conn: &Conn, now: i64) {
+    pub(crate) fn save(&self, conn: Db<'_>, now: i64) {
         let mut rules = {
             let mut waiting = lock(&self.0);
+            if conn.rests(Access::Write) {
+                return;
+            }
             // the clock can go back
             let is_too_soon = |at: i64| now.abs_diff(at) < RETRY;
             if waiting.rules.is_empty() || waiting.refused_at.is_some_and(is_too_soon) {
@@ -77,7 +80,7 @@ impl Definitions {
                     refused.push((hash, rule));
                 }
             }
-            Ok::<(), Refused>(())
+            Ok(())
         });
         if done.is_err() {
             refused.append(&mut stored);
@@ -96,7 +99,7 @@ impl Definitions {
     }
 }
 
-fn store(conn: &Conn, rule: &Identified, now: i64) -> Result<usize, Refused> {
+fn store(conn: Db<'_>, rule: &Identified, now: i64) -> Result<usize, Refused> {
     let Identified {
         definition,
         hash,

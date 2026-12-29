@@ -12,6 +12,7 @@ use crate::Health;
 use crate::clock::Watch;
 use crate::host::Pinned;
 use crate::life::Changes;
+use crate::sql::Refused;
 
 /// What the health thread keeps from one round to the next.
 #[derive(Default)]
@@ -46,6 +47,7 @@ impl Health {
         }
         self.stop_messages();
         self.save_waiting();
+        self.save_refused();
     }
 
     /// Whether it is time for the next round. A clock that was set back does not put it off.
@@ -72,7 +74,9 @@ impl Health {
                 -jump.step
             );
         }
-        self.engine_time.follow(jump.step);
+        if jump.step != 0 {
+            self.engine_time.follow(jump.step, self.clock());
+        }
         let now = self.engine_clock();
         let mut round = Round {
             health: self,
@@ -216,8 +220,9 @@ impl Round<'_> {
     fn prepare(&self, node: Pinned<'_>) -> bool {
         let life = &node.of.life;
         life.see(self.health.round.load(Ordering::Relaxed));
-        if !life.has_begun() {
-            node.begin();
+        // without its log a host would begin with new alerts
+        if !life.has_begun() && (self.health.busy.is_for_now() || node.begin().is_err()) {
+            return false;
         }
         node.take_changes();
 
@@ -239,16 +244,17 @@ impl Round<'_> {
 }
 
 impl Pinned<'_> {
-    /// Reads the log of the host, and makes its first alerts.
-    fn begin(self) {
+    /// Reads the log of the host, and makes its first alerts. `Err` if the database does not give the log yet.
+    fn begin(self) -> Result<(), Refused> {
         let life = &self.of.life;
-        self.load_log(life.take_settings(self.health.settings.log_retention));
+        self.load_log(life.take_settings(self.health.settings.log_retention))?;
         #[cfg(test)]
         self.health.probe.begin(self);
         life.begin();
         if life.is_on() {
             self.make_anew(|| self.health.is_running());
         }
+        Ok(())
     }
 
     /// Gives alerts to the charts that are new or have changed.
