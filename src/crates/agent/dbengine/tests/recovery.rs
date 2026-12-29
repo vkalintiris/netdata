@@ -8,6 +8,7 @@ mod common;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::process::Command;
 
 use common::*;
 use nd_dbengine::format::journal_v1::Damage;
@@ -423,4 +424,122 @@ fn a_pair_that_cannot_be_created_is_reported() {
         Some(&Event::PairNotCreated(2, ErrorKind::PermissionDenied))
     );
     assert_eq!((state.datafiles.len(), state.last_fileno), (1, 1));
+}
+
+#[test]
+fn journals_without_any_datafile_are_not_overwritten() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = TierDir::new(temp.path(), false);
+    fs::write(dir.file(V1, 1), fixture("raw-tier0", V1)).unwrap();
+    fs::write(dir.file(V2, 1), c_index()).unwrap();
+    let (state, _) = run(&dir, 0);
+    assert_eq!(
+        state.events,
+        [
+            Event::OrphanJournalSetAside(1, V1),
+            Event::OrphanJournalSetAside(1, V2),
+        ]
+    );
+    let kept = |name: &str| fs::read(dir.path().join(name)).unwrap();
+    assert_eq!(
+        kept("journalfile-1-0000000001.njf.invalid"),
+        fixture("raw-tier0", V1)
+    );
+    assert_eq!(kept("journalfile-1-0000000001.njfv2.invalid"), c_index());
+    assert_eq!(state.last_fileno, 1);
+    assert_eq!(files(&dir, 1), [true, true, false]);
+}
+
+/// The directory takes no renames and no new files, but the files in it can still be written.
+#[test]
+fn an_invalid_index_that_cannot_be_moved_is_not_overwritten() {
+    // found invalid before the replay, and found invalid while filling the registry
+    for at in [24, 4096 + 16 + 4 + 20] {
+        let (_temp, dir) = two();
+        edit(&dir, V2, 1, |v| v[at] ^= 1);
+        fs::write(dir.path().join("journalfile-1-0000000009.njf"), [1]).unwrap();
+        let bad = fs::read(dir.file(V2, 1)).unwrap();
+        let writable = fs::metadata(dir.path()).unwrap().permissions();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        // root is not stopped by permissions
+        if fs::write(dir.path().join("probe"), []).is_ok() {
+            return;
+        }
+        let mut table = MetricTable::default();
+        let state = nd_dbengine::format::recover(&dir, options(0), &mut table);
+        fs::set_permissions(dir.path(), writable).unwrap();
+        let state = state.unwrap();
+
+        assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), bad);
+        assert!(
+            state
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::JournalV2NotWritten(1, _)))
+        );
+        let old = &state.datafiles[0];
+        assert_eq!(old.open_pages.len(), 8);
+        assert_eq!(old.rejected_v2_size, bad.len() as u64);
+        // the orphan stays too, so the next pair goes after it
+        assert_eq!(state.last_fileno, 9);
+    }
+}
+
+/// Runs the test `name` again under strace, which fails every rename. Unlike a read-only directory this leaves
+/// creating and removing files possible. True in that second run; false in the first, also where strace cannot trace.
+fn renames_fail(name: &str) -> bool {
+    const CHILD: &str = "ND_TEST_RENAMES_FAIL";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let strace = || {
+        let mut command = Command::new("strace");
+        command.args(["-f", "-qq", "-o", "/dev/null"]);
+        command.args(["-e", "inject=rename,renameat,renameat2:error=EPERM"]);
+        command
+    };
+    if !strace().arg("true").status().is_ok_and(|s| s.success()) {
+        eprintln!("{name}: skipped, strace is not usable here");
+        return false;
+    }
+    let status = strace()
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name} with failing renames");
+    false
+}
+
+#[test]
+fn an_invalid_index_that_cannot_be_moved_is_not_removed() {
+    if !renames_fail("an_invalid_index_that_cannot_be_moved_is_not_removed") {
+        return;
+    }
+    // a damaged metric list, and a journal v1 with no page left to index
+    let (_temp, dir) = two();
+    edit(&dir, V2, 1, |v| v[4096 + 16 + 4 + 20] ^= 1);
+    edit(&dir, V1, 1, |j| j[4096 + 40] ^= 1);
+    let bad = fs::read(dir.file(V2, 1)).unwrap();
+    let (state, _) = run(&dir, 0);
+    assert!(state.events.contains(&Event::NotRebuilt(1)));
+    assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), bad);
+    assert_eq!(state.datafiles[0].rejected_v2_size, bad.len() as u64);
+}
+
+#[test]
+fn a_new_pair_skips_the_number_of_an_orphan_that_cannot_be_moved() {
+    if !renames_fail("a_new_pair_skips_the_number_of_an_orphan_that_cannot_be_moved") {
+        return;
+    }
+    let (_temp, dir) = two();
+    fs::write(dir.file(V1, 3), [1]).unwrap();
+    // the newest datafile is a day old, so recovery creates a pair
+    let mut options = options(0);
+    options.now_s = FIRST + 200_000;
+    let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default()).unwrap();
+    assert_eq!(fs::read(dir.file(V1, 3)).unwrap(), [1]);
+    assert_eq!(state.last_fileno, 4);
+    assert_eq!(files(&dir, 4), [true, true, false]);
 }

@@ -183,14 +183,28 @@ fn tier1_points_of_c() {
 /// Counter pages of a C daemon built from sjr-health (revision 5e09cda807), against what its `/api/v1/data` served:
 /// `plain` = 50i(i+1), `mirrored` = 250i with a multiplier of -1 and `resets`, back to zero every 20 seconds, are
 /// incremental; `gauge` = i is not. Every 13th second was not collected.
+///
+/// `counters.csv` holds, for every slot of the pages, the counter of the three incremental metrics as C reconstructs
+/// it, `gap` for a slot without a value and `reset` where it restarted. A program made of C's `pgd_decode_number`,
+/// `pgd_decode_tier1`, `storage_counter_fold` and `gorilla.cc` (revision 5e09cda807) printed it from the datafile.
 fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
-    let csv = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let read = |file: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name)
-            .join("served.csv"),
-    )
-    .unwrap();
+            .join(file);
+        std::fs::read_to_string(path).unwrap()
+    };
+    let csv = read("served.csv");
+    let counters: std::collections::HashMap<i64, Vec<String>> = read("counters.csv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let mut fields = line.split(',');
+            let time = fields.next().unwrap().parse().unwrap();
+            (time, fields.map(str::to_owned).collect())
+        })
+        .collect();
     let served: std::collections::HashMap<i64, Vec<Option<f64>>> = csv
         .lines()
         .skip(1)
@@ -231,12 +245,45 @@ fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
 
         let mut cursor = Cursor::new(&page, 0, update_every_s);
         let mut again = Page::new(page.kind(), page.used());
-        let (mut compared, mut resets, mut last) = (0, 0, 0.0);
+        let (mut compared, mut resets) = (0, 0);
         for slot in 0..u32::from(page.used()) {
             let point = cursor.next(&page).unwrap();
             assert!(!point.flags.contains(SnFlags::COUNTER_INVALID));
             let time = valid.start_time_s + i64::from(slot) * i64::from(update_every_s);
             let expected = served.get(&time).and_then(|row| row[column]);
+            if gauge {
+                // the only gap of the raw session, a second C served no row for
+                assert_eq!(
+                    point.sum.is_nan(),
+                    !served.contains_key(&time)
+                        && name == "counter-raw-tier0"
+                        && time == 1_798_568_502,
+                    "{name} {time}"
+                );
+                assert!(point.counter.is_nan());
+            } else {
+                let (counter, reset) = match counters[&time][column].split_once(' ') {
+                    Some((counter, _)) => (counter, true),
+                    None => (counters[&time][column].as_str(), false),
+                };
+                assert_eq!(
+                    point.flags.contains(SnFlags::RESET),
+                    reset,
+                    "{name} {column} {time}"
+                );
+                if counter == "gap" {
+                    assert!(
+                        point.sum.is_nan() && point.counter.is_nan(),
+                        "{name} {column} {time}"
+                    );
+                    assert!(point.flags.contains(SnFlags::HAS_GAP));
+                    assert!(!point.flags.contains(SnFlags::COUNTER_VALUE_VALID));
+                } else {
+                    let counter: f64 = counter.parse().unwrap();
+                    assert_eq!(point.counter, counter, "{name} {column} {time}");
+                    assert!(point.flags.contains(SnFlags::COUNTER_VALUE_VALID));
+                }
+            }
             if let Some(expected) = expected {
                 let average = point.sum / f64::from(point.count);
                 assert!(
@@ -247,9 +294,6 @@ fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
             }
             if point.flags.contains(SnFlags::RESET) {
                 resets += 1;
-            }
-            if !gauge && !point.counter.is_nan() {
-                last = point.counter;
             }
             let sample = Sample {
                 value: point.sum,
@@ -263,9 +307,6 @@ fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
         }
         assert!(compared * update_every_s > 60, "{name} {column} {compared}");
         assert_eq!(resets > 0, column == 2, "{name} {column}");
-        if column < 2 {
-            assert!(last > 10_000.0, "{name} {column} {last}");
-        }
 
         // collected here, the same samples give the same page. The links of gorilla buffers are pointers in C.
         if !page.kind().is_gorilla() {

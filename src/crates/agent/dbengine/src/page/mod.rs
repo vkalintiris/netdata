@@ -509,9 +509,6 @@ impl Cursor {
         if cursor.reader.is_some() || cursor.counter.is_some() {
             while cursor.position < position.min(slots) {
                 if cursor.next(page).is_none() {
-                    if let Some((_, counter)) = &mut cursor.counter {
-                        *counter = None;
-                    }
                     break;
                 }
             }
@@ -537,12 +534,20 @@ impl Cursor {
         if let Some((_, None)) = self.counter {
             return Some(INVALID_POINT);
         }
-        let mut point = match &page.data {
-            Data::Gorilla(gorilla) => {
-                let number = self.reader.as_mut()?.read(gorilla)?;
-                page.kind.number_point(StorageNumber(number))
+        let decoded = match &page.data {
+            Data::Gorilla(gorilla) => self
+                .reader
+                .as_mut()
+                .and_then(|reader| reader.read(gorilla))
+                .map(|number| page.kind.number_point(StorageNumber(number))),
+            Data::Array(bytes) => page.array_point(bytes, at),
+        };
+        let Some(mut point) = decoded else {
+            // the reader may decode later values, but the counter has lost this one
+            if let Some((_, counter)) = &mut self.counter {
+                *counter = None;
             }
-            Data::Array(bytes) => page.array_point(bytes, at)?,
+            return None;
         };
         if let Some((duration, counter)) = &mut self.counter {
             if point.flags.contains(SnFlags::COUNTER_INVALID) {

@@ -390,3 +390,44 @@ fn failed_writes_leave_nothing() {
     assert!(write_journal_v2(&dir, 1, &[0; 8192]).is_err());
     assert!(names(&dir).is_empty());
 }
+
+/// C (`epdl_populate_pages_from_extent_data`) takes no page of an extent whose payload does not uncompress to the sum
+/// of the page lengths.
+#[test]
+fn a_payload_that_uncompresses_short_is_damaged() {
+    let mut page = Page::new_counter(PageType::Array32Counter, 4, 100.0);
+    for slot in 0..4 {
+        page.append(slot, Sample::of(5.0, SnFlags::NOT_ANOMALOUS))
+            .unwrap();
+    }
+    let mut payload = vec![0; page.disk_len()];
+    page.write_to(&mut payload);
+    assert_eq!(payload.len(), 24);
+    let start_time_ut = (NOW as u64 - 10) * 1_000_000;
+    let descriptor = PageDescriptor {
+        page_type: PageType::Array32Counter as u8,
+        uuid: [1; 16],
+        page_length: 24,
+        start_time_ut,
+        tail: PageDescriptor::counted_tail(4, 1),
+    };
+
+    for (compression, stored) in [
+        (2, zstd::bulk::compress(&payload[..12], 3).unwrap()),
+        (1, lz4_flex::block::compress(&payload[..12])),
+    ] {
+        let mut bytes = (stored.len() as u32).to_le_bytes().to_vec();
+        bytes.extend([compression, 1, descriptor.page_type]);
+        bytes.extend(descriptor.uuid);
+        bytes.extend(descriptor.page_length.to_le_bytes());
+        bytes.extend(descriptor.start_time_ut.to_le_bytes());
+        bytes.extend(descriptor.tail.to_le_bytes());
+        bytes.extend(&stored);
+        bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+
+        let extent = DecodedExtent::decode(&bytes).unwrap();
+        assert!(extent.is_damaged(), "{compression}");
+        let loaded = extent.load_page(0, 1, NOW).unwrap();
+        assert!(loaded.valid.is_none() && loaded.page.is_none());
+    }
+}

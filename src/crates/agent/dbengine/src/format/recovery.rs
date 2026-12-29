@@ -6,6 +6,9 @@
 //! opened or has a bad superblock, or whose journal cannot be replayed and has no usable journal v2. Here such files
 //! are renamed instead ([`TierDir::set_aside`]), so that a wrong judgement does not destroy history. [`Event`]
 //! reports each of them. The space they take is not charged to the tier.
+//!
+//! A file that cannot be renamed keeps its name and its content: nothing is written over it or removes it, and new
+//! pairs take higher numbers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -197,7 +200,7 @@ impl RecoveredDatafile {
 pub struct Recovered {
     /// In file number order. The last one takes new extents.
     pub datafiles: Vec<RecoveredDatafile>,
-    /// The highest file number ever seen or created.
+    /// The highest file number of a datafile seen or created, or of a file that could not be set aside.
     pub last_fileno: u32,
     pub next_transaction_id: u64,
     /// The oldest time of the tier, if anything is stored.
@@ -227,6 +230,19 @@ struct Recovery<'a, R> {
     state: Recovered,
     /// Datafiles whose journal v2 on disk was found invalid.
     invalid_v2: BTreeSet<u32>,
+    /// Those of them whose invalid journal v2 could not be renamed.
+    stuck_v2: BTreeSet<u32>,
+    /// The highest number of a file that could not be renamed, 0 when there is none.
+    stuck_fileno: u32,
+}
+
+/// What [`Recovery::set_aside`] did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Aside {
+    Moved,
+    Absent,
+    /// The file is still under its name.
+    Stuck,
 }
 
 /// Brings a tier directory, which must exist, to the state the engine runs from. A directory without datafiles
@@ -245,6 +261,8 @@ pub fn recover<R: Registry>(
             ..Recovered::default()
         },
         invalid_v2: BTreeSet::new(),
+        stuck_v2: BTreeSet::new(),
+        stuck_fileno: 0,
     };
     recovery.run()?;
     Ok(recovery.state)
@@ -259,13 +277,11 @@ impl<R: Registry> Recovery<'_, R> {
             create |= self.load(fileno);
         }
         if self.state.datafiles.is_empty() {
-            // a file still under its own name must not be overwritten by the new pair
-            let left = |e: &Event| matches!(e, Event::SetAsideFailed(..));
-            if !self.state.events.iter().any(left) {
-                self.state.last_fileno = 0;
-            }
+            self.state.last_fileno = 0;
             create = true;
         }
+        // a new pair must not write over a file that is still under its name
+        self.state.last_fileno = self.state.last_fileno.max(self.stuck_fileno);
         if create {
             self.create_pair()?;
         }
@@ -273,7 +289,8 @@ impl<R: Registry> Recovery<'_, R> {
         Ok(())
     }
 
-    /// The numbers of the datafiles, after setting aside journals that have none.
+    /// The numbers of the datafiles, after setting aside journals that have none. C leaves them when there is no
+    /// datafile at all, and then truncates one with the journal of its first pair.
     fn scan(&mut self) -> io::Result<Vec<u32>> {
         let mut names: Vec<_> = fs::read_dir(self.dir.path())?
             .map(|entry| entry.map(|e| e.file_name()))
@@ -301,32 +318,29 @@ impl<R: Registry> Recovery<'_, R> {
             }
         }
 
-        // without any datafile the journals stay, as in C
-        if !datafiles.is_empty() {
-            for &fileno in journals.difference(&datafiles) {
-                for kind in [FileKind::Journal, FileKind::JournalV2] {
-                    if self.set_aside(fileno, kind) {
-                        self.state
-                            .events
-                            .push(Event::OrphanJournalSetAside(fileno, kind));
-                    }
+        for &fileno in journals.difference(&datafiles) {
+            for kind in [FileKind::Journal, FileKind::JournalV2] {
+                if self.set_aside(fileno, kind) == Aside::Moved {
+                    self.state
+                        .events
+                        .push(Event::OrphanJournalSetAside(fileno, kind));
                 }
             }
         }
         Ok(datafiles.into_iter().collect())
     }
 
-    /// Sets a file aside if it is there. Returns true when it did.
-    fn set_aside(&mut self, fileno: u32, kind: FileKind) -> bool {
+    /// Sets a file aside if it is there.
+    fn set_aside(&mut self, fileno: u32, kind: FileKind) -> Aside {
         match self.dir.set_aside(kind, fileno) {
-            Ok(_) => true,
+            Ok(_) => Aside::Moved,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Aside::Absent,
             Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    self.state
-                        .events
-                        .push(Event::SetAsideFailed(fileno, kind, e.kind()));
-                }
-                false
+                self.stuck_fileno = self.stuck_fileno.max(fileno);
+                self.state
+                    .events
+                    .push(Event::SetAsideFailed(fileno, kind, e.kind()));
+                Aside::Stuck
             }
         }
     }
@@ -485,11 +499,19 @@ impl<R: Registry> Recovery<'_, R> {
             .push(Event::JournalV2Rejected(fileno, reason));
     }
 
-    /// Keeps an invalid journal v2 that is about to be replaced or removed.
-    fn set_invalid_v2_aside(&mut self, fileno: u32) {
-        if self.invalid_v2.remove(&fileno) && self.set_aside(fileno, FileKind::JournalV2) {
-            self.state.events.push(Event::JournalV2SetAside(fileno));
+    /// Keeps an invalid journal v2 that is about to be replaced or removed. False when it is still under its name:
+    /// it must then be left alone.
+    fn set_invalid_v2_aside(&mut self, fileno: u32) -> bool {
+        if self.invalid_v2.remove(&fileno) {
+            match self.set_aside(fileno, FileKind::JournalV2) {
+                Aside::Moved => self.state.events.push(Event::JournalV2SetAside(fileno)),
+                Aside::Absent => {}
+                Aside::Stuck => {
+                    self.stuck_v2.insert(fileno);
+                }
+            }
         }
+        !self.stuck_v2.contains(&fileno)
     }
 
     /// The whole file, when its size can be that of a journal v2.
@@ -582,7 +604,15 @@ impl<R: Registry> Recovery<'_, R> {
             return;
         };
         let fileno = datafile.fileno;
-        self.set_invalid_v2_aside(fileno);
+        if !self.set_invalid_v2_aside(fileno) {
+            let path = self.dir.file(FileKind::JournalV2, fileno);
+            datafile.rejected_v2_size = fs::metadata(path).map_or(0, |m| m.len());
+            self.state.events.push(Event::JournalV2NotWritten(
+                fileno,
+                "the invalid file in its place could not be set aside".into(),
+            ));
+            return;
+        }
         let written = index
             .encode(datafile.journal_position)
             .map_err(io::Error::other)
@@ -688,7 +718,10 @@ impl<R: Registry> Recovery<'_, R> {
         }
         // move the bad file away, so that the next start replays the journal v1
         self.state.events.push(Event::NotRebuilt(fileno));
-        self.set_invalid_v2_aside(fileno);
+        if !self.set_invalid_v2_aside(fileno) {
+            datafile.rejected_v2_size = rejected_size;
+            return;
+        }
         match fs::remove_file(self.dir.file(FileKind::JournalV2, fileno)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 datafile.rejected_v2_size = rejected_size

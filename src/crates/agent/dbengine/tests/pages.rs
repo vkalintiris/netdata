@@ -348,3 +348,42 @@ fn a_damaged_counter_record_ends_the_counter() {
         assert!(after.flags.contains(SnFlags::COUNTER_INVALID));
     }
 }
+
+/// One gorilla buffer as stored: `next`, entries, bits and the data words.
+fn gorilla_buffer(next: u64, entries: u32, nbits: u32, words: &[u32]) -> Vec<u8> {
+    let mut bytes = vec![0; BUFFER_BYTES];
+    bytes[0..8].copy_from_slice(&next.to_le_bytes());
+    bytes[8..12].copy_from_slice(&entries.to_le_bytes());
+    bytes[12..16].copy_from_slice(&nbits.to_le_bytes());
+    for (word, out) in words.iter().zip(bytes[16..].chunks_mut(4)) {
+        out.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+/// C (`pgdc_get_next_point_with_origin`) folds the counter from the start of the page again after a failed read, so
+/// every later slot is invalid.
+#[test]
+fn a_gorilla_record_that_does_not_decode_ends_the_counter() {
+    let two = StorageNumber::pack_counter(2.0, SnFlags::NOT_ANOMALOUS).0;
+    // the second value asks for 32 bits and one is left; that bit then reads as "same as before"
+    let mut bytes = 100f64.to_le_bytes().to_vec();
+    bytes.extend(gorilla_buffer(0, 3, 35, &[two, 0b110]));
+    let page = Page::from_disk(PageType::Gorilla32Counter, &bytes).unwrap();
+
+    let mut cursor = Cursor::new(&page, 0, 1);
+    assert_eq!(cursor.next(&page).unwrap().counter, 102.0);
+    assert!(cursor.next(&page).is_none());
+    let third = cursor.next(&page).unwrap();
+    assert!(third.flags.contains(SnFlags::COUNTER_INVALID));
+    assert!(third.sum.is_nan() && third.counter.is_nan());
+}
+
+/// C's `gorilla_buffer_patch` refuses a chain whose entries overflow 32 bits.
+#[test]
+fn gorilla_entry_counts_do_not_wrap() {
+    let mut bytes = gorilla_buffer(1, u32::MAX, 32, &[1]);
+    bytes.extend(gorilla_buffer(0, 3, 34, &[1, 0b11]));
+    assert!(Gorilla::from_bytes(&bytes).is_none());
+    assert!(Page::from_disk(PageType::Gorilla32, &bytes).is_none());
+}

@@ -248,7 +248,8 @@ impl<'a> DecodedExtent<'a> {
                 Some(length) => {
                     let mut payload = vec![0; length];
                     let written = compression.decompress(stored, &mut payload);
-                    (Cow::Owned(payload), written == 0)
+                    // a short stream would leave zeros that read as samples
+                    (Cow::Owned(payload), written != length)
                 }
                 None => (Cow::Owned(Vec::new()), true),
             },

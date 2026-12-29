@@ -131,9 +131,7 @@ impl Gorilla {
 
     /// The number of values, over all buffers. A loaded page may claim more than its bits hold.
     pub fn entries(&self) -> u32 {
-        self.buffers
-            .iter()
-            .fold(0u32, |sum, b| sum.wrapping_add(b.entries))
+        self.buffers.iter().map(|b| b.entries).sum()
     }
 
     /// Bytes of the encoded form.
@@ -166,26 +164,31 @@ impl Gorilla {
     }
 
     /// Reads the disk form. `None` when the length is not a positive number of buffers, a buffer claims
-    /// too many bits, or the chain runs past the end. A chain may end before the bytes do.
+    /// too many bits, the entries of the chain overflow, or the chain runs past the end. A chain may end before
+    /// the bytes do.
     pub fn from_bytes(src: &[u8]) -> Option<Self> {
         if src.is_empty() || !src.len().is_multiple_of(BUFFER_BYTES) {
             return None;
         }
         let mut buffers = Vec::new();
+        let mut entries = 0u32;
         for raw in src.as_chunks::<BUFFER_BYTES>().0 {
-            let next = u64::from_le_bytes(raw[0..8].try_into().expect("8 bytes"));
-            let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().expect("4 bytes"));
+            // the two halves of `next`, then `entries`, `nbits` and the data
+            let [low, high, count, nbits, data @ ..] = raw.as_chunks::<4>().0 else {
+                return None;
+            };
             let mut buffer = Buffer::EMPTY;
-            buffer.entries = word(8);
-            buffer.nbits = word(12);
+            buffer.entries = u32::from_le_bytes(*count);
+            buffer.nbits = u32::from_le_bytes(*nbits);
+            entries = entries.checked_add(buffer.entries)?;
             if buffer.nbits >= CAPACITY {
                 return None;
             }
-            for (i, w) in buffer.data.iter_mut().enumerate() {
-                *w = word(HEADER_BYTES + i * 4);
+            for (word, stored) in buffer.data.iter_mut().zip(data) {
+                *word = u32::from_le_bytes(*stored);
             }
             buffers.push(buffer);
-            if next == 0 {
+            if (*low, *high) == ([0; 4], [0; 4]) {
                 return Some(Self {
                     buffers,
                     previous: 0,
