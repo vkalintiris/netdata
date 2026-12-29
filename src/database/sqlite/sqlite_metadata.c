@@ -32,35 +32,7 @@ sqlite3 *db_meta = NULL;
 
 #define SQL_DELETE_ORPHAN_ALERT_QUEUE "DELETE FROM alert_queue WHERE host_id NOT IN (SELECT host_id FROM host)"
 
-#define SQL_STORE_HOST_LABEL                                                                                           \
-    "INSERT INTO host_label (host_id, source_type, label_key, label_value, date_created) VALUES "
-
-#define SQL_STORE_HOST_LABEL_CONFLICT  " ON CONFLICT (host_id, label_key) "                                            \
-    "DO UPDATE SET source_type = excluded.source_type, label_value = excluded.label_value, date_created = UNIXEPOCH()"
-
-#define SQL_STORE_CHART_LABEL                                                                                          \
-    "INSERT INTO chart_label (chart_id, source_type, label_key, label_value, date_created) VALUES "
-
-#define SQL_STORE_CHART_LABEL_CONFLICT  " ON CONFLICT (chart_id, label_key) "                                          \
-    "DO UPDATE SET source_type = excluded.source_type, label_value = excluded.label_value, date_created = UNIXEPOCH()"
-
 #define DELETE_DIMENSION_UUID   "DELETE FROM dimension WHERE dim_id = @uuid"
-
-#define SQL_STORE_CHART                                                                                                \
-    "INSERT INTO chart (chart_id, host_id, type, id, name, family, context, title, unit, plugin, module, priority, "   \
-    "update_every, chart_type, memory_mode, history_entries) "                                                         \
-    "values (@chart_id, @host_id, @type, @id, @name, @family, @context, @title, @unit, @plugin, @module, @priority, "  \
-    "@update_every, @chart_type, @memory_mode, @history_entries) "                                                     \
-    "ON CONFLICT(chart_id) DO UPDATE SET type=excluded.type, id=excluded.id, name=excluded.name, "                     \
-    "family=excluded.family, context=excluded.context, title=excluded.title, unit=excluded.unit, "                     \
-    "plugin=excluded.plugin, module=excluded.module, priority=excluded.priority, update_every=excluded.update_every, " \
-    "chart_type=excluded.chart_type, memory_mode = excluded.memory_mode, history_entries = excluded.history_entries"
-
-#define SQL_STORE_DIMENSION                                                                                            \
-    "INSERT INTO dimension (dim_id, chart_id, id, name, multiplier, divisor , algorithm, options) "                    \
-    "VALUES (@dim_id, @chart_id, @id, @name, @multiplier, @divisor, @algorithm, @options) "                            \
-    "ON CONFLICT(dim_id) DO UPDATE SET id=excluded.id, name=excluded.name, multiplier=excluded.multiplier, "           \
-    "divisor=excluded.divisor, algorithm=excluded.algorithm, options=excluded.options"
 
 #define SELECT_DIMENSION_LIST "SELECT dim_id, rowid FROM dimension WHERE rowid > @row_id AND rowid <= @max_row_id"
 #define SELECT_CHART_LIST "SELECT chart_id, rowid FROM chart WHERE rowid > @row_id AND rowid <= @max_row_id"
@@ -395,12 +367,6 @@ bool sql_init_meta_database(bool in_memory, netdata_database_trouble_t *trouble)
 
 // Metadata functions
 
-// Label storage types
-typedef enum {
-    STORE_HOST_LABELS,
-    STORE_CHART_LABELS,
-} label_store_type_t;
-
 // Structure to hold a single label entry for collection
 struct label_entry {
     STRING *name;
@@ -416,9 +382,6 @@ struct label_collect_ctx {
 };
 
 #define LABEL_COLLECT_INITIAL_CAPACITY 64
-
-// Max labels per batch: SQLite default SQLITE_MAX_VARIABLE_NUMBER is 32766 in the version we are using
-#define LABEL_BATCH_SIZE (1024)
 
 // Callback to collect labels into an array (no SQLite I/O while spinlock is held)
 static int collect_label_callback(STRING *name, STRING *value, RRDLABEL_SRC ls, void *data)
@@ -441,137 +404,6 @@ static int collect_label_callback(STRING *name, STRING *value, RRDLABEL_SRC ls, 
     ctx->count++;
 
     return 1;
-}
-
-// Execute a batch of label inserts using a single multi-row INSERT statement
-// Returns number of errors
-static int store_label_batch(
-    nd_uuid_t *uuid,
-    struct label_entry *entries,
-    size_t count,
-    label_store_type_t type,
-    BUFFER *sql)
-{
-    if (count == 0)
-        return 0;
-
-    // Build SQL: INSERT INTO table (...) VALUES (?,?,?,?,UNIXEPOCH()), (?,?,?,?,UNIXEPOCH()), ... ON CONFLICT ...
-    buffer_flush(sql);
-
-    if (type == STORE_HOST_LABELS)
-        buffer_strcat(sql, SQL_STORE_HOST_LABEL);
-    else
-        buffer_strcat(sql, SQL_STORE_CHART_LABEL);
-
-    for (size_t i = 0; i < count; i++) {
-        if (i > 0)
-            buffer_strcat(sql, ", ");
-        buffer_strcat(sql, "(?, ?, ?, ?, UNIXEPOCH())");
-    }
-
-    if (type == STORE_HOST_LABELS)
-        buffer_strcat(sql, SQL_STORE_HOST_LABEL_CONFLICT);
-    else
-        buffer_strcat(sql, SQL_STORE_CHART_LABEL_CONFLICT);
-
-    sqlite3_stmt *stmt = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, buffer_tostring(sql), &stmt))
-        return 1;
-
-    int errors = 0;
-
-    // Bind all parameters: 4 per label (uuid, source, key, value)
-    int param = 0;
-    for (size_t i = 0; i < count; i++) {
-        SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_blob(stmt, ++param, uuid, sizeof(*uuid), SQLITE_STATIC));
-        SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_int(stmt, ++param, (int)(entries[i].ls & ~(RRDLABEL_FLAG_INTERNAL))));
-        SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_text64(stmt, ++param, string2str(entries[i].name),
-                                                        string_strlen(entries[i].name), SQLITE_STATIC, SQLITE_UTF8));
-        SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_text64(stmt, ++param, string2str(entries[i].value),
-                                                        string_strlen(entries[i].value), SQLITE_STATIC, SQLITE_UTF8));
-    }
-    param = 0;
-
-    int rc = sqlite3_step_monitored(stmt);
-    if (unlikely(rc != SQLITE_DONE)) {
-        errors = 1;
-        error_report("Failed to store label batch, rc = %d", rc);
-    }
-
-bind_fail:
-    if (param)
-        errors = 1;
-    REPORT_BIND_FAIL(stmt, param);
-    SQLITE_FINALIZE(stmt);
-
-    return errors;
-}
-
-// Store labels for a host or chart using batched prepared statements
-// Two-phase approach: collect labels first (while spinlock held), then execute SQLite (after spinlock released)
-static int store_labels(nd_uuid_t *uuid, RRDLABELS *labels, label_store_type_t type, BUFFER *work_buffer)
-{
-    if (unlikely(!uuid || !labels))
-        return 0;
-
-    // Phase 1: Collect labels while spinlock is held (fast, no I/O)
-    struct label_collect_ctx collect_ctx = {
-        .entries = mallocz(LABEL_COLLECT_INITIAL_CAPACITY * sizeof(*collect_ctx.entries)),
-        .count = 0,
-        .capacity = LABEL_COLLECT_INITIAL_CAPACITY,
-    };
-
-    rrdlabels_walkthrough_read_string(labels, collect_label_callback, &collect_ctx);
-    // Spinlock is now released
-
-    // Phase 2: Execute SQLite operations in batches (no spinlock held)
-    int errors = 0;
-
-    if (collect_ctx.count > 0) {
-        bool free_buffer = false;
-        if (!work_buffer) {
-            work_buffer = buffer_create(256 + collect_ctx.count * 30, NULL);
-            free_buffer = true;
-        }
-
-        size_t remaining = collect_ctx.count;
-        size_t offset = 0;
-
-        while (remaining > 0) {
-            size_t batch_count = (remaining > LABEL_BATCH_SIZE) ? LABEL_BATCH_SIZE : remaining;
-            errors += store_label_batch(uuid, &collect_ctx.entries[offset], batch_count, type, work_buffer);
-            offset += batch_count;
-            remaining -= batch_count;
-        }
-
-        if (free_buffer)
-            buffer_free(work_buffer);
-    }
-
-    // Cleanup collected labels
-    for (size_t i = 0; i < collect_ctx.count; i++) {
-        string_freez(collect_ctx.entries[i].name);
-        string_freez(collect_ctx.entries[i].value);
-    }
-    freez(collect_ctx.entries);
-
-    return errors ? 1 : 0;
-}
-
-static int check_and_update_chart_labels(RRDSET *st, BUFFER *work_buffer)
-{
-    uint32_t old_version = st->rrdlabels_last_saved_version;
-    uint32_t new_version = rrdlabels_version(st->rrdlabels);
-
-    if (new_version == old_version)
-        return 0;
-
-    int rc = store_labels(&st->chart_uuid, st->rrdlabels, STORE_CHART_LABELS, work_buffer);
-    if (likely(!rc))
-        st->rrdlabels_last_saved_version = new_version;
-
-    return rc;
 }
 
 static bool store_claim_id(const uint8_t *host_id, const uint8_t *claim_id)
@@ -693,88 +525,6 @@ static bool store_host_systeminfo(RRDHOST *host)
     rrdhost_system_info_free(system_info);
 
     return are_all && is_stored;
-}
-
-
-/*
- * Store a chart in the database
- */
-
-static int store_chart_metadata(RRDSET *st, sqlite3_stmt **res)
-{
-    if (!*res) {
-        if (!PREPARE_STATEMENT(db_meta, SQL_STORE_CHART, res))
-            return 1;
-    }
-
-    int rc = 1;
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, &st->chart_uuid, sizeof(st->chart_uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, &st->rrdhost->host_id.uuid, sizeof(st->rrdhost->host_id.uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, string2str(st->parts.type), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, string2str(st->parts.id), -1, SQLITE_STATIC));
-
-    const char *name = string2str(st->parts.name);
-    if (name && *name)
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, name, -1, SQLITE_STATIC));
-    else
-        SQLITE_BIND_FAIL(done, sqlite3_bind_null(*res, ++param));
-
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, rrdset_family(st), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, rrdset_context(st), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, rrdset_title(st), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, rrdset_units(st), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, rrdset_plugin_name(st), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, rrdset_module_name(st), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, (int) st->priority));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, st->update_every));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, st->chart_type));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, st->rrd_memory_mode));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, (int) st->db.entries));
-
-    param = 0;
-    rc = sqlite3_step_monitored(*res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to store chart, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(*res, param);
-    SQLITE_RESET(*res);
-    return rc != SQLITE_DONE;
-}
-
-static bool store_dimension_metadata(RRDDIM *rd, sqlite3_stmt **res)
-{
-    if (!*res) {
-        if (!PREPARE_STATEMENT(db_meta, SQL_STORE_DIMENSION, res))
-            return 1;
-    }
-
-    int rc = 1;
-    int param = 0;
-
-    nd_uuid_t *rd_uuid = uuidmap_uuid_ptr(rd->uuid);
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, rd_uuid, sizeof(*rd_uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, &rd->rrdset->chart_uuid, sizeof(rd->rrdset->chart_uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, string2str(rd->id), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, string2str(rd->name), -1, SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, (int) rd->multiplier));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, (int ) rd->divisor));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int(*res, ++param, rd->algorithm));
-    if (rrddim_option_check(rd, RRDDIM_OPTION_HIDDEN))
-        SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, "hidden", -1, SQLITE_STATIC));
-    else
-        SQLITE_BIND_FAIL(done, sqlite3_bind_null(*res, ++param));
-
-    param = 0;
-    rc = sqlite3_step_monitored(*res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to store dimension, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(*res, param);
-    SQLITE_RESET(*res);
-    return (rc != SQLITE_DONE);
 }
 
 static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3_stmt **res __maybe_unused, bool flag __maybe_unused)
@@ -1804,51 +1554,7 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 }
 #endif
 
-static __thread uint32_t turns_taken = 0;
-
-void metadata_turn_take(bool is_patient)
-{
-    if (!turns_taken++)
-        netdata_database_take_turn(is_patient);
-}
-
-void metadata_turn_give_back(void)
-{
-    if (!--turns_taken)
-        netdata_database_give_turn_back();
-}
-
-static void charts_transaction_begin(void)
-{
-    netdata_database_wait_for_checkpoint();
-    metadata_turn_take(true);
-    (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
-}
-
-// Returns false if nothing of it is stored.
-static bool charts_transaction_end(void)
-{
-    bool is_stored = !db_execute(db_meta, "COMMIT TRANSACTION", NULL);
-
-    // SQLite keeps it open, for example while another program reads the file; what others write now would be a part of it
-    if (!is_stored && !sqlite3_get_autocommit(db_meta))
-        (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
-
-    metadata_turn_give_back();
-    return is_stored;
-}
-
-static bool charts_transaction_offer(void)
-{
-    if (likely(!netdata_database_turn_is_wanted()))
-        return true;
-
-    bool is_stored = charts_transaction_end();
-    charts_transaction_begin();
-    return is_stored;
-}
-
-// A transaction was lost, and nobody knows any more which charts were in it.
+// Rows of it are lost, and nobody knows any more of which charts.
 static void charts_store_again(RRDHOST *host)
 {
     RRDSET *st;
@@ -1864,38 +1570,133 @@ static void charts_store_again(RRDHOST *host)
     rrdset_foreach_done(st);
 }
 
-#ifdef ENABLE_UNITTESTS
-void metadata_unittest_failed_transaction(void (*run)(void *), void *context)
-{
-    charts_transaction_begin();
-    run(context);
-    (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
-    metadata_turn_give_back();
-}
-#endif
+// The labels of the chart that is stored now, each with references to its two texts. The memory is used again for the next chart.
+struct chart_labels {
+    netdata_database_label_t *labels;
+    STRING **texts;
+    size_t count;
+    size_t size;
+};
 
-static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool is_worker, bool final, BUFFER *work_buffer)
+// Comes under the lock of the labels, so nothing is stored here.
+static int add_chart_label(STRING *name, STRING *value, RRDLABEL_SRC ls, void *data)
 {
+    struct chart_labels *chart = data;
+
+    if (unlikely(!name || !value))
+        return 1;
+
+    if (chart->count == chart->size) {
+        chart->size = chart->size ? chart->size * 2 : 64;
+        chart->labels = reallocz(chart->labels, chart->size * sizeof(*chart->labels));
+        chart->texts = reallocz(chart->texts, chart->size * 2 * sizeof(*chart->texts));
+    }
+
+    chart->texts[chart->count * 2] = string_dup(name);
+    chart->texts[chart->count * 2 + 1] = string_dup(value);
+    chart->labels[chart->count++] = (netdata_database_label_t){
+        .key = nd_bytes_of_string(name),
+        .value = nd_bytes_of_string(value),
+        .source = (int64_t)(ls & ~(RRDLABEL_FLAG_INTERNAL)),
+    };
+    return 1;
+}
+
+static bool store_chart_labels(netdata_database_scan_t *scan, RRDSET *st, struct chart_labels *chart)
+{
+    uint32_t version = rrdlabels_version(st->rrdlabels);
+    if (version == st->rrdlabels_last_saved_version)
+        return true;
+
+    chart->count = 0;
+    rrdlabels_walkthrough_read_string(st->rrdlabels, add_chart_label, chart);
+
+    bool is_stored = !chart->count || netdata_database_store_chart_labels(scan, st->chart_uuid, chart->labels, chart->count);
+    if (likely(is_stored))
+        st->rrdlabels_last_saved_version = version;
+
+    for (size_t i = 0; i < chart->count * 2; i++)
+        string_freez(chart->texts[i]);
+    return is_stored;
+}
+
+static bool store_chart(netdata_database_scan_t *scan, RRDSET *st)
+{
+    // its collector can replace them meanwhile
+    STRING *family = rrdset_text_dup(st, &st->family);
+    STRING *context = rrdset_text_dup(st, &st->context);
+    STRING *title = rrdset_text_dup(st, &st->title);
+    STRING *units = rrdset_text_dup(st, &st->units);
+    STRING *plugin = rrdset_text_dup(st, &st->plugin_name);
+    STRING *module = rrdset_text_dup(st, &st->module_name);
+
+    netdata_database_live_chart_t chart = {
+        .kind = nd_bytes_of_string(st->parts.type),
+        .id = nd_bytes_of_string(st->parts.id),
+        .name = nd_bytes_of_string(st->parts.name),
+        .family = nd_bytes_of_string(family),
+        .context = nd_bytes_of_string(context),
+        .title = nd_bytes_of_string(title),
+        .units = nd_bytes_of_string(units),
+        .plugin = nd_bytes_of_string(plugin),
+        .module = nd_bytes_of_string(module),
+        .priority = st->priority,
+        .update_every = st->update_every,
+        .chart_type = st->chart_type,
+        .memory_mode = st->rrd_memory_mode,
+        .entries = st->db.entries,
+    };
+    uuid_copy(chart.uuid, st->chart_uuid);
+    bool is_stored = netdata_database_store_chart(scan, &chart);
+
+    string_freez(family);
+    string_freez(context);
+    string_freez(title);
+    string_freez(units);
+    string_freez(plugin);
+    string_freez(module);
+    return is_stored;
+}
+
+static bool store_dimension(netdata_database_scan_t *scan, RRDDIM *rd)
+{
+    // its collector can replace it meanwhile
+    STRING *name = rrdset_text_dup(rd->rrdset, &rd->name);
+    netdata_database_live_dimension_t dimension = {
+        .id = nd_bytes_of_string(rd->id),
+        .name = nd_bytes_of_string(name),
+        .multiplier = rd->multiplier,
+        .divisor = rd->divisor,
+        .algorithm = rd->algorithm,
+        .is_hidden = rrddim_option_check(rd, RRDDIM_OPTION_HIDDEN),
+    };
+    uuid_copy(dimension.chart, rd->rrdset->chart_uuid);
+    // nobody would find it again without an id
+    bool is_done = !uuidmap_uuid(rd->uuid, dimension.uuid) || netdata_database_store_dimension(scan, &dimension);
+
+    string_freez(name);
+    return is_done;
+}
+
+static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool is_worker, bool final)
+{
+    // Until its end this thread has the turn to write netdata-meta.db, so nothing here may write it in another way.
+    netdata_database_scan_t *scan = netdata_database_begin_scan(host->host_id.uuid);
     // the Agent runs without the database when it cannot be opened and the metrics are not in dbengine
-    if (unlikely(!db_meta))
+    if (unlikely(!scan))
         return;
 
     static bool skip_models = false;
     RRDSET *st;
-    int rc;
-
-    sqlite3_stmt *store_dimension = NULL;
-    sqlite3_stmt *store_chart = NULL;
+    struct chart_labels labels = { 0 };
 
     bool load_ml_models = is_worker;
 
     bool host_need_recheck = false;
-    bool is_stored = true;
-    charts_transaction_begin();
 
     rrdset_foreach_reentrant(st, host) {
 
-        is_stored &= charts_transaction_offer();
+        netdata_database_let_others_write(scan);
 
         // when a normal scan is interrupted by shutdown, re-mark the host
         // as pending (the caller cleared its flag) so the final shutdown
@@ -1912,15 +1713,13 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
             if (is_worker)
                 worker_is_busy(UV_EVENT_STORE_CHART);
 
-            rc = check_and_update_chart_labels(st, work_buffer);
-            if (unlikely(rc)) {
+            if (unlikely(!store_chart_labels(scan, st, &labels))) {
                 host_need_recheck = true;
                 rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
                 error_report("METADATA: 'host:%s': Failed to update labels for chart %s", rrdhost_hostname(host), rrdset_name(st));
             }
 
-            rc = store_chart_metadata(st, &store_chart);
-            if (unlikely(rc)) {
+            if (unlikely(!store_chart(scan, st))) {
                 host_need_recheck = true;
                 rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
                 error_report(
@@ -1934,7 +1733,7 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
 
         RRDDIM *rd;
         rrddim_foreach_read(rd, st) {
-            is_stored &= charts_transaction_offer();
+            netdata_database_let_others_write(scan);
 
             if (load_ml_models) {
                 if (rrddim_flag_check(rd, RRDDIM_FLAG_ML_MODEL_LOAD)) {
@@ -1964,8 +1763,7 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
             if (is_worker)
                 worker_is_busy(UV_EVENT_STORE_DIMENSION);
 
-            rc = store_dimension_metadata(rd, &store_dimension);
-            if (unlikely(rc)) {
+            if (unlikely(!store_dimension(scan, rd))) {
                 host_need_recheck = true;
                 rrddim_flag_set(rd, RRDDIM_FLAG_METADATA_UPDATE);
                 error_report(
@@ -1982,8 +1780,7 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     }
     rrdset_foreach_done(st);
 
-    is_stored &= charts_transaction_end();
-    if (unlikely(!is_stored)) {
+    if (unlikely(!netdata_database_end_scan(scan))) {
         host_need_recheck = true;
         charts_store_again(host);
         error_report("METADATA: 'host:%s': Failed to store its charts, they are stored again", rrdhost_hostname(host));
@@ -1991,164 +1788,10 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     if (host_need_recheck)
         rrdhost_flag_set(host,RRDHOST_FLAG_METADATA_UPDATE);
 
-    SQLITE_FINALIZE(store_dimension);
-    SQLITE_FINALIZE(store_chart);
+    freez(labels.labels);
+    freez(labels.texts);
 }
 
-
-#ifdef ENABLE_UNITTESTS
-static int refuse_commit(void *data __maybe_unused, int action, const char *operation, const char *b __maybe_unused, const char *c __maybe_unused, const char *d __maybe_unused)
-{
-    return action == SQLITE_TRANSACTION && !strcmp(operation, "COMMIT") ? SQLITE_DENY : SQLITE_OK;
-}
-
-static size_t unittest_rows(const char *sql)
-{
-    sqlite3_stmt *res = NULL;
-    if (!PREPARE_STATEMENT(db_meta, sql, &res))
-        return 0;
-
-    size_t rows = 0;
-    while (sqlite3_step_monitored(res) == SQLITE_ROW)
-        rows++;
-    SQLITE_FINALIZE(res);
-    return rows;
-}
-
-// A chart of a transaction that cannot end is stored by the next scan, and nothing is left open.
-static bool unittest_refused_commit(void)
-{
-    RRDHOST *host = localhost;
-    RRDSET *st = rrdset_create_localhost("unittest", "refused_commit", NULL, "family", "unittest.metadata", "title", "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
-    rrddim_add(st, "a", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    CLEAN_BUFFER *work_buffer = buffer_create(0, NULL);
-
-    sqlite3_set_authorizer(db_meta, refuse_commit, NULL);
-    metadata_scan_host(NULL, host, false, true, work_buffer);
-    sqlite3_set_authorizer(db_meta, NULL, NULL);
-
-    bool ok = sqlite3_get_autocommit(db_meta) && rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE) &&
-              rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_UPDATE);
-
-    metadata_scan_host(NULL, host, false, true, work_buffer);
-    return ok && !rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE) &&
-           unittest_rows("SELECT 1 FROM chart JOIN dimension USING (chart_id) WHERE chart.id = 'refused_commit' AND chart.type = 'unittest'") == 1;
-}
-
-typedef struct {
-    bool (*write)(void);
-    ND_THREAD *writer;
-    bool is_written;
-    bool ok;
-} LABEL_PROBE;
-
-static bool write_label(void)
-{
-    return sql_set_host_label(&localhost->host_id.uuid, "unittest_metadata_label", "yes");
-}
-
-static bool delete_label(void)
-{
-    return !db_execute(db_meta, "DELETE FROM host_label WHERE label_key = 'unittest_metadata_label'", NULL);
-}
-
-static void label_probe_writer(void *arg)
-{
-    LABEL_PROBE *probe = arg;
-    probe->ok = probe->write();
-    __atomic_store_n(&probe->is_written, true, __ATOMIC_RELEASE);
-}
-
-static void label_probe_start(void *arg)
-{
-    LABEL_PROBE *probe = arg;
-    probe->writer = nd_thread_create("META_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, label_probe_writer, probe);
-
-    // one that does not wait for the transaction is done long before
-    for (size_t i = 0; i < 200 && !__atomic_load_n(&probe->is_written, __ATOMIC_ACQUIRE); i++)
-        sleep_usec(USEC_PER_MS);
-}
-
-static bool write_beside_transaction(bool (*write)(void), size_t labels)
-{
-    LABEL_PROBE probe = { .write = write };
-    metadata_unittest_failed_transaction(label_probe_start, &probe);
-    if (probe.writer)
-        nd_thread_join(probe.writer);
-    return probe.ok && unittest_rows("SELECT 1 FROM host_label WHERE label_key = 'unittest_metadata_label'") == labels;
-}
-
-// What others write while METASYNC stores charts stays, even if METASYNC's transaction fails: with a statement of their own, and
-// with a text for SQLite.
-static bool unittest_label_beside_transaction(void)
-{
-    return write_beside_transaction(write_label, 1) && write_beside_transaction(delete_label, 0);
-}
-
-static struct {
-    LABEL_PROBE probe;
-    size_t charts;
-    bool was_between;
-} charts_seen;
-
-// SQLite calls it for each row that METASYNC writes, in METASYNC's turn.
-static void chart_seen(void *data __maybe_unused, int operation __maybe_unused, const char *name __maybe_unused, const char *table, sqlite3_int64 row __maybe_unused)
-{
-    if (strcmp(table, "chart") != 0 || ++charts_seen.charts > 2)
-        return;
-
-    LABEL_PROBE *probe = &charts_seen.probe;
-    if (charts_seen.charts == 1)
-        probe->writer = nd_thread_create("META_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, label_probe_writer, probe);
-
-    for (size_t i = 0; i < 2000; i++) {
-        if (charts_seen.charts == 1 ? netdata_database_turn_is_wanted() : __atomic_load_n(&probe->is_written, __ATOMIC_ACQUIRE)) {
-            charts_seen.was_between = charts_seen.charts == 2;
-            return;
-        }
-        sleep_usec(USEC_PER_MS);
-    }
-}
-
-// Who waits for its turn gets it after the chart that METASYNC stores now, not after all charts of the host.
-static bool unittest_turn_between_charts(void)
-{
-    for (int i = 0; i < 2; i++) {
-        RRDSET *st = rrdset_create_localhost("unittest", i ? "turn_2" : "turn_1", NULL, "family", "unittest.metadata", "title", "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
-        rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
-    }
-    CLEAN_BUFFER *work_buffer = buffer_create(0, NULL);
-    charts_seen.charts = 0;
-    charts_seen.was_between = false;
-    charts_seen.probe = (LABEL_PROBE){ .write = delete_label };
-
-    sqlite3_update_hook(db_meta, chart_seen, NULL);
-    metadata_scan_host(NULL, localhost, false, true, work_buffer);
-    sqlite3_update_hook(db_meta, NULL, NULL);
-    if (charts_seen.probe.writer)
-        nd_thread_join(charts_seen.probe.writer);
-    return charts_seen.was_between;
-}
-
-int metadata_transaction_unittest(void)
-{
-    int failed = 0;
-    if (!unittest_turn_between_charts()) {
-        fprintf(stderr, "FAILED [metadata]: who waits for its turn waits for all charts of METASYNC\n");
-        failed++;
-    }
-    if (!unittest_label_beside_transaction()) {
-        fprintf(stderr, "FAILED [metadata]: a label of a node is lost with the transaction of METASYNC\n");
-        failed++;
-    }
-    if (!unittest_refused_commit()) {
-        fprintf(stderr, "FAILED [metadata]: a chart is not stored again after a COMMIT that was refused\n");
-        failed++;
-    }
-    fprintf(stderr, "Tests of the transaction of METASYNC: %d of 3 failed\n", failed);
-    return failed;
-}
-#endif
 
 static void store_host_and_system_info(RRDHOST *host)
 {
@@ -2390,7 +2033,7 @@ static void store_hosts_metadata(struct meta_config_s *config, bool is_worker, b
                 if (is_worker)
                     worker_is_idle();
 
-                metadata_scan_host(config, host, is_worker, final, work_buffer);
+                metadata_scan_host(config, host, is_worker, final);
             }
 
             rw_spinlock_read_unlock(&host->metadata_lifetime_lock);

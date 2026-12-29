@@ -85,15 +85,29 @@ impl Database {
         &self,
         work: impl FnOnce(&mut Writer) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        let _turn = self.turn()?;
+        let _turn = self.turn(Haste::Urgent)?;
+        self.in_turn(work)
+    }
+
+    /// As [`Database::write`], for a thread that has the turn. A transaction can stay open after `work`.
+    pub(crate) fn in_turn<T>(
+        &self,
+        work: impl FnOnce(&mut Writer) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         work(turn(&self.writer).as_mut().ok_or(Failure::Closed)?)
     }
 
-    fn turn(&self) -> Result<Option<Turn<'_>>, Failure> {
+    /// Whether somebody waits for the turn who is not patient.
+    pub(crate) fn turn_is_wanted(&self) -> bool {
+        self.turns.is_some_and(Turns::is_wanted)
+    }
+
+    /// Waits for the turn. `None` when nobody else writes the file.
+    pub(crate) fn turn(&self, haste: Haste) -> Result<Option<Turn<'static>>, Failure> {
         let Some(turns) = self.turns else {
             return Ok(None);
         };
-        let Some(turn) = turns.turn(Haste::Urgent) else {
+        let Some(turn) = turns.turn(haste) else {
             // It would wait for itself, for ever.
             let name = self.file().name();
             told::error(&format!(
@@ -121,12 +135,27 @@ impl Database {
         writer.as_ref().map(Writer::cache)
     }
 
+    /// The connection that writes, when no thread uses it and none is between two parts of a transaction.
+    fn writer_until(&self, until: Instant) -> Option<MutexGuard<'_, Option<Writer>>> {
+        loop {
+            let writer = turn_until(&self.writer, until)?;
+            if !writer.as_ref().is_some_and(Writer::is_in_transaction) {
+                return Some(writer);
+            }
+            drop(writer);
+            if Instant::now() >= until {
+                return None;
+            }
+            sleep(Duration::from_millis(10));
+        }
+    }
+
     /// From now on nothing is read or written. When a thread needs longer than `patience` to end its work, the file stays open.
     pub(crate) fn close(&self, patience: Duration) {
         let until = Instant::now() + patience;
         // the last one that closes moves the WAL into the file, which a reader cannot
         let are_closed = self.readers.close(until);
-        let writer = turn_until(&self.writer, until);
+        let writer = self.writer_until(until);
         let (true, Some(mut writer)) = (are_closed, writer) else {
             let name = self.file().name();
             told::warning(&format!("SQL: {name}: it is still in use and stays open"));

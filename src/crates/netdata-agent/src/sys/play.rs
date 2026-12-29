@@ -179,12 +179,6 @@ unsafe extern "C" {
     /// Stops METASYNC, after it has saved what waits.
     pub fn metadata_sync_shutdown();
 
-    /// Calls `run` during a transaction of METASYNC that fails.
-    pub fn metadata_unittest_failed_transaction(
-        run: unsafe extern "C" fn(context: *mut c_void),
-        context: *mut c_void,
-    );
-
     /// Loads the nodes that only the database knows.
     pub fn nd_agent_play_load_archived_hosts();
 

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `netdata-meta.db`: the nodes, their charts, and the alerts. C still writes a part of it, on a connection of its own.
 //!
-//! [`crate::nodes`], [`crate::charts`], [`crate::health`] and [`crate::events`] have the functions for what is stored.
+//! [`crate::nodes`], [`crate::charts`], [`crate::scan`], [`crate::health`] and [`crate::events`] have the functions for what is stored.
 use crate::{
     checkpoints::Checkpoints,
-    connection::File,
+    connection::{File, Writer},
     database::{Database, turn},
     events::Medians,
     failure::Failure,
     interface::{Cache, Care},
     told,
-    turns::Turns,
+    turns::{Haste, Turn, Turns},
     work::Work,
 };
 mod opening;
@@ -140,6 +140,27 @@ impl Meta {
     ) -> Result<T, Failure> {
         let result = self.database.write(|writer| writer.write(work));
         self.noting_damage(result)
+    }
+
+    /// The turn of a thread that writes much, a part in each turn. Waits for it, and before it until the log is short.
+    pub(crate) fn patient_turn(&self) -> Result<Option<Turn<'static>>, Failure> {
+        if let Some(checkpoints) = self.checkpoints() {
+            checkpoints.wait();
+        }
+        self.database.turn(Haste::Patient)
+    }
+
+    /// For a thread that has the turn. A transaction can stay open after `work`.
+    pub(crate) fn in_turn<T>(
+        &self,
+        work: impl FnOnce(&mut Writer) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.noting_damage(self.database.in_turn(work))
+    }
+
+    /// Whether somebody waits for the turn who is not patient.
+    pub(crate) fn turn_is_wanted(&self) -> bool {
+        self.database.turn_is_wanted()
     }
 
     /// Sees what is committed. `work` MUST NOT use this file for anything else.

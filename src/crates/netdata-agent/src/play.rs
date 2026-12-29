@@ -152,21 +152,6 @@ pub fn stop_metasync() {
     unsafe { sys::metadata_sync_shutdown() }
 }
 
-/// Calls `run` during a transaction of METASYNC that fails.
-pub fn in_failed_transaction(mut run: impl FnMut()) {
-    unsafe extern "C" fn call<F: FnMut()>(context: *mut c_void) {
-        // SAFETY: the context is the function below, which nobody else uses during the call.
-        unsafe { (*context.cast::<F>())() }
-    }
-
-    fn call_of<F: FnMut()>(_: &F) -> unsafe extern "C" fn(*mut c_void) {
-        call::<F>
-    }
-
-    // SAFETY: the function gets its context, during the call.
-    unsafe { sys::metadata_unittest_failed_transaction(call_of(&run), (&raw mut run).cast()) }
-}
-
 /// Loads the nodes that only the database knows.
 pub fn load_archived_hosts() {
     // SAFETY: it has no conditions.

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What `-W healthconfigtest` of the Agent runs, and `-W unittest` too: health beside other threads. A scenario has only one.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use netdata_agent::ChartRef;
-use netdata_agent::play::{self, NewChart};
+use netdata_agent::play::NewChart;
 use netdata_database::meta::probe;
 
 use crate::configuration::HealthD;
@@ -39,10 +38,6 @@ pub(crate) fn run(of: &'static Host) -> usize {
         (
             "a chart is deleted during an evaluation",
             test.chart_is_deleted_during_evaluation(),
-        ),
-        (
-            "a row stays when the transaction of METASYNC fails",
-            row_stays(),
         ),
         (
             "the start repairs a damaged database",
@@ -192,41 +187,4 @@ impl Test {
             && has_no_alert
             && is_freed
     }
-}
-
-/// What others write while METASYNC stores charts stays, also if the transaction of METASYNC fails.
-fn row_stays() -> bool {
-    /// Lets another thread write a row.
-    fn start() -> JoinHandle<bool> {
-        static IS_WRITTEN: AtomicBool = AtomicBool::new(false);
-
-        IS_WRITTEN.store(false, Ordering::Release);
-        let writer = thread::spawn(|| {
-            let is_written = write();
-            IS_WRITTEN.store(true, Ordering::Release);
-            is_written
-        });
-        // one that does not wait for the transaction is done long before
-        for _ in 0..200 {
-            if IS_WRITTEN.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        writer
-    }
-
-    fn write() -> bool {
-        let sql = "INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')";
-        probe::change(sql, &[])
-    }
-
-    let mut writer = None;
-    play::in_failed_transaction(|| writer = Some(start()));
-    let is_written = writer.is_some_and(|it| it.join().unwrap_or(false));
-
-    let sql = "SELECT 1 FROM alert_hash WHERE alarm = 'unittest_health_row'";
-    let rows: Vec<[i64; 1]> = probe::numbers(sql, &[]);
-    let delete = "DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'";
-    probe::change(delete, &[]) && is_written && rows.len() == 1
 }

@@ -212,12 +212,13 @@ SQLITE_API int sqlite3_exec_monitored(
 ) {
     internal_fatal(!nd_thread_runs_sql(), "THIS THREAD CANNOT RUN SQL");
 
+    // SQLite would have those who write it poll for the lock, in no order
     bool has_turn = db && db == db_meta;
     if (has_turn)
-        metadata_turn_take(false);
+        netdata_database_take_turn();
     int rc = sqlite3_exec(db, sql, callback, data, errmsg);
     if (has_turn)
-        metadata_turn_give_back();
+        netdata_database_give_turn_back();
     pulse_sqlite3_query_completed(rc == SQLITE_OK, rc == SQLITE_BUSY, rc == SQLITE_LOCKED);
     return rc;
 }
@@ -309,7 +310,7 @@ SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
 
     bool has_turn = stmt && !sqlite3_stmt_readonly(stmt) && sqlite3_db_handle(stmt) == db_meta;
     if (has_turn)
-        metadata_turn_take(false);
+        netdata_database_take_turn();
 
     while (cnt++ < SQL_MAX_RETRY) {
         rc = sqlite3_step(stmt);
@@ -319,7 +320,7 @@ SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
     }
 
     if (has_turn)
-        metadata_turn_give_back();
+        netdata_database_give_turn_back();
 
     // one count per call, from the final result: a retry that later succeeds is not a failed query,
     // and errors other than busy/locked are failures too
@@ -590,15 +591,6 @@ int db_execute(sqlite3 *db, const char *cmd, int *sqlite_rc)
 }
 
 // Utils
-int bind_text_null(sqlite3_stmt *res, int position, const char *text, bool can_be_null)
-{
-    if (likely(text))
-        return sqlite3_bind_text(res, position, text, -1, SQLITE_STATIC);
-    if (!can_be_null)
-        return 1;
-    return sqlite3_bind_null(res, position);
-}
-
 int sqlite_get_pragma_value(sqlite3 *database, const char *sql)
 {
     sqlite3_stmt *res = NULL;

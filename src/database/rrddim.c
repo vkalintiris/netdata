@@ -426,14 +426,12 @@ void rrddim_acquired_release(RRDDIM_ACQUIRED *rda) {
 // ----------------------------------------------------------------------------
 // RRDDIM rename a dimension
 
-inline int rrddim_reset_name(RRDSET *st __maybe_unused, RRDDIM *rd, const char *name) {
+inline int rrddim_reset_name(RRDSET *st, RRDDIM *rd, const char *name) {
     if(unlikely(!name || !*name || !strcmp(rrddim_name(rd), name)))
         return 0;
 
-
-    STRING *old = rd->name;
-    rd->name = rrd_string_strdupz(name);
-    string_freez(old);
+    // the scan that stores the metadata takes its reference under the same lock
+    string_freez(rrdset_text_replace(st, &rd->name, rrd_string_strdupz(name)));
 
     rrddim_metadata_updated(rd);
 

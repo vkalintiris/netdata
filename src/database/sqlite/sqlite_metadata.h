@@ -35,14 +35,6 @@ bool metadata_is_running(void);
 // Wakes it for them.
 void commit_alert_transitions(void);
 
-// METASYNC stores the charts of a host in a transaction. All threads share the connection, so what another one writes meanwhile is a
-// part of it: a crash before its end, or a disk that is full at its end, takes that back. So threads that write take turns. Each
-// statement that writes db_meta takes one by itself, in sqlite_functions.c; between these two several have the same one. The wait is
-// short: METASYNC looks after each chart whether somebody waits. A thread can take its turn again in between.
-// is_patient: it writes much, so others go first.
-void metadata_turn_take(bool is_patient);
-void metadata_turn_give_back(void);
-
 //void metadata_sync_shutdown_background(void);
 //void metadata_sync_shutdown_background_wait(void);
 void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context);
@@ -52,11 +44,6 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 
 // UNIT TEST
 int metadata_unittest(void);
-// Those of the transaction with the charts, as a part of -W unittest. Returns how many failed.
-int metadata_transaction_unittest(void);
-
-// Calls `run` during a transaction of METASYNC that fails.
-void metadata_unittest_failed_transaction(void (*run)(void *), void *context);
 
 #ifdef NETDATA_RUST_AGENT_TESTS
 // Saves what waits now, and returns when that is done.

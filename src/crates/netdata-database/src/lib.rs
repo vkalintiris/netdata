@@ -3,8 +3,9 @@
 //!
 //! - [`alerts`]: `alerts.db`, the alerts of `alerts.d`.
 //! - [`meta`]: `netdata-meta.db`. C makes this file, and has a part of it. Whose turn it is to write, and the copying of its log, are
-//!   here. [`nodes`]: the nodes, and what Cloud knows them by. [`charts`]: the charts of all nodes, only to read. [`health`]: the alerts,
-//!   their history and what Cloud gets of them. [`events`]: how long the starts and ends of the Agent took.
+//!   here. [`nodes`]: the nodes, and what Cloud knows them by. [`charts`]: the charts of all nodes, to read. [`scan`]: METASYNC
+//!   stores them. [`health`]: the alerts, their history and what Cloud gets of them. [`events`]: how long the starts and ends of
+//!   the Agent took.
 //! - [`contexts`]: `context-meta.db`, the contexts of all nodes.
 //! - [`models`]: `ml.db`, the trained models of machine learning.
 //!
@@ -33,6 +34,7 @@ mod loose;
 pub mod meta;
 pub mod models;
 pub mod nodes;
+pub mod scan;
 mod settings;
 mod told;
 mod turns;

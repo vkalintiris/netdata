@@ -12,8 +12,8 @@ mod agent {
 
     pub(crate) use netdata_agent::{clock::monotonic_us, statistics::count_sql};
 
-    /// The time of day, in seconds.
-    pub(crate) fn now_s() -> i64 {
+    /// Seconds since 1970.
+    pub(crate) fn time_of_day_s() -> i64 {
         (netdata_agent::clock::time_of_day_us() / 1_000_000).cast_signed()
     }
 
@@ -40,6 +40,7 @@ pub(crate) mod listener {
         pub(crate) static WARNINGS: RefCell<Vec<String>> = RefCell::default();
         pub(crate) static COUNTS: RefCell<SqlCounts> = RefCell::default();
         pub(crate) static NOW_US: Cell<u64> = const { Cell::new(1) };
+        pub(crate) static TIME_OF_DAY_S: Cell<i64> = const { Cell::new(1_700_000_000) };
     }
 
     pub(crate) fn error(text: &str) {
@@ -66,7 +67,7 @@ pub(crate) mod listener {
         NOW_US.get()
     }
 
-    pub(crate) fn now_s() -> i64 {
-        1_700_000_000
+    pub(crate) fn time_of_day_s() -> i64 {
+        TIME_OF_DAY_S.get()
     }
 }

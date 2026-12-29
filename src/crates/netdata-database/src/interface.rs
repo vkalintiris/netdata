@@ -17,7 +17,7 @@ use crate::{
     failure::Failure,
     meta::{self, Meta, TURNS},
     models::Models,
-    nodes, settings, told,
+    nodes, scan, settings, told,
     turns::Haste,
 };
 use netdata_agent::Bytes;
@@ -730,7 +730,7 @@ pub unsafe extern "C" fn netdata_database_store_node_info(
     // SAFETY: as above.
     let pair = |info: &Info| unsafe { (info.key.get(), info.value.get()) };
     let info: Vec<_> = info.iter().map(pair).collect();
-    with_meta(|meta| meta.store_node_info(node, &info, told::now_s())).is_ok()
+    with_meta(|meta| meta.store_node_info(node, &info, told::time_of_day_s())).is_ok()
 }
 
 /// Stores these labels of a node in place of all that it has. When it returns false, the node has those of before.
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn netdata_database_store_node_labels(
     // SAFETY: as above.
     let label = |label: &Label| unsafe { label_of_c(label) };
     let labels: Vec<_> = labels.iter().map(label).collect();
-    with_meta(|meta| meta.store_node_labels(node, &labels, told::now_s())).is_ok()
+    with_meta(|meta| meta.store_node_labels(node, &labels, told::time_of_day_s())).is_ok()
 }
 
 /// Stores one label of a node, which keeps its other ones. Returns whether it is stored.
@@ -762,7 +762,7 @@ pub unsafe extern "C" fn netdata_database_store_node_label(
 ) -> bool {
     // SAFETY: the caller follows the rules above.
     let (node, label) = unsafe { (uuid(node), label_of_c(&*label)) };
-    with_meta(|meta| meta.store_node_label(node, &label, told::now_s())).is_ok()
+    with_meta(|meta| meta.store_node_label(node, &label, told::time_of_day_s())).is_ok()
 }
 
 /// Stores with a node the claim of this Agent, which is null if it has none. Returns whether it is stored.
@@ -773,7 +773,7 @@ pub unsafe extern "C" fn netdata_database_store_node_label(
 pub unsafe extern "C" fn netdata_database_store_claim(node: *const u8, claim: *const u8) -> bool {
     // SAFETY: the caller follows the rules above.
     let (node, claim) = unsafe { (uuid(node), uuid_if_any(claim)) };
-    with_meta(|meta| meta.store_claim(node, claim, told::now_s())).is_ok()
+    with_meta(|meta| meta.store_claim(node, claim, told::time_of_day_s())).is_ok()
 }
 
 /// Stores the id that Netdata Cloud gave a node, if the node is stored. Returns false after a failure.
@@ -890,7 +890,7 @@ pub unsafe extern "C" fn netdata_database_add_agent_event(
     // SAFETY: the caller follows the rules above.
     let version = unsafe { version.get() };
     // the log has what does not work
-    let _ = with_meta(|meta| meta.add_agent_event(event, version, took_us, told::now_s()));
+    let _ = with_meta(|meta| meta.add_agent_event(event, version, took_us, told::time_of_day_s()));
 }
 
 /// How long the starts or ends of the Agent usually take, in microseconds, 0 if nobody knows. Only the first call for each of the two
@@ -904,7 +904,7 @@ pub extern "C" fn netdata_database_median_of_agent_event(event: AgentEvent) -> u
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_database_clean_agent_events() {
     // the log has what does not work
-    let _ = with_meta(|meta| meta.clean_agent_events(told::now_s()));
+    let _ = with_meta(|meta| meta.clean_agent_events(told::time_of_day_s()));
 }
 
 /// # Safety
@@ -1008,25 +1008,17 @@ unsafe fn uuid_if_any<'a>(bytes: *const u8) -> Option<&'a [u8; 16]> {
 
 /// Waits until the caller may write `netdata-meta.db`, on any connection. It MUST give the turn back, and MUST NOT ask for another one
 /// before. `is_patient`: it writes much, so others go first, and it should end its turn when one of them waits.
+/// Waits until the caller may write `netdata-meta.db` on its own connection. It MUST give the turn back, and MUST NOT ask for another
+/// one before, nor during a scan of its thread: it would wait for itself.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_take_turn(is_patient: bool) {
-    TURNS.take(if is_patient {
-        Haste::Patient
-    } else {
-        Haste::Urgent
-    });
+pub extern "C" fn netdata_database_take_turn() {
+    TURNS.take(Haste::Urgent);
 }
 
 /// Ends the turn, after the COMMIT.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_database_give_turn_back() {
     TURNS.give_back();
-}
-
-/// Whether somebody waits for the turn who is not patient.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_turn_is_wanted() -> bool {
-    TURNS.is_wanted()
 }
 
 fn checkpoints() -> Option<Arc<Checkpoints>> {
@@ -1054,20 +1046,179 @@ pub extern "C" fn netdata_database_ask_for_checkpoint() {
     }
 }
 
-/// For who writes much, before it takes a turn: when the log is long, waits until the thread has copied it.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_wait_for_checkpoint() {
-    if let Some(checkpoints) = checkpoints() {
-        checkpoints.wait();
-    }
-}
-
 /// Ends the thread. SQLite copies the log itself again, as the writer has to say.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_database_stop_checkpoints() {
     if let Ok(meta) = meta::of_agent() {
         meta.stop_checkpoints();
     }
+}
+
+/// The charts of one node, while METASYNC stores them.
+pub struct Scan {
+    scan: scan::Scan,
+}
+
+/// A chart as it is in memory now.
+#[repr(C)]
+pub struct LiveChart {
+    pub uuid: [u8; 16],
+    /// Its type, the `system` of `system.cpu`.
+    pub kind: Bytes,
+    /// The `cpu` of `system.cpu`.
+    pub id: Bytes,
+    /// Without the type, as the id. Empty if it has none.
+    pub name: Bytes,
+    pub family: Bytes,
+    pub context: Bytes,
+    pub title: Bytes,
+    pub units: Bytes,
+    pub plugin: Bytes,
+    pub module: Bytes,
+    pub priority: i64,
+    /// In seconds.
+    pub update_every: i64,
+    pub chart_type: i64,
+    pub memory_mode: i64,
+    /// How many samples of a dimension are in memory.
+    pub entries: i64,
+}
+
+/// A dimension as it is in memory now.
+#[repr(C)]
+pub struct LiveDimension {
+    pub uuid: [u8; 16],
+    /// The UUID of its chart.
+    pub chart: [u8; 16],
+    pub id: Bytes,
+    pub name: Bytes,
+    pub multiplier: i64,
+    pub divisor: i64,
+    pub algorithm: i64,
+    pub is_hidden: bool,
+}
+
+/// Begins to store charts of a node. Waits while others write, and while the log is long. The caller has the turn from now on: until
+/// [`netdata_database_end_scan`], which MUST come, its thread MUST NOT write `netdata-meta.db` in another way, nor give the scan to
+/// another thread. Returns null when the database is not open.
+///
+/// # Safety
+/// The argument must follow the rules of this file. `host` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_begin_scan(host: *const u8) -> *mut Scan {
+    // SAFETY: the caller follows the rules above.
+    let host = unsafe { uuid(host) };
+    let scan = meta::of_agent().and_then(|meta| meta.scan(host));
+    scan.map_or(ptr::null_mut(), |scan| {
+        Box::into_raw(Box::new(Scan { scan }))
+    })
+}
+
+/// Stores a chart, or its new values. When this returns false it is not stored, and the others of the scan can go on.
+///
+/// # Safety
+/// The arguments must follow the rules of this file, and `scan` must not have ended.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_chart(
+    scan: *mut Scan,
+    chart: *const LiveChart,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (scan, chart) = unsafe { (&mut (*scan).scan, &*chart) };
+    // SAFETY: as above.
+    let text = |text: Bytes| unsafe { text.get() };
+    let chart = scan::Chart {
+        uuid: chart.uuid,
+        kind: text(chart.kind),
+        id: text(chart.id),
+        name: text(chart.name),
+        family: text(chart.family),
+        context: text(chart.context),
+        title: text(chart.title),
+        units: text(chart.units),
+        plugin: text(chart.plugin),
+        module: text(chart.module),
+        priority: chart.priority,
+        update_every: chart.update_every,
+        chart_type: chart.chart_type,
+        memory_mode: chart.memory_mode,
+        entries: chart.entries,
+    };
+    scan.store_chart(&chart).is_ok()
+}
+
+/// Stores the labels of a chart. Those that it does not have any more stay. When this returns false, all of them have to come again.
+///
+/// # Safety
+/// The arguments must follow the rules of this file, `scan` must not have ended, and `labels` must have `count` labels. `chart` has the
+/// 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_chart_labels(
+    scan: *mut Scan,
+    chart: *const u8,
+    labels: *const Label,
+    count: usize,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (scan, chart, labels) = unsafe {
+        let labels = slice::from_raw_parts(labels, count);
+        (&mut (*scan).scan, uuid(chart), labels)
+    };
+    // SAFETY: as above.
+    let text = |text: Bytes| unsafe { text.get() };
+    let labels = labels.iter().map(|label| scan::Label {
+        key: text(label.key),
+        value: text(label.value),
+        source: label.source,
+    });
+    scan.store_labels(chart, labels).is_ok()
+}
+
+/// Stores a dimension, or its new values. When this returns false it is not stored, and the others of the scan can go on.
+///
+/// # Safety
+/// The arguments must follow the rules of this file, and `scan` must not have ended.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_dimension(
+    scan: *mut Scan,
+    dimension: *const LiveDimension,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let (scan, dimension) = unsafe { (&mut (*scan).scan, &*dimension) };
+    // SAFETY: as above.
+    let (id, name) = unsafe { (dimension.id.get(), dimension.name.get()) };
+    let dimension = scan::Dimension {
+        uuid: dimension.uuid,
+        chart: dimension.chart,
+        id,
+        name,
+        multiplier: dimension.multiplier,
+        divisor: dimension.divisor,
+        algorithm: dimension.algorithm,
+        is_hidden: dimension.is_hidden,
+    };
+    scan.store_dimension(&dimension).is_ok()
+}
+
+/// Comes between two rows. Lets those write who wait for it, if there are any.
+///
+/// # Safety
+/// `scan` must not have ended.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_let_others_write(scan: *mut Scan) {
+    // SAFETY: the caller follows the rule above.
+    unsafe { &mut (*scan).scan }.let_others_write();
+}
+
+/// Ends the scan and the turn, and frees `scan`. Returns whether everything is stored that was said to be. If not, a part of the rows
+/// is lost and nobody knows which, so all of the node have to come again.
+///
+/// # Safety
+/// `scan` must not have ended.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_end_scan(scan: *mut Scan) -> bool {
+    // SAFETY: `netdata_database_begin_scan` made it, and the caller does not use it again.
+    unsafe { Box::from_raw(scan) }.scan.end()
 }
 
 /// # Safety

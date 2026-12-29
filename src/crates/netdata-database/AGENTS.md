@@ -33,6 +33,8 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
   writes: that one fails.
 - Rows go one by one to a closure of the caller. It MUST NOT write to the same database, which would wait for itself.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
+- The one transaction that lasts over several calls of C is a `Scan`, the charts of a node. Its thread has the turn until the end of
+  the scan: whatever C does between the calls MUST NOT write the file. Only the end says whether the rows are stored.
 - Statements run through `Work` only: it logs, counts, and reads a statement that writes to its end. `query_row` of `rusqlite`
   can hide that an `INSERT ... RETURNING` failed.
 - A connection has `SQLITE_DBCONFIG_ENABLE_QPSG`: a kept statement has one plan for all values. The text of a statement MUST NOT

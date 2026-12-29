@@ -92,7 +92,6 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "health_plugin_reload",
             "metadata_scan_for_scenario",
             "metadata_sync_shutdown",
-            "metadata_unittest_failed_transaction",
             "nd_agent_play_add_chart_label",
             "nd_agent_play_archive_host",
             "nd_agent_play_ask",

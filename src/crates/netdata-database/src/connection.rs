@@ -218,6 +218,11 @@ impl Writer {
         Ok(done)
     }
 
+    /// Whether one has begun and is not over. SQLite can end one itself when a statement fails.
+    pub(crate) fn is_in_transaction(&self) -> bool {
+        !self.connection.is_autocommit()
+    }
+
     /// Whether others can read while this writes. The file decides, not the setting.
     pub(crate) fn has_wal(&self) -> Result<bool, Failure> {
         let mut has_wal = false;

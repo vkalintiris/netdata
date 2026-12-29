@@ -577,6 +577,28 @@ def test_definition_refused(pytestconfig, tmp_path):
     assert len(times) in (3, 4) and all(60 <= later - sooner <= 75 for sooner, later in itertools.pairwise(times)), times
 
 
+def test_charts_are_stored_again(pytestconfig, tmp_path):
+    """A dimension takes back the whole transaction in which the metadata thread stores charts, as a full disk does. The next scan stores all charts of the node
+    again, also those that came before it."""
+    if not pytestconfig.getoption("--agent"):
+        pytest.skip("no --agent given")
+
+    def note(name):
+        tables = ("chart", "id"), ("dimension", "id"), ("chart_label", "label_key")
+        return {"do": "database", "sql": ";".join(f"CREATE TABLE {name}_{table} AS SELECT {column} AS name FROM {table}" for table, column in tables)}
+
+    def noted(name, table):
+        return {one for one, in query(tmp_path, f"SELECT name FROM {name}_{table}")}
+
+    undo = "CREATE TRIGGER no BEFORE INSERT ON dimension WHEN NEW.id = 'bad' BEGIN SELECT RAISE(ROLLBACK, 'undone by the test'); END"
+    steps = [STEPS, {"do": "database", "sql": undo}, chart("test.a", dims=("first",), labels={"own": "label"}), chart("test.b", dims=("good", "bad", "last")), chart("test.c", dims=("other",)), SAVE, note("undone"),
+             {"do": "database", "sql": "DROP TRIGGER no"}, SAVE, note("again")]
+    left(pytestconfig.getoption("--agent"), tmp_path, "rust", [steps], [ONE], KINDS)
+    assert (noted("undone", "chart"), noted("undone", "dimension")) == ({"c"}, {"last", "other"}) and "own" not in noted("undone", "chart_label")
+    assert (noted("again", "chart"), noted("again", "dimension")) == ({"a", "b", "c"}, {"first", "good", "bad", "last", "other"}) and "own" in noted("again", "chart_label")
+    assert "Failed to store its charts, they are stored again" in (tmp_path / "agent.log").read_text(errors="replace")
+
+
 def test_refused_before_the_archive(pytestconfig, tmp_path):
     """The engine in C lost these rows, so this is not compared."""
     if not pytestconfig.getoption("--agent"):

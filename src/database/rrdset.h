@@ -292,8 +292,9 @@ struct rrdset {
 #define rrdset_name(st) string2str((st)->name)
 #define rrdset_id(st) string2str((st)->id)
 
-// The name, family, title, units, context, plugin and module of a chart that is collected can be replaced at any time, and the
-// old text is then freed. A thread that is not the collector of the chart has to take its own reference to them:
+// The name, family, title, units, context, plugin and module of a chart that is collected, and the names of its dimensions, can
+// be replaced at any time, and the old text is then freed. A thread that is not the collector of the chart has to take its own
+// reference to them:
 //     STRING *family = rrdset_text_dup(st, &st->family);
 static inline STRING *rrdset_text_dup(RRDSET *st, STRING *const *text) {
     spinlock_lock(&st->texts_spinlock);

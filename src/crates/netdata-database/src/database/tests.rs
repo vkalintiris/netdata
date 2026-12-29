@@ -93,3 +93,21 @@ fn the_end_has_a_time_limit() {
     assert!(WARNINGS.take()[0].contains("still in use"));
     assert_eq!(turn(&database.readers.connections).idle.len(), 0);
 }
+
+#[test]
+fn the_end_waits_for_a_transaction_in_parts() {
+    let (directory, database) = open();
+    let run = |sql| database.in_turn(|writer| writer.work().run(sql, []));
+    assert_eq!(run("BEGIN"), Ok(()));
+    assert_eq!(run("INSERT INTO t VALUES (1)"), Ok(()));
+    database.close(SHORT);
+    assert!(WARNINGS.take()[0].contains("still in use"));
+    // it stays open, and its rows are not lost
+    assert_eq!(run("COMMIT"), Ok(()));
+    database.close(SHORT);
+    assert_eq!(WARNINGS.take(), [""; 0]);
+    assert_eq!(run("SELECT 1"), Err(Failure::Closed));
+    let file = rusqlite::Connection::open(directory.path().join("some.db")).unwrap();
+    let count = file.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0));
+    assert_eq!(count, Ok(1));
+}

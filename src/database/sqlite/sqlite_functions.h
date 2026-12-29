@@ -77,7 +77,6 @@ SQLITE_API int sqlite3_exec_monitored(
 int sqlite_configure_connection(sqlite3 *database);
 
 // Helpers
-int bind_text_null(sqlite3_stmt *res, int position, const char *text, bool can_be_null);
 int prepare_statement(sqlite3 *database, const char *query, sqlite3_stmt **statement);
 int simple_prepare_statement(sqlite3 *database, const char *query, sqlite3_stmt **statement);
 void finalize_self_prepared_sql_statements();

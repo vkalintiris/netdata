@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `netdata-meta.db`: the charts of all nodes, with their dimensions and labels. C still writes them, on its own connection.
+//! `netdata-meta.db`: the charts of all nodes, with their dimensions and labels. [`crate::scan`] stores them.
 //!
 //! An Agent that starts loads the charts and dimensions of each node, many nodes at a time. The labels of a chart that is no longer
 //! collected are read when a query needs them.
