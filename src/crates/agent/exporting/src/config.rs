@@ -133,6 +133,7 @@ pub struct Instance {
     pub update_every: u32,
     /// How many batches are kept while the destination cannot be reached. At least one.
     pub buffer_on_failures: usize,
+    /// The limit of connecting, of writing a batch and of its reply; [`Duration::MAX`] is none.
     pub timeout: Duration,
     pub charts: SimplePattern,
     pub hosts: SimplePattern,
@@ -194,6 +195,29 @@ fn number(value: &str) -> i64 {
         .filter(|d| !d.is_empty())
         .map_or(0, |d| i64::from_str_radix(d, radix).unwrap_or(i64::MAX));
     if negative { -magnitude } else { magnitude }
+}
+
+/// `timeout ms`. Zero is no limit, as in C. C takes what is no number for zero too; here that, and a negative
+/// number, give the default.
+fn time_limit(value: Option<&str>) -> Duration {
+    const DEFAULT: Duration = Duration::from_secs(10);
+    let Some(value) = value else {
+        return DEFAULT;
+    };
+    let digits = value.trim_start();
+    let digits = digits.strip_prefix(['+', '-']).unwrap_or(digits);
+    let milliseconds = digits
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then(|| u64::try_from(number(value)).ok())
+        .flatten();
+    match milliseconds {
+        Some(0) => Duration::MAX,
+        Some(milliseconds) => Duration::from_millis(milliseconds),
+        None => {
+            tracing::error!("EXPORTING: invalid timeout '{value}', using the default");
+            DEFAULT
+        }
+    }
 }
 
 /// The options of one section, falling back to another.
@@ -279,11 +303,13 @@ fn connector(kind: &str, options: &Options<'_>) -> Option<Connector> {
     })
 }
 
-/// Sections of the same name are one section.
+/// The two sections of defaults may be written in parts, which are one section. Of an instance the first section
+/// counts, as for the C daemon and `nd-config`: a repeated one is reported and ignored.
 fn merged(sections: &[Section]) -> Vec<Section> {
     let mut merged: Vec<Section> = Vec::new();
     for section in sections {
-        match merged.iter_mut().find(|s| s.name == section.name) {
+        let shared = section.name == GLOBAL || section.name == PROMETHEUS;
+        match merged.iter_mut().find(|s| shared && s.name == section.name) {
             Some(known) => known.options.extend(section.options.iter().cloned()),
             None => merged.push(section.clone()),
         }
@@ -373,12 +399,12 @@ impl Config {
             let password = options.text("password", "");
             let update_every = options.update_every();
             // for MongoDB the C daemon takes the time limit from the intervals, not from `timeout ms`
-            let timeout_ms = match connector {
+            let timeout = match connector {
                 Connector::MongoDb { .. } if update_every >= 2 => {
-                    u64::from(global_only.update_every()) * 1000 - 500
+                    Duration::from_millis(u64::from(global_only.update_every()) * 1000 - 500)
                 }
-                Connector::MongoDb { .. } => 1000,
-                _ => u64::try_from(options.number("timeout ms", 10_000).max(1)).unwrap_or(10_000),
+                Connector::MongoDb { .. } => Duration::from_secs(1),
+                _ => time_limit(options.get("timeout ms")),
             };
             instances.push(Instance {
                 destination: options.text("destination", "localhost"),
@@ -395,7 +421,7 @@ impl Config {
                     options.number("buffer on failures", 10).max(1),
                 )
                 .unwrap_or(1),
-                timeout: Duration::from_millis(timeout_ms),
+                timeout,
                 charts: pattern(options.get("send charts matching").unwrap_or("*")),
                 hosts: pattern(options.get("send hosts matching").unwrap_or("localhost *")),
                 name,
@@ -496,6 +522,44 @@ mod tests {
         );
         assert_eq!(config.prometheus.update_every, 5);
         assert!(config.enabled);
+    }
+
+    #[test]
+    fn time_limits() {
+        let limit = |value| {
+            let config = Config::from_sections(
+                &[section(
+                    "graphite:x",
+                    &[("enabled", "yes"), ("timeout ms", value)],
+                )],
+                "box",
+            );
+            config.instances.first().map(|i| i.timeout)
+        };
+        assert_eq!(limit("250"), Some(Duration::from_millis(250)));
+        assert_eq!(limit("0"), Some(Duration::MAX));
+        for invalid in ["", "soon", "-5"] {
+            assert_eq!(limit(invalid), Some(Duration::from_secs(10)), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_section_of_an_instance_counts() {
+        let config = Config::from_sections(
+            &[
+                section("exporting:global", &[("prefix", "a")]),
+                section("graphite:x", &[("enabled", "yes"), ("destination", "one")]),
+                section("graphite:x", &[("destination", "two")]),
+                section("exporting:global", &[("prefix", "b")]),
+            ],
+            "box",
+        );
+        let seen: Vec<(&str, &str)> = config
+            .instances
+            .iter()
+            .map(|i| (i.destination.as_str(), i.prefix.as_str()))
+            .collect();
+        assert_eq!(seen, [("one", "b")]);
     }
 
     #[test]

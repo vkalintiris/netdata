@@ -65,6 +65,7 @@ pub(crate) async fn sender(queue: Arc<Queue>, environment: Environment) {
         while let Some(batch) = queue.pop() {
             let documents = documents(&batch.body);
             if documents.is_empty() {
+                queue.report(&environment);
                 continue;
             }
             let count = documents.len() as u64;
@@ -99,7 +100,57 @@ pub(crate) async fn sender(queue: Arc<Queue>, environment: Environment) {
                     });
                 }
             }
+            queue.report(&environment);
         }
-        queue.report(&environment);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::config::{Config, Section};
+    use crate::encode::Batch;
+
+    #[tokio::test]
+    async fn each_batch_of_a_backlog_is_reported() {
+        // nothing listens on the port that was just released
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("address");
+        let uri = format!("mongodb://{address}");
+        let options = [
+            ("enabled", "yes"),
+            ("destination", &uri),
+            ("database", "d"),
+            ("collection", "c"),
+            ("update every", "1"),
+        ];
+        let section = Section {
+            name: "mongodb:x".to_string(),
+            options: options
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .to_vec(),
+        };
+        let instance = Config::from_sections(&[section], "h").instances.remove(0);
+        let queue = Arc::new(Queue::new(instance));
+        let (sent, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let environment = Environment {
+            update_every: 1,
+            tls: crate::tls_without_verification().expect("TLS settings"),
+            report: Arc::new(move |report: crate::Report| {
+                let _ = sent.send(report.stats.failures);
+            }),
+        };
+        for _ in 0..2 {
+            queue.push(Batch {
+                body: b"{\"a\": 1}\n".to_vec(),
+                metrics: 1,
+            });
+        }
+        let task = tokio::spawn(sender(queue, environment));
+        assert_eq!(reports.recv().await, Some(1));
+        assert_eq!(reports.recv().await, Some(1));
+        task.abort();
     }
 }

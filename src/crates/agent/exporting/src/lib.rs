@@ -2,7 +2,7 @@
 //! Exporting: metrics to other databases, pushed or scraped.
 //!
 //! - [`Config`] is built from the sections of `exporting.conf`.
-//! - The data model is read through [`Source`], [`Host`], [`Chart`] and [`Dimension`].
+//! - The data model is read through [`Source`], [`Host`], [`Chart`] and [`Dimension`]; [`ModelSource`] is the one over it.
 //! - [`run`] pushes to every configured instance until its future is dropped.
 //! - [`AllMetrics`] answers `/api/v1/allmetrics`.
 //! - [`Report`] carries the statistics of the self-monitoring charts described by [`CHARTS`].
@@ -10,6 +10,7 @@
 mod config;
 mod encode;
 mod engine;
+mod model;
 #[cfg(feature = "mongodb")]
 mod mongo;
 mod pull;
@@ -25,6 +26,7 @@ pub use config::{
 };
 pub use encode::{Batch, format_batch};
 pub use engine::{Environment, run};
+pub use model::{Alerts, ChartView, DimensionView, HostView, ModelSource};
 pub use pull::{AllMetrics, ContentType, PullRequest, Response};
 pub use send::tls_without_verification;
 pub use source::{

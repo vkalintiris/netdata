@@ -10,13 +10,28 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket, lookup_host};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use crate::config::{Connector, Instance, Transport};
+
+mod reply;
+mod services;
+
+/// What a server answered to one request.
+pub(crate) struct Reply {
+    pub status: u16,
+    /// Whether the connection can take another request.
+    pub reusable: bool,
+    /// The start of the body.
+    pub excerpt: String,
+}
+
+/// What is kept of a reply; a longer one ends its connection.
+const REPLY_MAX: usize = 65_536;
 
 /// The largest payload of a UDP datagram over IPv4.
 const DATAGRAM_MAX: usize = 65_507;
@@ -96,7 +111,12 @@ pub(crate) fn destinations(list: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Destination {
-    pub(crate) fn parse(entry: &str, default_port: u16) -> Option<Self> {
+    /// `service` gives the port of a service name, for TCP or for UDP.
+    pub(crate) fn parse(
+        entry: &str,
+        default_port: u16,
+        service: impl Fn(&str, bool) -> Option<u16>,
+    ) -> Option<Self> {
         let entry = entry.split('/').next().unwrap_or_default();
         let (udp, address) = match entry.strip_prefix("udp:") {
             Some(rest) => (true, rest),
@@ -113,7 +133,7 @@ impl Destination {
             },
         };
         let port = match port {
-            Some(port) if !port.is_empty() => port.parse().ok()?,
+            Some(port) if !port.is_empty() => port.parse().ok().or_else(|| service(port, udp))?,
             _ => default_port,
         };
         (!host.is_empty()).then(|| Self {
@@ -190,8 +210,9 @@ impl Connection {
         let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no destination");
         for entry in destinations(&instance.destination) {
             *attempts += 1;
-            let Some(destination) = Destination::parse(entry, instance.connector.default_port())
-            else {
+            let port = instance.connector.default_port();
+            let Some(destination) = Destination::parse(entry, port, services::port) else {
+                tracing::error!("EXPORTING: cannot use the destination '{entry}'");
                 continue;
             };
             match open(&destination, tls, instance.timeout).await {
@@ -216,33 +237,104 @@ impl Connection {
         }
     }
 
+    /// Whether an HTTP server answers what is sent here.
+    pub(crate) fn replies(&self) -> bool {
+        !matches!(self.stream, Stream::Udp(_))
+    }
+
+    /// An error comes with how much of the body was taken before it.
     pub(crate) async fn send(
         &mut self,
         header: &[u8],
         body: &[u8],
         limit: Duration,
-    ) -> io::Result<()> {
-        within(limit, async {
+    ) -> Result<(), (usize, io::Error)> {
+        let mut sent = 0;
+        let written = within(limit, async {
             match &mut self.stream {
                 Stream::Tcp(s) => {
                     s.write_all(header).await?;
-                    s.write_all(body).await
+                    write_counted(s, body, &mut sent).await
                 }
                 Stream::Tls(s) => {
                     s.write_all(header).await?;
-                    s.write_all(body).await?;
+                    write_counted(s, body, &mut sent).await?;
                     s.flush().await
                 }
                 Stream::Udp(s) => {
-                    for datagram in [header, body].into_iter().flat_map(datagrams) {
+                    for datagram in datagrams(header) {
                         s.send(datagram).await?;
+                    }
+                    for datagram in datagrams(body) {
+                        s.send(datagram).await?;
+                        sent += datagram.len();
                     }
                     Ok(())
                 }
             }
         })
-        .await
+        .await;
+        written.map_err(|error| (sent, error))
     }
+
+    /// Reads the reply to one request within `limit`. `received` is told the size of each read. An error of kind
+    /// `ConnectionAborted` means that the connection ended without a byte of a reply.
+    pub(crate) async fn reply(
+        &mut self,
+        limit: Duration,
+        mut received: impl FnMut(usize),
+    ) -> io::Result<Reply> {
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let read = within(limit, async {
+            loop {
+                let length = self.receive(&mut buffer).await?;
+                if length == 0 {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+                received(length);
+                data.extend_from_slice(buffer.get(..length).unwrap_or_default());
+                if let Some((head, ..)) = reply::parse(&data)
+                    && head.complete
+                {
+                    return Ok(());
+                }
+                if data.len() > REPLY_MAX {
+                    return Err(io::Error::other("the reply is too long"));
+                }
+            }
+        })
+        .await;
+        // a status that arrived counts, whatever became of the rest
+        match (reply::parse(&data), read) {
+            (Some((head, body, is_chunked)), read) => Ok(Reply {
+                status: head.status,
+                reusable: read.is_ok() && head.reusable,
+                excerpt: reply::excerpt(body, is_chunked),
+            }),
+            (None, Err(error)) if data.is_empty() && error.kind() != io::ErrorKind::TimedOut => {
+                Err(io::Error::new(io::ErrorKind::ConnectionAborted, error))
+            }
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => Err(io::Error::other("no reply")),
+        }
+    }
+}
+
+async fn write_counted(
+    stream: &mut (impl AsyncWrite + Unpin),
+    mut data: &[u8],
+    written: &mut usize,
+) -> io::Result<()> {
+    while !data.is_empty() {
+        let length = stream.write(data).await?;
+        if length == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        *written += length;
+        data = data.get(length..).unwrap_or_default();
+    }
+    Ok(())
 }
 
 /// Cuts a text at line ends, so that each piece fits in a datagram.
@@ -306,8 +398,11 @@ mod tests {
 
     #[test]
     fn destination_entries() {
-        let parse =
-            |entry| Destination::parse(entry, 2003).map(|d| (d.udp, d.host, d.port, d.address));
+        let services =
+            |name: &str, udp| services::port_in("carbon 2004/tcp\ncarbon 2005/udp", name, udp);
+        let parse = |entry| {
+            Destination::parse(entry, 2003, services).map(|d| (d.udp, d.host, d.port, d.address))
+        };
         let expected = |udp, host: &str, port, address: &str| {
             Some((udp, host.to_string(), port, address.to_string()))
         };
@@ -326,6 +421,11 @@ mod tests {
             expected(false, "fe80::1%eth0", 2003, "[fe80::1%eth0]")
         );
         assert_eq!(parse("h:port"), None);
+        assert_eq!(parse("h:carbon"), expected(false, "h", 2004, "h:carbon"));
+        assert_eq!(
+            parse("udp:[::1]:carbon"),
+            expected(true, "::1", 2005, "[::1]:carbon")
+        );
         assert_eq!(parse("/run/x.sock"), None);
         let list: Vec<&str> = destinations(" a:1, b  c ").collect();
         assert_eq!(list, ["a:1", "b", "c"]);
