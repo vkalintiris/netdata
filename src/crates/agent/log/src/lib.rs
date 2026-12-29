@@ -62,12 +62,19 @@
 //! # What the binary does
 //!
 //! It makes a [`Logger`], installs it, sets the fatal hook and, once netdata.conf is read, gives it the
-//! [`Settings`]. On `SIGHUP` it calls [`Logger::reopen`]. It gives [`Logger::child_env`] and
-//! [`Logger::child_stderr`] to the processes it starts.
+//! [`Settings`]. After its last `fork()` it calls [`Logger::start_writers`]. On `SIGHUP` it calls [`Logger::reopen`]. It gives [`Logger::child_env`] and
+//! [`Logger::child_stderr`] to the processes it starts, and the lines that plugins formatted to
+//! [`Logger::collector_line`].
 //!
-//! A log call writes on the thread that makes it. An output that takes no data, or takes it slowly, holds one call
-//! for at most a second; after that the line is dropped or cut. A terminal that the process may not open again gets
-//! no lines.
+//! Until [`Logger::start_writers`] a log call writes on the thread that makes it. After it, the call leaves the line
+//! in a queue of bounded size, and never waits for an output. A line that finds no room is lost, those of requests
+//! first and errors last, and the log says later how many there were.
+//!
+//! An output that takes no data holds a line for at most a second; after that the line is dropped or cut. Only a disk
+//! can hold it longer. A terminal that the process may not open again gets no lines.
+//!
+//! What waits is written before the process ends by [`fatal!`], by `exit()` or by the return of `main()`. Who ends it
+//! by `_exit()`, `abort()` or a deadly signal calls [`flush`] first. All of them wait for 5 seconds at most.
 //!
 //! An event made while the thread is formatting another one is dropped, unless it is fatal or the thread is
 //! panicking: then it goes to stderr.
@@ -84,6 +91,7 @@ mod field;
 mod flood;
 mod format;
 mod logger;
+mod queue;
 mod sink;
 mod sys;
 mod types;
@@ -101,6 +109,13 @@ pub use types::{Priority, Source, msgid};
 /// For the macros of this crate.
 #[doc(hidden)]
 pub use tracing;
+
+/// Waits until everything the process logged is written, for 5 seconds at most. `false` when it is not.
+///
+/// It takes no lock and no memory, so a handler of deadly signals may call it.
+pub fn flush() -> bool {
+    queue::OF_PROCESS.get().is_none_or(|queues| queues.flush())
+}
 
 /// Whether stderr goes to the journal, from the `JOURNAL_STREAM` variable of systemd.
 pub fn stderr_is_journal(journal_stream: Option<&str>) -> bool {

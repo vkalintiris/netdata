@@ -290,12 +290,7 @@ pub async fn run(ground: Ground) -> bool {
 
     steps.next("plugins spawn server");
     let raw = logger.clone();
-    let log = TracingLog::new(move |line| {
-        if let Ok(stderr) = raw.child_stderr() {
-            // a log that takes no line cannot tell so
-            let _ = std::io::Write::write_all(&mut std::fs::File::from(stderr), line);
-        }
-    });
+    let log = TracingLog::new(move |line| raw.collector_line(line.to_vec()));
     let spawner = match Spawner::new(Arc::new(log), StderrLimits::default()) {
         Ok(spawner) => spawner,
         Err(e) => fatal!("Cannot start child processes: {e}"),
@@ -521,7 +516,9 @@ pub async fn run(ground: Ground) -> bool {
             }
             Event::ReopenLogs => {
                 tracing::info!("SIGNAL: Received SIGHUP. Reopening all log files...");
-                reopen(&logger);
+                // it waits for a line that is being written
+                let logger = logger.clone();
+                tokio::task::spawn_blocking(move || reopen(&logger));
             }
             Event::ReloadHealth => {
                 tracing::info!("SIGNAL: Received SIGUSR2. Reloading HEALTH configuration...");

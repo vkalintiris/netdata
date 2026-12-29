@@ -17,6 +17,12 @@ pub(crate) fn exit_now(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
 
+/// Has `handler` called when the process ends by `exit()` or by the return of `main()`. `false` when it will not be.
+pub(crate) fn at_exit(handler: extern "C" fn()) -> bool {
+    // SAFETY: a function of this program stays valid until the end, and `extern "C"` lets no panic out of it.
+    unsafe { libc::atexit(handler) == 0 }
+}
+
 pub(crate) fn thread_id() -> u64 {
     nix::unistd::gettid().as_raw().unsigned_abs().into()
 }
@@ -117,7 +123,7 @@ pub(crate) fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::
     Ok(())
 }
 
-/// How long a log call may wait for an output that does not take data.
+/// How long one line may wait for an output that does not take data.
 pub(crate) const STALL: Duration = Duration::from_secs(1);
 
 #[cfg(test)]

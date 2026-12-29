@@ -9,6 +9,7 @@ use nd_text::uuid::Uuid;
 use tracing::subscriber::DefaultGuard;
 
 use crate::logger::Logger;
+use crate::queue::FLUSH;
 use crate::{sink, sys};
 
 /// The name of the field that marks the event of a [`fatal!`](crate::fatal!).
@@ -86,7 +87,8 @@ pub fn begin(file: &'static str, line: u32, function: &str) -> Ending {
         complain(&format!(
             "\nCONCURRENT FATAL from {function}() of {line}@{file}, deferring to the first fatal and exiting.\n"
         ));
-        std::thread::sleep(Duration::from_secs(2));
+        // the first one may be waiting for the logs
+        std::thread::sleep(FLUSH + Duration::from_secs(2));
         sys::exit_now(1);
     }
     let installed = tracing::dispatcher::get_default(|d| d.downcast_ref::<Logger>().is_some());
@@ -98,6 +100,11 @@ pub fn begin(file: &'static str, line: u32, function: &str) -> Ending {
         line,
         _fallback: fallback,
     }
+}
+
+/// Whether this thread is ending the process: what it logs now has to be written before it goes on.
+pub(crate) fn in_progress() -> bool {
+    IN_FATAL.get()
 }
 
 pub(crate) fn logged() {

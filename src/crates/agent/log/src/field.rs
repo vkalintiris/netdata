@@ -199,6 +199,41 @@ impl Record {
     }
 }
 
+/// A record without its empty places, which are most of it, for the time that it waits.
+pub(crate) struct Packed(Vec<(Field, Value)>);
+
+impl From<Record> for Packed {
+    fn from(record: Record) -> Self {
+        let values = FIELDS.iter().copied().zip(record.values);
+        let mut set: Vec<_> = values.filter_map(|(f, v)| Some((f, v?))).collect();
+        set.shrink_to_fit();
+        Self(set)
+    }
+}
+
+impl From<Packed> for Record {
+    fn from(packed: Packed) -> Self {
+        let mut record = Self::default();
+        for (field, value) in packed.0 {
+            if let Some(slot) = record.values.get_mut(field as usize) {
+                *slot = Some(value);
+            }
+        }
+        record
+    }
+}
+
+impl Packed {
+    /// The memory it takes.
+    pub(crate) fn size(&self) -> usize {
+        let texts = self.0.iter().map(|(_, value)| match value {
+            Value::Text(t) => t.capacity(),
+            _ => 0,
+        });
+        self.0.capacity() * size_of::<(Field, Value)>() + texts.sum::<usize>()
+    }
+}
+
 /// Collects the fields of a span or an event. Names that are no field of the daemon go to `extra`.
 #[derive(Default)]
 pub(crate) struct Collect {

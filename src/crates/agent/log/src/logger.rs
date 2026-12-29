@@ -23,6 +23,7 @@ use crate::config::{Config, Output, Settings};
 use crate::fatal::{self, Fatal};
 use crate::field::{Collect, Field, Record, Value};
 use crate::flood::Window;
+use crate::queue::{OF_PROCESS, Queue, Queues, Work};
 use crate::sink::{self, Datagrams, LogFile, StreamState, find_journal};
 use crate::types::{Format, Priority, Source, msgid};
 use crate::{format, sys};
@@ -113,6 +114,8 @@ struct Inner {
     stderr: Mutex<StreamState>,
     stdout: Mutex<StreamState>,
     hook: OnceLock<Hook>,
+    /// Until there are writers, the threads that log write.
+    queues: OnceLock<Arc<Queues>>,
 }
 
 /// The logger of a process. Clones share it.
@@ -187,6 +190,10 @@ struct SpanContext {
     source: Option<Source>,
 }
 
+extern "C" fn flush_at_exit() {
+    crate::flush();
+}
+
 fn now_usec() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -209,6 +216,7 @@ impl Logger {
             stderr: Mutex::default(),
             stdout: Mutex::default(),
             hook: OnceLock::new(),
+            queues: OnceLock::new(),
         }))
     }
 
@@ -220,6 +228,52 @@ impl Logger {
     /// The subscriber that [`Logger::install`] installs, for use in a scope.
     pub fn subscriber(&self) -> impl Subscriber + Send + Sync + use<> {
         tracing_subscriber::registry().with(self.clone())
+    }
+
+    /// From now on two threads write the lines, one those of files and one the rest, and a log call waits for no
+    /// output. Before, and when this fails, the calling thread writes. To be called once, when the process will not
+    /// `fork()` any more: a copy of the process has no writers.
+    ///
+    /// The first logger with writers is the one that [`crate::flush`] and the end of the process know.
+    pub fn start_writers(&self) -> io::Result<()> {
+        if self.0.queues.get().is_some() {
+            return Ok(());
+        }
+        let queues = Arc::new(Queues::default());
+        for (name, files) in [("LOG[files]", true), ("LOG[others]", false)] {
+            let logger = self.clone();
+            let queues = queues.clone();
+            std::thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(move || {
+                    logger.write_all_of(if files { &queues.files } else { &queues.others })
+                })?;
+        }
+        if OF_PROCESS.set(queues.clone()).is_ok() && !sys::at_exit(flush_at_exit) {
+            self.report(vec![
+                "The last lines before an exit may be lost.".to_owned(),
+            ]);
+        }
+        // a second call at the same time only made threads that get nothing to do
+        let _ = self.0.queues.set(queues);
+        Ok(())
+    }
+
+    /// Waits until everything logged so far is written, for 5 seconds at most. `false` when it is not.
+    pub fn flush(&self) -> bool {
+        self.0.queues.get().is_none_or(|q| q.flush())
+    }
+
+    /// Adds a finished line, newline included, to the collector log, or to stderr when that is no file: for plugins
+    /// that format their own lines.
+    pub fn collector_line(&self, line: Vec<u8>) {
+        let state = self.state();
+        match self.0.queues.get() {
+            Some(queues) => self.enqueue(queues, &state, Work::Raw(line)),
+            None => {
+                self.write_raw(&state, &line);
+            }
+        }
     }
 
     /// Called with every fatal error, after it is logged. Only the first hook is kept.
@@ -236,6 +290,9 @@ impl Logger {
     }
 
     /// Opens every output again, for log rotation (`SIGHUP`). The flood protection does not apply meanwhile.
+    ///
+    /// Lines that still wait go to the new files. When this returns, nothing is written to the old ones any more,
+    /// unless their disk holds a write for longer than 5 seconds.
     pub fn reopen(&self) {
         self.set_flood_protection_enabled(false);
         self.announce("Reopening all log files.");
@@ -332,6 +389,10 @@ impl Logger {
             .unwrap_or(Priority::Debug.number());
         self.0.most_verbose.store(most_verbose, Ordering::Relaxed);
         *self.0.state.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(state);
+        // a writer takes the state anew for every line: only the line in its hands can go to an old output
+        if let Some(queues) = self.0.queues.get() {
+            queues.pass_current();
+        }
         errors
     }
 
@@ -346,7 +407,7 @@ impl Logger {
         self.origin(&mut record);
         record.text(Field::Msg, message);
         let deadline = Instant::now() + sys::STALL;
-        self.write(&state, Source::Daemon, priority, &record, deadline);
+        self.submit(&state, Source::Daemon, priority, record, deadline);
     }
 
     fn report(&self, errors: Vec<String>) {
@@ -377,7 +438,102 @@ impl Logger {
         }
     }
 
-    /// Waits for an output until `deadline` at the latest.
+    /// Gives a line to its writer. Without one it is written here, and waits for an output until `deadline`.
+    fn submit(
+        &self,
+        state: &State,
+        source: Source,
+        priority: Priority,
+        record: Record,
+        deadline: Instant,
+    ) {
+        let Some(queues) = self.0.queues.get() else {
+            self.write(state, source, priority, &record, deadline);
+            return;
+        };
+        let record = record.into();
+        let work = Work::Line {
+            source,
+            priority,
+            record,
+        };
+        self.enqueue(queues, state, work);
+    }
+
+    fn enqueue(&self, queues: &Queues, state: &State, work: Work) {
+        let queue = match state.sink(work.source()) {
+            Sink::File(_) => &queues.files,
+            _ => &queues.others,
+        };
+        queue.push(work);
+        if fatal::in_progress() {
+            queues.flush();
+        }
+    }
+
+    /// The life of a writer.
+    fn write_all_of(&self, queue: &Queue) -> ! {
+        loop {
+            let work = queue.next();
+            let source = work.source();
+            // a writer that dies would silence the daemon
+            let written = catch_unwind(AssertUnwindSafe(|| self.carry_out(work)));
+            if written.unwrap_or(false) {
+                self.tell_lost(queue);
+            } else {
+                queue.lose(source, 1);
+            }
+            queue.finish();
+        }
+    }
+
+    fn carry_out(&self, work: Work) -> bool {
+        let state = self.state();
+        match work {
+            Work::Raw(line) => self.write_raw(&state, &line),
+            Work::Line {
+                source,
+                priority,
+                record,
+            } => {
+                let deadline = Instant::now() + sys::STALL;
+                self.write(&state, source, priority, &record.into(), deadline)
+            }
+        }
+    }
+
+    /// Says in each log how many of its lines are missing.
+    fn tell_lost(&self, queue: &Queue) {
+        for (source, lost) in Source::ALL.into_iter().zip(queue.take_lost()) {
+            if lost == 0 {
+                continue;
+            }
+            let mut record = self.head(source);
+            record.number(Field::Level, Priority::Warning.number().into());
+            record.text(Field::InvocationId, self.0.invocation_id.as_str());
+            record.text(
+                Field::Msg,
+                format!(
+                    "LOG QUEUE: {lost} lines of this log were lost, because its output was too slow or had no room."
+                ),
+            );
+            let deadline = Instant::now() + sys::STALL;
+            if !self.write(&self.state(), source, Priority::Warning, &record, deadline) {
+                queue.lose(source, lost);
+            }
+        }
+    }
+
+    fn write_raw(&self, state: &State, line: &[u8]) -> bool {
+        let deadline = Instant::now() + sys::STALL;
+        match state.sink(Source::Collector) {
+            Sink::File(file) => file.write(line, deadline),
+            _ => sink::write_stderr(&self.0.stderr, line, deadline),
+        }
+    }
+
+    /// Waits for an output until `deadline` at the latest, but for a disk without limit. `false` when the line is
+    /// lost.
     fn write(
         &self,
         state: &State,
@@ -385,7 +541,7 @@ impl Logger {
         priority: Priority,
         record: &Record,
         deadline: Instant,
-    ) {
+    ) -> bool {
         let line = |format: Format| {
             let mut line = match format {
                 Format::Json => format::json(record),
@@ -396,29 +552,30 @@ impl Logger {
         };
         let format = state.config.source(source).format;
         match state.sink(source) {
-            Sink::Off => {}
+            Sink::Off => true,
             Sink::Stderr => sink::write_stderr(&self.0.stderr, &line(format), deadline),
             Sink::Stdout => sink::write_stdout(&self.0.stdout, &line(format), deadline),
             Sink::File(file) => file.write(&line(format), deadline),
             Sink::Journal(journal) => {
-                if !journal.send(&format::journal(record), true) {
-                    sink::write_stderr(&self.0.stderr, &line(format), deadline);
-                }
+                journal.send(&format::journal(record), true)
+                    || sink::write_stderr(&self.0.stderr, &line(format), deadline)
             }
             Sink::Syslog(socket) => {
-                let now = now_usec();
+                let logged = match record.get(Field::Time) {
+                    Some(Value::Unsigned(time)) => *time,
+                    _ => now_usec(),
+                };
                 let mut message = format!(
                     "<{}>{} {}[{}]: ",
                     u32::from(state.config.facility.code()) * 8 + u32::from(priority.number()),
-                    format::syslog_date(now),
+                    format::syslog_date(logged),
                     self.0.program,
                     std::process::id()
                 )
                 .into_bytes();
                 message.extend(format::logfmt(record));
-                if !socket.as_ref().is_some_and(|s| s.send(&message, false)) {
-                    sink::write_stderr(&self.0.stderr, &line(format), deadline);
-                }
+                socket.as_ref().is_some_and(|s| s.send(&message, false))
+                    || sink::write_stderr(&self.0.stderr, &line(format), deadline)
             }
         }
     }
@@ -566,7 +723,6 @@ impl Logger {
 
         let mut fatal_error = None;
         if let Some(record) = record {
-            self.write(&state, source, priority, &record, deadline);
             if route.fatal {
                 let errno = match record.get(Field::Errno) {
                     Some(Value::Signed(n)) => format::errno_field(*n),
@@ -587,6 +743,9 @@ impl Logger {
                     errno,
                     thread: std::thread::current().name().unwrap_or_default().to_owned(),
                 });
+            }
+            self.submit(&state, source, priority, record, deadline);
+            if route.fatal {
                 fatal::logged();
             }
         }
@@ -597,7 +756,7 @@ impl Logger {
             record.text(Field::InvocationId, self.0.invocation_id.as_str());
             record.text(Field::MsgId, msgid::FLOOD_PROTECTION);
             record.text(Field::Msg, notice);
-            self.write(&state, source, priority, &record, deadline);
+            self.submit(&state, source, priority, record, deadline);
         }
         fatal_error
     }

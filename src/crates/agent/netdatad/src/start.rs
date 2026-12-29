@@ -318,6 +318,12 @@ fn prepare(
 }
 
 fn run(ground: Ground) -> ExitCode {
+    // no fork() comes after this: a copy of the process would have no writers
+    if let Err(e) = ground.logger.start_writers() {
+        tracing::error!(
+            "Cannot start the threads that write the logs, a slow disk will hold the daemon up: {e}"
+        );
+    }
     let threads = ground.settings.threads;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads.cpus.max(1))

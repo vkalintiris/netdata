@@ -63,6 +63,7 @@ pub fn set_environment(name: &str, value: &OsStr) -> bool {
 
 /// Ends the process at once, without the exit handlers of C libraries: they could wait for threads that still run.
 pub fn exit_now(code: i32) -> ! {
+    nd_log::flush();
     // SAFETY: always safe to call.
     unsafe { libc::_exit(code) }
 }
@@ -193,6 +194,8 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, _: *mu
             thread_name,
         });
     }
+    // the lines before a crash are those that explain it
+    nd_log::flush();
     die_of(signal);
 }
 
@@ -228,6 +231,7 @@ pub fn install_crash_handlers(
 
 /// Dies of SIGABRT, without a visit to the crash handler: the caller recorded why.
 pub fn abort() -> ! {
+    nd_log::flush();
     die_of(libc::SIGABRT);
     exit_now(1)
 }

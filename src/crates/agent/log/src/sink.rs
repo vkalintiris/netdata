@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The outputs. None of them lets a log call wait for long: a call has one deadline for all its waiting, and after
-//! one stall an output is written without waiting until it takes data again.
+//! The outputs. A line has one deadline for all its waiting, and after one stall an output is written without waiting
+//! until it takes data again. Only a regular file can take longer: nothing limits the wait for a disk.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal as _};
@@ -59,36 +59,49 @@ fn own_terminal(fd: BorrowedFd<'_>) -> Option<File> {
     })
 }
 
+/// Returns the bytes written: fewer than given when the disk is full or fails.
+fn write_regular(fd: BorrowedFd<'_>, data: &[u8]) -> usize {
+    let mut written = 0;
+    while let Some(rest) = data.get(written..).filter(|r| !r.is_empty()) {
+        match nix::unistd::write(fd, rest) {
+            Ok(n) if n > 0 => written += n,
+            Err(nix::errno::Errno::EINTR) => {}
+            _ => break,
+        }
+    }
+    written
+}
+
 /// Writes a whole line. A regular file takes it at once; anything else is waited for until `deadline` at most,
-/// and loses the line, or the end of it, after that.
+/// and loses the line, or the end of it, after that: then the answer is `false`.
 pub(crate) fn write_line(
     fd: BorrowedFd<'_>,
     state: &Mutex<StreamState>,
     line: &[u8],
     deadline: Instant,
-) {
+) -> bool {
     let regular =
         nix::sys::stat::fstat(fd).is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFREG);
     if regular {
-        let _lock = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut rest = line;
-        while !rest.is_empty() {
-            match nix::unistd::write(fd, rest) {
-                Ok(n) if n > 0 => rest = rest.get(n..).unwrap_or_default(),
-                Err(nix::errno::Errno::EINTR) => {}
-                // there is nowhere to report that the log cannot be written
-                _ => break,
-            }
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.cut && write_regular(fd, b"\n") == 1 {
+            state.cut = false;
         }
-        return;
+        let written = write_regular(fd, line);
+        if written > 0 {
+            state.cut = written < line.len();
+        }
+        return written == line.len();
     }
     let Some(mut state) = lock_before(state, deadline) else {
-        return;
+        return false;
     };
     let terminal;
     let fd = if fd.is_terminal() {
         // without one, writing could hang the daemon: the line is lost instead
-        let Some(file) = own_terminal(fd) else { return };
+        let Some(file) = own_terminal(fd) else {
+            return false;
+        };
         terminal = file;
         terminal.as_fd()
     } else {
@@ -107,6 +120,7 @@ pub(crate) fn write_line(
     if written > 0 {
         state.cut = state.stalled;
     }
+    !state.stalled
 }
 
 pub(crate) struct LogFile {
@@ -135,8 +149,8 @@ impl LogFile {
         &self.file
     }
 
-    pub(crate) fn write(&self, line: &[u8], deadline: Instant) {
-        write_line(self.file.as_fd(), &self.state, line, deadline);
+    pub(crate) fn write(&self, line: &[u8], deadline: Instant) -> bool {
+        write_line(self.file.as_fd(), &self.state, line, deadline)
     }
 }
 
@@ -213,12 +227,12 @@ pub(crate) fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<D
         .find_map(|p| Datagrams::connect(&p).ok())
 }
 
-pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) {
+pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) -> bool {
     let stderr = io::stderr();
-    write_line(stderr.as_fd(), state, line, deadline);
+    write_line(stderr.as_fd(), state, line, deadline)
 }
 
-pub(crate) fn write_stdout(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) {
+pub(crate) fn write_stdout(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) -> bool {
     let stdout = io::stdout();
-    write_line(stdout.as_fd(), state, line, deadline);
+    write_line(stdout.as_fd(), state, line, deadline)
 }

@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{lines, logger, settings, without_volatile};
+use common::{lines, logger, objects, settings};
 use nd_log::msgid;
 use tracing::field::Empty;
 
@@ -152,18 +152,18 @@ fn json_lines_are_those_of_c() {
         tracing::error!(errno = 2, "cannot open '{}'", "/tmp/x");
         alert();
     });
-    let c = |line: &str| without_volatile(line);
+    let c = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
     assert_eq!(
-        lines(dir.path().join("daemon.log")),
+        objects(dir.path().join("daemon.log")),
         [c(
-            r#"{"time":1,"comm":"netdata","source":"daemon","level":3,"errno":2,"tid":1,"msg":"cannot open '/tmp/x'"}"#
+            r#"{"comm":"netdata","source":"daemon","level":3,"errno":2,"msg":"cannot open '/tmp/x'"}"#
         )]
     );
     // C writes the non-finite value as null too
     assert_eq!(
-        lines(dir.path().join("health.log")),
+        objects(dir.path().join("health.log")),
         [c(
-            r#"{"time":1,"comm":"netdata","source":"health","level":6,"tid":1,"alert_id":1,"alert_unique_id":2,"alert_event_id":3,"alert_transition_id":"123456789abcdef0123456789abcdef0","alert_config":"00000000000000000000000000000001","alert":"high_cpu","alert_class":"Utilization","alert_component":"CPU","alert_type":"System","alert_exec":"/bin/notify","alert_recipient":"sysadmin","alert_duration":-5,"alert_value":3.1415927,"alert_value_old":null,"alert_status":"WARNING","alert_status_old":"CLEAR","alert_units":"%","alert_summary":"cpu is high","alert_info":"line1\nline2","alert_notification_timestamp":1700000000123456,"request":"/api/v1/x?a=b c","msg":"alert fields"}"#
+            r#"{"comm":"netdata","source":"health","level":6,"alert_id":1,"alert_unique_id":2,"alert_event_id":3,"alert_transition_id":"123456789abcdef0123456789abcdef0","alert_config":"00000000000000000000000000000001","alert":"high_cpu","alert_class":"Utilization","alert_component":"CPU","alert_type":"System","alert_exec":"/bin/notify","alert_recipient":"sysadmin","alert_duration":-5,"alert_value":3.1415927,"alert_value_old":null,"alert_status":"WARNING","alert_status_old":"CLEAR","alert_units":"%","alert_summary":"cpu is high","alert_info":"line1\nline2","alert_notification_timestamp":1700000000123456,"request":"/api/v1/x?a=b c","msg":"alert fields"}"#
         )]
     );
 }
@@ -356,7 +356,10 @@ fn errno_zero_is_no_errno() {
         "{daemon:?}"
     );
     assert!(daemon[3].contains(r#"errno="2, "#), "{daemon:?}");
-    let health = lines(dir.path().join("health.log"));
+    let health = objects(dir.path().join("health.log"));
     assert_eq!(health.len(), 3, "{health:?}");
-    assert!(health.iter().all(|l| !l.contains("errno")), "{health:?}");
+    assert!(
+        health.iter().all(|l| l.get("errno").is_none()),
+        "{health:?}"
+    );
 }

@@ -38,16 +38,24 @@ pub fn lines(path: PathBuf) -> Vec<String> {
     text.lines().map(without_volatile).collect()
 }
 
-/// Drops `time`, `tid` and `thread` from a logfmt or JSON line.
+/// The objects of a JSON log file, without what changes from run to run. Compared as values: the order of keys in
+/// `serde_json` depends on the features that other crates turn on.
+pub fn objects(path: PathBuf) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            let mut object: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(line).unwrap();
+            for key in ["time", "tid", "thread"] {
+                object.remove(key);
+            }
+            object.into()
+        })
+        .collect()
+}
+
+/// Drops `time`, `tid` and `thread` from a logfmt line.
 pub fn without_volatile(line: &str) -> String {
-    if line.starts_with('{') {
-        let mut object: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(line).unwrap();
-        for key in ["time", "tid", "thread"] {
-            object.remove(key);
-        }
-        return serde_json::Value::Object(object).to_string();
-    }
     let mut line = line.to_owned();
     for key in ["time=", "tid=", "thread="] {
         if let Some(start) = line.find(key) {
