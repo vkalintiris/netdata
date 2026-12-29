@@ -88,7 +88,7 @@ fn count(
         };
         let online = host.is_online();
         let hostname = host.info().hostname.clone();
-        let contexts = contexts.open();
+        let contexts = contexts.open_in_passing();
         for context in contexts.contexts() {
             if stop() {
                 return Err(Stopped);

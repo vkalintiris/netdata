@@ -317,12 +317,17 @@ impl Sender {
             Stage::Connected if replicating.now > 0 => State::Replicating,
             Stage::Connected => State::Running,
         };
-        let [data, metadata, functions, replication] = stream
-            .traffic
-            .each_ref()
-            .map(|bytes| bytes.load(Ordering::Relaxed));
+        // of the connection there is; without one there is nothing
+        let [data, metadata, functions, replication] = if state.is_connected() {
+            stream
+                .traffic
+                .each_ref()
+                .map(|bytes| bytes.load(Ordering::Relaxed))
+        } else {
+            [0; 4]
+        };
         let session = stream.session();
-        let parents = stream.run().map_or_else(Vec::new, |run| {
+        let parents = stream.run().map_or(report.stopped_parents, |run| {
             run.parents.lock().status(&self.shared.known_parents)
         });
         Some(Status {

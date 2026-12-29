@@ -51,7 +51,7 @@ impl State {
     }
 }
 
-/// Bytes sent since the host exists, after compression. Kinds that were compressed together share the result by size.
+/// Bytes sent on the current connection, after compression. Kinds that were compressed together share the result by size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrafficBytes {
     pub data: u64,

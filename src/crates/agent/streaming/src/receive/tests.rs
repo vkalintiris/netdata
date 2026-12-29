@@ -669,6 +669,15 @@ fn a_parent_passes_its_children_on() {
     // the end of a child is the end of its stream to the grandparent
     child.sender.stop(&child.local, Reason::SHUTDOWN);
     eventually("nobody streams", || top.receivers.connected() == 0);
+    // the middle says that its child left, not why, and counts only what a connection sends
+    let passed_on = middle.host(child::LOCAL).unwrap();
+    let sent = middle.sender.status(&passed_on).unwrap();
+    assert_eq!(sent.reason, Reason::RECEIVER_LEFT);
+    assert!(!sent.parents.is_empty());
+    for parent in &sent.parents {
+        assert_eq!(parent.last_handshake, Reason::RECEIVER_LEFT);
+    }
+    assert_eq!(sent.traffic, Default::default());
 }
 
 #[test]

@@ -431,8 +431,9 @@ impl<L: LiveChart> Host<L> {
     pub fn open(&self) -> OpenHost<L> {
         self.open_as(false)
     }
-    /// For work that looks at it once: it does not stay in memory because of that.
-    pub(crate) fn open_in_passing(&self) -> OpenHost<L> {
+    /// [`Self::open`] for a caller that looks once, like a report over all hosts: instances that had to be loaded for it
+    /// do not stay in memory, [`Catalogue::tick`](crate::Catalogue::tick) frees them.
+    pub fn open_in_passing(&self) -> OpenHost<L> {
         self.open_as(true)
     }
     fn open_as(&self, in_passing: bool) -> OpenHost<L> {

@@ -73,7 +73,10 @@ impl Drop for Attached {
             .link
             .path(|path| path.reboot_time_ms(self.host.machine_guid));
         let restart = restart.min(TELL_CLOUD_LIMIT_MS) * 5 / 4;
-        self.shared.sender.stop(&self.host, reason);
+        // a parent further up is told that the child left, not why
+        self.shared
+            .sender
+            .stop(&self.host, HandshakeReason::RECEIVER_LEFT);
         self.link.path(|path| path.clear());
         let now = wall_seconds();
         self.host.detach(self.live.attachment, now);

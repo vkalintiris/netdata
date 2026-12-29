@@ -16,7 +16,7 @@ mod table;
 mod topology;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nd_contexts::Catalogue;
 use nd_functions::{
@@ -124,10 +124,16 @@ pub fn register(introspection: &Arc<Introspection>, host: &HostFunctions) -> boo
         };
         let introspection = introspection.clone();
         let provider = local(move |call: &Invocation| {
-            let stop = || call.cancelled.is_cancelled();
+            // nobody else ends a function of the daemon that takes too long
+            let timeout = Duration::from_secs(u64::try_from(call.timeout_s).unwrap_or(0));
+            let deadline = Instant::now() + timeout;
+            let stop = || call.cancelled.is_cancelled() || Instant::now() >= deadline;
             match introspection.answer(function, &call.command, now_us(), &stop) {
                 Ok(body) => Reply::json(status::OK, body),
-                Err(Stopped) => Reply::error(status::CLIENT_CLOSED_REQUEST, "Request cancelled"),
+                Err(Stopped) if call.cancelled.is_cancelled() => {
+                    Reply::error(status::CLIENT_CLOSED_REQUEST, "Request cancelled")
+                }
+                Err(Stopped) => Reply::error(status::GATEWAY_TIMEOUT, "Request timed out"),
             }
         });
         host.register(Origin::Daemon, definition, provider)

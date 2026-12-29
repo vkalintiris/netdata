@@ -372,6 +372,14 @@ impl Parents {
             parent.reason = reason;
         }
     }
+    /// The stream was stopped: that is now the last that is known of every parent.
+    pub fn stopped(&mut self, reason: HandshakeReason) {
+        self.disconnected(reason);
+        for parent in &mut self.list {
+            parent.reason = reason;
+            parent.postponed = None;
+        }
+    }
     pub fn disconnected(&mut self, reason: HandshakeReason) {
         if let Some(parent) = self.current.take().and_then(|id| self.get(id)) {
             parent.reason = reason;

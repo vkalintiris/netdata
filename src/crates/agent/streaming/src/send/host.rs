@@ -25,7 +25,7 @@ use super::{
     chart::{ChartSlots, ChartStream, label_source},
     connect::Ends,
     outbox::{ByTraffic, Outbox, Traffic},
-    parents::Parents,
+    parents::{ParentStatus, Parents},
     settings::Route,
 };
 use crate::{Link, News};
@@ -91,6 +91,8 @@ pub(crate) struct Report {
     pub connections: u32,
     /// The connection whose end is not told yet, zero when there is none.
     pub session: u64,
+    /// The parents as they were when the stream was stopped.
+    pub stopped_parents: Vec<ParentStatus>,
 }
 
 impl Report {
@@ -168,6 +170,7 @@ impl HostStream {
                     tls: false,
                     connections: 0,
                     session: 0,
+                    stopped_parents: Vec::new(),
                 }),
                 traffic: Default::default(),
                 received: AtomicU64::new(0),
@@ -233,8 +236,14 @@ impl HostStream {
         self.is_running.store(false, Ordering::Relaxed);
         if let Some(run) = current.take() {
             run.end(reason);
+            let parents = {
+                let mut parents = run.parents.lock();
+                parents.stopped(reason);
+                parents.status(&self.shared.known_parents)
+            };
             let mut report = self.report.lock();
             report.enter(Stage::Off, reason);
+            report.stopped_parents = parents;
             self.outbox.close();
         }
     }
@@ -245,6 +254,9 @@ impl HostStream {
 
     /// Samples can be sent from here on.
     pub fn connect(&self, session: Session) {
+        for bytes in &self.traffic {
+            bytes.store(0, Ordering::Relaxed);
+        }
         self.replication.defined.store(0, Ordering::Relaxed);
         self.replication.requests.store(0, Ordering::Relaxed);
         self.replication.answers.store(0, Ordering::Relaxed);
