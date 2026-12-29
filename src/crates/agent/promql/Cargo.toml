@@ -1,0 +1,14 @@
+[package]
+name = "nd-promql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "PromQL: its HTTP API, and the stored metrics as Prometheus series"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+netdata-promql-engine = { workspace = true }

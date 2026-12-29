@@ -4,11 +4,20 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
-description = "What the machine and the build are: system information, hardware identity, build information, machine GUID"
+description = "What the machine and the build are: system information, build information, machine GUID and timezone"
 
 [lints]
 workspace = true
 
 [dependencies]
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 nd-base = { workspace = true }
 nd-text = { workspace = true }
+nix = { workspace = true, features = ["signal"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+serde_json = { workspace = true }

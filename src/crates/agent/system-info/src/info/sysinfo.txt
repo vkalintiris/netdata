@@ -1,0 +1,65 @@
+--v1
+{"os_name":"Debian 'GNU/Linux' é ff x","os_id":"v4 a&b=c \"q\" é~","os_id_like":"v5 a&b=c \"q\" é~","os_version":"v6 a&b=c \"q\" é~","os_version_id":"v7 a&b=c \"q\" é~","os_detection":"v8 a&b=c \"q\" é~","cores_total":" 12x","total_disk_space":"v20 a&b=c \"q\" é~","cpu_freq":"v17 a&b=c \"q\" é~","ram_total":"v19 a&b=c \"q\" é~","container_os_name":"v21 a&b=c \"q\" é~","container_os_id_like":"v23 a&b=c \"q\" é~","container_os_version":"v24 a&b=c \"q\" é~","container_os_version_id":"v25 a&b=c \"q\" é~","container_os_detection":"v26 a&b=c \"q\" é~","is_k8s_node":"v34 a&b=c \"q\" é~","kernel_name":"v27 a&b=c \"q\" é~","kernel_version":"v28 a&b=c \"q\" é~","architecture":"v29 a&b=c \"q\" é~","virtualization":"v30 a&b=c \"q\" é~","virt_detection":"","container":"v32 a&b=c \"q\" é~","container_detection":"v33 a&b=c \"q\" é~","cloud_provider_type":"v0 a&b=c \"q\" é~","cloud_instance_type":"v1 a&b=c \"q\" é~","cloud_instance_region":"v2 a&b=c \"q\" é~"}
+--v2
+{"hw":{"architecture":"v29 a&b=c \"q\" é~","cpu_frequency":"v17 a&b=c \"q\" é~","cpus":" 12x","memory":"v19 a&b=c \"q\" é~","disk_space":"v20 a&b=c \"q\" é~","virtualization":"v30 a&b=c \"q\" é~","container":"v32 a&b=c \"q\" é~"},"os":{"id":"v4 a&b=c \"q\" é~","nm":"Debian 'GNU/Linux' é ff x","v":"v6 a&b=c \"q\" é~","kernel":{"nm":"v27 a&b=c \"q\" é~","v":"v28 a&b=c \"q\" é~"}}}
+--url
+&ml_capable=1&ml_enabled=0&mc_version=1&NETDATA_INSTANCE_CLOUD_TYPE=v0+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_INSTANCE_CLOUD_INSTANCE_TYPE=v1+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_INSTANCE_CLOUD_INSTANCE_REGION=v2+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_OS_NAME=Debian+%27GNU%2fLinux%27+%c3%a9+ff+x&NETDATA_SYSTEM_OS_ID=v4+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_OS_ID_LIKE=v5+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_OS_VERSION=v6+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_OS_VERSION_ID=v7+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_OS_DETECTION=v8+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_HOST_IS_K8S_NODE=v34+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_KERNEL_NAME=v27+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_KERNEL_VERSION=v28+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_ARCHITECTURE=v29+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_VIRTUALIZATION=v30+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_VIRT_DETECTION=&NETDATA_SYSTEM_CONTAINER=v32+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_CONTAINER_DETECTION=v33+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_CONTAINER_OS_NAME=v21+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_CONTAINER_OS_ID=&NETDATA_CONTAINER_OS_ID_LIKE=v23+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_CONTAINER_OS_VERSION=v24+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_CONTAINER_OS_VERSION_ID=v25+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_CONTAINER_OS_DETECTION=v26+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_CPU_LOGICAL_CPU_COUNT=+12x&NETDATA_SYSTEM_CPU_FREQ=v17+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_TOTAL_RAM=v19+a%26b%3dc+%22q%22+%c3%a9~&NETDATA_SYSTEM_TOTAL_DISK_SIZE=v20+a%26b%3dc+%22q%22+%c3%a9~
+--stored
+NETDATA_CONTAINER_OS_NAME=v21 a&b=c "q" é~
+NETDATA_CONTAINER_OS_ID=
+NETDATA_CONTAINER_OS_ID_LIKE=v23 a&b=c "q" é~
+NETDATA_CONTAINER_OS_VERSION=v24 a&b=c "q" é~
+NETDATA_CONTAINER_OS_VERSION_ID=v25 a&b=c "q" é~
+NETDATA_CONTAINER_OS_DETECTION=v26 a&b=c "q" é~
+NETDATA_HOST_OS_NAME=Debian 'GNU/Linux' é ff x
+NETDATA_HOST_OS_ID=v4 a&b=c "q" é~
+NETDATA_HOST_OS_ID_LIKE=v5 a&b=c "q" é~
+NETDATA_HOST_OS_VERSION=v6 a&b=c "q" é~
+NETDATA_HOST_OS_VERSION_ID=v7 a&b=c "q" é~
+NETDATA_HOST_OS_DETECTION=v8 a&b=c "q" é~
+NETDATA_SYSTEM_KERNEL_NAME=v27 a&b=c "q" é~
+NETDATA_SYSTEM_CPU_LOGICAL_CPU_COUNT= 12x
+NETDATA_SYSTEM_CPU_FREQ=v17 a&b=c "q" é~
+NETDATA_SYSTEM_TOTAL_RAM=v19 a&b=c "q" é~
+NETDATA_SYSTEM_TOTAL_DISK_SIZE=v20 a&b=c "q" é~
+NETDATA_SYSTEM_KERNEL_VERSION=v28 a&b=c "q" é~
+NETDATA_SYSTEM_ARCHITECTURE=v29 a&b=c "q" é~
+NETDATA_SYSTEM_VIRTUALIZATION=v30 a&b=c "q" é~
+NETDATA_SYSTEM_VIRT_DETECTION=(null)
+NETDATA_SYSTEM_CONTAINER=v32 a&b=c "q" é~
+NETDATA_SYSTEM_CONTAINER_DETECTION=v33 a&b=c "q" é~
+NETDATA_HOST_IS_K8S_NODE=v34 a&b=c "q" é~
+NETDATA_SYSTEM_DEFAULT_INTERFACE_NAME=v38 a&b=c "q" é~
+NETDATA_SYSTEM_DEFAULT_INTERFACE_IP=v39 a&b=c "q" é~
+NETDATA_SYSTEM_DEFAULT_INTERFACE_DETECTION=v40 a&b=c "q" é~
+--labels
+_cloud_provider_type=v0 a_b:c _q_ é_
+_cloud_instance_region=v2 a_b:c _q_ é_
+_cloud_instance_type=v1 a_b:c _q_ é_
+_os_version=v6 a_b:c _q_ é_
+_os_name=Debian _GNU/Linux_ é ff x
+_os_release=v11 a_b:c _q_ é_
+_os_marketing_version=v10 a_b:c _q_ é_
+_os_codename=v12 a_b:c _q_ é_
+_os_edition=v13 a_b:c _q_ é_
+_system_l4t_version=v15 a_b:c _q_ é_
+_os_build=v14 a_b:c _q_ é_
+_system_cores=12x
+_system_cpu_freq=v17 a_b:c _q_ é_
+_system_disk_space=v20 a_b:c _q_ é_
+_system_ram_total=v19 a_b:c _q_ é_
+_system_cpu_model=v18 a_b:c _q_ é_
+_architecture=v29 a_b:c _q_ é_
+_kernel_version=v28 a_b:c _q_ é_
+_container=v32 a_b:c _q_ é_
+_virtualization=v30 a_b:c _q_ é_
+_is_k8s_node=v34 a_b:c _q_ é_
+_container_detection=v33 a_b:c _q_ é_
+_net_default_iface_ip=v39 a_b:c _q_ é_
+_net_default_iface=v38 a_b:c _q_ é_
+_install_type=custom
+_net_default_iface_detection=v40 a_b:c _q_ é_
+_hw_product_name=Box 1
+--streaming
+{"v":["Debian 'GNU/Linux' é ff x","v4 a&b=c \"q\" é~","v5 a&b=c \"q\" é~","v6 a&b=c \"q\" é~","v7 a&b=c \"q\" é~","v8 a&b=c \"q\" é~"," 12x","v20 a&b=c \"q\" é~","v17 a&b=c \"q\" é~","v19 a&b=c \"q\" é~","v21 a&b=c \"q\" é~","","v23 a&b=c \"q\" é~","v24 a&b=c \"q\" é~","v25 a&b=c \"q\" é~","v26 a&b=c \"q\" é~","v34 a&b=c \"q\" é~","v27 a&b=c \"q\" é~","v28 a&b=c \"q\" é~","v29 a&b=c \"q\" é~","v30 a&b=c \"q\" é~","","v32 a&b=c \"q\" é~","v33 a&b=c \"q\" é~","v0 a&b=c \"q\" é~","v1 a&b=c \"q\" é~","v2 a&b=c \"q\" é~"]}
+--node 12 v17 a&b=c "q" é~

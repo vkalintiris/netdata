@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use nd_text::sanitize::{RRD_STRING, text_sanitize};
 /// What is known about a system, one text for each field. The order is that of the C daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -61,6 +62,34 @@ pub struct FieldDescription {
     /// It is detected again while the daemon runs.
     pub runtime: bool,
 }
+
+impl SystemField {
+    pub fn description(self) -> &'static FieldDescription {
+        &SYSTEM_FIELDS[self as usize]
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        SYSTEM_FIELDS
+            .iter()
+            .find(|d| d.key == Some(key))
+            .map(|d| d.field)
+    }
+}
+
+/// `rrdhost_system_info_label_is_owned()`: the label is written from the system information.
+pub fn label_is_owned(name: &str) -> bool {
+    SYSTEM_FIELDS.iter().any(|d| d.label == Some(name))
+}
+
+/// `rrdhost_system_info_label_is_runtime()`.
+pub fn label_is_runtime(name: &str) -> bool {
+    SYSTEM_FIELDS
+        .iter()
+        .any(|d| d.runtime && d.label == Some(name))
+}
+
+/// Exported by `system-info.sh` without a field to keep it in.
+const AUXILIARY_KEYS: [&str; 1] = ["NETDATA_PROTOCOL_VERSION"];
 
 const fn field(
     field: SystemField,
@@ -435,14 +464,121 @@ impl SystemInfo {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Updates from detection, labels and hardware.
+impl SystemInfo {
+    /// `rrdhost_system_info_set_by_name()`: the value under its environment name. False for a name that is not
+    /// known. The name of the host's operating system is sanitized; bytes that are not UTF-8 are replaced elsewhere.
+    pub fn set_by_name(&mut self, name: &str, value: impl AsRef<[u8]>) -> bool {
+        let value = value.as_ref();
+        let Some(field) = SystemField::from_key(name) else {
+            return AUXILIARY_KEYS.contains(&name);
+        };
+        if field == SystemField::HostOsName {
+            let clean = text_sanitize(value, value.len() * 2 + 1, &RRD_STRING, true, "").text;
+            self.set(field, Some(&String::from_utf8_lossy(&clean)));
+        } else {
+            self.set(field, Some(&String::from_utf8_lossy(value)));
+        }
+        true
+    }
 
-    #[test]
-    fn the_table_is_in_the_order_of_the_fields() {
-        for (at, description) in SYSTEM_FIELDS.iter().enumerate() {
-            assert_eq!(description.field as usize, at);
+    /// `rrdhost_system_info_update_from_labels()`: the runtime fields a streamed host advertises as labels. A label
+    /// that was there and is gone clears its field. Pass `|_| None` when there are no old labels.
+    pub fn update_from_labels(
+        &mut self,
+        old: impl Fn(&str) -> Option<String>,
+        new: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        self.import_labels(&old, &new, true)
+    }
+
+    /// `rrdhost_system_info_update_all_from_labels()`: every field that has a label, for virtual nodes.
+    pub fn update_all_from_labels(
+        &mut self,
+        old: impl Fn(&str) -> Option<String>,
+        new: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        self.import_labels(&old, &new, false)
+    }
+
+    fn import_labels(
+        &mut self,
+        old: &dyn Fn(&str) -> Option<String>,
+        new: &dyn Fn(&str) -> Option<String>,
+        runtime_only: bool,
+    ) -> bool {
+        let mut changed = false;
+        for d in &SYSTEM_FIELDS {
+            let Some(label) = d.label else { continue };
+            if runtime_only && !d.runtime {
+                continue;
+            }
+            let value = new(label);
+            // unchanged labels are applied again: a reconnect may have brought a fresh handshake
+            if value.is_none() && old(label).is_none() {
+                continue;
+            }
+            changed |= self.set(d.field, value.as_deref());
+            if label == "_os_name" {
+                let name = match value.as_deref() {
+                    Some(_) if is_windows(new) => Some("Microsoft Windows"),
+                    other => other,
+                };
+                changed |= self.set(SystemField::HostOsName, name);
+            }
+        }
+        changed
+    }
+
+    /// `rrdhost_system_info_from_host_labels()`: the system of a virtual node.
+    pub fn from_labels(labels: impl Fn(&str) -> Option<String>) -> Self {
+        let mut info = Self {
+            hops: 1,
+            ..Self::default()
+        };
+        info.import_labels(&|_| None, &labels, false);
+        if is_windows(&labels) {
+            info.set(SystemField::HostOsName, Some("Microsoft Windows"));
+        }
+        info
+    }
+
+    /// `rrdhost_system_info_to_rrdlabels()`: the labels, all of automatic source. The label set sanitizes them.
+    pub fn to_labels(&self, mut add: impl FnMut(&'static str, &str)) {
+        for d in &SYSTEM_FIELDS {
+            let mut value = self.get(d.field);
+            if d.field == SystemField::HostOsLabelName && value.is_none() {
+                value = self.get(SystemField::HostOsName);
+            }
+            if let (Some(label), Some(value)) = (d.label, value) {
+                add(label, value);
+            }
+        }
+    }
+
+    /// The hardware, as the status file knows it (DMI). Empty and absent values change nothing.
+    pub fn set_hardware(
+        &mut self,
+        product_id: Option<&str>,
+        product_name: Option<&str>,
+        sys_vendor: Option<&str>,
+        product_type: Option<&str>,
+    ) {
+        for (field, value) in [
+            (SystemField::HwProductId, product_id),
+            (SystemField::HwProductName, product_name),
+            (SystemField::HwSysVendor, sys_vendor),
+            (SystemField::HwProductType, product_type),
+        ] {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                self.set(field, Some(value));
+            }
         }
     }
 }
+
+fn is_windows(labels: &dyn Fn(&str) -> Option<String>) -> bool {
+    labels("_os").is_some_and(|family| family.eq_ignore_ascii_case("windows"))
+}
+#[cfg(test)]
+mod tests;

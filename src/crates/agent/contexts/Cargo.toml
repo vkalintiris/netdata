@@ -1,0 +1,13 @@
+[package]
+name = "nd-contexts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The catalogue of all metrics that have data: contexts, instances and metrics of each host, live or archived"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }

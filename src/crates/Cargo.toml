@@ -51,12 +51,14 @@ members = [
 
     # The alert engine.
     "health-engine",
+    "alert-rules",
 
     # The Netdata daemon.
     "agent/base",
     "agent/cloud",
     "agent/cloud-proto",
     "agent/config",
+    "agent/contexts",
     "agent/dbengine",
     "agent/functions",
     "agent/http",
@@ -67,6 +69,7 @@ members = [
     "agent/model",
     "agent/mqtt",
     "agent/plugin-proto",
+    "agent/promql",
     "agent/query",
     "agent/registry",
     "agent/sqlite",
@@ -130,6 +133,7 @@ netdata-health-engine = { path = "health-engine" }
 # Internal crates: PromQL.
 go-regex = { path = "go-compat/go-regex" }
 go-std = { path = "go-compat/go-std" }
+netdata-alert-rules = { path = "alert-rules" }
 netdata-promql-engine = { path = "promql-engine" }
 
 # Internal crates: the Netdata daemon.
@@ -137,6 +141,7 @@ nd-base = { path = "agent/base" }
 nd-cloud = { path = "agent/cloud" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
 nd-config = { path = "agent/config" }
+nd-contexts = { path = "agent/contexts" }
 nd-dbengine = { path = "agent/dbengine" }
 nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
@@ -147,6 +152,7 @@ nd-ml-core = { path = "agent/ml-core" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
+nd-promql = { path = "agent/promql" }
 nd-query = { path = "agent/query" }
 nd-registry = { path = "agent/registry" }
 nd-sqlite = { path = "agent/sqlite" }
@@ -173,6 +179,7 @@ console-subscriber = "0.5"
 flatten-serde-json = { git = "https://github.com/meilisearch/meilisearch", tag = "v1.22.1" }
 fst = { git = "https://github.com/vkalintiris/fst.git", branch="bumpalo" }
 futures = "0.3"
+saphyr-parser = { version = "0.4", default-features = false }
 hashbrown = "0.17"
 humantime = "2.2"
 humantime-serde = "1.1"
