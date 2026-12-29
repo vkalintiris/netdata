@@ -13,12 +13,22 @@ use crate::status::CloudStatus;
 use crate::{Cloud, lock};
 
 /// The query parameters.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ClaimApiRequest<'a> {
     pub key: Option<&'a str>,
     pub token: Option<&'a str>,
     pub rooms: Option<&'a str>,
     pub url: Option<&'a str>,
+}
+
+// without the key and the token
+impl std::fmt::Debug for ClaimApiRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimApiRequest")
+            .field("url", &self.url.map(nd_mqtt::proxy::censor))
+            .field("rooms", &self.rooms)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What to answer.
@@ -61,6 +71,13 @@ impl SessionKey {
             .map(|()| key);
     }
 
+    /// Writes the file again when it could not be written before.
+    fn ensure(&mut self) {
+        if self.key.is_none() {
+            self.rotate();
+        }
+    }
+
     fn matches(&self, guid: &str) -> bool {
         self.key.is_some() && nd_text::uuid::parse(guid).map(Uuid::from_bytes) == self.key
     }
@@ -88,6 +105,8 @@ impl Cloud {
             message: String::new(),
         };
         let Some(key) = request.key.filter(|_| self.can_be_claimed()) else {
+            // the answer names the key file: it has to be there
+            lock(&self.0.session_key).ensure();
             return info;
         };
         let refuse = |message: &'static str| match version {

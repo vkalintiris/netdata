@@ -22,7 +22,7 @@ mod report;
 mod status;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,7 +39,7 @@ pub use agent::{
 pub use claim::{ClaimError, ClaimRequest};
 pub use claim_api::{ClaimApiReply, ClaimApiRequest};
 pub use conf::DEFAULT_URL;
-pub use messages::{Inbound, Outbound, SendError};
+pub use messages::{Commands, Inbound, Outbound, SendError};
 pub use nd_cloud_proto as proto;
 pub use nd_mqtt::{Stats, tls::Roots};
 pub use status::{AclkStatus, CloudStatus};
@@ -105,8 +105,9 @@ pub struct Config {
     pub query_workers: usize,
     /// Queries waiting for a worker; the next one is refused.
     pub query_queue: usize,
-    /// Commands waiting for the higher layers; the next one is dropped.
-    pub inbound_queue: usize,
+    /// Bytes of commands that may wait for the higher layers; what comes over it is dropped. A
+    /// parent with thousands of nodes gets as many commands at once.
+    pub inbound_limit: usize,
     /// `[cloud] conversation log`: messages are logged to the target `aclk::conversation`.
     pub conversation_log: bool,
     /// Trusted certificates of the connection (not of claiming, which uses `cloud.d/trusted.pem`).
@@ -136,7 +137,7 @@ impl Config {
             scope: Scope::Full,
             query_workers: cpus.clamp(6, 256),
             query_queue: 1024,
-            inbound_queue: 1024,
+            inbound_limit: 64 * 1024 * 1024,
             conversation_log: false,
             tls_roots: Roots::System,
             env: Arc::new(|name| std::env::var(name).ok()),
@@ -175,6 +176,8 @@ struct State {
     online: bool,
     banned: bool,
     block_until: Option<Instant>,
+    /// What the current or last session was made with.
+    target: Option<link::Target>,
     /// The Cloud URL of the last attempt.
     base_url: Option<String>,
     topics: Topics,
@@ -195,7 +198,9 @@ struct Shared {
     agent: Arc<dyn Agent>,
     client: nd_mqtt::Client,
     queries: Arc<query::Queries>,
-    inbound: mpsc::Sender<Inbound>,
+    inbound: mpsc::UnboundedSender<(Inbound, usize)>,
+    /// Bytes waiting in `inbound`.
+    inbound_waiting: Arc<AtomicUsize>,
     dropped: AtomicU64,
     /// Cloud asked for contexts at least once.
     context_based: AtomicBool,
@@ -256,13 +261,21 @@ impl Shared {
         }
     }
 
-    fn deliver(&self, message: Inbound) {
-        if let Err(e) = self.inbound.try_send(message) {
-            let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-            tracing::error!(
-                "ACLK: the Agent is not keeping up with Cloud, dropped a command ({dropped} so far): {e}"
-            );
+    /// `length` is that of the message on the wire.
+    fn deliver(&self, message: Inbound, length: usize) {
+        let size = length + size_of::<Inbound>();
+        // only the connection task adds
+        let waiting = self.inbound_waiting.load(Ordering::Relaxed);
+        if waiting.saturating_add(size) <= self.config.inbound_limit {
+            self.inbound_waiting.fetch_add(size, Ordering::Relaxed);
+            if self.inbound.send((message, size)).is_ok() {
+                return;
+            }
         }
+        let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::error!(
+            "ACLK: the Agent is not keeping up with Cloud, dropped a command ({dropped} so far)"
+        );
     }
 
     fn log_message(&self, direction: &str, topic: &str, name: &str, payload: &[u8]) {
@@ -306,8 +319,13 @@ impl Cloud {
         config: Config,
         agent: Arc<dyn Agent>,
         executor: Arc<dyn QueryExecutor>,
-    ) -> (Self, mpsc::Receiver<Inbound>) {
-        let (inbound, commands) = mpsc::channel(config.inbound_queue.max(1));
+    ) -> (Self, Commands) {
+        let (inbound, queue) = mpsc::unbounded_channel();
+        let inbound_waiting = Arc::new(AtomicUsize::new(0));
+        let commands = Commands {
+            queue,
+            waiting: inbound_waiting.clone(),
+        };
         let queries = query::Queries::new(
             executor,
             config.query_workers,
@@ -323,6 +341,7 @@ impl Cloud {
             online: false,
             banned: false,
             block_until: None,
+            target: None,
             base_url: None,
             topics: Topics::new(),
             session_id: 0,
@@ -342,6 +361,7 @@ impl Cloud {
             client: nd_mqtt::Client::new(nd_mqtt::ClientConfig::default()),
             queries,
             inbound,
+            inbound_waiting,
             dropped: AtomicU64::new(0),
             context_based: AtomicBool::new(false),
             conf,
@@ -367,6 +387,8 @@ impl Cloud {
     /// Ends [`run`](Self::run) with an orderly disconnect (up to 6 s).
     pub fn stop(&self) {
         self.0.control.send_modify(|c| c.stop = true);
+        // queries of a lost session may still run
+        self.0.queries.cancel_all();
     }
 
     pub fn link(&self) -> watch::Receiver<Link> {
@@ -513,11 +535,13 @@ impl Cloud {
             machine_guid: c.machine_guid.clone(),
             hostname: c.hostname.clone(),
             retry_delay: c.timing.claim_retry,
+            env: c.env.clone(),
         }
     }
 
-    /// Reads the claim from `cloud.d`, or claims from `claim.conf`, the environment or
-    /// `cloud.d/token`; lifts a ban and reconnects. True when claimed.
+    /// Reads `cloud.conf` and the claim from `cloud.d`, or claims from `claim.conf`, the environment or
+    /// `cloud.d/token`; lifts a ban. The connection is made again only if the claim, the URL or
+    /// `insecure` changed; a wait for the next attempt ends. True when claimed.
     pub async fn load_claiming_state(&self) -> bool {
         let _claiming = self.0.claiming.lock().await;
         let shared = &self.0;
@@ -525,18 +549,28 @@ impl Cloud {
         lock(&shared.state).banned = false;
 
         let mut conf = shared.load_conf();
+        if conf.unreadable.is_some() {
+            // the old values stay; at start there are none, and the URL is not known
+            conf = lock(&shared.conf).clone();
+        }
         let mut claim_id = conf::claimed_id(&conf, &dir);
+        let mut failure = lock(&shared.state)
+            .claim_failure
+            .take()
+            .filter(|f| !f.starts_with(conf::UNREADABLE));
         if claim_id.is_none() {
-            let mut failure = lock(&shared.state).claim_failure.take();
-            let claimed = self
+            if let Some(reason) = &conf.unreadable {
+                // claiming could send a token to the wrong Cloud
+                failure = Some(reason.clone());
+            } else if self
                 .claimer()
-                .claim_automatically(&mut conf, &*shared.config.env, &mut failure)
-                .await;
-            lock(&shared.state).claim_failure = failure;
-            if claimed {
+                .claim_automatically(&mut conf, &mut failure)
+                .await
+            {
                 claim_id = conf::claimed_id(&conf, &dir);
             }
         }
+        lock(&shared.state).claim_failure = failure;
         *lock(&shared.conf) = conf;
         lock(&shared.state).claim_id = claim_id;
         shared.agent.claim_id_changed(claim_id);
@@ -555,19 +589,22 @@ impl Cloud {
         claim_id.is_some()
     }
 
-    /// `netdatacli reload-claiming-state`: loads the claim, waits a while to be online, and
-    /// returns what to tell the user.
+    /// `netdatacli reload-claiming-state`: loads the claim, waits a while to be online under it,
+    /// and returns what to tell the user.
     pub async fn reload_claiming_state(&self) -> String {
         tracing::info!("CLAIM: Reloading Agent Claiming configuration.");
-        let connections = lock(&self.0.state).connections;
         let claimed = self.load_claiming_state().await;
         self.0.agent.claiming_reloaded();
         if claimed {
-            // only a connection made after the reload counts
+            // a session made with what was there before does not count
+            let wanted = link::Target::current(&self.0, self.claim_id());
             let online = async {
                 loop {
-                    let fresh = lock(&self.0.state).connections > connections;
-                    if fresh && self.online() && self.0.agent.local_node_id().is_some() {
+                    let current = {
+                        let state = lock(&self.0.state);
+                        state.online && state.target == wanted
+                    };
+                    if current && self.0.agent.local_node_id().is_some() {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;

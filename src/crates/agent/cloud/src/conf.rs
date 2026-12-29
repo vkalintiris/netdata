@@ -13,20 +13,29 @@ pub const DEFAULT_URL: &str = "https://app.netdata.cloud";
 const GLOBAL: &str = "global";
 
 /// `cloud.conf`. Missing options have their defaults.
-#[derive(Debug, Clone, Default)]
+// no `Debug`: it holds the claiming token
+#[derive(Clone, Default)]
 pub(crate) struct CloudConf {
     ini: Ini,
+    /// Why the file could not be read. The values are then not the user's: nothing may be sent
+    /// to the URL among them.
+    pub(crate) unreadable: Option<String>,
 }
+
+/// How the reason of an unreadable file starts.
+pub(crate) const UNREADABLE: &str = "cannot read cloud.conf";
 
 impl CloudConf {
     /// `machine_guid` and `hostname` are filled in when the file has none.
     pub(crate) fn load(dir: &Path, machine_guid: &str, hostname: &str) -> Self {
         let path = dir.join("cloud.conf");
+        let mut unreadable = None;
         let mut ini = match Ini::load(&path) {
             Ok(Some(ini)) => ini,
             Ok(None) => Ini::default(),
             Err(e) => {
                 tracing::error!("CLAIM: cannot load cloud config '{}': {e}", path.display());
+                unreadable = Some(format!("{UNREADABLE}: {e}"));
                 Ini::default()
             }
         };
@@ -36,7 +45,7 @@ impl CloudConf {
         {
             ini.set(GLOBAL, "url", &url);
         }
-        let mut conf = Self { ini };
+        let mut conf = Self { ini, unreadable };
         for (name, value) in [("machine_guid", machine_guid), ("hostname", hostname)] {
             if conf.get(name).unwrap_or_default().is_empty() {
                 conf.set(name, value);

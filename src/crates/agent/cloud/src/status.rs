@@ -30,6 +30,7 @@ macro_rules! statuses {
 statuses! {
     CONNECTED = "connected",
     OFFLINE = "offline",
+    UNREADABLE_CONF = "configuration error, cannot read cloud.conf",
     INVALID_CLOUD_URL = "configuration error, invalid cloud url",
     OLD_PROTOCOL = "can't connect, old protocol not supported",
     NO_PROTOCOL_CAPABILITY = "can't connect, protocol capability not supported",

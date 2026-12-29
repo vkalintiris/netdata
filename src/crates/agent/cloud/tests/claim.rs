@@ -427,3 +427,162 @@ async fn the_claim_api() {
     assert_eq!(json["success"], true);
     assert_eq!(json.get("key_filename"), None);
 }
+
+#[tokio::test]
+async fn a_proxy_that_is_not_understood_fails_the_claim() {
+    let mut fake = FakeCloud::start().await;
+    let plain = daemon(&fake, |_| {});
+    let mut request = Daemon::request(&fake);
+    for scheme in ["htp", "sock5", "bogus"] {
+        request.proxy = format!("{scheme}://bob:secret@127.0.0.1:1");
+        let error = plain.cloud.claim(&request).await.unwrap_err().reason;
+        let wanted = format!("unsupported proxy scheme '{scheme}'");
+        assert!(error.contains(&wanted), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    // the environment's is read the same way
+    let from_env = daemon(&fake, |c| {
+        c.env = Arc::new(|name| (name == "https_proxy").then(|| "htp://127.0.0.1:1".into()));
+    });
+    request.proxy = "env".into();
+    let error = from_env.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(error.contains("unsupported proxy scheme 'htp'"), "{error}");
+    assert_eq!(claims(&mut fake), 0);
+}
+
+#[tokio::test]
+async fn socks_is_socks4_as_for_libcurl() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let version = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        tokio::io::AsyncReadExt::read_u8(&mut socket).await.unwrap()
+    });
+    let mut fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let mut request = Daemon::request(&fake);
+    request.proxy = format!("socks://127.0.0.1:{port}");
+    daemon.cloud.claim(&request).await.unwrap_err();
+    assert_eq!(claims(&mut fake), 0);
+    assert_eq!(version.await.unwrap(), 4);
+}
+
+#[tokio::test]
+async fn a_failed_request_says_why() {
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let mut request = Daemon::request(&fake);
+    request.url = "https://127.0.0.1:1".into();
+    let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(error.contains("Connection refused"), "{error}");
+
+    request.url = "https://nowhere.invalid".into();
+    let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(error.contains("dns error"), "{error}");
+
+    request.url = fake.url();
+    request.proxy = "http://bob:secret@127.0.0.1:1".into();
+    let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
+    assert!(error.contains("Connection refused"), "{error}");
+    assert!(!error.contains("secret"), "{error}");
+
+    std::fs::remove_file(daemon.dir.path().join("lib/cloud.d/trusted.pem")).unwrap();
+    let error = daemon
+        .cloud
+        .claim(&Daemon::request(&fake))
+        .await
+        .unwrap_err()
+        .reason;
+    assert!(error.contains("certificate"), "{error}");
+}
+
+#[tokio::test]
+async fn an_unreadable_trusted_file_is_passed_over() {
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let trusted = daemon.dir.path().join("lib/cloud.d/trusted.pem");
+    std::fs::remove_file(&trusted).unwrap();
+    // unreadable for root too
+    std::fs::create_dir(&trusted).unwrap();
+
+    // to the next file, then to the system's authorities, which do not know the fake
+    let mut request = Daemon::request(&fake);
+    request.insecure = true;
+    daemon.cloud.claim(&request).await.unwrap();
+    put(&daemon, "lib/cloud.d/cloud_fullchain.pem", &fake.ca_pem);
+    daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_cloud_conf_at_start_connects_nowhere() {
+    let mut fake = FakeCloud::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path(), &fake);
+    let cloud_dir = dir.path().join("lib/cloud.d");
+    // unreadable for root too
+    std::fs::create_dir(cloud_dir.join("cloud.conf")).unwrap();
+    let claim = format!(
+        "[global]\n url = {}\n token = t\n proxy = none\n",
+        fake.url()
+    );
+    std::fs::write(dir.path().join("etc/claim.conf"), claim).unwrap();
+    let mut config = config(dir.path(), &fake);
+    // should the public Cloud be tried, it must not be reached
+    config.proxy = Some("http://127.0.0.1:1".into());
+    let mut daemon = start(config, dir);
+
+    // not claimed: nothing claims, the URL to claim at is not known
+    assert!(!daemon.cloud.load_claiming_state().await);
+    assert_eq!(claims(&mut fake), 0);
+    let failure = daemon.cloud.claim_failure();
+    assert!(failure.starts_with("cannot read cloud.conf: "), "{failure}");
+
+    std::fs::write(cloud_dir.join("claimed_id"), Uuid::new_v4().to_string()).unwrap();
+    assert!(daemon.cloud.load_claiming_state().await);
+    daemon.run();
+    daemon
+        .reason("configuration error, cannot read cloud.conf")
+        .await;
+    assert_eq!(daemon.cloud.status(), CloudStatus::Offline);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_key_file_that_could_not_be_written_is_written_when_asked_for() {
+    let fake = FakeCloud::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path(), &fake);
+    let file = dir.path().join("lib/netdata_random_session_id");
+    std::fs::create_dir(&file).unwrap();
+    let daemon = start(config(dir.path(), &fake), dir);
+    std::fs::remove_dir(&file).unwrap();
+
+    daemon.cloud.claim_api(3, ClaimApiRequest::default()).await;
+    let key = std::fs::read_to_string(&file).unwrap();
+    let request = ClaimApiRequest {
+        key: Some(key.trim()),
+        ..ClaimApiRequest::default()
+    };
+    // the key is taken: only the parameters are missing
+    let reply = daemon.cloud.claim_api(3, request).await;
+    assert_eq!(answer(reply).2, "invalid parameters");
+}
+
+#[test]
+fn debug_output_has_no_secrets() {
+    let claim = ClaimRequest {
+        url: "https://bob:secret1@host".into(),
+        token: "secret2".into(),
+        proxy: "http://bob:secret3@proxy".into(),
+        ..ClaimRequest::default()
+    };
+    let api = ClaimApiRequest {
+        key: Some("secret4"),
+        token: Some("secret5"),
+        url: Some("https://bob:secret6@host"),
+        rooms: None,
+    };
+    let text = format!("{claim:?} {api:?}");
+    assert!(!text.contains("secret"), "{text}");
+}

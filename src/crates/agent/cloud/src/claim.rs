@@ -2,7 +2,6 @@
 //! The claim request (`claim-with-api.c`) and the places claiming settings come from
 //! (`claim.c`, `claim_agent_automatically()`).
 
-use std::error::Error as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use uuid::Uuid;
 
 use crate::conf::{self, CloudConf};
 use crate::ini::Ini;
-use crate::keys;
+use crate::{Environment, keys};
 
 const RESPONSE_LIMIT: usize = 10 * 1024 * 1024;
 const ATTEMPTS: u32 = 5;
@@ -30,10 +29,11 @@ pub struct ClaimRequest {
     pub insecure: bool,
 }
 
+// without the token and the proxy, and with no password in the URL
 impl std::fmt::Debug for ClaimRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClaimRequest")
-            .field("url", &self.url)
+            .field("url", &nd_mqtt::proxy::censor(&self.url))
             .field("rooms", &self.rooms)
             .field("insecure", &self.insecure)
             .finish_non_exhaustive()
@@ -62,6 +62,7 @@ pub(crate) struct Claimer {
     pub hostname: String,
     /// The pause after a failed attempt, which grows by a third of it each time.
     pub retry_delay: Duration,
+    pub env: Environment,
 }
 
 impl Claimer {
@@ -109,10 +110,18 @@ impl Claimer {
                 false,
             )
         })?;
+        // as C: the first that can be read, else the authorities of the system
         let trusted = ["trusted.pem", "cloud_fullchain.pem"]
             .into_iter()
             .map(|name| self.cloud_dir.join(name))
-            .find(|path| path.exists());
+            .find_map(|path| match std::fs::read(&path) {
+                Ok(pem) => Some((path, pem)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    tracing::warn!("CLAIM: cannot read '{}': {e}", path.display());
+                    None
+                }
+            });
 
         let rooms: Vec<&str> = request
             .rooms
@@ -131,7 +140,7 @@ impl Claimer {
         let describe = |what: String| {
             let trusted = trusted
                 .as_ref()
-                .map_or("none".into(), |p| p.display().to_string());
+                .map_or("none".into(), |(path, _)| path.display().to_string());
             format!(
                 "{what}\nproxy: '{}',\ninsecure: {},\npublic key file: '{}',\ntrusted key file: '{trusted}'",
                 nd_mqtt::proxy::censor(&request.proxy),
@@ -147,17 +156,23 @@ impl Claimer {
             .timeout(TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none());
-        match request.proxy.as_str() {
-            "env" => {}
-            "" | "none" => client = client.no_proxy(),
-            url => {
-                client = client.proxy(reqwest::Proxy::all(url).map_err(|e| configure(&e))?);
+        let proxy = match request.proxy.as_str() {
+            "" | "none" => None,
+            "env" => environment_proxy(&request.url, &*self.env),
+            url => Some((url.to_string(), None)),
+        };
+        match &proxy {
+            None => client = client.no_proxy(),
+            Some((url, bypass)) => {
+                let url = proxy_url(url).map_err(|e| configure(&e))?;
+                let proxy = reqwest::Proxy::all(url).map_err(|e| configure(&e))?;
+                let bypass = bypass.as_deref().and_then(reqwest::NoProxy::from_string);
+                client = client.proxy(proxy.no_proxy(bypass));
             }
         }
-        if let Some(path) = &trusted {
-            let pem = std::fs::read(path).map_err(|e| configure(&e))?;
+        if let Some((_, pem)) = &trusted {
             let certificates =
-                reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| configure(&e))?;
+                reqwest::Certificate::from_pem_bundle(pem).map_err(|e| configure(&e))?;
             client = client.tls_certs_only(certificates);
         }
         if request.insecure {
@@ -177,10 +192,18 @@ impl Claimer {
             request.url
         );
 
+        let secrets = [
+            request.token.as_str(),
+            password_of(&request.url),
+            proxy.as_ref().map_or("", |(url, _)| password_of(url)),
+        ];
         let failed = |e: reqwest::Error| {
-            let cause = e.source().map(|s| format!(": {s}")).unwrap_or_default();
-            let what = format!("Request failed with error: {}{cause}", e.without_url());
-            fail(describe(what), true)
+            let e = e.without_url();
+            let mut what = format!("{e}{}", causes(&e));
+            for secret in secrets.iter().filter(|s| !s.is_empty()) {
+                what = what.replace(secret, "XXX");
+            }
+            fail(describe(format!("Request failed with error: {what}")), true)
         };
         let mut response = client
             .put(url)
@@ -210,6 +233,7 @@ impl Claimer {
         // older Agents read the claim id from its own file
         let claim_text = claim_id.to_string();
         let mut new = conf.clone();
+        new.unreadable = None;
         for (name, value) in [
             ("url", request.url.as_str()),
             ("proxy", request.proxy.as_str()),
@@ -238,10 +262,9 @@ impl Claimer {
     pub(crate) async fn claim_automatically(
         &self,
         conf: &mut CloudConf,
-        env: &(dyn Fn(&str) -> Option<String> + Send + Sync),
         failure: &mut Option<String>,
     ) -> bool {
-        for request in [self.read_claim_conf(), from_environment(conf, env)]
+        for request in [self.read_claim_conf(), from_environment(conf, &*self.env)]
             .into_iter()
             .flatten()
         {
@@ -303,6 +326,75 @@ impl Claimer {
         };
         (!request.url.is_empty() && !request.token.is_empty()).then_some(request)
     }
+}
+
+/// The proxy the environment names for `url` as libcurl picks it (`HTTP_PROXY` is also taken), and
+/// the hosts that bypass it.
+fn environment_proxy(
+    url: &str,
+    env: &(dyn Fn(&str) -> Option<String> + Send + Sync),
+) -> Option<(String, Option<String>)> {
+    let first = |names: &[&str]| names.iter().find_map(|n| env(n).filter(|v| !v.is_empty()));
+    let https = url
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
+    let own = if https {
+        ["https_proxy", "HTTPS_PROXY"]
+    } else {
+        ["http_proxy", "HTTP_PROXY"]
+    };
+    let proxy = first(&own).or_else(|| first(&["all_proxy", "ALL_PROXY"]))?;
+    Some((proxy, first(&["no_proxy", "NO_PROXY"])))
+}
+
+/// A proxy setting as libcurl reads it, for `reqwest`. Checked here, because `reqwest` ignores a
+/// proxy it does not understand and would send the token directly.
+fn proxy_url(proxy: &str) -> Result<String, String> {
+    let (scheme, rest) = proxy.split_once("://").unwrap_or(("http", proxy));
+    let scheme = match scheme.to_ascii_lowercase().as_str() {
+        "socks" => "socks4".to_string(),
+        known @ ("http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h") => {
+            known.to_string()
+        }
+        unknown if unknown.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+            return Err(format!("unsupported proxy scheme '{unknown}'"));
+        }
+        _ => return Err("unsupported proxy scheme".into()),
+    };
+    let host = authority(rest).rsplit('@').next().unwrap_or_default();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b);
+    if host.is_empty() || !host.bytes().all(plain) {
+        return Err("invalid proxy address".into());
+    }
+    Ok(format!("{scheme}://{rest}"))
+}
+
+fn authority(rest: &str) -> &str {
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
+/// The password in a URL, or nothing.
+fn password_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    authority(rest)
+        .rsplit_once('@')
+        .and_then(|(user, _)| user.split_once(':'))
+        .map_or("", |(_, password)| password)
+}
+
+/// What is behind an error: `reqwest` alone says only that sending failed.
+fn causes(error: &dyn std::error::Error) -> String {
+    let mut out = String::new();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        let text = cause.to_string();
+        if !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        next = cause.source();
+    }
+    out
 }
 
 fn from_environment(

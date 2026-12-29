@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -418,18 +420,32 @@ async fn reload_and_claiming_again() {
     let (mut fake, mut daemon, first) = connected().await;
     *daemon.agent.node_id.lock().unwrap() = Some(Uuid::new_v4());
 
+    // a reload that changes nothing leaves the session alone, and does not wait for another
     fake.drain();
+    let started = Instant::now();
     let message = daemon.cloud.reload_claiming_state().await;
     assert_eq!(
         message,
         "Netdata Agent is claimed to Netdata Cloud and is currently online."
     );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let seen = fake.drain();
+    assert!(seen.is_empty(), "{seen:?}");
+    assert_eq!(daemon.json()["reconnect-count"], 0);
+
+    // another URL for the same claim is a change
+    let conf = daemon.dir.path().join("lib/cloud.d/cloud.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, text.replace("127.0.0.1", "localhost")).unwrap();
+    daemon.cloud.reload_claiming_state().await;
     let bye = decode(
         "UpdateAgentConnection",
         &fake.publication("agent-connection").await,
     );
     assert_ne!(bye["reachable"], true);
     fake.publication("agent-connection").await;
+    assert_eq!(daemon.json()["reconnect-count"], 1);
 
     // to another space: the goodbye names the old claim, the hello the new one
     let second = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
@@ -613,9 +629,11 @@ async fn refusals_dictate_the_wait_and_the_ban() {
     fake.expect("challenge", |s| matches!(s, Seen::Challenge).then_some(()))
         .await;
     let started = Instant::now();
+    let ban = json!({"errorCode": "X", "errorMsgKey": "K", "errorMessage": "M",
+                     "errorNonRetryable": true});
     fake.behave(|b| {
         b.challenge = None;
-        b.env = Some((403, "{\"errorNonRetryable\":true}".into()));
+        b.env = Some((403, ban.to_string()));
     });
     fake.expect("Env", |s| matches!(s, Seen::Env(_)).then_some(()))
         .await;
@@ -696,7 +714,7 @@ async fn claim_and_connection_go_through_the_proxy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_over_the_queue_are_dropped_and_the_session_stays() {
     let mut fake = FakeCloud::start().await;
-    let mut daemon = daemon(&fake, |c| c.inbound_queue = 1);
+    let mut daemon = daemon(&fake, |c| c.inbound_limit = std::mem::size_of::<Inbound>());
     let id = daemon.claim_and_run(&fake).await;
     daemon.online(true).await;
     for _ in 0..50 {
@@ -711,4 +729,150 @@ async fn commands_over_the_queue_are_dropped_and_the_session_stays() {
     assert!(daemon.commands.try_recv().is_err());
     assert!(daemon.cloud.online());
     daemon.stop().await;
+}
+
+async fn env_request(fake: &mut FakeCloud) {
+    fake.expect("Env", |s| matches!(s, Seen::Env(_)).then_some(()))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_claim_during_an_attempt_starts_again_at_once() {
+    let mut fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |c| c.timing.https = Duration::from_secs(600));
+    fake.behave(|b| b.slow_env = true);
+    daemon.claim_and_run(&fake).await;
+    env_request(&mut fake).await;
+    fake.behave(|b| b.slow_env = false);
+    daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    daemon.cloud.load_claiming_state().await;
+    let started = Instant::now();
+    env_request(&mut fake).await;
+    // the next step of the old back-off is a second or more
+    assert!(
+        started.elapsed() < Duration::from_millis(900),
+        "{:?}",
+        started.elapsed()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_ends_the_wait_for_the_next_attempt() {
+    let mut fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |_| {});
+    fake.behave(|b| b.env = Some((500, String::new())));
+    daemon.claim_and_run(&fake).await;
+    // at once, then after about a second; the next one waits two or more
+    env_request(&mut fake).await;
+    env_request(&mut fake).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    daemon.cloud.load_claiming_state().await;
+    env_request(&mut fake).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(900),
+        "{:?}",
+        started.elapsed()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_that_changes_nothing_leaves_an_attempt_alone() {
+    let mut fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |c| c.timing.https = Duration::from_secs(600));
+    fake.behave(|b| b.slow_env = true);
+    daemon.claim_and_run(&fake).await;
+    env_request(&mut fake).await;
+    daemon.cloud.load_claiming_state().await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let seen = fake.drain();
+    assert!(seen.is_empty(), "{seen:?}");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_cloud_conf_on_reload_keeps_the_old_values() {
+    let (mut fake, daemon, id) = connected().await;
+    let conf = daemon.dir.path().join("lib/cloud.d/cloud.conf");
+    std::fs::remove_file(&conf).unwrap();
+    // unreadable for root too
+    std::fs::create_dir(&conf).unwrap();
+    fake.drain();
+    assert!(daemon.cloud.load_claiming_state().await);
+    assert_eq!(daemon.cloud.url(), fake.url());
+    assert_eq!(daemon.cloud.claim_id(), Some(id));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let seen = fake.drain();
+    assert!(seen.is_empty(), "{seen:?}");
+    assert!(daemon.cloud.online());
+}
+
+/// Runs until cancelled, and says so.
+#[derive(Default)]
+struct Endless {
+    started: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl QueryExecutor for Endless {
+    fn execute(&self, _request: &[u8], control: &QueryControl) -> HttpReply {
+        self.started.store(true, Ordering::Relaxed);
+        let patience = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < patience && !control.cancelled() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.cancelled.store(control.cancelled(), Ordering::Relaxed);
+        HttpReply::default()
+    }
+}
+
+async fn set(flag: &AtomicBool) -> bool {
+    let wait = async {
+        while !flag.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_while_offline_cancels_the_running_queries() {
+    let fake = FakeCloud::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path(), &fake);
+    let agent = Arc::new(FakeAgent::default());
+    let executor = Arc::new(Endless::default());
+    let (cloud, commands) = Cloud::new(config(dir.path(), &fake), agent.clone(), executor.clone());
+    let mut daemon = Daemon {
+        cloud,
+        commands,
+        agent,
+        dir,
+        task: None,
+    };
+    let id = daemon.claim_and_run(&fake).await;
+    daemon.online(true).await;
+    query(&fake, id, "endless", "/", 0);
+    assert!(set(&executor.started).await);
+    fake.behave(|b| b.env = Some((500, String::new())));
+    fake.order(Order::Close);
+    daemon.online(false).await;
+    daemon.stop().await;
+    assert!(set(&executor.cancelled).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_commands_is_kept_whole() {
+    let (mut fake, mut daemon, id) = connected().await;
+    for _ in 0..5000 {
+        command(&fake, id, "SendNodeInstances", vec![]);
+    }
+    query(&fake, id, "after", "/ok", 0);
+    reply(&mut fake, "after").await;
+    let kept = std::iter::from_fn(|| daemon.commands.try_recv().ok()).count();
+    assert_eq!(kept, 5000);
 }

@@ -17,6 +17,7 @@ use nd_mqtt::{Backoff, ConnectError, ConnectParams, Connection, Event, Will, tls
 use tokio::sync::watch;
 use tokio::time::Instant;
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use crate::auth::{self, BackoffParams, Refusal, Topics};
 use crate::keys::PrivateKey;
@@ -40,6 +41,30 @@ struct Attempts {
     after_ping_timeout: bool,
 }
 
+/// What a connection is made with. A reload that leaves it alone does not disturb the connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    claim_id: Uuid,
+    url: String,
+    insecure: bool,
+}
+
+impl Target {
+    pub(crate) fn current(shared: &Shared, claim_id: Option<Uuid>) -> Option<Self> {
+        let conf = lock(&shared.conf);
+        Some(Self {
+            claim_id: claim_id?,
+            url: conf.url().to_string(),
+            insecure: conf.insecure(),
+        })
+    }
+
+    /// The connection made with this has to end.
+    fn is_over(&self, shared: &Shared, control: &Control) -> bool {
+        control.stop || Self::current(shared, control.claim_id).as_ref() != Some(self)
+    }
+}
+
 /// Why a session is being ended on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Goodbye {
@@ -52,18 +77,31 @@ enum Goodbye {
 pub(crate) async fn run(shared: &Arc<Shared>) {
     let mut control = shared.control.subscribe();
     let mut attempts = Attempts::default();
+    // those the last attempt or session knew of
+    let mut reloads = control.borrow().reloads;
+    let mut key_error = None;
     loop {
         let Control { stop, claim_id, .. } = *control.borrow_and_update();
         if stop {
+            shared.queries.cancel_all();
             return;
         }
-        let Some((claim_id, key)) = ready(shared, claim_id) else {
+        if lock(&shared.conf).unreadable.is_some() {
+            if lock(&shared.state).status != AclkStatus::UNREADABLE_CONF {
+                shared.set_status(AclkStatus::UNREADABLE_CONF);
+            }
+            wait(&mut control, shared.config.timing.claim_poll).await;
+            continue;
+        }
+        let Some((claim_id, key)) = ready(shared, claim_id, &mut key_error) else {
             wait(&mut control, shared.config.timing.claim_poll).await;
             continue;
         };
+        let Some(target) = Target::current(shared, Some(claim_id)) else {
+            continue;
+        };
 
-        let url = lock(&shared.conf).url().to_string();
-        let delay = reconnect_delay(shared, &mut attempts);
+        let (delay, told_by_cloud) = reconnect_delay(shared, &mut attempts);
         {
             let mut state = lock(&shared.state);
             state.next_attempt = epoch_seconds() + delay.as_secs() as i64;
@@ -73,38 +111,46 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
             "Wait before attempting to reconnect in {:.3} seconds",
             delay.as_secs_f64()
         );
-        // a claim under another identity does not wait for the old one's turn
-        let reclaimed = control.wait_for(|c| c.stop || c.claim_id != Some(claim_id));
-        if tokio::time::timeout(delay, reclaimed).await.is_ok() {
+        // a new claim or URL does not wait for the old one's turn; nor does a reload, unless Cloud
+        // asked for the delay
+        let woken = control
+            .wait_for(|c| target.is_over(shared, c) || !told_by_cloud && c.reloads != reloads);
+        if tokio::time::timeout(delay, woken).await.is_ok() {
             attempts.backoff.reset();
+            reloads = control.borrow().reloads;
             continue;
         }
-        let reloads = control.borrow_and_update().reloads;
+        reloads = control.borrow_and_update().reloads;
 
-        let Ok(base) = Url::parse(&url) else {
+        let Ok(base) = Url::parse(&target.url) else {
             shared.set_status(AclkStatus::INVALID_CLOUD_URL);
-            tracing::error!("ACLK: base URL '{url}' cannot be parsed.");
+            tracing::error!("ACLK: base URL '{}' cannot be parsed.", target.url);
             wait(&mut control, shared.config.timing.bad_url).await;
             continue;
         };
 
         let connected = tokio::select! {
-            connected = connect(shared, &mut attempts, &url, &base, claim_id, &key) => connected,
-            _ = control.wait_for(|c| c.stop || c.reloads != reloads) => continue,
+            connected = connect(shared, &mut attempts, &target, &base, &key) => connected,
+            _ = control.wait_for(|c| target.is_over(shared, c)) => {
+                attempts.backoff.reset();
+                continue;
+            }
         };
         match connected {
             Ok((connection, topics, session_id)) => {
+                // one bad IPv6 attempt does not rule it out for ever
+                attempts.ipv4_only = false;
                 serve(
                     shared,
                     connection,
                     topics,
                     session_id,
-                    claim_id,
+                    target,
                     &mut attempts,
-                    reloads,
                     &mut control,
                 )
                 .await;
+                reloads = control.borrow().reloads;
             }
             Err(status) => shared.set_status(status),
         }
@@ -115,35 +161,50 @@ async fn wait(control: &mut watch::Receiver<Control>, limit: Duration) {
     let _ = tokio::time::timeout(limit, control.changed()).await;
 }
 
-/// Claimed, and the key of the claim can be read.
-fn ready(shared: &Shared, claim_id: Option<Uuid>) -> Option<(Uuid, PrivateKey)> {
+/// Claimed, and the key of the claim can be read. `logged` is the last failure told, which is not
+/// told again.
+fn ready(
+    shared: &Shared,
+    claim_id: Option<Uuid>,
+    logged: &mut Option<String>,
+) -> Option<(Uuid, PrivateKey)> {
     let claim_id = claim_id?;
     match PrivateKey::load(&shared.config.cloud_dir()) {
-        Ok(key) => Some((claim_id, key)),
+        Ok(key) => {
+            *logged = None;
+            Some((claim_id, key))
+        }
         Err(e) => {
-            tracing::error!(
-                "ACLK: Claimed agent cannot establish ACLK - unable to load private key: {e}"
-            );
+            let e = e.to_string();
+            if logged.as_ref() != Some(&e) {
+                tracing::error!(
+                    "ACLK: Claimed agent cannot establish ACLK - unable to load private key: {e}"
+                );
+                *logged = Some(e);
+            }
             None
         }
     }
 }
 
-fn reconnect_delay(shared: &Shared, attempts: &mut Attempts) -> Duration {
+/// The delay, and whether Cloud asked for it.
+fn reconnect_delay(shared: &Shared, attempts: &mut Attempts) -> (Duration, bool) {
     let mut state = lock(&shared.state);
     if state.banned {
         attempts.backoff.reset();
-        return shared.config.timing.banned_retry;
+        // a reload lifts the ban, so it may end this wait
+        return (shared.config.timing.banned_retry, false);
     }
     if let Some(until) = state.block_until.take() {
         let left = until.saturating_duration_since(Instant::now());
         if !left.is_zero() {
             attempts.backoff.reset();
-            return left;
+            return (left, true);
         }
     }
     let p = attempts.params.unwrap_or_default();
-    attempts.backoff.next_delay(p.base, p.min_s, p.max_s)
+    let delay = attempts.backoff.next_delay(p.base, p.min_s, p.max_s);
+    (delay, false)
 }
 
 fn apply(shared: &Shared, refusal: Refusal) {
@@ -157,17 +218,16 @@ fn apply(shared: &Shared, refusal: Refusal) {
 async fn connect(
     shared: &Arc<Shared>,
     attempts: &mut Attempts,
-    base_url: &str,
+    target: &Target,
     base: &Url,
-    claim_id: Uuid,
     key: &PrivateKey,
 ) -> Result<(Connection, Topics, u64), AclkStatus> {
+    let claim_id = target.claim_id;
     tracing::debug!("ACLK: attempting to connect now");
     attempts.params = None;
-    lock(&shared.state).base_url = Some(base_url.to_string());
+    lock(&shared.state).base_url = Some(target.url.clone());
 
-    let insecure = lock(&shared.conf).insecure();
-    let verification = match insecure {
+    let verification = match target.insecure {
         true => tls::Verification::AllowSelfSigned,
         false => tls::Verification::Full,
     };
@@ -247,7 +307,7 @@ async fn connect(
         })
         .to_string();
         let path = format!("{node}/password");
-        let reply = fetch(Method::Post, &auth_url, &path, body.as_bytes()).await?;
+        let mut reply = fetch(Method::Post, &auth_url, &path, body.as_bytes()).await?;
         if reply.status != 201 {
             tracing::error!("ACLK: OTP Password HTTP code not 201 (got {})", reply.status);
             apply(shared, auth::parse_refusal(&reply.body));
@@ -256,7 +316,9 @@ async fn connect(
         if reply.body.is_empty() {
             return Err(AclkStatus::PASSWORD_EMPTY);
         }
-        auth::parse_password(&reply.body, claim_id).map_err(|e| {
+        let password = auth::parse_password(&reply.body, claim_id);
+        reply.body.zeroize();
+        password.map_err(|e| {
             tracing::error!("ACLK: Error parsing response of password endpoint: {e}");
             AclkStatus::PASSWORD_INVALID
         })
@@ -325,24 +387,24 @@ async fn connect(
     Ok((connection, password.topics, session_id))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn serve(
     shared: &Arc<Shared>,
     mut connection: Connection,
     topics: Topics,
     session_id: u64,
-    claim_id: Uuid,
+    target: Target,
     attempts: &mut Attempts,
-    reloads: u64,
     control: &mut watch::Receiver<Control>,
 ) {
+    let claim_id = target.claim_id;
+    lock(&shared.state).target = Some(target.clone());
     on_connect(shared, topics, claim_id, attempts.after_ping_timeout);
     attempts.after_ping_timeout = false;
 
     let goodbye = loop {
         let event = tokio::select! {
             event = connection.next_event() => event,
-            changed = control.wait_for(|c| c.stop || c.reloads != reloads) => {
+            changed = control.wait_for(|c| target.is_over(shared, c)) => {
                 break match changed.map(|c| c.stop) {
                     Ok(false) => Goodbye::Reload,
                     _ => Goodbye::Stop,
@@ -399,6 +461,9 @@ async fn serve(
         shared.set_status(status);
     }
     attempts.after_ping_timeout = goodbye == Goodbye::PingTimeout;
+    if goodbye == Goodbye::Reload {
+        attempts.backoff.reset();
+    }
     if goodbye == Goodbye::Stop {
         shared.queries.cancel_all();
     }
@@ -621,6 +686,6 @@ fn on_message(shared: &Arc<Shared>, topic: &str, payload: &[u8]) -> Option<Goodb
         | RxMessage::ChartsAndDimensionsAck
         | RxMessage::UpdateChartConfigs => return None,
     };
-    shared.deliver(inbound);
+    shared.deliver(inbound, payload.len());
     None
 }

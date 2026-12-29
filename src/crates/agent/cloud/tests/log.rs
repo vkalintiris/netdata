@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What is logged, and how often. On its own: the subscriber is of this thread.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::*;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    fn count(&self, part: &str) -> usize {
+        let lines = self.0.lock().unwrap();
+        lines.iter().filter(|l| l.contains(part)).count()
+    }
+}
+
+struct Message(String);
+
+impl Visit for Message {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl Subscriber for Log {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &Event<'_>) {
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        self.0.lock().unwrap().push(message.0);
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+#[tokio::test]
+async fn a_private_key_that_cannot_be_loaded_is_logged_once_for_each_change() {
+    let log = Log::default();
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |_| {});
+    daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    let key = daemon.dir.path().join("lib/cloud.d/private.pem");
+    std::fs::remove_file(&key).unwrap();
+    assert!(daemon.cloud.load_claiming_state().await);
+    daemon.run();
+
+    // dozens of looks for the key
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log.count("unable to load private key"), 1);
+    std::fs::write(&key, "not a key").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log.count("unable to load private key"), 2);
+    daemon.stop().await;
+}

@@ -745,7 +745,7 @@ impl QueryExecutor for Executor {
 
 pub struct Daemon {
     pub cloud: Cloud,
-    pub commands: mpsc::Receiver<Inbound>,
+    pub commands: Commands,
     pub agent: Arc<FakeAgent>,
     pub dir: tempfile::TempDir,
     pub task: Option<tokio::task::JoinHandle<()>>,

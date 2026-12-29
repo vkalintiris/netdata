@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use nd_cloud_proto::Topic;
 use serde_json::Value;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Length of an RSA 2048 challenge.
 const CHALLENGE: usize = 256;
@@ -112,24 +113,42 @@ pub(crate) struct Refusal {
     pub retry_delay_s: Option<u64>,
 }
 
+/// As `aclk_parse_otp_error()`: a body without the code, key and message is not an error reply of
+/// Cloud, and dictates nothing. Neither does one with a ban or a delay of the wrong type.
 pub(crate) fn parse_refusal(body: &[u8]) -> Refusal {
     let Ok(json) = serde_json::from_slice::<Value>(body) else {
         tracing::error!("ACLK: the error response of Cloud is not JSON");
         return Refusal::default();
     };
-    let text = |key| json.get(key).and_then(Value::as_str).unwrap_or("-");
+    let text = |key| {
+        let value = json.get(key).and_then(Value::as_str);
+        if value.is_none() {
+            tracing::error!("ACLK: the error response of Cloud has no text \"{key}\"");
+        }
+        value
+    };
+    let (Some(code), Some(key), Some(message)) =
+        (text("errorCode"), text("errorMsgKey"), text("errorMessage"))
+    else {
+        return Refusal::default();
+    };
+    let ban = json.get("errorNonRetryable").map(Value::as_bool);
+    let delay = json.get("errorRetryDelaySeconds").map(Value::as_i64);
+    if ban == Some(None) || delay == Some(None) {
+        tracing::error!("ACLK: the error response of Cloud has a value of the wrong type");
+        return Refusal::default();
+    }
     let refusal = Refusal {
-        ban: json.get("errorNonRetryable").and_then(Value::as_bool) == Some(true),
-        retry_delay_s: json
-            .get("errorRetryDelaySeconds")
-            .and_then(Value::as_u64)
-            .filter(|s| *s > 0),
+        ban: ban.flatten() == Some(true),
+        // C's `int`
+        retry_delay_s: delay
+            .flatten()
+            .filter(|s| *s > 0)
+            .map(|s| s.min(i64::from(i32::MAX)) as u64),
     };
     tracing::error!(
-        "ACLK: Cloud returned EC=\"{}\", Msg-Key:\"{}\", Msg:\"{}\", BlockRetry:{}, Backoff:{}s",
-        text("errorCode"),
-        text("errorMsgKey"),
-        text("errorMessage"),
+        "ACLK: Cloud returned EC=\"{code}\", Msg-Key:\"{key}\", Msg:\"{message}\", BlockRetry:{}, \
+         Backoff:{}s",
         refusal.ban,
         refusal.retry_delay_s.map_or(-1, |s| s as i64),
     );
@@ -149,16 +168,21 @@ pub(crate) type Topics = HashMap<Topic, String>;
 /// session is useless.
 const REQUIRED: [Topic; 3] = [Topic::Command, Topic::CommandV1, Topic::AgentConnection];
 
+/// The login of one session, wiped when dropped.
 pub(crate) struct Password {
-    pub client_id: String,
-    pub username: String,
-    pub password: String,
+    pub client_id: Zeroizing<String>,
+    pub username: Zeroizing<String>,
+    pub password: Zeroizing<String>,
     pub topics: Topics,
 }
 
 pub(crate) fn parse_password(body: &[u8], claim_id: Uuid) -> Result<Password, &'static str> {
-    let json: Value = serde_json::from_slice(body).map_err(|_| "not JSON")?;
-    let text = |key| json.get(key).and_then(Value::as_str).map(str::to_string);
+    let mut json: Value = serde_json::from_slice(body).map_err(|_| "not JSON")?;
+    // moved out, so that no copy stays behind
+    let mut text = |key| match json.get_mut(key).map(Value::take) {
+        Some(Value::String(s)) => Some(Zeroizing::new(s)),
+        _ => None,
+    };
     let client_id = text("clientID").ok_or("clientID is compulsory")?;
     let username = text("username").ok_or("username is compulsory")?;
     let password = text("password").ok_or("password is compulsory")?;
@@ -217,11 +241,36 @@ mod tests {
         }
     }
 
+    fn refusal(members: &str) -> (bool, Option<u64>) {
+        let texts = r#""errorCode":"c","errorMsgKey":"k","errorMessage":"m""#;
+        let r = parse_refusal(format!("{{{texts},{members}}}").as_bytes());
+        (r.ban, r.retry_delay_s)
+    }
+
     #[test]
     fn a_refusal_bans_or_delays() {
-        let ban = parse_refusal(br#"{"errorNonRetryable":true}"#);
-        assert!(ban.ban);
-        let later = parse_refusal(br#"{"errorRetryDelaySeconds":30,"errorNonRetryable":false}"#);
-        assert_eq!((later.ban, later.retry_delay_s), (false, Some(30)));
+        assert_eq!(refusal(r#""errorNonRetryable":true"#), (true, None));
+        assert_eq!(
+            refusal(r#""errorRetryDelaySeconds":30,"errorNonRetryable":false"#),
+            (false, Some(30))
+        );
+    }
+
+    // outcomes of aclk_parse_otp_error()
+    #[test]
+    fn a_body_that_is_not_an_error_of_cloud_dictates_nothing() {
+        for body in [
+            r#"{"errorNonRetryable":true,"errorRetryDelaySeconds":30}"#,
+            r#"{"errorCode":"c","errorMsgKey":"k","errorNonRetryable":true}"#,
+            r#"{"errorCode":1,"errorMsgKey":"k","errorMessage":"m","errorNonRetryable":true}"#,
+        ] {
+            assert_eq!(parse_refusal(body.as_bytes()), Refusal::default(), "{body}");
+        }
+        for members in [
+            r#""errorNonRetryable":"true","errorRetryDelaySeconds":30"#,
+            r#""errorNonRetryable":true,"errorRetryDelaySeconds":1.5"#,
+        ] {
+            assert_eq!(refusal(members), (false, None), "{members}");
+        }
     }
 }

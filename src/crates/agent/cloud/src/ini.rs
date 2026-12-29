@@ -8,7 +8,8 @@ use std::path::Path;
 /// A file is a few lines; anything this large is not one.
 const FILE_LIMIT: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+// no `Debug`: the files hold claiming tokens
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Ini {
     sections: Vec<(String, Vec<(String, String)>)>,
 }

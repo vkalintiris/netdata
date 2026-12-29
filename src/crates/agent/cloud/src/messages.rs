@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What Cloud asks of the daemon, and what the daemon tells Cloud.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use nd_cloud_proto::{
     AlarmLogEntry, AlarmSnapshot, Collector, ContextsCheckpoint, ContextsSnapshot, ContextsUpdated,
     CreateNodeInstance, CreateNodeInstanceResult, Function, NodeInfo, NodeInstanceConnection,
@@ -8,6 +11,7 @@ use nd_cloud_proto::{
     StopStreamingContexts, Timeval, TxMessage, UpdateNodeCollectors, UpdateNodeInfo,
     UpdateNodeInstanceManifest,
 };
+use tokio::sync::mpsc::{self, error::TryRecvError};
 use uuid::Uuid;
 
 use crate::agent::{AgentCapabilities, NodeCapabilities};
@@ -27,6 +31,31 @@ pub enum Inbound {
     SendAlarmConfiguration(SendAlarmConfiguration),
     ContextsCheckpoint(ContextsCheckpoint),
     StopStreamingContexts(StopStreamingContexts),
+}
+
+/// The commands of Cloud in the order they came. What waits here is limited in memory
+/// (`Config::inbound_limit`).
+pub struct Commands {
+    pub(crate) queue: mpsc::UnboundedReceiver<(Inbound, usize)>,
+    pub(crate) waiting: Arc<AtomicUsize>,
+}
+
+impl Commands {
+    /// Cancel safe. `None` when the `Cloud` is gone.
+    pub async fn recv(&mut self) -> Option<Inbound> {
+        let next = self.queue.recv().await?;
+        Some(self.take(next))
+    }
+
+    pub fn try_recv(&mut self) -> Result<Inbound, TryRecvError> {
+        let next = self.queue.try_recv()?;
+        Ok(self.take(next))
+    }
+
+    fn take(&self, (command, size): (Inbound, usize)) -> Inbound {
+        self.waiting.fetch_sub(size, Ordering::Relaxed);
+        command
+    }
 }
 
 /// A message for Cloud. The claim id, the session, the time and the capabilities are filled in
