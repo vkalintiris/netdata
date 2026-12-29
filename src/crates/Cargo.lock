@@ -2773,10 +2773,16 @@ dependencies = [
  "chrono",
  "libc",
  "nd-base",
+ "nd-contexts",
  "nd-http",
+ "nd-memdb",
+ "nd-model",
+ "nd-query",
  "nd-registry",
+ "nd-storage",
  "nd-text",
  "nd-timegroup",
+ "nd-weights",
  "serde",
  "serde_json",
  "tempfile",
@@ -2903,7 +2909,10 @@ dependencies = [
  "base64 0.22.1",
  "mongodb",
  "nd-base",
+ "nd-memdb",
+ "nd-model",
  "nd-storage",
+ "nd-system-info",
  "nd-text",
  "prost",
  "rcgen",
@@ -2934,17 +2943,22 @@ dependencies = [
 name = "nd-health"
 version = "0.1.3"
 dependencies = [
+ "indexmap",
  "nd-base",
  "nd-config",
- "nd-metadata",
+ "nd-memdb",
  "nd-model",
  "nd-process",
  "nd-query",
  "nd-sqlite",
  "nd-storage",
+ "nd-system-info",
  "nd-text",
  "nd-timegroup",
  "netdata-health-engine",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -2978,6 +2992,7 @@ version = "0.1.3"
 dependencies = [
  "nd-base",
  "nd-functions",
+ "nd-memdb",
  "nd-model",
  "nd-plugin-proto",
  "nd-process",
@@ -3381,6 +3396,24 @@ dependencies = [
  "go-std",
  "serde_json",
  "twox-hash",
+]
+
+[[package]]
+name = "netdatad"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-config",
+ "nd-log",
+ "nd-process",
+ "nd-sqlite",
+ "nd-status-file",
+ "nd-system-info",
+ "nd-text",
+ "nix",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

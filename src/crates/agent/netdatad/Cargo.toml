@@ -1,0 +1,28 @@
+[package]
+name = "netdatad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The Netdata daemon: it starts, joins and stops the parts of the agent"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "netdata"
+path = "src/main.rs"
+
+[dependencies]
+nd-base = { workspace = true }
+nd-config = { workspace = true }
+nd-log = { workspace = true }
+nd-process = { workspace = true }
+nd-sqlite = { workspace = true }
+nd-status-file = { workspace = true }
+nd-system-info = { workspace = true }
+nd-text = { workspace = true }
+nix = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

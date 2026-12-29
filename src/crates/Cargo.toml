@@ -76,6 +76,7 @@ members = [
     "agent/ml",
     "agent/model",
     "agent/mqtt",
+    "agent/netdatad",
     "agent/plugin-proto",
     "agent/process",
     "agent/promql",
