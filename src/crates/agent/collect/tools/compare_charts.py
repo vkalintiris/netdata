@@ -71,7 +71,7 @@ def daemon(netdata, options):
         path = f"{where}/config/netdata.conf"
         with open(path, "w", encoding="utf-8") as file:
             file.write(configuration(where, port, options))
-        environment = {**os.environ, "NETDATA_RUN_DIR": f"{where}/run", "NETDATA_PIPENAME": f"{where}/run/pipe"}
+        environment = {**os.environ, "DISABLE_TELEMETRY": "1", "NETDATA_RUN_DIR": f"{where}/run", "NETDATA_PIPENAME": f"{where}/run/pipe"}
         with open(f"{where}/out", "wb") as out:
             process = subprocess.Popen([netdata, "-D", "-c", path], env=environment, stdout=out, stderr=out)
         try:

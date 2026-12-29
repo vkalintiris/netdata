@@ -12,10 +12,16 @@ workspace = true
 [dependencies]
 indexmap = { workspace = true }
 nd-base = { workspace = true }
+nd-functions = { workspace = true }
+nd-model = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true, features = ["poll", "signal", "time"] }
+nix = { workspace = true, features = ["feature", "poll", "signal", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+nd-memdb = { workspace = true }
+nd-storage = { workspace = true }
+nd-system-info = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }

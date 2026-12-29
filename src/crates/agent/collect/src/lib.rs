@@ -78,6 +78,7 @@ mod devices;
 mod env;
 mod file;
 mod interfaces;
+mod model;
 pub mod modules;
 pub mod mountinfo;
 mod options;
@@ -95,6 +96,7 @@ pub use file::{
     Attribute, KeptFile, Key, Keys, Separators, Words, decimal, hex, number, read_once, signed,
 };
 pub use interfaces::{ContainerInterface, Interfaces};
+pub use model::HostSink;
 pub use options::{MemoryOptions, Options, Section};
 pub use record::{Recorded, RecordedDimension, Recorder};
 pub use rig::Rig;
