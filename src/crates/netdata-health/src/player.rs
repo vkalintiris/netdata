@@ -11,17 +11,20 @@ mod nodes;
 mod step;
 
 use std::cell::RefCell;
-use std::ffi::{CStr, CString};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader};
+use std::os::unix::ffi::OsStringExt as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::process::abort;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use netdata_agent::sql::Statement;
 use netdata_agent::{clock as agent_clock, play, services};
+use netdata_database::meta::probe;
 use netdata_health_engine::files;
 
 pub(crate) use cloud::{ask_later, is_online as is_cloud_online, pause, send as send_to_cloud};
@@ -86,7 +89,7 @@ struct Player {
     cloud: Cloud,
     askers: Askers,
     /// Where the database is kept after the run.
-    saves_to: Option<CString>,
+    saves_to: Option<PathBuf>,
     has_metasync: bool,
 }
 
@@ -176,9 +179,9 @@ pub(crate) fn told(alert: &[u8]) {
 }
 
 /// The Agent ends without a word. What follows is for the run after it.
-fn crash(saves_to: Option<&CStr>) -> ! {
-    if let Some(filename) = saves_to {
-        play::save_database(filename);
+fn crash(saves_to: Option<&Path>) -> ! {
+    if let Some(path) = saves_to {
+        let _ = probe::save(path);
     }
     play::crash()
 }
@@ -216,6 +219,10 @@ impl Player {
         [&self.directory[..], b"/", name].concat()
     }
 
+    fn path_of(&self, name: &[u8]) -> PathBuf {
+        OsString::from_vec(self.path(name)).into()
+    }
+
     // The begin and the end.
 
     fn begin(&mut self) -> Result<(), String> {
@@ -231,18 +238,15 @@ impl Player {
         IS_ON.store(true, Ordering::Release);
 
         self.nodes.label(&start);
-        let state = terminated(&self.path(b"state.db"));
+        let state = self.path_of(b"state.db");
         let decides_scans = start.text("metasync").as_deref() == Some(c"steps");
         DECIDES_SCANS.store(decides_scans, Ordering::Release);
         let (is_file, is_restart) = (start.is("file"), start.is("restart"));
         if is_file && !play::open_database() {
             return Err("cannot open the database".into());
         }
-        if !play::set_clock_of_database() {
-            return Err("cannot set the clock of SQLite".into());
-        }
-        if is_restart && !is_file && !play::load_database(&state) {
-            return Err("cannot read state.db".into());
+        if is_restart && !is_file {
+            probe::load(&state).map_err(|error| format!("cannot read state.db: {error}"))?;
         }
         if start.is("save") {
             cloud::save_at_crash(&state);
@@ -292,10 +296,8 @@ impl Player {
             "{held} bytes of the log are still held"
         );
         IS_ON.store(false, Ordering::Release);
-        if let Some(state) = &self.saves_to
-            && !play::save_database(state)
-        {
-            return Err("cannot write state.db".into());
+        if let Some(state) = &self.saves_to {
+            probe::save(state).map_err(|error| format!("cannot write state.db: {error}"))?;
         }
         trace::close();
         play::finish();
@@ -525,18 +527,31 @@ impl Player {
         }
     }
 
-    /// What the database refuses from now on, or SQL to run in it.
+    /// What the database refuses from now on, SQL to run in it, or a part of the statements that the trace shall have.
     fn change_database(&self, step: &Step) {
-        let run = |filename: Option<&CStr>, sql: &CStr| {
-            if let Err(error) = play::run_sql(filename, sql) {
-                step.fail(format_args!("{sql:?}: {}", String::from_utf8_lossy(&error)));
+        let run = |file: Option<&Path>, sql: &str| {
+            if let Err(error) = probe::run(file, sql) {
+                step.fail(format_args!("{sql:?}: {error}"));
             }
         };
+        if let Some(part) = step.text("watch") {
+            let part = part.to_string_lossy().into_owned();
+            let look = move |sql: &str| {
+                if sql.contains(&part) {
+                    trace::tell("statement", |record| record.integer("now", clock()));
+                }
+            };
+            return probe::before_each(Some(Arc::new(look)));
+        }
         if let Some(sql) = step.text("sql") {
             // the database of `alerts.d` has another connection of its own, as in the Agent
             let is_other = step.text("in").as_deref() == Some(c"alerts.d");
-            let filename = is_other.then(|| terminated(&self.path(b"cache/alerts.db")));
-            return run(filename.as_deref(), &sql);
+            let file = is_other.then(|| self.path_of(b"cache/alerts.db"));
+            // SQLite knows only the real time
+            let sql = sql
+                .to_string_lossy()
+                .replace("unixepoch()", &clock().to_string());
+            return run(file.as_deref(), &sql);
         }
 
         let refuses = step.text_or("refuses", c"");
@@ -545,13 +560,10 @@ impl Player {
             b"growth" => pages_of_database(),
             _ => MOST_PAGES,
         };
-        run(
-            None,
-            &terminated(format!("PRAGMA max_page_count = {most}").as_bytes()),
-        );
+        run(None, &format!("PRAGMA max_page_count = {most}"));
         let refuses_writes = match refuses.to_bytes() {
-            b"writes" => c"PRAGMA query_only = 1",
-            _ => c"PRAGMA query_only = 0",
+            b"writes" => "PRAGMA query_only = 1",
+            _ => "PRAGMA query_only = 0",
         };
         run(None, refuses_writes);
     }
@@ -581,11 +593,9 @@ fn switch(step: &Step) {
 }
 
 fn pages_of_database() -> i64 {
-    const PAGES: Statement = Statement::new("PRAGMA page_count");
-
-    let mut pages = 0;
-    let is_read = PAGES.run(&[], |row| pages = row.number(0));
-    assert!(is_read.is_ok(), "the size of the database is read");
+    let [[pages]] = probe::numbers("PRAGMA page_count", &[])[..] else {
+        panic!("the size of the database is one number");
+    };
     pages
 }
 

@@ -9,23 +9,15 @@
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use indexmap::IndexMap;
-use netdata_agent::sql::{Prepared, Statement, Value};
+use netdata_database::{
+    health::{Query, Rule},
+    meta,
+};
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::expression::Expression;
 
 use crate::entry::{clock, lock};
-
-/// The table has more columns, which older Agents wrote.
-static STORE: Statement = Statement::new(
-    "INSERT OR REPLACE INTO alert_hash (hash_id, date_updated, alarm, template, on_key, class, component, type, every, units, \
-     calc, warn, crit, exec, to_key, info, delay, options, repeat, host_labels, p_db_lookup_dimensions, p_db_lookup_method, \
-     p_db_lookup_options, p_db_lookup_after, p_db_lookup_before, p_update_every, source, chart_labels, summary, \
-     time_group_condition, time_group_value, time_group_options, dims_group, data_source) \
-     VALUES (@hash_id,UNIXEPOCH(),@alarm,@template,@on_key,@class,@component,@type,@every,@units,\
-     @calc,@warn,@crit,@exec,@to_key,@info,@delay,@options,@repeat,@host_labels,@p_db_lookup_dimensions,@p_db_lookup_method,\
-     @p_db_lookup_options,@p_db_lookup_after,@p_db_lookup_before,@p_update_every,@source,@chart_labels,@summary,\
-     @time_group_condition,@time_group_value,@time_group_options,@dims_group,@data_source)",
-);
+use crate::log::some_text;
 
 /// Those that the database refused wait so many seconds, or until there is a new one.
 const RETRY: u64 = 60;
@@ -63,12 +55,11 @@ pub(crate) fn save(_saving: &MutexGuard<'_, ()>) {
         waiting.refused_at = None;
         std::mem::take(&mut waiting.rules).into_iter()
     };
-    let statement = Prepared::new(&STORE);
     let (mut refused, mut in_a_row) = (Vec::new(), 0);
     while in_a_row < MOST_REFUSED
         && let Some((hash, rule)) = rules.next()
     {
-        if store(&statement, &rule) {
+        if store(&rule) {
             in_a_row = 0;
         } else {
             in_a_row += 1;
@@ -88,7 +79,7 @@ pub(crate) fn save(_saving: &MutexGuard<'_, ()>) {
     waiting.refused_at = Some(clock());
 }
 
-fn store(statement: &Prepared<'_>, rule: &Identified) -> bool {
+fn store(rule: &Identified) -> bool {
     let Identified {
         definition,
         hash,
@@ -98,62 +89,54 @@ fn store(statement: &Prepared<'_>, rule: &Identified) -> bool {
     let (rule, lookup) = (&definition.rule, &definition.lookup);
     let [alarm, template] = [!rule.template, rule.template].map(|is_so| only_if(is_so, &rule.name));
     let [calculation, warning, critical] = [&rule.calculation, &rule.warning, &rule.critical]
-        .map(|expression| expression.as_ref().map_or(&b""[..], Expression::source));
-    let delay = rule.delay.text();
-    let options = only_if(rule.no_clear_notification, b"no-clear-notification");
-    let repeat = rule.repeat.text();
-    let repeat = only_if(definition.custom_repeat, repeat.as_bytes());
-
-    let is_query = rule.after != 0;
-    let number_of_query = |number: i32| {
-        if is_query {
-            Value::number(number)
-        } else {
-            Value::null()
-        }
-    };
+        .map(|expression| some_text(expression.as_ref().map_or(&b""[..], Expression::source)));
+    let (delay, repeat) = (rule.delay.text(), rule.repeat.text());
     // the highest ones, which only the configuration page takes, were never in the table
-    let query_options = lookup.options.without_overlapping().0 as i32;
+    let options = lookup.options.without_overlapping().0 as i32;
 
-    let values = [
-        Value::uuid(hash),
-        Value::text(alarm),
-        Value::text(template),
-        Value::text(&rule.on),
-        Value::text(&definition.class),
-        Value::text(&definition.component),
-        Value::text(&definition.kind),
-        Value::number(rule.every),
-        Value::text(&definition.units),
-        Value::text(calculation),
-        Value::text(warning),
-        Value::text(critical),
-        Value::text(&definition.exec),
-        Value::text(&definition.recipient),
-        Value::text(&rule.info),
-        Value::empty_or_text(delay.as_bytes()),
-        Value::text(options),
-        Value::text(repeat),
-        Value::text(&rule.host_labels),
-        Value::text(only_if(is_query, &lookup.dimensions)),
-        Value::text(only_if(is_query, lookup.group.name().as_bytes())),
-        number_of_query(query_options),
-        number_of_query(rule.after),
-        number_of_query(rule.before),
-        Value::number(rule.every),
-        Value::text(place),
-        Value::text(&rule.chart_labels),
-        Value::text(&rule.summary),
-        Value::number(lookup.comparison.number()),
-        Value::real(lookup.operand),
-        Value::text(&lookup.condition),
-        Value::number(lookup.dimension_group.number()),
-        Value::number(lookup.source.number()),
-    ];
-    statement.run_only(&values).is_ok()
+    let stored = Rule {
+        id: (*hash).into(),
+        alarm,
+        template,
+        on: some_text(&rule.on),
+        class: some_text(&definition.class),
+        component: some_text(&definition.component),
+        kind: some_text(&definition.kind),
+        update_every: rule.every.into(),
+        units: some_text(&definition.units),
+        calculation,
+        warning,
+        critical,
+        exec: some_text(&definition.exec),
+        recipient: some_text(&definition.recipient),
+        info: some_text(&rule.info),
+        delay: Some(delay.as_bytes()),
+        options: only_if(rule.no_clear_notification, b"no-clear-notification"),
+        repeat: only_if(definition.custom_repeat, repeat.as_bytes()),
+        host_labels: some_text(&rule.host_labels),
+        has_query: rule.after != 0,
+        query: Query {
+            after: rule.after.into(),
+            before: rule.before.into(),
+            options: options.into(),
+            method: some_text(lookup.group.name().as_bytes()),
+            dimensions: some_text(&lookup.dimensions),
+        },
+        source: some_text(place),
+        chart_labels: some_text(&rule.chart_labels),
+        summary: some_text(&rule.summary),
+        comparison: lookup.comparison.number().into(),
+        operand: Some(lookup.operand),
+        condition: some_text(&lookup.condition),
+        dimension_group: lookup.dimension_group.number().into(),
+        data_source: lookup.source.number().into(),
+        ..Rule::default()
+    };
+    let is_stored = meta::of_agent().and_then(|it| it.store_rule(&stored, clock()));
+    is_stored.is_ok()
 }
 
-/// Else nothing, which is NULL in the table.
-fn only_if(is_so: bool, text: &[u8]) -> &[u8] {
-    if is_so { text } else { b"" }
+/// Else nothing.
+fn only_if(is_so: bool, text: &[u8]) -> Option<&[u8]> {
+    some_text(text).filter(|_| is_so)
 }

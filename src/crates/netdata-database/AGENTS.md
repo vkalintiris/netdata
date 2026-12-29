@@ -25,10 +25,11 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 
 - `connection.rs` is the only place that opens a file. Each connection has one thread at a time.
 - A file that stays open and has more than one thread is a `Database`. Its writers take turns, and each read has a connection of
-  its own, but only with a WAL. Who only reads a file that C writes has `Readers`.
+  its own, but only with a WAL.
 - C still writes `netdata-meta.db` too. Who writes it, in C or in Rust, MUST have the turn of `turns.rs` for the whole
-  transaction: SQLite would make the others poll for the lock, in no order. In C, `sqlite3_step_monitored` and
-  `sqlite3_exec_monitored` take it.
+  transaction: SQLite would make the others poll for the lock, in no order. `Meta` takes it for Rust; in C,
+  `sqlite3_step_monitored` and `sqlite3_exec_monitored` do. A thread that has it in C MUST NOT call a function of Rust that
+  writes: that one fails.
 - Rows go one by one to a closure of the caller. It MUST NOT write to the same database, which would wait for itself.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
 - Statements run through `Work` only: it logs, counts, and reads a statement that writes to its end. `query_row` of `rusqlite`
@@ -40,6 +41,7 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 
 - Files are years old, and each version of the Agent wrote its own types into them. Read a column with `loose.rs`, not with
   `row.get`, which ends the whole answer at the first value of another type.
+- The tests of the Agent write and read rows with `meta::probe`, which only builds with the feature `agent-tests` have.
 - Texts that came from collectors are bytes. They MUST NOT pass through `loose::text`, which replaces what is not UTF-8:
   `loose::bytes` reads them. They are bound as `ValueRef::Text`; as a blob, no `WHERE` of an older Agent finds them.
 

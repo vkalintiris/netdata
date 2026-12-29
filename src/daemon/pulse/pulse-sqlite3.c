@@ -95,6 +95,15 @@ static inline void sqlite3_statistics_copy(struct sqlite3_statistics *gs) {
         }
     }
 
+    // C and Rust have a connection each
+    netdata_database_cache_t alerts;
+    if(gs->sqlite3_metadata_cache_write != UINT64_MAX && netdata_database_meta_cache(&alerts)) {
+        gs->sqlite3_metadata_cache_hit   += alerts.hits;
+        gs->sqlite3_metadata_cache_miss  += alerts.misses;
+        gs->sqlite3_metadata_cache_spill += alerts.spills;
+        gs->sqlite3_metadata_cache_write += alerts.writes;
+    }
+
     netdata_database_cache_t contexts = {
         .hits = UINT64_MAX, .misses = UINT64_MAX, .spills = UINT64_MAX, .writes = UINT64_MAX,
     };

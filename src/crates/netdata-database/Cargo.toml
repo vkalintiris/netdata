@@ -10,13 +10,17 @@ publish = false
 workspace = true
 
 [features]
+# Rust has the alerts of `alerts.d`, whose copies are in the tables of the others.
+promql = []
+# For the tests that run in the Agent: they read and write any row.
+agent-tests = ["rusqlite/backup"]
 # SQLite itself, for the tests of this crate and of the crates that use it. The Agent has its own copy, and two of them in one
 # process damage the files.
 bundled = ["rusqlite/bundled"]
 
 [dependencies]
 netdata-agent = { workspace = true }
-rusqlite = { workspace = true, features = ["cache"] }
+rusqlite = { workspace = true, features = ["cache", "hooks"] }
 uuid = { workspace = true }
 
 [build-dependencies]
@@ -24,4 +28,5 @@ c-header.workspace = true
 
 [dev-dependencies]
 netdata-database = { path = ".", features = ["bundled"] }
+rusqlite = { workspace = true, features = ["backup"] }
 tempfile = { workspace = true }

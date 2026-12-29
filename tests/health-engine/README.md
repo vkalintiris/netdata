@@ -101,7 +101,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `remove_node` | `node`: a child that is offline is removed, as by `netdatacli remove-stale-node` |
 | `metasync` | the metadata thread writes what waits, cleans up what is due, and the scenario waits until that is done |
 | `busy` | `on`: other work of the Agent makes health wait, until a second step with `false` |
-| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing`. Or `sql`: runs it, for values that the Agent does not write, and for triggers; `in: "alerts.d"`: in the database of `alerts.d` |
+| `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing`. Or `sql`: runs it, for values that the Agent does not write, and for triggers; `in: "alerts.d"`: in the database of `alerts.d`. Or `watch`: from now on the trace has a record `statement` for each statement whose text has this |
 | `log` | writes the log in memory and in the tables as it is now |
 | `when_told` | `alert`, `steps`: they are played while the next message of this alert is sent, right before its script starts. No `run` among them |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |

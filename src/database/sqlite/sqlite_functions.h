@@ -48,10 +48,6 @@
         }                                                                                                              \
     } while (0)
 
-extern bool sqlite_databases_closed;
-#define REQUIRE_HEALTH_DB_OPEN()                                                                                       \
-    (!__atomic_load_n(&sqlite_databases_closed, __ATOMIC_ACQUIRE))
-
 #define PREPARE_STATEMENT(db, sql, stmt_ptr)                                                                           \
     ({                                                                                                                 \
         int _rc = simple_prepare_statement((db), (sql), stmt_ptr);                                                     \
@@ -68,13 +64,6 @@ extern bool sqlite_databases_closed;
 
 SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt);
 
-// Whether somebody still waits for what a statement finds.
-typedef bool (*sqlite_go_on_t)(void *data);
-
-// The statements that this thread runs on a connection of sqlite_let_statements_end() ask from time to time, also while they give no row.
-// They end with SQLITE_INTERRUPT. With NULL they run to their end.
-void sqlite_ask_while_running(sqlite_go_on_t go_on, void *data);
-void sqlite_let_statements_end(sqlite3 *database);
 SQLITE_API int sqlite3_exec_monitored(
     sqlite3 *db,                               /* An open database */
     const char *sql,                           /* SQL to be evaluated */

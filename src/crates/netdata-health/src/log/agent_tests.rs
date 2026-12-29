@@ -4,6 +4,7 @@
 
 use std::sync::Barrier;
 
+use netdata_database::meta::probe;
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::log::Texts;
 use netdata_health_engine::rule::Rule;
@@ -51,14 +52,8 @@ pub unsafe extern "C" fn netdata_health_test_saves(
     test.reload();
 }
 
-fn number(sql: &'static str, values: &[Value<'_>]) -> i64 {
-    let mut number = 0;
-    let _ = Statement::new(sql).run(values, |row| number = row.number(0));
-    number
-}
-
 fn change(sql: &'static str) {
-    assert!(Statement::new(sql).run_only(&[]).is_ok(), "{sql}");
+    assert!(probe::change(sql, &[]), "{sql}");
 }
 
 impl Test {
@@ -128,31 +123,28 @@ impl Test {
 
     /// The number of the latest transition of an alert, if the row of the alert has the name of the chart of then.
     fn latest(&self, alert: u32) -> i64 {
-        let values = [Value::uuid(&self.log.node), Value::number(alert)];
-        number(
-            "SELECT hld.unique_id FROM health_log hl, health_log_detail hld WHERE hl.host_id = @host_id \
-             AND hl.alarm_id = @alarm_id AND hld.transition_id = hl.last_transition_id \
+        let rows = probe::numbers(
+            "SELECT hld.unique_id FROM health_log hl, health_log_detail hld WHERE hl.host_id = ? \
+             AND hl.alarm_id = ? AND hld.transition_id = hl.last_transition_id \
              AND hl.chart_name = 'name' || hld.unique_id",
-            &values,
-        )
+            &[&self.log.node, &alert],
+        );
+        rows.last().map_or(0, |[number]| *number)
     }
 
     /// The entries and the statuses that wait for Netdata Cloud.
-    fn queued(&self, alert: u32) -> Vec<(i64, i64)> {
-        let sql = "SELECT unique_id, status FROM alert_queue WHERE host_id = @host_id AND alarm_id = @alarm_id";
-        let values = [Value::uuid(&self.log.node), Value::number(alert)];
-        let mut rows = Vec::new();
-        let _ = Statement::new(sql).run(&values, |row| rows.push((row.number(0), row.number(1))));
-        rows
+    fn queued(&self, alert: u32) -> Vec<[i64; 2]> {
+        let sql = "SELECT unique_id, status FROM alert_queue WHERE host_id = ? AND alarm_id = ?";
+        probe::numbers(sql, &[&self.log.node, &alert])
     }
 
     fn details(&self, alert: u32) -> i64 {
-        let values = [Value::number(alert), Value::uuid(&self.log.node)];
-        number(
-            "SELECT COUNT(*) FROM health_log_detail WHERE alarm_id = @alarm_id AND health_log_id IN \
-             (SELECT health_log_id FROM health_log WHERE host_id = @host_id)",
-            &values,
-        )
+        let rows = probe::numbers(
+            "SELECT COUNT(*) FROM health_log_detail WHERE alarm_id = ? AND health_log_id IN \
+             (SELECT health_log_id FROM health_log WHERE host_id = ?)",
+            &[&alert, &self.log.node],
+        );
+        rows.last().map_or(0, |[number]| *number)
     }
 
     /// An alert that is deleted and made again has three transitions in a second. METASYNC saves those of the end and of the
@@ -172,7 +164,7 @@ impl Test {
         );
         self.check(
             "Cloud gets the newest transition",
-            self.queued(1) == [(103, Warning as i64)],
+            self.queued(1) == [[103, Warning as i64]],
         );
 
         self.save(&self.entry(2, 202, Uninitialized, Clear));
@@ -188,7 +180,7 @@ impl Test {
         self.save(&self.entry(3, 302, Clear, Critical));
         self.check(
             "saves in order move the latest transition forward",
-            (first, self.latest(3)) == (301, 302) && self.queued(3) == [(302, Critical as i64)],
+            (first, self.latest(3)) == (301, 302) && self.queued(3) == [[302, Critical as i64]],
         );
     }
 
@@ -205,7 +197,7 @@ impl Test {
         change("DROP TRIGGER refuse");
         self.check(
             "a transition that is refused is neither the latest nor queued",
-            self.latest(4) == 401 && self.queued(4) == [(401, Status::Clear as i64)],
+            self.latest(4) == 401 && self.queued(4) == [[401, Status::Clear as i64]],
         );
         self.check(
             "it is not taken for saved, and is saved with the next change",
@@ -324,24 +316,14 @@ impl Test {
                     shared.save(entry);
                 });
             });
-            let values = [
-                Value::uuid(&entry.event.transition),
-                Value::number(entry.flags()),
-            ];
-            let sql = "SELECT COUNT(*), SUM(flags = @flags AND exec_run_timestamp = 5 AND exec_code = 3) \
-                       FROM health_log_detail WHERE transition_id = @transition_id";
-            // the parameters have the order in which the statement names them
-            let [transition, flags] = values;
-            let mut rows = (0, 0);
-            let _ = Statement::new(sql).run(&[flags, transition], |row| {
-                rows = (row.number(0), row.number(1))
-            });
-            rows == (1, 1)
+            let sql = "SELECT COUNT(*), SUM(flags = ? AND exec_run_timestamp = 5 AND exec_code = 3) \
+                       FROM health_log_detail WHERE transition_id = ?";
+            probe::numbers(sql, &[&entry.flags(), &entry.event.transition]) == [[1, 1]]
         };
         let right = (0..200).filter(|round| is_right(*round)).count();
         self.check(
             "an entry that two threads save at once has one row, with what it was in the end",
-            right == 200 && self.queued(7) == [(7199, Status::Warning as i64)],
+            right == 200 && self.queued(7) == [[7199, Status::Warning as i64]],
         );
     }
 

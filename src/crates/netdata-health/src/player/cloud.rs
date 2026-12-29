@@ -3,13 +3,14 @@
 
 use std::ffi::{CStr, CString};
 use std::mem;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use netdata_agent::play;
-use netdata_agent::sql::Statement;
+use netdata_database::meta::probe;
 use netdata_health_engine::Value;
 use netdata_health_engine::definition::uuid;
 
@@ -35,7 +36,7 @@ static AT_MESSAGE: Mutex<Option<AtMessage>> = Mutex::new(None);
 /// The messages of Cloud that wait until the nodes are there again, while they are about to be removed.
 static LATER: Mutex<Option<Vec<Later>>> = Mutex::new(None);
 /// Where the database is kept when the Agent crashes.
-static SAVES_TO: Mutex<Option<CString>> = Mutex::new(None);
+static SAVES_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// The name of a message, and what it says.
 type Later = (CString, Vec<u8>);
@@ -61,8 +62,8 @@ pub(super) fn has_threads() -> bool {
     HAS_THREADS.load(Ordering::Acquire)
 }
 
-pub(super) fn save_at_crash(filename: &CStr) {
-    *lock(&SAVES_TO) = Some(filename.into());
+pub(super) fn save_at_crash(path: &Path) {
+    *lock(&SAVES_TO) = Some(path.into());
 }
 
 /// Gives other threads the time to do something, if there are any.
@@ -334,12 +335,8 @@ fn wait_for_message(step: &Step, what: What) {
 
 /// Cloud asks for each definition when it sees the first alert that has it: here at once for all that there are.
 fn ask_for_definitions() {
-    const HASHES: Statement = Statement::new("SELECT hash_id FROM alert_hash");
-
-    let mut hashes = Vec::new();
-    let is_read = HASHES.run(&[], |row| hashes.extend(row.uuid(0)));
-    assert!(is_read.is_ok(), "the definitions are read");
-    for hash in hashes {
+    for hash in probe::bytes("SELECT hash_id FROM alert_hash") {
+        let hash = hash.try_into().expect("a definition has a UUID");
         let message = Message::default().text(1, uuid(hash).as_bytes());
         message.send(c"SendAlarmConfiguration");
     }
@@ -380,14 +377,13 @@ fn set_busy(is_busy: bool, nodes: &Nodes) {
 
 /// Events that should have gone on to Cloud, or to the next queue, some seconds ago.
 fn count_late() -> i64 {
-    const LATE: Statement = Statement::new(
-        "SELECT (SELECT COUNT(*) FROM alert_queue WHERE date_scheduled < unixepoch() - 3) + \
-         (SELECT COUNT(*) FROM aclk_queue WHERE date_created < unixepoch() - 3)",
-    );
-
-    let mut count = 0;
-    let is_read = LATE.run(&[], |row| count = row.number(0));
-    assert!(is_read.is_ok(), "the queues are read");
+    let [[count]] = probe::numbers(
+        "SELECT (SELECT COUNT(*) FROM alert_queue WHERE date_scheduled < ?1 - 3) + \
+         (SELECT COUNT(*) FROM aclk_queue WHERE date_created < ?1 - 3)",
+        &[&clock()],
+    )[..] else {
+        panic!("the late events are one number");
+    };
     count
 }
 

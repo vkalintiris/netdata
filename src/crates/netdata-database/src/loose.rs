@@ -29,6 +29,15 @@ pub(crate) fn bytes<'a>(row: &'a Row<'_>, column: usize) -> Option<&'a [u8]> {
     }
 }
 
+/// As C reads any column as a text, which ends at the first zero. `None` for NULL. Numbers are no texts here.
+pub(crate) fn text_of_c<'a>(row: &'a Row<'_>, column: usize) -> Option<&'a [u8]> {
+    match row.get_ref_unwrap(column) {
+        ValueRef::Null => None,
+        ValueRef::Text(text) | ValueRef::Blob(text) => text.split(|byte| *byte == 0).next(),
+        ValueRef::Integer(_) | ValueRef::Real(_) => Some(b""),
+    }
+}
+
 /// `None` if it is not 16 bytes.
 pub(crate) fn uuid(row: &Row<'_>, column: usize) -> Option<[u8; 16]> {
     match row.get_ref_unwrap(column) {

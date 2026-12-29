@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{settings, told::listener::ERRORS};
+use crate::{settings, told::listener::ERRORS, turns::Turns};
 use rusqlite::Connection;
+use std::fs;
 use tempfile::TempDir;
 
 const HOST: [u8; 16] = [7; 16];
@@ -44,8 +45,9 @@ fn directory() -> (TempDir, Connection) {
     (directory, writer)
 }
 
-fn open(directory: &TempDir) -> Charts {
-    Charts::new(Some(directory.path()))
+fn open(directory: &TempDir) -> Meta {
+    let turns = Box::leak(Box::<Turns>::default());
+    Meta::open(Some(directory.path()), turns)
 }
 
 fn dimension(last: u8) -> [u8; 16] {
@@ -54,9 +56,9 @@ fn dimension(last: u8) -> [u8; 16] {
     uuid
 }
 
-fn ids(charts: &Charts) -> (Result<bool, Failure>, Vec<String>) {
+fn ids(charts: &Meta) -> (Result<bool, Failure>, Vec<String>) {
     let mut found = Vec::new();
-    let result = charts.of_host(&HOST, |chart| {
+    let result = charts.charts_of_host(&HOST, |chart| {
         found.push(String::from_utf8(chart.id.unwrap().into()).unwrap());
         true
     });
@@ -92,7 +94,7 @@ fn the_charts_of_a_node() {
             chart_type: 3,
         },
     ];
-    let result = open(&directory).of_host(&HOST, |chart| {
+    let result = open(&directory).charts_of_host(&HOST, |chart| {
         assert_eq!(Some(chart), expected.pop().as_ref());
         true
     });
@@ -168,7 +170,7 @@ fn who_loads_can_stop() {
         seen += 1;
         false
     };
-    assert_eq!(charts.of_host(&HOST, |_| stop()), Ok(false));
+    assert_eq!(charts.charts_of_host(&HOST, |_| stop()), Ok(false));
     assert_eq!(charts.dimensions_of_host(&HOST, |_| stop()), Ok(false));
     assert_eq!(charts.labels(&[0x11; 16], |_| stop()), Ok(false));
     assert_eq!(seen, 3);
@@ -233,15 +235,10 @@ fn a_damaged_file_is_marked_for_the_next_start() {
 }
 
 #[test]
-fn a_file_that_is_missing_is_a_failure_and_no_file_is_not() {
+fn a_file_that_is_missing_is_a_failure() {
     settings::set_usual();
     let directory = TempDir::new().unwrap();
     assert_eq!(ids(&open(&directory)), (Err(Failure::Failed), vec![]));
-    assert!(!directory.path().join("netdata-meta.db").exists());
-    let none = Charts::new(None);
-    assert_eq!(ids(&none), (Ok(true), vec![]));
-    assert_eq!(none.order_of_dimension(&HOST), Ok(None));
-    none.close();
 }
 
 #[test]

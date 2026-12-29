@@ -10,6 +10,7 @@ use std::{
         Condvar, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
+    thread::{self, ThreadId},
 };
 
 /// So many urgent ones go before a patient one that waits.
@@ -34,7 +35,7 @@ pub(crate) struct Turns {
 
 #[derive(Default)]
 struct Line {
-    is_taken: bool,
+    taken_by: Option<ThreadId>,
     next_number: u64,
     urgent: VecDeque<u64>,
     patient: VecDeque<u64>,
@@ -60,7 +61,9 @@ impl Line {
     }
 
     fn must_wait(&mut self, haste: Haste, number: u64) -> bool {
-        self.is_taken || self.first() != Some(haste) || self.of(haste).front() != Some(&number)
+        self.taken_by.is_some()
+            || self.first() != Some(haste)
+            || self.of(haste).front() != Some(&number)
     }
 }
 
@@ -79,7 +82,7 @@ impl Turns {
             .unwrap_or_else(PoisonError::into_inner);
         self.urgent_ones.fetch_sub(one, Ordering::Relaxed);
         line.of(haste).pop_front();
-        line.is_taken = true;
+        line.taken_by = Some(thread::current().id());
         line.went_before = match haste {
             Haste::Urgent if !line.patient.is_empty() => line.went_before + 1,
             _ => 0,
@@ -87,13 +90,31 @@ impl Turns {
     }
 
     pub(crate) fn give_back(&self) {
-        turn(&self.line).is_taken = false;
+        turn(&self.line).taken_by = None;
         self.has_moved.notify_all();
+    }
+
+    /// As [`Turns::take`], and the turn ends with the value. `None` if the thread has the turn already.
+    pub(crate) fn turn(&self, haste: Haste) -> Option<Turn<'_>> {
+        if turn(&self.line).taken_by == Some(thread::current().id()) {
+            return None;
+        }
+        self.take(haste);
+        Some(Turn(self))
     }
 
     /// Whether an urgent one waits. A patient one should end its turn then.
     pub(crate) fn is_wanted(&self) -> bool {
         self.urgent_ones.load(Ordering::Relaxed) > 0
+    }
+}
+
+/// The turn of a thread.
+pub(crate) struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.give_back();
     }
 }
 

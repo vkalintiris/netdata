@@ -11,21 +11,20 @@
 //! - Rows come one by one to a function of C, with the `data` of the call, until it returns false. It must not keep their texts.
 //! - A panic never reaches C: it stops the Agent.
 use crate::{
-    charts,
     checkpoints::Checkpoints,
-    connection::File,
     contexts,
     failure::Failure,
+    meta::{self, TURNS},
     models::Models,
     settings,
-    turns::{Haste, Turns},
+    turns::Haste,
 };
 use netdata_agent::Bytes;
 use std::{
     ffi::c_void,
     path::Path,
     ptr, slice,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, OnceLock},
 };
 
 /// How SQLite works with the files: the values of the `PRAGMA` with these names.
@@ -176,7 +175,6 @@ pub extern "C" fn netdata_database_close_models() {
 }
 
 static CONTEXTS: OnceLock<contexts::Contexts> = OnceLock::new();
-static CHARTS: OnceLock<charts::Charts> = OnceLock::new();
 
 /// A context of a node, as Netdata Cloud knows it.
 #[repr(C)]
@@ -264,9 +262,8 @@ pub struct Cache {
     pub writes: u64,
 }
 
-/// Opens `context-meta.db` in this directory. What a node loads of its charts comes from `netdata-meta.db` there, which C opened
-/// before. An empty name of the directory is for tests: the contexts are in memory, and no charts are stored. Only the first call
-/// counts.
+/// Opens `context-meta.db` in this directory. An empty name of the directory is for tests: the contexts are in memory. Only the first
+/// call counts.
 ///
 /// # Safety
 /// The argument must follow the rules of this file.
@@ -276,7 +273,6 @@ pub unsafe extern "C" fn netdata_database_open_contexts(directory: Bytes) {
     let directory = unsafe { directory.get() };
     let directory = (!directory.is_empty()).then(|| path(directory));
     CONTEXTS.get_or_init(|| contexts::Contexts::open(directory));
-    CHARTS.get_or_init(|| charts::Charts::new(directory));
 }
 
 /// Gives the contexts of a node to `visit`. Returns whether these were all.
@@ -412,8 +408,8 @@ pub unsafe extern "C" fn netdata_database_charts(
     // SAFETY: the caller follows the rules above.
     let host = unsafe { uuid(host) };
     let mut buffer = Vec::new();
-    CHARTS.get().is_some_and(|charts| {
-        let result = charts.of_host(host, |chart| {
+    meta::of_agent().is_ok_and(|charts| {
+        let result = charts.charts_of_host(host, |chart| {
             let texts = [
                 chart.id,
                 chart.name,
@@ -456,7 +452,7 @@ pub unsafe extern "C" fn netdata_database_dimensions(
     // SAFETY: the caller follows the rules above.
     let host = unsafe { uuid(host) };
     let mut buffer = Vec::new();
-    CHARTS.get().is_some_and(|charts| {
+    meta::of_agent().is_ok_and(|charts| {
         let result = charts.dimensions_of_host(host, |dimension| {
             let texts = [
                 dimension.id,
@@ -493,7 +489,7 @@ pub unsafe extern "C" fn netdata_database_order_of_dimension(
 ) -> Found {
     // SAFETY: the caller follows the rules above.
     let dimension = unsafe { uuid(dimension) };
-    let Some(charts) = CHARTS.get() else {
+    let Ok(charts) = meta::of_agent() else {
         return Found::Failed;
     };
     match charts.order_of_dimension(dimension) {
@@ -520,7 +516,7 @@ pub unsafe extern "C" fn netdata_database_labels(
     // SAFETY: the caller follows the rules above.
     let chart = unsafe { uuid(chart) };
     let mut buffer = Vec::new();
-    CHARTS.get().is_some_and(|charts| {
+    meta::of_agent().is_ok_and(|charts| {
         let result = charts.labels(chart, |label| {
             let [key, value] = with_zeros(&mut buffer, [label.key, label.value]);
             let source = label.source;
@@ -539,12 +535,42 @@ pub extern "C" fn netdata_database_close_contexts() {
     if let Some(contexts) = CONTEXTS.get() {
         contexts.close();
     }
-    if let Some(charts) = CHARTS.get() {
-        charts.close();
+}
+
+/// Opens `netdata-meta.db` in this directory, after C has made its tables. An empty name of the directory is for tests: that is the
+/// one in memory, `file:/netdata-meta.db?vfs=memdb`. A later call closes the one of before.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_open_meta(directory: Bytes) {
+    // SAFETY: the caller follows the rules above.
+    let directory = unsafe { directory.get() };
+    meta::open_of_agent((!directory.is_empty()).then(|| path(directory)));
+}
+
+/// Closes what [`netdata_database_open_meta`] opened. Nothing of Rust is stored or loaded from now on. It waits some seconds for the
+/// threads that still do.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_close_meta() {
+    if let Ok(meta) = meta::of_agent() {
+        meta.close();
     }
 }
 
-static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
+/// What the cache of the connection of Rust did that writes `netdata-meta.db`. Returns false when nobody knows it now.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_meta_cache(cache: *mut Cache) -> bool {
+    let Some(now) = meta::of_agent().ok().and_then(|meta| meta.cache()) else {
+        return false;
+    };
+    // SAFETY: the caller follows the rules above.
+    unsafe { cache.write(now) };
+    true
+}
 
 /// Waits until the caller may write `netdata-meta.db`, on any connection. It MUST give the turn back, and MUST NOT ask for another one
 /// before. `is_patient`: it writes much, so others go first, and it should end its turn when one of them waits.
@@ -569,27 +595,15 @@ pub extern "C" fn netdata_database_turn_is_wanted() -> bool {
     TURNS.is_wanted()
 }
 
-static CHECKPOINTS: OnceLock<Option<Arc<Checkpoints>>> = OnceLock::new();
-
-fn checkpoints() -> Option<&'static Checkpoints> {
-    CHECKPOINTS.get()?.as_deref()
+fn checkpoints() -> Option<Arc<Checkpoints>> {
+    meta::of_agent().ok()?.checkpoints()
 }
 
-/// From now on a thread copies the log of `netdata-meta.db`, which C opened in this directory, into the file. Returns false when nobody
-/// does: the file has no log, or the thread cannot work. Only the first call counts.
-///
-/// # Safety
-/// The argument must follow the rules of this file.
+/// From now on a thread copies the log of `netdata-meta.db` into the file. Returns false when nobody does: the file has no log, or the
+/// thread cannot work.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_database_start_checkpoints(directory: Bytes) -> bool {
-    // SAFETY: the caller follows the rules above.
-    let directory = path(unsafe { directory.get() });
-    let start = || {
-        let file = File::new(directory.join("netdata-meta.db"));
-        // the log has why
-        Checkpoints::start(&file).unwrap_or_default()
-    };
-    CHECKPOINTS.get_or_init(start).is_some()
+pub extern "C" fn netdata_database_start_checkpoints() -> bool {
+    meta::of_agent().is_ok_and(|meta| meta.start_checkpoints())
 }
 
 /// Comes after each commit to `netdata-meta.db`, with the turn. `pages`: the size of the log. Returns whether the caller has to copy it.
@@ -617,8 +631,8 @@ pub extern "C" fn netdata_database_wait_for_checkpoint() {
 /// Ends the thread. SQLite copies the log itself again, as the writer has to say.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_database_stop_checkpoints() {
-    if let Some(checkpoints) = checkpoints() {
-        checkpoints.stop();
+    if let Ok(meta) = meta::of_agent() {
+        meta.stop_checkpoints();
     }
 }
 

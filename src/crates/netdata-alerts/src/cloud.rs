@@ -17,8 +17,16 @@ use crate::{
     store::Store,
     transition::{Origin, Transition},
 };
-use netdata_agent::sql::{self, SqlError, Statement, Value};
+use netdata_agent::clock;
 use netdata_alert_rules::{query::Labels, settings::Level};
+use netdata_database::{
+    Failure,
+    health::{
+        Rule,
+        copies::{self, Again, Copy, Description, EndOfCopy, NewEvent},
+    },
+    meta::{self, Meta},
+};
 use netdata_health::cloud as health;
 use netdata_health_engine::log::FIRST_OF_ALERTS_D;
 use std::collections::{HashMap, HashSet};
@@ -88,6 +96,22 @@ struct Row {
     notifies_clear: bool,
 }
 
+impl Row {
+    fn of(copy: &Copy) -> Self {
+        Self {
+            id: copy.row,
+            alarm: copy.alert,
+            number: copy.number,
+            uuid: Uuid::from_bytes(copy.transition),
+            status: Status::read(copy.status),
+            when_s: copy.when_s,
+            definition: Uuid::from_bytes(copy.rule),
+            no_data_s: copy.no_data_s,
+            notifies_clear: copy.notifies_clear,
+        }
+    }
+}
+
 /// An entry to write.
 struct Entry {
     uuid: Uuid,
@@ -124,10 +148,6 @@ impl Status {
     fn is_raised(self) -> bool {
         matches!(self, Self::Warning | Self::Critical)
     }
-}
-
-fn blob(uuid: &Uuid) -> Value<'_> {
-    Value::uuid(uuid.as_bytes())
 }
 
 fn seconds(ms: i64) -> i64 {
@@ -221,7 +241,7 @@ impl Cloud {
         // a snapshot for Cloud has all of the change or nothing
         let _held = health::hold();
         let result = self.compare(time_ms, published, transitions, store);
-        // C has told what is wrong.
+        // the log has what is wrong
         if result.is_err() {
             self.rows = None;
             self.is_busy = true;
@@ -234,9 +254,11 @@ impl Cloud {
         published: &Published,
         transitions: Option<&[Transition]>,
         store: &Store,
-    ) -> Result<(), SqlError> {
+    ) -> Result<(), Failure> {
+        let tables = meta::of_agent()?;
+        let tables = &*tables;
         if self.rows.is_none() {
-            self.rows = Some(read(&self.nodes)?);
+            self.rows = Some(read(tables, &self.nodes)?);
         }
         let rows = self.rows.get_or_insert_default();
         let made = transitions.unwrap_or_default().iter();
@@ -259,25 +281,27 @@ impl Cloud {
                 Some(row) if is_same => {
                     let now = (one.shown.origin.definition, no_data_s(one));
                     if status.is_raised() && (row.definition, row.no_data_s) != now {
-                        define(&one.shown.origin, store)?;
-                        repeat(&key, row, one)?;
+                        define(tables, &one.shown.origin, store)?;
+                        repeat(tables, &key, row, one)?;
                     }
                 }
                 last => {
                     let made = made.get(&one.alert.id).copied();
                     let made = made.filter(|made| made.uuid == one.shown.transition_uuid);
                     let entry = entry_of_alert(one, made);
-                    define(&one.shown.origin, store)?;
+                    define(tables, &one.shown.origin, store)?;
                     let row = match last {
                         Some(row) => {
                             row.definition = one.shown.origin.definition;
                             row.notifies_clear = one.notifies_clear;
                             row
                         }
-                        None => rows.entry(key.clone()).or_insert(create(&key, one)?),
+                        None => rows
+                            .entry(key.clone())
+                            .or_insert(create(tables, &key, one)?),
                     };
-                    describe(row, one)?;
-                    add(&key, row, &entry)?;
+                    tables.describe_copy(row.id, &description(one, &context_of(one)))?;
+                    add(tables, &key, row, &entry)?;
                 }
             }
             alive.insert(key);
@@ -293,19 +317,14 @@ impl Cloud {
             .iter()
             .map(|one| (Key::of(&one.place, &one.message.labels), one))
             .collect();
-        let mut waiting = HashSet::new();
-        each(
-            "SELECT health_log_id FROM alert_queue UNION SELECT health_log_id FROM aclk_queue",
-            &[],
-            |row| waiting.extend([row.number(0)]),
-        )?;
+        let waiting = tables.rows_with_waiting_events()?;
         for key in gone {
             let Some(row) = rows.get_mut(&key) else {
                 continue;
             };
-            match heir(&key)? {
+            match heir(tables, &key)? {
                 Some(Heir::Ready { id, number }) => {
-                    delete(row.id)?;
+                    tables.delete_copy(row.id)?;
                     rows.remove(&key);
                     // Cloud has the status of ours, and the Agent leaves out what is as the last one that this row sent.
                     send_row(&key, id, number);
@@ -328,17 +347,17 @@ impl Cloud {
                     false => Status::Removed,
                 };
                 match made.get(&key) {
-                    Some(made) => add(&key, row, &entry_of(made, status))?,
-                    None => end(&key, row, status, seconds(time_ms))?,
+                    Some(made) => add(tables, &key, row, &entry_of(made, status))?,
+                    None => end(tables, &key, row, status, seconds(time_ms))?,
                 }
             } else if !waiting.contains(&row.id) && is_listening(&key) {
                 // Cloud tells nobody of an alert that is removed, so the end of it goes first.
                 if row.status == Status::Removed {
-                    delete(row.id)?;
+                    tables.delete_copy(row.id)?;
                     rows.remove(&key);
                     continue;
                 }
-                end(&key, row, Status::Removed, seconds(time_ms))?;
+                end(tables, &key, row, Status::Removed, seconds(time_ms))?;
             }
             self.is_busy = true;
         }
@@ -346,137 +365,81 @@ impl Cloud {
     }
 }
 
-/// All threads share the database of the Agent, so there MUST NOT be a transaction.
-fn run(sql: &'static str, values: &[Value<'_>]) -> Result<(), SqlError> {
-    Statement::new(sql).run_only(values)
-}
-
-/// Gives each row of the answer to `visit`.
-fn each(
-    sql: &'static str,
-    values: &[Value<'_>],
-    visit: impl FnMut(&sql::Row<'_>),
-) -> Result<(), SqlError> {
-    Statement::new(sql).run(values, visit)
-}
-
-fn text(text: &str) -> Value<'_> {
-    Value::empty_or_text(text.as_bytes())
-}
-
-fn read(nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, SqlError> {
-    // The Agent ended before the first entry was written.
-    run(
-        "DELETE FROM health_log WHERE kind = 1 AND NOT EXISTS (SELECT 1 FROM health_log_detail d \
-         WHERE d.health_log_id = health_log.health_log_id AND d.transition_id = health_log.last_transition_id)",
-        &[],
-    )?;
+fn read(tables: &Meta, nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, Failure> {
     let mut rows = HashMap::new();
     let mut unsent = Vec::new();
-    each(
-        "SELECT l.host_id, l.name, l.chart, l.health_log_id, l.alarm_id, d.unique_id, d.transition_id, d.new_status, d.when_key, \
-         l.config_hash_id, d.updates_id, h.options IS NULL, v.status FROM health_log l \
-         JOIN health_log_detail d ON d.health_log_id = l.health_log_id AND d.transition_id = l.last_transition_id \
-         LEFT JOIN alert_hash h ON h.hash_id = l.config_hash_id LEFT JOIN alert_version v ON v.health_log_id = l.health_log_id \
-         WHERE l.kind = 1",
-        &[],
-        |cells| {
-            let uuid = |column| Uuid::from_bytes(cells.uuid(column).unwrap_or_default());
-            let text = |column| cells.whole_text(column).unwrap_or_default();
-            let key = Key {
-                node: uuid(0),
-                name: text(1),
-                chart: text(2),
-            };
-            let row = Row {
-                id: cells.number(3),
-                alarm: cells.number(4),
-                number: cells.number(5),
-                uuid: uuid(6),
-                status: Status::read(cells.number(7)),
-                when_s: cells.number(8),
-                definition: uuid(9),
-                no_data_s: cells.number(10),
-                notifies_clear: cells.number(11) != 0,
-            };
-            if nodes.contains(&key.node) && cells.number(12) != row.status.number() {
-                unsent.push(key.clone());
-            }
-            rows.insert(key, row);
-        },
-    )?;
-    // The Agent ended between the entry and the queue. When Cloud has it, the queue knows.
+    for copy in tables.copies()? {
+        let row = Row::of(&copy);
+        let key = Key {
+            node: Uuid::from_bytes(copy.node),
+            name: copy.name,
+            chart: copy.chart,
+        };
+        if nodes.contains(&key.node) && copy.in_cloud != row.status.number() {
+            unsent.push(key.clone());
+        }
+        rows.insert(key, row);
+    }
+    // The Agent ended between the event and the queue. When Cloud has it, the queue knows.
     for key in unsent {
         send(&key, &rows[&key], Status::Clear);
     }
     Ok(rows)
 }
 
+/// Nothing for an empty text.
+fn some(text: &str) -> Option<&[u8]> {
+    (!text.is_empty()).then_some(text.as_bytes())
+}
+
 /// Stores what the rule says, which Cloud asks for by the UUID.
-fn define(origin: &Origin, store: &Store) -> Result<(), SqlError> {
+fn define(tables: &Meta, origin: &Origin, store: &Store) -> Result<(), Failure> {
     let Some(definition) = store.definition(origin.definition) else {
         return Ok(());
     };
-    let label = |name: &str| match text_of(&definition.labels, name) {
-        "" => text("Other"),
-        label => text(label),
-    };
+    let label = |name: &str| Some(some(text_of(&definition.labels, name)).unwrap_or(b"Other"));
     let levels = definition.levels.each_ref();
     let levels = levels.map(|level| level.as_deref().map(no_tag));
-    let level = |level: usize| levels[level].as_deref().map_or_else(Value::null, text);
+    let [warning, critical] = levels
+        .each_ref()
+        .map(|level| level.as_deref().map(str::as_bytes));
     let every_s = (definition.every_ms / 1000).max(1);
     let (every_text, expr, source) = (
         every_s.to_string(),
         no_tag(&definition.expr),
         origin.source(),
     );
-    let values = [
-        blob(&origin.definition),
-        text(&definition.name),
-        text(&definition.context),
-        label("class"),
-        label("component"),
-        label("type"),
-        text(&every_text),
-        Value::number(every_s),
-        text(&definition.unit),
-        text(&expr),
-        level(0),
-        level(1),
-        text(&definition.notify),
-        text(text_of(&definition.annotations, "summary")),
-        text(text_of(&definition.annotations, "description")),
-        match definition.notify_clear {
-            true => Value::null(),
-            false => text("no-clear-notification"),
-        },
-        text(&source),
-    ];
-    run(
-        "INSERT INTO alert_hash (hash_id, template, on_key, class, component, type, every, p_update_every, units, calc, warn, crit, \
-         to_key, summary, info, options, source, date_updated, kind) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch(), 1) \
-         ON CONFLICT (hash_id) DO UPDATE SET source = excluded.source, date_updated = excluded.date_updated",
-        &values,
-    )
+    let rule = Rule {
+        id: origin.definition.into_bytes().into(),
+        template: Some(definition.name.as_bytes()),
+        on: Some(definition.context.as_bytes()),
+        class: label("class"),
+        component: label("component"),
+        kind: label("type"),
+        every: Some(every_text.as_bytes()),
+        update_every: every_s,
+        units: Some(definition.unit.as_bytes()),
+        calculation: Some(expr.as_bytes()),
+        warning,
+        critical,
+        recipient: Some(definition.notify.as_bytes()),
+        summary: Some(text_of(&definition.annotations, "summary").as_bytes()),
+        info: Some(text_of(&definition.annotations, "description").as_bytes()),
+        options: (!definition.notify_clear).then_some(b"no-clear-notification"),
+        source: Some(source.as_bytes()),
+        ..Rule::default()
+    };
+    tables.store_rule_of_copies(&rule, now_s())
 }
 
-/// A row without an entry.
-fn create(key: &Key, one: &One) -> Result<Row, SqlError> {
-    let (mut id, mut alarm) = (0, 0);
-    // An older Agent took these alerts for its own and gave the next numbers to alerts of `health.d`.
-    each(
-        "INSERT INTO health_log (host_id, alarm_id, name, chart, kind) \
-         SELECT ?1, 1 + max(?2, ifnull(max(alarm_id), 0)), ?3, ?4, 1 FROM health_log WHERE host_id = ?1 \
-         RETURNING health_log_id, alarm_id",
-        &[
-            blob(&key.node),
-            Value::number(FIRST_OF_ALERTS_D),
-            text(&key.name),
-            text(&key.chart),
-        ],
-        |row| (id, alarm) = (row.number(0), row.number(1)),
-    )?;
+fn now_s() -> i64 {
+    (clock::time_of_day_us() / 1_000_000).cast_signed()
+}
+
+/// A row without an event.
+fn create(tables: &Meta, key: &Key, one: &One) -> Result<Row, Failure> {
+    let first = i64::from(FIRST_OF_ALERTS_D) + 1;
+    let (id, alarm) = tables.create_copy(key.node.as_bytes(), &key.name, &key.chart, first)?;
     Ok(Row {
         id,
         alarm,
@@ -490,26 +453,24 @@ fn create(key: &Key, one: &One) -> Result<Row, SqlError> {
     })
 }
 
-/// Stores what does not depend on the entry.
-fn describe(row: &Row, one: &One) -> Result<(), SqlError> {
-    let place = &one.shown.place;
-    let context: String = place.context.chars().take(LONGEST_CONTEXT).collect();
-    run(
-        "UPDATE health_log SET config_hash_id = ?, recipient = ?, units = ?, chart_context = ?, chart_name = ? \
-         WHERE health_log_id = ?",
-        &[
-            blob(&one.shown.origin.definition),
-            text(&one.recipient),
-            text(&one.alert.unit),
-            text(&context),
-            text(&place.chart_name),
-            Value::number(row.id),
-        ],
-    )
+fn context_of(one: &One) -> String {
+    let context = one.shown.place.context.chars();
+    context.take(LONGEST_CONTEXT).collect()
+}
+
+/// What does not depend on the event.
+fn description<'a>(one: &'a One, context: &'a str) -> Description<'a> {
+    Description {
+        rule: one.shown.origin.definition.as_bytes(),
+        recipient: &one.recipient,
+        units: &one.alert.unit,
+        context,
+        chart_name: &one.shown.place.chart_name,
+    }
 }
 
 /// Writes the entry and sends it.
-fn add(key: &Key, row: &mut Row, entry: &Entry) -> Result<(), SqlError> {
+fn add(tables: &Meta, key: &Key, row: &mut Row, entry: &Entry) -> Result<(), Failure> {
     let from = row.status;
     let old = match (from, entry.status.is_raised()) {
         (Status::Removed, true) => Status::Clear,
@@ -521,45 +482,34 @@ fn add(key: &Key, row: &mut Row, entry: &Entry) -> Result<(), SqlError> {
     row.uuid = entry.uuid;
     row.status = entry.status;
     row.no_data_s = entry.no_data_s;
-    let numbers = [
-        row.id,
-        row.number,
-        row.alarm,
-        row.number,
-        row.when_s,
-        entry.duration_s,
-        entry.raised_for_s,
-        row.when_s,
-        entry.status.number(),
-        old.number(),
+    tables.store_event_of_copy(&NewEvent {
+        row: row.id,
+        alert: row.alarm,
+        number: row.number,
+        when_s: row.when_s,
+        duration_s: entry.duration_s,
+        raised_for_s: entry.raised_for_s,
+        status: entry.status.number(),
+        old_status: old.number(),
         // Not used for a transition of this kind, and not sent.
-        entry.no_data_s,
-    ];
-    let mut values: Vec<_> = numbers.map(Value::number).into();
-    values.extend([
-        Value::real(entry.value),
-        Value::real(entry.old_value),
-        blob(&entry.uuid),
-        text(&entry.summary),
-        text(&entry.info),
-    ]);
-    // What an Agent wrote that ended before it was the last one.
-    run(
-        "DELETE FROM health_log_detail WHERE health_log_id = ? AND unique_id >= ?",
-        &[Value::number(row.id), Value::number(row.number)],
-    )?;
-    run(
-        "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, when_key, duration, non_clear_duration, \
-         delay_up_to_timestamp, new_status, old_status, updates_id, new_value, old_value, transition_id, summary, info, \
-         updated_by_id, flags, exec_run_timestamp, exec_code, delay, last_repeat, global_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0)",
-        &values,
-    )?;
-    finish(key, row, old)
+        no_data_s: entry.no_data_s,
+        value: entry.value,
+        old_value: entry.old_value,
+        transition: entry.uuid.as_bytes(),
+        summary: &entry.summary,
+        info: &entry.info,
+    })?;
+    finish(tables, key, row, old)
 }
 
 /// Ends an alert of which only the row is known. The entry has the texts of the last one.
-fn end(key: &Key, row: &mut Row, status: Status, time_s: i64) -> Result<(), SqlError> {
+fn end(
+    tables: &Meta,
+    key: &Key,
+    row: &mut Row,
+    status: Status,
+    time_s: i64,
+) -> Result<(), Failure> {
     let (from, last) = (row.status, row.number);
     // The reason was lost with the Agent that knew it. An entry that follows CLEAR says nothing new.
     let why = match from.is_raised() {
@@ -571,78 +521,43 @@ fn end(key: &Key, row: &mut Row, status: Status, time_s: i64) -> Result<(), SqlE
     row.uuid = Uuid::new_v4();
     row.status = status;
     row.no_data_s = 0;
-    run(
-        "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, when_key, duration, non_clear_duration, \
-         delay_up_to_timestamp, new_status, old_status, updates_id, new_value, old_value, transition_id, summary, info, \
-         updated_by_id, flags, exec_run_timestamp, exec_code, delay, last_repeat, global_id) \
-         SELECT health_log_id, ?1, alarm_id, ?1, ?2, ?2 - when_key, 0, ?2, ?3, new_status, 0, new_value, new_value, ?4, summary, \
-         ?5 || info, 0, 0, 0, 0, 0, 0, 0 FROM health_log_detail WHERE health_log_id = ?6 AND unique_id = ?7",
-        &[
-            Value::number(row.number),
-            Value::number(row.when_s),
-            Value::number(status.number()),
-            blob(&row.uuid),
-            text(why),
-            Value::number(row.id),
-            Value::number(last),
-        ],
-    )?;
-    finish(key, row, from)
+    tables.end_copy(&EndOfCopy {
+        row: row.id,
+        last,
+        number: row.number,
+        when_s: row.when_s,
+        status: status.number(),
+        transition: row.uuid.as_bytes(),
+        why,
+    })?;
+    finish(tables, key, row, from)
 }
 
-/// Makes the new entry the last one, and sends it.
-fn finish(key: &Key, row: &Row, from: Status) -> Result<(), SqlError> {
-    run(
-        "UPDATE health_log SET last_transition_id = ? WHERE health_log_id = ?",
-        &[blob(&row.uuid), Value::number(row.id)],
-    )?;
+/// Sends the last entry.
+fn finish(tables: &Meta, key: &Key, row: &Row, from: Status) -> Result<(), Failure> {
     send(key, row, from);
-    // One that Cloud did not get yet stays until then, or people would not hear of an alert that was short.
-    run(
-        "DELETE FROM health_log_detail WHERE health_log_id = ?1 AND unique_id < ?2 \
-         AND unique_id NOT IN (SELECT unique_id FROM aclk_queue WHERE health_log_id = ?1)",
-        &[Value::number(row.id), Value::number(row.number)],
-    )
+    tables.forget_events_of_copy(row.id, row.number)
 }
 
 /// Sends the last entry again with the texts of now. Cloud takes one with the same time and tells nobody. It gets another number,
 /// so that one that is just being sent does not take it off the queue.
-fn repeat(key: &Key, row: &mut Row, one: &One) -> Result<(), SqlError> {
+fn repeat(tables: &Meta, key: &Key, row: &mut Row, one: &One) -> Result<(), Failure> {
     let last = row.number;
     row.number += 1;
     row.definition = one.shown.origin.definition;
     row.no_data_s = no_data_s(one);
     row.notifies_clear = one.notifies_clear;
-    describe(row, one)?;
-    run(
-        "UPDATE health_log_detail SET unique_id = ?, updates_id = ?, summary = ?, info = ? WHERE health_log_id = ? AND unique_id = ?",
-        &[
-            Value::number(row.number),
-            Value::number(row.no_data_s),
-            text(text_of(&one.alert.annotations, "summary")),
-            text(&info_of_alert(one)),
-            Value::number(row.id),
-            Value::number(last),
-        ],
-    )?;
-    run(
-        "UPDATE alert_queue SET unique_id = ? WHERE health_log_id = ?",
-        &[Value::number(row.number), Value::number(row.id)],
-    )?;
+    let again = Again {
+        row: row.id,
+        last,
+        number: row.number,
+        no_data_s: row.no_data_s,
+        summary: text_of(&one.alert.annotations, "summary"),
+        info: &info_of_alert(one),
+    };
+    tables.repeat_event_of_copy(&again, &description(one, &context_of(one)))?;
     send_row(key, row.id, row.number);
     Ok(())
-}
-
-fn delete(id: i64) -> Result<(), SqlError> {
-    [
-        "DELETE FROM health_log WHERE health_log_id = ?",
-        "DELETE FROM health_log_detail WHERE health_log_id = ?",
-        "DELETE FROM alert_version WHERE health_log_id = ?",
-        "DELETE FROM alert_queue WHERE health_log_id = ?",
-        "DELETE FROM aclk_queue WHERE health_log_id = ?",
-    ]
-    .into_iter()
-    .try_for_each(|sql| run(sql, &[Value::number(id)]))
 }
 
 /// An alert of `health.d` with the name and the chart of one of ours that is gone. Cloud takes both for one, so the end of ours
@@ -658,28 +573,20 @@ enum Heir {
     },
 }
 
-fn heir(key: &Key) -> Result<Option<Heir>, SqlError> {
-    let mut found = None;
-    each(
-        "SELECT l.health_log_id, d.unique_id, d.new_status, d.when_key FROM health_log l \
-         JOIN health_log_detail d ON d.health_log_id = l.health_log_id AND d.transition_id = l.last_transition_id \
-         WHERE l.host_id = ? AND l.name = ? AND l.chart = ? AND l.kind IS NOT 1 ORDER BY d.unique_id",
-        &[blob(&key.node), text(&key.name), text(&key.chart)],
-        |row| {
-            found = match row.number(2) {
-                UNINITIALIZED => Some(Heir::Starts {
-                    when_s: row.number(3),
-                }),
-                // Not the ones that are removed, and those without a condition, of which Cloud hears nothing.
-                status if Status::read(status) != Status::Removed => Some(Heir::Ready {
-                    id: row.number(0),
-                    number: row.number(1),
-                }),
-                _ => return,
-            };
-        },
-    )?;
-    Ok(found)
+fn heir(tables: &Meta, key: &Key) -> Result<Option<Heir>, Failure> {
+    let heirs = tables.heirs(key.node.as_bytes(), &key.name, &key.chart)?;
+    let heir = |last: &copies::Heir| match last.status {
+        UNINITIALIZED => Some(Heir::Starts {
+            when_s: last.when_s,
+        }),
+        // Not the ones that are removed, and those without a condition, of which Cloud hears nothing.
+        status if Status::read(status) != Status::Removed => Some(Heir::Ready {
+            id: last.row,
+            number: last.number,
+        }),
+        _ => None,
+    };
+    Ok(heirs.iter().filter_map(heir).next_back())
 }
 
 fn is_listening(key: &Key) -> bool {

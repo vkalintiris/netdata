@@ -170,20 +170,6 @@ unsafe extern "C" {
     /// Opens the files of the Agent's database in place of the one in memory. Returns whether that worked.
     pub fn nd_agent_play_open_database() -> bool;
 
-    /// SQLite takes the time of `unixepoch()` from the clock of the Agent. Returns whether that worked.
-    pub fn nd_agent_play_set_clock_of_database() -> bool;
-
-    /// Copies the Agent's database to a file, or from it. Returns whether that worked.
-    pub fn nd_agent_play_copy_database(filename: *const c_char, is_saved: bool) -> bool;
-
-    /// Runs statements in the Agent's database, or in the file, which is null otherwise. Gives to `visit` what went wrong.
-    pub fn nd_agent_play_sql(
-        filename: *const c_char,
-        sql: *const c_char,
-        visit: PlayTextVisitor,
-        context: *mut c_void,
-    );
-
     /// Starts METASYNC.
     pub fn nd_agent_play_start_metasync();
 

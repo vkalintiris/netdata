@@ -2445,6 +2445,7 @@ dependencies = [
  "c-header",
  "indexmap",
  "netdata-agent",
+ "netdata-database",
  "netdata-health-engine",
  "prost",
  "uuid",

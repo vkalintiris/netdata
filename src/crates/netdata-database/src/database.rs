@@ -5,6 +5,7 @@ use crate::{
     failure::Failure,
     interface::Cache,
     told,
+    turns::{Haste, Turn, Turns},
     work::Work,
 };
 use std::{
@@ -26,6 +27,8 @@ pub(crate) struct Database {
     /// Without a WAL a reader would keep the writer out, so all take turns on that one.
     has_wal: AtomicBool,
     readers: Readers,
+    /// Of all who write the file, when not only this does.
+    turns: Option<&'static Turns>,
 }
 
 impl Database {
@@ -35,11 +38,25 @@ impl Database {
             writer: Mutex::default(),
             has_wal: AtomicBool::new(false),
             readers: Readers::new(path),
+            turns: None,
         }
     }
 
-    pub(crate) fn file(&self) -> &File {
+    /// For a file that others write too, in the same process.
+    pub(crate) fn with_turns(path: PathBuf, turns: &'static Turns) -> Self {
+        let turns = Some(turns);
+        Self {
+            turns,
+            ..Self::new(path)
+        }
+    }
+
+    pub(crate) fn file(&self) -> &Arc<File> {
         self.readers.file()
+    }
+
+    pub(crate) fn readers(&self) -> &Readers {
+        &self.readers
     }
 
     /// Opens it, and makes it when there is none. `prepare` makes the tables. A file that is there can be used also after a
@@ -52,10 +69,26 @@ impl Database {
         let writer = self.readers.file.write()?;
         let set_up = writer.set_up(version, None);
         let prepared = set_up.and_then(|()| prepare(&writer.work()));
+        self.begin(writer);
+        prepared
+    }
+
+    /// Opens it after another connection has set it up. `has_to_copy`: see [`Writer::after_commit`].
+    pub(crate) fn join(
+        &self,
+        has_to_copy: impl FnMut(i32) -> bool + Send + 'static,
+    ) -> Result<(), Failure> {
+        let mut writer = self.readers.file.write()?;
+        let joined = writer.join();
+        let joined = joined.and_then(|()| writer.after_commit(has_to_copy));
+        self.begin(writer);
+        joined
+    }
+
+    fn begin(&self, writer: Writer) {
         let has_wal = writer.has_wal().unwrap_or(false);
         self.has_wal.store(has_wal, Ordering::Release);
         *turn(&self.writer) = Some(writer);
-        prepared
     }
 
     /// Waits until no other thread writes.
@@ -63,7 +96,23 @@ impl Database {
         &self,
         work: impl FnOnce(&mut Writer) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        let _turn = self.turn()?;
         work(turn(&self.writer).as_mut().ok_or(Failure::Closed)?)
+    }
+
+    fn turn(&self) -> Result<Option<Turn<'_>>, Failure> {
+        let Some(turns) = self.turns else {
+            return Ok(None);
+        };
+        let Some(turn) = turns.turn(Haste::Urgent) else {
+            // It would wait for itself, for ever.
+            let name = self.file().name();
+            told::error(&format!(
+                "SQL: {name}: this thread writes already, on another connection"
+            ));
+            return Err(Failure::Failed);
+        };
+        Ok(Some(turn))
     }
 
     /// Sees what is committed. `work` MUST NOT use this database for anything else.
@@ -94,7 +143,10 @@ impl Database {
             told::warning(&format!("SQL: {name}: it is still in use and stays open"));
             return;
         };
-        if let Some(writer) = writer.take() {
+        // who closes a file with others last does it
+        if let Some(writer) = writer.take()
+            && self.turns.is_none()
+        {
             // the log has what does not work
             let _ = writer.work().run_once("PRAGMA optimize");
         }
@@ -125,7 +177,7 @@ impl Readers {
         }
     }
 
-    pub(crate) fn file(&self) -> &File {
+    fn file(&self) -> &Arc<File> {
         &self.file
     }
 

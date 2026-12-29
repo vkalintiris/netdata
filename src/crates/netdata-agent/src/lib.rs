@@ -11,8 +11,8 @@
 //! Agent has in memory of an instance while something collects it, such as the last value. [`Host::charts`] walks all of them.
 //! [`ChartRef::lookup`] makes one value from its stored samples.
 //!
-//! [`services`] is for the threads that work in the Agent, and [`clock`] has its clocks. [`sql`] reads and writes the Agent's
-//! database.
+//! [`services`] is for the threads that work in the Agent, and [`clock`] has its clocks. The Agent's databases are in the crate
+//! `netdata-database`.
 //!
 //! This prints all charts of all hosts with their labels:
 //! ```no_run
@@ -143,7 +143,6 @@ pub mod page;
 pub mod play;
 pub mod processes;
 pub mod services;
-pub mod sql;
 pub mod statistics;
 mod stop;
 #[cfg(feature = "storage")]

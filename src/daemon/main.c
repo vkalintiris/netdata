@@ -507,7 +507,7 @@ int netdata_main(int argc, char **argv) {
 
                         if(strcmp(optarg, "sqlite-alert-cleanup") == 0) {
                             errno_clear();
-                            if(sql_init_meta_database(DB_CHECK_NONE, 0))
+                            if(sqlite_library_init() || sql_init_meta_database(DB_CHECK_NONE, 0))
                                 netdata_log_error("Failed to open database");
                             else
                                 netdata_health_end_deleted_charts();

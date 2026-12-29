@@ -7,159 +7,22 @@ use std::sync::{Arc, Mutex};
 
 use netdata_agent::log::Priority;
 use netdata_agent::services;
-use netdata_agent::sql::{Prepared, Row, Statement, Value};
+use netdata_database::health::{self as tables, Id};
+use netdata_database::meta;
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::Status;
 use netdata_health_engine::log::{
-    Added, Entry, Event, FIRST_OF_ALERTS_D, Last, Log, Numbers, State, Who, flags,
+    Added, Entry, Event, FIRST_OF_ALERTS_D, Last, Log, Numbers, State, Texts, Who, flags,
 };
 use uuid::Uuid;
 
 use crate::cloud;
 use crate::definitions;
-use crate::entry::{self, Pinned, clock, is_running, lock};
+use crate::entry::{self, Pinned, clock, clock_us, is_running, lock};
 use crate::round;
 
 #[cfg(feature = "agent-tests")]
 mod agent_tests;
-
-/// The tables also have a copy of the alerts of `alerts.d`, for Netdata Cloud. Nothing here cares for them, but a build without
-/// them ends them as its own.
-#[cfg(feature = "promql")]
-macro_rules! not_of_alerts_d {
-    ($table:literal) => {
-        concat!(" AND ", $table, ".kind IS NOT 1 ")
-    };
-}
-#[cfg(not(feature = "promql"))]
-macro_rules! not_of_alerts_d {
-    ($table:literal) => {
-        " "
-    };
-}
-
-pub(crate) use not_of_alerts_d;
-
-const UPDATE: Statement = Statement::often(
-    "UPDATE health_log_detail SET updated_by_id = @updated_by, flags = @flags, exec_run_timestamp = @exec_time, \
-     exec_code = @exec_code WHERE unique_id = @unique_id AND alarm_id = @alarm_id AND transition_id = @transaction",
-);
-
-/// A new alert starts without a latest transition: `SET_LATEST` names it once its detail is saved.
-const INSERT: Statement = Statement::often(
-    "INSERT INTO health_log (host_id, alarm_id, \
-     config_hash_id, name, chart, exec, recipient, units, chart_context, chart_name) \
-     VALUES (@host_id,@alarm_id, @config_hash_id,@name,@chart,@exec,@recipient,@units,@chart_context,\
-     @chart_name) ON CONFLICT (host_id, alarm_id) DO UPDATE \
-     SET alarm_id = excluded.alarm_id RETURNING health_log_id",
-);
-
-const INSERT_DETAIL: Statement = Statement::often(
-    "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, \
-     updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, \
-     info, exec_code, new_status, old_status, delay, new_value, old_value, last_repeat, transition_id, global_id, summary) \
-     VALUES (@health_log_id,@unique_id,@alarm_id,@alarm_event_id,@updated_by_id,@updates_id,@when_key,@duration,\
-     @non_clear_duration,@flags,@exec_run_timestamp,@delay_up_to_timestamp, @info,@exec_code,@new_status,@old_status,\
-     @delay,@new_value,@old_value,@last_repeat,@transition_id,@global_id,@summary)",
-);
-
-/// The latest transition of an alert only moves forward. Its transitions can be saved out of order, since METASYNC saves those
-/// of made and removed alerts and the health thread its own: an older one that comes later leaves it alone. It is set only
-/// once the row of the transition exists, so the number that is compared is always there; a pointer to a row that was cleaned
-/// up gives way. The numbers begin at the clock and have 32 bits, so this holds until about 2106.
-const SET_LATEST: Statement = Statement::often(
-    "UPDATE health_log SET last_transition_id = @transition_id, chart_name = @chart_name, \
-     config_hash_id = @config_hash_id WHERE health_log_id = @health_log_id \
-     AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld \
-     WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id",
-);
-
-const LAST_SENT: Statement = Statement::often(
-    "SELECT hld.new_status FROM health_log hl, health_log_detail hld \
-     WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags \
-     AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1",
-);
-
-/// The latest transitions stay, however old they are. An alert whose first transition is not saved yet has none, and a NULL
-/// in a `NOT IN` list would make it match nothing. No later transition updates a reminder, which has a `last_repeat`: only the
-/// latest one is kept.
-const CLEAN: Statement = Statement::new(
-    "DELETE FROM health_log_detail WHERE health_log_id IN \
-     (SELECT health_log_id FROM health_log WHERE host_id = @host_id) AND when_key < UNIXEPOCH() - @history \
-     AND (updated_by_id <> 0 OR last_repeat <> 0) AND transition_id NOT IN \
-     (SELECT last_transition_id FROM health_log hl WHERE hl.host_id = @host_id AND hl.last_transition_id IS NOT NULL)",
-);
-
-const NODES: Statement = Statement::new("SELECT host_id, hostname FROM host");
-
-/// A chart without a name leaves all alerts of its node: `NOT IN` a list with a NULL is never true.
-static END_CHARTS: Statement = Statement::new(concat!(
-    "DELETE FROM health_log WHERE host_id = @host_id AND chart NOT IN \
-     (SELECT type||'.'||id FROM chart WHERE host_id = @host_id)",
-    not_of_alerts_d!("health_log")
-));
-
-const LAST_STATUSES: Statement = Statement::new(concat!(
-    "SELECT hld.new_status, hld.unique_id, hld.alarm_id, hld.alarm_event_id, hld.transition_id FROM health_log hl, ",
-    "health_log_detail hld WHERE hl.host_id = @host_id AND hl.last_transition_id = hld.transition_id",
-    not_of_alerts_d!("hl"),
-));
-
-const LAST_NUMBER: Statement = Statement::new(
-    "SELECT MAX(hld.unique_id) FROM health_log_detail hld, health_log hl \
-     WHERE hl.host_id = @host_id AND hl.health_log_id = hld.health_log_id",
-);
-
-const REMOVE: Statement = Statement::new(
-    "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, updated_by_id, updates_id, when_key, \
-     duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, \
-     delay, new_value, old_value, last_repeat, transition_id, global_id, summary) \
-     SELECT health_log_id, @max_unique_id, @alarm_id, @alarm_event_id, 0, @unique_id, UNIXEPOCH(), 0, 0, flags, \
-     exec_run_timestamp, UNIXEPOCH(), info, exec_code, -2, \
-     new_status, delay, NULL, new_value, 0, @transition_id, NOW_USEC(0), summary FROM health_log_detail \
-     WHERE unique_id = @unique_id AND transition_id = @last_transition_id RETURNING health_log_id, old_status",
-);
-
-const REPLACE_REMOVED: Statement = Statement::new(
-    "UPDATE health_log_detail SET flags = flags | @flag, updated_by_id = @updated_by WHERE \
-     unique_id = @unique_id AND transition_id = @transition_id",
-);
-
-const SET_REMOVED: Statement = Statement::new(
-    "UPDATE health_log SET last_transition_id = @transition WHERE alarm_id = @alarm_id AND \
-     last_transition_id = @prev_trans AND host_id = @host_id",
-);
-
-/// Only alerts whose rule is known. The order of the rows is that of the log in memory.
-const LOAD: Statement = Statement::new(concat!(
-    "SELECT hld.unique_id, hld.alarm_id, hld.alarm_event_id, hl.config_hash_id, hld.updated_by_id, ",
-    "hld.updates_id, hld.when_key, hld.duration, hld.non_clear_duration, hld.flags, hld.exec_run_timestamp, ",
-    "hld.delay_up_to_timestamp, hl.name, hl.chart, hld.exec_code, hld.new_status, hld.old_status, hld.delay, ",
-    "hld.new_value, hld.old_value, hld.last_repeat, hld.transition_id, hld.global_id ",
-    "FROM health_log hl, alert_hash ah, health_log_detail hld ",
-    "WHERE hl.config_hash_id = ah.hash_id and hl.host_id = @host_id and hl.last_transition_id = hld.transition_id",
-    not_of_alerts_d!("hl"),
-));
-
-/// The highest numbers of an alert and of an event, whether or not `LOAD` finds them. An Agent that did not know the alerts of
-/// `alerts.d` went on with their numbers, which begin at `@first`.
-const LAST_NUMBERS: Statement = Statement::new(concat!(
-    "SELECT (SELECT MAX(alarm_id) FROM health_log WHERE host_id = @host_id AND alarm_id < @first",
-    not_of_alerts_d!("health_log"),
-    "), (SELECT MAX(hld.unique_id) FROM health_log hl, health_log_detail hld WHERE hl.host_id = @host_id ",
-    "AND hl.health_log_id = hld.health_log_id",
-    not_of_alerts_d!("hl"),
-    ")",
-));
-
-const FIND: Statement = Statement::new(concat!(
-    "SELECT alarm_id, health_log_id FROM health_log WHERE host_id = @host_id AND chart = @chart AND name = @name",
-    not_of_alerts_d!("health_log"),
-));
-
-const NEXT_EVENT: Statement = Statement::new(
-    "SELECT MAX(alarm_event_id)+1 FROM health_log_detail WHERE health_log_id = @health_log_id AND alarm_id = @alarm_id",
-);
 
 /// The log of a node.
 #[derive(Default)]
@@ -193,8 +56,8 @@ struct Waiting {
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
 /// Two threads can save an entry at once: METASYNC, and the health thread when it has decided its message. Without this, both
-/// could insert it, or one an event while the other still has its definition. There is one connection, which runs one statement
-/// at a time, so this costs nothing.
+/// could insert it, or one an event while the other still has its definition. Only one of them can write at a time anyway, so this
+/// costs nothing.
 static SAVING: Mutex<()> = Mutex::new(());
 
 pub(crate) fn problem(host_name: &[u8], what: &str) {
@@ -272,29 +135,31 @@ impl NodeLog {
         save_definitions();
         self.end_alerts(node, name);
         let (mut entries, mut errors) = (Vec::new(), 0_usize);
-        let _ = LOAD.run_while(&[Value::uuid(&self.node)], |row| {
-            match loaded(row) {
-                Ok(entry) => entries.push(entry),
-                Err(what) => {
-                    errors += 1;
-                    problem(name, what);
+        // the log has what does not work
+        let database = meta::of_agent();
+        let _ = database.as_ref().map(|database| {
+            database.last_events_with_rule(&self.node, |event| {
+                match loaded(event) {
+                    Ok(entry) => entries.push(entry),
+                    Err(what) => {
+                        errors += 1;
+                        problem(name, what);
+                    }
                 }
-            }
-            is_running()
+                is_running()
+            })
         });
         let priority = if errors == 0 {
             Priority::Debug
         } else {
             Priority::Warning
         };
-        let mut last = Last::default();
-        let values = [Value::uuid(&self.node), Value::number(FIRST_OF_ALERTS_D)];
-        let _ = LAST_NUMBERS.run(&values, |row| {
-            last = Last {
-                alert: row.number(0) as u32,
-                entry: row.number(1) as u32,
-            }
-        });
+        let last = database.and_then(|it| it.last_numbers(&self.node, FIRST_OF_ALERTS_D.into()));
+        let last = last.unwrap_or_default();
+        let last = Last {
+            alert: last.alert as u32,
+            entry: last.event as u32,
+        };
         let count = entries.len();
         let text = format!(
             "]: Table health_log, loaded {count} alarm entries, errors in {errors} entries."
@@ -308,71 +173,37 @@ impl NodeLog {
     }
 
     fn end_alerts(&self, node: Pinned<'_>, name: &[u8]) {
-        struct Last {
-            entry: i64,
-            alert: i64,
-            event: i64,
-            transition: [u8; 16],
-        }
+        let Ok(database) = meta::of_agent() else {
+            return;
+        };
         let mut alerts = Vec::new();
-        let _ = LAST_STATUSES.run_while(&[Value::uuid(&self.node)], |row| {
-            let Some(transition) = row.uuid(4) else {
+        let _ = database.last_events(&self.node, |last| {
+            if last.transition.known().is_none() {
                 problem(name, "invalid transition id while checking removed alerts");
-                return is_running();
-            };
-            if row.number(0) != Status::Removed as i64 {
-                alerts.push(Last {
-                    entry: row.number(1),
-                    alert: row.number(2),
-                    event: row.number(3),
-                    transition,
-                });
+            } else if last.status != Status::Removed as i64 {
+                alerts.push(last);
             }
             is_running()
         });
         if alerts.is_empty() {
             return;
         }
-        let mut number = 0;
-        let _ = LAST_NUMBER.run(&[Value::uuid(&self.node)], |row| number = row.number(0));
-        for last in alerts {
-            number += 1;
-            if last.alert == 0 || last.event == 0 || last.entry == 0 {
+        let number = database.last_event_number(&self.node).unwrap_or_default();
+        for (last, number) in alerts.iter().zip(number + 1..) {
+            if last.alert == 0 || last.of_alert == 0 || last.number == 0 {
                 continue;
             }
-            let transition = Uuid::new_v4().into_bytes();
-            let now = clock();
-            let values = [
-                Value::number(number),
-                Value::number(last.alert),
-                Value::number(last.event + 1),
-                Value::number(last.entry),
-                Value::uuid(&transition),
-                Value::uuid(&last.transition),
-            ];
-            let _ = REMOVE.run(&values, |row| {
-                let _ = REPLACE_REMOVED.run_only(&[
-                    Value::number(flags::UPDATED),
-                    Value::number(number),
-                    Value::number(last.entry),
-                    Value::uuid(&last.transition),
-                ]);
-                let _ = SET_REMOVED.run_only(&[
-                    Value::uuid(&transition),
-                    Value::number(last.alert),
-                    Value::uuid(&last.transition),
-                    Value::uuid(&self.node),
-                ]);
-                let queued = cloud::Event {
-                    row: row.number(0),
-                    entry: number,
-                    alert: last.alert as u32,
-                    transition,
-                    old_status: row.number(1) as i32,
-                    status: Status::Removed as i32,
-                    when: now,
+            let status = Status::Removed;
+            cloud::store(node, last.status as i32, status as i32, clock(), |due_s| {
+                let end = tables::End {
+                    number,
+                    transition: Uuid::new_v4().into_bytes(),
+                    status: status as i64,
+                    flag: flags::UPDATED.into(),
+                    now_us: clock_us() as i64,
+                    due_s,
                 };
-                cloud::queue(node, &queued);
+                database.end_alert(&self.node, last, &end)
             });
         }
     }
@@ -381,27 +212,14 @@ impl NodeLog {
         if lock(&self.log).find(who).is_some() {
             return Found::InMemory;
         }
-        let (mut alert, mut row) = (0, 0);
-        let values = [
-            Value::uuid(&self.node),
-            Value::text(who.chart),
-            Value::text(who.name),
-        ];
-        let _ = FIND.run(&values, |found| {
-            (alert, row) = (found.number(0), found.number(1))
-        });
-        if alert == 0 {
+        let known = meta::of_agent().and_then(|it| it.alert(&self.node, who.chart, who.name));
+        let Some(known) = known.ok().flatten().filter(|known| known.alert != 0) else {
             return Found::Nowhere;
-        }
+        };
         // as in C, the number of the alert if there is no event of it
-        let mut next_event = alert;
-        let _ = NEXT_EVENT.run(&[Value::number(row), Value::number(alert)], |found| {
-            if !found.is_null(0) {
-                next_event = found.number(0);
-            }
-        });
+        let next_event = known.last_event.map_or(known.alert, |last| last + 1);
         Found::InDatabase(Numbers {
-            alert: alert as u32,
+            alert: known.alert as u32,
             next_event: next_event as u32,
         })
     }
@@ -436,15 +254,11 @@ impl NodeLog {
         if since_start.is_some() {
             return Ok(since_start);
         }
-        let mut status = None;
-        let values = [
-            Value::uuid(&self.node),
-            Value::number(entry.event.alert),
-            Value::number(entry.event.number),
-            Value::number(flags::EXEC_RUN),
-        ];
-        let has_answered = LAST_SENT.run(&values, |row| status = Some(status_of(row.number(0))));
-        has_answered.map(|()| status).map_err(|_| ())
+        let (alert, number) = (entry.event.alert.into(), entry.event.number.into());
+        let flag = flags::EXEC_RUN.into();
+        let status = meta::of_agent()
+            .and_then(|it| it.status_of_event_with(&self.node, alert, flag, number));
+        status.map(|it| it.map(status_of)).map_err(|_| ())
     }
 
     /// Saves an entry, or what has changed of it. If the database refuses it, `save_refused` does it later. `node` has the log. Once
@@ -480,64 +294,34 @@ impl NodeLog {
     fn try_save(&self, node: Option<Pinned<'_>>, entry: &Entry) -> bool {
         let saving = lock(&SAVING);
         definitions::save(&saving);
+        let Ok(database) = meta::of_agent() else {
+            return false;
+        };
         let (event, state) = (&entry.event, entry.now());
         if state.flags & flags::SAVED != 0 {
-            let is_done = UPDATE.run_only(&[
-                Value::number(state.updated_by),
-                Value::number(state.flags),
-                Value::number(state.sent_at),
-                Value::number(state.exit_code),
-                Value::number(event.number),
-                Value::number(event.alert),
-                Value::uuid(&event.transition),
-            ]);
-            return is_done.is_ok();
+            let changed = database.change_event(&tables::Change {
+                number: event.number.into(),
+                alert: event.alert.into(),
+                transition: event.transition,
+                replaced_by: state.updated_by.into(),
+                flags: state.flags.into(),
+                sent_s: state.sent_at,
+                exit_code: state.exit_code.into(),
+            });
+            return changed.is_ok();
         }
         let Some(texts) = &state.texts else {
             return true;
         };
-        let definition = &texts.rule.definition;
-        let values = [
-            Value::uuid(&self.node),
-            Value::number(event.alert),
-            Value::uuid(&event.hash),
-            Value::text(&event.name),
-            Value::text(&event.chart),
-            Value::text(&definition.exec),
-            Value::text(&definition.recipient),
-            Value::text(&texts.units),
-            Value::text(&texts.context),
-            Value::text(&texts.chart_name),
-        ];
-        let mut has_detail = false;
-        let is_done = INSERT.run(&values, |row| {
-            let row = row.number(0);
-            has_detail = insert_detail(row, event, &state);
-            if !has_detail {
-                return;
+        let stored = stored(event, &state, texts);
+        let store = |due_s| database.store_event(&self.node, &stored, due_s);
+        let is_saved = match node {
+            Some(node) => {
+                let (old_status, status) = (event.old_status as i32, event.status as i32);
+                cloud::store(node, old_status, status, event.when, store)
             }
-            let _ = SET_LATEST.run_only(&[
-                Value::uuid(&event.transition),
-                Value::text(&texts.chart_name),
-                Value::uuid(&event.hash),
-                Value::number(row),
-                Value::number(event.number),
-            ]);
-            // in the same transaction: Cloud is told of what is in the tables, and of nothing else
-            if let Some(node) = node {
-                let queued = cloud::Event {
-                    row,
-                    entry: event.number.into(),
-                    alert: event.alert,
-                    transition: event.transition,
-                    old_status: event.old_status as i32,
-                    status: event.status as i32,
-                    when: event.when,
-                };
-                cloud::queue(node, &queued);
-            }
-        });
-        let is_saved = is_done.is_ok() && has_detail;
+            None => store(None).is_ok(),
+        };
         if is_saved {
             entry.set(flags::SAVED);
         }
@@ -575,88 +359,93 @@ impl NodeLog {
     }
 }
 
-fn insert_detail(row: i64, event: &Event, state: &State) -> bool {
-    let no_text: &[u8] = &[];
-    let (summary, info) = state
-        .texts
-        .as_ref()
-        .map_or((no_text, no_text), |texts| (&texts.summary, &texts.info));
-    INSERT_DETAIL
-        .run_only(&[
-            Value::number(row),
-            Value::number(event.number),
-            Value::number(event.alert),
-            Value::number(event.event),
-            Value::number(state.updated_by),
-            Value::number(event.replaces),
-            Value::number(event.when),
-            Value::number(event.duration),
-            Value::number(event.raised_for),
-            Value::number(state.flags),
-            Value::number(state.sent_at),
-            Value::number(event.due),
-            Value::text(info),
-            Value::number(state.exit_code),
-            Value::number(event.status as i32),
-            Value::number(event.old_status as i32),
-            Value::number(event.delay),
-            Value::real(event.value),
-            Value::real(event.old_value),
-            Value::number(event.last_repeat),
-            Value::uuid(&event.transition),
-            Value::number(event.global_id as i64),
-            Value::text(summary),
-        ])
-        .is_ok()
+/// The row of an entry.
+fn stored<'a>(event: &'a Event, state: &State, texts: &'a Texts) -> tables::Event<'a> {
+    let text = some_text;
+    let definition = &texts.rule.definition;
+    tables::Event {
+        alert: event.alert.into(),
+        rule: event.hash.into(),
+        name: text(&event.name),
+        chart: text(&event.chart),
+        chart_name: text(&texts.chart_name),
+        context: text(&texts.context),
+        exec: text(&definition.exec),
+        recipient: text(&definition.recipient),
+        units: text(&texts.units),
+        number: event.number.into(),
+        of_alert: event.event.into(),
+        replaced_by: state.updated_by.into(),
+        replaces: event.replaces.into(),
+        when_s: event.when,
+        duration_s: event.duration,
+        raised_for_s: event.raised_for,
+        flags: state.flags.into(),
+        sent_s: state.sent_at,
+        due_s: event.due,
+        info: text(&texts.info),
+        exit_code: state.exit_code.into(),
+        status: event.status as i64,
+        old_status: event.old_status as i64,
+        delay_s: event.delay.into(),
+        value: Some(event.value),
+        old_value: Some(event.old_value),
+        last_repeat_s: event.last_repeat,
+        transition: event.transition.into(),
+        global: event.global_id as i64,
+        summary: text(&texts.summary),
+        ..tables::Event::default()
+    }
 }
 
-/// An entry from a row of `LOAD`, or what is wrong with it.
-fn loaded(row: &Row<'_>) -> Result<Entry, &'static str> {
-    let id = |column: usize, what: &'static str| match row.uuid(column) {
-        Some(id) => Ok(id),
-        None if row.is_null(column) => Ok([0; 16]),
-        None => Err(what),
+/// An empty text is none in the tables.
+pub(crate) fn some_text(text: &[u8]) -> Option<&[u8]> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// An entry from the tables, or what is wrong with it.
+fn loaded(stored: &tables::Event<'_>) -> Result<Entry, &'static str> {
+    let id = |id, what| match id {
+        Id::Is(id) => Ok(id),
+        Id::None => Ok([0; 16]),
+        Id::Bad => Err(what),
     };
-    if row.number(0) as u32 == 0 {
+    if stored.number as u32 == 0 {
         return Err("invalid unique id");
     }
-    if row.number(1) as u32 == 0 {
+    if stored.alert as u32 == 0 {
         return Err("invalid alarm id");
     }
-    if row.is_null(12) {
-        return Err("null name field");
-    }
-    if row.is_null(13) {
-        return Err("null chart field");
-    }
+    let name = stored.name.ok_or("null name field")?;
+    let chart = stored.chart.ok_or("null chart field")?;
     let event = Event {
-        number: row.number(0) as u32,
-        alert: row.number(1) as u32,
-        event: row.number(2) as u32,
-        hash: id(3, "invalid config hash id")?,
-        replaces: row.number(5) as u32,
-        when: row.number(6),
-        duration: row.number(7),
-        raised_for: row.number(8),
-        due: row.number(11),
-        name: row.text(12).into(),
-        chart: row.text(13).into(),
-        status: status_of(row.number(15)),
-        old_status: status_of(row.number(16)),
-        delay: row.number(17) as i32,
-        value: row.real(18),
-        old_value: row.real(19),
-        last_repeat: row.number(20),
-        transition: id(21, "invalid transition id")?,
-        global_id: row.number(22) as u64,
+        number: stored.number as u32,
+        alert: stored.alert as u32,
+        event: stored.of_alert as u32,
+        hash: id(stored.rule, "invalid config hash id")?,
+        replaces: stored.replaces as u32,
+        when: stored.when_s,
+        duration: stored.duration_s,
+        raised_for: stored.raised_for_s,
+        due: stored.due_s,
+        name: name.into(),
+        chart: chart.into(),
+        status: status_of(stored.status),
+        old_status: status_of(stored.old_status),
+        delay: stored.delay_s as i32,
+        value: stored.value.unwrap_or_default(),
+        old_value: stored.old_value.unwrap_or_default(),
+        last_repeat: stored.last_repeat_s,
+        transition: id(stored.transition, "invalid transition id")?,
+        global_id: stored.global as u64,
     };
     // the script of a message does not survive a restart, and nobody else would clear the flag
-    let flags = row.number(9) as u32 & !flags::EXEC_IN_PROGRESS | flags::SAVED;
+    let flags = stored.flags as u32 & !flags::EXEC_IN_PROGRESS | flags::SAVED;
     let state = State {
         flags,
-        updated_by: row.number(4) as u32,
-        sent_at: row.number(10),
-        exit_code: row.number(14) as i32,
+        updated_by: stored.replaced_by as u32,
+        sent_at: stored.sent_s,
+        exit_code: stored.exit_code as i32,
         texts: None,
     };
     Ok(Entry::new(event, state))
@@ -688,23 +477,29 @@ pub(crate) fn save_waiting(is_dropped: bool) -> usize {
 /// Deletes the alerts of the charts that the database does not have any more, for `netdata -W sqlite-alert-cleanup`.
 pub(crate) fn end_deleted_charts() {
     entry::log(Priority::Info, &[b"Alert cleanup running ..."]);
-    let end_charts = Prepared::new(&END_CHARTS);
-    let is_read = NODES.run(&[], |row| {
-        let Some(node) = row.uuid(0) else {
+    let mut nodes = Vec::new();
+    let database = meta::of_agent();
+    let is_read = database.as_ref().is_ok_and(|database| {
+        let read = database.nodes(|node, name| {
+            nodes.push((node, name.unwrap_or(b"unknown").to_vec()));
+        });
+        read.is_ok()
+    });
+    for (node, name) in nodes {
+        let Some(node) = node.known() else {
             let text = b"Alert cleanup: skipping host with invalid host_id";
-            return entry::log(Priority::Error, &[text]);
+            entry::log(Priority::Error, &[text]);
+            continue;
         };
         let guid = uuid(node);
-        let name = if row.is_null(1) {
-            b"unknown"
-        } else {
-            row.text(1)
-        };
-        let line = [b"Checking host ", guid.as_bytes(), b" (", name, b")"];
+        let line = [b"Checking host ", guid.as_bytes(), b" (", &name, b")"];
         entry::log(Priority::Info, &line);
-        let _ = end_charts.run_only(&[Value::uuid(&node)]);
-    });
-    let (priority, end): (_, &[u8]) = if is_read.is_ok() {
+        // the log has what does not work
+        let _ = database
+            .as_ref()
+            .map(|database| database.delete_alerts_without_chart(&node));
+    }
+    let (priority, end): (_, &[u8]) = if is_read {
         (Priority::Info, b"Alert cleanup done")
     } else {
         (Priority::Error, b"Failed to check host alerts")
@@ -717,7 +512,7 @@ pub(crate) fn clean(node: &[u8; 16], log: &NodeLog, retention: u32) {
     if retention == 0 {
         return;
     }
-    let _ = CLEAN.run_only(&[Value::uuid(node), Value::number(retention)]);
     let now = clock();
+    let _ = meta::of_agent().and_then(|it| it.clean_events(node, now - i64::from(retention)));
     lock(&log.log).forget_old(now, retention.into());
 }

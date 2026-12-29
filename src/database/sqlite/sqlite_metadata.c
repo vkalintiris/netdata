@@ -802,50 +802,6 @@ void sql_init_meta_failure_reason(char *dst, size_t dst_size, int *os_errno)
     }
 }
 
-static bool metadata_has_readers = false;
-
-bool sql_metadata_has_readers(void)
-{
-    return metadata_has_readers;
-}
-
-// the user can choose another journal, with which a reader and a writer keep each other out
-static bool has_write_ahead_log(sqlite3 *database)
-{
-    sqlite3_stmt *res = NULL;
-    bool found = false;
-    if (PREPARE_STATEMENT(database, "PRAGMA journal_mode", &res)) {
-        if (sqlite3_step_monitored(res) == SQLITE_ROW) {
-            const char *mode = (const char *) sqlite3_column_text(res, 0);
-            found = mode && strcasecmp(mode, "wal") == 0;
-        }
-        SQLITE_FINALIZE(res);
-    }
-    return found;
-}
-
-sqlite3 *sql_metadata_open_reader(void)
-{
-    if (!metadata_has_readers)
-        return NULL;
-
-    char filename[FILENAME_MAX + 1];
-    snprintfz(filename, sizeof(filename) - 1, "%s/netdata-meta.db", netdata_configured_cache_dir);
-
-    sqlite3 *database = NULL;
-    int rc = sqlite3_open_v2(filename, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL);
-    if (rc == SQLITE_OK)
-        rc = sqlite3_busy_timeout(database, SQLITE_BUSY_DELAY_MS);
-    if (rc != SQLITE_OK) {
-        nd_log_limit_static_global_var(erl, 60, 0);
-        nd_log_limit(&erl, NDLS_DAEMON, NDLP_WARNING, "METADATA: cannot open a reader: %s", sqlite3_errstr(rc));
-        sqlite3_close_v2(database);
-        return NULL;
-    }
-    sqlite_let_statements_end(database);
-    return database;
-}
-
 /*
  * Initialize the SQLite database
  * Return 0 on success
@@ -885,9 +841,11 @@ int sql_init_meta_database(db_check_action_type_t rebuild, int memory)
         // note: sqlite_database contains the right name
     }
     else
-        strncpyz(sqlite_database, ":memory:", sizeof(sqlite_database) - 1);
+        // the connection of Rust has the same one; it lives as long as one of the two
+        strncpyz(sqlite_database, "file:/netdata-meta.db?vfs=memdb", sizeof(sqlite_database) - 1);
 
-    rc = sqlite3_open(sqlite_database, &db_meta);
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | (memory ? SQLITE_OPEN_URI : 0);
+    rc = sqlite3_open_v2(sqlite_database, &db_meta, flags, NULL);
     if (rc != SQLITE_OK) {
         sqlite_init_failure_record(db_meta, "meta_open", NULL, rc);
         error_report("Failed to initialize database at %s, due to \"%s\"", sqlite_database, sqlite3_errstr(rc));
@@ -926,8 +884,6 @@ int sql_init_meta_database(db_check_action_type_t rebuild, int memory)
     errno_clear();
     netdata_log_info("SQLite database %s initialization", sqlite_database);
 
-    sqlite_let_statements_end(db_meta);
-
     rc = sqlite3_create_function(db_meta, "u2h", 1, SQLITE_ANY | SQLITE_DETERMINISTIC, 0, sqlite_uuid_parse, 0, 0);
     if (unlikely(rc != SQLITE_OK))
         error_report("Failed to register internal u2h function");
@@ -954,12 +910,11 @@ int sql_init_meta_database(db_check_action_type_t rebuild, int memory)
     if (init_database_batch(db_meta, &database_cleanup[0], "meta_cleanup"))
         goto close_database;
 
-    metadata_has_readers = !memory && has_write_ahead_log(db_meta);
-
     netdata_log_info("SQLite database initialization completed");
     if (sqlite3_busy_timeout(db_meta, SQLITE_BUSY_DELAY_MS) != SQLITE_OK)
         nd_log_daemon(NDLP_WARNING, "SQLITE: Failed to set busy timeout to %d ms", SQLITE_BUSY_DELAY_MS);
 
+    netdata_database_open_meta(nd_bytes_of_text(memory ? NULL : netdata_configured_cache_dir));
     return 0;
 
 close_database:
@@ -3374,7 +3329,7 @@ void metadata_sync_shutdown(void)
     else
         nd_log_daemon(NDLP_INFO, "METADATA: synchronization thread shutdown completed");
 
-    if (sql_metadata_has_readers())
+    if (db_meta)
         sqlite3_wal_autocheckpoint(db_meta, SQLITE_CHECKPOINT_PAGES);
     netdata_database_stop_checkpoints();
 }
@@ -3407,7 +3362,7 @@ void metadata_sync_init(void)
     completion_reset(&meta_config.start_stop_complete);
 
     // SQLite alone has whoever commits the 1000th page copy the log, and all others wait for that, for example an alert
-    if (netdata_database_start_checkpoints(nd_bytes_of_text(netdata_configured_cache_dir)))
+    if (netdata_database_start_checkpoints())
         sqlite3_wal_hook(db_meta, after_commit, NULL);
 }
 

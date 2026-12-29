@@ -10,8 +10,8 @@ use std::io::Write as _;
 use std::sync::Mutex;
 
 use netdata_agent::play::Dimension;
-use netdata_agent::sql::Statement;
 use netdata_agent::{ChartRef, LookupAnswer, RRDHOST, RRDSET, Reading, value_in_words};
+use netdata_database::meta::probe;
 use netdata_health_engine::check;
 use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::definition::uuid;
@@ -1064,29 +1064,28 @@ pub(crate) fn forget_all() {
 
 /// What the run leaves for the next start: the log as it is in the database.
 pub(crate) fn saved() {
-    const SAVED: Statement = Statement::new(
+    let rows: Vec<[i64; 10]> = probe::numbers(
         "SELECT unique_id, alarm_id, new_status, when_key, updated_by_id, flags, exec_run_timestamp, exec_code, \
          delay_up_to_timestamp, last_repeat FROM health_log_detail WHERE health_log_id NOT IN \
          (SELECT health_log_id FROM health_log WHERE kind IS 1) ORDER BY unique_id, rowid",
+        &[],
     );
-
-    let is_read = SAVED.run(&[], |row| {
+    for row in rows {
         if let Some(mut record) = Record::new("saved") {
-            record.integer("e", entry_number(row.number(0) as u32));
-            record.integer("a", alert_number(row.number(1) as u32));
-            record.text("status", Status::name_of(row.number(2) as i32));
-            record.integer("when", row.number(3));
-            if row.number(4) != 0 {
-                record.integer("replaced_by", entry_number(row.number(4) as u32));
+            record.integer("e", entry_number(row[0] as u32));
+            record.integer("a", alert_number(row[1] as u32));
+            record.text("status", Status::name_of(row[2] as i32));
+            record.integer("when", row[3]);
+            if row[4] != 0 {
+                record.integer("replaced_by", entry_number(row[4] as u32));
             }
             let keys = ["flags", "sent", "exit_code", "delay_until", "last_repeat"];
-            for (key, column) in keys.iter().zip(5..) {
-                record.integer(key, row.number(column));
+            for (key, number) in keys.iter().zip(&row[5..]) {
+                record.integer(key, *number);
             }
             record.end();
         }
-    });
-    assert!(is_read.is_ok(), "the log is read");
+    }
 }
 
 /// Parses, prints and evaluates an expression that belongs to no alert. `step` is a JSON object with its `text`, `constants` and

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use netdata_agent::ChartRef;
 use netdata_agent::play::{self, NewChart};
-use netdata_agent::sql::{Prepared, Statement, before_each};
+use netdata_database::meta::probe;
 
 use crate::configuration::HealthD;
 use crate::entry::{Host, Pinned, agent, clock, lock, terminated};
@@ -133,7 +133,7 @@ impl Test {
         let was_read = Arc::new(Mutex::new(Vec::new()));
         let result = was_read.clone();
         let look = move |sql: &str| {
-            if sql.contains("FROM health_log WHERE host_id = @host_id AND chart = @chart") {
+            if sql.contains("FROM health_log WHERE host_id = ? AND chart = ?") {
                 let (done, is_done) = mpsc::channel();
                 thread::spawn(move || {
                     answers::charts::counts(of);
@@ -143,9 +143,9 @@ impl Test {
                 lock(&result).push(is_done.recv_timeout(LIMIT).is_ok());
             }
         };
-        before_each::set(Some(Arc::new(look)));
+        probe::before_each(Some(Arc::new(look)));
         Self::attach(chart);
-        before_each::set(None);
+        probe::before_each(None);
 
         let has_alert = counts(chart).other == 1;
         chart.delete();
@@ -192,11 +192,6 @@ impl Test {
 
 /// What others write while METASYNC stores charts stays, also if the transaction of METASYNC fails.
 fn row_stays() -> bool {
-    const COUNT: Statement =
-        Statement::new("SELECT 1 FROM alert_hash WHERE alarm = 'unittest_health_row'");
-    const DELETE: Statement =
-        Statement::new("DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'");
-
     /// Lets another thread write a row.
     fn start() -> JoinHandle<bool> {
         static IS_WRITTEN: AtomicBool = AtomicBool::new(false);
@@ -218,17 +213,16 @@ fn row_stays() -> bool {
     }
 
     fn write() -> bool {
-        const INSERT: Statement = Statement::new(
-            "INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')",
-        );
-        Prepared::new(&INSERT).run_only(&[]).is_ok()
+        let sql = "INSERT INTO alert_hash (hash_id, alarm) VALUES (x'00', 'unittest_health_row')";
+        probe::change(sql, &[])
     }
 
     let mut writer = None;
     play::in_failed_transaction(|| writer = Some(start()));
     let is_written = writer.is_some_and(|it| it.join().unwrap_or(false));
 
-    let mut rows = 0;
-    let is_read = COUNT.run(&[], |_| rows += 1);
-    DELETE.run_only(&[]).is_ok() && is_written && is_read.is_ok() && rows == 1
+    let sql = "SELECT 1 FROM alert_hash WHERE alarm = 'unittest_health_row'";
+    let rows: Vec<[i64; 1]> = probe::numbers(sql, &[]);
+    let delete = "DELETE FROM alert_hash WHERE alarm = 'unittest_health_row'";
+    probe::change(delete, &[]) && is_written && rows.len() == 1
 }

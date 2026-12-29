@@ -1,20 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `netdata-meta.db`: the charts of all nodes, with their dimensions and labels. C still writes them.
+//! `netdata-meta.db`: the charts of all nodes, with their dimensions and labels. C still writes them, on its own connection.
 //!
 //! An Agent that starts loads the charts and dimensions of each node, many nodes at a time. The labels of a chart that is no longer
 //! collected are read when a query needs them.
-use crate::{connection::File, database::Readers, failure::Failure, loose, told, work::Work};
+use crate::{failure::Failure, loose, meta::Meta, told};
 use rusqlite::Row;
-use std::{
-    fs,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
-};
 use uuid::Uuid;
-
-/// How long the end of the Agent waits for a thread that reads.
-const PATIENCE: Duration = Duration::from_secs(3);
 
 /// The texts are bytes, since collectors send them.
 #[derive(Debug, PartialEq)]
@@ -54,25 +45,9 @@ pub struct Label<'a> {
     pub source: i64,
 }
 
-/// The file. There is one value for the life of the Agent.
-pub struct Charts {
-    /// None for tests, which have no file: then nothing is stored.
-    readers: Option<Readers>,
-    is_marked: AtomicBool,
-}
-
-impl Charts {
-    /// Opens nothing yet.
-    pub fn new(directory: Option<&Path>) -> Self {
-        let path = directory.map(|directory| directory.join("netdata-meta.db"));
-        Self {
-            readers: path.map(Readers::new),
-            is_marked: AtomicBool::new(false),
-        }
-    }
-
+impl Meta {
     /// Gives those of a node to `visit`, until it says `false`. Returns whether these were all.
-    pub fn of_host(
+    pub fn charts_of_host(
         &self,
         host: &[u8; 16],
         mut visit: impl FnMut(&Chart<'_>) -> bool,
@@ -101,7 +76,7 @@ impl Charts {
         )
     }
 
-    /// As [`Charts::of_host`]. They come chart by chart, and those of a chart in the order in which they were made, which is the one
+    /// As [`Meta::charts_of_host`]. They come chart by chart, and those of a chart in the order in which they were made, which is the one
     /// that users see.
     pub fn dimensions_of_host(
         &self,
@@ -161,15 +136,6 @@ impl Charts {
         })
     }
 
-    /// Nothing is read from now on.
-    pub fn close(&self) {
-        let Some(readers) = &self.readers else { return };
-        if !readers.close(Instant::now() + PATIENCE) {
-            let name = readers.file().name();
-            told::warning(&format!("SQL: {name}: a thread still reads it"));
-        }
-    }
-
     /// Rows of `what`, whose first column is their UUID. No Agent writes one without: such a row is left out.
     fn with_uuids(
         &self,
@@ -199,51 +165,15 @@ impl Charts {
         of: &[u8; 16],
         mut visit: impl FnMut(&Row<'_>) -> bool,
     ) -> Result<bool, Failure> {
-        let Some(readers) = &self.readers else {
-            return Ok(true);
-        };
         let mut are_all = true;
-        let work = |work: &Work<'_>| {
+        // `order_of_dimension` comes while the dimensions are read
+        let result = self.read_beside(|work| {
             work.each(sql, [of], |row| {
                 are_all = visit(row);
                 are_all
             })
-        };
-        let result = readers.read(work);
-        if let Err(failure) = result {
-            self.mark(readers.file(), failure);
-        }
+        });
         result.map(|()| are_all)
-    }
-
-    /// Has the next start repair a damaged file, or set it aside if it is none of SQLite. C does that.
-    fn mark(&self, file: &File, failure: Failure) {
-        let (name, what) = match failure {
-            Failure::Damaged => (".netdata-meta.db.recover", "repairs it"),
-            Failure::NotADatabase => (".netdata-meta.db.delete", "makes a new one"),
-            _ => return,
-        };
-        if self.is_marked.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let mark = file.path().with_file_name(name);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let name = file.name();
-        match options.open(&mark) {
-            Ok(_) => told::error(&format!(
-                "SQL: {name} is damaged. The next start of the Agent {what}."
-            )),
-            Err(error) => {
-                self.is_marked.store(false, Ordering::Relaxed);
-                let mark = mark.display();
-                told::error(&format!(
-                    "SQL: {name} is damaged, and the next start of the Agent will not know it: {mark}: {error}"
-                ));
-            }
-        }
     }
 }
 

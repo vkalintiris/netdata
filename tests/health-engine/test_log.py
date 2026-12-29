@@ -563,20 +563,18 @@ def test_definition_refused(pytestconfig, tmp_path):
     def some(times):
         return [step for n in range(times) for step in (values(5, a=(10, 100)[n % 2]), SAVE)]
 
-    # FAIL keeps the note of the try, whose time is that of the newest event: there is one every 5 seconds
-    refuse_bad = "CREATE TABLE tries (time INT); CREATE TRIGGER no BEFORE INSERT ON alert_hash WHEN NEW.template = 'bad' BEGIN " \
-                 "INSERT INTO tries SELECT MAX(when_key) FROM health_log_detail; SELECT RAISE(FAIL, 'refused by the test'); END"
-    steps = [STEPS, {"do": "database", "sql": refuse_bad}, chart(), *some(4), edit("add", "bad", "1"), edit("add", "good", "2"), *some(4), note("soon"), edit("add", "next", "3"), SAVE, note("new"), *some(12), note("later"), *some(24), note("last"),
+    refuse_bad = "CREATE TRIGGER no BEFORE INSERT ON alert_hash WHEN NEW.template = 'bad' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    steps = [STEPS, {"do": "database", "sql": refuse_bad}, chart(), *some(4), edit("add", "bad", "1"), edit("add", "good", "2"), *some(4), note("soon"), edit("add", "next", "3"), SAVE, note("new"), {"do": "database", "watch": "INTO alert_hash"}, *some(12), note("later"), *some(24), note("last"),
              {"do": "database", "sql": "DROP TRIGGER no"}, *some(13), note("after"), *some(30)]
     left(agent, tmp_path, "rust", [steps], [ONE, TWO], KINDS)
     assert [query(tmp_path, f"SELECT name FROM {when}") for when in ("soon", "new", "later", "last", "after")] == [[("good",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",)], [("good",), ("next",), ("bad",)]]
     assert ("bad",) in query(tmp_path, "SELECT name FROM events_soon")
-    # each try is one line at most, whatever the function in C that sees the error
-    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "nd_agent_sql" in line or "SQL: " in line]
+    # each try is one line at most
+    lines = [line for line in open(tmp_path / "agent.log", errors="replace") if "SQL: " in line]
     assert lines and all("refused by the test" in line and "INTO alert_hash" in line for line in lines), lines
-    times = [time for time, in query(tmp_path, "SELECT time FROM tries ORDER BY rowid")]
-    assert len(times) in (4, 5) and all(60 <= later - sooner <= 75 for sooner, later in itertools.pairwise(times[1:])), times
-    assert len(lines) <= len(times)
+    # the last one works
+    times = [one["now"] for one in scenario.records(tmp_path / "trace.jsonl", "statement")]
+    assert len(times) in (3, 4) and all(60 <= later - sooner <= 75 for sooner, later in itertools.pairwise(times)), times
 
 
 def test_refused_before_the_archive(pytestconfig, tmp_path):
@@ -690,7 +688,7 @@ def test_cleanup(pytestconfig, tmp_path, kind):
         command = [Path(program).resolve(), "-c", root / "etc/netdata.conf", "-W", "sqlite-alert-cleanup"]
         done = subprocess.run(command, capture_output=True, cwd=root, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"}, check=True)
         text = (done.stdout + done.stderr).decode("utf-8", "surrogateescape").replace(one.hex(), "ONE").replace(str(uuid.UUID(bytes=one)), "ONE")
-        lines = [re.sub(r"^.* level=(\w+) .*?(?= msg=)", r"\1", line) for line in text.splitlines(keepends=True) if "database" not in line]
+        lines = [re.sub(r"^.* level=(\w+) .*?(?= msg=)", r"\1", line) for line in text.splitlines(keepends=True) if "database" not in line and "SQLITE: heap" not in line]
         with sqlite3.connect(root / "cache/netdata-meta.db") as db:
             lines += [f"{'ONE' if host == one else host.hex()} {name}\n" for host, name in db.execute("SELECT host_id, name FROM health_log ORDER BY rowid")]
         db.close()

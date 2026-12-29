@@ -134,33 +134,6 @@ pub fn open_database() -> bool {
     unsafe { sys::nd_agent_play_open_database() }
 }
 
-/// SQLite takes the time of `unixepoch()` from the clock of the Agent. Returns whether that worked.
-pub fn set_clock_of_database() -> bool {
-    // SAFETY: it has no conditions.
-    unsafe { sys::nd_agent_play_set_clock_of_database() }
-}
-
-/// Copies the Agent's database to a file. Returns whether that worked.
-pub fn save_database(filename: &CStr) -> bool {
-    // SAFETY: the text is valid for the call.
-    unsafe { sys::nd_agent_play_copy_database(filename.as_ptr(), true) }
-}
-
-/// Fills the Agent's database from such a file. Returns whether that worked.
-pub fn load_database(filename: &CStr) -> bool {
-    // SAFETY: the text is valid for the call.
-    unsafe { sys::nd_agent_play_copy_database(filename.as_ptr(), false) }
-}
-
-/// Runs statements in the Agent's database, or in a file. The error is that of SQLite.
-pub fn run_sql(filename: Option<&CStr>, sql: &CStr) -> Result<(), Vec<u8>> {
-    let error = text_of(|visit, context| {
-        // SAFETY: the texts are valid for the call, and the visitor gets its context.
-        unsafe { sys::nd_agent_play_sql(or_null(filename), sql.as_ptr(), visit, context) }
-    });
-    if error.is_empty() { Ok(()) } else { Err(error) }
-}
-
 /// Starts METASYNC.
 pub fn start_metasync() {
     // SAFETY: it has no conditions.

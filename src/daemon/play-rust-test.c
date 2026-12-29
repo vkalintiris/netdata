@@ -108,6 +108,7 @@ size_t nd_agent_play_users_of_texts(void) {
 // the database
 
 bool nd_agent_play_open_database(void) {
+    netdata_database_close_meta();
     sqlite3_close_v2(db_meta);
     if(sql_init_meta_database(DB_CHECK_NONE, 0) != 0)
         return false;
@@ -116,45 +117,6 @@ bool nd_agent_play_open_database(void) {
     rrdhost_flag_set(localhost, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_CLAIMID);
     store_host_info_and_metadata(localhost);
     return true;
-}
-
-static void sql_unixepoch(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv __maybe_unused) {
-    sqlite3_result_int64(context, now_realtime_sec());
-}
-
-bool nd_agent_play_set_clock_of_database(void) {
-    return sqlite3_create_function(db_meta, "unixepoch", 0, SQLITE_UTF8, NULL, sql_unixepoch, NULL, NULL) == SQLITE_OK;
-}
-
-bool nd_agent_play_copy_database(const char *filename, bool is_saved) {
-    sqlite3 *file = NULL;
-    bool ok = sqlite3_open(filename, &file) == SQLITE_OK;
-    if(ok) {
-        sqlite3_backup *copy = sqlite3_backup_init(is_saved ? file : db_meta, "main", is_saved ? db_meta : file, "main");
-        ok = copy && sqlite3_backup_step(copy, -1) == SQLITE_DONE;
-        ok = sqlite3_backup_finish(copy) == SQLITE_OK && ok;
-    }
-    sqlite3_close(file);
-    return ok;
-}
-
-void nd_agent_play_sql(const char *filename, const char *sql, nd_agent_play_text_visitor_t visit, void *context) {
-    sqlite3 *file = NULL, *db = db_meta;
-    if(filename) {
-        if(sqlite3_open_v2(filename, &file, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-            visit(context, nd_bytes_of_text("cannot open the file"));
-            sqlite3_close(file);
-            return;
-        }
-        sqlite3_busy_timeout(file, 1000);
-        db = file;
-    }
-
-    char *error = NULL;
-    if(sqlite3_exec(db, sql, NULL, NULL, &error) != SQLITE_OK)
-        visit(context, nd_bytes_of_text(error ? error : "it fails"));
-    sqlite3_free(error);
-    sqlite3_close(file);
 }
 
 void nd_agent_play_load_archived_hosts(void) {

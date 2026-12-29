@@ -3,14 +3,15 @@
 //!
 //! No lock is held while C takes a part of an answer: who asks may be slow.
 
-use netdata_agent::sql::{self, Row, Statement};
+use netdata_database::health::{Event, Id};
+use netdata_database::meta;
 use netdata_health_engine::answers::Sink;
 use netdata_health_engine::answers::v1::{Alarms, Alert, Entry, Head, Log, Node, Value};
 use netdata_health_engine::engine::{Flags, Status};
 
 use crate::cloud::Known;
 use crate::entry::{self, Pinned};
-use crate::log::{not_of_alerts_d, problem};
+use crate::log::problem;
 use crate::messages::Sender;
 use crate::settings;
 use crate::shown::Alerts;
@@ -90,27 +91,6 @@ pub(crate) fn count_alarms(alerts: &Alerts, status: i32, contexts: &[u8]) -> usi
     alerts.len()
 }
 
-/// The entries of a node from the database, the newest first, also those of rules that are not known any more.
-macro_rules! entries {
-    ($condition:literal) => {
-        concat!(
-            "SELECT hld.unique_id, hld.alarm_id, hld.alarm_event_id, hl.config_hash_id, hld.updated_by_id, hld.updates_id, \
-             hld.when_key, hld.duration, hld.non_clear_duration, hld.flags, hld.exec_run_timestamp, \
-             hld.delay_up_to_timestamp, hl.name, hl.chart, hl.exec, hl.recipient, ah.source, \
-             hl.units, hld.info, hld.exec_code, hld.new_status, hld.old_status, hld.delay, hld.new_value, hld.old_value, \
-             hld.last_repeat, ah.class, ah.component, ah.type, hl.chart_context, hld.transition_id, hld.summary \
-             FROM health_log hl, health_log_detail hld LEFT JOIN alert_hash ah ON ah.hash_id = hl.config_hash_id WHERE \
-             hl.health_log_id = hld.health_log_id AND hl.host_id = @host_id AND hld.unique_id > @after ",
-            not_of_alerts_d!("hl"),
-            $condition,
-            " ORDER BY hld.unique_id DESC LIMIT @limit"
-        )
-    };
-}
-
-const ENTRIES: Statement = Statement::new(entries!(""));
-const ENTRIES_OF_CHART: Statement = Statement::new(entries!("AND hl.chart = @chart"));
-
 /// `/api/v1/alarm_log`: the last entries of a node, those of one chart if there is one. `false` if the database does not answer.
 pub(crate) fn alarm_log<'a>(
     node: Pinned<'_>,
@@ -134,72 +114,68 @@ pub(crate) fn alarm_log<'a>(
         registry_hostname: &sender.own_registry_hostname,
     };
     let mut log = Log::begin(&head, sink);
-    let visit = |row: &Row<'_>| match entry_of(row) {
-        Ok(entry) => log.add(&entry),
-        Err(what) => problem(&known.name, what),
-    };
-    let host = sql::Value::uuid(node.id());
-    let after = sql::Value::number(after);
-    let limit = sql::Value::number(settings.log_entries);
-    let answered = if chart.is_empty() {
-        ENTRIES.run(&[host, after, limit], visit)
-    } else {
-        ENTRIES_OF_CHART.run(&[host, after, sql::Value::text(chart), limit], visit)
-    };
+    let chart = (!chart.is_empty()).then_some(chart);
+    let answered = meta::of_agent().and_then(|it| {
+        it.events(
+            node.id(),
+            after,
+            chart,
+            settings.log_entries,
+            |event| match entry_of(event) {
+                Ok(entry) => log.add(&entry),
+                Err(what) => problem(&known.name, what),
+            },
+        )
+    });
     log.end();
     answered.is_ok()
 }
 
-/// `Err` says what is wrong with the row.
-fn entry_of<'a>(row: &'a Row<'_>) -> Result<Entry<'a>, &'static str> {
-    const UNITS: usize = 17;
-
-    let text = |column| (!row.is_null(column)).then(|| row.text(column));
-    // as SQLite does it for C
-    let number = |column| row.number(column) as i32;
-    let value = |column| {
-        (!row.is_null(column)).then(|| {
-            let number = row.real(column);
-            let text = value_in_words(number, row.text(UNITS));
+/// `Err` says what is wrong with the event.
+fn entry_of<'a>(event: &Event<'a>) -> Result<Entry<'a>, &'static str> {
+    if event.transition == Id::Bad {
+        return Err("invalid transition id while exporting health log");
+    }
+    let text = Option::unwrap_or_default;
+    let units = text(event.units);
+    let value = |value: Option<f64>| {
+        value.map(|number| {
+            let text = value_in_words(number, units);
             Value { number, text }
         })
     };
-    let transition = row.uuid(30);
-    if transition.is_none() && !row.is_null(30) {
-        return Err("invalid transition id while exporting health log");
-    }
     Ok(Entry {
-        number: row.number(0),
-        alert: row.number(1),
-        event: row.number(2),
-        hash: row.uuid(3),
-        transition,
-        name: row.text(12),
-        chart: row.text(13),
-        context: row.text(29),
-        class: text(26),
-        component: text(27),
-        kind: text(28),
-        flags: row.number(9) as u32,
-        sent_at: row.number(10),
-        exit_code: number(19),
-        exec: text(14),
-        recipient: text(15),
-        source: text(16),
-        units: row.text(UNITS),
-        when: row.number(6),
-        duration: row.number(7),
-        raised_for: row.number(8),
-        status: number(20),
-        old_status: number(21),
-        delay: number(22),
-        delay_until: row.number(11),
-        replaced_by: number(4) as u32,
-        replaces: number(5) as u32,
-        value: value(23),
-        old_value: value(24),
-        last_repeat: row.number(25),
-        summary: row.text(31),
-        info: row.text(18),
+        number: event.number,
+        alert: event.alert,
+        event: event.of_alert,
+        hash: event.rule.known(),
+        transition: event.transition.known(),
+        name: text(event.name),
+        chart: text(event.chart),
+        context: text(event.context),
+        class: event.class,
+        component: event.component,
+        kind: event.kind,
+        flags: event.flags as u32,
+        sent_at: event.sent_s,
+        exit_code: event.exit_code as i32,
+        exec: event.exec,
+        recipient: event.recipient,
+        source: event.source,
+        units,
+        when: event.when_s,
+        duration: event.duration_s,
+        raised_for: event.raised_for_s,
+        status: event.status as i32,
+        old_status: event.old_status as i32,
+        delay: event.delay_s as i32,
+        delay_until: event.due_s,
+        replaced_by: event.replaced_by as u32,
+        replaces: event.replaces as u32,
+        value: value(event.value),
+        old_value: value(event.old_value),
+        last_repeat: event.last_repeat_s,
+        summary: text(event.summary),
+        info: text(event.info),
     })
 }

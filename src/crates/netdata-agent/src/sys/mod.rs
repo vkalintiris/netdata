@@ -84,7 +84,6 @@ pub mod page;
 pub mod play;
 pub mod processes;
 pub mod services;
-pub mod sql;
 pub mod statistics;
 #[cfg(feature = "storage")]
 pub mod storage;

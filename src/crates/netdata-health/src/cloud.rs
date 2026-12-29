@@ -12,8 +12,8 @@ use netdata_agent::cloud::{
     self as agent_cloud, Delivery, Topic, claim, is_online_for_alerts, send,
 };
 use netdata_agent::log::{self as agent_log, Journal, Priority};
-use netdata_agent::sql::{Statement, Value};
 use netdata_agent::{IdOf, Unavailable};
+use netdata_database::{health::queues::Waiting, meta};
 use netdata_health_engine::cloud::{Kind, Provided, Request, read_id};
 use prost::Message;
 use uuid::Uuid;
@@ -24,30 +24,20 @@ use crate::log;
 use crate::round::{self, Job, busy};
 
 /// So many events of a node are sent, or taken as sent, at once.
-macro_rules! most_events {
-    () => {
-        50
-    };
-}
+const MOST_EVENTS: u32 = 50;
 
 #[cfg(feature = "agent-tests")]
 mod agent_tests;
 mod messages;
 mod queues;
 
-pub(crate) use queues::queue;
+pub(crate) use queues::store;
 
 /// While a node is away, its queue is looked at every so many seconds.
 const LOOK_WHILE_AWAY: i64 = 10;
 
 /// Cloud sends this instead of the sum of the versions when nothing is to be compared.
 const NO_VERSION: u64 = 1;
-
-const IS_SENT: Statement =
-    Statement::new("SELECT 1 FROM alert_hash_cloud WHERE hash_id = @hash_id");
-
-const MARK_SENT: Statement =
-    Statement::new("INSERT OR IGNORE INTO alert_hash_cloud (hash_id) VALUES (@hash_id)");
 
 static HOLD: Mutex<()> = Mutex::new(());
 
@@ -60,19 +50,6 @@ pub fn hold() -> MutexGuard<'static, ()> {
 fn pause() {
     #[cfg(feature = "agent-tests")]
     crate::player::pause();
-}
-
-/// An event of an alert that is in the tables.
-pub(crate) struct Event {
-    /// The row of the alert in `health_log`.
-    pub(crate) row: i64,
-    pub(crate) entry: i64,
-    /// 0 for one of `alerts.d`: another alert can go on in its row, and that has one place in the queue.
-    pub(crate) alert: u32,
-    pub(crate) transition: [u8; 16],
-    pub(crate) old_status: i32,
-    pub(crate) status: i32,
-    pub(crate) when: i64,
 }
 
 /// An event of an alert of `alerts.d` that is in the tables, with statuses as they are there.
@@ -88,16 +65,26 @@ pub struct Change {
 /// Cloud hears of the change later, if the alert has not changed again meanwhile.
 pub fn queue_change(node: &[u8; 16], change: &Change) {
     if let Some(host) = entry::pin(node) {
-        let event = Event {
-            row: change.row,
-            entry: change.entry,
-            alert: 0,
-            transition: change.transition,
-            old_status: change.old_status,
-            status: change.status,
-            when: clock(),
-        };
-        queue(Pinned::of_host(&host), &event);
+        let (old_status, status) = (change.old_status, change.status);
+        store(
+            Pinned::of_host(&host),
+            old_status,
+            status,
+            clock(),
+            |due_s| {
+                let Some(due_s) = due_s else { return Ok(()) };
+                let event = Waiting {
+                    row: change.row,
+                    number: change.entry,
+                    // another alert can go on in the row, and that has one place in the queue
+                    alert: 0,
+                    status: status.into(),
+                    transition: change.transition,
+                    due_s,
+                };
+                meta::of_agent()?.queue_event(node, &event)
+            },
+        );
     }
 }
 
@@ -105,7 +92,7 @@ pub fn queue_change(node: &[u8; 16], change: &Change) {
 pub fn send_again(node: &[u8; 16], row: i64, entry: i64) {
     if let Some(host) = entry::pin(node) {
         let node = Pinned::of_host(&host);
-        if queues::submit_entry(node, row, entry as u32) {
+        if queues::submit_entry(node, row, entry) {
             node.of.cloud.note_news();
         }
     }
@@ -336,7 +323,6 @@ fn send_events(node: Pinned<'_>, known: &Known) {
         return;
     }
     let mut definitions = Vec::new();
-    let tables = queues::Tables::new();
     for submitted in messages::submitted(node, known) {
         // there may be more events than these, or it is one that Cloud did not take
         node.of.cloud.note_news();
@@ -358,11 +344,11 @@ fn send_events(node: Pinned<'_>, known: &Known) {
         if let Some(definition) = submitted.definition
             && !definitions.contains(&definition)
         {
-            let _ = MARK_SENT.run_only(&[Value::uuid(&definition)]);
+            let _ = meta::of_agent().and_then(|it| it.note_rule_in_cloud(&definition));
             definitions.push(definition);
         }
-        tables.note(&submitted.event);
-        tables.take_off(node, &submitted.event);
+        // else it is sent again
+        let _ = queues::note_sent(node, &submitted.event);
     }
 }
 
@@ -612,9 +598,8 @@ fn ask_later(kind: Kind, message: &[u8]) {
 
 /// Asks for a definition in the place of Cloud, unless Cloud has it.
 pub(crate) fn tell_of(hash: &[u8; 16]) {
-    let mut is_sent = false;
-    let _ = IS_SENT.run(&[Value::uuid(hash)], |_| is_sent = true);
-    if is_sent || Known::of_agent().is_none() {
+    let is_sent = meta::of_agent().and_then(|it| it.cloud_has_rule(hash));
+    if is_sent == Ok(true) || Known::of_agent().is_none() {
         return;
     }
     let message = Request::for_definition(Uuid::from_bytes(*hash).to_string());
@@ -650,6 +635,6 @@ fn provide(hash: &str) {
     let message = message.encode_to_vec();
     let name = c"ProvideAlarmConfiguration";
     if send(Topic::AlarmConfig, name, &message) == Delivery::Taken {
-        let _ = MARK_SENT.run_only(&[Value::uuid(&id)]);
+        let _ = meta::of_agent().and_then(|it| it.note_rule_in_cloud(&id));
     }
 }

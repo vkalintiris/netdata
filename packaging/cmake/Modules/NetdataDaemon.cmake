@@ -64,7 +64,6 @@ set(_nd_agent_crate_files
     src/daemon/play-rust-test.c
     src/daemon/pulse/pulse-rust.c
     src/web/api/queries/query-rust.c
-    src/database/sqlite/sqlite-rust.c
     src/aclk/aclk-rust.c
     src/daemon/dyncfg/dyncfg-rust.c
     src/libnetdata/log/nd_log-rust.c

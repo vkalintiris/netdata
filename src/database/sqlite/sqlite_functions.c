@@ -20,9 +20,8 @@ static Pvoid_t JudyL_thread_stmt_pool = NULL;
 //     freed. (#20731 added such a pre-check after #20536 had removed the sibling one from that
 //     same function. Do not add it back.)
 //     Note this rule is about POOL OWNERSHIP only. The flag is deliberately read unlocked
-//     elsewhere, where a stale answer is harmless: REQUIRE_HEALTH_DB_OPEN() uses it as a hint,
-//     and sqlite_close_databases() stores it before taking the lock so that new work is
-//     refused as early as possible.
+//     elsewhere, where a stale answer is harmless, and sqlite_close_databases() stores it before
+//     taking the lock so that new work is refused as early as possible.
 //  2. Every find and mutation of a JudyL_thread_stmt_pool entry happens under
 //     JudyL_thread_stmt_lock. The owner DETACHES its entry under that lock and then finalizes
 //     and frees the detached pool with no lock held, inside a lifetime lease (see SQLITE
@@ -66,7 +65,7 @@ __thread struct stmt_pool_s *thread_stmt_pool = NULL;
 
 long long def_journal_size_limit = 16777216;
 
-bool sqlite_databases_closed;
+static bool sqlite_databases_closed;
 
 // One-way latch: "someone may still be using SQLite, so tearing it down would be a
 // use-after-free". Set on every shutdown path that gives up waiting for a SQLite user
@@ -302,27 +301,6 @@ static void mark_database_to_recover_once(sqlite3_stmt *stmt, int rc)
                sqlite3_errstr(rc), rc, rc == SQLITE_CORRUPT ? "recovery" : "reset");
 }
 
-// a connection has one handler for all threads that use it
-static __thread struct {
-    sqlite_go_on_t go_on;
-    void *data;
-} asked = { 0 };
-
-static int ask_whether_to_end(void *data __maybe_unused) {
-    return asked.go_on && !asked.go_on(asked.data);
-}
-
-void sqlite_ask_while_running(sqlite_go_on_t go_on, void *data) {
-    asked.go_on = go_on;
-    asked.data = data;
-}
-
-void sqlite_let_statements_end(sqlite3 *database) {
-    // less than a millisecond
-    const int steps_of_sqlite = 10000;
-    sqlite3_progress_handler(database, steps_of_sqlite, ask_whether_to_end, NULL);
-}
-
 SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
     internal_fatal(!nd_thread_runs_sql(), "THIS THREAD CANNOT RUN SQL");
 
@@ -349,7 +327,7 @@ SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
         pulse_sqlite3_row_completed();
     else if (rc == SQLITE_DONE)
         pulse_sqlite3_query_completed(true, false, false);
-    else if (rc != SQLITE_INTERRUPT) { // that one was wanted
+    else {
         pulse_sqlite3_query_completed(false, rc == SQLITE_BUSY, rc == SQLITE_LOCKED);
         if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB)
             mark_database_to_recover_once(stmt, rc);
@@ -839,6 +817,7 @@ void sqlite_close_databases(void)
 {
     // waits for its own threads, whatever the others do
     netdata_database_close_contexts();
+    netdata_database_close_meta();
 
     // In case we have statements in the main thread (we should not).
     // This is the main thread's own pool, so it is safe regardless of the latch below.
