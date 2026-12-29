@@ -174,10 +174,7 @@ fn add(
 /// Registers `block-devices`, `mount-points`, `containers-vms` and `systemd-services` for this host, each only when its
 /// module is not switched off.
 pub fn register(setup: &Arc<Setup>, host: &HostFunctions, hostname: &str) {
-    let on = |module: &ModuleDef| {
-        let options = &setup.options;
-        options.boolean(module.switch_section, module.name, module.enabled)
-    };
+    let on = |module: &ModuleDef| module.is_on(&*setup.options);
     if on(&modules::diskstats::MODULE) {
         let (setup, hostname) = (setup.clone(), hostname.to_owned());
         add(

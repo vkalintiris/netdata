@@ -418,6 +418,44 @@ fn modules_run_and_stop() {
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
+#[test]
+fn one_switch_for_all_of_proc() {
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let modules = [
+        ModuleDef::proc(
+            "of proc",
+            "of proc",
+            Start::Module(|_| {
+                STARTED.fetch_add(1, Relaxed);
+                Err(Failure::Skip("a test".into()))
+            }),
+        ),
+        ModuleDef {
+            switch_section: "plugins",
+            thread: "other",
+            ..ModuleDef::proc(
+                "other",
+                "other",
+                Start::Loop(|_| {
+                    Ok(Box::new(|worker| {
+                        worker.stop.sleep(Duration::from_secs(100));
+                    }))
+                }),
+            )
+        },
+    ];
+    let options = MemoryOptions::new([("plugins", "proc", "no")]);
+    let setup = Setup::with_lxc(options, "".into(), 1, false);
+    let running = start(&modules, &setup, Recorder::new());
+    let until = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < until && running.jobs().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(running.jobs().iter().any(|job| job.job == "other"));
+    assert!(running.stop(Duration::from_secs(10)).is_empty());
+    assert_eq!(STARTED.load(Relaxed), 0);
+}
+
 fn shell(script: &str) -> Command {
     let mut command = Command::new("sh");
     command.args(["-c", script]);

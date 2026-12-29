@@ -18,7 +18,7 @@ use std::{
 
 use nd_base::Microseconds;
 
-use crate::{Env, Setup, Sink, modules::unpublish};
+use crate::{Env, Options, Setup, Sink, modules::unpublish};
 
 const SECOND: u64 = 1_000_000;
 
@@ -155,6 +155,9 @@ pub struct ModuleDef {
     pub start: Start,
 }
 
+/// The section that switches the modules of `proc.plugin`.
+const PROC_SECTION: &str = "plugin:proc";
+
 impl ModuleDef {
     /// A module of `proc.plugin`, on the thread they share.
     pub const fn proc(name: &'static str, job: &'static str, start: Start) -> Self {
@@ -163,13 +166,20 @@ impl ModuleDef {
             job,
             plugin: "proc.plugin",
             module: name,
-            switch_section: "plugin:proc",
+            switch_section: PROC_SECTION,
             enabled: true,
             own_section: "",
             thread: "P[proc]",
             start,
         }
     }
+
+    /// Whether the user left it on. `[plugins] proc` is above the switches of the modules of `proc.plugin`.
+    pub(crate) fn is_on(&self, options: &dyn Options) -> bool {
+        (self.switch_section != PROC_SECTION || options.boolean("plugins", "proc", true))
+            && options.boolean(self.switch_section, self.name, self.enabled)
+    }
+
     pub(crate) fn section(&self) -> String {
         if self.own_section.is_empty() {
             format!("plugin:proc:{}", self.name)
@@ -449,10 +459,7 @@ pub fn start(modules: &[ModuleDef], setup: &Arc<Setup>, sink: Arc<dyn Sink>) -> 
     *lock(&setup.threads.sink) = Some(sink.clone());
     let mut threads: Vec<(&'static str, Vec<ModuleDef>)> = Vec::new();
     for module in modules {
-        if !setup
-            .options
-            .boolean(module.switch_section, module.name, module.enabled)
-        {
+        if !module.is_on(&*setup.options) {
             continue;
         }
         match threads.iter_mut().find(|(name, _)| *name == module.thread) {
