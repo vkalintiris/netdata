@@ -5,13 +5,13 @@
 //! definition a child also sends [`ChartDefinitionEnd`].
 
 use nd_base::{SnFlags, StorageNumber};
+use nd_text::number::{
+    NumberEncoding, print_f64_encoded, print_i64_encoded, print_u64_encoded, str2ll_encoded,
+    str2ndd_encoded, str2uint64, str2ull_encoded,
+};
+use nd_text::split::Words;
 
 use crate::capabilities::Capabilities;
-use crate::number::{
-    Encoding, push_f64, push_i64, push_u64, str2ll_encoded, str2ndd_encoded, str2u64,
-    str2ull_encoded,
-};
-use crate::words;
 
 /// The flags of a point that was never collected.
 pub const EMPTY_SLOT: SnFlags = SnFlags(StorageNumber::EMPTY.0);
@@ -64,8 +64,11 @@ impl Request {
     /// Reads a line as the child does (`stream-sender-execute.c`). Unless both times are plain decimal numbers, both
     /// are 0.
     pub fn parse(line: &str) -> Result<ParsedRequest, RequestError> {
-        let words = words::split(line, words::MAX_WORDS);
-        if words.first().is_none_or(|w| w != "REPLAY_CHART") {
+        // words are cut at ASCII bytes only, so each stays UTF-8
+        let words: Vec<&str> = Words::whitespace(line.as_bytes())
+            .map(|w| std::str::from_utf8(w).unwrap_or_default())
+            .collect();
+        if words.first().is_none_or(|w| *w != "REPLAY_CHART") {
             return Err(RequestError::OtherCommand);
         }
         let [_, chart_id, start_streaming, after, before, ..] = words.as_slice() else {
@@ -112,7 +115,7 @@ impl ChartDefinitionEnd {
             words
                 .get(i)
                 .filter(|w| !w.is_empty())
-                .map(|w| str2u64(w) as i64)
+                .map(|w| str2uint64(w.as_bytes()).0 as i64)
         };
         Self {
             first_entry: number(1).unwrap_or(0),
@@ -153,8 +156,10 @@ pub struct ResponseEnd {
 pub struct ResponseWriter {
     text: String,
     slots: bool,
-    encoding: Encoding,
+    encoding: NumberEncoding,
     anomaly_bit: bool,
+    /// Where numbers are printed before they join the text.
+    number: Vec<u8>,
 }
 
 impl ResponseWriter {
@@ -163,11 +168,12 @@ impl ResponseWriter {
             text: String::new(),
             slots: capabilities.contains(Capabilities::SLOTS),
             encoding: if capabilities.contains(Capabilities::IEEE754) {
-                Encoding::Base64
+                NumberEncoding::Base64
             } else {
-                Encoding::Decimal
+                NumberEncoding::Decimal
             },
             anomaly_bit: capabilities.contains(Capabilities::INTERPOLATED),
+            number: Vec::new(),
         }
     }
 
@@ -180,22 +186,38 @@ impl ResponseWriter {
         self.text
     }
 
+    fn print(&mut self, print: impl FnOnce(&mut Vec<u8>, NumberEncoding)) {
+        self.number.clear();
+        print(&mut self.number, self.encoding);
+        // the printers write ASCII only
+        self.text
+            .push_str(std::str::from_utf8(&self.number).unwrap_or_default());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.print(|out, encoding| print_u64_encoded(out, encoding, value));
+    }
+
+    fn i64(&mut self, value: i64) {
+        self.print(|out, encoding| print_i64_encoded(out, encoding, value));
+    }
+
     fn keyword(&mut self, keyword: &str, slot: u32) {
         self.text.push_str(keyword);
         if self.slots {
             self.text.push_str(" SLOT:");
-            push_u64(&mut self.text, self.encoding, u64::from(slot));
+            self.u64(u64::from(slot));
         }
     }
 
     fn word_u64(&mut self, value: u64) {
         self.text.push(' ');
-        push_u64(&mut self.text, self.encoding, value);
+        self.u64(value);
     }
 
     fn word_f64(&mut self, value: f64) {
         self.text.push(' ');
-        push_f64(&mut self.text, self.encoding, value);
+        self.print(|out, encoding| print_f64_encoded(out, encoding, value));
     }
 
     fn quoted(&mut self, quote: char, id: &str) {
@@ -258,7 +280,7 @@ impl ResponseWriter {
         match last_collected {
             Collected::Integer(value) => {
                 self.text.push(' ');
-                push_i64(&mut self.text, self.encoding, value);
+                self.i64(value);
             }
             Collected::Float(value) => self.word_f64(value),
         }
@@ -276,7 +298,7 @@ impl ResponseWriter {
 
     pub fn end(&mut self, end: &ResponseEnd) {
         self.text.push_str("REND ");
-        push_i64(&mut self.text, self.encoding, end.update_every);
+        self.i64(end.update_every);
         self.word_u64(end.db_first_entry as u64);
         self.word_u64(end.db_last_entry as u64);
         // two spaces after "true", so that both have the same width
@@ -285,7 +307,7 @@ impl ResponseWriter {
         } else {
             " false "
         });
-        push_u64(&mut self.text, self.encoding, end.after as u64);
+        self.u64(end.after as u64);
         self.word_u64(end.before as u64);
         self.word_u64(end.wall_clock as u64);
         self.text.push('\n');
@@ -348,9 +370,9 @@ pub enum Line<'a> {
 /// Reads the value of a [`Line::DimensionState`] as `float` says the sender wrote it.
 pub fn parse_collected(word: &str, float: bool) -> Collected {
     if float {
-        Collected::Float(str2ndd_encoded(word))
+        Collected::Float(str2ndd_encoded(word.as_bytes()).0)
     } else {
-        Collected::Integer(str2ll_encoded(word))
+        Collected::Integer(str2ll_encoded(word.as_bytes()))
     }
 }
 
@@ -375,10 +397,12 @@ impl<'a> Line<'a> {
         let slot = words
             .get(1)
             .and_then(|w| w.strip_prefix("SLOT:"))
-            .map(str2ull_encoded);
+            .map(|w| str2ull_encoded(w.as_bytes()));
         let at = |i: usize| words.get(i + usize::from(slot.is_some())).copied();
-        let number = |word: Option<&str>| word.map_or(0, str2ull_encoded);
-        let double = |word: Option<&str>| word.map_or(0.0, str2ndd_encoded);
+        let encoded = |word: &str| str2ull_encoded(word.as_bytes());
+        let number = |word: Option<&str>| word.map_or(0, encoded);
+        let real = |word: &str| str2ndd_encoded(word.as_bytes()).0;
+        let double = |word: Option<&str>| word.map_or(0.0, real);
 
         Some(match *words.first()? {
             "RBEGIN" => Line::Begin {
@@ -386,11 +410,11 @@ impl<'a> Line<'a> {
                 chart_id: at(1).filter(|id| !id.is_empty()),
                 times: at(2)
                     .zip(at(3))
-                    .map(|(s, e)| (str2ull_encoded(s) as i64, str2ull_encoded(e) as i64)),
-                wall_clock: at(4).map(|w| str2ull_encoded(w) as i64),
+                    .map(|(s, e)| (encoded(s) as i64, encoded(e) as i64)),
+                wall_clock: at(4).map(|w| encoded(w) as i64),
             },
             "RSET" => {
-                let value = str2ndd_encoded(at(2).filter(|w| !w.is_empty()).unwrap_or("NAN"));
+                let value = real(at(2).filter(|w| !w.is_empty()).unwrap_or("NAN"));
                 let mut flags = parse_flags(at(3).unwrap_or(""));
                 let value = if !value.is_finite() || flags == EMPTY_SLOT {
                     flags = EMPTY_SLOT;
@@ -423,7 +447,7 @@ impl<'a> Line<'a> {
                 let wall_clock = words
                     .get(7)
                     .filter(|w| !w.is_empty())
-                    .map(|w| str2ull_encoded(w) as i64);
+                    .map(|w| encoded(w) as i64);
                 Line::End {
                     end: ResponseEnd {
                         update_every: time(1),

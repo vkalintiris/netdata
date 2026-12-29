@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Expected text: the writers of `stream-replication-sender.c` and `send_replay_chart_cmd()`.
 
+use nd_text::split::Words;
+
 use super::*;
 
 #[test]
@@ -86,8 +88,9 @@ fn encoded_response() {
     let lines: Vec<_> = text
         .lines()
         .map(|line| {
-            let words = words::split(line, words::MAX_WORDS);
-            let words: Vec<&str> = words.iter().map(|w| w.as_ref()).collect();
+            let words: Vec<&str> = Words::whitespace(line.as_bytes())
+                .map(|w| std::str::from_utf8(w).unwrap())
+                .collect();
             format!("{:?}", Line::parse(&words).unwrap())
         })
         .collect();

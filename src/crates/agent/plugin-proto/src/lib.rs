@@ -31,14 +31,15 @@ pub mod dyncfg;
 pub mod number;
 pub mod parent;
 pub mod parser;
-pub mod words;
 pub mod write;
 
 pub use command::Command;
+/// The most words a line can have; the rest are dropped.
+pub use nd_text::split::PLUGINSD_MAX_WORDS as MAX_WORDS;
+pub use nd_text::split::Words;
 pub use number::{Encoded, Encoding};
 pub use parent::{ParentCommand, ParentEvent, ParentParser};
 pub use parser::{Body, BodyKind, Error, Event, LineBuffer, Parser, Repertoire};
-pub use words::Words;
 
 /// The longest line the daemon puts on a stream in one piece; C sizes its read buffers with it.
 pub const LINE_MAX: usize = 0x4000 - 128 - 1 - 768;

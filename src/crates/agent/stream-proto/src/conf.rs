@@ -7,15 +7,19 @@
 use std::collections::BTreeMap;
 
 use nd_base::{DbMode, Seconds};
+use nd_text::number::str2l;
+use nd_text::{duration, size};
 
 use crate::compression::{CompressionLevels, CompressionOrder};
 
 mod values;
 
-use values::{boolean, duration_seconds, size_bytes};
+use values::{boolean, duration_seconds};
 
 /// The section of this agent's own settings. It is never an API key.
 const STREAM: &str = "stream";
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
 /// How long the health log is kept when nothing says otherwise.
 const HEALTH_LOG_RETENTION: u32 = 5 * 86400;
@@ -94,7 +98,7 @@ fn option<'a>(conf: &'a impl ConfLookup, section: &str, name: &str) -> Option<&'
 }
 
 fn number(value: Option<&str>, default: i64) -> i64 {
-    value.map_or(default, crate::number::strtol)
+    value.map_or(default, |v| str2l(v.as_bytes()))
 }
 
 fn flag(conf: &impl ConfLookup, section: &str, name: &str, default: bool) -> bool {
@@ -253,7 +257,8 @@ impl StreamConf {
 
         let default_buffer = 10 * 1024 * 1024;
         let mut buffer_max_size = get("buffer size")
-            .and_then(size_bytes)
+            .and_then(|v| size::parse(v, "B"))
+            .map(|parsed| parsed.value)
             .unwrap_or(default_buffer) as u32;
         // the old name is read again as a plain number when both are written
         if conf.get(STREAM, "buffer size").is_some() {
@@ -441,7 +446,7 @@ impl Keepalive {
         if value.eq_ignore_ascii_case("auto") || value.trim_start().starts_with('-') {
             return Self::Auto;
         }
-        let ns = match values::duration(value, values::SECOND, values::NANOSECOND) {
+        let ns = match duration::parse(value, "s", "ns") {
             Some(ns) if ns >= 0 => ns as u64,
             _ => return Self::Auto,
         };
@@ -454,7 +459,7 @@ impl Keepalive {
                 Self::Idle(30)
             };
         }
-        Self::Idle(ns.div_ceil(values::SECOND).clamp(30, 3600) as u32)
+        Self::Idle(ns.div_ceil(NANOSECONDS_PER_SECOND).clamp(30, 3600) as u32)
     }
 }
 

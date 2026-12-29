@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The unit tests of `compression.c`, and frames written by the C library calls of the daemon.
+//! The unit tests of `compression.c`, and pieces written by the compressors of the daemon.
 
 use super::*;
 
@@ -27,6 +27,45 @@ fn headers() {
         assert_eq!(decode_header(bad), None);
     }
     assert_eq!(decode_header([0xfa, 0x81, 0x80, b' ']), None);
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+/// Made by `gzip.c` (level 3) and `lz4.c` (acceleration 1) of the daemon: the second piece refers back to the first.
+#[test]
+fn pieces_of_c() {
+    let messages: [&[u8]; 2] = [
+        b"BEGIN2 'system.cpu' 1 1700000000 #\nSET2 'user' 10 # A\nEND2\n",
+        b"BEGIN2 'system.cpu' 1 1700000001 #\nSET2 'user' 11 # A\nEND2\n",
+    ];
+    for (algorithm, pieces) in [
+        (
+            CompressionAlgorithm::Gzip,
+            [
+                "1f8b0800000000000003727275f7f43352502fae2c2e49cdd54b2e285557305430343780020565ae60d710a082d2e2d422\
+                 a0948182b2822397ab9f8b1117000000ffff",
+                "72c2afd5105d2b5000a615000000ffff",
+            ],
+        ),
+        (
+            CompressionAlgorithm::Lz4,
+            [
+                "f30a424547494e32202773797374656d2e637075272031203137300100f00c20230a5345543220277573657227203130\
+                 202320410a454e44320a",
+                "0f3b000c1c313b00b031202320410a454e44320a",
+            ],
+        ),
+    ] {
+        let mut decompressor = Decompressor::new(algorithm).unwrap();
+        for (piece, message) in pieces.into_iter().zip(messages) {
+            assert_eq!(decompressor.decompress(&hex(piece)).unwrap(), message);
+        }
+    }
 }
 
 #[test]

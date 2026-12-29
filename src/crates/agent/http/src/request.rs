@@ -1,7 +1,8 @@
 //! The request: completeness, method and target, headers. Follows `http_request_validate()`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::RawFd;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
 
 use uuid::Uuid;
 
@@ -129,13 +130,16 @@ pub struct Request {
 
 /// Tells a running handler that nobody is waiting any more.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Cancel(pub Option<RawFd>);
+pub(crate) struct Cancel(pub Option<Arc<OwnedFd>>);
 
 impl Request {
     /// The client closed the connection while the request was being served. Meaningful only
     /// while the handler runs.
     pub fn cancelled(&self) -> bool {
-        self.cancel.0.is_some_and(crate::sys::peer_closed)
+        self.cancel
+            .0
+            .as_deref()
+            .is_some_and(|fd| crate::sys::peer_closed(fd.as_fd()))
     }
 
     /// `X-Forwarded-For` when present, else the address of the connection.

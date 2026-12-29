@@ -34,7 +34,8 @@ impl Encoder {
                     .ok()?;
                 Self::Zstd(context)
             }
-            CompressionAlgorithm::Lz4 => Self::Lz4(lz4::Encoder::new(level)?),
+            // lz4_flex has one speed: the level, which C passes as the acceleration, has no effect
+            CompressionAlgorithm::Lz4 => Self::Lz4(lz4::Encoder::default()),
             CompressionAlgorithm::Brotli => {
                 let mut state = BrotliEncoderStateStruct::new(StandardAlloc::default());
                 let quality = level.clamp(0, 11) as u32;
@@ -43,7 +44,7 @@ impl Encoder {
                 }
                 Self::Brotli(Box::new(state))
             }
-            CompressionAlgorithm::Gzip => Self::Gzip(gzip::Encoder::new(level.clamp(1, 9))?),
+            CompressionAlgorithm::Gzip => Self::Gzip(gzip::Encoder::new(level.clamp(1, 9) as u32)),
         })
     }
 }
@@ -156,7 +157,7 @@ impl Decompressor {
                 context.init().map_err(|_| init)?;
                 Decoder::Zstd(context)
             }
-            CompressionAlgorithm::Lz4 => Decoder::Lz4(lz4::Decoder::new().ok_or(init)?),
+            CompressionAlgorithm::Lz4 => Decoder::Lz4(lz4::Decoder::new()),
             CompressionAlgorithm::Brotli => {
                 let mut state = BrotliState::new(
                     StandardAlloc::default(),
@@ -167,7 +168,7 @@ impl Decompressor {
                 state.large_window = false;
                 Decoder::Brotli(Box::new(state))
             }
-            CompressionAlgorithm::Gzip => Decoder::Gzip(gzip::Decoder::new().ok_or(init)?),
+            CompressionAlgorithm::Gzip => Decoder::Gzip(gzip::Decoder::new()),
         };
         let output = match algorithm {
             CompressionAlgorithm::Lz4 => Vec::new(),

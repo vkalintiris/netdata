@@ -14,10 +14,8 @@ pub mod capabilities;
 pub mod compression;
 pub mod conf;
 pub mod handshake;
-mod number;
 pub mod path;
 pub mod replication;
-mod words;
 
 pub use capabilities::Capabilities;
 

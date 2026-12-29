@@ -2,8 +2,8 @@
 //! Line framing, keyword dispatch and deferred bodies.
 
 use crate::DEFERRED_MAX;
+use crate::Words;
 use crate::command::{self as cmd, Command, JsonKind};
-use crate::words::Words;
 
 /// Which keywords a peer may send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

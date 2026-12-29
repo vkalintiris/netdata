@@ -7,11 +7,11 @@
 //! - what a parent sends goes down to the child only, when it changed;
 //! - a change of retention or node id goes both ways.
 
+use nd_text::number::print_f64;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::capabilities::Capabilities;
-use crate::number::print_netdata_double;
 
 /// The most entries a received path may have.
 const MAX_ENTRIES: usize = u16::MAX as usize;
@@ -339,17 +339,7 @@ fn to_u64(value: &Value, key: &str) -> Result<Option<u64>, String> {
             }
             Some(d as u64)
         }
-        Value::String(s) => {
-            let n = crate::number::scan_integer(s, 10);
-            if s.starts_with('-') || n.used != s.len() || n.used == 0 || n.overflow {
-                return Err(bad());
-            }
-            Some(if n.negative {
-                n.magnitude.wrapping_neg()
-            } else {
-                n.magnitude
-            })
-        }
+        Value::String(s) => Some(s.parse().map_err(|_| bad())?),
         _ => None,
     })
 }
@@ -369,18 +359,7 @@ fn to_i64(value: &Value, key: &str) -> Result<Option<i64>, String> {
             }
             Some(d as i64)
         }
-        Value::String(s) => {
-            let n = crate::number::scan_integer(s, 10);
-            let limit = i64::MAX as u64 + u64::from(n.negative);
-            if n.used != s.len() || n.used == 0 || n.overflow || n.magnitude > limit {
-                return Err(bad());
-            }
-            Some(if n.negative {
-                n.magnitude.wrapping_neg() as i64
-            } else {
-                n.magnitude as i64
-            })
-        }
+        Value::String(s) => Some(s.parse().map_err(|_| bad())?),
         _ => None,
     })
 }
@@ -430,9 +409,9 @@ fn parse_entry(object: &Map<String, Value>) -> Result<PathEntry, String> {
     let hostname = match required(object, "hostname")? {
         Value::String(s) => s.clone(),
         Value::Number(n) if n.is_f64() => {
-            let mut out = String::new();
-            print_netdata_double(&mut out, n.as_f64().unwrap_or_default());
-            out
+            let mut out = Vec::new();
+            print_f64(&mut out, n.as_f64().unwrap_or_default());
+            String::from_utf8_lossy(&out).into_owned()
         }
         Value::Number(n) => n.as_i64().unwrap_or(i64::MAX).to_string(),
         Value::Bool(b) => b.to_string(),

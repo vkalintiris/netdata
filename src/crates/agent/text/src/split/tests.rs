@@ -38,3 +38,33 @@ fn reconstruct() {
     assert_eq!(out, b"'a b' ''");
     assert!(!reconstruct_line(&mut out, &[]));
 }
+
+// The iterator against the splitter that edits the line as C does.
+#[test]
+fn words_match_split() {
+    let parts: [&[u8]; 10] = [
+        b"a", b" ", b"=", b"\"", b"'", b"\\", b"\t", b"\0", b"\xff", b"c d",
+    ];
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..20_000 {
+        let mut line = Vec::new();
+        for _ in 0..state % 40 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            line.extend_from_slice(parts[(state % parts.len() as u64) as usize]);
+        }
+        state = state.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for (delimiters, words) in [
+            (Delimiters::Whitespace, Words::whitespace(&line)),
+            (Delimiters::Pluginsd, Words::pluginsd(&line)),
+        ] {
+            let mut edited = line.clone();
+            assert_eq!(
+                words.collect::<Vec<_>>(),
+                split(&mut edited, delimiters, PLUGINSD_MAX_WORDS),
+                "{delimiters:?} {line:?}"
+            );
+        }
+    }
+}

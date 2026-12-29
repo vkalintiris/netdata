@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Broken-down time. UTC is computed here; local time comes from libc, so that `TZ` and the zone database are
-//! read exactly as the C daemon reads them.
+//! Broken-down time. UTC is computed here; local time comes from `chrono`, which reads `TZ` and the zone database as
+//! libc does.
+
+use chrono::{DateTime, Datelike, Local, Timelike};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tm {
@@ -56,24 +58,19 @@ pub(crate) fn utc(t: i64) -> Option<Tm> {
     })
 }
 
-#[cfg(target_os = "linux")]
+/// Local time in the zone of `TZ`, or of `/etc/localtime` when it is not set; UTC when neither can be read. `None`
+/// for a time beyond the years of the calendar.
 pub(crate) fn local(t: i64) -> Option<Tm> {
-    let t: libc::time_t = t;
-    // SAFETY: `libc::tm` is plain data (integers and a pointer), for which all zeroes is a valid value.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the duration of the call, and `localtime_r` keeps neither.
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
+    let time = DateTime::from_timestamp(t, 0)?.with_timezone(&Local);
 
     Some(Tm {
-        year: i64::from(tm.tm_year) + 1900,
-        month: tm.tm_mon as u32 + 1,
-        day: tm.tm_mday as u32,
-        hour: tm.tm_hour as u32,
-        minute: tm.tm_min as u32,
-        second: tm.tm_sec as u32,
-        weekday: tm.tm_wday as u32,
-        offset: tm.tm_gmtoff,
+        year: i64::from(time.year()),
+        month: time.month(),
+        day: time.day(),
+        hour: time.hour(),
+        minute: time.minute(),
+        second: time.second(),
+        weekday: time.weekday().num_days_from_sunday(),
+        offset: i64::from(time.offset().local_minus_utc()),
     })
 }

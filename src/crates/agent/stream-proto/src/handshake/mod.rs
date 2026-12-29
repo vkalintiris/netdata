@@ -195,7 +195,7 @@ pub fn parse_reply(reply: &[u8]) -> Result<i32, ReplyError> {
         && !rest.is_empty()
         && rest.len() < 30
     {
-        crate::number::str2i(&String::from_utf8_lossy(rest))
+        nd_text::number::str2i(rest)
     } else if reply == PROMPT_V2.as_bytes() {
         2
     } else if reply == PROMPT_V1.as_bytes() {

@@ -8,10 +8,11 @@ mod codec;
 mod gzip;
 mod lz4;
 
+use nd_text::split;
+
 pub use codec::{Compressor, Decompressor};
 
 use crate::capabilities::Capabilities;
-use crate::words;
 use crate::{COMPRESSION_MAX_CHUNK, COMPRESSION_MAX_MSG_SIZE};
 
 /// A compression algorithm, in the fixed priority both sides use to pick from the agreed capabilities.
@@ -53,7 +54,8 @@ impl CompressionAlgorithm {
     }
 }
 
-/// The compression levels of a child. For LZ4 it is the acceleration. Codecs clamp them to what they support.
+/// The compression levels of a child. For LZ4 it is the acceleration of C, which our encoder does not have. The other
+/// codecs clamp them to what they support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompressionLevels {
     pub zstd: i32,
@@ -107,11 +109,13 @@ impl CompressionOrder {
     /// (`stream_parse_compression_order`).
     pub fn parse(order: &str) -> Self {
         let mut list: Vec<CompressionAlgorithm> = Vec::with_capacity(4);
-        let words = words::split(order, 105);
+        let mut line = order.as_bytes().to_vec();
+        // C leaves room for this many words
+        let words = split::split(&mut line, split::Delimiters::Whitespace, 105);
         let named = words.iter().filter_map(|w| {
             CompressionAlgorithm::ALL
                 .into_iter()
-                .find(|a| w.eq_ignore_ascii_case(a.name()))
+                .find(|a| w.eq_ignore_ascii_case(a.name().as_bytes()))
         });
         for algorithm in named.chain(CompressionAlgorithm::ALL) {
             if !list.contains(&algorithm) {

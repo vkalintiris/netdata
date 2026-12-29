@@ -3,9 +3,9 @@
 //! the other direction: words are separated by white space only, the end of a payload must be a line of its own,
 //! and what the child does not understand is ignored.
 
+use crate::Words;
 use crate::command::{Access, JsonKind};
 use crate::number;
-use crate::words::Words;
 use crate::{DEFERRED_MAX, Error, FUNCTION_TIMEOUT_DEFAULT, LINE_MAX};
 
 /// A function the parent asks the child to run.

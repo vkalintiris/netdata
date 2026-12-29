@@ -183,7 +183,7 @@ fn open_inet(address: SocketAddr, kind: BindKind, backlog: i32) -> std::io::Resu
         return Ok(ListenSocket::Udp(socket.into()));
     }
     socket.listen(backlog)?;
-    crate::sys::defer_accept(&socket, 5);
+
     Ok(ListenSocket::Tcp(socket.into()))
 }
 

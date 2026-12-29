@@ -12,10 +12,10 @@ workspace = true
 [dependencies]
 bitflags = { workspace = true }
 brotli = "8"
-lz4-sys = "1.11"
-# the system zlib of the C daemon; zlib-rs overruns a frame at level 1 on data that does not compress
-libz-sys = "1.1"
+flate2 = { workspace = true }
+lz4_flex = { workspace = true }
 nd-base = { workspace = true }
+nd-text = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

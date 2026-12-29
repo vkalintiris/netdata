@@ -12,11 +12,12 @@ use nd_base::{Algorithm, ChartType, SnFlags, StorageNumber};
 
 use crate::dyncfg::{self, Cmds, ConfigType, SourceType, Status};
 use crate::number::{self, Encoded};
-use crate::words::{MAX_WORDS, Words};
 use crate::{
     CHART_SLOT_MAX, DIMENSION_SLOT_MAX, FUNCTION_PRIORITY_DEFAULT, FUNCTION_TIMEOUT_DEFAULT,
     LINE_MAX,
 };
+use crate::{MAX_WORDS, Words};
+use nd_text::number::{str2uint64, str2uint64_hex};
 
 /// A chart or dimension cache index. `None` when the line has no `SLOT:`, or one that cannot be used.
 pub type Slot = Option<NonZeroU32>;
@@ -42,7 +43,11 @@ impl Access {
 
     /// `http_access_from_hex()`.
     pub fn from_hex(word: &[u8]) -> Self {
-        Self(number::strtoull(word, 16).0 as u32 & Self::ALL.0)
+        let hex = match word {
+            [b'0', b'x' | b'X', rest @ ..] => rest,
+            _ => word,
+        };
+        Self(str2uint64_hex(hex).0 as u32 & Self::ALL.0)
     }
 
     /// `http_access_from_hex_mapping_old_roles()`: hex, or one of the old role names.
@@ -746,7 +751,7 @@ pub(crate) fn chart(mut words: Words<'_>) -> Result<Command<'_>, Reason> {
         .map_or(ChartType::Line, ChartType::from_name);
     let priority = non_empty(words.next()).map_or(1000, number::decimal_i32);
     let update_every = non_empty(words.next())
-        .map(|w| i32::try_from(number::saturating_i64(w)).unwrap_or(-1))
+        .map(|w| i32::try_from(number::decimal_i64(w)).unwrap_or(-1))
         .filter(|&v| v != 0);
     let options = non_empty(words.next()).map(|o| ChartOptions {
         obsolete: contains(o, b"obsolete"),
@@ -1158,7 +1163,7 @@ pub(crate) fn config(words: Words<'_>) -> Result<Command<'_>, Reason> {
             if count != 5 {
                 return Err("invalid restore fields");
             }
-            let (revision, used) = number::strtoull(words[4], 10);
+            let (revision, used) = str2uint64(words[4]);
             if revision == 0 || used != words[4].len() {
                 return Err("invalid restore revision");
             }

@@ -10,6 +10,6 @@ description = "Text formats of the daemon: patterns, sanitizers, numbers, JSON, 
 workspace = true
 
 [dependencies]
-libc = { workspace = true }
+chrono = { workspace = true }
 nd-base = { workspace = true }
 twox-hash = { workspace = true, features = ["xxhash3_128"] }

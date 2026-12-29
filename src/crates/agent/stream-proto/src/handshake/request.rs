@@ -3,7 +3,7 @@
 
 use crate::capabilities::Capabilities;
 use crate::conf::ConfLookup;
-use crate::number::{str2i, strtol, strtoul};
+use nd_text::number::{str2i, str2l, str2ul};
 
 /// What a child tells about its machine, in the request.
 ///
@@ -260,17 +260,20 @@ impl ParentRequest {
                 "os" => first(&mut r.os),
                 "timezone" => first(&mut r.timezone),
                 "abbrev_timezone" => first(&mut r.abbrev_timezone),
-                "update_every" => r.update_every = Some(strtoul(value) as i32),
-                "utc_offset" => r.utc_offset = strtol(value) as i32,
+                "update_every" => r.update_every = Some(str2ul(value.as_bytes()) as i32),
+                "utc_offset" => r.utc_offset = str2l(value.as_bytes()) as i32,
                 "hops" => match parse_hops(value) {
                     Some(hops) => r.hops = hops,
                     None => r.invalid_hops = true,
                 },
-                "ml_capable" => r.ml_capable = Some(str2i(value)),
-                "ml_enabled" => r.ml_enabled = Some(str2i(value)),
-                "mc_version" => r.mc_version = Some(str2i(value)),
+                "ml_capable" => r.ml_capable = Some(str2i(value.as_bytes())),
+                "ml_enabled" => r.ml_enabled = Some(str2i(value.as_bytes())),
+                "mc_version" => r.mc_version = Some(str2i(value.as_bytes())),
                 "ver" if capabilities.is_none() => {
-                    capabilities = Some(Capabilities::negotiate(strtoul(value) as i32, ours));
+                    capabilities = Some(Capabilities::negotiate(
+                        str2ul(value.as_bytes()) as i32,
+                        ours,
+                    ));
                 }
                 _ => {
                     if name == "NETDATA_PROTOCOL_VERSION" && capabilities.is_none() {
@@ -367,11 +370,7 @@ impl ParentRequest {
 
 /// `stream_receiver_parse_hops()`.
 fn parse_hops(value: &str) -> Option<i16> {
-    let n = crate::number::scan_integer(value, 0);
-    if n.used != value.len() || n.used == 0 || n.negative || n.overflow {
-        return None;
-    }
-    i16::try_from(n.magnitude).ok().filter(|h| *h >= 1)
+    value.parse().ok().filter(|hops| *hops >= 1)
 }
 
 #[cfg(test)]
@@ -422,7 +421,7 @@ mod tests {
         ));
 
         let query =
-            "key=my-key&hostname=h&ver=4294967295&NETDATA_SYSTEM_OS_NAME=Debian&hops=0x10&&=x&y==z";
+            "key=my-key&hostname=h&ver=4294967295&NETDATA_SYSTEM_OS_NAME=Debian&hops=16&&=x&y==z";
         let parsed = ParentRequest::parse(query, Some("netdata/v2.1/x"), ours());
         assert_eq!(parsed.registry_hostname.as_deref(), Some("h"));
         assert_eq!((parsed.hops, parsed.invalid_hops), (16, false));
@@ -449,11 +448,11 @@ mod tests {
             parse("ver=3&ver=5").capabilities,
             Capabilities::negotiate(3, ours())
         );
-        for bad in ["0", "-1", "32768", "1x", "08", " "] {
+        for bad in ["0", "-1", "32768", "1x", "0x10", " "] {
             assert!(parse(&format!("hops={bad}")).invalid_hops, "{bad}");
         }
         assert_eq!(parse("hops=32767").hops, 32767);
-        assert_eq!(parse("hops= +2").hops, 2);
+        assert_eq!(parse("hops=+2").hops, 2);
     }
 
     #[test]

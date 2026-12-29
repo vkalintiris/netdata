@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 memchr = { workspace = true }
 nd-base = { workspace = true }
+nd-text = { workspace = true }

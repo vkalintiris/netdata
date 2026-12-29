@@ -522,7 +522,8 @@ impl Session {
             let mut resp = new_response();
             let mut action = Action::Respond;
             if verdict == Validation::Ok {
-                req.cancel = Cancel(Some(stream.raw_fd()));
+                // the request keeps its own descriptor, so that a handler never polls a reused one
+                req.cancel = Cancel(stream.fd().try_clone_to_owned().ok().map(Arc::new));
                 let handler = shared.handler.clone();
                 let mut owned = std::mem::take(&mut req);
                 let work = tokio::task::spawn_blocking(move || {
