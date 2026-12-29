@@ -8,8 +8,8 @@
 //! - Start: [`open`] before the model, [`start`] after the hosts are loaded, so that no alert is evaluated for half a host.
 //! - Stop: [`Step::ExportersHealthWeb`]. The log is written before that ends.
 //! - Command: `reload-health`, also the signal USR2.
-//! - To join: `nd-alerts` for `alerts.d` ([`Health::set_others`]), and Cloud for the queue of alerts
-//!   ([`Health::tell_cloud`]).
+//! - [`cloud`](super::cloud) sends the alerts to Cloud.
+//! - To join: `nd-alerts` for `alerts.d` ([`Health::set_others`]).
 
 mod page;
 
@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nd_cloud_nodes::Nodes;
 use nd_dyncfg::DynCfg;
 use nd_health::{Health, Paths, Processes, SystemClock};
 use nd_model::Hosts;
@@ -40,6 +41,7 @@ pub struct Needs<'a> {
     pub dyncfg: &'a Arc<DynCfg>,
     pub spawner: &'a Spawner,
     pub variables: &'a Variables,
+    pub cloud: Arc<Nodes>,
 }
 
 pub fn open(needs: &Needs<'_>) -> Arc<Health> {
@@ -66,7 +68,7 @@ pub fn open(needs: &Needs<'_>) -> Arc<Health> {
             environment,
         )),
         page: page.clone(),
-        cloud: Arc::new(()),
+        cloud: needs.cloud.clone(),
     });
     page.connect(&health);
     health

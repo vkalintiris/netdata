@@ -18,20 +18,82 @@ use crate::parts::model::functions_of;
 use crate::status::now_s;
 
 impl Streaming {
-    /// The child of the host sends its models and anomalies.
-    pub fn has_models_of_child(&self, host: &Host) -> bool {
+    fn child_can(&self, host: &Host, what: Capabilities) -> bool {
         let received = self.receivers().and_then(|r| r.status(host));
         received
             .and_then(|status| status.connection)
-            .is_some_and(|child| child.capabilities.contains(Capabilities::ML_MODELS))
+            .is_some_and(|child| child.capabilities.contains(what))
+    }
+
+    /// The child of the host sends its models and anomalies.
+    pub fn has_models_of_child(&self, host: &Host) -> bool {
+        self.child_can(host, Capabilities::ML_MODELS)
+    }
+}
+
+/// For Cloud, and what shows it.
+impl Streaming {
+    pub fn child_has_functions(&self, host: &Host) -> bool {
+        self.child_can(host, Capabilities::FUNCTIONS)
+    }
+
+    /// The claim id that the agent of a child has.
+    pub fn claim_of_child(&self, host: &Host) -> Option<Uuid> {
+        let host = self.hosts.get()?.by_guid(&host.machine_guid)?;
+        let link = self.sender()?.link(&host);
+        link.claim_of_origin().or_else(|| link.claim_of_parent())
+    }
+
+    /// `rrdhost_claim_id_get()`
+    pub fn claim_of(&self, host: &Host) -> Option<Uuid> {
+        if host.is_localhost {
+            self.needs.cloud.line.effective_claim_id()
+        } else {
+            self.claim_of_child(host)
+        }
+    }
+
+    /// What our parent told of Cloud.
+    pub fn parent(&self) -> nd_cloud::Parent {
+        let local = self.hosts.get().and_then(|hosts| hosts.localhost());
+        let Some((sender, local)) = self.sender().zip(local) else {
+            return nd_cloud::Parent::default();
+        };
+        let has_ids = sender.status(&local).is_some_and(|status| {
+            status.state.is_connected() && status.capabilities.contains(Capabilities::NODE_ID)
+        });
+        nd_cloud::Parent {
+            claim_id: sender.link(&local).claim_of_parent(),
+            indirect: has_ids && local.node_id.load().is_some(),
+        }
+    }
+
+    /// Cloud gave the host its node id, or this agent has another claim.
+    pub fn node_id_changed(&self, host: &Arc<Host>) {
+        if let Some(receivers) = self.receivers() {
+            receivers.tell_child(host, News::NodeId);
+        }
+        self.path_changed(host);
+    }
+
+    /// Our parent learns the new claim id.
+    pub fn claim_changed(&self) {
+        let (Some(sender), Some(hosts)) = (self.sender(), self.hosts.get()) else {
+            return;
+        };
+        for host in hosts.all() {
+            if host.is_localhost || host.is_virtual() {
+                sender.claim_changed(&host);
+            }
+        }
     }
 }
 
 impl Environment for Streaming {
     fn agent(&self) -> Agent {
         Agent {
-            claim_id: None,
-            is_cloud_online: false,
+            claim_id: self.needs.cloud.line.claim_id(),
+            is_cloud_online: self.needs.cloud.line.online(),
             started: self.needs.started,
             start_time_ms: self.start_time_ms,
             shutdown_time_ms: self.shutdown_time_ms,
@@ -64,11 +126,7 @@ impl Environment for Streaming {
             node_id,
         }]);
         // the dashboard of this agent talks to the Cloud of the parent
-        self.needs.settings.set_cloud_url(url);
-        if host.is_localhost {
-            let id = node_id.map(Uuid::into_bytes);
-            self.needs.status.tell(|now| now.node_id = id);
-        }
+        self.needs.cloud.line.set_conf_value("url", url);
         // the catalogue has the node id too
         if let Some(hosts) = self.hosts.get() {
             hosts.hooks.host_changed(host);
@@ -102,7 +160,7 @@ impl Daemon for Streaming {
     }
 
     fn cloud_url(&self) -> String {
-        self.needs.settings.cloud_url()
+        self.needs.cloud.line.url()
     }
 
     fn connected(&self, host: &Arc<Host>, health: Health) {
@@ -111,10 +169,13 @@ impl Daemon for Streaming {
         if let Some(ml) = &needs.ml {
             ml.start_host(host);
         }
+        needs.cloud.nodes.child_connected(host);
     }
 
     fn disconnected(&self, host: &Arc<Host>, departure: Departure) {
         let needs = &self.needs;
+        let delay = departure.tell_cloud_after;
+        needs.cloud.nodes.child_disconnected(host, delay);
         if let Some(functions) = functions_of(host) {
             functions.retire_all();
         }

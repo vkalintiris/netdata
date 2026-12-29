@@ -12,12 +12,12 @@
 //!
 //! 1. [`storage`]: dbengine or memory. Recovery takes long and needs nobody.
 //! 2. [`metadata`]: databases and their writer. Archived hosts and charts are read from them.
-//! 3. [`functions`]: the calls, and dynamic configuration. [`registry`].
+//! 3. [`functions`]: the calls, and dynamic configuration. [`registry`]. [`cloud`], which hears of all that follows.
 //! 4. [`health`] and [`ml`]: only their state, so that hosts and charts can have it; and [`contexts`], empty.
 //! 5. [`streaming`]: the sender, which the hooks of the model need.
 //! 6. [`model`]: the hosts, with the hooks that lead to all others. The local host is created here, with its labels from the
 //!    system information; then the archived hosts are loaded.
-//! 7. [`health`]: the rules, and the thread that evaluates them. [`cloud`] (the claiming state only), [`queries`].
+//! 7. [`health`]: the rules, and the thread that evaluates them. [`cloud`]: the claim. [`queries`].
 //! 8. [`web`]: the endpoints. The port was open since before the change of user.
 //! 9. [`streaming`] again: from now on children are welcome. They come through the web server.
 //! 10. [`statsd`], [`collectors`], the threads of [`ml`], [`exporting`], the connection of [`cloud`].

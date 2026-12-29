@@ -8,16 +8,16 @@
 //!   retention after an engine dropped old samples.
 //! - Start: [`open`] before the model, which tells it of charts with its hooks; [`start`] once all hosts are known.
 //! - Stop: [`Step::Contexts`], with one more look that stores what the end of collection changed.
-//! - To join: Cloud. Until then nobody asks for the changes, and they go to the database only.
 
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use nd_cloud_nodes::Nodes;
 use nd_config::Config;
 use nd_contexts::{
-    Backend, CardinalityLimit, Catalogue, ChartRow, Cloud, ContextRecord, DimensionRow, Settings,
-    Span, Stored, Unreadable,
+    Backend, CardinalityLimit, Catalogue, ChartRow, ContextRecord, DimensionRow, Settings, Span,
+    Stored, Unreadable,
 };
 use nd_metadata::{Context as ContextRow, Error, Reader, Write};
 use nd_model::{Chart, HostFlags, HostTier, Hosts, Labels};
@@ -42,6 +42,7 @@ struct Database {
     metadata: Arc<Metadata>,
     hosts: Late,
     streaming: Arc<Streaming>,
+    cloud: Arc<Nodes>,
     /// Of hosts that are gone from the model.
     tiers: Box<[HostTier]>,
 }
@@ -188,13 +189,18 @@ impl Backend for Database {
             .submit_or_log(vec![Write::DeleteDimension(*metric)]);
     }
 
-    // The agent says to the catalogue that it belongs to no space, so these are not called.
-    fn send_updates(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
-    fn send_snapshot(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
+    fn send_updates(&self, host: &Uuid, updates: Vec<ContextRecord>, version_hash: u64) {
+        self.cloud
+            .send_context_updates(host, &updates, version_hash);
+    }
+    fn send_snapshot(&self, host: &Uuid, contexts: Vec<ContextRecord>, version_hash: u64) {
+        self.cloud.send_contexts(host, &contexts, version_hash);
+    }
 
     fn host_surveyed(&self, host: &Uuid) {
         if let Some(host) = self.hosts.get().and_then(|hosts| hosts.by_guid(host)) {
             host.clear_flags(HostFlags::PENDING_CONTEXT_LOAD);
+            self.cloud.contexts_loaded(&host);
         }
     }
 
@@ -243,11 +249,13 @@ pub fn open(
     metadata: &Arc<Metadata>,
     hosts: &Late,
     streaming: &Arc<Streaming>,
+    cloud: &Arc<Nodes>,
 ) -> Contexts {
     let backend = Database {
         metadata: metadata.clone(),
         hosts: hosts.clone(),
         streaming: streaming.clone(),
+        cloud: cloud.clone(),
         tiers: storage.tiers.clone(),
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
@@ -260,14 +268,14 @@ pub fn open(
     contexts
 }
 
-pub fn start(parts: &mut Parts, contexts: &Contexts) {
-    let last = contexts.clone();
+pub fn start(parts: &mut Parts, contexts: &Contexts, cloud: &Arc<Nodes>) {
+    let (last, nodes) = (contexts.clone(), cloud.clone());
     parts.on_stop_blocking(Step::Contexts, "changes of the contexts", move || {
-        last.tick(now_s(), Cloud::Unclaimed);
+        last.tick(now_s(), nodes.contexts_state());
     });
-    let ticking = contexts.clone();
+    let (ticking, nodes) = (contexts.clone(), cloud.clone());
     parts.every_blocking(Step::Contexts, "contexts", EVERY, move || {
-        ticking.tick(now_s(), Cloud::Unclaimed);
+        ticking.tick(now_s(), nodes.contexts_state());
     });
     for _ in 0..WORKERS {
         let contexts = contexts.clone();

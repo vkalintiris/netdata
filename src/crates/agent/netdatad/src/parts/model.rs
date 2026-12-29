@@ -8,7 +8,6 @@
 //!   [`Step::Maintenance`]; [`local`] looks at what changes on this machine.
 //! - Stop: [`Step::HostCollection`] closes the metrics of all hosts in the engine, before [`Step::Storage`] closes that. It
 //!   waits for charts that are locked, up to the limit of the step.
-//! - To join: Cloud, wherever the table names it.
 //! - [`removal`]: the commands of `netdatacli` for nodes that do not come back.
 //!
 //! # Who gets a hook, in this order
@@ -66,6 +65,7 @@ use nd_stream_proto::handshake::HandshakeReason;
 use nd_system_info::SystemInfo;
 use uuid::Uuid;
 
+use super::cloud::Cloud;
 use super::contexts::{Contexts, Late};
 use super::metadata::{Metadata, pending};
 use super::ml::Ml;
@@ -93,6 +93,7 @@ struct Engines {
     health: Arc<Health>,
     ml: Option<Arc<Ml>>,
     streaming: Arc<Streaming>,
+    cloud: Cloud,
     /// Those of the local host exist before it.
     local_functions: Arc<HostFunctions>,
     local_announcer: Announcer,
@@ -168,6 +169,7 @@ impl Hooks for Engines {
         if let Some(sender) = self.streaming.sender() {
             sender.host_changed(host);
         }
+        self.cloud.nodes.host_changed(host);
     }
     fn host_archiving(&self, host: &Arc<Host>) {
         let reason = HandshakeReason::HOST_CLEANUP;
@@ -183,6 +185,7 @@ impl Hooks for Engines {
             functions.close();
             host.slots.clear(SlotId::Functions);
         }
+        self.cloud.nodes.host_archiving(host);
     }
     fn host_revived(&self, host: &Arc<Host>) {
         self.offer_functions(host);
@@ -190,6 +193,7 @@ impl Hooks for Engines {
         self.catalogue(host);
     }
     fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
+        self.cloud.nodes.host_removed(host, replaced);
         self.contexts.remove_host(&host.machine_guid);
         self.nodes_version.fetch_add(1, Ordering::Relaxed);
         if replaced {
@@ -317,6 +321,7 @@ pub struct Needs {
     pub health: Arc<Health>,
     pub ml: Option<Arc<Ml>>,
     pub streaming: Arc<Streaming>,
+    pub cloud: Cloud,
     pub local_functions: Arc<HostFunctions>,
     pub local_announcer: Announcer,
     /// Filled here.
@@ -402,6 +407,7 @@ pub fn open(needs: &Needs) -> Joined {
         health: needs.health.clone(),
         ml: needs.ml.clone(),
         streaming: needs.streaming.clone(),
+        cloud: needs.cloud.clone(),
         local_functions: needs.local_functions.clone(),
         local_announcer: needs.local_announcer.clone(),
         nodes_version: nodes_version.clone(),

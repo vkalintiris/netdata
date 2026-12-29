@@ -8,6 +8,7 @@ use nd_metadata::{Label, Write};
 use nd_model::{Host, HostError, HostFlags, Hosts, LabelSource};
 use uuid::Uuid;
 
+use super::super::cloud::Cloud;
 use super::super::metadata::Metadata;
 use crate::commands::{Command, Commands};
 use crate::protocol::Answer;
@@ -26,6 +27,7 @@ enum Outcome {
 struct Removal {
     hosts: Arc<Hosts>,
     metadata: Arc<Metadata>,
+    cloud: Cloud,
 }
 
 impl Removal {
@@ -56,6 +58,9 @@ impl Removal {
                 source: LabelSource::CONFIG.bits(),
             },
         }]);
+        if changed {
+            self.cloud.nodes.host_changed_by_user(host);
+        }
         if !unregister {
             return if changed {
                 Outcome::Done(format!("{name} has been marked ephemeral"))
@@ -127,7 +132,7 @@ impl Removal {
     }
 }
 
-pub fn start(commands: &Commands, hosts: &Arc<Hosts>, metadata: &Arc<Metadata>) {
+pub fn start(commands: &Commands, hosts: &Arc<Hosts>, metadata: &Arc<Metadata>, cloud: &Cloud) {
     for (command, unregister) in [
         (Command::MarkStaleNodesEphemeral, false),
         (Command::RemoveStaleNode, true),
@@ -135,6 +140,7 @@ pub fn start(commands: &Commands, hosts: &Arc<Hosts>, metadata: &Arc<Metadata>) 
         let removal = Removal {
             hosts: hosts.clone(),
             metadata: metadata.clone(),
+            cloud: cloud.clone(),
         };
         commands.on(command, move |wanted| {
             Answer::ok(removal.run(wanted, unregister))

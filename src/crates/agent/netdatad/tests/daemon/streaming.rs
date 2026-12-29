@@ -6,7 +6,7 @@ use super::*;
 const KEY: &str = "11111111-2222-3333-4444-555555555555";
 
 /// It collects one chart and answers one function.
-const PLUGIN: &str = "echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
+pub const PLUGIN: &str = "echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
      echo \"DIMENSION one '' absolute 1 10\"\n\
      echo 'FUNCTION GLOBAL \"test-function\" 10 \"A test\" \"top\" \"any\" 100'\n\
      (while echo BEGIN test.chart && echo SET one = 425 && echo END; do sleep 1; done) &\n\
@@ -32,7 +32,7 @@ fn instance(agent: &Agent, name: &str) -> Option<serde_json::Value> {
     Some(node["instances"][0].clone())
 }
 
-fn parent(options: &str) -> Agent {
+pub fn parent(options: &str) -> Agent {
     let parent = Agent::new();
     parent.configure("[global]\n hostname = parent\n[health]\n run at least every = 1s\n");
     let accept = format!("[{KEY}]\n enabled = yes\n{options}");
@@ -40,7 +40,7 @@ fn parent(options: &str) -> Agent {
     parent
 }
 
-fn child(name: &str, parent: &Agent) -> Agent {
+pub fn child(name: &str, parent: &Agent) -> Agent {
     let child = Agent::new();
     child.configure(&format!(
         "[global]\n hostname = {name}\n[health]\n enabled = no\n"

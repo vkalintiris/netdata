@@ -24,6 +24,8 @@ mongodb = ["nd-exporting/mongodb"]
 nd-api = { workspace = true }
 nd-base = { workspace = true }
 nd-cli = { workspace = true }
+nd-cloud = { workspace = true }
+nd-cloud-nodes = { workspace = true }
 nd-collect = { workspace = true }
 nd-config = { workspace = true }
 nd-contexts = { workspace = true }
@@ -67,6 +69,13 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+# the fake Cloud of nd-cloud needs some of these
+aws-lc-rs = "1"
+base64 = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
 serde_json = { workspace = true }
+sha1 = "0.10"
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { workspace = true }

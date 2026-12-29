@@ -7,7 +7,6 @@
 //! - Start: [`open`] after the model, the thread last. Stop: [`Step::Workers`], late, so that it sees what the others do.
 //!   What it asks then may be stopped, but is still there.
 //! - Not with `[plugins] netdata pulse = no`.
-//! - To join: Cloud.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +20,7 @@ use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
 use nd_registry::Registry;
 use tokio::runtime::Handle;
 
+use super::cloud::Cloud;
 use super::metadata::Metadata;
 use super::ml::Ml;
 use super::storage;
@@ -39,6 +39,7 @@ pub struct Sources {
     pub health: Arc<Health>,
     pub ml: Option<Arc<Ml>>,
     pub streaming: Arc<Streaming>,
+    pub cloud: Cloud,
     pub web: Option<nd_http::Load>,
     /// Only when dbengine leaves memory for others.
     pub memory: Option<Arc<StatusFile>>,
@@ -77,7 +78,11 @@ impl Sources {
     fn figures(&self) -> Figures {
         let (logs, shown) = self.health.memory();
         let engine = self.storage.engine.as_ref();
+        let line = &self.cloud.line;
         Figures {
+            cloud: line.online().then(|| nd_pulse::Cloud {
+                stats: line.stats(),
+            }),
             memory: Memory {
                 ml: self.ml.as_ref().map(|ml| ml.bytes()),
                 health: count(logs + shown),

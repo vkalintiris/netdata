@@ -67,6 +67,7 @@ impl<'a> Read<'a> {
             } else {
                 CompressionLevels::default()
             },
+            // `[web] ssl skip certificate verification` was meant to be the default, but C reads it too late
             verify_certificate: true,
         };
         Self {

@@ -17,6 +17,8 @@ use nd_cli::ask;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+#[path = "daemon/cloud.rs"]
+mod cloud;
 #[path = "daemon/gaps.rs"]
 mod gaps;
 #[path = "daemon/signals.rs"]
@@ -43,6 +45,8 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 struct Agent {
     dir: tempfile::TempDir,
     reports: String,
+    /// The certificates that it trusts, instead of those of the system.
+    trusted: Option<PathBuf>,
 }
 
 impl Agent {
@@ -81,6 +85,7 @@ impl Agent {
         Self {
             dir,
             reports: url.to_owned(),
+            trusted: None,
         }
     }
 
@@ -122,6 +127,9 @@ impl Agent {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(trusted) = &self.trusted {
+            command.env("SSL_CERT_FILE", trusted);
+        }
         if self.reports == NOWHERE {
             command.env("DISABLE_TELEMETRY", "1");
         }
@@ -189,11 +197,16 @@ impl Agent {
 
     /// The head and the body of an answer of the web server.
     fn get(&self, path: &str) -> (String, String) {
+        self.get_with(path, "")
+    }
+
+    /// With more headers, each with its line end.
+    fn get_with(&self, path: &str, headers: &str) -> (String, String) {
         let mut stream = UnixStream::connect(self.at("run/web.sock")).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: test\r\n{headers}Connection: close\r\n\r\n"
         )
         .unwrap();
         let mut answer = String::new();
@@ -263,10 +276,11 @@ fn it_serves_and_stops_cleanly() {
     let (_, conf) = agent.get("/netdata.conf");
     assert!(conf.contains("hostname = tester"), "{conf}");
     assert!(conf.contains("[registry]") && conf.contains("[statsd]"));
-    assert_eq!(
-        stdout(&agent.cli(&["dumpconfig"])).trim_end(),
-        conf.trim_end()
-    );
+    // collectors add their settings when they first run, so the text can grow between the two
+    wait_for("the same settings both ways", || {
+        let (_, conf) = agent.get("/netdata.conf");
+        (stdout(&agent.cli(&["dumpconfig"])).trim_end() == conf.trim_end()).then_some(())
+    });
 
     assert!(stdout(&agent.cli(&["version"])).starts_with("netdata "));
     assert!(stdout(&agent.cli(&["dyncfg-tree"])).contains("\"version\""));

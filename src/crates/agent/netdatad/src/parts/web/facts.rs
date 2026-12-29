@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the endpoints ask of the daemon. Cloud is not joined yet: the agent is not claimed. Streaming
-//! answers for itself, see [`Streaming`].
+//! What the endpoints ask of the daemon. Streaming answers for itself, see [`Streaming`], and so does the connection to
+//! Cloud.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use nd_api::endpoints::{AgentFacts, DaemonFacts, NodeFunctions, RegistryFacts, StreamFacts};
-use nd_api::{Cloud, Host, Hosts};
+use nd_api::{Host, Hosts};
 use nd_base::Seconds;
 use nd_functions::HostFunctions;
 use nd_model::Chart;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
-use crate::built;
 use crate::parts::model::functions_of;
 use crate::parts::streaming::Streaming;
 use crate::settings::Settings;
@@ -77,27 +75,13 @@ pub struct Hits {
     pub dashboard: AtomicU64,
 }
 
-/// `stable` or `nightly`: what the installer noted, or else what the version looks like.
-fn release_channel(config: &Path) -> &'static str {
-    let noted = std::fs::read_to_string(config.join(".environment")).unwrap_or_default();
-    let channel = noted
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .find(|(name, _)| name.trim() == "RELEASE_CHANNEL")
-        .map(|(_, value)| value.trim().trim_matches(['"', '\'']));
-    match channel {
-        Some("stable") => "stable",
-        Some("nightly") => "nightly",
-        _ if built::VERSION.contains('-') => "nightly",
-        _ => "stable",
-    }
-}
-
 pub struct Facts {
+    nodes: Arc<Nodes>,
     pub nodes_version: Arc<AtomicU64>,
     pub hits: Arc<Hits>,
     settings: Arc<Settings>,
     streaming: Arc<Streaming>,
+    cloud: nd_cloud::Cloud,
     /// The methods of `alarm-notify.sh`, once it told them.
     pub notification_methods: Arc<OnceLock<String>>,
     pub disk_quota_mib: u64,
@@ -117,25 +101,27 @@ pub struct Known {
     pub disk_quota_mib: u64,
     pub started: Seconds,
     pub streaming: Arc<Streaming>,
+    pub cloud: nd_cloud::Cloud,
     /// The connectors that are configured, when exporting is on.
     pub exporting: Option<String>,
 }
 
 impl Facts {
     pub fn new(settings: &Arc<Settings>, known: Known) -> Self {
-        let config = &settings.config;
         Self {
+            nodes: known.nodes,
             nodes_version: known.nodes_version,
             hits: Arc::default(),
             streaming: known.streaming,
+            cloud: known.cloud,
             notification_methods: known.notification_methods,
             disk_quota_mib: known.disk_quota_mib,
             started: known.started,
             exporting: known.exporting,
             telemetry: settings.telemetry(),
             page_cache_mib: settings.db.page_cache_mib,
-            channel: release_channel(&settings.directories.config),
-            custom_info: config.get("web", "custom dashboard_info.js", ""),
+            channel: settings.release_channel(),
+            custom_info: settings.custom_dashboard_info(),
             settings: settings.clone(),
         }
     }
@@ -148,38 +134,20 @@ impl Facts {
 }
 
 impl RegistryFacts for Facts {
-    fn claim_id(&self, _: &Host) -> Option<String> {
-        None
+    fn claim_id(&self, host: &Host) -> Option<String> {
+        let host = self.nodes.0.by_guid(&host.machine_guid)?;
+        self.streaming.claim_of(&host).map(|id| id.to_string())
     }
     fn cloud_status(&self) -> &'static str {
-        "available"
+        self.cloud.status().as_str()
     }
     fn cloud_url(&self) -> String {
-        self.settings.cloud_url()
+        self.cloud.url()
     }
     fn anonymous_statistics(&self) -> bool {
         // the dashboard asks it when it says hello
         self.hit(&self.hits.dashboard);
         self.telemetry
-    }
-}
-
-impl Cloud for Facts {
-    fn claim_id(&self) -> Option<Uuid> {
-        None
-    }
-    fn is_claim_id_of_any(&self, _: Uuid) -> bool {
-        false
-    }
-    fn write_status(&self, json: &mut JsonWriter, now: Seconds) {
-        json.member_add_object("cloud");
-        json.member_add_uint64("id", 0);
-        json.member_add_string("status", "available");
-        json.member_add_time_t("since", self.started);
-        json.member_add_time_t("age", now.saturating_sub(self.started));
-        json.member_add_string("url", self.settings.cloud_url());
-        json.member_add_string("reason", "Agent is not claimed yet");
-        json.object_close();
     }
 }
 
@@ -212,18 +180,17 @@ impl DaemonFacts for Facts {
     fn custom_info(&self) -> &str {
         &self.custom_info
     }
-    fn claim_id(&self, _: &ModelHost) -> Option<Uuid> {
-        None
+    fn claim_id(&self, host: &ModelHost) -> Option<Uuid> {
+        self.streaming.claim_of(host)
     }
     fn claimed(&self) -> bool {
-        false
+        self.cloud.claim_id().is_some()
     }
     fn cloud_online(&self) -> bool {
-        false
+        self.cloud.online()
     }
-    // for the endpoint `aclk`, which comes with Cloud
     fn cloud_state(&self) -> String {
-        r#"{"agent-claimed":false,"online":false}"#.into()
+        self.cloud.state_json()
     }
     fn disk_quota_mb(&self) -> u64 {
         self.disk_quota_mib
@@ -231,9 +198,8 @@ impl DaemonFacts for Facts {
     fn page_cache_mb(&self) -> u64 {
         self.page_cache_mib
     }
-    // who asks came through it
     fn web_enabled(&self) -> bool {
-        true
+        self.settings.has_web_server()
     }
     fn stream_enabled(&self) -> bool {
         self.settings.facts.stream_child
@@ -262,25 +228,5 @@ impl DaemonFacts for Facts {
     }
     fn dashboard_hits(&self) -> u64 {
         self.hits.dashboard.load(Ordering::Relaxed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_installer_notes_the_channel() {
-        let dir = tempfile::tempdir().unwrap();
-        let by_version = release_channel(dir.path());
-        assert!(["stable", "nightly"].contains(&by_version));
-        for (line, channel) in [
-            ("RELEASE_CHANNEL=\"stable\"", "stable"),
-            ("PREFIX=\"/x\"\nRELEASE_CHANNEL='nightly'\n", "nightly"),
-            ("RELEASE_CHANNEL=other", by_version),
-        ] {
-            std::fs::write(dir.path().join(".environment"), line).unwrap();
-            assert_eq!(release_channel(dir.path()), channel, "{line}");
-        }
     }
 }

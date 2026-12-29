@@ -10,7 +10,7 @@
 //!   [`start`], when all is ready that they need.
 //! - Stop: [`Step::RefuseWork`] refuses children, [`Step::CollectorsStreaming`] ends their connections, and
 //!   [`Step::Replication`] ends those to parents: a host starts to stream again as long as it is collected.
-//! - To join: Cloud, for the claim id, the state of its connection, and to hear of children that come and go.
+//! - Cloud gives the claim id and the state of its connection, and hears of children that come and go.
 
 mod conf;
 mod shown;
@@ -32,6 +32,7 @@ use nd_streaming::receive::Receivers;
 use nd_streaming::send::Sender;
 use tokio::runtime::Handle;
 
+use super::cloud::Cloud;
 use super::contexts::Contexts;
 use super::metadata::Metadata;
 use super::ml::Ml;
@@ -40,7 +41,6 @@ use super::storage;
 use crate::frame::Parts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
-use crate::status::StatusFile;
 
 /// A virtual node or a clean-up waits so long for the connection of a child to end. C has 2 seconds, which is not enough for
 /// a child whose samples are being stored.
@@ -54,7 +54,7 @@ pub struct Needs {
     pub ml: Option<Arc<Ml>>,
     pub metadata: Arc<Metadata>,
     pub storage: Arc<storage::Joined>,
-    pub status: Arc<StatusFile>,
+    pub cloud: Cloud,
     /// Queries of users that run now. They come before replication.
     pub queries: Arc<AtomicUsize>,
     pub started: Seconds,
@@ -75,7 +75,7 @@ pub struct Streaming {
     receivers: OnceLock<Arc<Receivers>>,
 }
 
-/// Tells the parent when the functions of a host change. Those of the local host exist before the host does.
+/// Tells the parent and Cloud when the functions of a host change. Those of the local host exist before the host does.
 #[derive(Clone, Default)]
 pub struct Announcer(Arc<OnceLock<(Weak<Host>, Weak<Streaming>)>>);
 
@@ -86,18 +86,25 @@ impl Announcer {
             .0
             .set((Arc::downgrade(host), Arc::downgrade(streaming)));
     }
-    fn with<T>(&self, act: impl FnOnce(&Host, &Sender) -> T) -> Option<T> {
+    fn with<T>(&self, act: impl FnOnce(&Host, &Streaming) -> T) -> Option<T> {
         let (host, streaming) = self.0.get()?;
-        Some(act(&*host.upgrade()?, streaming.upgrade()?.sender()?))
+        Some(act(&*host.upgrade()?, &*streaming.upgrade()?))
     }
 }
 
 impl HostHooks for Announcer {
-    fn changed(&self, _manifest: bool) {
-        self.with(|host, sender| sender.functions_changed(host));
+    fn changed(&self, manifest: bool) {
+        self.with(|host, streaming| {
+            if let Some(sender) = streaming.sender() {
+                sender.functions_changed(host);
+            }
+            if manifest {
+                streaming.needs.cloud.nodes.functions_changed(host);
+            }
+        });
     }
     fn wants_removals(&self) -> bool {
-        self.with(|host, sender| sender.sending(host).1)
+        self.with(|host, streaming| streaming.sender().is_some_and(|s| s.sending(host).1))
             .unwrap_or(false)
     }
 }

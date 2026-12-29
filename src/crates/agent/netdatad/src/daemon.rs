@@ -12,15 +12,14 @@ use nd_status_file::ExitReason;
 use nd_system_info::{InstallType, SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 use crate::commands::{Command, Commands, Socket};
 use crate::environment::{self, Found, Variables};
 use crate::frame::Parts;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
-    collectors, contexts, exporting, functions, health, metadata, ml, model, pulse, registry,
-    statsd, storage, streaming, web,
+    cloud, collectors, contexts, exporting, functions, health, metadata, ml, model, pulse,
+    registry, statsd, storage, streaming, web,
 };
 use crate::protocol::Answer;
 use crate::scripts::Scripts;
@@ -103,23 +102,58 @@ fn own_commands(
         let settings = settings.clone();
         move |_| Answer::ok(settings.generated())
     });
-    commands.on(Command::ReadConfig, {
-        let settings = settings.clone();
-        move |arguments| read_config(&settings, arguments)
-    });
-    commands.on(Command::WriteConfig, {
-        let settings = settings.clone();
-        move |arguments| write_config(&settings, arguments)
-    });
+}
+
+/// The configurations that `read-config` and `write-config` can name.
+#[derive(Clone)]
+struct Files {
+    settings: Arc<Settings>,
+    cloud: nd_cloud::Cloud,
+}
+
+impl Files {
+    fn get(&self, file: &str, section: &str, name: &str) -> Option<String> {
+        if file != "cloud" {
+            return self.settings.config.lookup(section, name);
+        }
+        let known = (section == "global").then(|| self.cloud.conf_value(name))?;
+        known.or_else(|| {
+            Some(match name {
+                "url" => self.cloud.url(),
+                "proxy" => "env".into(),
+                "insecure" => "no".into(),
+                "token" | "rooms" => String::new(),
+                _ => return None,
+            })
+        })
+    }
+
+    fn set(&self, file: &str, section: &str, name: &str, value: &str) {
+        if file != "cloud" {
+            self.settings.config.set(section, name, value);
+        } else if section == "global" {
+            self.cloud.set_conf_value(name, value);
+        }
+    }
+
+    fn commands(self, commands: &Commands) {
+        let files = self.clone();
+        commands.on(Command::ReadConfig, move |arguments| {
+            read_config(&files, arguments)
+        });
+        commands.on(Command::WriteConfig, move |arguments| {
+            write_config(&self, arguments)
+        });
+    }
 }
 
 /// `file|section|name`
-fn read_config(settings: &Settings, arguments: &str) -> Answer {
+fn read_config(files: &Files, arguments: &str) -> Answer {
     let mut words = arguments.splitn(3, '|');
     let (Some(file), Some(section), Some(name)) = (words.next(), words.next(), words.next()) else {
         return Answer::refused();
     };
-    match settings.file(file).lookup(section, name) {
+    match files.get(file, section, name) {
         Some(value) => Answer::ok(value),
         None => {
             tracing::error!(
@@ -131,14 +165,14 @@ fn read_config(settings: &Settings, arguments: &str) -> Answer {
 }
 
 /// `file|section|name|value`. It changes what the daemon has in memory, not the file.
-fn write_config(settings: &Settings, arguments: &str) -> Answer {
+fn write_config(files: &Files, arguments: &str) -> Answer {
     let mut words = arguments.splitn(4, '|');
     let (Some(file), Some(section), Some(name), Some(value)) =
         (words.next(), words.next(), words.next(), words.next())
     else {
         return Answer::refused();
     };
-    settings.file(file).set(section, name, value);
+    files.set(file, section, name, value);
     tracing::info!("write-config conf_file={file} section={section} key={name} value={value}");
     Answer::silent()
 }
@@ -334,8 +368,18 @@ pub async fn run(ground: Ground) -> bool {
     steps.next("inflight functions");
     let functions = functions::start(&mut parts);
 
+    steps.next("cloud configuration");
+    let front = bound.front().clone();
+    let opened = cloud::open(&settings, &guid, &metadata, &front, started);
+    let (cloud, cloud_facts) = (opened.cloud.clone(), opened.facts.clone());
+    let files = Files {
+        settings: settings.clone(),
+        cloud: cloud.line.clone(),
+    };
+    files.commands(&commands);
+
     steps.next("dyncfg");
-    let dyncfg = functions::dyncfg(&settings, &functions, &guid, &commands);
+    let dyncfg = functions::dyncfg(&settings, &functions, &guid, &commands, cloud.nodes.clone());
 
     steps.next("registry");
     let registry = registry::start(&settings).await;
@@ -347,6 +391,7 @@ pub async fn run(ground: Ground) -> bool {
         dyncfg: &dyncfg,
         spawner: &spawner,
         variables: &variables,
+        cloud: cloud.nodes.clone(),
     });
 
     steps.next("ML");
@@ -370,7 +415,7 @@ pub async fn run(ground: Ground) -> bool {
             ml: ml.clone(),
             metadata: metadata.clone(),
             storage: storage.clone(),
-            status: status.clone(),
+            cloud: cloud.clone(),
             queries: Arc::clone(&queries),
             started,
         },
@@ -378,7 +423,14 @@ pub async fn run(ground: Ground) -> bool {
 
     steps.next("RRD structures");
     let late = contexts::Late::default();
-    let contexts = contexts::open(&settings.config, &storage, &metadata, &late, &streaming);
+    let contexts = contexts::open(
+        &settings.config,
+        &storage,
+        &metadata,
+        &late,
+        &streaming,
+        &cloud.nodes,
+    );
     let needs = model::Needs {
         settings: settings.clone(),
         storage: storage.clone(),
@@ -388,6 +440,7 @@ pub async fn run(ground: Ground) -> bool {
         health: health.clone(),
         ml: ml.clone(),
         streaming: streaming.clone(),
+        cloud: cloud.clone(),
         local_functions: functions.localhost.clone(),
         local_announcer: functions.announcer.clone(),
         late,
@@ -402,10 +455,8 @@ pub async fn run(ground: Ground) -> bool {
     };
     streaming::receive(&streaming, &model.hosts);
     model::start(&mut parts, &model, &status);
-    contexts::start(&mut parts, &contexts);
-    model::removal::start(&commands, &model.hosts, &metadata);
-    let node_id = model.localhost.node_id.load().as_deref().copied();
-    status.tell(|now| now.node_id = node_id.map(Uuid::into_bytes));
+    contexts::start(&mut parts, &contexts, &cloud.nodes);
+    model::removal::start(&commands, &model.hosts, &metadata, &cloud);
 
     steps.next("localhost labels");
     let local = Local {
@@ -420,6 +471,11 @@ pub async fn run(ground: Ground) -> bool {
     health::start(&mut parts, &health, &model.hosts, &commands).await;
 
     let pulse = pulse::open(&settings, &model.hosts);
+    cloud_facts.connect(&streaming, pulse.counters());
+
+    steps.next("claiming info");
+    let ready = cloud::join(opened, &model.hosts, &contexts, &health, &commands).await;
+
     let dirs = &settings.directories;
     let exporting =
         exporting::configuration(&dirs.config, &dirs.stock_config, &settings.host.hostname);
@@ -431,46 +487,45 @@ pub async fn run(ground: Ground) -> bool {
     let source = Arc::new(ModelSource::new(model.hosts.clone(), alerts.exporting()));
 
     steps.next("web server api");
-    let web_load = bound.as_ref().map(web::Bound::load);
-    if let Some(bound) = bound {
-        bound.count(pulse.counters().clone());
-        let notification_methods = Arc::default();
-        web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
-        let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
-        let disk_quota_mib = storage.disk_quota;
-        let needs = web::Needs {
-            settings: settings.clone(),
-            guid: guid.uuid,
-            status: status.clone(),
-            functions: functions.calls.clone(),
-            registry: registry.clone(),
-            hosts: model.hosts.clone(),
-            contexts: contexts.clone(),
-            storage: storage.clone(),
-            build: Arc::new(build),
-            ml: ml.clone(),
-            health: health.clone(),
-            queries,
-            counters: pulse.counters().clone(),
-            all_metrics: AllMetricsEndpoint {
-                metrics: AllMetrics::new(
-                    exporting.prometheus,
-                    settings.config.get("global", "host access prefix", ""),
-                ),
-                source: source.clone(),
-            },
-            known: web::Known {
-                nodes: web::nodes(&model.hosts),
-                nodes_version: model.nodes_version,
-                notification_methods,
-                disk_quota_mib,
-                started,
-                streaming: streaming.clone(),
-                exporting: connectors,
-            },
-        };
-        web::start(&mut parts, bound, needs).await;
-    }
+    let web_load = bound.load();
+    bound.count(pulse.counters().clone());
+    let notification_methods = Arc::default();
+    web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
+    let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
+    let disk_quota_mib = storage.disk_quota;
+    let needs = web::Needs {
+        settings: settings.clone(),
+        guid: guid.uuid,
+        status: status.clone(),
+        functions: functions.calls.clone(),
+        registry: registry.clone(),
+        hosts: model.hosts.clone(),
+        contexts: contexts.clone(),
+        storage: storage.clone(),
+        build: Arc::new(build),
+        ml: ml.clone(),
+        health: health.clone(),
+        queries,
+        counters: pulse.counters().clone(),
+        all_metrics: AllMetricsEndpoint {
+            metrics: AllMetrics::new(
+                exporting.prometheus,
+                settings.config.get("global", "host access prefix", ""),
+            ),
+            source: source.clone(),
+        },
+        known: web::Known {
+            nodes: web::nodes(&model.hosts),
+            nodes_version: model.nodes_version,
+            notification_methods,
+            disk_quota_mib,
+            started,
+            streaming: streaming.clone(),
+            cloud: cloud.line.clone(),
+            exporting: connectors,
+        },
+    };
+    web::start(&mut parts, bound, needs).await;
 
     steps.next("static threads");
     streaming::start(&mut parts, &streaming, &model.hosts, &contexts);
@@ -488,7 +543,15 @@ pub async fn run(ground: Ground) -> bool {
         ml::start(&mut parts, ml, &model.hosts, &model.localhost);
     }
     exporting::start(&mut parts, exporting.instances, source, &model.localhost);
+    let watched = cloud::Watched {
+        hosts: model.hosts.clone(),
+        health: health.clone(),
+        streaming: streaming.clone(),
+        status: status.clone(),
+    };
+    cloud::start(&mut parts, ready, watched);
     let sources = pulse::Sources {
+        cloud,
         memory: storage.leaves_memory.then(|| status.clone()),
         storage,
         metadata: metadata.clone(),

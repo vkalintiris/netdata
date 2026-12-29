@@ -6,11 +6,12 @@
 //!   host, for plugins and collectors; [`DynCfg`], for plugins, collectors and health.
 //! - Start: before everything that registers a function. Stop: [`Step::RefuseWork`], which ends the running calls; so
 //!   nobody waits for a plugin that is stopped later.
-//! - The model makes one [`HostFunctions`] for each host. Its [`Announcer`] tells the parent of changes.
-//! - To join: Cloud wants to know of them too, and then [`agent`](dyncfg) has to give the node id of the claimed agent.
+//! - The model makes one [`HostFunctions`] for each host. Its [`Announcer`] tells the parent and Cloud of changes.
 
 use std::sync::Arc;
 
+use nd_cloud::Agent as _;
+use nd_cloud_nodes::Nodes;
 use nd_dyncfg::{Agent, DynCfg};
 use nd_functions::{Access, Functions, HostFunctions, Limits, Request, status};
 
@@ -58,6 +59,7 @@ pub fn dyncfg(
     functions: &Joined,
     guid: &Guid,
     commands: &Commands,
+    cloud: Arc<Nodes>,
 ) -> Arc<DynCfg> {
     let dirs = &settings.directories;
     let runtime = tokio::runtime::Handle::current();
@@ -75,7 +77,10 @@ pub fn dyncfg(
         },
         functions.localhost.clone(),
         runtime.clone(),
-        move || agent.clone(),
+        move || Agent {
+            node_id: cloud.local_node_id(),
+            ..agent.clone()
+        },
     );
 
     let calls = functions.calls.clone();

@@ -94,7 +94,7 @@ pub struct Ground {
     pub timezone: Timezone,
     /// Where `netdatacli` finds the daemon.
     pub socket: PathBuf,
-    pub web: Option<web::Bound>,
+    pub web: web::Bound,
     pub leftovers: Leftovers,
     pub steps: Steps,
     /// Held as long as the process lives.
@@ -255,14 +255,14 @@ fn prepare(
     let web = if settings.has_web_server() {
         steps.next("web server sockets");
         match web::Bound::open(settings.web_server(), settings.web_limits()) {
-            Ok(web) => Some(web),
+            Ok(web) => web,
             Err(e) => {
                 status.exit.add(ExitReason::ALREADY_RUNNING);
                 fatal!("{e}");
             }
         }
     } else {
-        None
+        web::Bound::default()
     };
 
     steps.next("become daemon");

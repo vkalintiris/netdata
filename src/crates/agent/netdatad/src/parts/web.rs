@@ -6,9 +6,8 @@
 //! - Start: twice. The sockets are opened by [`Bound::open`] before the change of user; what connects then waits in the
 //!   queue of the kernel. [`start`] serves them, after all that endpoints need. Stop: [`Step::ExportersHealthWeb`],
 //!   which closes the sockets, ends the WebSocket sessions and lets running requests finish.
-//! - To join: `Claim`, `Aclk`, `BearerProtection` and `BearerGetToken` need Cloud, and `PromqlRules`
-//!   and `PromqlAlerts` the alerts of `alerts.d`. [`facts`] says what of these the other endpoints ask, until they are
-//!   there. The handler gets `websocket()` from the dashboard and MCP. An endpoint that is
+//! - With `[web] mode = none` there are no sockets, but still the API: Cloud asks it through [`Front`].
+//! - To join: `PromqlRules` and `PromqlAlerts` need the alerts of `alerts.d`. The handler gets `websocket()` from the dashboard and MCP. An endpoint that is
 //!   not in the router answers 503 or 404 by itself, see `nd-api`.
 
 mod facts;
@@ -18,16 +17,18 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use nd_api::endpoints::{
-    AgentView, AllMetricsEndpoint, Badge, ChartV1, ChartsV1, ConfigEndpoint, ContextV1, Data,
-    Describe, FunctionCalls, FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1,
-    Manage, ManagementKey, Me, MetricWeights, ProgressEndpoint, RegistryEndpoint,
-    Settings as SettingsFile, StreamInfo, WeightsShape, What, register_api_calls,
+    Aclk, AgentView, AllMetricsEndpoint, Badge, BearerGetToken, BearerProtection, ChartV1,
+    ChartsV1, ClaimEndpoint, ConfigEndpoint, ContextV1, Data, Describe, FunctionCalls,
+    FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1, Manage, ManagementKey,
+    Me, MetricWeights, ProgressEndpoint, RegistryEndpoint, Settings as SettingsFile, StreamInfo,
+    WeightsShape, What, register_api_calls,
 };
 use nd_api::selection::QueryData;
 use nd_api::{
-    ApiError, BearerTokens, Call, Control, Endpoint, QueryCounter, QuerySource, Reply, Router,
-    Site, Transactions,
+    ApiError, BearerTokens, Call, Control, Endpoint, Hosts as _, QueryCounter, QuerySource, Reply,
+    Router, Site, Transactions,
 };
+use nd_cloud_nodes::Serve;
 use nd_config::Config;
 use nd_exporting::ModelSource;
 use nd_functions::Functions;
@@ -43,7 +44,7 @@ use nd_pulse::Counters;
 use nd_query::Smoothing;
 use nd_registry::Registry;
 use nd_status_file::ExitReason;
-use nd_system_info::BuildInfo;
+use nd_system_info::{BuildInfo, SystemField};
 use nd_text::{JsonOptions, JsonWriter};
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -77,9 +78,9 @@ struct Web {
     streaming: Arc<Streaming>,
 }
 
-/// The handler that the server has from the beginning. It is filled when the parts are ready.
+/// The handler that the server and Cloud have from the beginning. It is filled when the parts are ready.
 #[derive(Default)]
-struct Front {
+pub struct Front {
     web: OnceLock<Web>,
     /// For the charts of the daemon.
     counters: OnceLock<Arc<Counters>>,
@@ -95,22 +96,6 @@ impl Handler for Front {
     fn handle(&self, request: &Request, response: &mut Response) {
         match self.web.get() {
             Some(web) => web.site.serve(&web.files, request, response),
-            None => response.code = 503,
-        }
-    }
-
-    /// Cloud gets the API only, no files. The deadline and the cancellation of a request are with the connection to Cloud,
-    /// which calls [`Site::serve_cloud`] with them itself; what comes this way ends when the request says so.
-    fn handle_cloud(&self, request: &Request, response: &mut Response) {
-        match self.web.get() {
-            Some(web) => {
-                let gone = || request.cancelled();
-                let control = Control {
-                    deadline: None,
-                    gone: Some(&gone),
-                };
-                web.site.serve_cloud(request, control, response);
-            }
             None => response.code = 503,
         }
     }
@@ -160,6 +145,15 @@ impl Handler for Front {
     }
 }
 
+impl Serve for Front {
+    fn serve(&self, request: &Request, control: Control<'_>, response: &mut Response) {
+        match self.web.get() {
+            Some(web) => web.site.serve_cloud(request, control, response),
+            None => response.code = 503,
+        }
+    }
+}
+
 /// A line of access.log.
 fn log_access(request: &Request, done: &Completed) {
     let user = &request.auth;
@@ -200,8 +194,10 @@ fn log_access(request: &Request, done: &Completed) {
 }
 
 /// The open sockets, and the server that waits for its handler.
+#[derive(Default)]
 pub struct Bound {
-    server: Server,
+    /// None with `[web] mode = none`.
+    server: Option<Server>,
     front: Arc<Front>,
 }
 
@@ -209,14 +205,18 @@ impl Bound {
     pub fn open(config: nd_http::Config, limits: Limits) -> Result<Self, ServerError> {
         let front = Arc::new(Front::default());
         Ok(Self {
-            server: Server::bind(config, front.clone())?.with_limits(limits),
+            server: Some(Server::bind(config, front.clone())?.with_limits(limits)),
             front,
         })
     }
 
     /// How busy the server is, also while it runs.
-    pub fn load(&self) -> Load {
-        self.server.load()
+    pub fn load(&self) -> Option<Load> {
+        self.server.as_ref().map(Server::load)
+    }
+
+    pub fn front(&self) -> &Arc<Front> {
+        &self.front
     }
 
     /// Whom to tell of clients and requests.
@@ -310,6 +310,53 @@ impl nd_api::Handler for MlInfo {
     }
 }
 
+/// `/api/v3/claim`. The node id of this agent changes with a claim, so its endpoint is made for each call.
+struct Claim {
+    nodes: Arc<Nodes>,
+    cloud: nd_cloud::Cloud,
+    runtime: Handle,
+    is_docker: bool,
+}
+
+impl nd_api::Handler for Claim {
+    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
+        let endpoint = ClaimEndpoint {
+            agent: self.nodes.localhost(),
+            cloud: self.cloud.clone(),
+            runtime: self.runtime.clone(),
+            docker: self.is_docker,
+        };
+        endpoint.handle(call)
+    }
+}
+
+/// `/api/v3/bearer_protection`, as [`Claim`].
+struct Protection {
+    nodes: Arc<Nodes>,
+    cloud: Arc<dyn nd_api::Cloud>,
+    tokens: Arc<BearerTokens>,
+}
+
+impl nd_api::Handler for Protection {
+    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
+        let endpoint = BearerProtection {
+            agent: self.nodes.localhost(),
+            cloud: self.cloud.clone(),
+            tokens: self.tokens.clone(),
+        };
+        endpoint.handle(call)
+    }
+}
+
+/// The endpoint that is also a function for parents.
+struct SharedToken(Arc<BearerGetToken>);
+
+impl nd_api::Handler for SharedToken {
+    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
+        self.0.handle(call)
+    }
+}
+
 /// Counts what is asked for, by the format of the answer.
 struct Counted {
     metrics: AllMetricsEndpoint<ModelSource>,
@@ -364,6 +411,8 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
     });
     let started = known.started;
     let streaming = known.streaming.clone();
+    let cloud = known.cloud.clone();
+    let as_cloud: Arc<dyn nd_api::Cloud> = Arc::new(cloud.clone());
     let facts = Arc::new(Facts::new(&settings, known));
     let nodes_version = facts.nodes_version.clone();
     let data = Arc::new(QueryData {
@@ -381,7 +430,7 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         hosts: hosts.clone(),
         contexts,
         build,
-        cloud: facts.clone(),
+        cloud: as_cloud.clone(),
         bearer: tokens.clone(),
         alerts: alerts.clone(),
         streams: streaming.clone(),
@@ -419,11 +468,19 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         runtime: runtime.clone(),
         transactions: transactions.clone(),
     };
-    if let Some(localhost) = hosts.localhost()
-        && let Some(own) = functions_of(&localhost)
-    {
-        let hostname = localhost.info().hostname.to_string();
-        register_api_calls(&own, hostname, transactions.clone());
+    let get_token = Arc::new(BearerGetToken {
+        cloud: as_cloud.clone(),
+        tokens: tokens.clone(),
+        children: Arc::new(calls()),
+    });
+    let mut is_docker = false;
+    if let Some(localhost) = hosts.localhost() {
+        let info = localhost.info();
+        is_docker = info.system.get(SystemField::Container) == Some("docker");
+        if let Some(own) = functions_of(&localhost) {
+            register_api_calls(&own, info.hostname.to_string(), transactions.clone());
+            get_token.clone().register(&own, nodes.clone());
+        }
     }
 
     let key = settings.config.get_filename(
@@ -436,6 +493,7 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         health: alerts,
     };
 
+    let state = facts.clone();
     let mut router = Router::new()
         .on(Endpoint::Me, Me)
         .on(Endpoint::Settings, SettingsFile::new(lib))
@@ -502,6 +560,26 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
                 facts,
             },
         );
+    router = router
+        .on(Endpoint::Aclk, Aclk(state))
+        .on(
+            Endpoint::Claim,
+            Claim {
+                nodes: nodes.clone(),
+                cloud,
+                runtime: runtime.clone(),
+                is_docker,
+            },
+        )
+        .on(
+            Endpoint::BearerProtection,
+            Protection {
+                nodes: nodes.clone(),
+                cloud: as_cloud,
+                tokens: tokens.clone(),
+            },
+        )
+        .on(Endpoint::BearerGetToken, SharedToken(get_token));
     router = router.on(
         Endpoint::Progress,
         ProgressEndpoint {
@@ -579,6 +657,9 @@ pub async fn start(parts: &mut Parts, bound: Bound, needs: Needs) {
     if made.await.is_err() {
         nd_log::fatal!("the web server panicked");
     }
+    let Some(server) = server else {
+        return;
+    };
     parts.task(
         Step::ExportersHealthWeb,
         "web server",

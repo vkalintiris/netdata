@@ -20,8 +20,6 @@ use nd_http::{AccessLists, AccessPattern, Gzip, HeaderSettings, TlsConfig};
 
 use crate::built;
 
-const DEFAULT_CLOUD_URL: &str = "https://app.netdata.cloud";
-
 /// Everything read before the daemon starts its parts. Nothing of it changes while it runs.
 pub struct Settings {
     pub config: Arc<Config>,
@@ -92,6 +90,16 @@ pub fn load_cloud(cloud: &Config, directories: &Directories) {
     let _ = cloud.load(&directories.cloud.join("cloud.conf"), true);
 }
 
+/// This one never had an effect: the web server asks for no certificates, and streaming has an option of its own.
+fn warn_of_unverified(config: &Config) {
+    if config.get_bool("web", "ssl skip certificate verification", false) {
+        tracing::warn!(
+            "[web] 'ssl skip certificate verification' changes nothing. For streaming to a parent with a self-signed \
+             certificate, set it in [stream] of stream.conf."
+        );
+    }
+}
+
 /// The limits of the web server on sockets come from the limit of open files, raised by then.
 fn quarter_of_open_files() -> i64 {
     nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE)
@@ -136,24 +144,23 @@ impl Settings {
         }
     }
 
-    /// The address of Netdata Cloud. A parent can tell another one, while this agent is not connected itself.
+    /// The address of Netdata Cloud at the start. Later the connection knows it.
     pub fn cloud_url(&self) -> String {
-        self.cloud.get("global", "url", DEFAULT_CLOUD_URL)
+        self.cloud.get("global", "url", nd_cloud::DEFAULT_URL)
     }
 
-    pub fn set_cloud_url(&self, url: &str) {
-        if !url.is_empty() && url != self.cloud_url() {
-            self.cloud.set("global", "url", url);
-        }
+    /// `[cloud] query threads`
+    pub fn cloud_query_threads(&self) -> usize {
+        nd_config::sections::cloud::query_threads(&self.config, self.profile, &self.threads)
     }
 
-    /// The configuration that a command names.
-    pub fn file(&self, name: &str) -> &Config {
-        if name == "cloud" {
-            &self.cloud
-        } else {
-            &self.config
-        }
+    pub fn custom_dashboard_info(&self) -> String {
+        self.config.get("web", "custom dashboard_info.js", "")
+    }
+
+    /// `stable` or `nightly`: what the installer noted, or else what the version looks like.
+    pub fn release_channel(&self) -> &'static str {
+        release_channel(&self.directories.config)
     }
 
     pub fn log_settings(&self) -> nd_log::Settings {
@@ -198,6 +205,7 @@ impl Settings {
         let config = &self.config;
         let security = web::security(config, &self.directories.config);
         let listen = web::listen(config);
+        warn_of_unverified(config);
         let web = web::load(config);
         let list = |access: &Access| {
             AccessPattern::new(&access.from, if access.by_dns { "yes" } else { "no" })
@@ -397,6 +405,21 @@ impl Settings {
     }
 }
 
+fn release_channel(config_dir: &Path) -> &'static str {
+    let noted = std::fs::read_to_string(config_dir.join(".environment")).unwrap_or_default();
+    let channel = noted
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| name.trim() == "RELEASE_CHANNEL")
+        .map(|(_, value)| value.trim().trim_matches(['"', '\'']));
+    match channel {
+        Some("stable") => "stable",
+        Some("nightly") => "nightly",
+        _ if built::VERSION.contains('-') => "nightly",
+        _ => "stable",
+    }
+}
+
 fn telemetry(config_dir: &Path, variable: Option<&std::ffi::OsStr>) -> bool {
     let opted_out = config_dir
         .join(".opt-out-from-anonymous-statistics")
@@ -416,6 +439,21 @@ mod tests {
         assert!(!telemetry(dir.path(), Some("1".as_ref())));
         std::fs::write(dir.path().join(".opt-out-from-anonymous-statistics"), "").unwrap();
         assert!(!telemetry(dir.path(), None));
+    }
+
+    #[test]
+    fn the_installer_notes_the_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let by_version = release_channel(dir.path());
+        assert!(["stable", "nightly"].contains(&by_version));
+        for (line, channel) in [
+            ("RELEASE_CHANNEL=\"stable\"", "stable"),
+            ("PREFIX=\"/x\"\nRELEASE_CHANNEL='nightly'\n", "nightly"),
+            ("RELEASE_CHANNEL=other", by_version),
+        ] {
+            std::fs::write(dir.path().join(".environment"), line).unwrap();
+            assert_eq!(release_channel(dir.path()), channel, "{line}");
+        }
     }
 
     #[test]
