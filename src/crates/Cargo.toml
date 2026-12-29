@@ -62,6 +62,7 @@ members = [
     "agent/collect",
     "agent/contexts",
     "agent/dbengine",
+    "agent/dyncfg",
     "agent/exporting",
     "agent/functions",
     "agent/http",
@@ -150,6 +151,7 @@ nd-config = { path = "agent/config" }
 nd-collect = { path = "agent/collect" }
 nd-contexts = { path = "agent/contexts" }
 nd-dbengine = { path = "agent/dbengine" }
+nd-dyncfg = { path = "agent/dyncfg" }
 nd-exporting = { path = "agent/exporting" }
 nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }

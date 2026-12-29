@@ -2854,6 +2854,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-dyncfg"
+version = "0.1.3"
+dependencies = [
+ "nd-functions",
+ "nd-text",
+]
+
+[[package]]
 name = "nd-exporting"
 version = "0.1.3"
 dependencies = [
