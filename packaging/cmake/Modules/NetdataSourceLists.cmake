@@ -433,8 +433,6 @@ set(RRD_PLUGIN_FILES
         src/database/sqlite/sqlite_metadata.h
         src/database/sqlite/sqlite_functions.c
         src/database/sqlite/sqlite_functions.h
-        src/database/sqlite/sqlite_context.c
-        src/database/sqlite/sqlite_context.h
         src/database/sqlite/sqlite_db_migration.c
         src/database/sqlite/sqlite_db_migration.h
         src/database/sqlite/sqlite_aclk.c

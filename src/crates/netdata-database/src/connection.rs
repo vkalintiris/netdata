@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opens the files, the only place that does.
-use crate::{failure::Failure, loose, settings, told, work::Work};
-use rusqlite::{Connection, Error, OpenFlags, Transaction, TransactionBehavior, config::DbConfig};
+use crate::{failure::Failure, interface::Cache, loose, settings, told, work::Work};
+use rusqlite::{
+    Connection, Error, OpenFlags, Transaction, TransactionBehavior, config::DbConfig, ffi,
+};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -49,30 +51,9 @@ impl File {
     }
 
     /// Opens it to write, and makes it when there is none.
-    /// `synchronous`: in place of the setting of the user. `version`: which one the file gets.
-    pub(crate) fn write(
-        self: &Arc<Self>,
-        version: u32,
-        synchronous: Option<&str>,
-    ) -> Result<Writer, Failure> {
-        let settings = settings::get();
+    pub(crate) fn write(self: &Arc<Self>) -> Result<Writer, Failure> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
         let connection = self.open(flags)?;
-        let work = Work::new(self, &connection);
-        let set = |name: &str, value: &str| work.run_once(&format!("PRAGMA {name}={value}"));
-        // before the first table, or it has no effect
-        set("auto_vacuum", &settings.auto_vacuum)?;
-        set("synchronous", synchronous.unwrap_or(&settings.synchronous))?;
-        set("journal_mode", &settings.journal_mode)?;
-        set("temp_store", &settings.temp_store)?;
-        set(
-            "journal_size_limit",
-            &settings.journal_size_limit.to_string(),
-        )?;
-        set("cache_size", &settings.cache_size.to_string())?;
-        set("user_version", &version.to_string())?;
-        set("optimize", "0x10002")?;
-        drop(work);
         let file = Arc::clone(self);
         Ok(Writer { file, connection })
     }
@@ -93,6 +74,14 @@ impl File {
             // Without it, SQLite compiles some of the kept statements again when they get other values.
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
             connection.set_prepared_statement_cache_capacity(STATEMENTS);
+            // The SQLite of a system may not take a text in double quotes, so no statement here may have one.
+            #[cfg(test)]
+            for quotes in [
+                DbConfig::SQLITE_DBCONFIG_DQS_DML,
+                DbConfig::SQLITE_DBCONFIG_DQS_DDL,
+            ] {
+                connection.set_db_config(quotes, false)?;
+            }
             Ok(connection)
         };
         open().map_err(|error| self.failed("opening it", &error))
@@ -119,6 +108,26 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    /// Must come first, before there is a table.
+    /// `synchronous`: in place of the setting of the user. `version`: which one the file gets.
+    pub(crate) fn set_up(&self, version: u32, synchronous: Option<&str>) -> Result<(), Failure> {
+        let settings = settings::get();
+        let work = self.work();
+        let set = |name: &str, value: &str| work.run_once(&format!("PRAGMA {name}={value}"));
+        // before the first table, or it has no effect
+        set("auto_vacuum", &settings.auto_vacuum)?;
+        set("synchronous", synchronous.unwrap_or(&settings.synchronous))?;
+        set("journal_mode", &settings.journal_mode)?;
+        set("temp_store", &settings.temp_store)?;
+        set(
+            "journal_size_limit",
+            &settings.journal_size_limit.to_string(),
+        )?;
+        set("cache_size", &settings.cache_size.to_string())?;
+        set("user_version", &version.to_string())?;
+        set("optimize", "0x10002")
+    }
+
     /// All that `work` writes is one transaction, and is in the file when this returns `Ok`. Otherwise nothing is.
     pub(crate) fn write<T>(
         &mut self,
@@ -164,6 +173,24 @@ impl Writer {
             work.run_once(&format!("PRAGMA incremental_vacuum({pages})"))?;
         }
         Ok(())
+    }
+
+    /// What the cache of the pages did since the connection is open.
+    pub(crate) fn cache(&self) -> Cache {
+        let figure = |which| {
+            let (mut now, mut most) = (0, 0);
+            // SAFETY: the connection lives as long as `self`, and SQLite writes to the two numbers only.
+            unsafe {
+                ffi::sqlite3_db_status(self.connection.handle(), which, &mut now, &mut most, 0)
+            };
+            u64::try_from(now).unwrap_or_default()
+        };
+        Cache {
+            hits: figure(ffi::SQLITE_DBSTATUS_CACHE_HIT),
+            misses: figure(ffi::SQLITE_DBSTATUS_CACHE_MISS),
+            spills: figure(ffi::SQLITE_DBSTATUS_CACHE_SPILL),
+            writes: figure(ffi::SQLITE_DBSTATUS_CACHE_WRITE),
+        }
     }
 
     /// Without a transaction around it: each statement is one.

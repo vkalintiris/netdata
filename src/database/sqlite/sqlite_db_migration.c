@@ -617,12 +617,6 @@ DATABASE_FUNC_MIGRATION_LIST migration_action[] = {
     {.name = NULL, .func = NULL}
 };
 
-DATABASE_FUNC_MIGRATION_LIST context_migration_action[] = {
-    {.name = "v0 to v1",  .func = do_migration_noop},
-    // the terminator of this array
-    {.name = NULL, .func = NULL}
-};
-
 int perform_database_migration(sqlite3 *database, int target_version)
 {
     int user_version = get_database_user_version(database);
@@ -631,16 +625,6 @@ int perform_database_migration(sqlite3 *database, int target_version)
         return target_version;
 
     return migrate_database(database, target_version, "metadata", migration_action);
-}
-
-int perform_context_database_migration(sqlite3 *database, int target_version)
-{
-    int user_version = get_database_user_version(database);
-
-    if (!user_version && !table_exists_in_database(database, "context"))
-        return target_version;
-
-    return migrate_database(database, target_version, "context", context_migration_action);
 }
 
 // Run a query that returns one integer, on a connection without double-quoted string literals.

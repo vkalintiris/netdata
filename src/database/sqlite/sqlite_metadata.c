@@ -439,7 +439,7 @@ done:
     "VALUES (@host_id, @context, UNIXEPOCH()) ON CONFLICT DO UPDATE SET date_created = excluded.date_created"
 
 // Schedule context cleanup for host
-static void sql_schedule_host_ctx_cleanup(sqlite3_stmt **res, nd_uuid_t *host_id, const char *context)
+static void sql_schedule_host_ctx_cleanup(sqlite3_stmt **res, const nd_uuid_t *host_id, const char *context)
 {
     if (!*res) {
         if (!PREPARE_STATEMENT(db_meta, SQL_SCHEDULE_HOST_CTX_CLEANUP, res))
@@ -2044,15 +2044,9 @@ void run_metadata_cleanup(struct meta_config_s *config)
 struct host_context_load_thread {
     ND_THREAD *thread;
     RRDHOST *host;
-    sqlite3 *db_meta_thread;
-    sqlite3 *db_context_thread;
     bool busy;
     bool finished;
 };
-
-__thread sqlite3 *db_meta_thread = NULL;
-__thread sqlite3 *db_context_thread = NULL;
-__thread bool main_context_thread = false;
 
 extern uv_sem_t ctx_sem;
 static void restore_host_context(void *arg)
@@ -2066,27 +2060,6 @@ static void restore_host_context(void *arg)
     if (unlikely(exit_initiated_get())) {
         __atomic_store_n(&hclt->finished, true, __ATOMIC_RELEASE);
         return;
-    }
-
-    if (!db_meta_thread) {
-        if (hclt->db_meta_thread) {
-            db_meta_thread = hclt->db_meta_thread;
-            db_context_thread = hclt->db_context_thread;
-        } else {
-            char sqlite_database[FILENAME_MAX + 1];
-            snprintfz(sqlite_database, sizeof(sqlite_database) - 1, "%s/netdata-meta.db", netdata_configured_cache_dir);
-            int rc = sqlite3_open_v2(sqlite_database, &db_meta_thread, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL);
-            if (rc != SQLITE_OK)
-                sql_close_thread_db_safe(&db_meta_thread);
-
-            snprintfz(sqlite_database, sizeof(sqlite_database) - 1, "%s/context-meta.db", netdata_configured_cache_dir);
-            rc = sqlite3_open_v2(sqlite_database, &db_context_thread, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL);
-            if (rc != SQLITE_OK)
-                sql_close_thread_db_safe(&db_context_thread);
-
-            hclt->db_meta_thread = db_meta_thread;
-            hclt->db_context_thread = db_context_thread;
-        }
     }
 
     usec_t started_ut = now_monotonic_usec(); (void)started_ut;
@@ -2104,12 +2077,6 @@ static void restore_host_context(void *arg)
 
     if (IS_VIRTUAL_HOST_OS(host)) {
         uv_sem_post(&ctx_sem);
-    }
-
-    // Check and clear the thread local variables
-    if (!main_context_thread) {
-        db_meta_thread = NULL;
-        db_context_thread = NULL;
     }
 
     __atomic_store_n(&hclt->finished, true, __ATOMIC_RELEASE);
@@ -2274,7 +2241,6 @@ static void ctx_hosts_load(uv_work_t *req)
     nd_log(NDLS_DAEMON, NDLP_DEBUG, "Using %zu threads for context loading", max_threads);
     struct host_context_load_thread *hclt = max_threads > 1 ? callocz(max_threads, sizeof(*hclt)) : NULL;
 
-    main_context_thread = true;
     size_t host_count = 0;
     size_t sync_exec = 0;
     size_t async_exec = 0;
@@ -2354,14 +2320,7 @@ static void ctx_hosts_load(uv_work_t *req)
         freez(order);
     }
 
-    bool should_clean_threads = cleanup_finished_threads(hclt, max_threads, true, NULL);
-
-    if (should_clean_threads) {
-        for (size_t index = 0; index < max_threads; index++) {
-            sql_close_thread_db_safe(&hclt[index].db_meta_thread);
-            sql_close_thread_db_safe(&hclt[index].db_context_thread);
-        }
-    }
+    cleanup_finished_threads(hclt, max_threads, true, NULL);
 
     usec_t ended_ut = now_monotonic_usec(); (void)ended_ut;
     char load_duration[64];
@@ -2375,9 +2334,6 @@ static void ctx_hosts_load(uv_work_t *req)
         max_threads,
         sync_exec,
         load_duration);
-
-    sql_close_thread_db_safe(&db_meta_thread);
-    sql_close_thread_db_safe(&db_context_thread);
 
     freez(hclt);
     worker_is_idle();
@@ -3080,7 +3036,7 @@ static void start_metadata_hosts(uv_work_t *req)
 
     usec_t all_started_ut = now_monotonic_usec();
 
-    ctx_sql_flush(false);
+    rrdcontext_write_queued(false);
 
     // This helper already skips database scheduling once shutdown starts, but it
     // still has to release the worker-owned Judy list on that path.
@@ -3323,7 +3279,7 @@ static void metadata_event_loop(void *arg)
         sqlite_mark_teardown_unsafe(
             "a metadata worker outlived the shutdown wait and may still be using the databases");
 
-    ctx_sql_flush(true);
+    rrdcontext_write_queued(true);
 
     // the next start ends the alerts whose rows are lost
     netdata_health_save_waiting(true);
@@ -3460,8 +3416,8 @@ bool metadata_queue_load_host_context()
     return queue_metadata_cmd(METADATA_LOAD_HOST_CONTEXT, NULL, NULL);
 }
 
-// schedules a context's metadata cleanup on the calling thread, for the context write queue's flushers
-void metadata_schedule_ctx_cleanup_now(nd_uuid_t *host_uuid, const char *context)
+// schedules a context's metadata cleanup on the calling thread
+void metadata_schedule_ctx_cleanup_now(const nd_uuid_t *host_uuid, const char *context)
 {
     if (unlikely(!db_meta))
         return;
@@ -3495,11 +3451,6 @@ bool metadata_is_running(void)
 void commit_alert_transitions(void)
 {
     (void) queue_metadata_cmd(METADATA_STORE, NULL, NULL);
-}
-
-uint64_t sqlite_get_meta_space(void)
-{
-    return sqlite_get_db_space(db_meta);
 }
 
 #define SQL_ADD_AGENT_EVENT_LOG      \

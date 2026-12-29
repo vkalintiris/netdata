@@ -21,6 +21,22 @@ pub(crate) fn text(row: &Row<'_>, column: usize) -> Option<String> {
     }
 }
 
+/// For a column of the type TEXT, into which SQLite stores no numbers. `None` for NULL.
+pub(crate) fn bytes<'a>(row: &'a Row<'_>, column: usize) -> Option<&'a [u8]> {
+    match row.get_ref_unwrap(column) {
+        ValueRef::Text(text) | ValueRef::Blob(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// `None` if it is not 16 bytes.
+pub(crate) fn uuid(row: &Row<'_>, column: usize) -> Option<[u8; 16]> {
+    match row.get_ref_unwrap(column) {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.try_into().ok(),
+        _ => None,
+    }
+}
+
 /// As C reads any column as a whole number: 0 for NULL, a fraction is cut, and of a text the number that it starts with.
 pub(crate) fn integer(row: &Row<'_>, column: usize) -> i64 {
     match row.get_ref_unwrap(column) {

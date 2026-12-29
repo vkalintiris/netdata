@@ -103,6 +103,12 @@ static void ctx_labels_test_change_value(void *ptr) {
     change->times++;
 }
 
+// says yes as many times as data has it
+static bool ctx_labels_test_poll(void *data) {
+    int *go_on = data;
+    return (*go_on)-- > 0;
+}
+
 #define CTX_LABELS_TEST_THREADS 8
 #define CTX_LABELS_TEST_ROUNDS 200
 #define CTX_LABELS_TEST_ROWS 50
@@ -169,6 +175,26 @@ static int ctx_labels_on_demand_unittest(void) {
         int retried = ctx_labels_test_entries(ria);
         CTX_LABELS_CHECK(retried == 3, "failure: the retry returned %d labels, expected 3", retried);
         CTX_LABELS_CHECK(!rrd_flag_check(ri, RRD_FLAG_DEMAND_LABELS), "failure: the retry left DEMAND_LABELS set");
+        rrdinstance_release(ria);
+    }
+
+    // a load that its caller stops at a row publishes nothing, and the next one starts again
+    {
+        nd_uuid_t uuid;
+        uuid_generate(uuid);
+        stored_test_reset();
+        ctx_labels_test_add_rows(uuid, "p", 3);
+        RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "stopped", &uuid);
+        RRDINSTANCE *ri = rrdinstance_acquired_value(ria);
+
+        // one question before the read, and one for each row
+        int go_on = 2;
+        bool is_loaded = load_instance_labels_on_demand(ri, ctx_labels_test_poll, &go_on);
+        CTX_LABELS_CHECK(!is_loaded && stored_test_rows(STORED_LABELS) == 2,
+                         "stopped: loaded %d, rows %u", is_loaded, stored_test_rows(STORED_LABELS));
+        CTX_LABELS_CHECK(rrd_flag_check(ri, RRD_FLAG_DEMAND_LABELS), "stopped: DEMAND_LABELS is cleared");
+        int entries = ctx_labels_test_entries(ria);
+        CTX_LABELS_CHECK(entries == 3, "stopped: the next load gave %d labels, expected 3", entries);
         rrdinstance_release(ria);
     }
 

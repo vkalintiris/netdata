@@ -132,7 +132,6 @@ void sqlite_init_failure_format(const SQLITE_INIT_FAILURE *f, char *dst, size_t 
 void sql_drop_table(const char *table);
 void sqlite_now_usec(sqlite3_context *context, int argc, sqlite3_value **argv);
 
-uint64_t sqlite_get_db_space(sqlite3 *db);
 
 int sqlite_get_pragma_value(sqlite3 *database, const char *sql);
 int get_free_page_count(sqlite3 *database);
@@ -182,12 +181,10 @@ static inline bool sqlite3_column_uuid_unparse_lower(sqlite3_stmt *res, int iCol
 int sqlite_library_init(void);
 
 void sql_close_database(sqlite3 *database, const char *database_name);
-void sql_close_thread_db_safe(sqlite3 **database);
 void sqlite_close_databases(void);
 sqlite3 *sqlite_unittest_open_without_dqs(const char *test_name, const char *fixture_sql);
 int sqlite_lease_unittest(void);
 // Runs the real sqlite_close_databases(): it MUST be the last SQLite work of its process (the end of -W unittest, or
 // -W sqlite-lease-test).
 int sqlite_lease_teardown_unittest(void);
-uint64_t get_total_database_space(void);
 #endif //NETDATA_SQLITE_FUNCTIONS_H

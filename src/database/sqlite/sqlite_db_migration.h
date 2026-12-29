@@ -10,7 +10,6 @@ extern "C" {
 #include "sqlite3.h"
 
 int perform_database_migration(sqlite3 *database, int target_version);
-int perform_context_database_migration(sqlite3 *database, int target_version);
 int table_exists_in_database(sqlite3 *database, const char *table);
 int sql_migration_dqs_unittest(void);
 int sql_migration_alert_hash_unittest(void);

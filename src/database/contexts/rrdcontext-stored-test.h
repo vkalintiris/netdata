@@ -19,10 +19,10 @@ void stored_test_reset(void);
 
 // A read gives the rows in the order in which they were added, and the dimensions chart by chart. The texts are not
 // copied, except those of a label.
-void stored_test_add_context(nd_uuid_t host, VERSIONED_CONTEXT_DATA context);
-void stored_test_add_chart(nd_uuid_t host, SQL_CHART_DATA chart);
-// The chart gives the dimension its `chart_id` and `context`, and the order gives it its `rowid`.
-void stored_test_add_dimension(nd_uuid_t chart, SQL_DIMENSION_DATA dimension);
+void stored_test_add_context(nd_uuid_t host, netdata_database_context_t context);
+void stored_test_add_chart(nd_uuid_t host, netdata_database_chart_t chart);
+// The chart gives the dimension its `chart` and `context`, and the time of this call its `order`.
+void stored_test_add_dimension(nd_uuid_t chart, netdata_database_dimension_t dimension);
 void stored_test_add_label(nd_uuid_t chart, const char *key, const char *value);
 
 // Every read of the table fails before it starts.

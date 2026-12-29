@@ -30,17 +30,20 @@ static void load_again(void *data) {
 }
 
 static void store_context(nd_uuid_t host, const char *id) {
-    stored_test_add_context(host, (VERSIONED_CONTEXT_DATA){.id = id, .version = 1, .title = "load",
-        .chart_type = "line", .units = "KiB", .family = "fixture", .priority = 1});
+    stored_test_add_context(host, (netdata_database_context_t){
+        .id = nd_bytes_of_text(id), .version = 1, .title = nd_bytes_of_text("load"), .chart_type = nd_bytes_of_text("line"),
+        .units = nd_bytes_of_text("KiB"), .family = nd_bytes_of_text("fixture"), .priority = 1});
 }
 
 // `number` makes the UUIDs of the chart and of its dimension.
-static void store_chart(nd_uuid_t host, uint8_t number, const char *id, char *name, const char *context) {
-    SQL_CHART_DATA chart = {.chart_id = {0x10, [6] = 0x40, [8] = 0x80, [15] = number}, .id = id, .name = name,
-        .context = context, .title = "load", .units = "KiB", .family = "fixture", .priority = 1, .update_every = 1};
+static void store_chart(nd_uuid_t host, uint8_t number, const char *id, const char *name, const char *context) {
+    netdata_database_chart_t chart = {
+        .uuid = {0x10, [6] = 0x40, [8] = 0x80, [15] = number}, .id = nd_bytes_of_text(id), .name = nd_bytes_of_text(name),
+        .context = nd_bytes_of_text(context), .title = nd_bytes_of_text("load"), .units = nd_bytes_of_text("KiB"),
+        .family = nd_bytes_of_text("fixture"), .priority = 1, .update_every = 1};
     stored_test_add_chart(host, chart);
-    stored_test_add_dimension(chart.chart_id, (SQL_DIMENSION_DATA){
-        .dim_id = {0x20, [6] = 0x40, [8] = 0x80, [15] = number}, .id = name, .name = name});
+    stored_test_add_dimension(chart.uuid, (netdata_database_dimension_t){
+        .uuid = {0x20, [6] = 0x40, [8] = 0x80, [15] = number}, .id = nd_bytes_of_text(name), .name = nd_bytes_of_text(name)});
 }
 
 static void store_host(nd_uuid_t host) {

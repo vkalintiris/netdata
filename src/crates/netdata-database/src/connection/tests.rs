@@ -9,7 +9,8 @@ fn with(table: &'static str, test: impl FnOnce(&Arc<File>, Writer)) {
     settings::set_usual();
     let directory = TempDir::new().unwrap();
     let file = File::new(directory.path().join("some.db"));
-    let writer = file.write(1, None).unwrap();
+    let writer = file.write().unwrap();
+    writer.set_up(1, None).unwrap();
     writer.work().run(table, []).unwrap();
     test(&file, writer);
 }

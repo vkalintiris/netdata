@@ -4,11 +4,11 @@
 #include "rrdcontext-stored.h"
 
 static const RRDCONTEXT_STORED databases = {
-    .contexts = ctx_get_context_list,
-    .charts = ctx_get_chart_list,
-    .dimensions = ctx_get_dimension_list,
-    .dimension_rowid = ctx_get_dimension_rowid,
-    .labels = ctx_get_label_list,
+    .contexts = netdata_database_contexts,
+    .charts = netdata_database_charts,
+    .dimensions = netdata_database_dimensions,
+    .order_of_dimension = netdata_database_order_of_dimension,
+    .labels = netdata_database_labels,
 };
 
 const RRDCONTEXT_STORED *rrdcontext_stored = &databases;
@@ -18,10 +18,10 @@ static __thread size_t th_rowid_lookup_failures = 0;
 
 typedef struct { RRDLABELS *labels; bool (*poll)(void *); void *control; } INSTANCE_LABEL_LOAD;
 
-static bool rrdinstance_load_clabel(SQL_CLABEL_DATA *sld, void *data) {
+static bool rrdinstance_load_clabel(void *data, const netdata_database_label_t *label) {
     INSTANCE_LABEL_LOAD *load = data;
     if(load->poll && !load->poll(load->control)) return false;
-    rrdlabels_add(load->labels, sld->label_key, sld->label_value, sld->label_source);
+    rrdlabels_add(load->labels, stored_text(label->key), stored_text(label->value), (RRDLABEL_SRC)label->source);
     return true;
 }
 
@@ -51,7 +51,7 @@ bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void 
 
         RRDLABELS *loaded = rrdlabels_create();
         INSTANCE_LABEL_LOAD load = { .labels = loaded, .poll = poll, .control = control };
-        if(!rrdcontext_stored->labels(&uuid, rrdinstance_load_clabel, &load)) {
+        if(!rrdcontext_stored->labels(uuid, rrdinstance_load_clabel, &load)) {
             rrdlabels_destroy(loaded);
             return false;
         }
@@ -74,10 +74,8 @@ bool load_instance_labels_on_demand(RRDINSTANCE *ri, bool (*poll)(void *), void 
     }
 }
 
-static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *data) {
-    RRDHOST *host = data;
-
-    UUIDMAP_ID id = uuidmap_create(sd->dim_id);
+static void rrdinstance_load_dimension(RRDHOST *host, const netdata_database_dimension_t *sd) {
+    UUIDMAP_ID id = uuidmap_create(sd->uuid);
     time_t min_first_time_t = LONG_MAX, max_last_time_t = 0;
     get_metric_retention_by_id(host, id, &min_first_time_t, &max_last_time_t, NULL);
     if((!min_first_time_t || min_first_time_t == LONG_MAX) && !max_last_time_t) {
@@ -86,7 +84,7 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
         return;
     }
 
-    RRDCONTEXT_ACQUIRED *rca = (RRDCONTEXT_ACQUIRED *)dictionary_get_and_acquire_item(host->rrdctx.contexts, sd->context);
+    RRDCONTEXT_ACQUIRED *rca = (RRDCONTEXT_ACQUIRED *)dictionary_get_and_acquire_item(host->rrdctx.contexts, stored_text(sd->context));
     if(!rca) {
         th_ignored_metrics++;
         uuidmap_free(id);
@@ -100,7 +98,7 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
         return;
     }
 
-    RRDINSTANCE_ACQUIRED *ria = (RRDINSTANCE_ACQUIRED *)dictionary_get_and_acquire_item(rc->rrdinstances, sd->chart_id);
+    RRDINSTANCE_ACQUIRED *ria = (RRDINSTANCE_ACQUIRED *)dictionary_get_and_acquire_item(rc->rrdinstances, stored_text(sd->chart));
     if(!ria) {
         th_ignored_metrics++;
         rrdcontext_release(rca);
@@ -119,7 +117,7 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
     // The rows of a chart arrive in dimension rowid (creation) order, chart after chart. When several chart rows
     // merge into this instance (same context and chart id), a metric id can come again from an older dimension
     // row: keep the newer one, as the previous host-wide rowid order did, and carry over only its hidden flag.
-    RRDMETRIC_ACQUIRED *rma = (RRDMETRIC_ACQUIRED *)dictionary_get_and_acquire_item(ri->rrdmetrics, sd->id);
+    RRDMETRIC_ACQUIRED *rma = (RRDMETRIC_ACQUIRED *)dictionary_get_and_acquire_item(ri->rrdmetrics, stored_text(sd->id));
     if(unlikely(rma)) {
         RRDMETRIC *rm = rrdmetric_acquired_value(rma);
         UUIDMAP_ID loaded_id = rrdmetric_uuid_id(rm);
@@ -127,12 +125,12 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
         int64_t loaded_rowid = 0;
         bool keep_loaded = false;
         if(loaded_id != id && uuidmap_uuid(loaded_id, loaded_uuid)) {
-            int found = rrdcontext_stored->dimension_rowid(&loaded_uuid, &loaded_rowid);
-            if(found < 0)
+            netdata_database_found_t found = rrdcontext_stored->order_of_dimension(loaded_uuid, &loaded_rowid);
+            if(found == NETDATA_DATABASE_FOUND_FAILED)
                 th_rowid_lookup_failures++; // the incoming row wins, as when the rows of a chart come in order
-            keep_loaded = found > 0 && loaded_rowid > sd->rowid;
+            keep_loaded = found == NETDATA_DATABASE_FOUND_YES && loaded_rowid > sd->order;
         }
-        if(keep_loaded && sd->hidden)
+        if(keep_loaded && sd->is_hidden)
             rrd_flag_set(rm, RRD_FLAG_HIDDEN);
         rrdmetric_release(rma);
 
@@ -146,12 +144,12 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
 
     RRDMETRIC trm = {
         .uuid = id,
-        .id = string_strdupz(sd->id),
-        .name = string_strdupz(sd->name),
+        .id = string_strdupz(stored_text(sd->id)),
+        .name = string_strdupz(stored_text(sd->name)),
         .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL, // no need for atomic
         .algorithm = (RRD_ALGORITHM)sd->algorithm,
     };
-    if(sd->hidden) trm.flags |= RRD_FLAG_HIDDEN;
+    if(sd->is_hidden) trm.flags |= RRD_FLAG_HIDDEN;
 
     if(!dictionary_set(ri->rrdmetrics, string2str(trm.id), &trm, sizeof(trm))) {
         // the metrics dictionary is being destroyed; the insert callback never
@@ -168,14 +166,18 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
     rrdcontext_release(rca);
 }
 
-static void rrdinstance_load_instance_callback(SQL_CHART_DATA *sc, void *data) {
-    RRDHOST *host = data;
+static bool rrdinstance_load_dimension_callback(void *data, const netdata_database_dimension_t *dimension) {
+    if(exit_initiated_get()) return false;
+    rrdinstance_load_dimension(data, dimension);
+    return true;
+}
 
+static void rrdinstance_load_instance(RRDHOST *host, const netdata_database_chart_t *sc) {
     RRDCONTEXT tc = {
-        .id = string_strdupz(sc->context),
-        .title = string_strdupz(sc->title),
-        .units = string_strdupz(sc->units),
-        .family = string_strdupz(sc->family),
+        .id = string_strdupz(stored_text(sc->context)),
+        .title = string_strdupz(stored_text(sc->title)),
+        .units = string_strdupz(stored_text(sc->units)),
+        .family = string_strdupz(stored_text(sc->family)),
         .priority = sc->priority,
         .chart_type = sc->chart_type,
         .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL, // no need for atomics
@@ -200,19 +202,19 @@ static void rrdinstance_load_instance_callback(SQL_CHART_DATA *sc, void *data) {
     }
 
     RRDINSTANCE tri = {
-        .uuid = uuidmap_create(sc->chart_id),
-        .id = string_strdupz(sc->id),
-        .name = string_strdupz(sc->name),
-        .title = string_strdupz(sc->title),
-        .units = string_strdupz(sc->units),
-        .family = string_strdupz(sc->family),
+        .uuid = uuidmap_create(sc->uuid),
+        .id = string_strdupz(stored_text(sc->id)),
+        .name = string_strdupz(stored_text(sc->name)),
+        .title = string_strdupz(stored_text(sc->title)),
+        .units = string_strdupz(stored_text(sc->units)),
+        .family = string_strdupz(stored_text(sc->family)),
         .chart_type = sc->chart_type,
         .priority = sc->priority,
         .update_every_s = sc->update_every,
         .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL, // no need for atomics
     };
 
-    RRDINSTANCE_ACQUIRED *ria = (RRDINSTANCE_ACQUIRED *)dictionary_set_and_acquire_item(rc->rrdinstances, sc->id, &tri, sizeof(tri));
+    RRDINSTANCE_ACQUIRED *ria = (RRDINSTANCE_ACQUIRED *)dictionary_set_and_acquire_item(rc->rrdinstances, stored_text(sc->id), &tri, sizeof(tri));
     if(!ria) {
         th_ignored_instances++;
         uuidmap_free(tri.uuid);
@@ -229,24 +231,38 @@ static void rrdinstance_load_instance_callback(SQL_CHART_DATA *sc, void *data) {
     rrdcontext_release(rca);
 }
 
-static void rrdcontext_load_context_callback(VERSIONED_CONTEXT_DATA *ctx_data, void *data) {
-    RRDHOST *host = data;
-    (void)host;
+static bool rrdinstance_load_instance_callback(void *data, const netdata_database_chart_t *chart) {
+    if(exit_initiated_get()) return false;
+    rrdinstance_load_instance(data, chart);
+    return true;
+}
 
-    // the insert callback replaces the SQLite-owned hub string pointers with
+static void rrdcontext_load_context(RRDHOST *host, const netdata_database_context_t *context) {
+    // the insert callback replaces the hub string pointers, which are gone after this call, with
     // owned copies only when hub.version is set - a versionless row would
     // keep dangling pointers, so skip it
-    if(unlikely(!ctx_data->version))
+    if(unlikely(!context->version))
         return;
 
     RRDCONTEXT trc = {
-        .id = string_strdupz(ctx_data->id),
+        .id = string_strdupz(stored_text(context->id)),
         .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL, // no need for atomics
 
         // no need to set more data here
         // we only need the hub data
 
-        .hub = *ctx_data,
+        .hub = {
+            .version = context->version,
+            .id = stored_text(context->id),
+            .title = stored_text(context->title),
+            .chart_type = stored_text(context->chart_type),
+            .units = stored_text(context->units),
+            .family = stored_text(context->family),
+            .priority = context->priority,
+            .first_time_s = context->first_s,
+            .last_time_s = context->last_s,
+            .deleted = context->is_deleted,
+        },
     };
     if(!dictionary_set(host->rrdctx.contexts, string2str(trc.id), &trc, sizeof(trc)))
         // the contexts dictionary is being destroyed; the insert callback never
@@ -257,12 +273,26 @@ static void rrdcontext_load_context_callback(VERSIONED_CONTEXT_DATA *ctx_data, v
         string_freez(trc.id);
 }
 
+static bool rrdcontext_load_context_callback(void *data, const netdata_database_context_t *context) {
+    if(exit_initiated_get()) return false;
+    rrdcontext_load_context(data, context);
+    return true;
+}
+
 static void rrdhost_load_rrdcontext_data_failed(RRDHOST *host, const char *what) {
     // the SQLite error itself is logged where the statement fails
     nd_log(NDLS_DAEMON, NDLP_ERR,
            "RRDCONTEXT: failed to read the %s of node '%s' from the metadata database; "
            "the Agent will retry the read on restart",
            what, rrdhost_hostname(host));
+}
+
+static void schedule_cleanup(const uint8_t *host, nd_agent_bytes_t context) {
+    metadata_schedule_ctx_cleanup_now((const nd_uuid_t *)host, stored_text(context));
+}
+
+void rrdcontext_write_queued(bool is_last) {
+    netdata_database_flush_contexts(is_last, schedule_cleanup);
 }
 
 void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
@@ -281,12 +311,12 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     th_ignored_metrics = th_ignored_instances = th_zero_retention_metrics = th_rowid_lookup_failures = 0;
 
     // a host re-created for the same id must read the writes queued by its previous instance
-    ctx_sql_flush(false);
+    rrdcontext_write_queued(false);
 
     // A failed read is logged and the load goes on as before: what was read is kept and, as on every load, the
     // instances and contexts left without metrics are deleted. Contexts not read are rebuilt from their charts;
     // charts and dimensions not read are not available until a later load reads them.
-    if(!rrdcontext_stored->contexts(&host->host_id.uuid, rrdcontext_load_context_callback, host)) {
+    if(!rrdcontext_stored->contexts(host->host_id.uuid, rrdcontext_load_context_callback, host)) {
         complete = false;
         if(!exit_initiated_get())
             rrdhost_load_rrdcontext_data_failed(host, "contexts");
@@ -294,7 +324,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     if (unlikely(exit_initiated_get()))
         goto completed;
 
-    if(!rrdcontext_stored->charts(&host->host_id.uuid, rrdinstance_load_instance_callback, host)) {
+    if(!rrdcontext_stored->charts(host->host_id.uuid, rrdinstance_load_instance_callback, host)) {
         complete = false;
         if(!exit_initiated_get())
             rrdhost_load_rrdcontext_data_failed(host, "charts");
@@ -302,7 +332,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     if (unlikely(exit_initiated_get()))
         goto completed;
 
-    if(!rrdcontext_stored->dimensions(&host->host_id.uuid, rrdinstance_load_dimension_callback, host)) {
+    if(!rrdcontext_stored->dimensions(host->host_id.uuid, rrdinstance_load_dimension_callback, host)) {
         complete = false;
         if(!exit_initiated_get())
             rrdhost_load_rrdcontext_data_failed(host, "dimensions");

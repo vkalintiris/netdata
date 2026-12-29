@@ -415,7 +415,7 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
 
     // An abnormal exit skipped the whole block above: metadata_sync_shutdown() never ran, so
     // the metadata thread and its libuv workers were never asked to stop and are still binding
-    // and stepping statements against db_meta and db_context_meta. None of the latch setters in
+    // and stepping statements against db_meta. None of the latch setters in
     // that function can have fired, because it was not called.
     //
     // This is also the path where tearing SQLite down does the most damage: a second crash

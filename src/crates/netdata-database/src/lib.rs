@@ -2,9 +2,11 @@
 //! The databases of the Agent. Each has a module, whose functions speak of what is stored and not of SQL:
 //!
 //! - [`alerts`]: `alerts.db`, the alerts of `alerts.d`.
+//! - [`charts`]: `netdata-meta.db`, the charts of all nodes. Only to read: C writes this file, and has the rest of it.
+//! - [`contexts`]: `context-meta.db`, the contexts of all nodes.
 //! - [`models`]: `ml.db`, the trained models of machine learning.
 //!
-//! C still has the others. `AGENTS.md` says how a database is added.
+//! `AGENTS.md` says how a database is added.
 //!
 //! A file is written by one connection, and all that one piece of work writes is one transaction. Whoever reads has a connection
 //! of its own and does not wait for the writer.
@@ -16,7 +18,9 @@
 )]
 
 pub mod alerts;
+pub mod charts;
 mod connection;
+pub mod contexts;
 mod database;
 mod failure;
 pub mod interface;

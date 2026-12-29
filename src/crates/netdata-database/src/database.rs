@@ -1,53 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A file that stays open as long as the Agent runs, for any number of threads.
+//! Files that stay open as long as the Agent runs, for any number of threads.
 use crate::{
     connection::{File, Reader, Writer},
     failure::Failure,
+    interface::Cache,
     told,
     work::Work,
 };
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::sleep,
     time::{Duration, Instant},
 };
 
-/// One connection writes, and another one reads meanwhile. The threads take turns on each.
+/// How many connections wait for the next thread that reads. Each has a cache of some megabytes.
+const MOST_IDLE: usize = 2;
+
+/// One connection writes, for which the threads take turns. Who reads has another one.
 pub(crate) struct Database {
-    file: Arc<File>,
     writer: Mutex<Option<Writer>>,
-    /// None too if the file has no WAL: a reader would keep the writer out, so all take turns on that one.
-    reader: Mutex<Option<Reader>>,
+    /// Without a WAL a reader would keep the writer out, so all take turns on that one.
+    has_wal: AtomicBool,
+    readers: Readers,
 }
 
 impl Database {
     /// Nothing is opened yet.
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {
-            file: File::new(path),
             writer: Mutex::default(),
-            reader: Mutex::default(),
+            has_wal: AtomicBool::new(false),
+            readers: Readers::new(path),
         }
     }
 
     pub(crate) fn file(&self) -> &File {
-        &self.file
+        self.readers.file()
     }
 
-    /// Opens it, and makes it when there is none. `prepare` makes the tables.
+    /// Opens it, and makes it when there is none. `prepare` makes the tables. A file that is there can be used also after a
+    /// failure, for example when the disk is full.
     pub(crate) fn open(
         &self,
         version: u32,
         prepare: impl FnOnce(&Work<'_>) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        let writer = self.file.write(version, None)?;
-        prepare(&writer.work())?;
-        // after the tables: a reader keeps the writer from making them
-        let reader = writer.has_wal()?.then(|| self.file.read()).transpose()?;
-        *turn(&self.reader) = reader;
+        let writer = self.readers.file.write()?;
+        let set_up = writer.set_up(version, None);
+        let prepared = set_up.and_then(|()| prepare(&writer.work()));
+        let has_wal = writer.has_wal().unwrap_or(false);
+        self.has_wal.store(has_wal, Ordering::Release);
         *turn(&self.writer) = Some(writer);
-        Ok(())
+        prepared
     }
 
     /// Waits until no other thread writes.
@@ -58,29 +66,34 @@ impl Database {
         work(turn(&self.writer).as_mut().ok_or(Failure::Closed)?)
     }
 
-    /// Waits until no other thread reads. It sees what is committed.
+    /// Sees what is committed. `work` MUST NOT use this database for anything else.
     pub(crate) fn read<T>(
         &self,
         work: impl FnOnce(&Work<'_>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        if let Some(reader) = &*turn(&self.reader) {
-            return work(&reader.work());
+        if self.has_wal.load(Ordering::Acquire) {
+            return self.readers.read(work);
         }
         self.write(|writer| work(&writer.work()))
     }
 
-    /// From now on nothing is read or written. A connection that a thread does not give back within `patience` stays open.
+    /// `None` while a thread writes, or when it is closed.
+    pub(crate) fn cache(&self) -> Option<Cache> {
+        let writer = turn_until(&self.writer, Instant::now())?;
+        writer.as_ref().map(Writer::cache)
+    }
+
+    /// From now on nothing is read or written. When a thread needs longer than `patience` to end its work, the file stays open.
     pub(crate) fn close(&self, patience: Duration) {
         let until = Instant::now() + patience;
         // the last one that closes moves the WAL into the file, which a reader cannot
-        let reader = turn_until(&self.reader, until);
+        let are_closed = self.readers.close(until);
         let writer = turn_until(&self.writer, until);
-        let (Some(mut reader), Some(mut writer)) = (reader, writer) else {
-            let name = self.file.name();
+        let (true, Some(mut writer)) = (are_closed, writer) else {
+            let name = self.file().name();
             told::warning(&format!("SQL: {name}: it is still in use and stays open"));
             return;
         };
-        *reader = None;
         if let Some(writer) = writer.take() {
             // the log has what does not work
             let _ = writer.work().run_once("PRAGMA optimize");
@@ -88,18 +101,108 @@ impl Database {
     }
 }
 
-fn turn<T>(connection: &Mutex<T>) -> MutexGuard<'_, T> {
-    // SQLite ends the transaction of a thread that panicked
-    connection.lock().unwrap_or_else(PoisonError::into_inner)
+/// Connections that read a file, as many as there are threads that do.
+pub(crate) struct Readers {
+    file: Arc<File>,
+    connections: Mutex<Connections>,
+    is_back: Condvar,
 }
 
-fn turn_until<T>(connection: &Mutex<T>, until: Instant) -> Option<MutexGuard<'_, T>> {
+#[derive(Default)]
+struct Connections {
+    idle: Vec<Reader>,
+    in_use: usize,
+    is_closed: bool,
+}
+
+impl Readers {
+    /// Nothing is opened yet.
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            file: File::new(path),
+            connections: Mutex::default(),
+            is_back: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// `work` sees what was committed before its first statement began. It may read more here, on another connection.
+    pub(crate) fn read<T>(
+        &self,
+        work: impl FnOnce(&Work<'_>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let mut taken = self.take()?;
+        let reader = match &mut taken.reader {
+            Some(reader) => reader,
+            none => none.insert(self.file.read()?),
+        };
+        work(&reader.work())
+    }
+
+    fn take(&self) -> Result<Taken<'_>, Failure> {
+        let mut connections = turn(&self.connections);
+        if connections.is_closed {
+            return Err(Failure::Closed);
+        }
+        connections.in_use += 1;
+        let reader = connections.idle.pop();
+        let readers = self;
+        Ok(Taken { readers, reader })
+    }
+
+    /// Whether all of them are closed at `until`. Those that are not close when their thread ends its work.
+    pub(crate) fn close(&self, until: Instant) -> bool {
+        let mut connections = turn(&self.connections);
+        connections.is_closed = true;
+        connections.idle.clear();
+        let patience = until.saturating_duration_since(Instant::now());
+        let waited = self
+            .is_back
+            .wait_timeout_while(connections, patience, |connections| connections.in_use > 0);
+        let (connections, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        connections.in_use == 0
+    }
+}
+
+/// The connection of one thread.
+struct Taken<'a> {
+    readers: &'a Readers,
+    reader: Option<Reader>,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        let mut reader = self.reader.take();
+        let mut connections = turn(&self.readers.connections);
+        if !connections.is_closed && connections.idle.len() < MOST_IDLE {
+            connections.idle.extend(reader.take());
+        }
+        drop(connections);
+        // before it counts as given back: whoever waits in `close` closes the writer after it
+        drop(reader);
+        turn(&self.readers.connections).in_use -= 1;
+        self.readers.is_back.notify_all();
+    }
+}
+
+pub(crate) fn turn<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    // SQLite ends the transaction of a thread that panicked
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn turn_until<T>(what: &Mutex<T>, until: Instant) -> Option<MutexGuard<'_, T>> {
     loop {
-        match connection.try_lock() {
-            Ok(connection) => return Some(connection),
-            Err(TryLockError::Poisoned(connection)) => return Some(connection.into_inner()),
+        match what.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(guard)) => return Some(guard.into_inner()),
             Err(TryLockError::WouldBlock) if Instant::now() >= until => return None,
             Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(10)),
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -97,7 +97,8 @@ impl Alerts {
         if mode == Mode::Existing && is_missing {
             return Err(Failure::Missing);
         }
-        let writer = self.file.write(VERSION, Some("FULL"))?;
+        let writer = self.file.write()?;
+        writer.set_up(VERSION, Some("FULL"))?;
         let work = writer.work();
         TABLES.iter().try_for_each(|sql| work.run(sql, []))?;
         drop(work);

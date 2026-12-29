@@ -2449,13 +2449,7 @@ uint64_t rrdeng_get_used_disk_space(struct rrdengine_instance *ctx, bool having_
     // calculate the estimated disk space based on the expected final size of the datafile
     // We cant know the final v1/v2 journal size -- we let the current v1 size be part of the calculation by not
     // including it in the active_space
-    uint64_t estimated_disk_space = ctx_current_disk_space_get(ctx) + rrdeng_target_data_file_size(ctx) - active_space;
-
-    uint64_t database_space = get_total_database_space();
-    uint64_t adjusted_database_space =  database_space * ctx->config.disk_percentage / 100 ;
-    estimated_disk_space += adjusted_database_space;
-
-    return estimated_disk_space;
+    return ctx_current_disk_space_get(ctx) + rrdeng_target_data_file_size(ctx) - active_space;
 }
 
 // Check if disk or retention time cap reached

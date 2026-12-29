@@ -56,7 +56,6 @@ bool sql_metadata_has_readers(void);
 // closes it. NULL without readers or when it cannot be opened: then db_meta has to answer.
 sqlite3 *sql_metadata_open_reader(void);
 
-uint64_t sqlite_get_meta_space(void);
 int sql_init_meta_database(db_check_action_type_t rebuild, int memory);
 // *os_errno gets the OS errno for CANTOPEN/IOERR failures and 0 otherwise; on Windows it is always 0 because SQLite
 // reports GetLastError() codes there
@@ -82,7 +81,7 @@ int metadata_step_apart(sqlite3_stmt *res);
 //void metadata_sync_shutdown_background(void);
 //void metadata_sync_shutdown_background_wait(void);
 void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context);
-void metadata_schedule_ctx_cleanup_now(nd_uuid_t *host_uuid, const char *context);
+void metadata_schedule_ctx_cleanup_now(const nd_uuid_t *host_uuid, const char *context);
 void store_host_info_and_metadata(RRDHOST *host);
 size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, Word_t section, nd_uuid_t *uuid));
 

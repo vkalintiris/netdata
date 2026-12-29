@@ -7,10 +7,12 @@
 //!   `netdata-agent`.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. The pointer of `Bytes` may be
 //!   null when the length is 0.
+//! - A text that C receives ends with a zero, which its length does not count. It is null if nothing is stored.
+//! - Rows come one by one to a function of C, with the `data` of the call, until it returns false. It must not keep their texts.
 //! - A panic never reaches C: it stops the Agent.
-use crate::{failure::Failure, models::Models, settings};
+use crate::{charts, contexts, failure::Failure, models::Models, settings};
 use netdata_agent::Bytes;
-use std::{path::Path, slice, sync::OnceLock};
+use std::{ffi::c_void, path::Path, ptr, slice, sync::OnceLock};
 
 /// How SQLite works with the files: the values of the `PRAGMA` with these names.
 #[repr(C)]
@@ -95,9 +97,9 @@ pub unsafe extern "C" fn netdata_database_open_models(directory: Bytes, now_us: 
     MODELS.get_or_init(|| Models::open(directory, now_us));
 }
 
-/// Stores a batch, all of it or, when it returns false, nothing. A model replaces the one of its dimension with the same `after`, and those of its dimension
-/// that end more than `keep_s` before it are deleted. Then up to `prune_most` models of all dimensions are deleted that begin before
-/// `prune_before_s`.
+/// Stores a batch, all of it or, when it returns false, nothing. A model replaces the one of its dimension with the same `after`,
+/// and those of its dimension that end more than `keep_s` before it are deleted. Then up to `prune_most` models of all dimensions
+/// are deleted that begin before `prune_before_s`.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file, and `models` must have `count` models.
@@ -147,7 +149,7 @@ pub unsafe extern "C" fn netdata_database_load_models(
     match result {
         Ok(()) => Loaded::Yes,
         Err(Failure::Failed) => Loaded::Failed,
-        Err(Failure::Missing | Failure::Closed | Failure::Damaged) => Loaded::Closed,
+        Err(_) => Loaded::Closed,
     }
 }
 
@@ -159,6 +161,401 @@ pub extern "C" fn netdata_database_close_models() {
     }
 }
 
+static CONTEXTS: OnceLock<contexts::Contexts> = OnceLock::new();
+static CHARTS: OnceLock<charts::Charts> = OnceLock::new();
+
+/// A context of a node, as Netdata Cloud knows it.
+#[repr(C)]
+pub struct Context {
+    /// As `system.cpu`.
+    pub id: Bytes,
+    /// When it changed last, in seconds.
+    pub version: u64,
+    pub title: Bytes,
+    pub chart_type: Bytes,
+    pub units: Bytes,
+    /// It may be null in the database.
+    pub family: Bytes,
+    pub priority: u64,
+    /// When its data begins, in seconds.
+    pub first_s: u64,
+    /// When its data ends, in seconds.
+    pub last_s: u64,
+    pub is_deleted: bool,
+}
+
+/// A chart of a node.
+#[repr(C)]
+pub struct Chart {
+    pub uuid: [u8; 16],
+    /// Type and id, as `system.cpu`.
+    pub id: Bytes,
+    pub name: Bytes,
+    pub context: Bytes,
+    pub title: Bytes,
+    pub units: Bytes,
+    pub family: Bytes,
+    pub priority: i64,
+    /// In seconds.
+    pub update_every: i64,
+    pub chart_type: i64,
+}
+
+/// A dimension of a node.
+#[repr(C)]
+pub struct Dimension {
+    pub uuid: [u8; 16],
+    pub id: Bytes,
+    pub name: Bytes,
+    /// The type and id of its chart.
+    pub chart: Bytes,
+    pub context: Bytes,
+    pub algorithm: i64,
+    pub is_hidden: bool,
+    /// Of two dimensions, the one that was made later has the larger number.
+    pub order: i64,
+}
+
+/// A label of a chart.
+#[repr(C)]
+pub struct Label {
+    pub key: Bytes,
+    pub value: Bytes,
+    /// Who set it.
+    pub source: i64,
+}
+
+/// Whether there is such a row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub enum Found {
+    /// There is.
+    Yes,
+    /// There is not.
+    No,
+    /// The database cannot say it.
+    Failed,
+}
+
+/// What the cache of a connection did since it is open.
+#[repr(C)]
+pub struct Cache {
+    /// Pages that were there.
+    pub hits: u64,
+    /// Pages that were read from the disk.
+    pub misses: u64,
+    /// Pages that had to leave before the end of their transaction.
+    pub spills: u64,
+    /// Pages that were written to the disk.
+    pub writes: u64,
+}
+
+/// Opens `context-meta.db` in this directory. What a node loads of its charts comes from `netdata-meta.db` there, which C opened
+/// before. An empty name of the directory is for tests: the contexts are in memory, and no charts are stored. Only the first call
+/// counts.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_open_contexts(directory: Bytes) {
+    // SAFETY: the caller follows the rules above.
+    let directory = unsafe { directory.get() };
+    let directory = (!directory.is_empty()).then(|| path(directory));
+    CONTEXTS.get_or_init(|| contexts::Contexts::open(directory));
+    CHARTS.get_or_init(|| charts::Charts::new(directory));
+}
+
+/// Gives the contexts of a node to `visit`. Returns whether these were all.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `host` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_contexts(
+    host: *const u8,
+    visit: unsafe extern "C" fn(data: *mut c_void, context: *const Context) -> bool,
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let host = unsafe { uuid(host) };
+    let mut buffer = Vec::new();
+    CONTEXTS.get().is_some_and(|contexts| {
+        let result = contexts.of_host(host, |context| {
+            let texts = [
+                context.id,
+                context.title,
+                context.chart_type,
+                context.units,
+                context.family,
+            ];
+            let [id, title, chart_type, units, family] = with_zeros(&mut buffer, texts);
+            let context = Context {
+                id,
+                version: context.version,
+                title,
+                chart_type,
+                units,
+                family,
+                priority: context.priority,
+                first_s: context.first_s,
+                last_s: context.last_s,
+                is_deleted: context.is_deleted,
+            };
+            // SAFETY: `context` and its texts live until C returns.
+            unsafe { visit(data, &context) }
+        });
+        result == Ok(true)
+    })
+}
+
+/// Stores a context of a node with the next flush. It does not wait for the disk, so the caller may hold locks.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `host` has the 16 bytes of a UUID. A text of `context` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_store_context(host: *const u8, context: *const Context) {
+    // SAFETY: the caller follows the rules above.
+    let (host, context) = unsafe { (uuid(host), &*context) };
+    // SAFETY: as above.
+    let text = |text: Bytes| (!text.data.is_null()).then(|| unsafe { text.get() });
+    let context = contexts::Context {
+        id: text(context.id),
+        version: context.version,
+        title: text(context.title),
+        chart_type: text(context.chart_type),
+        units: text(context.units),
+        family: text(context.family),
+        priority: context.priority,
+        first_s: context.first_s,
+        last_s: context.last_s,
+        is_deleted: context.is_deleted,
+    };
+    if let Some(contexts) = CONTEXTS.get() {
+        contexts.queue_store(host, &context);
+    }
+}
+
+/// Deletes a context of a node with the next flush. It does not wait for the disk, so the caller may hold locks.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `host` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_delete_context(host: *const u8, id: Bytes) {
+    // SAFETY: the caller follows the rules above.
+    let (host, id) = unsafe { (uuid(host), id.get()) };
+    if let Some(contexts) = CONTEXTS.get() {
+        contexts.queue_delete(host, id);
+    }
+}
+
+/// Writes the contexts that wait. `was_deleted` gets the node and the id of each context that was deleted, also of one that came
+/// back, before its row changes. `is_last`: the Agent ends. Then it takes some seconds at most, and what cannot be written until
+/// then or comes later is lost.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_flush_contexts(
+    is_last: bool,
+    was_deleted: unsafe extern "C" fn(host: *const u8, id: Bytes),
+) {
+    let mut buffer = Vec::new();
+    let was_deleted = |host: &[u8; 16], id: &[u8]| {
+        let [id] = with_zeros(&mut buffer, [Some(id)]);
+        // SAFETY: both live until C returns.
+        unsafe { was_deleted(host.as_ptr(), id) };
+    };
+    match CONTEXTS.get() {
+        Some(contexts) if is_last => contexts.flush_last(was_deleted),
+        Some(contexts) => contexts.flush(was_deleted),
+        None => {}
+    }
+}
+
+/// What the cache of the connection that writes `context-meta.db` did. Returns false when nobody knows it now.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_contexts_cache(cache: *mut Cache) -> bool {
+    let Some(now) = CONTEXTS.get().and_then(contexts::Contexts::cache) else {
+        return false;
+    };
+    // SAFETY: the caller follows the rules above.
+    unsafe { cache.write(now) };
+    true
+}
+
+/// Gives the charts of a node to `visit`. Returns whether these were all.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `host` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_charts(
+    host: *const u8,
+    visit: unsafe extern "C" fn(data: *mut c_void, chart: *const Chart) -> bool,
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let host = unsafe { uuid(host) };
+    let mut buffer = Vec::new();
+    CHARTS.get().is_some_and(|charts| {
+        let result = charts.of_host(host, |chart| {
+            let texts = [
+                chart.id,
+                chart.name,
+                chart.context,
+                chart.title,
+                chart.units,
+                chart.family,
+            ];
+            let [id, name, context, title, units, family] = with_zeros(&mut buffer, texts);
+            let chart = Chart {
+                uuid: chart.uuid,
+                id,
+                name,
+                context,
+                title,
+                units,
+                family,
+                priority: chart.priority,
+                update_every: chart.update_every,
+                chart_type: chart.chart_type,
+            };
+            // SAFETY: `chart` and its texts live until C returns.
+            unsafe { visit(data, &chart) }
+        });
+        result == Ok(true)
+    })
+}
+
+/// Gives the dimensions of a node to `visit`, chart by chart, and those of a chart in the order in which they were made. Returns
+/// whether these were all.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `host` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_dimensions(
+    host: *const u8,
+    visit: unsafe extern "C" fn(data: *mut c_void, dimension: *const Dimension) -> bool,
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let host = unsafe { uuid(host) };
+    let mut buffer = Vec::new();
+    CHARTS.get().is_some_and(|charts| {
+        let result = charts.dimensions_of_host(host, |dimension| {
+            let texts = [
+                dimension.id,
+                dimension.name,
+                dimension.chart,
+                dimension.context,
+            ];
+            let [id, name, chart, context] = with_zeros(&mut buffer, texts);
+            let dimension = Dimension {
+                uuid: dimension.uuid,
+                id,
+                name,
+                chart,
+                context,
+                algorithm: dimension.algorithm,
+                is_hidden: dimension.is_hidden,
+                order: dimension.order,
+            };
+            // SAFETY: `dimension` and its texts live until C returns.
+            unsafe { visit(data, &dimension) }
+        });
+        result == Ok(true)
+    })
+}
+
+/// Says the `order` of a dimension that is stored. It can be called while the dimensions of a node are visited.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `dimension` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_order_of_dimension(
+    dimension: *const u8,
+    order: *mut i64,
+) -> Found {
+    // SAFETY: the caller follows the rules above.
+    let dimension = unsafe { uuid(dimension) };
+    let Some(charts) = CHARTS.get() else {
+        return Found::Failed;
+    };
+    match charts.order_of_dimension(dimension) {
+        Ok(Some(found)) => {
+            // SAFETY: as above.
+            unsafe { order.write(found) };
+            Found::Yes
+        }
+        Ok(None) => Found::No,
+        Err(_) => Found::Failed,
+    }
+}
+
+/// Gives the labels of a chart to `visit`. Returns whether these were all.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `chart` has the 16 bytes of a UUID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_labels(
+    chart: *const u8,
+    visit: unsafe extern "C" fn(data: *mut c_void, label: *const Label) -> bool,
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let chart = unsafe { uuid(chart) };
+    let mut buffer = Vec::new();
+    CHARTS.get().is_some_and(|charts| {
+        let result = charts.labels(chart, |label| {
+            let [key, value] = with_zeros(&mut buffer, [label.key, label.value]);
+            let source = label.source;
+            let label = Label { key, value, source };
+            // SAFETY: `label` and its texts live until C returns.
+            unsafe { visit(data, &label) }
+        });
+        result == Ok(true)
+    })
+}
+
+/// Closes what [`netdata_database_open_contexts`] opened. Nothing is stored or loaded from now on. It waits some seconds for the
+/// threads that still do.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_close_contexts() {
+    if let Some(contexts) = CONTEXTS.get() {
+        contexts.close();
+    }
+    if let Some(charts) = CHARTS.get() {
+        charts.close();
+    }
+}
+
+/// # Safety
+/// There are 16 bytes, valid for `'a`.
+unsafe fn uuid<'a>(bytes: *const u8) -> &'a [u8; 16] {
+    // SAFETY: the caller follows the rule above.
+    unsafe { &*bytes.cast() }
+}
+
+/// Copies them to `buffer`, each with a zero after it, as C needs them. They are valid until `buffer` changes.
+fn with_zeros<const N: usize>(buffer: &mut Vec<u8>, texts: [Option<&[u8]>; N]) -> [Bytes; N] {
+    buffer.clear();
+    let starts = texts.map(|text| {
+        let start = buffer.len();
+        buffer.extend_from_slice(text?);
+        buffer.push(0);
+        Some(start)
+    });
+    let mut texts = texts.into_iter();
+    starts.map(|start| match (start, texts.next().flatten()) {
+        (Some(start), Some(text)) => Bytes::of(&buffer[start..start + text.len()]),
+        _ => Bytes {
+            data: ptr::null(),
+            len: 0,
+        },
+    })
+}
+
 fn path(bytes: &[u8]) -> &Path {
     #[cfg(unix)]
     {
@@ -167,5 +564,25 @@ fn path(bytes: &[u8]) -> &Path {
     #[cfg(not(unix))]
     {
         Path::new(str::from_utf8(bytes).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_gets_a_zero_after_each_text() {
+        let mut buffer = b"from before".to_vec();
+        let texts = [Some(b"ab".as_slice()), None, Some(b""), Some(b"c\0d")];
+        let [first, none, empty, last] = with_zeros(&mut buffer, texts);
+        assert_eq!(buffer, b"ab\0\0c\0d\0");
+        assert!(none.data.is_null() && !empty.data.is_null());
+        for (found, text) in [(first, "ab"), (empty, ""), (last, "c\0d")] {
+            // SAFETY: `buffer` is as it was.
+            assert_eq!(unsafe { found.get() }, text.as_bytes());
+            // SAFETY: as above, and the zero is there too.
+            assert_eq!(unsafe { *found.data.add(found.len) }, 0);
+        }
     }
 }

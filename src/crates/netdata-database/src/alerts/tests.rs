@@ -287,7 +287,10 @@ fn a_damaged_file_is_told_once_and_set_aside() {
     let (directory, alerts) = file();
     let path = directory.path().join("alerts.db");
     fs::write(&path, b"junk".repeat(5000)).unwrap();
-    assert_eq!(alerts.open(Mode::Existing).err(), Some(Failure::Damaged));
+    assert_eq!(
+        alerts.open(Mode::Existing).err(),
+        Some(Failure::NotADatabase)
+    );
     let told = errors();
     assert_eq!(told.len(), 1, "{told:?}");
     let line = "SQL: alerts.db: file is not a database: error 26, in: PRAGMA auto_vacuum=";

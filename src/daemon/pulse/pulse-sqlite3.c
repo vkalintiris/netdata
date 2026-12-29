@@ -2,6 +2,7 @@
 
 #define PULSE_INTERNALS 1
 #include "pulse-sqlite3.h"
+#include "netdata-database.h"
 
 static struct sqlite3_statistics {
     bool enabled;
@@ -78,33 +79,31 @@ static inline void sqlite3_statistics_copy(struct sqlite3_statistics *gs) {
 
     // queried in this order; once the time budget is exceeded, this and all
     // remaining counters are set to UINT64_MAX (unavailable)
-    static const int ops[] = {
-        SQLITE_DBSTATUS_CACHE_HIT,
-        SQLITE_DBSTATUS_CACHE_MISS,
-        SQLITE_DBSTATUS_CACHE_SPILL,
-        SQLITE_DBSTATUS_CACHE_WRITE,
-    };
-    int (*const dbs[])(int) = {
-        sql_metadata_cache_stats,
-        sql_context_cache_stats,
-    };
-    uint64_t *dst[_countof(ops)][_countof(dbs)] = {
-        { &gs->sqlite3_metadata_cache_hit,   &gs->sqlite3_context_cache_hit   },
-        { &gs->sqlite3_metadata_cache_miss,  &gs->sqlite3_context_cache_miss  },
-        { &gs->sqlite3_metadata_cache_spill, &gs->sqlite3_context_cache_spill },
-        { &gs->sqlite3_metadata_cache_write, &gs->sqlite3_context_cache_write },
+    const struct { int op; uint64_t *value; } metadata[] = {
+        { SQLITE_DBSTATUS_CACHE_HIT,   &gs->sqlite3_metadata_cache_hit   },
+        { SQLITE_DBSTATUS_CACHE_MISS,  &gs->sqlite3_metadata_cache_miss  },
+        { SQLITE_DBSTATUS_CACHE_SPILL, &gs->sqlite3_metadata_cache_spill },
+        { SQLITE_DBSTATUS_CACHE_WRITE, &gs->sqlite3_metadata_cache_write },
     };
 
-    for(size_t op = 0; op < _countof(ops); op++) {
-        for(size_t db = 0; db < _countof(dbs); db++) {
-            if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-                *dst[op][db] = (uint64_t) dbs[db](ops[op]);
-            else {
-                *dst[op][db] = UINT64_MAX;
-                query_sqlite3 = false;
-            }
+    for(size_t i = 0; i < _countof(metadata); i++) {
+        if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
+            *metadata[i].value = (uint64_t) sql_metadata_cache_stats(metadata[i].op);
+        else {
+            *metadata[i].value = UINT64_MAX;
+            query_sqlite3 = false;
         }
     }
+
+    netdata_database_cache_t contexts = {
+        .hits = UINT64_MAX, .misses = UINT64_MAX, .spills = UINT64_MAX, .writes = UINT64_MAX,
+    };
+    // leaves them as they are when it cannot say
+    netdata_database_contexts_cache(&contexts);
+    gs->sqlite3_context_cache_hit   = contexts.hits;
+    gs->sqlite3_context_cache_miss  = contexts.misses;
+    gs->sqlite3_context_cache_spill = contexts.spills;
+    gs->sqlite3_context_cache_write = contexts.writes;
 
     last_run = now_monotonic_usec();
 }

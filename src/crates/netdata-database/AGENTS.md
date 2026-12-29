@@ -24,7 +24,9 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 ## Files, connections, statements
 
 - `connection.rs` is the only place that opens a file. Each connection has one thread at a time.
-- A file that stays open and has more than one thread is a `Database`. It gives turns, and a reader of its own only with a WAL.
+- A file that stays open and has more than one thread is a `Database`. Its writers take turns, and each read has a connection of
+  its own, but only with a WAL. Who only reads a file that C writes has `Readers`.
+- Rows go one by one to a closure of the caller. It MUST NOT write to the same database, which would wait for itself.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
 - Statements run through `Work` only: it logs, counts, and reads a statement that writes to its end. `query_row` of `rusqlite`
   can hide that an `INSERT ... RETURNING` failed.
@@ -35,7 +37,8 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 
 - Files are years old, and each version of the Agent wrote its own types into them. Read a column with `loose.rs`, not with
   `row.get`, which ends the whole answer at the first value of another type.
-- Texts that came from collectors are bytes. They MUST NOT pass through `loose::text`, which replaces what is not UTF-8.
+- Texts that came from collectors are bytes. They MUST NOT pass through `loose::text`, which replaces what is not UTF-8:
+  `loose::bytes` reads them. They are bound as `ValueRef::Text`; as a blob, no `WHERE` of an older Agent finds them.
 
 ## To add a database
 

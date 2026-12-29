@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-internal.h"
+#include "daemon/rust-bytes.h"
+#include "netdata-database.h"
 
 static struct {
     bool enabled;
@@ -310,7 +312,7 @@ void rrdcontext_delete_from_sql_unsafe(RRDCONTEXT *rc) {
         return;
 
     // delete it from SQL (queued: the caller holds the context lock)
-    ctx_sql_queue_delete(&rc->rrdhost->host_id.uuid, &rc->hub);
+    netdata_database_delete_context(rc->rrdhost->host_id.uuid, nd_bytes_of_text(rc->hub.id));
 }
 
 void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
@@ -913,7 +915,19 @@ void rrdcontext_message_send_unsafe(RRDCONTEXT *rc, bool snapshot __maybe_unused
         if (rc->rrdhost->rrd_memory_mode != RRD_DB_MODE_DBENGINE)
             return;
         // queued: the caller holds the context lock
-        ctx_sql_queue_store(&rc->rrdhost->host_id.uuid, &rc->hub);
+        netdata_database_context_t context = {
+            .id = nd_bytes_of_text(rc->hub.id),
+            .version = rc->hub.version,
+            .title = nd_bytes_of_text(rc->hub.title),
+            .chart_type = nd_bytes_of_text(rc->hub.chart_type),
+            .units = nd_bytes_of_text(rc->hub.units),
+            .family = nd_bytes_of_text(rc->hub.family),
+            .priority = rc->hub.priority,
+            .first_s = rc->hub.first_time_s,
+            .last_s = rc->hub.last_time_s,
+            .is_deleted = rc->hub.deleted,
+        };
+        netdata_database_store_context(rc->rrdhost->host_id.uuid, &context);
     }
 }
 

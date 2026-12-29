@@ -3,6 +3,8 @@
 #define RRDHOST_INTERNALS
 #include "rrd.h"
 #include "health/health-rust.h"
+#include "daemon/rust-bytes.h"
+#include "netdata-database.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 // globals
@@ -112,9 +114,7 @@ int rrd_init(const char *hostname, struct rrdhost_system_info *system_info, bool
                reason);
     }
 
-    if (unlikely(sql_init_context_database(system_info ? 0 : 1))) {
-        error_report("Failed to initialize context metadata database");
-    }
+    netdata_database_open_contexts(nd_bytes_of_text(system_info ? netdata_configured_cache_dir : NULL));
 
     if (unlikely(unittest)) {
         dbengine_enabled = true;

@@ -79,6 +79,9 @@ void rrdmetric_acquired_unref(RRDMETRIC_ACQUIRED *rma);
 // public API for rrdhost
 
 void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked);
+
+// Writes the changes of contexts that wait for it. is_last: the Agent ends, and later changes are lost.
+void rrdcontext_write_queued(bool is_last);
 void rrdhost_create_rrdcontexts(RRDHOST *host);
 void rrdhost_destroy_rrdcontexts(RRDHOST *host);
 

@@ -5,7 +5,6 @@
 
 #include "rrdcontext.h"
 #include "rrdcontext-context-registry.h"
-#include "../sqlite/sqlite_context.h"
 #include "../../aclk/schema-wrappers/rrdcontext-context.h"
 #include "../../aclk/aclk_contexts_api.h"
 #include "../../aclk/aclk.h"
@@ -362,6 +361,25 @@ RRDSET_ACQUIRED *rrdinstance_rrdset_acquire(RRDINSTANCE_ACQUIRED *ria);
 
 static inline void rrdinstance_metadata_lock(RRDINSTANCE *ri) { spinlock_lock(&ri->spinlock); }
 static inline void rrdinstance_metadata_unlock(RRDINSTANCE *ri) { spinlock_unlock(&ri->spinlock); }
+
+// A context as Netdata Cloud and context-meta.db know it.
+typedef struct versioned_context_data {
+    uint64_t version;       // the version of this context as EPOCH in seconds
+
+    const char *id;         // the id of the context
+    const char *title;      // the title of the context
+    const char *chart_type; // the chart_type of the context
+    const char *units;      // the units of the context
+    const char *family;     // the family of the context
+
+    uint64_t priority;      // the chart priority of the context
+
+    uint64_t first_time_s;  // the first entry in the database, in seconds
+    uint64_t last_time_s;   // the last point in the database, in seconds
+
+    bool deleted;           // true when this is deleted
+
+} VERSIONED_CONTEXT_DATA;
 
 typedef struct rrdcontext {
     uint64_t version;

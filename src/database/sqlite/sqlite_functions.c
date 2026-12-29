@@ -781,17 +781,6 @@ int get_database_page_count(sqlite3 *database)
     return sqlite_get_pragma_value(database, "PRAGMA page_count");
 }
 
-uint64_t sqlite_get_db_space(sqlite3 *db)
-{
-    if (!db)
-        return 0;
-
-    uint64_t page_size = (uint64_t) sqlite_get_pragma_value(db, "PRAGMA page_size");
-    uint64_t page_count = (uint64_t) sqlite_get_pragma_value(db, "PRAGMA page_count");
-
-    return page_size * page_count;
-}
-
 /*
  * Close the sqlite database
  */
@@ -830,20 +819,15 @@ void sql_close_database(sqlite3 *database, const char *database_name)
         error_report("%s: Error while closing the sqlite database: rc %d, error \"%s\"", database_name, rc, sqlite3_errstr(rc));
 
     // NOTE: the caller's handle is NOT cleared here - this parameter is by value. Callers
-    // that keep a global (db_meta, db_context_meta) must NULL it themselves, and they
+    // that keep a global (db_meta) must NULL it themselves, and they
     // do; see sqlite_close_databases().
-}
-
-extern sqlite3 *db_context_meta;
-
-void sql_close_thread_db_safe(sqlite3 **database)
-{
-    (void) sqlite3_close_v2(*database);
-    *database = NULL;
 }
 
 void sqlite_close_databases(void)
 {
+    // waits for its own threads, whatever the others do
+    netdata_database_close_contexts();
+
     // In case we have statements in the main thread (we should not).
     // This is the main thread's own pool, so it is safe regardless of the latch below.
     finalize_self_prepared_sql_statements();
@@ -881,28 +865,13 @@ void sqlite_close_databases(void)
         // skipped, since it lives in sql_close_database().
         nd_log_daemon(
             NDLP_WARNING,
-            "SQL: skipping statement finalization and the METADATA/CONTEXT database closes - "
+            "SQL: skipping statement finalization and the METADATA database close - "
             "SQLite teardown is not safe on this shutdown path");
         return;
     }
 
-    sql_close_database(db_context_meta, "CONTEXT");
-    db_context_meta = NULL;
     sql_close_database(db_meta, "METADATA");
     db_meta = NULL;
-}
-
-uint64_t get_total_database_space(void)
-{
-    return 0;
-
-/*
-    if (!new_dbengine_defaults)
-        return 0;
-
-    uint64_t database_space = sqlite_get_meta_space() + sqlite_get_context_space();
-    return database_space;
-*/
 }
 
 #define SQLITE_HEAP_HARD_LIMIT (256 * 1024 * 1024)

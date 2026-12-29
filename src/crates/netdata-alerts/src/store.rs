@@ -169,7 +169,7 @@ impl Store {
     }
 
     fn trouble(&mut self, failure: Failure, tell_problem: impl Fn(&str)) {
-        let is_damaged = failure == Failure::Damaged;
+        let is_damaged = failure.is_of_the_file();
         self.db = None;
         if is_damaged {
             database().end_readers();

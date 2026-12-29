@@ -64,7 +64,9 @@ impl Models {
         }
         let tables = models.database.open(VERSION, |work| work.run(TABLE, []));
         // the log has what does not work
-        let _ = models.noted(tables);
+        if models.noted(tables).is_err() {
+            models.database.close(Duration::ZERO);
+        }
         models
     }
 
@@ -83,7 +85,7 @@ impl Models {
         self.noted(self.database.write(|writer| {
             let result =
                 writer.write(|work| write(work, models, keep_s, prune_before_s, prune_most));
-            if result != Err(Failure::Damaged)
+            if !result.is_err_and(Failure::is_of_the_file)
                 && now_s >= self.shrink_after_s.load(Ordering::Relaxed)
             {
                 let next_s = now_s.saturating_add(SHRINK_EVERY_S);
@@ -131,8 +133,11 @@ impl Models {
 
     /// Leaves the mark for the next start, if this is a damage.
     fn noted<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {
-        let is_damaged = matches!(result, Err(Failure::Damaged));
-        if is_damaged && !self.is_damaged.swap(true, Ordering::Relaxed) {
+        let is_damaged = |result: &Result<T, Failure>| {
+            let failure = result.as_ref().err();
+            failure.is_some_and(|failure| failure.is_of_the_file())
+        };
+        if is_damaged(&result) && !self.is_damaged.swap(true, Ordering::Relaxed) {
             match self.leave_mark() {
                 Ok(()) => told::warning(
                     "ML: ml.db is damaged and not used any more. The next start of the Agent makes a new one, and all models are trained again.",

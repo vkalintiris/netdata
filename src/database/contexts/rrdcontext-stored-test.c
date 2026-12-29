@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-stored-test.h"
+#include "database/rrdlabels.h"
 
 typedef struct stored_row {
     nd_uuid_t owner; // the host of a context or a chart, the chart of a dimension or a label
     union {
-        VERSIONED_CONTEXT_DATA context;
-        SQL_CHART_DATA chart;
-        SQL_DIMENSION_DATA dimension;
-        SQL_CLABEL_DATA label;
+        netdata_database_context_t context;
+        netdata_database_chart_t chart;
+        netdata_database_dimension_t dimension;
+        netdata_database_label_t label;
     };
     struct stored_row *prev, *next;
 } STORED_ROW;
@@ -33,23 +34,23 @@ static STORED_ROW *add_row(STORED_TABLE table, nd_uuid_t owner) {
     return row;
 }
 
-void stored_test_add_context(nd_uuid_t host, VERSIONED_CONTEXT_DATA context) {
+void stored_test_add_context(nd_uuid_t host, netdata_database_context_t context) {
     add_row(STORED_CONTEXTS, host)->context = context;
 }
 
-void stored_test_add_chart(nd_uuid_t host, SQL_CHART_DATA chart) {
+void stored_test_add_chart(nd_uuid_t host, netdata_database_chart_t chart) {
     add_row(STORED_CHARTS, host)->chart = chart;
 }
 
-void stored_test_add_dimension(nd_uuid_t chart, SQL_DIMENSION_DATA dimension) {
+void stored_test_add_dimension(nd_uuid_t chart, netdata_database_dimension_t dimension) {
     STORED_ROW *row = add_row(STORED_DIMENSIONS, chart);
-    dimension.rowid = row == tables[STORED_DIMENSIONS].rows ? 1 : row->prev->dimension.rowid + 1;
+    dimension.order = row == tables[STORED_DIMENSIONS].rows ? 1 : row->prev->dimension.order + 1;
     row->dimension = dimension;
 }
 
 void stored_test_add_label(nd_uuid_t chart, const char *key, const char *value) {
-    add_row(STORED_LABELS, chart)->label = (SQL_CLABEL_DATA){
-        .label_key = strdupz(key), .label_value = strdupz(value), .label_source = RRDLABEL_SRC_AUTO};
+    add_row(STORED_LABELS, chart)->label = (netdata_database_label_t){
+        .key = nd_bytes_of_text(strdupz(key)), .value = nd_bytes_of_text(strdupz(value)), .source = RRDLABEL_SRC_AUTO};
 }
 
 void stored_test_refuse(STORED_TABLE table) {
@@ -98,7 +99,7 @@ static bool fails_after(STORED_TABLE table, unsigned row) {
 }
 
 // This row, or the first one after it that has this owner.
-static STORED_ROW *row_of(STORED_ROW *row, nd_uuid_t owner) {
+static STORED_ROW *row_of(STORED_ROW *row, const uint8_t *owner) {
     while(row && !uuid_eq(row->owner, owner)) row = row->next;
     return row;
 }
@@ -106,68 +107,65 @@ static STORED_ROW *row_of(STORED_ROW *row, nd_uuid_t owner) {
 #define for_each_row(row, table, owner) \
     for(STORED_ROW *row = row_of(tables[table].rows, owner); row; row = row_of(row->next, owner))
 
-static bool read_contexts(nd_uuid_t *host, void (*give)(VERSIONED_CONTEXT_DATA *, void *), void *data) {
+static bool read_contexts(const uint8_t *host, bool (*give)(void *, const netdata_database_context_t *), void *data) {
     if(!begin_read(STORED_CONTEXTS)) return false;
     unsigned number = 0;
-    for_each_row(row, STORED_CONTEXTS, *host) {
+    for_each_row(row, STORED_CONTEXTS, host) {
         begin_row(STORED_CONTEXTS, ++number);
-        give(&row->context, data);
-        if(fails_after(STORED_CONTEXTS, number)) return false;
+        if(!give(data, &row->context) || fails_after(STORED_CONTEXTS, number)) return false;
     }
     return true;
 }
 
-static bool read_charts(nd_uuid_t *host, void (*give)(SQL_CHART_DATA *, void *), void *data) {
+static bool read_charts(const uint8_t *host, bool (*give)(void *, const netdata_database_chart_t *), void *data) {
     if(!begin_read(STORED_CHARTS)) return false;
     unsigned number = 0;
-    for_each_row(row, STORED_CHARTS, *host) {
+    for_each_row(row, STORED_CHARTS, host) {
         begin_row(STORED_CHARTS, ++number);
-        give(&row->chart, data);
-        if(fails_after(STORED_CHARTS, number)) return false;
+        if(!give(data, &row->chart) || fails_after(STORED_CHARTS, number)) return false;
     }
     return true;
 }
 
-static bool read_dimensions(nd_uuid_t *host, void (*give)(SQL_DIMENSION_DATA *, void *), void *data) {
+static bool read_dimensions(const uint8_t *host, bool (*give)(void *, const netdata_database_dimension_t *), void *data) {
     if(!begin_read(STORED_DIMENSIONS)) return false;
     unsigned number = 0;
-    for_each_row(chart, STORED_CHARTS, *host) {
-        for_each_row(row, STORED_DIMENSIONS, chart->chart.chart_id) {
+    for_each_row(chart, STORED_CHARTS, host) {
+        for_each_row(row, STORED_DIMENSIONS, chart->chart.uuid) {
             begin_row(STORED_DIMENSIONS, ++number);
-            SQL_DIMENSION_DATA dimension = row->dimension;
-            dimension.chart_id = (char *)chart->chart.id;
-            dimension.context = (char *)chart->chart.context;
-            give(&dimension, data);
-            if(fails_after(STORED_DIMENSIONS, number)) return false;
+            netdata_database_dimension_t dimension = row->dimension;
+            dimension.chart = chart->chart.id;
+            dimension.context = chart->chart.context;
+            if(!give(data, &dimension) || fails_after(STORED_DIMENSIONS, number)) return false;
         }
     }
     return true;
 }
 
-static int read_dimension_rowid(nd_uuid_t *dimension, int64_t *rowid) {
-    if(tables[STORED_DIMENSIONS].refused) return -1;
+static netdata_database_found_t read_order_of_dimension(const uint8_t *dimension, int64_t *order) {
+    if(tables[STORED_DIMENSIONS].refused) return NETDATA_DATABASE_FOUND_FAILED;
     for(STORED_ROW *row = tables[STORED_DIMENSIONS].rows; row; row = row->next) {
-        if(!uuid_eq(row->dimension.dim_id, *dimension)) continue;
-        *rowid = row->dimension.rowid;
-        return 1;
+        if(!uuid_eq(row->dimension.uuid, dimension)) continue;
+        *order = row->dimension.order;
+        return NETDATA_DATABASE_FOUND_YES;
     }
-    return 0;
+    return NETDATA_DATABASE_FOUND_NO;
 }
 
-static bool read_labels(nd_uuid_t *chart, bool (*give)(SQL_CLABEL_DATA *, void *), void *data) {
+static bool read_labels(const uint8_t *chart, bool (*give)(void *, const netdata_database_label_t *), void *data) {
     if(!begin_read(STORED_LABELS)) return false;
     unsigned number = 0;
-    for_each_row(row, STORED_LABELS, *chart) {
+    for_each_row(row, STORED_LABELS, chart) {
         begin_row(STORED_LABELS, ++number);
-        if(!give(&row->label, data) || fails_after(STORED_LABELS, number)) return false;
+        if(!give(data, &row->label) || fails_after(STORED_LABELS, number)) return false;
     }
     return true;
 }
 
 void stored_test_reset(void) {
     for(STORED_ROW *row = tables[STORED_LABELS].rows; row; row = row->next) {
-        freez(row->label.label_key);
-        freez(row->label.label_value);
+        freez((void *)row->label.key.data);
+        freez((void *)row->label.value.data);
     }
     for(size_t table = 0; table < STORED_TABLES; table++) {
         while(tables[table].rows) {
@@ -184,7 +182,7 @@ void stored_test_begin(void) {
         .contexts = read_contexts,
         .charts = read_charts,
         .dimensions = read_dimensions,
-        .dimension_rowid = read_dimension_rowid,
+        .order_of_dimension = read_order_of_dimension,
         .labels = read_labels,
     };
     databases = rrdcontext_stored;

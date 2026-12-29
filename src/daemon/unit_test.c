@@ -4037,7 +4037,6 @@ int test_sqlite(void) {
     // summed, not short-circuited, so each failing suite reports
     int schema_errors = sql_migration_dqs_unittest();
     schema_errors += sql_migration_alert_hash_unittest();
-    schema_errors += ctx_dimension_list_dqs_unittest();
     if (schema_errors)
         return 1;
 
