@@ -105,10 +105,15 @@ pub struct Config {
     pub query_workers: usize,
     /// Queries waiting for a worker; the next one is refused.
     pub query_queue: usize,
+    /// Bytes of queries waiting for a worker or running; the next one is refused.
+    pub query_bytes: usize,
+    /// No query starts and no message is taken while so many bytes wait to be sent: Cloud reads
+    /// slowly, and all of it is in memory.
+    pub send_backlog: usize,
     /// Bytes of commands that may wait for the higher layers; what comes over it is dropped. A
     /// parent with thousands of nodes gets as many commands at once.
     pub inbound_limit: usize,
-    /// `[cloud] conversation log`: messages are logged to the target `aclk::conversation`.
+    /// `[cloud] conversation log`: messages are logged to the source `aclk`.
     pub conversation_log: bool,
     /// Trusted certificates of the connection (not of claiming, which uses `cloud.d/trusted.pem`).
     pub tls_roots: Roots,
@@ -137,6 +142,8 @@ impl Config {
             scope: Scope::Full,
             query_workers: cpus.clamp(6, 256),
             query_queue: 1024,
+            query_bytes: 64 * 1024 * 1024,
+            send_backlog: 64 * 1024 * 1024,
             inbound_limit: 64 * 1024 * 1024,
             conversation_log: false,
             tls_roots: Roots::System,
@@ -254,10 +261,11 @@ impl Shared {
 
     fn set_status(&self, status: AclkStatus) {
         lock(&self.state).status = status;
+        let msg_id = nd_log::msgid::ACLK_CONNECTION;
         if status == AclkStatus::CONNECTED {
-            tracing::info!("Netdata Cloud, ACLK connection status: {status}");
+            tracing::info!(msg_id, "Netdata Cloud, ACLK connection status: {status}");
         } else {
-            tracing::error!("Netdata Cloud, ACLK connection status: {status}");
+            tracing::error!(msg_id, "Netdata Cloud, ACLK connection status: {status}");
         }
     }
 
@@ -287,7 +295,7 @@ impl Shared {
             name => nd_cloud_proto::to_json(name, payload),
         };
         tracing::info!(
-            target: "aclk::conversation",
+            source = "aclk",
             "direction:{direction} message:'{name}' topic:'{topic}' json:'{json}'"
         );
     }
@@ -304,6 +312,10 @@ impl query::Replier for Shared {
         }
         self.client.publish(topic, message)?;
         Ok(())
+    }
+
+    fn backlog(&self) -> usize {
+        self.client.stats().tx_bytes_queued
     }
 }
 
@@ -328,8 +340,12 @@ impl Cloud {
         };
         let queries = query::Queries::new(
             executor,
-            config.query_workers,
-            config.query_queue,
+            query::Limits {
+                workers: config.query_workers,
+                queue: config.query_queue,
+                bytes: config.query_bytes,
+                backlog: config.send_backlog,
+            },
             config.scope,
         );
         let session_key =
@@ -469,12 +485,21 @@ impl Cloud {
         self.0.client.stats()
     }
 
+    /// Whether much waits to be sent, so that who has a lot to tell should wait too.
+    pub fn is_backed_up(&self) -> bool {
+        query::Replier::backlog(&*self.0) >= self.0.config.send_backlog / 4
+    }
+
     pub fn reset_byte_counters(&self) {
         self.0.client.reset_byte_counters();
     }
 
-    /// Queues a message. Never blocks.
+    /// Queues a message. Never blocks. Busy also while as much waits as
+    /// [`Config::send_backlog`]: the client counts packets, not what is in them.
     pub fn send(&self, message: Outbound<'_>) -> Result<(), SendError> {
+        if query::Replier::backlog(&*self.0) >= self.0.config.send_backlog {
+            return Err(SendError::Busy);
+        }
         let agent = self.0.agent.capabilities();
         let (claim_id, session_id) = {
             let state = lock(&self.0.state);

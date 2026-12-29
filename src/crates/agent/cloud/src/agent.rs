@@ -119,10 +119,8 @@ impl QueryControl {
 #[derive(Debug, Clone, Default)]
 pub struct HttpReply {
     pub code: u16,
-    /// The HTTP response header, ending with its empty line.
-    pub head: Vec<u8>,
-    /// Already compressed, if `head` says so.
-    pub body: Vec<u8>,
+    /// The whole HTTP response, with its header.
+    pub data: Vec<u8>,
 }
 
 /// Runs the HTTP requests Cloud sends, as the Cloud identity of the web server. Called on a

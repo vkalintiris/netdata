@@ -29,7 +29,24 @@ pub(crate) trait Replier: Send + Sync + 'static {
     /// Microseconds since the epoch at the start of the current connection.
     fn session_id(&self) -> u64;
     fn publish_reply(&self, topic: &str, message: Vec<u8>) -> Result<(), SendError>;
+    /// Bytes that wait to be sent.
+    fn backlog(&self) -> usize;
 }
+
+/// How much Cloud may ask for at once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub workers: usize,
+    /// Waiting for a worker.
+    pub queue: usize,
+    /// Of the requests that wait or run.
+    pub bytes: usize,
+    /// No query starts while so many bytes wait to be sent.
+    pub backlog: usize,
+}
+
+/// How often to look whether answers were sent.
+const BACKLOG_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Command {
@@ -121,26 +138,26 @@ pub(crate) struct Queries {
     workers: Arc<Semaphore>,
     /// Accepted and not yet answered.
     count: AtomicUsize,
-    limit: usize,
+    bytes: AtomicUsize,
+    limits: Limits,
     scope: Scope,
     pending: Mutex<Pending>,
-    /// Bounded by `limit`. Started with the first query, which is inside the runtime.
+    /// Bounded by `limits`. Started with the first query, which is inside the runtime.
     queue: OnceLock<mpsc::UnboundedSender<Job>>,
 }
 
 impl Queries {
-    pub(crate) fn new(
-        executor: Arc<dyn QueryExecutor>,
-        workers: usize,
-        queue: usize,
-        scope: Scope,
-    ) -> Arc<Self> {
-        let workers = workers.max(1);
+    pub(crate) fn new(executor: Arc<dyn QueryExecutor>, limits: Limits, scope: Scope) -> Arc<Self> {
+        let limits = Limits {
+            workers: limits.workers.max(1),
+            ..limits
+        };
         Arc::new(Self {
             executor,
-            workers: Arc::new(Semaphore::new(workers)),
+            workers: Arc::new(Semaphore::new(limits.workers)),
             count: AtomicUsize::new(0),
-            limit: workers.saturating_add(queue),
+            bytes: AtomicUsize::new(0),
+            limits,
             scope,
             pending: Mutex::default(),
             queue: OnceLock::new(),
@@ -150,8 +167,16 @@ impl Queries {
     pub(crate) fn submit(self: &Arc<Self>, command: Command, replier: Arc<dyn Replier>) {
         let received = Instant::now();
         let received_us = now_us();
-        if self.count.fetch_add(1, Ordering::Relaxed) >= self.limit {
+        let size = command.request.len();
+        let count = self.count.fetch_add(1, Ordering::Relaxed);
+        let bytes = self.bytes.fetch_add(size, Ordering::Relaxed);
+        let Limits { workers, queue, .. } = self.limits;
+        // one that is alone is always taken
+        if count >= workers.saturating_add(queue)
+            || count > 0 && bytes.saturating_add(size) > self.limits.bytes
+        {
             self.count.fetch_sub(1, Ordering::Relaxed);
+            self.bytes.fetch_sub(size, Ordering::Relaxed);
             tracing::error!(
                 "ACLK: too many queries are waiting, refusing {}",
                 command.msg_id
@@ -179,6 +204,20 @@ impl Queries {
             received_us,
             replier,
         });
+    }
+
+    /// Until Cloud has read enough of the answers before. Not longer than anybody waits for this one.
+    async fn wait_for_room(&self, job: &Job) {
+        let deadline = job
+            .command
+            .timeout
+            .and_then(|t| job.received.checked_add(t));
+        while job.replier.backlog() >= self.limits.backlog
+            && !job.cancelled.load(Ordering::Relaxed)
+            && deadline.is_none_or(|d| Instant::now() < d)
+        {
+            tokio::time::sleep(BACKLOG_POLL).await;
+        }
     }
 
     async fn run(&self, job: &Job, _permit: OwnedSemaphorePermit) {
@@ -226,10 +265,9 @@ impl Queries {
         header.insert("t-rx".into(), json!(received_us));
         header.insert("http-code".into(), json!(reply.code));
         let mut message = Value::Object(header).to_string().into_bytes();
-        if !reply.head.is_empty() || !reply.body.is_empty() {
+        if !reply.data.is_empty() {
             message.extend_from_slice(SEPARATOR);
-            message.extend_from_slice(&reply.head);
-            message.extend_from_slice(&reply.body);
+            message.extend_from_slice(&reply.data);
         }
         match replier.publish_reply(&command.callback_topic, message) {
             Ok(()) => {}
@@ -244,7 +282,8 @@ impl Queries {
         }
     }
 
-    fn forget(&self, msg_id: &str, cancelled: &Arc<AtomicBool>) {
+    fn forget(&self, job: &Job) {
+        let (msg_id, cancelled) = (&job.command.msg_id, &job.cancelled);
         let mut pending = lock(&self.pending);
         if let Some(flags) = pending.by_id.get_mut(msg_id) {
             flags.retain(|f| !Arc::ptr_eq(f, cancelled));
@@ -253,6 +292,8 @@ impl Queries {
             }
         }
         self.count.fetch_sub(1, Ordering::Relaxed);
+        self.bytes
+            .fetch_sub(job.command.request.len(), Ordering::Relaxed);
     }
 
     /// False when there is no such query.
@@ -290,8 +331,9 @@ async fn dispatch(
             return;
         };
         tokio::spawn(async move {
+            queries.wait_for_room(&job).await;
             queries.run(&job, permit).await;
-            queries.forget(&job.command.msg_id, &job.cancelled);
+            queries.forget(&job);
         });
     }
 }
@@ -307,5 +349,110 @@ fn send_error(replier: &dyn Replier, command: &Command, (code, error, text): (u1
             "ACLK: cannot send an error reply to {}: {e}",
             command.msg_id
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cloud that reads only when it is told to.
+    #[derive(Default)]
+    struct Slow {
+        backlog: AtomicUsize,
+        codes: Mutex<Vec<i64>>,
+    }
+
+    impl Replier for Slow {
+        fn session_id(&self) -> u64 {
+            1
+        }
+        fn publish_reply(&self, _: &str, message: Vec<u8>) -> Result<(), SendError> {
+            self.backlog.fetch_add(message.len(), Ordering::Relaxed);
+            let json: Value = serde_json::from_slice(&message).unwrap();
+            lock(&self.codes).push(json["http-code"].as_i64().unwrap());
+            Ok(())
+        }
+        fn backlog(&self) -> usize {
+            self.backlog.load(Ordering::Relaxed)
+        }
+    }
+
+    struct Quick;
+
+    impl QueryExecutor for Quick {
+        fn execute(&self, _: &[u8], control: &QueryControl) -> HttpReply {
+            HttpReply {
+                code: if control.cancelled() { 499 } else { 200 },
+                data: Vec::new(),
+            }
+        }
+    }
+
+    fn command(id: &str, size: usize, timeout: Option<Duration>) -> Command {
+        Command {
+            msg_id: id.into(),
+            callback_topic: "/x".into(),
+            timeout,
+            request: vec![b'x'; size],
+        }
+    }
+
+    async fn codes(slow: &Slow, count: usize) -> Vec<i64> {
+        let there = async {
+            while lock(&slow.codes).len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), there)
+            .await
+            .unwrap();
+        std::mem::take(&mut *lock(&slow.codes))
+    }
+
+    fn queries(limits: Limits) -> (Arc<Queries>, Arc<Slow>) {
+        let queries = Queries::new(Arc::new(Quick), limits, Scope::Full);
+        (queries, Arc::default())
+    }
+
+    const LIMITS: Limits = Limits {
+        workers: 2,
+        queue: 10,
+        bytes: 1000,
+        backlog: 5000,
+    };
+
+    #[tokio::test]
+    async fn no_query_starts_while_cloud_does_not_read() {
+        let (queries, slow) = queries(LIMITS);
+        slow.backlog.store(5000, Ordering::Relaxed);
+        queries.submit(
+            command("late", 1, Some(Duration::from_millis(100))),
+            slow.clone(),
+        );
+        queries.submit(command("cancelled", 1, None), slow.clone());
+        queries.submit(command("waits", 1, None), slow.clone());
+        assert_eq!(codes(&slow, 1).await, [503]);
+        assert!(queries.cancel("cancelled"));
+        assert_eq!(codes(&slow, 1).await, [499]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(lock(&slow.codes).is_empty());
+        slow.backlog.store(0, Ordering::Relaxed);
+        assert_eq!(codes(&slow, 1).await, [200]);
+    }
+
+    #[tokio::test]
+    async fn waiting_requests_are_limited_in_bytes() {
+        let (queries, slow) = queries(LIMITS);
+        // the test holds the only thread, so nothing runs in between
+        queries.submit(command("alone", 5000, None), slow.clone());
+        queries.submit(command("refused", 1, None), slow.clone());
+        assert_eq!(*lock(&slow.codes), [503]);
+        assert_eq!(codes(&slow, 2).await, [503, 200]);
+        while queries.bytes.load(Ordering::Relaxed) != 0 {
+            tokio::task::yield_now().await;
+        }
+        queries.submit(command("again", 999, None), slow.clone());
+        assert_eq!(codes(&slow, 1).await, [200]);
     }
 }

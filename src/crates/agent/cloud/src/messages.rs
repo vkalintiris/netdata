@@ -5,11 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nd_cloud_proto::{
-    AlarmLogEntry, AlarmSnapshot, Collector, ContextsCheckpoint, ContextsSnapshot, ContextsUpdated,
-    CreateNodeInstance, CreateNodeInstanceResult, Function, NodeInfo, NodeInstanceConnection,
-    ProvideAlarmConfiguration, SendAlarmCheckpoint, SendAlarmConfiguration, StartAlarmStreaming,
-    StopStreamingContexts, Timeval, TxMessage, UpdateNodeCollectors, UpdateNodeInfo,
-    UpdateNodeInstanceManifest,
+    Collector, ContextsCheckpoint, ContextsSnapshot, ContextsUpdated, CreateNodeInstance,
+    CreateNodeInstanceResult, Function, MachineLearningInfo, NodeInfo, NodeInstanceConnection,
+    SendAlarmCheckpoint, SendAlarmConfiguration, StartAlarmStreaming, StopStreamingContexts,
+    Timeval, TxMessage, UpdateNodeCollectors, UpdateNodeInfo, UpdateNodeInstanceManifest,
 };
 use tokio::sync::mpsc::{self, error::TryRecvError};
 use uuid::Uuid;
@@ -59,9 +58,13 @@ impl Commands {
 }
 
 /// A message for Cloud. The claim id, the session, the time and the capabilities are filled in
-/// when it is sent; the builders (`AlarmSnapshot`, `ContextsSnapshot`, `ContextsUpdated`) carry
+/// when it is sent; alerts and the builders (`ContextsSnapshot`, `ContextsUpdated`) carry
 /// the claim id they were made with.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one lives for a moment, on the stack"
+)]
 pub enum Outbound<'a> {
     /// A node Cloud has no id for yet.
     CreateNodeInstance {
@@ -92,9 +95,11 @@ pub enum Outbound<'a> {
         node_id: Uuid,
         functions: &'a [Function<'a>],
     },
-    AlarmLogEntry(AlarmLogEntry<'a>),
-    AlarmSnapshot(AlarmSnapshot),
-    AlarmConfiguration(ProvideAlarmConfiguration<'a>),
+    /// About alerts. Health encodes them itself: an event, all alerts of a node, a definition.
+    Alert {
+        message: TxMessage,
+        payload: Vec<u8>,
+    },
     ContextsSnapshot(ContextsSnapshot),
     ContextsUpdated(ContextsUpdated),
 }
@@ -186,7 +191,11 @@ impl Outbound<'_> {
                     updated_at: c.now,
                     machine_guid: machine_guid.as_bytes(),
                     child,
-                    ml_info: info.ml_info,
+                    // what we do for the node; `info` has what it says of itself
+                    ml_info: MachineLearningInfo {
+                        ml_capable: c.agent.ml_capable,
+                        ml_enabled: capabilities.ml_enabled,
+                    },
                     node_capabilities: &capas::agent(&c.agent),
                     node_instance_capabilities: &capas::node(&c.agent, &capabilities),
                 }
@@ -214,12 +223,7 @@ impl Outbound<'_> {
                 }
                 .encode(),
             ),
-            Self::AlarmLogEntry(entry) => (
-                TxMessage::AlarmLogEntry,
-                AlarmLogEntry { claim_id, ..entry }.encode(),
-            ),
-            Self::AlarmSnapshot(m) => (TxMessage::AlarmSnapshot, m.encode()),
-            Self::AlarmConfiguration(m) => (TxMessage::ProvideAlarmConfiguration, m.encode()),
+            Self::Alert { message, payload } => (message, payload),
             Self::ContextsSnapshot(m) => (TxMessage::ContextsSnapshot, m.encode()),
             Self::ContextsUpdated(m) => (TxMessage::ContextsUpdated, m.encode()),
         }

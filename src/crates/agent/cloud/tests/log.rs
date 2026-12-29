@@ -25,8 +25,9 @@ struct Message(String);
 
 impl Visit for Message {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
+        match field.name() {
+            "message" => self.0 += &format!("{value:?}"),
+            name => self.0 += &format!("[{name}={value:?}]"),
         }
     }
 }
@@ -68,4 +69,33 @@ async fn a_private_key_that_cannot_be_loaded_is_logged_once_for_each_change() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(log.count("unable to load private key"), 2);
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn lines_go_to_the_logs_where_users_look_for_them() {
+    let log = Log::default();
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |config| config.conversation_log = true);
+    daemon.claim_and_run(&fake).await;
+    daemon.online(true).await;
+    fake.order(Order::Close);
+    daemon.online(false).await;
+    daemon.stop().await;
+
+    let lines = log.0.lock().unwrap().clone();
+    let has = |parts: &[&str]| {
+        let mut lines = lines.iter();
+        lines.any(|line| parts.iter().all(|part| line.contains(part)))
+    };
+    let id = "[msg_id=\"acb33cb95778476baac702eb7e4e151d\"]";
+    assert!(has(&[id, "connection status: connected"]), "{lines:#?}");
+    let of_the_id = lines.iter().filter(|line| line.contains(id));
+    assert!(
+        of_the_id.count() >= 2,
+        "the end of the connection has it too"
+    );
+    assert!(has(&["[source=\"access\"]", "ACLK CONNECTED"]));
+    assert!(has(&["[source=\"access\"]", "ACLK DISCONNECTED"]));
+    assert!(has(&["[source=\"aclk\"]", "direction:OUTGOING"]));
 }

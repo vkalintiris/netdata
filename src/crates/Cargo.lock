@@ -2811,6 +2811,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "nd-cloud-proto",
+ "nd-log",
  "nd-mqtt",
  "nd-text",
  "rcgen",
@@ -2831,7 +2832,29 @@ dependencies = [
 name = "nd-cloud-nodes"
 version = "0.1.3"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "nd-api",
  "nd-base",
+ "nd-cloud",
+ "nd-contexts",
+ "nd-functions",
+ "nd-health",
+ "nd-http",
+ "nd-metadata",
+ "nd-model",
+ "nd-storage",
+ "netdata-health-engine",
+ "parking_lot",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sha1 0.10.7",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

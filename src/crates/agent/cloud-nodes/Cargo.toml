@@ -10,4 +10,29 @@ description = "What the agent tells Netdata Cloud about its nodes, and how it an
 workspace = true
 
 [dependencies]
+nd-api = { workspace = true }
 nd-base = { workspace = true }
+nd-cloud = { workspace = true }
+nd-contexts = { workspace = true }
+nd-functions = { workspace = true }
+nd-health = { workspace = true }
+nd-http = { workspace = true }
+nd-metadata = { workspace = true }
+nd-model = { workspace = true }
+netdata-health-engine = { workspace = true }
+parking_lot = "0.12"
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+aws-lc-rs = "1"
+base64 = { workspace = true }
+nd-storage = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+serde_json = { workspace = true }
+sha1 = "0.10"
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
+tokio-rustls = { workspace = true }

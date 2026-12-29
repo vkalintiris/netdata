@@ -499,7 +499,7 @@ fn on_connect(shared: &Arc<Shared>, topics: Topics, claim_id: Uuid, after_ping_t
         state.connections
     };
     shared.set_status(AclkStatus::CONNECTED);
-    tracing::info!("ACLK CONNECTED");
+    tracing::info!(source = "access", "ACLK CONNECTED");
     shared.link.send_modify(|link| {
         link.online = true;
         link.connection = connection;
@@ -514,7 +514,10 @@ fn on_disconnect(shared: &Shared, session_id: u64) {
         state.topics.clear();
         state.last_disconnect = epoch_seconds();
     }
-    tracing::warn!("ACLK DISCONNECTED (session {session_id})");
+    tracing::warn!(
+        source = "access",
+        "ACLK DISCONNECTED (session {session_id})"
+    );
     shared.link.send_modify(|link| link.online = false);
 }
 
@@ -632,6 +635,8 @@ fn on_message(shared: &Arc<Shared>, topic: &str, payload: &[u8]) -> Option<Goodb
         RxMessage::CancelPendingRequest => {
             let request = decode!(CancelPendingRequest);
             tracing::info!(
+                source = "access",
+                priority = "notice",
                 "ACLK CancelPendingRequest REQ: {}, cloud trace-id: {}",
                 request.request_id,
                 request.trace_id
