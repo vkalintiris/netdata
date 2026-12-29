@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Every change of the two databases that the daemon asks for. All of them can be applied again after a batch
-//! failed, also when a part of it was stored.
+//! Every change of the two databases that the daemon asks for.
 
 use crate::{
     rows::{AgentEvent, Chart, Context, Dimension, Host, Label},
-    store::{DimensionData, DimensionRetention},
+    store::{DimensionData, DimensionRetention, Error},
 };
 use nd_sqlite::{Conn, rusqlite, rusqlite::params};
 use uuid::Uuid;
@@ -13,6 +12,13 @@ use uuid::Uuid;
 pub(crate) const LABEL_SOURCE_MASK: u32 = (1 << 29) - 1;
 
 /// One change.
+///
+/// # Trying again
+///
+/// A batch that was not stored, or a part of it, can be applied again as long as nothing was stored after it.
+/// When later batches may be stored already, only [`Write::ScheduleContextCleanup`], [`Write::PruneAgentEvents`]
+/// and [`Write::AgentEvent`] are safe to send again (a failed batch added no event). Every other write sets or
+/// removes a state and could undo a newer one: make it again from what the daemon holds now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     Host(Box<Host>),
@@ -50,13 +56,17 @@ pub enum Write {
     UnregisterNode(Uuid),
     /// This machine has this GUID. Another host that was stored as this machine becomes a child.
     MachineGuidChanged(Uuid),
-    /// Put a new chart in one batch with its dimensions: clean-up removes a chart without dimensions.
+    /// Put a new chart in one batch with its dimensions, before them: clean-up removes a chart without
+    /// dimensions. The store also removes a chart, with its labels, when its last dimension goes, so send
+    /// [`Write::ChartLabels`] with a chart that is stored again.
     Chart(Box<Chart>),
     /// All labels of the chart: those that are not given are removed.
     ChartLabels {
         chart: Uuid,
         labels: Vec<Label>,
     },
+    /// Its chart must be stored, or come earlier in the batch. If it is not, the whole batch is refused with
+    /// [`Error::MissingChart`]: send the chart and its labels before the dimension.
     Dimension(Box<Dimension>),
     /// Removes the dimension when no data is left for it. Its chart and chart labels go with the last one.
     DeleteDimension(Uuid),
@@ -125,7 +135,7 @@ impl Write {
     }
 
     /// The part for `netdata-meta.db`.
-    pub(crate) fn apply_meta(&self, db: &Conn, data: &dyn DimensionData) -> rusqlite::Result<()> {
+    pub(crate) fn apply_meta(&self, db: &Conn, data: &dyn DimensionData) -> Result<(), Error> {
         match self {
             Self::Host(h) => store_host(db, h)?,
             Self::SystemInfo { host, values } => {
@@ -332,10 +342,11 @@ fn store_chart(db: &Conn, c: &Chart) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn store_dimension(db: &Conn, d: &Dimension) -> rusqlite::Result<()> {
-    db.execute(
+fn store_dimension(db: &Conn, d: &Dimension) -> Result<(), Error> {
+    // the chart is looked for by the same statement: a dimension without one is never loaded again
+    let stored = db.execute(
         "INSERT INTO dimension (dim_id, chart_id, id, name, multiplier, divisor, algorithm, options) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM chart WHERE chart_id = ?2) \
          ON CONFLICT (dim_id) DO UPDATE SET id = excluded.id, name = excluded.name, \
          multiplier = excluded.multiplier, divisor = excluded.divisor, algorithm = excluded.algorithm, \
          options = excluded.options",
@@ -350,5 +361,11 @@ fn store_dimension(db: &Conn, d: &Dimension) -> rusqlite::Result<()> {
             d.hidden.then_some("hidden")
         ],
     )?;
+    if stored == 0 {
+        return Err(Error::MissingChart {
+            chart: d.chart,
+            dimension: d.id,
+        });
+    }
     Ok(())
 }

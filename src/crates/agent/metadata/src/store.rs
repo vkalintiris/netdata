@@ -9,7 +9,8 @@ use uuid::Uuid;
 /// What the storage engine says about the data of a dimension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DimensionRetention {
-    /// There is data, or there may be: dbengine is off and its files are on disk.
+    /// There is data, or there may be: dbengine is off and its files are on disk. Also the answer for a metric
+    /// that is open for collection and has no points yet.
     Stored,
     /// dbengine has no data for it.
     Gone,
@@ -20,6 +21,9 @@ pub enum DimensionRetention {
 
 /// The storage engine, as far as the databases care. It is asked while the writer of the metadata database is
 /// held, so it must not use the [`Store`].
+///
+/// A metric that is open for collection and has no points yet must be answered with
+/// [`DimensionRetention::Stored`]: on [`DimensionRetention::Gone`] the clean-up removes a dimension that is in use.
 pub trait DimensionData: Send + Sync {
     fn retention(&self, dimension: Uuid) -> DimensionRetention;
 }
@@ -31,6 +35,13 @@ pub enum Error {
     Sqlite(rusqlite::Error),
     /// The writer stopped before it got to the batch.
     Shutdown,
+    /// The batch has a dimension of a chart that is not stored. Nothing of it is in `netdata-meta.db`.
+    MissingChart {
+        chart: Uuid,
+        dimension: Uuid,
+    },
+    /// Storing the batch panicked, in [`DimensionData`] or below it.
+    Panicked,
 }
 
 impl fmt::Display for Error {
@@ -39,6 +50,10 @@ impl fmt::Display for Error {
             Self::Unavailable(why) => why.fmt(f),
             Self::Sqlite(error) => error.fmt(f),
             Self::Shutdown => f.write_str("the daemon is stopping"),
+            Self::MissingChart { chart, dimension } => {
+                write!(f, "chart {chart} of dimension {dimension} is not stored")
+            }
+            Self::Panicked => f.write_str("storing the batch panicked"),
         }
     }
 }
@@ -86,8 +101,8 @@ impl Store {
         ))
     }
 
-    /// Stores a batch, in one transaction for each database, in the order given. On an error the caller can
-    /// apply the same batch again. Waits for the disk.
+    /// Stores a batch, in one transaction for each database, in the order given. An error can leave the part for
+    /// `context-meta.db` stored; see [`Write`] for what can be applied again. Waits for the disk.
     pub fn apply(&self, batch: &[Write], data: &dyn DimensionData) -> Result<(), Error> {
         // the context database first: what follows it can be repeated, an agent event cannot
         if batch.iter().any(Write::is_for_context_db) {

@@ -15,6 +15,7 @@ use std::{
     collections::HashSet,
     fs,
     ops::ControlFlow,
+    os::unix::fs::FileExt,
     path::Path,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -605,12 +606,16 @@ fn clean_up() {
 
     let start = Instant::now();
     let mut maintenance = Maintenance::new(limits(), start);
-    maintenance.run(&daemon.store, &engine, start).unwrap();
+    maintenance
+        .run(&daemon.store, &engine, start, &|| false)
+        .unwrap();
     assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 5);
 
     // the dimensions first; the charts and labels in the passes in which the check before them rests
     let due = start + Duration::from_secs(11);
-    maintenance.run(&daemon.store, &engine, due).unwrap();
+    maintenance
+        .run(&daemon.store, &engine, due, &|| false)
+        .unwrap();
     assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 2);
     assert_eq!(daemon.count("SELECT count(*) FROM chart"), 2);
     for table in [
@@ -621,10 +626,14 @@ fn clean_up() {
     ] {
         assert_eq!(daemon.count(&format!("SELECT count(*) FROM {table}")), 0);
     }
-    maintenance.run(&daemon.store, &engine, due).unwrap();
+    maintenance
+        .run(&daemon.store, &engine, due, &|| false)
+        .unwrap();
     assert_eq!(daemon.count("SELECT count(*) FROM chart"), 1);
     assert_eq!(daemon.count("SELECT count(*) FROM chart_label"), 1);
-    maintenance.run(&daemon.store, &engine, due).unwrap();
+    maintenance
+        .run(&daemon.store, &engine, due, &|| false)
+        .unwrap();
     assert_eq!(daemon.count("SELECT count(*) FROM chart_label"), 0);
 }
 
@@ -663,7 +672,12 @@ fn queued_contexts_are_cleaned_up_host_by_host() {
     let mut maintenance = Maintenance::new(limits, start);
     for _ in 0..3 {
         maintenance
-            .run(&daemon.store, &engine, start + Duration::from_secs(10))
+            .run(
+                &daemon.store,
+                &engine,
+                start + Duration::from_secs(10),
+                &|| false,
+            )
             .unwrap();
     }
     // 20 has no data, but its context was not queued for its host
@@ -740,4 +754,237 @@ fn shutdown_gives_up_at_its_deadline() {
     );
     daemon.meta.close(Duration::from_secs(1));
     daemon.context.close(Duration::from_secs(1));
+}
+
+#[test]
+fn without_an_engine_the_clean_up_of_contexts_removes_nothing() {
+    let daemon = queued(1);
+    let engine = Engine {
+        none_at_all: true,
+        ..Engine::default()
+    };
+    let start = Instant::now();
+    let mut maintenance = Maintenance::new(limits(), start);
+    let due = start + Duration::from_secs(10);
+    maintenance
+        .run(&daemon.store, &engine, due, &|| false)
+        .unwrap();
+    assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 1);
+    // as in C, the context leaves the queue
+    assert_eq!(daemon.count("SELECT count(*) FROM ctx_metadata_cleanup"), 0);
+}
+
+#[test]
+fn a_dimension_without_its_chart_is_refused() {
+    let daemon = empty();
+    let chart = Uuid::from_u128(7);
+    daemon.apply(&[stored_chart(7, CHILD), stored_dimension(70, 7)]);
+    // the last dimension takes the chart with it
+    let engine = Engine {
+        none_at_all: true,
+        ..Engine::default()
+    };
+    let delete = [Write::DeleteDimension(Uuid::from_u128(70))];
+    daemon.store.apply(&delete, &engine).unwrap();
+
+    let refused = daemon
+        .store
+        .apply(&[stored_host(CHILD, 1), stored_dimension(71, 7)], &engine);
+    assert!(
+        matches!(refused, Err(Error::MissingChart { chart: c, dimension })
+            if c == chart && dimension == Uuid::from_u128(71)),
+        "{refused:?}"
+    );
+    assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 0);
+    assert_eq!(daemon.count("SELECT count(*) FROM host"), 0);
+
+    // the chart after its dimension is too late
+    let late = [stored_dimension(71, 7), stored_chart(7, CHILD)];
+    assert!(daemon.store.apply(&late, &engine).is_err());
+    daemon.apply(&[stored_chart(7, CHILD), stored_dimension(71, 7)]);
+    // and an update of a stored dimension passes
+    daemon.apply(&[stored_dimension(71, 7)]);
+    assert_eq!(daemon.dimensions(CHILD).len(), 1);
+}
+
+/// An engine that takes its time, and says that nothing has data.
+struct Slow {
+    per_dimension: Duration,
+    asked: mpsc::Sender<()>,
+}
+
+impl DimensionData for Slow {
+    fn retention(&self, _: Uuid) -> DimensionRetention {
+        let _ = self.asked.send(());
+        std::thread::sleep(self.per_dimension);
+        DimensionRetention::Gone
+    }
+}
+
+/// A queued context of one host, with this many dimensions.
+fn queued(dimensions: u128) -> Daemon {
+    let daemon = empty();
+    let mut batch = vec![stored_chart(1, CHILD)];
+    batch.extend((0..dimensions).map(|id| stored_dimension(100 + id, 1)));
+    batch.push(Write::ScheduleContextCleanup {
+        host: CHILD,
+        context: "disk.io".into(),
+    });
+    daemon.apply(&batch);
+    daemon
+}
+
+#[test]
+fn the_clean_up_of_contexts_keeps_to_its_slice_and_to_stop() {
+    let daemon = queued(3);
+    let (asked, _asks) = mpsc::channel();
+    let engine = Slow {
+        per_dimension: Duration::from_millis(250),
+        asked,
+    };
+    let start = Instant::now();
+    let limits = Limits {
+        first_check_after: Duration::from_secs(1000),
+        slice: Duration::from_millis(200),
+        rows_per_step: 1,
+        ..limits()
+    };
+    let mut maintenance = Maintenance::new(limits, start);
+    let due = start + Duration::from_secs(10);
+    let mut pass = |stop: bool| {
+        maintenance
+            .run(&daemon.store, &engine, due, &|| stop)
+            .unwrap();
+        daemon.count("SELECT count(*) FROM dimension")
+    };
+
+    assert_eq!(pass(true), 3);
+    // one chunk fills the slice
+    assert_eq!(pass(false), 2);
+    assert_eq!(daemon.count("SELECT count(*) FROM ctx_metadata_cleanup"), 1);
+    // queued while the walk is under way: it stays for the next round
+    daemon.apply(&[Write::ScheduleContextCleanup {
+        host: CHILD,
+        context: "disk.ops".into(),
+    }]);
+    // the walk goes on where it stopped
+    assert_eq!(pass(false), 1);
+    assert_eq!(pass(false), 0);
+    assert_eq!(daemon.count("SELECT count(*) FROM ctx_metadata_cleanup"), 1);
+}
+
+#[test]
+fn a_shutdown_does_not_wait_for_the_clean_up() {
+    let daemon = queued(100);
+    let (asked, asks) = mpsc::channel();
+    let limits = Limits {
+        pass_every: Duration::from_millis(1),
+        context_first_after: Duration::ZERO,
+        first_check_after: Duration::from_secs(1000),
+        rows_per_step: 1,
+        ..Limits::default()
+    };
+    let options = WriterOptions {
+        capacity: 10,
+        data: Arc::new(Slow {
+            per_dimension: Duration::from_millis(100),
+            asked,
+        }),
+        maintenance: Some(Maintenance::new(limits, Instant::now())),
+    };
+    let writer = Writer::start(Arc::clone(&daemon.store), options).unwrap();
+    asks.recv().unwrap();
+    let (tell, told) = mpsc::channel();
+    writer
+        .submit(vec![stored_chart(2, CHILD)], move |result| {
+            tell.send(result.is_ok()).unwrap()
+        })
+        .unwrap();
+    // the pass would run for its whole slice of 5 seconds
+    let ended = writer.shutdown(Duration::from_secs(3));
+    assert!(ended.finished && ended.dropped == 0, "{ended:?}");
+    assert_eq!(told.recv(), Ok(true));
+}
+
+struct Broken;
+
+impl DimensionData for Broken {
+    fn retention(&self, _: Uuid) -> DimensionRetention {
+        panic!("broken engine")
+    }
+}
+
+#[test]
+fn a_panic_does_not_end_the_writer() {
+    let daemon = empty();
+    let options = WriterOptions {
+        capacity: 10,
+        data: Arc::new(Broken),
+        maintenance: None,
+    };
+    let writer = Writer::start(Arc::clone(&daemon.store), options).unwrap();
+    writer
+        .submit(vec![], |_| panic!("broken callback"))
+        .unwrap();
+    let (tell, told) = mpsc::channel();
+    let delete = vec![
+        stored_chart(1, CHILD),
+        Write::DeleteDimension(Uuid::from_u128(10)),
+    ];
+    for batch in [delete, vec![stored_chart(2, CHILD)]] {
+        let tell = tell.clone();
+        writer
+            .submit(batch, move |result| {
+                let failed = result.map_err(|f| (f.batch.len(), f.error.to_string()));
+                tell.send(failed).unwrap()
+            })
+            .unwrap();
+    }
+    let patience = Duration::from_secs(30);
+    assert_eq!(
+        told.recv_timeout(patience).unwrap(),
+        Err((2, "storing the batch panicked".to_string()))
+    );
+    assert_eq!(told.recv_timeout(patience).unwrap(), Ok(()));
+    let ended = writer.shutdown(patience);
+    assert!(ended.finished && ended.dropped == 0);
+    assert_eq!(daemon.count("SELECT count(*) FROM chart"), 1);
+}
+
+#[test]
+fn damage_that_a_reader_sees_requests_a_recovery() {
+    let daemon = empty();
+    daemon.apply(&[stored_chart(1, CHILD), stored_dimension(10, 1)]);
+    // overwrites the first page of the dimension table and of each of its indexes
+    let page_size = u64::try_from(daemon.count("PRAGMA page_size")).unwrap();
+    let mut roots = Vec::new();
+    {
+        let db = daemon.meta.lock().unwrap();
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        db.query(
+            "SELECT rootpage FROM sqlite_master WHERE tbl_name = 'dimension' AND rootpage > 0",
+            [],
+            |row| {
+                roots.push(u64::try_from(row.get::<_, i64>(0).unwrap()).unwrap());
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    }
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(daemon._dir.path().join("netdata-meta.db"))
+        .unwrap();
+    let garbage = vec![0xAB; page_size as usize];
+    for page in roots {
+        file.write_all_at(&garbage, (page - 1) * page_size).unwrap();
+    }
+
+    let marker = daemon._dir.path().join(".netdata-meta.db.recover");
+    assert!(!marker.exists());
+    let read = daemon
+        .reader()
+        .for_each_dimension_id(|_| ControlFlow::Continue(()));
+    assert!(matches!(read, Err(Error::Sqlite(_))), "{read:?}");
+    assert!(marker.exists());
 }

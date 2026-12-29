@@ -147,13 +147,17 @@ impl Database {
     }
 
     /// A new read-only connection of its own, which sees what is committed and does not take the writer lock.
-    /// It has none of the SQL functions of the writer.
+    /// It has none of the SQL functions of the writer. Damage that it sees is marked as that of the writer is.
     pub fn open_reader(&self) -> Result<Conn, ReaderError> {
         self.check()?;
         let path = self.path.as_ref().ok_or(Unavailable::InMemory)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
-        Ok(Conn::new(db, Arc::clone(&self.counters), None)?)
+        Ok(Conn::new(
+            db,
+            Arc::clone(&self.counters),
+            self.marker.clone(),
+        )?)
     }
 
     /// A page cache counter of the writing connection, without waiting for a transaction of the writer: at most

@@ -21,7 +21,7 @@ pub struct Limits {
     pub pass_every: Duration,
     /// Before the first check of dimensions, charts, labels and alert rows.
     pub first_check_after: Duration,
-    /// The longest one slice of a check runs.
+    /// The longest one slice of a check, or of the clean-up of queued contexts, runs.
     pub slice: Duration,
     /// How many rows a slice takes at a time, before it looks at the clock.
     pub rows_per_step: u32,
@@ -108,6 +108,7 @@ impl Sweep {
         data: &dyn DimensionData,
         limits: &Limits,
         now: Instant,
+        stop: &dyn Fn() -> bool,
     ) -> Result<bool, Error> {
         if self.done || self.next > now {
             return Ok(true);
@@ -126,7 +127,7 @@ impl Sweep {
         };
 
         let started = Instant::now();
-        while last < end && started.elapsed() < limits.slice {
+        while last < end && started.elapsed() < limits.slice && !stop() {
             let db = store.meta.lock()?;
             let sql = format!(
                 "SELECT max(rowid) FROM (SELECT rowid FROM {name} WHERE rowid > ?1 AND rowid <= ?2 \
@@ -204,6 +205,15 @@ impl Sweep {
     }
 }
 
+/// The clean-up of the queued contexts of one host, which can take more than one slice.
+struct ContextWalk {
+    host: Uuid,
+    /// The last queue row that the walk covers: what is queued later stays queued.
+    last_queued: i64,
+    /// The dimensions still to look at.
+    dimensions: Vec<Uuid>,
+}
+
 /// The state of the clean-up of one run of the daemon.
 pub struct Maintenance {
     limits: Limits,
@@ -214,6 +224,8 @@ pub struct Maintenance {
     context_next: Instant,
     /// The last host whose queued contexts were checked, while a round over the hosts is under way.
     context_host: Option<Uuid>,
+    /// Set while that host is not finished.
+    context_walk: Option<ContextWalk>,
     vacuum: Vacuum,
 }
 
@@ -228,6 +240,7 @@ impl Maintenance {
             alerts_next: first,
             context_next: now + limits.context_first_after,
             context_host: None,
+            context_walk: None,
             vacuum: Vacuum::default(),
             limits,
         }
@@ -237,30 +250,43 @@ impl Maintenance {
         &self.limits
     }
 
-    /// One pass: what is due at `now`, none of it for much longer than [`Limits::slice`].
+    /// One pass: what is due at `now`, no part of it for much longer than [`Limits::slice`].
+    ///
+    /// `stop` is asked between the steps and between the chunks of a step. Once it says yes, the pass returns;
+    /// a later one goes on where it stopped.
     pub fn run(
         &mut self,
         store: &Store,
         data: &dyn DimensionData,
         now: Instant,
+        stop: &dyn Fn() -> bool,
     ) -> Result<(), Error> {
-        self.contexts(store, data, now)?;
+        self.contexts(store, data, now, stop)?;
 
         // one check at a time: the next one only while the one before it has nothing to do
-        if self.dimensions.step(store, data, &self.limits, now)?
-            && self.charts.step(store, data, &self.limits, now)?
+        if !stop()
+            && self.dimensions.step(store, data, &self.limits, now, stop)?
+            && !stop()
+            && self.charts.step(store, data, &self.limits, now, stop)?
+            && !stop()
         {
-            self.labels.step(store, data, &self.limits, now)?;
+            self.labels.step(store, data, &self.limits, now, stop)?;
         }
 
-        if self.alerts_next <= now {
+        if self.alerts_next <= now && !stop() {
             self.alerts_next = now + self.limits.alert_orphans_every;
             let db = store.meta.lock()?;
             for sql in ALERT_ORPHANS {
+                if stop() {
+                    break;
+                }
                 db.execute(sql, [])?;
             }
         }
 
+        if stop() {
+            return Ok(());
+        }
         let db = store.meta.lock()?;
         self.vacuum.run(&db, "METADATA", now);
         db.query("PRAGMA wal_checkpoint(PASSIVE)", [], |_| {
@@ -269,17 +295,59 @@ impl Maintenance {
         Ok(())
     }
 
-    /// The dimensions of queued contexts that have no data, one host in each pass.
+    /// The dimensions of queued contexts that have no data, one host at a time. The writer is released between
+    /// chunks.
     fn contexts(
         &mut self,
         store: &Store,
         data: &dyn DimensionData,
         now: Instant,
+        stop: &dyn Fn() -> bool,
     ) -> Result<(), Error> {
         let limit = self.limits.journal_size_limit;
-        if self.context_next > now || !store.meta.wal_size_acceptable(limit) {
+        if self.context_next > now || stop() || !store.meta.wal_size_acceptable(limit) {
             return Ok(());
         }
+        let walk = match self.context_walk.take() {
+            Some(walk) => Some(walk),
+            None => self.next_context_walk(store)?,
+        };
+        let Some(mut walk) = walk else {
+            self.context_host = None;
+            self.context_next = now + self.limits.context_every;
+            return Ok(());
+        };
+
+        let step = usize::try_from(self.limits.rows_per_step.max(1)).unwrap_or(usize::MAX);
+        let started = Instant::now();
+        while !walk.dimensions.is_empty() {
+            if stop()
+                || started.elapsed() >= self.limits.slice
+                || !store.meta.wal_size_acceptable(limit)
+            {
+                self.context_walk = Some(walk);
+                return Ok(());
+            }
+            let some = walk
+                .dimensions
+                .split_off(walk.dimensions.len().saturating_sub(step));
+            let db = store.meta.lock()?;
+            // as C: only what the engine says is gone, so nothing without an engine
+            db.transaction(|db| {
+                some.iter()
+                    .filter(|&&id| data.retention(id) == DimensionRetention::Gone)
+                    .try_for_each(|&id| delete_dimension(db, id))
+            })?;
+        }
+        store.meta.lock()?.execute(
+            "DELETE FROM ctx_metadata_cleanup WHERE host_id = ?1 AND id <= ?2",
+            params![walk.host.as_bytes(), walk.last_queued],
+        )?;
+        Ok(())
+    }
+
+    /// The walk over the next host that has queued contexts; None at the end of a round over the hosts.
+    fn next_context_walk(&mut self, store: &Store) -> Result<Option<ContextWalk>, Error> {
         let db = store.meta.lock()?;
         // blobs sort by their bytes, and every one sorts after the empty one
         let after = self
@@ -294,12 +362,17 @@ impl Maintenance {
             )?
             .flatten();
         let Some(host) = host else {
-            self.context_host = None;
-            self.context_next = now + self.limits.context_every;
-            return Ok(());
+            return Ok(None);
         };
         self.context_host = Some(host);
 
+        let last_queued = db
+            .query_first(
+                "SELECT max(id) FROM ctx_metadata_cleanup WHERE host_id = ?1",
+                [host.as_bytes()],
+                |row| column::int64(row, 0),
+            )?
+            .unwrap_or(0);
         let mut dimensions = Vec::new();
         db.query(
             "SELECT d.dim_id FROM chart c CROSS JOIN dimension d WHERE c.host_id = ?1 AND c.context IN \
@@ -310,22 +383,10 @@ impl Maintenance {
                 ControlFlow::Continue(())
             },
         )?;
-        let step = usize::try_from(self.limits.rows_per_step.max(1)).unwrap_or(usize::MAX);
-        for some in dimensions.chunks(step) {
-            // what is left stays queued for the next round
-            if !store.meta.wal_size_acceptable(limit) {
-                return Ok(());
-            }
-            db.transaction(|db| {
-                some.iter()
-                    .filter(|&&id| data.retention(id) != DimensionRetention::Stored)
-                    .try_for_each(|&id| delete_dimension(db, id))
-            })?;
-        }
-        db.execute(
-            "DELETE FROM ctx_metadata_cleanup WHERE host_id = ?1",
-            [host.as_bytes()],
-        )?;
-        Ok(())
+        Ok(Some(ContextWalk {
+            host,
+            last_queued,
+            dimensions,
+        }))
     }
 }

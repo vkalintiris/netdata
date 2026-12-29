@@ -7,14 +7,18 @@ use crate::{
     write::Write,
 };
 use std::{
+    any::Any,
     collections::VecDeque,
     fmt, io,
+    panic::{self, AssertUnwindSafe},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-/// A batch that was not stored. Submit it again, or mark what it holds as still to be stored.
+/// A batch that was not stored, or of which only the part for `context-meta.db` was. Later batches may be stored
+/// already, so do not submit it again as it is: mark what it holds as still to be stored, and make those writes
+/// again from what the daemon holds then. See [`Write`] for the writes that are safe to send again.
 #[derive(Debug)]
 pub struct Failed {
     pub batch: Vec<Write>,
@@ -30,7 +34,8 @@ pub enum RejectReason {
     Closed,
 }
 
-/// A batch that the queue did not take; `done` was dropped without a call.
+/// A batch that the queue did not take; `done` was dropped without a call. It can be submitted again as it is
+/// only if no newer batch was taken in between: see [`Write`].
 #[derive(Debug)]
 pub struct Rejected {
     pub batch: Vec<Write>,
@@ -129,7 +134,8 @@ impl Writer {
     }
 
     /// Queues a batch and returns at once. `done` is called on the writing thread when the batch is stored or has
-    /// failed; it must not block. Batches are stored in the order of submission.
+    /// failed; it must not block. A panic in it, or in [`DimensionData`], is logged and the thread goes on.
+    /// Batches are stored in the order of submission.
     pub fn submit(
         &self,
         batch: Vec<Write>,
@@ -198,6 +204,21 @@ impl Drop for Writer {
     }
 }
 
+/// Runs what can call code of the user of this crate, so that a panic there does not end the thread. None
+/// after a panic, which is logged.
+fn guarded<T>(what: &str, work: impl FnOnce() -> T) -> Option<T> {
+    panic::catch_unwind(AssertUnwindSafe(work))
+        .map_err(|panic: Box<dyn Any + Send>| {
+            let message = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("no message");
+            tracing::error!("METADATA: {what} panicked: {message}");
+        })
+        .ok()
+}
+
 fn run(
     shared: &Shared,
     store: &Store,
@@ -217,7 +238,10 @@ fn run(
             && at <= now
         {
             drop(queue);
-            if let Err(error) = maintenance.run(store, data, now) {
+            // what waits must be written before the deadline of a shutdown
+            let stop = || shared.queue().deadline.is_some();
+            let pass = guarded("the clean-up", || maintenance.run(store, data, now, &stop));
+            if let Some(Err(error)) = pass {
                 tracing::error!("METADATA: the clean-up failed: {error}");
             }
             next_pass = Some(Instant::now() + maintenance.limits().pass_every);
@@ -228,24 +252,25 @@ fn run(
         if let Some((batch, done)) = queue.batches.pop_front() {
             queue.waiting -= batch.len();
             drop(queue);
-            if stopping.is_some_and(|deadline| deadline <= now) {
+            let result = if stopping.is_some_and(|deadline| deadline <= now) {
                 dropped += batch.len();
-                done(Err(Failed {
+                Err(Failed {
                     batch,
                     error: Error::Shutdown,
-                }));
+                })
             } else {
-                match store.apply(&batch, data) {
-                    Ok(()) => done(Ok(())),
-                    Err(error) => {
+                // a panic rolls its transaction back, and the writer goes on with the next batch
+                guarded("storing a batch", || store.apply(&batch, data))
+                    .unwrap_or(Err(Error::Panicked))
+                    .map_err(|error| {
                         tracing::error!(
                             "METADATA: failed to store {} changes: {error}",
                             batch.len()
                         );
-                        done(Err(Failed { batch, error }));
-                    }
-                }
-            }
+                        Failed { batch, error }
+                    })
+            };
+            guarded("a done callback", || done(result));
             queue = shared.queue();
             continue;
         }
