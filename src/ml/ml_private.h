@@ -44,6 +44,12 @@ size_t ml_pending_models_count();
 // Moves every pending model, in install order, into `batch` (cleared first).
 void ml_pending_models_take(std::vector<ml_model_info_t> &batch);
 
+// Writes the pending models to ml.db, with db_mutex held or while no other thread trains.
+bool ml_flush_pending_models(ml_worker_t *worker);
+
+// Opens ml.db in the cache directory, after it set a damaged one aside. ml_fini() closes it.
+void ml_db_open();
+
 extern sqlite3 *ml_db;
 extern const char *db_models_create_table;
 

@@ -1533,7 +1533,7 @@ void ml_detect_main(void *arg)
 // Called with db_mutex held. Takes every model pending in Cfg.pending_models as this thread's batch: the swap
 // happens under db_mutex, so batches reach the database in the order they were taken, and every dimension's models
 // in the order they were installed. Returns false when another thread took the batch first.
-static bool ml_flush_pending_models(ml_worker_t *worker) {
+bool ml_flush_pending_models(ml_worker_t *worker) {
     static time_t next_vacuum_run = 0;
     int op_no = 1;
 

@@ -948,6 +948,7 @@ set(ML_ENABLED_FILES
         src/ml/ml_public.h
         src/ml/ml_public.cc
         src/ml/ml-unittest.cc
+        src/ml/ml-store-unittest.cc
 )
 
 # ml: overrides global operator new/delete to feed the ML memory pulse counters

@@ -301,6 +301,7 @@ int exporting_prometheus_remote_write_unittest(void);
 #endif
 #ifdef ENABLE_ML
 int ml_unittest(void);
+int ml_store_unittest(const char *directory);
 #endif
 bool netdata_random_session_id_generate(void);
 
@@ -541,6 +542,17 @@ int netdata_main(int argc, char **argv) {
                             return 1;
 #endif
                         }
+
+#ifdef ENABLE_ML
+                        if(strcmp(optarg, "mlstoretest") == 0) {
+                            if(optind + 1 > argc) {
+                                fprintf(stderr, "%s", "\nUSAGE: -W mlstoretest 'directory of ml.db', with the calls on stdin\n\n");
+                                return 1;
+                            }
+                            unittest_running = true;
+                            return ml_store_unittest(argv[optind]);
+                        }
+#endif
 
                         if(strcmp(optarg, "unittest") == 0) {
                             unittest_running = true;

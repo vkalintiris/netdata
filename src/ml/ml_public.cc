@@ -578,7 +578,11 @@ void ml_init()
         worker->stream_wb_buffer = buffer_create(0, NULL);
     }
 
-    // open sqlite db
+    ml_db_open();
+}
+
+void ml_db_open()
+{
     char path[FILENAME_MAX];
     snprintfz(path, sizeof(path), "%s/%s", netdata_configured_cache_dir, "ml.db");
 

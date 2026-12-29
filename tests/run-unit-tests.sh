@@ -29,6 +29,12 @@ c_unit_tests() {
   "$HOME"/netdata/usr/sbin/netdata -W counter-page-tests
 }
 
+ml_store_tests() {
+  echo "Running the test of the stored models"
+  ASAN_OPTIONS=detect_leaks=0 \
+  python3 "$(dirname "$0")/ml-store/ml_store.py" "$HOME"/netdata/usr/sbin/netdata
+}
+
 system_info_unit_test() {
   echo "Running system-info shell tests"
   /bin/sh "$(dirname "$0")/system-info-test.sh"
@@ -90,6 +96,8 @@ ndsudo_tests() {
 install_netdata || exit 1
 
 c_unit_tests || exit 1
+
+ml_store_tests || exit 1
 
 system_info_unit_test || exit 1
 
