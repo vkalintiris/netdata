@@ -75,7 +75,8 @@ fn loadavg_has_a_slower_chart() {
 #[test]
 fn a_file_that_is_missing_stops_the_module_at_the_start() {
     let host = host(&[]);
-    for module in modules::ALL {
+    // btrfs looks for file systems for as long as it runs, as they may be mounted later
+    for module in modules::ALL.iter().filter(|m| m.name != "/sys/fs/btrfs") {
         assert!(Rig::start(module, host.path(), []).is_err());
     }
 }

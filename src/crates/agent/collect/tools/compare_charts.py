@@ -32,7 +32,7 @@ def configuration(where, port, options):
     sections = {
         "directories": {name: f"{where}/{name}" for name in ("config", "cache", "lib", "log", "web")},
         "db": {"db": "ram", "retention": "600"},
-        "global": {"hostname": "compare"},
+        "global": {"hostname": "compare", "crash reports": "off"},
         "web": {"bind to": f"127.0.0.1:{port}"},
         "ml": {"enabled": "no"},
         "health": {"enabled": "no"},

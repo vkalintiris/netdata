@@ -2,7 +2,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
@@ -32,6 +32,9 @@ pub struct Shared {
     pub interfaces: Interfaces,
     /// Bytes of the cache of ZFS that it gives back under pressure: written by its module, read by `/proc/meminfo`.
     pub zfs_shrinkable: Number,
+    /// The label `_virtualization` of the host, which the daemon sets before it starts the collectors. `/sys/devices/pci`
+    /// looks at root ports by default only on `none`.
+    pub virtualization: OnceLock<String>,
 }
 
 /// A number that one module writes and others read. Zero at the start.
