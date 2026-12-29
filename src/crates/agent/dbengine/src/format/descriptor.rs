@@ -15,21 +15,22 @@ pub struct PageDescriptor {
     /// Bytes of the uncompressed page.
     pub page_length: u32,
     pub start_time_ut: u64,
-    /// The last 8 bytes: the end time of array pages, or entries and duration of gorilla pages.
+    /// The last 8 bytes: the end time of ordinary array pages, or [`Self::counted_tail`].
     pub tail: u64,
 }
 
 impl PageDescriptor {
-    /// The tail of a gorilla page: its slots and the seconds from its first to its last sample.
-    pub fn gorilla_tail(entries: u32, delta_time_s: u32) -> u64 {
-        u64::from(entries) | u64::from(delta_time_s) << 32
+    /// The tail of gorilla and counter pages: the slots, then the seconds from the first to the last sample for
+    /// ordinary gorilla pages, or the collection frequency for counter pages.
+    pub fn counted_tail(entries: u32, seconds: u32) -> u64 {
+        u64::from(entries) | u64::from(seconds) << 32
     }
 
-    pub fn gorilla_entries(&self) -> u32 {
+    pub fn tail_entries(&self) -> u32 {
         self.tail as u32
     }
 
-    pub fn gorilla_delta_s(&self) -> u32 {
+    pub fn tail_seconds(&self) -> u32 {
         (self.tail >> 32) as u32
     }
 

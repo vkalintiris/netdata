@@ -3,14 +3,21 @@
 
 pub mod gorilla;
 
-use nd_base::{STORAGE_TIERS, SnFlags, StorageNumber, StorageNumberTier1, StoragePoint};
+use nd_base::{STORAGE_TIERS, Seconds, SnFlags, StorageNumber, StorageNumberTier1, StoragePoint};
 
+use crate::format::BLOCK_SIZE;
 use gorilla::Gorilla;
 
 /// The largest page a tier collects, in bytes of plain array form (C: `tier_page_size`).
 pub const TIER_PAGE_SIZE: [usize; STORAGE_TIERS] = [4096, 2048, 384, 384, 384];
 
+/// Bytes before the samples of a counter page: the counter before its first sample, an `f64`.
+const COUNTER_HEADER_BYTES: usize = 8;
+
 /// How the samples of a page are encoded. The numbers are stored on disk.
+///
+/// The samples of a counter page are rates, and the page also stores the counter they start from. That makes the
+/// counter at every sample known without reading older pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum PageType {
@@ -20,6 +27,10 @@ pub enum PageType {
     ArrayTier1 = 1,
     /// [`StorageNumber`]s, Gorilla encoded.
     Gorilla32 = 2,
+    Array32Counter = 3,
+    /// 24 bytes per slot: sum, min and max as `f32`, then count, anomaly count and flags as `u32`.
+    ArrayTier1Counter = 4,
+    Gorilla32Counter = 5,
 }
 
 impl PageType {
@@ -28,18 +39,206 @@ impl PageType {
             0 => Some(Self::Array32),
             1 => Some(Self::ArrayTier1),
             2 => Some(Self::Gorilla32),
+            3 => Some(Self::Array32Counter),
+            4 => Some(Self::ArrayTier1Counter),
+            5 => Some(Self::Gorilla32Counter),
             _ => None,
+        }
+    }
+
+    pub const fn is_counter(self) -> bool {
+        matches!(
+            self,
+            Self::Array32Counter | Self::ArrayTier1Counter | Self::Gorilla32Counter
+        )
+    }
+
+    pub const fn is_gorilla(self) -> bool {
+        matches!(self, Self::Gorilla32 | Self::Gorilla32Counter)
+    }
+
+    /// The type with the same encoding for counters, or for everything else.
+    #[must_use]
+    pub const fn for_counter(self, counter: bool) -> Self {
+        match self {
+            Self::Array32 | Self::Array32Counter if counter => Self::Array32Counter,
+            Self::Array32 | Self::Array32Counter => Self::Array32,
+            Self::ArrayTier1 | Self::ArrayTier1Counter if counter => Self::ArrayTier1Counter,
+            Self::ArrayTier1 | Self::ArrayTier1Counter => Self::ArrayTier1,
+            Self::Gorilla32 | Self::Gorilla32Counter if counter => Self::Gorilla32Counter,
+            Self::Gorilla32 | Self::Gorilla32Counter => Self::Gorilla32,
         }
     }
 
     /// Bytes of one decoded slot.
     pub const fn point_size(self) -> usize {
         match self {
-            Self::Array32 | Self::Gorilla32 => 4,
+            Self::Array32 | Self::Gorilla32 | Self::Array32Counter | Self::Gorilla32Counter => 4,
             Self::ArrayTier1 => size_of::<StorageNumberTier1>(),
+            Self::ArrayTier1Counter => 24,
+        }
+    }
+
+    /// Bytes stored before the samples.
+    pub const fn header_len(self) -> usize {
+        if self.is_counter() {
+            COUNTER_HEADER_BYTES
+        } else {
+            0
+        }
+    }
+
+    /// Bytes of the largest page an extent takes. Gorilla pages grow by whole buffers and may need more than a block.
+    pub const fn max_disk_len(self) -> usize {
+        if self.is_gorilla() {
+            BLOCK_SIZE + 2 * gorilla::BUFFER_BYTES + self.header_len()
+        } else {
+            BLOCK_SIZE
+        }
+    }
+
+    /// What a page of this type gives back for `sample`, without its times and its counter.
+    pub fn retained(self, sample: &Sample) -> StoragePoint {
+        match self {
+            Self::ArrayTier1 => tier1_point(&tier1_bytes(sample)),
+            Self::ArrayTier1Counter => tier1_counter_point(&tier1_counter_bytes(sample)),
+            _ => self.number_point(self.number(sample)),
+        }
+    }
+
+    fn number(self, sample: &Sample) -> StorageNumber {
+        if self.is_counter() {
+            StorageNumber::pack_counter(sample.value, sample.flags)
+        } else {
+            StorageNumber::pack(sample.value, sample.flags)
+        }
+    }
+
+    fn number_point(self, number: StorageNumber) -> StoragePoint {
+        let mut flags = number.flags();
+        let mut value = number.unpack();
+        let mut anomalous = number.is_anomalous();
+        if self.is_counter() {
+            flags = flags.with(SnFlags::COUNTER_SOURCE);
+            if number.is_counter_gap() {
+                flags = flags.with(SnFlags::HAS_GAP);
+                value = f64::NAN;
+                anomalous = false;
+            }
+            if number.is_negative() {
+                flags = flags.with(SnFlags::NEGATIVE_PRESENTATION);
+            }
+        } else {
+            flags = flags.with(SnFlags::ORDINARY_SOURCE);
+        }
+        StoragePoint {
+            min: value,
+            max: value,
+            sum: value,
+            count: 1,
+            anomaly_count: u32::from(anomalous),
+            flags,
+            ..StoragePoint::UNSET
         }
     }
 }
+
+fn tier1_bytes(sample: &Sample) -> [u8; 16] {
+    let mut raw = [0; 16];
+    raw[0..4].copy_from_slice(&(sample.value as f32).to_le_bytes());
+    raw[4..8].copy_from_slice(&(sample.min as f32).to_le_bytes());
+    raw[8..12].copy_from_slice(&(sample.max as f32).to_le_bytes());
+    // the format has 16 bits for each
+    raw[12..14].copy_from_slice(&(sample.count as u16).to_le_bytes());
+    raw[14..16].copy_from_slice(&(sample.anomaly_count as u16).to_le_bytes());
+    raw
+}
+
+fn tier1_point(raw: &[u8; 16]) -> StoragePoint {
+    let float = |i: usize| f32::from_le_bytes(raw[i..i + 4].try_into().expect("4 bytes"));
+    let short = |i: usize| u16::from_le_bytes(raw[i..i + 2].try_into().expect("2 bytes"));
+    let anomaly_count = u32::from(short(14));
+    let flags = if anomaly_count != 0 {
+        SnFlags::NONE
+    } else {
+        SnFlags::NOT_ANOMALOUS
+    };
+    StoragePoint {
+        sum: f64::from(float(0)),
+        min: f64::from(float(4)),
+        max: f64::from(float(8)),
+        count: u32::from(short(12)),
+        anomaly_count,
+        flags: flags
+            .with(SnFlags::ROLLUP_UNKNOWN)
+            .with(SnFlags::ORDINARY_SOURCE),
+        ..StoragePoint::UNSET
+    }
+}
+
+fn tier1_counter_bytes(sample: &Sample) -> [u8; 24] {
+    let sum = sample.value;
+    let (mut min, mut max) = (sample.min.abs() as f32, sample.max.abs() as f32);
+    if min > max {
+        (min, max) = (max, min);
+    }
+    let mut flags = SnFlags(sample.flags.0 & SnFlags::COUNTER_DISK.0);
+    if sum.is_finite() && sum.is_sign_negative() {
+        flags = flags.with(SnFlags::NEGATIVE_PRESENTATION);
+    }
+    if !sum.is_finite() {
+        flags = flags.with(SnFlags::HAS_GAP);
+    }
+    flags = if sample.anomaly_count != 0 {
+        flags.without(SnFlags::NOT_ANOMALOUS)
+    } else {
+        flags.with(SnFlags::NOT_ANOMALOUS)
+    };
+
+    let mut raw = [0; 24];
+    raw[0..4].copy_from_slice(&(sum.abs() as f32).to_le_bytes());
+    raw[4..8].copy_from_slice(&min.to_le_bytes());
+    raw[8..12].copy_from_slice(&max.to_le_bytes());
+    raw[12..16].copy_from_slice(&sample.count.to_le_bytes());
+    raw[16..20].copy_from_slice(&sample.anomaly_count.to_le_bytes());
+    raw[20..24].copy_from_slice(&flags.0.to_le_bytes());
+    raw
+}
+
+/// A record that cannot be right comes back with [`SnFlags::COUNTER_INVALID`].
+fn tier1_counter_point(raw: &[u8; 24]) -> StoragePoint {
+    let float = |i: usize| f32::from_le_bytes(raw[i..i + 4].try_into().expect("4 bytes"));
+    let word = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().expect("4 bytes"));
+    let flags = SnFlags(word(20));
+    if flags.intersects(SnFlags(!SnFlags::COUNTER_DISK.0)) {
+        return INVALID_POINT;
+    }
+    let (sum, min, max) = (float(0), float(4), float(8));
+    let mut point = StoragePoint {
+        sum: f64::from(sum),
+        min: f64::from(min),
+        max: f64::from(max),
+        count: word(12),
+        anomaly_count: word(16),
+        flags: flags.with(SnFlags::COUNTER_SOURCE),
+        ..StoragePoint::UNSET
+    };
+    let bad_values = sum.is_finite()
+        && (!min.is_finite() || !max.is_finite() || sum < 0.0 || min < 0.0 || max < min);
+    let bad_counts =
+        !flags.contains(SnFlags::ANOMALY_COUNT_UNKNOWN) && point.anomaly_count > point.count;
+    if bad_values || bad_counts {
+        point.flags = point.flags.with(SnFlags::COUNTER_INVALID);
+    } else if flags.contains(SnFlags::NEGATIVE_PRESENTATION) {
+        (point.min, point.max, point.sum) = (-point.max, -point.min, -point.sum);
+    }
+    point
+}
+
+const INVALID_POINT: StoragePoint = StoragePoint {
+    flags: SnFlags::COUNTER_INVALID,
+    ..StoragePoint::GAP
+};
 
 /// One collected sample. Tier 0 pages keep `value` and `flags` only.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,8 +247,8 @@ pub struct Sample {
     pub value: f64,
     pub min: f64,
     pub max: f64,
-    pub count: u16,
-    pub anomaly_count: u16,
+    pub count: u32,
+    pub anomaly_count: u32,
     pub flags: SnFlags,
 }
 
@@ -102,6 +301,8 @@ pub struct Page {
     /// Every appended sample was a gap. Such a page is never written.
     all_empty: bool,
     loaded: bool,
+    /// The counter before the first sample. Unused in ordinary pages.
+    anchor: f64,
     data: Data,
 }
 
@@ -109,7 +310,7 @@ impl Page {
     /// An empty page for collection, with room for `slots` samples.
     pub fn new(kind: PageType, slots: u16) -> Self {
         let data = match kind {
-            PageType::Gorilla32 => Data::Gorilla(Gorilla::new()),
+            _ if kind.is_gorilla() => Data::Gorilla(Gorilla::new()),
             _ => Data::Array(Vec::with_capacity(usize::from(slots) * kind.point_size())),
         };
         Self {
@@ -118,34 +319,48 @@ impl Page {
             slots,
             all_empty: true,
             loaded: false,
+            anchor: 0.0,
             data,
+        }
+    }
+
+    /// An empty page for the samples of a counter that stands at `anchor`.
+    pub fn new_counter(kind: PageType, slots: u16, anchor: f64) -> Self {
+        debug_assert!(kind.is_counter());
+        Self {
+            anchor,
+            ..Self::new(kind, slots)
         }
     }
 
     /// A page from its stored bytes. `None` when they cannot be a page of this type.
     pub fn from_disk(kind: PageType, bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < kind.point_size() {
+        let (header, samples) = bytes.split_at_checked(kind.header_len())?;
+        let anchor = header.try_into().map_or(0.0, f64::from_le_bytes);
+        if samples.is_empty() || samples.len() > usize::from(u16::MAX) {
             return None;
         }
-        let (data, used) = match kind {
-            PageType::Gorilla32 => {
-                let gorilla = Gorilla::from_bytes(bytes)?;
-                let entries = gorilla.entries();
-                (Data::Gorilla(gorilla), entries)
+        let (data, used) = if kind.is_gorilla() {
+            let gorilla = Gorilla::from_bytes(samples)?;
+            let entries = gorilla.entries();
+            (Data::Gorilla(gorilla), entries as usize)
+        } else {
+            if !samples.len().is_multiple_of(kind.point_size()) {
+                return None;
             }
-            _ => (
-                Data::Array(bytes.to_vec()),
-                (bytes.len() / kind.point_size()) as u32,
-            ),
+            (
+                Data::Array(samples.to_vec()),
+                samples.len() / kind.point_size(),
+            )
         };
-        // C keeps the count in 16 bits
-        let used = used as u16;
+        let used = u16::try_from(used).ok().filter(|&used| used != 0)?;
         Some(Self {
             kind,
             used,
             slots: used,
             all_empty: false,
             loaded: true,
+            anchor,
             data,
         })
     }
@@ -161,9 +376,13 @@ impl Page {
     pub fn slots(&self) -> u16 {
         self.slots
     }
-    /// Nothing worth storing: no samples, or only gaps.
+    /// The counter before the first sample, for counter pages.
+    pub fn counter_anchor(&self) -> Option<f64> {
+        self.kind.is_counter().then_some(self.anchor)
+    }
+    /// Nothing worth storing: no samples, or only gaps. The gaps of a counter page may hold a reset, so they count.
     pub fn is_empty(&self) -> bool {
-        self.used == 0 || self.all_empty
+        self.used == 0 || (self.all_empty && !self.kind.is_counter())
     }
 
     /// Appends the sample of slot `slot`, which must be the next one. Returns the bytes the page grew by.
@@ -185,27 +404,41 @@ impl Page {
         let mut grown = 0;
         match &mut self.data {
             Data::Gorilla(gorilla) => {
-                let number = StorageNumber::pack(sample.value, sample.flags);
+                let number = self.kind.number(&sample);
                 self.all_empty &= !number.exists();
                 if gorilla.push(number.0) {
                     grown = gorilla::BUFFER_BYTES;
                 }
             }
-            Data::Array(bytes) if self.kind == PageType::ArrayTier1 => {
-                bytes.extend_from_slice(&(sample.value as f32).to_le_bytes());
-                bytes.extend_from_slice(&(sample.min as f32).to_le_bytes());
-                bytes.extend_from_slice(&(sample.max as f32).to_le_bytes());
-                bytes.extend_from_slice(&sample.count.to_le_bytes());
-                bytes.extend_from_slice(&sample.anomaly_count.to_le_bytes());
-                self.all_empty &= sample.value.is_nan();
-            }
-            Data::Array(bytes) => {
-                let number = StorageNumber::pack(sample.value, sample.flags);
-                self.all_empty &= !number.exists();
-                bytes.extend_from_slice(&number.0.to_le_bytes());
-            }
+            Data::Array(bytes) => match self.kind {
+                PageType::ArrayTier1 => {
+                    bytes.extend_from_slice(&tier1_bytes(&sample));
+                    self.all_empty &= sample.value.is_nan();
+                }
+                PageType::ArrayTier1Counter => {
+                    bytes.extend_from_slice(&tier1_counter_bytes(&sample))
+                }
+                _ => {
+                    let number = self.kind.number(&sample);
+                    self.all_empty &= !number.exists();
+                    bytes.extend_from_slice(&number.0.to_le_bytes());
+                }
+            },
         }
         Ok(grown)
+    }
+
+    /// The point of slot `at` of an array page.
+    fn array_point(&self, bytes: &[u8], at: usize) -> Option<StoragePoint> {
+        Some(match self.kind {
+            PageType::ArrayTier1 => tier1_point(bytes.as_chunks().0.get(at)?),
+            PageType::ArrayTier1Counter => tier1_counter_point(bytes.as_chunks().0.get(at)?),
+            _ => {
+                let raw = bytes.as_chunks().0.get(at)?;
+                self.kind
+                    .number_point(StorageNumber(u32::from_le_bytes(*raw)))
+            }
+        })
     }
 
     /// Bytes the page takes in an extent.
@@ -213,10 +446,11 @@ impl Page {
         if self.used == 0 {
             return 0;
         }
-        match &self.data {
+        let samples = match &self.data {
             Data::Gorilla(gorilla) => gorilla.byte_len(),
-            Data::Array(bytes) => usize::from(self.used) * self.kind.point_size().min(bytes.len()),
-        }
+            Data::Array(bytes) => bytes.len(),
+        };
+        self.kind.header_len() + samples
     }
 
     /// Writes the stored form. `dst` must be exactly [`Self::disk_len`] bytes.
@@ -225,9 +459,13 @@ impl Page {
         if self.used == 0 {
             return;
         }
+        let (header, dst) = dst.split_at_mut(self.kind.header_len());
+        if !header.is_empty() {
+            header.copy_from_slice(&self.anchor.to_le_bytes());
+        }
         match &self.data {
             Data::Gorilla(gorilla) => gorilla.write_to(dst),
-            Data::Array(bytes) => dst.copy_from_slice(&bytes[..dst.len()]),
+            Data::Array(bytes) => dst.copy_from_slice(bytes),
         }
     }
 }
@@ -239,11 +477,15 @@ pub struct Cursor {
     /// The samples the page had when the cursor was made.
     slots: u32,
     reader: Option<gorilla::Reader>,
+    /// Of a counter page: the seconds between samples, and the counter at `position`. `None` once a record could
+    /// not be read, because the counter is not known from there on.
+    counter: Option<(Seconds, Option<f64>)>,
 }
 
 impl Cursor {
-    /// A cursor whose first point is that of slot `position`.
-    pub fn new(page: &Page, position: u32) -> Self {
+    /// A cursor whose first point is that of slot `position`. `update_every_s` is the time between the samples; the
+    /// counters of counter pages depend on it.
+    pub fn new(page: &Page, position: u32, update_every_s: u32) -> Self {
         let (slots, reader) = match &page.data {
             Data::Gorilla(gorilla) => {
                 let slots = if page.loaded {
@@ -251,21 +493,31 @@ impl Cursor {
                 } else {
                     gorilla.entries()
                 };
-                let mut reader = gorilla::Reader::new(gorilla);
-                for _ in 0..position.min(slots) {
-                    if reader.read(gorilla).is_none() {
-                        break;
-                    }
-                }
-                (slots, Some(reader))
+                (slots, Some(gorilla::Reader::new(gorilla)))
             }
             Data::Array(_) => (u32::from(page.used), None),
         };
-        Self {
-            position,
+        let mut cursor = Self {
+            position: 0,
             slots,
             reader,
+            counter: page
+                .counter_anchor()
+                .map(|anchor| (Seconds::from(update_every_s), Some(anchor))),
+        };
+        // array pages of ordinary samples are the only ones that need nothing of what comes before
+        if cursor.reader.is_some() || cursor.counter.is_some() {
+            while cursor.position < position.min(slots) {
+                if cursor.next(page).is_none() {
+                    if let Some((_, counter)) = &mut cursor.counter {
+                        *counter = None;
+                    }
+                    break;
+                }
+            }
         }
+        cursor.position = position;
+        cursor
     }
 
     /// The slot the next point comes from.
@@ -274,59 +526,38 @@ impl Cursor {
     }
 
     /// The point of the next slot of `page`, the page the cursor was made for. Its times are left zero: they
-    /// belong to the query. `None` past the end, or where a damaged page stops decoding.
+    /// belong to the query. `None` past the end, or where a damaged page stops decoding. In counter pages, points
+    /// after a damaged record are gaps with [`SnFlags::COUNTER_INVALID`].
     pub fn next(&mut self, page: &Page) -> Option<StoragePoint> {
         if self.position >= self.slots {
             return None;
         }
         let at = self.position as usize;
         self.position += 1;
-        match &page.data {
+        if let Some((_, None)) = self.counter {
+            return Some(INVALID_POINT);
+        }
+        let mut point = match &page.data {
             Data::Gorilla(gorilla) => {
                 let number = self.reader.as_mut()?.read(gorilla)?;
-                Some(number_point(StorageNumber(number)))
+                page.kind.number_point(StorageNumber(number))
             }
-            Data::Array(bytes) if page.kind == PageType::ArrayTier1 => {
-                let raw = bytes.get(at * 16..at * 16 + 16)?;
-                let float =
-                    |i: usize| f32::from_le_bytes(raw[i..i + 4].try_into().expect("4 bytes"));
-                let short =
-                    |i: usize| u16::from_le_bytes(raw[i..i + 2].try_into().expect("2 bytes"));
-                let anomaly_count = short(14);
-                Some(StoragePoint {
-                    sum: f64::from(float(0)),
-                    min: f64::from(float(4)),
-                    max: f64::from(float(8)),
-                    count: u32::from(short(12)),
-                    anomaly_count: u32::from(anomaly_count),
-                    flags: if anomaly_count != 0 {
-                        SnFlags::NONE
-                    } else {
-                        SnFlags::NOT_ANOMALOUS
-                    },
-                    start_time: 0,
-                    end_time: 0,
-                })
-            }
-            Data::Array(bytes) => {
-                let raw = bytes.get(at * 4..at * 4 + 4)?;
-                let number = u32::from_le_bytes(raw.try_into().expect("4 bytes"));
-                Some(number_point(StorageNumber(number)))
+            Data::Array(bytes) => page.array_point(bytes, at)?,
+        };
+        if let Some((duration, counter)) = &mut self.counter {
+            if point.flags.contains(SnFlags::COUNTER_INVALID) {
+                *counter = None;
+            } else if let Some(value) = counter {
+                if !point.advance_counter(value, *duration) {
+                    // unknown until a reset
+                    *value = f64::NAN;
+                    point.flags = point.flags.with(SnFlags::COUNTER_INVALID);
+                } else if point.sum.is_finite() {
+                    point.counter = *value;
+                    point.flags = point.flags.with(SnFlags::COUNTER_VALUE_VALID);
+                }
             }
         }
-    }
-}
-
-fn number_point(number: StorageNumber) -> StoragePoint {
-    let value = number.unpack();
-    StoragePoint {
-        min: value,
-        max: value,
-        sum: value,
-        start_time: 0,
-        end_time: 0,
-        count: 1,
-        anomaly_count: u32::from(number.is_anomalous()),
-        flags: number.flags(),
+        Some(point)
     }
 }

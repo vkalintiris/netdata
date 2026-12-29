@@ -25,7 +25,7 @@ pub const BLOCK_SIZE: usize = 4096;
 pub const MAX_PAGES_PER_EXTENT: usize = 109;
 /// Bytes of the largest extent payload, uncompressed.
 pub const MAX_EXTENT_PAYLOAD: usize =
-    MAX_PAGES_PER_EXTENT * (BLOCK_SIZE + crate::page::gorilla::BUFFER_BYTES);
+    MAX_PAGES_PER_EXTENT * crate::page::PageType::Gorilla32Counter.max_disk_len();
 /// Files a tier can hold.
 pub const MAX_DATAFILES: usize = 65536 * 4;
 

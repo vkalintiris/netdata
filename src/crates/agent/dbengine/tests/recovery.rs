@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Startup recovery. Expectations follow `journalfile_load` and `datafile.c`; the same kinds of damage were given to the
-//! C daemon (revision 6b3acfe8ab), which kept and removed the same files and wrote the same journals v2, also for
-//! a newest datafile a day old.
+//! C daemon (revision 6b3acfe8ab), which used the same files and wrote the same journals v2, also for a newest
+//! datafile a day old. Where C deletes a file, it must still be here under another name.
 
 mod common;
 
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use common::*;
 use nd_dbengine::format::journal_v1::Damage;
@@ -33,6 +33,12 @@ fn edit(dir: &TierDir, kind: FileKind, fileno: u32, change: impl FnOnce(&mut Vec
 
 fn files(dir: &TierDir, fileno: u32) -> [bool; 3] {
     [DATA, V1, V2].map(|kind| dir.file(kind, fileno).exists())
+}
+
+fn aside(dir: &TierDir) -> Vec<String> {
+    let mut found = names(dir);
+    found.retain(|n| n.contains(".invalid"));
+    found
 }
 
 fn c_index() -> Vec<u8> {
@@ -125,11 +131,24 @@ fn files_without_a_datafile_and_unknown_files() {
         state.events,
         [
             Event::UnknownFile("datafile-1-3.ndf".into()),
-            Event::OrphanJournalDeleted(9, V1),
-            Event::OrphanJournalDeleted(9, V2),
+            Event::OrphanJournalSetAside(9, V1),
+            Event::OrphanJournalSetAside(9, V2),
         ]
     );
     assert!(dir.path().join("datafile-1-3.ndf").exists());
+    let kept = [
+        "journalfile-1-0000000009.njf.invalid",
+        "journalfile-1-0000000009.njfv2.invalid",
+    ];
+    assert_eq!(aside(&dir), kept);
+
+    // the next start leaves them alone, and a second file of that number does not replace the first
+    fs::write(dir.path().join("journalfile-1-0000000009.njf"), [1]).unwrap();
+    run(&dir, 0);
+    assert_eq!(
+        aside(&dir),
+        [kept[0], "journalfile-1-0000000009.njf.invalid-2", kept[1]]
+    );
 }
 
 #[test]
@@ -144,9 +163,10 @@ fn a_bad_datafile_takes_its_pair_with_it() {
         let (state, _) = run(&dir, 0);
         assert_eq!(
             state.events,
-            [Event::PairDeleted(1, PairError::DatafileInvalid)]
+            [Event::PairSetAside(1, PairError::DatafileInvalid)]
         );
         assert_eq!(files(&dir, 1), [false; 3]);
+        assert_eq!(aside(&dir).len(), 3);
         assert_eq!(state.datafiles.len(), 1);
     }
 }
@@ -162,7 +182,7 @@ fn the_journal_of_an_indexed_datafile() {
     edit(&dir, V1, 1, |j| j[0] ^= 1);
     assert!(run(&dir, 0).0.events.is_empty());
 
-    // too short to be a journal: C deletes the pair, index and all
+    // too short to be a journal: C drops the pair, index and all
     for length in [0, 100] {
         let (_temp, dir) = two();
         edit(&dir, V1, 1, |j| j.truncate(length));
@@ -170,7 +190,7 @@ fn the_journal_of_an_indexed_datafile() {
         assert!(
             state
                 .events
-                .contains(&Event::PairDeleted(1, PairError::JournalInvalid))
+                .contains(&Event::PairSetAside(1, PairError::JournalInvalid))
         );
         assert_eq!(files(&dir, 1), [false; 3]);
     }
@@ -182,7 +202,7 @@ fn a_datafile_without_a_usable_journal() {
     fs::remove_file(dir.file(V1, 1)).unwrap();
     let (state, _) = run(&dir, 0);
     let missing = PairError::JournalUnreadable(std::io::ErrorKind::NotFound);
-    assert_eq!(state.events, [Event::PairDeleted(1, missing)]);
+    assert_eq!(state.events, [Event::PairSetAside(1, missing)]);
     assert_eq!(files(&dir, 1), [false; 3]);
 
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
@@ -190,7 +210,7 @@ fn a_datafile_without_a_usable_journal() {
     let (state, _) = run(&dir, 0);
     assert_eq!(
         state.events,
-        [Event::PairDeleted(1, PairError::JournalInvalid)]
+        [Event::PairSetAside(1, PairError::JournalInvalid)]
     );
     // numbering starts over when nothing is left
     assert_eq!(state.last_fileno, 1);
@@ -219,14 +239,18 @@ fn an_unusable_index_is_rebuilt_from_the_journal() {
     ] {
         let (_temp, dir) = two();
         edit(&dir, V2, 1, damage);
+        let bad = fs::read(dir.file(V2, 1)).unwrap();
         let (state, table) = run(&dir, 0);
-        assert_eq!(
-            state.events,
-            [
-                Event::JournalV2Rejected(1, reason),
-                Event::JournalV2Written(1)
-            ]
-        );
+        let mut expected = vec![
+            Event::JournalV2Rejected(1, reason),
+            Event::JournalV2Written(1),
+        ];
+        if reason == Rejected::Invalid {
+            expected.insert(1, Event::JournalV2SetAside(1));
+            let kept = dir.path().join(&aside(&dir)[0]);
+            assert_eq!(fs::read(kept).unwrap(), bad);
+        }
+        assert_eq!(state.events, expected);
         assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
         assert_eq!(table.0.len(), 16);
         assert_eq!(state.datafiles[0].rejected_v2_size, 0);
@@ -260,6 +284,7 @@ fn torn_and_damaged_journals() {
         state.events,
         [
             Event::JournalV2Rejected(1, Rejected::Invalid),
+            Event::JournalV2SetAside(1),
             Event::JournalV2Written(1)
         ]
     );
@@ -284,7 +309,7 @@ fn only_the_newest_datafile_is_lost() {
     let (state, _) = run(&dir, 0);
     assert_eq!(
         state.events,
-        [Event::PairDeleted(2, PairError::DatafileInvalid)]
+        [Event::PairSetAside(2, PairError::DatafileInvalid)]
     );
     // no new pair: the older one is sealed and the first write rotates
     assert_eq!((state.datafiles.len(), state.last_fileno), (1, 2));
@@ -359,28 +384,43 @@ fn a_journal_v2_that_cannot_be_read_is_reported() {
     ));
 }
 
+/// A file that cannot be moved keeps its number, so that a new pair does not overwrite it.
 #[test]
-fn files_that_cannot_be_deleted_or_created_are_reported() {
-    let (_temp, dir) = two();
-    fs::create_dir(dir.file(V1, 9)).unwrap();
-    let (state, _) = run(&dir, 0);
-    assert_eq!(
-        state.events,
-        [Event::DeleteFailed(9, V1, ErrorKind::IsADirectory)]
-    );
-
-    // the newest datafile is indexed, so a new pair is needed, and its journal name is taken by a directory
+fn files_that_cannot_be_moved_are_not_overwritten() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
-    fs::create_dir(dir.file(V1, 2)).unwrap();
+    edit(&dir, DATA, 1, |d| d[0] ^= 1);
+    let bad = fs::read(dir.file(DATA, 1)).unwrap();
+    let writable = fs::metadata(dir.path()).unwrap().permissions();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    // root is not stopped by permissions
+    if fs::write(dir.path().join("probe"), []).is_ok() {
+        return;
+    }
+    let mut table = MetricTable::default();
+    let result = nd_dbengine::format::recover(&dir, options(0), &mut table);
+    fs::set_permissions(dir.path(), writable).unwrap();
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert_eq!(fs::read(dir.file(DATA, 1)).unwrap(), bad);
+}
+
+/// The newest datafile is a day old, so new samples need a new pair. The directory takes no new files.
+#[test]
+fn a_pair_that_cannot_be_created_is_reported() {
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
+    let writable = fs::metadata(dir.path()).unwrap().permissions();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    // root is not stopped by permissions
+    if fs::write(dir.path().join("probe"), []).is_ok() {
+        return;
+    }
     let mut options = options(0);
     options.now_s = FIRST + 200_000;
-    let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default()).unwrap();
-    assert!(
-        state
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::PairNotCreated(..))),
-        "{:?}",
-        state.events
+    let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default());
+    fs::set_permissions(dir.path(), writable).unwrap();
+    let state = state.unwrap();
+    assert_eq!(
+        state.events.last(),
+        Some(&Event::PairNotCreated(2, ErrorKind::PermissionDenied))
     );
+    assert_eq!((state.datafiles.len(), state.last_fileno), (1, 1));
 }

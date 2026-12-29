@@ -2,7 +2,7 @@
 //! Page codecs. Gorilla vectors were made with C's `gorilla_writer_write` and `gorilla_writer_serialize`
 //! (libnetdata/gorilla/gorilla.cc) compiled on their own, with `next` rewritten to 0 or 1.
 
-use nd_base::{SnFlags, StorageNumber};
+use nd_base::{SnFlags, StorageNumber, StoragePoint};
 use nd_dbengine::page::gorilla::{BUFFER_BYTES, Gorilla, Reader};
 use nd_dbengine::page::{AppendError, Cursor, Page, PageType, Sample};
 
@@ -126,7 +126,7 @@ fn filled(kind: PageType, n: u16) -> Page {
                 min: -1.0,
                 max: f64::from(slot),
                 count: 4,
-                anomaly_count: slot % 2,
+                anomaly_count: u32::from(slot % 2),
                 flags,
             }
         };
@@ -149,8 +149,8 @@ fn pages_survive_the_disk_form() {
         assert_eq!((loaded.used(), loaded.slots()), (n, n));
 
         for start in [0, 3, u32::from(n) - 1] {
-            let mut live = Cursor::new(&page, start);
-            let mut stored = Cursor::new(&loaded, start);
+            let mut live = Cursor::new(&page, start, 1);
+            let mut stored = Cursor::new(&loaded, start, 1);
             for slot in start..u32::from(n) {
                 let a = live.next(&page).unwrap();
                 let b = stored.next(&loaded).unwrap();
@@ -173,7 +173,7 @@ fn pages_survive_the_disk_form() {
             }
             assert!(live.next(&page).is_none());
         }
-        assert!(Cursor::new(&page, u32::from(n)).next(&page).is_none());
+        assert!(Cursor::new(&page, u32::from(n), 1).next(&page).is_none());
     }
 }
 
@@ -201,5 +201,150 @@ fn page_rules() {
     let mut loaded = Page::from_disk(PageType::Array32, &[0; 8]).unwrap();
     assert_eq!(loaded.append(2, Sample::GAP), Err(AppendError::ReadOnly));
     assert!(Page::from_disk(PageType::ArrayTier1, &[0; 15]).is_none());
+    assert!(Page::from_disk(PageType::ArrayTier1, &[0; 17]).is_none());
+    assert!(Page::from_disk(PageType::Array32, &[0; 65536]).is_none());
     assert!(Page::from_disk(PageType::Gorilla32, &[0; 4]).is_none());
+}
+
+const COUNTERS: [PageType; 3] = [
+    PageType::Array32Counter,
+    PageType::ArrayTier1Counter,
+    PageType::Gorilla32Counter,
+];
+
+fn disk(page: &Page) -> Vec<u8> {
+    let mut bytes = vec![0; page.disk_len()];
+    page.write_to(&mut bytes);
+    bytes
+}
+
+/// The scenario and the expected values of C's `page_test.cc` (sjr-health, revision 5e09cda807).
+#[test]
+fn counter_pages_follow_the_counter() {
+    let ok = SnFlags::NOT_ANOMALOUS;
+    let reset = SnFlags::RESET.with(ok);
+    for kind in COUNTERS {
+        let coarse = kind == PageType::ArrayTier1Counter;
+        let first = Sample {
+            value: if coarse { -200_000.0 } else { -2.0 },
+            count: if coarse { 100_000 } else { 1 },
+            ..Sample::of(-2.0, ok)
+        };
+        let gap = Sample {
+            count: 0,
+            ..Sample::of(f64::NAN, reset)
+        };
+        let mut page = Page::new_counter(kind, 8, 100.0);
+        for (slot, sample) in [first, gap, Sample::of(4.0, ok), Sample::of(5.0, reset)]
+            .into_iter()
+            .enumerate()
+        {
+            page.append(slot as u32, sample).unwrap();
+        }
+
+        let bytes = disk(&page);
+        assert_eq!(bytes[..8], 100f64.to_le_bytes());
+        if coarse {
+            assert_eq!(bytes.len(), 8 + 4 * 24);
+        }
+        let loaded = Page::from_disk(kind, &bytes).unwrap();
+        assert_eq!((loaded.used(), loaded.counter_anchor()), (4, Some(100.0)));
+
+        for page in [&page, &loaded] {
+            let mut cursor = Cursor::new(page, 0, 3);
+            let points: Vec<StoragePoint> = std::iter::from_fn(|| cursor.next(page)).collect();
+            let counters: Vec<f64> = points.iter().map(|p| p.counter).collect();
+            assert_eq!((counters[0], counters[2], counters[3]), (106.0, 12.0, 15.0));
+            assert!(points[1].sum.is_nan() && counters[1].is_nan());
+            assert!(
+                points[1]
+                    .flags
+                    .contains(SnFlags::RESET.with(SnFlags::HAS_GAP))
+            );
+            for i in [0, 2, 3] {
+                assert!(points[i].flags.contains(SnFlags::COUNTER_VALUE_VALID));
+            }
+            assert_eq!((points[0].sum, points[0].count), (first.value, first.count));
+            assert!(points[0].flags.contains(SnFlags::NEGATIVE_PRESENTATION));
+
+            // a cursor in the middle knows the counter too
+            let point = Cursor::new(page, 3, 3).next(page).unwrap();
+            assert_eq!(point.counter, 15.0);
+        }
+
+        assert!(Page::from_disk(kind, &bytes[..8]).is_none(), "header only");
+        assert!(Page::from_disk(kind, &bytes[..bytes.len() - 1]).is_none());
+
+        let mut gaps = Page::new_counter(kind, 3, 7.0);
+        gaps.append(0, gap).unwrap();
+        assert!(!gaps.is_empty(), "a gap can hold a reset");
+    }
+}
+
+#[test]
+fn a_page_gives_back_what_it_says_it_retains() {
+    let samples = [
+        Sample::of(-1.23456789, SnFlags::NONE),
+        Sample::of(f64::NAN, SnFlags::RESET),
+        Sample::of(0.0, SnFlags::NONE),
+        Sample {
+            min: 1.0,
+            max: 9.0,
+            count: 3,
+            anomaly_count: 2,
+            ..Sample::of(12.0, SnFlags::RESET.with(SnFlags::COUNT_UNKNOWN))
+        },
+    ];
+    let unlink = |mut p: StoragePoint| {
+        p.counter = f64::NAN;
+        p.flags = p
+            .flags
+            .without(SnFlags::COUNTER_VALUE_VALID)
+            .without(SnFlags::COUNTER_INVALID);
+        format!("{p:?}")
+    };
+    for base in [PageType::Array32, PageType::ArrayTier1, PageType::Gorilla32] {
+        for kind in [base, base.for_counter(true)] {
+            let mut page = Page::new(kind, 4);
+            for (slot, sample) in samples.iter().enumerate() {
+                page.append(slot as u32, *sample).unwrap();
+            }
+            let mut cursor = Cursor::new(&page, 0, 1);
+            for sample in &samples {
+                let point = cursor.next(&page).unwrap();
+                assert_eq!(unlink(point), unlink(kind.retained(sample)), "{kind:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_counter_record_ends_the_counter() {
+    let mut page = Page::new_counter(PageType::ArrayTier1Counter, 4, 0.0);
+    for slot in 0..4 {
+        page.append(slot, Sample::of(1.0, SnFlags::NOT_ANOMALOUS))
+            .unwrap();
+    }
+    let good = disk(&page);
+    let record = 8 + 24;
+    for (at, value) in [
+        (record + 4, f32::NAN.to_bits()), // the minimum
+        (record, (-1.0f32).to_bits()),
+        (record + 16, 2),       // more anomalies than samples
+        (record + 20, 1 << 26), // a flag that is never stored
+    ] {
+        let mut bytes = good.clone();
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let page = Page::from_disk(PageType::ArrayTier1Counter, &bytes).unwrap();
+        let mut cursor = Cursor::new(&page, 0, 1);
+        assert_eq!(cursor.next(&page).unwrap().counter, 1.0);
+        for _ in 1..4 {
+            let point = cursor.next(&page).unwrap();
+            assert!(point.flags.contains(SnFlags::COUNTER_INVALID));
+            assert!(point.counter.is_nan());
+        }
+        assert!(cursor.next(&page).is_none());
+        let after = Cursor::new(&page, 3, 1).next(&page).unwrap();
+        assert!(after.flags.contains(SnFlags::COUNTER_INVALID));
+    }
 }

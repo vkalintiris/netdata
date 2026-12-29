@@ -102,6 +102,21 @@ impl TierDir {
         self.path.join(kind.file_name(fileno))
     }
 
+    /// Renames an invalid file so that neither this daemon nor the C daemon takes it for a database file, and returns
+    /// its new name. An older file set aside under the same number is kept.
+    pub fn set_aside(&self, kind: FileKind, fileno: u32) -> io::Result<PathBuf> {
+        let from = self.file(kind, fileno);
+        let name = kind.file_name(fileno);
+        let mut to = self.path.join(format!("{name}.invalid"));
+        let mut copy = 1;
+        while fs::symlink_metadata(&to).is_ok() {
+            copy += 1;
+            to = self.path.join(format!("{name}.invalid-{copy}"));
+        }
+        fs::rename(from, &to)?;
+        Ok(to)
+    }
+
     /// Opens a file, without direct I/O if the filesystem refuses it.
     pub(crate) fn open(&self, path: &Path, create: bool) -> io::Result<File> {
         let mut options = OpenOptions::new();

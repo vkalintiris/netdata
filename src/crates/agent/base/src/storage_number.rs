@@ -20,8 +20,39 @@ impl SnFlags {
     pub const USER: Self = Self(Self::NOT_ANOMALOUS.0 | Self::RESET.0);
     pub const DEFAULT: Self = Self::NOT_ANOMALOUS;
 
+    // What a decoded point says about itself. These bits are never part of a packed number.
+    /// The value is shown negative. Counter pages store magnitudes.
+    pub const NEGATIVE_PRESENTATION: Self = Self(1);
+    pub const HAS_GAP: Self = Self(1 << 1);
+    pub const COUNT_UNKNOWN: Self = Self(1 << 2);
+    pub const ANOMALY_COUNT_UNKNOWN: Self = Self(1 << 3);
+    pub const GAP_UNKNOWN: Self = Self(1 << 4);
+    pub const RESET_UNKNOWN: Self = Self(1 << 5);
+    /// `StoragePoint::counter` is set.
+    pub const COUNTER_VALUE_VALID: Self = Self(1 << 6);
+    /// The counter cannot be followed over this point.
+    pub const COUNTER_INVALID: Self = Self(1 << 7);
+    /// The point is the rate of a counter.
+    pub const COUNTER_SOURCE: Self = Self(1 << 8);
+    pub const ORDINARY_SOURCE: Self = Self(1 << 9);
+    pub const SOURCE: Self = Self(Self::COUNTER_SOURCE.0 | Self::ORDINARY_SOURCE.0);
+    /// What counter pages of the higher tiers store.
+    pub const COUNTER_DISK: Self = Self(
+        Self::USER.0 | Self::NEGATIVE_PRESENTATION.0 | Self::HAS_GAP.0 | Self::ROLLUP_UNKNOWN.0,
+    );
+    /// What ordinary pages of the higher tiers cannot tell.
+    pub const ROLLUP_UNKNOWN: Self = Self(
+        Self::COUNT_UNKNOWN.0
+            | Self::ANOMALY_COUNT_UNKNOWN.0
+            | Self::GAP_UNKNOWN.0
+            | Self::RESET_UNKNOWN.0,
+    );
+
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
     }
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
@@ -161,6 +192,28 @@ impl StorageNumber {
     }
     pub const fn flags(self) -> SnFlags {
         SnFlags(self.0 & SnFlags::USER.0)
+    }
+
+    /// The number of a counter page: the magnitude, with the sign as presentation. Unlike in ordinary pages a gap
+    /// keeps its flags, so that a reset is not lost with a missing value.
+    pub fn pack_counter(value: f64, flags: SnFlags) -> Self {
+        let mut raw = Self::pack(value.abs(), flags).0;
+        if !value.is_finite() {
+            raw |= flags.0 & SnFlags::USER.0;
+        }
+        if flags.contains(SnFlags::NEGATIVE_PRESENTATION)
+            || (value.is_finite() && value.is_sign_negative())
+        {
+            raw |= NEGATIVE;
+        }
+        Self(raw)
+    }
+    /// Whether a number of a counter page is a gap.
+    pub const fn is_counter_gap(self) -> bool {
+        self.0 & !(SnFlags::USER.0 | NEGATIVE) == Self::EMPTY.0
+    }
+    pub const fn is_negative(self) -> bool {
+        self.0 & NEGATIVE != 0
     }
 }
 

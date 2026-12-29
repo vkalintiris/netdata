@@ -8,7 +8,7 @@ use nd_base::{SnFlags, StorageNumber};
 use nd_dbengine::format::extent::DecodedExtent;
 use nd_dbengine::format::journal_v1::{self, Transaction};
 use nd_dbengine::format::{Compression, Datafile, FileKind, JournalV2};
-use nd_dbengine::page::{Cursor, PageType};
+use nd_dbengine::page::{Cursor, Page, PageType, Sample};
 
 fn packed(value: f64) -> f64 {
     StorageNumber::pack(value, SnFlags::NOT_ANOMALOUS).unpack()
@@ -78,7 +78,7 @@ fn gorilla_extent_of_c() {
     );
     let page = loaded.page.unwrap();
     assert_eq!(page.kind(), PageType::Gorilla32);
-    let mut cursor = Cursor::new(&page, 0);
+    let mut cursor = Cursor::new(&page, 0, 1);
     for i in 0..109 {
         let point = cursor.next(&page).unwrap();
         assert_eq!(point.sum, packed(f64::from(i + 2)));
@@ -121,12 +121,12 @@ fn check_tier0(name: &str, kind: PageType) {
         if index != 4 {
             continue;
         }
-        let mut cursor = Cursor::new(&page, 0);
+        let mut cursor = Cursor::new(&page, 0, 1);
         let first_i = if loaded.valid.unwrap().start_time_s == FIRST {
             2
         } else {
             let i = cursor.next(&page).unwrap().sum as u32;
-            cursor = Cursor::new(&page, 0);
+            cursor = Cursor::new(&page, 0, 1);
             i
         };
         for i in first_i..first_i + u32::from(page.used()) {
@@ -166,7 +166,7 @@ fn tier1_points_of_c() {
         .unwrap();
     let page = extent.load_page(index, 4, NOW).unwrap().page.unwrap();
     assert_eq!((page.kind(), page.used()), (PageType::ArrayTier1, 27));
-    let mut cursor = Cursor::new(&page, 0);
+    let mut cursor = Cursor::new(&page, 0, 1);
     // the window of the first point holds the samples 2 and 3, the next ones four each
     let first = cursor.next(&page).unwrap();
     assert_eq!(
@@ -178,4 +178,113 @@ fn tier1_points_of_c() {
         (second.sum, second.min, second.max, second.count),
         (22.0, 4.0, 7.0, 4)
     );
+}
+
+/// Counter pages of a C daemon built from sjr-health (revision 5e09cda807), against what its `/api/v1/data` served:
+/// `plain` = 50i(i+1), `mirrored` = 250i with a multiplier of -1 and `resets`, back to zero every 20 seconds, are
+/// incremental; `gauge` = i is not. Every 13th second was not collected.
+fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
+    let csv = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+            .join("served.csv"),
+    )
+    .unwrap();
+    let served: std::collections::HashMap<i64, Vec<Option<f64>>> = csv
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let mut fields = line.split(',');
+            let time = fields.next().unwrap().parse().unwrap();
+            (time, fields.map(|f| f.trim().parse().ok()).collect())
+        })
+        .collect();
+
+    let data = fixture(name, FileKind::Datafile);
+    let mut transactions = Vec::new();
+    let journal = fixture(name, FileKind::Journal);
+    journal_v1::replay(
+        journal.len() as u64,
+        |at, out| {
+            out.copy_from_slice(&journal[at as usize..at as usize + out.len()]);
+            Ok(out.len())
+        },
+        |t| transactions.push(t),
+    );
+    let [t] = &transactions[..] else {
+        panic!("one extent")
+    };
+    let offset = t.extent_offset as usize;
+    let extent = DecodedExtent::decode(&data[offset..offset + t.extent_size as usize]).unwrap();
+    assert_eq!(extent.descriptors().len(), 4);
+
+    for (column, descriptor) in extent.descriptors().iter().enumerate() {
+        let gauge = column == 3;
+        // the known frequency is wrong on purpose: counter pages have their own
+        let known = if gauge { update_every_s } else { 7 };
+        let loaded = extent.load_page(column, known, NOW).unwrap();
+        let (valid, page) = (loaded.valid.unwrap(), loaded.page.unwrap());
+        assert_eq!(page.kind(), kind.for_counter(!gauge));
+        assert_eq!(valid.update_every_s, update_every_s);
+        assert_eq!(valid.entries, u64::from(page.used()));
+
+        let mut cursor = Cursor::new(&page, 0, update_every_s);
+        let mut again = Page::new(page.kind(), page.used());
+        let (mut compared, mut resets, mut last) = (0, 0, 0.0);
+        for slot in 0..u32::from(page.used()) {
+            let point = cursor.next(&page).unwrap();
+            assert!(!point.flags.contains(SnFlags::COUNTER_INVALID));
+            let time = valid.start_time_s + i64::from(slot) * i64::from(update_every_s);
+            let expected = served.get(&time).and_then(|row| row[column]);
+            if let Some(expected) = expected {
+                let average = point.sum / f64::from(point.count);
+                assert!(
+                    (average - expected).abs() <= expected.abs() * 1e-6 + 1e-6,
+                    "{name} {column} {time}: {average} {expected}"
+                );
+                compared += 1;
+            }
+            if point.flags.contains(SnFlags::RESET) {
+                resets += 1;
+            }
+            if !gauge && !point.counter.is_nan() {
+                last = point.counter;
+            }
+            let sample = Sample {
+                value: point.sum,
+                min: point.min,
+                max: point.max,
+                count: point.count,
+                anomaly_count: point.anomaly_count,
+                flags: point.flags,
+            };
+            again.append(slot, sample).unwrap();
+        }
+        assert!(compared * update_every_s > 60, "{name} {column} {compared}");
+        assert_eq!(resets > 0, column == 2, "{name} {column}");
+        if column < 2 {
+            assert!(last > 10_000.0, "{name} {column} {last}");
+        }
+
+        // collected here, the same samples give the same page. The links of gorilla buffers are pointers in C.
+        if !page.kind().is_gorilla() {
+            let anchor = page.counter_anchor();
+            assert!(anchor.is_none_or(|a| a == 0.0));
+            let bytes = |page: &Page| {
+                let mut bytes = vec![0; page.disk_len()];
+                page.write_to(&mut bytes);
+                bytes
+            };
+            assert_eq!(bytes(&again), bytes(&page));
+            assert_eq!(bytes(&page).len(), descriptor.page_length as usize);
+        }
+    }
+}
+
+#[test]
+fn counter_pages_of_c() {
+    check_counters("counter-gorilla-tier0", PageType::Gorilla32, 1);
+    check_counters("counter-raw-tier0", PageType::Array32, 1);
+    check_counters("counter-tier1", PageType::ArrayTier1, 4);
 }

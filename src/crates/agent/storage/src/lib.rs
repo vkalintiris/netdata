@@ -78,8 +78,9 @@ pub struct Sample {
     pub sum: f64,
     pub min: f64,
     pub max: f64,
-    pub count: u16,
-    pub anomaly_count: u16,
+    pub count: u32,
+    pub anomaly_count: u32,
+    /// With [`SnFlags::COUNTER_SOURCE`] the sample is the rate of a counter, and the engine keeps the counter too.
     pub flags: SnFlags,
 }
 

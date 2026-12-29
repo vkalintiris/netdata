@@ -79,6 +79,7 @@ pub struct StoredPage<'a> {
     /// Times of the first and last sample, on whole seconds.
     pub start_time_ut: u64,
     pub end_time_ut: u64,
+    pub update_every_s: u32,
     pub page: &'a Page,
 }
 
@@ -111,19 +112,24 @@ impl Extent {
             if length == 0 {
                 return Err(BuildError::EmptyPage(i));
             }
-            if length > BLOCK_SIZE + gorilla::BUFFER_BYTES * 2 {
+            let kind = stored.page.kind();
+            if length > kind.max_disk_len() {
                 return Err(BuildError::PageTooLong(i));
             }
             payload_length += length;
-            let tail = match stored.page.kind() {
-                PageType::Gorilla32 => PageDescriptor::gorilla_tail(
-                    u32::from(stored.page.used()),
+            let entries = u32::from(stored.page.used());
+            let tail = match kind {
+                _ if kind.is_counter() => {
+                    PageDescriptor::counted_tail(entries, stored.update_every_s)
+                }
+                PageType::Gorilla32 => PageDescriptor::counted_tail(
+                    entries,
                     (stored.end_time_ut.wrapping_sub(stored.start_time_ut) / 1_000_000) as u32,
                 ),
                 _ => stored.end_time_ut,
             };
             descriptors.push(PageDescriptor {
-                page_type: stored.page.kind() as u8,
+                page_type: kind as u8,
                 uuid: stored.uuid,
                 page_length: length as u32,
                 start_time_ut: stored.start_time_ut,
@@ -301,9 +307,10 @@ fn uncompressed_length(descriptors: &[PageDescriptor]) -> Option<usize> {
     let mut total = 0usize;
     for d in descriptors {
         let length = d.page_length as usize;
+        let kind = PageType::from_u8(d.page_type)?;
+        let payload = length.checked_sub(kind.header_len())?;
         if length > BLOCK_SIZE
-            && (d.page_type != PageType::Gorilla32 as u8
-                || !(length - BLOCK_SIZE).is_multiple_of(gorilla::BUFFER_BYTES))
+            && !(kind.is_gorilla() && payload.is_multiple_of(gorilla::BUFFER_BYTES))
         {
             return None;
         }

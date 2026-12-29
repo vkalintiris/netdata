@@ -3,7 +3,7 @@
 
 use nd_base::Seconds;
 
-use super::{BLOCK_SIZE, PageDescriptor};
+use super::PageDescriptor;
 use crate::page::{PageType, gorilla};
 
 const USEC_PER_SEC: u64 = 1_000_000;
@@ -35,7 +35,7 @@ pub fn latest_acceptable_time_s(now_s: Seconds) -> Seconds {
 
 /// Validates a stored descriptor. `known_update_every_s` is the metric's frequency, or 0 when unknown.
 /// `latest_end_s` bounds the end time and is usually [`latest_acceptable_time_s`]; 0 disables the check.
-/// `None` means the page must not be used.
+/// `None` means the page must not be used. Counter pages store their frequency, so they are never repaired.
 pub fn validate(
     descriptor: &PageDescriptor,
     known_update_every_s: u32,
@@ -44,19 +44,48 @@ pub fn validate(
     let kind = PageType::from_u8(descriptor.page_type)?;
     let start = (descriptor.start_time_ut / USEC_PER_SEC) as Seconds;
     let length = descriptor.page_length as usize;
+    if length > kind.max_disk_len() {
+        return None;
+    }
+    let payload = length.checked_sub(kind.header_len())?;
+    if kind.is_gorilla()
+        && (descriptor.tail_entries() == 0 || !payload.is_multiple_of(gorilla::BUFFER_BYTES))
+    {
+        return None;
+    }
 
-    let (mut end, entries, max_length) = match kind {
-        PageType::Gorilla32 => (
-            start + Seconds::from(descriptor.gorilla_delta_s()),
-            u64::from(descriptor.gorilla_entries()),
-            // gorilla pages grow by whole buffers and may need more than a block
-            BLOCK_SIZE + 2 * gorilla::BUFFER_BYTES,
-        ),
-        _ => (
+    if kind.is_counter() {
+        let (entries, update_every_s) = (descriptor.tail_entries(), descriptor.tail_seconds());
+        if entries == 0
+            || update_every_s == 0
+            || (!kind.is_gorilla() && payload != entries as usize * kind.point_size())
+        {
+            return None;
+        }
+        // start is at most u64::MAX / 10^6 and the product is below 2^64
+        let duration = u64::from(entries - 1) * u64::from(update_every_s);
+        let end = start.checked_add(Seconds::try_from(duration).ok()?)?;
+        if start == 0 || (latest_end_s != 0 && end > latest_end_s) {
+            return None;
+        }
+        return Some(ValidPage {
+            start_time_s: start,
+            end_time_s: end,
+            update_every_s,
+            entries: u64::from(entries),
+        });
+    }
+
+    let (mut end, entries) = if kind.is_gorilla() {
+        (
+            start + Seconds::from(descriptor.tail_seconds()),
+            u64::from(descriptor.tail_entries()),
+        )
+    } else {
+        (
             (descriptor.tail / USEC_PER_SEC) as Seconds,
             (length / kind.point_size()) as u64,
-            BLOCK_SIZE,
-        ),
+        )
     };
 
     // the frequency is not stored: it follows from the times and the count
@@ -67,7 +96,6 @@ pub fn validate(
     };
 
     if length == 0
-        || length > max_length
         || start > end
         || (latest_end_s != 0 && end > latest_end_s)
         || start <= 0

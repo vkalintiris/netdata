@@ -28,6 +28,7 @@ fn stored(uuid: u8, page: &Page) -> StoredPage<'_> {
         uuid: [uuid; 16],
         start_time_ut: FIRST as u64 * 1_000_000,
         end_time_ut: (FIRST as u64 + u64::from(page.used()) - 1) * 1_000_000,
+        update_every_s: 1,
         page,
     }
 }
@@ -40,12 +41,17 @@ fn write_and_recover() {
         page(PageType::Gorilla32, 1000),
         page(PageType::Array32, 1000),
         page(PageType::ArrayTier1, 100),
+        page(PageType::Gorilla32Counter, 1000),
+        page(PageType::Array32Counter, 1000),
+        page(PageType::ArrayTier1Counter, 100),
     ];
     let mut id = 1;
     for fileno in 1..=2 {
         let (mut data, mut journal) = create_pair(&dir, fileno).unwrap();
         for (i, compression) in [Compression::Zstd, Compression::Lz4, Compression::None]
             .into_iter()
+            .cycle()
+            .take(pages.len())
             .enumerate()
         {
             let uuid = (fileno * 10) as u8 + i as u8;
@@ -70,15 +76,15 @@ fn write_and_recover() {
             let loaded = decoded.load_page(0, 1, NOW).unwrap().page.unwrap();
             assert_eq!(loaded.used(), pages[i].used());
         }
-        assert_eq!(journal.position(), 4 * 4096);
+        assert_eq!(journal.position(), 7 * 4096);
     }
 
     let (state, table) = run(&dir, 0);
-    assert_eq!(state.next_transaction_id, 7);
-    assert_eq!(table.0.len(), 6);
+    assert_eq!(state.next_transaction_id, 13);
+    assert_eq!(table.0.len(), 12);
     assert!(state.datafiles[0].is_sealed());
-    assert_eq!(state.datafiles[0].samples, 2100);
-    assert_eq!(state.datafiles[1].open_pages.len(), 3);
+    assert_eq!(state.datafiles[0].samples, 4200);
+    assert_eq!(state.datafiles[1].open_pages.len(), 6);
 }
 
 #[test]
@@ -176,22 +182,37 @@ fn a_journal_v2_with_many_pages() {
 fn validation_matches_c() {
     const START: u64 = 1_700_000_000;
     const NOW: i64 = 1_800_000_000;
-    let gorilla = PageDescriptor::gorilla_tail;
+    let counted = PageDescriptor::counted_tail;
     let end = |seconds: u64| (START + seconds) * 1_000_000;
     let cases = [
-        (2, 512, gorilla(61, 60), 0, NOW, Some((60, 1, 61))),
-        (2, 512, gorilla(100, 60), 1, NOW, None),
+        (2, 512, counted(61, 60), 0, NOW, Some((60, 1, 61))),
+        (2, 512, counted(100, 60), 1, NOW, None),
         (0, 400, end(50), 1, NOW, None),
         (0, 400, end(200), 2, NOW, Some((198, 2, 100))),
         (0, 4, end(0), 5, NOW, Some((0, 5, 1))),
         (0, 400, end(99), 0, START as i64 + 50, None),
         (1, 4096, end(255), 0, 0, Some((255, 1, 256))),
-        (2, 5120, gorilla(1024, 1023), 0, 0, Some((1023, 1, 1024))),
-        (2, 5121, gorilla(1024, 1023), 0, 0, None),
+        (2, 5120, counted(1024, 1023), 0, 0, Some((1023, 1, 1024))),
+        (2, 5121, counted(1024, 1023), 0, 0, None),
         (0, 4100, end(100), 1, 0, None),
-        // a gorilla page without entries ends before it starts
-        (2, 512, gorilla(0, 10), 3, 0, Some((-3, 3, 0))),
-        (3, 512, end(1), 1, 0, None),
+        // sjr-health (5e09cda807) refuses a gorilla page without entries or with part of a buffer
+        (2, 512, counted(0, 10), 3, 0, None),
+        (2, 700, counted(61, 60), 0, NOW, None),
+        // counter pages: the frequency is stored, that of the metric does not matter, and nothing is repaired
+        (3, 8 + 4, counted(1, 60), 0, NOW, Some((0, 60, 1))),
+        (3, 8 + 3 * 4, counted(3, 60), 1, NOW, Some((120, 60, 3))),
+        (4, 8 + 3 * 24, counted(3, 60), 1, NOW, Some((120, 60, 3))),
+        (5, 8 + 512, counted(3, 60), 1, NOW, Some((120, 60, 3))),
+        (5, 8 + 5120, counted(1024, 1), 1, NOW, Some((1023, 1, 1024))),
+        (5, 8 + 5121, counted(1024, 1), 1, NOW, None),
+        (3, 8 + 3 * 4, counted(4, 60), 1, NOW, None),
+        (4, 8 + 3 * 24 - 1, counted(3, 60), 1, NOW, None),
+        (3, 8 + 3 * 4, counted(3, 0), 1, NOW, None),
+        (3, 8, counted(0, 60), 1, NOW, None),
+        (3, 7, counted(1, 60), 1, NOW, None),
+        (3, 8 + 3 * 4, counted(3, 60), 1, START as i64 + 119, None),
+        (5, 8 + 512, counted(u32::MAX, u32::MAX), 1, NOW, None),
+        (6, 512, counted(3, 60), 1, 0, None),
     ];
     for (i, (page_type, page_length, tail, known, now, expected)) in cases.into_iter().enumerate() {
         let descriptor = PageDescriptor {
@@ -232,8 +253,10 @@ fn mutations(original: &[u8], from: usize, crc_at: usize, mut check: impl FnMut(
 #[test]
 fn hostile_extents_and_journals() {
     let gorilla = page(PageType::Gorilla32, 1000);
+    let counter = page(PageType::Gorilla32Counter, 1000);
+    let rollup = page(PageType::ArrayTier1Counter, 100);
     let extent = Extent::build(
-        &[stored(1, &gorilla), stored(2, &gorilla)],
+        &[stored(1, &gorilla), stored(2, &counter), stored(3, &rollup)],
         Compression::None,
     )
     .unwrap();
@@ -242,7 +265,7 @@ fn hostile_extents_and_journals() {
         if let Ok(decoded) = DecodedExtent::decode(bytes) {
             for i in 0..decoded.descriptors().len() {
                 if let Some(page) = decoded.load_page(i, 1, NOW).and_then(|l| l.page) {
-                    let mut cursor = nd_dbengine::page::Cursor::new(&page, 3);
+                    let mut cursor = nd_dbengine::page::Cursor::new(&page, 3, 1);
                     while cursor.next(&page).is_some() {}
                 }
             }
