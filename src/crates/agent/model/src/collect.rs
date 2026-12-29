@@ -8,7 +8,10 @@
 //! - [`Chart::begin_replication`]: old points from a child, then the state that its collection had ([`Replication`]).
 //!
 //! All of them may be kept while lines of input arrive. Finish or drop one before the next one for the same chart begins:
-//! otherwise the thread waits for itself.
+//! otherwise the thread waits for itself. The same goes for everything else that locks the chart: a parser that gets a
+//! `CHART` or `DIMENSION` line between `BEGIN` and `END` must finish the open update, drop it, or keep the line until the
+//! update is finished, before it calls [`crate::Host::define_chart`] or [`Chart::define_dimension`]. A parser whose child
+//! is gone drops its update before [`crate::Host::detach`].
 //!
 //! A child may be a daemon that anybody runs, so no time and no number from it can make this code panic.
 

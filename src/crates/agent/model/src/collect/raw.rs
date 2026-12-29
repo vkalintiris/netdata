@@ -26,7 +26,8 @@ pub enum Timing {
     /// The samples were read at this time, by the clock of their collector. An update that is not newer than the last one is
     /// ignored.
     At(Microseconds),
-    /// The collector measured the time since its last update; zero when it did not.
+    /// The collector measured the time since its last update; zero when it did not. An update is ignored when the clock
+    /// stepped back since the last one, unless the time is trusted.
     After {
         elapsed: Microseconds,
         /// Do not compare it with the clock.
@@ -126,6 +127,12 @@ impl Update {
             Timing::After {
                 elapsed, trusted, ..
             } if collection.counter_done != 0 => {
+                let is_compared = !trusted || elapsed == 0;
+                if is_compared && collection.clock_stepped_back(step, self.now.wall, elapsed) {
+                    // The chart waits for the clock. What counters grow meanwhile must not go to one point.
+                    collection.restart_rates = true;
+                    return false;
+                }
                 collection.since_last_update =
                     collection.elapsed(chart, step, self.now.wall, elapsed, trusted);
             }
@@ -216,6 +223,23 @@ struct Span {
 }
 
 impl ChartCollection {
+    /// Whether the clock is further behind the chart than it can be without a step. A chart is up to half a second ahead by
+    /// its alignment, and a little more when the measured times are too long. So it is no step when a late collector sends
+    /// updates in quick succession: they only do not move the chart.
+    fn clock_stepped_back(
+        &self,
+        step: Microseconds,
+        now: Microseconds,
+        elapsed: Microseconds,
+    ) -> bool {
+        // after a step, until the clock is there again
+        if self.restart_rates && now <= self.last_collected {
+            return true;
+        }
+        let usual = if elapsed == 0 { SECOND } else { step };
+        now < self.last_collected && self.last_collected.saturating_add(elapsed) - now > usual
+    }
+
     /// `given` is zero when the collector did not measure the time.
     fn elapsed(
         &self,

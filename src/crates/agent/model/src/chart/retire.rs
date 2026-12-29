@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Obsolete, revive, clean up, remove. The rules against races are in the documentation of the crate.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Instant,
+};
 
 use arc_swap::ArcSwap;
 use nd_base::Seconds;
+use parking_lot::MutexGuard;
 
 use crate::{
-    Chart, ChartCollection, ChartFlags, Dimension, DimensionFlags, Hooks, Host, HostFlags, Labels,
-    collect::seconds,
+    Chart, ChartCollection, ChartFlags, Dimension, DimensionCollection, DimensionFlags, Hooks,
+    Host, HostFlags, Labels, collect::seconds,
 };
 
 /// What changed under the lock of a chart, to tell others after it.
@@ -123,22 +127,32 @@ impl Chart {
         told.dimensions.push(dimension.clone());
     }
 
-    /// False when it was removed already.
-    fn retire_dimension(
+    /// Removes those that `goes` chooses, in one pass, and returns how many.
+    fn retire_dimensions(
         self: &Arc<Self>,
         collection: &mut ChartCollection,
-        dimension: &Arc<Dimension>,
         hooks: &dyn Hooks,
-    ) -> bool {
-        let Some(mut state) = collection.remove_dimension(dimension) else {
-            return false;
-        };
-        dimension.set_flags(DimensionFlags::REMOVED);
-        // Before it leaves the index: a new dimension with this identity needs the metrics.
-        let has_retention = state.finish_collectors(self.mode);
-        self.dimensions.write().shift_remove(&dimension.id);
-        hooks.dimension_removed(self, dimension, has_retention);
-        true
+        goes: impl Fn(&DimensionCollection) -> bool,
+    ) -> usize {
+        let removed = collection.remove_dimensions(goes);
+        if removed.is_empty() {
+            return 0;
+        }
+        let ended: Vec<_> = removed
+            .into_iter()
+            .map(|mut state| {
+                state.dimension.set_flags(DimensionFlags::REMOVED);
+                // Before it leaves the index: a new dimension with this identity needs the metrics.
+                let has_retention = state.finish_collectors(self.mode);
+                (state.dimension, has_retention)
+            })
+            .collect();
+        let is_live = |dimension: &Dimension| !dimension.flags().contains(DimensionFlags::REMOVED);
+        self.dimensions.write().retain(|_, known| is_live(known));
+        for (dimension, has_retention) in &ended {
+            hooks.dimension_removed(self, dimension, *has_retention);
+        }
+        ended.len()
     }
 
     /// False when it was removed already.
@@ -202,7 +216,13 @@ impl Chart {
             done.dimensions_left = flags.contains(ChartFlags::OBSOLETE_DIMENSIONS);
             return done;
         }
-        let is_old = |time: Seconds| time.saturating_add(after) < now;
+        // The clock jumped forward and back: the age starts now.
+        if self.last_accessed() > now {
+            self.touch_accessed(now);
+        }
+        // Nor can samples of that time keep the chart until the clock gets there.
+        let is_old =
+            |time: Seconds| time.saturating_add(after) < now || time > now.saturating_add(after);
         if flags.contains(ChartFlags::OBSOLETE) {
             if is_old(self.last_accessed())
                 && is_old(seconds(collection.last_updated))
@@ -216,17 +236,13 @@ impl Chart {
         }
         if flags.contains(ChartFlags::OBSOLETE_DIMENSIONS) {
             self.clear_flags(ChartFlags::OBSOLETE_DIMENSIONS);
-            let (old, recent): (Vec<_>, Vec<_>) = collection
-                .dimensions
-                .iter()
-                .filter(|state| state.dimension.flags().contains(DimensionFlags::OBSOLETE))
-                .map(|state| (state.dimension.clone(), state.last_collected_time))
-                .partition(|(_, collected)| is_old(seconds(*collected)));
-            for (dimension, _) in &old {
-                done.dimensions +=
-                    usize::from(self.retire_dimension(&mut collection, dimension, hooks));
-            }
-            if !recent.is_empty() {
+            let is_obsolete = |state: &DimensionCollection| {
+                state.dimension.flags().contains(DimensionFlags::OBSOLETE)
+            };
+            done.dimensions = self.retire_dimensions(&mut collection, hooks, |state| {
+                is_obsolete(state) && is_old(seconds(state.last_collected_time))
+            });
+            if collection.dimensions.iter().any(is_obsolete) {
                 self.set_flags(ChartFlags::OBSOLETE_DIMENSIONS);
                 done.dimensions_left = true;
             }
@@ -240,6 +256,24 @@ impl Chart {
     /// Not there for viewers any more, until it is defined or collected again. The cleanup removes it after a while.
     pub fn set_obsolete(self: &Arc<Self>, now: Seconds) {
         self.change_life(|chart, _, told| chart.make_obsolete(now, told));
+    }
+    /// The same, but gives up when somebody has the chart locked until then.
+    pub(crate) fn try_set_obsolete(self: &Arc<Self>, now: Seconds, until: Instant) -> bool {
+        if self.flags().contains(ChartFlags::OBSOLETE) {
+            return true;
+        }
+        let Some(collection) = self.collection.try_lock_until(until) else {
+            return false;
+        };
+        self.change_locked(collection, |chart, _, told| chart.make_obsolete(now, told));
+        true
+    }
+    /// The child that sent old points is gone, or sends new ones now. In C `rrdhost_receiver_replication_release()`.
+    pub(crate) fn end_receiver_replication(&self, also_clear: ChartFlags) {
+        self.update_flags(
+            ChartFlags::RECEIVER_REPLICATION_FINISHED,
+            ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS | also_clear,
+        );
     }
     /// False when it was removed: define it again.
     pub fn revive(self: &Arc<Self>, now: Seconds) -> bool {
@@ -268,14 +302,20 @@ impl Chart {
         self: &Arc<Self>,
         change: impl FnOnce(&Self, &mut ChartCollection, &mut Told),
     ) -> bool {
-        let mut told = Told::default();
-        {
-            let mut collection = self.lock_collection();
-            if self.flags().contains(ChartFlags::REMOVED) {
-                return false;
-            }
-            change(self, &mut collection, &mut told);
+        self.change_locked(self.lock_collection(), change)
+    }
+    /// Unlocks the chart before it tells others.
+    fn change_locked(
+        self: &Arc<Self>,
+        mut collection: MutexGuard<'_, ChartCollection>,
+        change: impl FnOnce(&Self, &mut ChartCollection, &mut Told),
+    ) -> bool {
+        if self.flags().contains(ChartFlags::REMOVED) {
+            return false;
         }
+        let mut told = Told::default();
+        change(self, &mut collection, &mut told);
+        drop(collection);
         if let Some(hosts) = self.host.upgrade().and_then(|host| host.hosts.upgrade()) {
             told.tell(self, &*hosts.hooks);
         }
@@ -293,7 +333,8 @@ impl Chart {
     pub fn remove_dimension(self: &Arc<Self>, dimension: &Arc<Dimension>) -> bool {
         self.with_owners(|_, hooks| {
             let mut collection = self.lock_collection();
-            self.retire_dimension(&mut collection, dimension, hooks)
+            let is_it = |state: &DimensionCollection| Arc::ptr_eq(&state.dimension, dimension);
+            self.retire_dimensions(&mut collection, hooks, is_it) != 0
         })
     }
     /// Without its host a chart is in no index, so there is nothing to remove.

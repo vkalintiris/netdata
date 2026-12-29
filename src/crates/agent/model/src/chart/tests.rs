@@ -562,3 +562,71 @@ fn retention_ends_with_the_last_update() {
         })
     );
 }
+
+#[test]
+fn many_dimensions_go_in_one_pass() {
+    const MANY: usize = 20_000;
+    let journal = Arc::new(Journal::default());
+    let (hosts, host, _) = daemon(journal.clone());
+    let known = host.define_chart(&chart("a", "b", ""), 1000).unwrap();
+    let ids: Vec<_> = (0..MANY).map(|n| n.to_string()).collect();
+    let made: Vec<_> = ids
+        .iter()
+        .map(|id| known.define_dimension(&dimension(id), 1000).unwrap())
+        .collect();
+    let (stay, go): (Vec<_>, Vec<_>) = made.iter().enumerate().partition(|(at, _)| at % 100 == 0);
+    for (_, dimension) in &go {
+        known.set_dimension_obsolete(dimension);
+    }
+    journal.take();
+    let start = std::time::Instant::now();
+    assert_eq!(hosts.clean_up(1101).dimensions, go.len());
+    // one by one it takes several seconds
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    assert_eq!(journal.take().len(), go.len());
+    let live: Vec<_> = stay.iter().map(|(_, d)| Arc::clone(d)).collect();
+    let left = known.dimensions();
+    assert!(left.len() == live.len() && left.iter().zip(&live).all(|(a, b)| Arc::ptr_eq(a, b)));
+    let mut collection = known.lock_collection();
+    for dimension in &live {
+        assert!(collection.dimension_mut(dimension).is_some());
+    }
+    assert!(collection.dimension_mut(go[0].1).is_none());
+    assert!(go[0].1.flags().contains(DimensionFlags::REMOVED));
+}
+
+#[test]
+fn variables_of_a_chart_go_to_the_parent() {
+    let (_hosts, host, _) = daemon(Arc::new(()));
+    let known = host.define_chart(&chart("a", "b", ""), 1).unwrap();
+    let must_send = || {
+        known
+            .clear_flags(ChartFlags::UPSTREAM_SEND_VARIABLES)
+            .contains(ChartFlags::UPSTREAM_SEND_VARIABLES)
+    };
+    assert!(!must_send());
+    known.set_variable("max", 5.0);
+    assert_eq!(known.variables.get("max"), Some(5.0));
+    assert!(must_send());
+    known.set_variable("max", 5.0);
+    assert!(!must_send(), "nothing changed");
+}
+
+#[test]
+fn a_clock_that_jumped_forward_keeps_no_chart() {
+    let (hosts, host, _) = daemon(Arc::new(()));
+    let far = 1_000_000;
+    let known = host.define_chart(&chart("a", "b", ""), 1000).unwrap();
+    known.define_dimension(&dimension("d"), 1000).unwrap();
+    assert!(collect(&known, far));
+    assert!(host.find_chart("a.b", far).is_some());
+    assert!(host.find_chart("a.b", 1010).is_some());
+    assert_eq!(known.last_accessed(), 1010);
+    known.touch_accessed(far);
+    known.set_flags(ChartFlags::OBSOLETE);
+    host.set_flags(HostFlags::PENDING_OBSOLETE_CHARTS);
+    assert_eq!(hosts.clean_up(1020).charts, 0, "its age starts now");
+    assert_eq!(hosts.clean_up(1120).charts, 0);
+    assert_eq!(hosts.clean_up(1121).charts, 1);
+}

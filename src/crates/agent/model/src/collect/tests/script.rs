@@ -11,6 +11,8 @@
 //! - totals of counters add exact differences;
 //! - a tier that is backfilled does not get the point being stored twice.
 //!
+//! Three cases end early, before an update that C takes though the clock stepped back: see [`Timing::After`].
+//!
 //! In the file, the lines after an input line are its results: `=` a stored sample, `F` a flush, `U` a new interval, `S` the
 //! state of the chart and `D` that of a dimension. Doubles are bits in hexadecimal. `ND_COLLECT_CASES` names another file.
 //! `ND_COLLECT_TIER0` compares only tier 0, for results of older revisions.

@@ -174,7 +174,12 @@ fn hooks_of_points_run_in_order_and_only_some_under_the_lock() {
 #[test]
 fn replicated_points_do_not_go_to_a_parent() {
     let (world, dimension, recorder) = recorded();
-    world.chart.set_flags(ChartFlags::OBSOLETE);
+    world
+        .chart
+        .set_flags(ChartFlags::OBSOLETE | ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
+    world
+        .chart
+        .clear_flags(ChartFlags::RECEIVER_REPLICATION_FINISHED);
     let mut replication = world.chart.begin_replication(at(START)).unwrap();
     for end in START - 5..START {
         replication.point(end - 1, end, Some(START)).unwrap();
@@ -187,6 +192,9 @@ fn replicated_points_do_not_go_to_a_parent() {
     assert_eq!(world.stored(0, 0).len(), 5);
     assert!(world.chart.flags().contains(ChartFlags::OBSOLETE));
     assert_eq!(world.chart.last_arrival(), 99);
+    let flags = world.chart.flags();
+    assert!(!world.chart.is_replicating() && !flags.contains(ChartFlags::SYNC_CLOCK));
+    assert!(flags.contains(ChartFlags::RECEIVER_REPLICATION_FINISHED));
 }
 
 #[test]
@@ -232,6 +240,65 @@ fn counters_start_again_when_the_clock_stepped_back() {
     let stored = world.stored(0, 0);
     assert!(is_gap(&stored[0]));
     assert_eq!(stored[1], (START + 4, 7.0));
+}
+
+#[test]
+fn a_measured_time_does_not_hide_that_the_clock_stepped_back() {
+    // seconds that the clock steps back, and a collector that did not measure
+    for (step, elapsed) in [(100, SECOND), (2, SECOND), (100, 0)] {
+        let (world, dimension) = world(Algorithm::Incremental);
+        let send = |second: Seconds, value: i64, trusted| {
+            let mut update = world.chart.begin_update(at(second)).unwrap();
+            update.set(&dimension, value).unwrap();
+            update.finish(Timing::After {
+                elapsed,
+                trusted,
+                at: None,
+            })
+        };
+        // it collects 7 each second
+        for n in 0..5 {
+            assert!(send(START + n, n * 7, false));
+        }
+        for n in 5..5 + step {
+            assert!(!send(START + n - step, n * 7, false), "{step} {n}");
+        }
+        for n in 5 + step..15 + step {
+            send(START + n - step, n * 7, false);
+        }
+        let stored = world.stored(0, 0);
+        let values: Vec<_> = stored.iter().filter(|p| !is_gap(p)).collect();
+        assert!(
+            values.len() > 8 && values.iter().all(|p| p.1 == 7.0),
+            "{stored:?}"
+        );
+        assert!(stored.iter().any(is_gap));
+    }
+
+    let (world, dimension) = world(Algorithm::Incremental);
+    let send = |wall, value: i64, elapsed, trusted| {
+        let now = Now {
+            wall,
+            since_boot: 1,
+        };
+        let mut update = world.chart.begin_update(now).unwrap();
+        update.set(&dimension, value).unwrap();
+        let at = None;
+        update.finish(Timing::After {
+            elapsed,
+            trusted,
+            at,
+        })
+    };
+    // the chart is ahead by its alignment when a late collector catches up: nothing is lost
+    let start = microseconds(START);
+    assert!(send(start + 100_000, 0, 0, false));
+    assert!(send(start + 1_900_000, 18, 1_800_000, false));
+    assert!(send(start + 2_000_000, 20, 100_000, false));
+    assert!(send(start + 3_000_000, 30, SECOND, false));
+    // and a time that is trusted needs no clock
+    assert!(send(start - 50 * SECOND, 40, SECOND, true));
+    assert!(!world.stored(0, 0).iter().skip(1).any(is_gap));
 }
 
 #[test]

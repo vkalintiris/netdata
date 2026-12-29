@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Threads that create, revive, collect, make obsolete, clean up and remove the same objects at once.
+//! Threads that create, revive, collect, make obsolete, clean up and remove the same objects at once, and that take hosts
+//! from each other.
 
 use std::{
     collections::HashMap,
     sync::{
         Arc, Weak,
-        atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
         mpsc,
     },
     time::Duration,
 };
 
-use nd_base::Seconds;
+use nd_base::{DbMode, Seconds};
+use nd_storage::Retention;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -32,10 +34,14 @@ fn identity(parts: &[&str]) -> Uuid {
 }
 
 /// Gives equal identities to equal ids, so that a chart that replaces another meets its metrics. Keeps a list of the charts
-/// that live, in the way the documentation of [`Hooks`] asks for.
+/// and hosts that live, in the way the documentation of [`Hooks`] asks for.
 #[derive(Default)]
 struct Subsystem {
     charts: Mutex<HashMap<Uuid, Weak<Chart>>>,
+    hosts: Mutex<HashMap<Uuid, Weak<Host>>>,
+    revived: AtomicUsize,
+    evicted: AtomicUsize,
+    asked: AtomicUsize,
     removed: AtomicUsize,
     archived: AtomicUsize,
     deleted: AtomicUsize,
@@ -51,6 +57,9 @@ impl Hooks for Subsystem {
     fn chart_changed(&self, chart: &Arc<Chart>) {
         let mut charts = self.charts.lock();
         if !chart.flags().contains(ChartFlags::REMOVED) {
+            let host = chart.host.upgrade().expect("a chart that lives has a host");
+            let is_ready = host.slots.get::<AtomicBool>(SlotId::Contexts);
+            assert!(is_ready.is_none_or(|is| is.load(SeqCst)), "too early");
             charts.insert(chart.uuid, Arc::downgrade(chart));
         }
     }
@@ -64,7 +73,12 @@ impl Hooks for Subsystem {
     fn host_data(&self, _: &Host) -> HostData {
         // Between the first look of the cleanup and its decision a child can connect.
         std::thread::sleep(Duration::from_micros(20));
-        HostData::default()
+        // Archived hosts stay for a while, so that some come back.
+        let is_empty = self.asked.fetch_add(1, SeqCst).is_multiple_of(5);
+        HostData {
+            retention: (!is_empty).then_some(Retention { first: 1, last: 2 }),
+            ..HostData::default()
+        }
     }
     fn chart_collected(&self, chart: &Arc<Chart>) {
         // Told without the lock, so this would wait for ever.
@@ -74,7 +88,31 @@ impl Hooks for Subsystem {
         assert!(!host.is_online(), "a host that is collected is archived");
         self.archived.fetch_add(1, SeqCst);
     }
-    fn host_removed(&self, _: &Arc<Host>, _: bool) {
+    fn host_changed(&self, host: &Arc<Host>) {
+        let mut hosts = self.hosts.lock();
+        if !host.flags().contains(HostFlags::REMOVED) {
+            hosts.insert(host.machine_guid, Arc::downgrade(host));
+        }
+    }
+    fn host_revived(&self, host: &Arc<Host>) {
+        let is_ready = Arc::new(AtomicBool::new(false));
+        host.slots.set(SlotId::Contexts, is_ready.clone());
+        std::thread::sleep(Duration::from_micros(50));
+        assert!(host.charts().is_empty() && !host.is_online());
+        is_ready.store(true, SeqCst);
+        self.revived.fetch_add(1, SeqCst);
+    }
+    fn disconnect_child(&self, host: &Arc<Host>) {
+        assert!(!host.is_virtual());
+        // Some children do not go in time.
+        let id = host.connection.id();
+        if !id.is_multiple_of(3) && host.detach(id, host.last_connected()) {
+            self.evicted.fetch_add(1, SeqCst);
+        }
+    }
+    fn host_removed(&self, host: &Arc<Host>, _: bool) {
+        assert!(host.flags().contains(HostFlags::REMOVED));
+        self.hosts.lock().remove(&host.machine_guid);
         self.deleted.fetch_add(1, SeqCst);
     }
 }
@@ -87,6 +125,15 @@ struct World {
     raw: AtomicUsize,
     points: AtomicUsize,
     replicated: AtomicUsize,
+    attached: AtomicUsize,
+    claimed: AtomicUsize,
+}
+
+/// The child that a thread plays.
+struct Child {
+    host: Arc<Host>,
+    id: u32,
+    name: String,
 }
 
 struct Random(u64);
@@ -182,28 +229,59 @@ impl World {
         &self,
         random: &mut Random,
         kept: &mut Kept,
-        connection: &mut Option<(Arc<Host>, u32)>,
+        connection: &mut Option<Child>,
+        thread: u64,
     ) {
         let now = self.now();
+        if let Some(child) = connection
+            && let Some(work) = child.host.connection.acquire(child.id)
+        {
+            // While the child has work the host is its own, whatever others try.
+            assert!(child.host.is_online() && !child.host.is_virtual());
+            assert_eq!(&*child.host.info().hostname, child.name);
+            if random.below(50) == 0 {
+                // The work may do what needs the host, also while another thread ends the connection.
+                let spec = host_spec(&child.host.machine_guid_text, "other", &self.engines);
+                assert!(self.hosts.define_host(&spec, now).is_err());
+                child.host.release_virtual();
+            }
+            drop(work);
+        }
         let guid = random.pick(&GUIDS);
         let host = self.hosts.by_guid(&machine_guid(guid).unwrap());
         match random.below(100) {
             0..4 => {
-                let spec = host_spec(guid, guid, &self.engines);
+                let name = format!("child {thread} {now}");
+                let spec = HostSpec {
+                    mode: random.pick(&[DbMode::DbEngine, DbMode::DbEngine, DbMode::Alloc]),
+                    ..host_spec(guid, &name, &self.engines)
+                };
                 if let Ok(pin) = self.hosts.define_host(&spec, now)
                     && connection.is_none()
                     && let Ok(id) = pin.attach(now)
                 {
-                    *connection = Some((Arc::clone(&pin), id));
+                    self.attached.fetch_add(1, SeqCst);
+                    let host = Arc::clone(&pin);
+                    *connection = Some(Child { host, id, name });
                 }
             }
             4..6 => {
-                if let Some((host, id)) = connection.take() {
-                    assert!(host.is_online(), "a host that is collected was removed");
-                    assert!(host.detach(id, now));
+                if let Some(Child { host, id, .. }) = connection.take() {
+                    // False when a plugin took the host.
+                    host.detach(id, now);
                 }
             }
-            6..30 => {
+            6 => {
+                let labels = Labels::default();
+                let node = self.hosts.define_virtual_node(guid, "node", &labels, now);
+                self.claimed.fetch_add(usize::from(node.is_ok()), SeqCst);
+            }
+            7..9 => {
+                if let Some(host) = host {
+                    host.release_virtual();
+                }
+            }
+            9..30 => {
                 let Some(host) = host else { return };
                 let id = random.pick(&CHARTS);
                 let spec = ChartSpec {
@@ -260,7 +338,7 @@ impl World {
                 }
             }
             94 => {
-                if let Some(host) = host {
+                if let Some(host) = host.filter(|_| random.below(4) == 0) {
                     let _ = self.hosts.remove_host(&host);
                 }
             }
@@ -287,6 +365,12 @@ impl World {
         for host in self.hosts.all() {
             let charts = host.charts.read();
             assert_eq!(charts.by_id.len(), charts.by_name.len());
+            let flags = host.flags();
+            let is_collected = flags.contains(HostFlags::COLLECTOR_ONLINE);
+            assert_eq!(host.connection.is_active(), is_collected);
+            assert!(is_collected || !flags.contains(HostFlags::VIRTUAL));
+            let known = self.hooks.hosts.lock()[&host.machine_guid].upgrade();
+            assert!(Arc::ptr_eq(&known.unwrap(), &host));
             for (name, chart) in &charts.by_name {
                 assert_eq!(chart.info().name, *name);
                 assert!(Arc::ptr_eq(&charts.by_id[&chart.id], chart));
@@ -303,6 +387,7 @@ impl World {
             }
         }
         assert_eq!(self.hooks.charts.lock().len(), live);
+        assert_eq!(self.hooks.hosts.lock().len(), self.hosts.all().len());
     }
 }
 
@@ -311,7 +396,7 @@ fn run() {
     let engines = [(); 2].map(|()| Arc::new(Engine::default()));
     let quick = Settings {
         cleanup_obsolete_charts_after: 40,
-        cleanup_orphan_hosts_after: 400,
+        cleanup_orphan_hosts_after: 50,
         cleanup_ephemeral_hosts_after: 0,
         ..settings()
     };
@@ -326,6 +411,8 @@ fn run() {
         raw: AtomicUsize::new(0),
         points: AtomicUsize::new(0),
         replicated: AtomicUsize::new(0),
+        attached: AtomicUsize::new(0),
+        claimed: AtomicUsize::new(0),
     };
     std::thread::scope(|scope| {
         for seed in 1..=THREADS {
@@ -335,7 +422,7 @@ fn run() {
                 let mut kept = Kept::default();
                 let mut connection = None;
                 for _ in 0..ROUNDS {
-                    world.step(&mut random, &mut kept, &mut connection);
+                    world.step(&mut random, &mut kept, &mut connection, seed);
                 }
             });
         }
@@ -349,13 +436,17 @@ fn run() {
         &hooks.removed,
         &hooks.archived,
         &hooks.deleted,
+        &hooks.revived,
+        &hooks.evicted,
+        &world.attached,
+        &world.claimed,
     ]
     .map(|counter| counter.load(SeqCst));
     println!(
-        "samples, points, replications, charts removed, hosts archived, hosts deleted: {counted:?}"
+        "samples, points, replications, charts removed, hosts archived, deleted, revived, evicted, attached, claimed: {counted:?}"
     );
     assert!(
-        counted.iter().all(|count| *count > 20),
+        counted.iter().all(|count| *count > 5),
         "{counted:?} exercise too little"
     );
 

@@ -136,7 +136,8 @@ impl Replication {
         self.collection.count_update();
     }
 
-    /// The child has no older points: it sends new ones from now on. `sample_age` is how old its last point is by its clock.
+    /// The child has no older points: it sends new ones from now on. The replication of the chart is finished, by its flags
+    /// too. `sample_age` is how old the last point of the child is by its clock.
     pub fn finish_and_go_live(mut self, update_every: Seconds, sample_age: Seconds) {
         self.change_update_every(update_every);
         self.collection.count_update();
@@ -151,7 +152,7 @@ impl Replication {
         if known == 0 || known < arrival {
             chart.last_arrival.store(arrival, Ordering::Relaxed);
         }
-        chart.clear_flags(ChartFlags::SYNC_CLOCK);
+        chart.end_receiver_replication(ChartFlags::SYNC_CLOCK);
     }
 
     fn change_update_every(&mut self, update_every: Seconds) {

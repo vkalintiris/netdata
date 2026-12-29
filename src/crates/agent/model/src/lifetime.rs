@@ -9,7 +9,7 @@ use std::sync::{
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::Host;
+use crate::{Host, HostInfo};
 
 /// How many hold the host; negative while it is being removed, and for ever once it was.
 #[derive(Debug, Default)]
@@ -19,7 +19,17 @@ const REMOVING: i32 = i32::MIN;
 
 /// While it lives, nobody removes the host. A receiver, a virtual node or a loader holds one from the lookup until the host
 /// is live, and requests hold one while they work on the host. It is no lock and may be held across an `await`.
-pub struct HostPin(Arc<Host>);
+pub struct HostPin {
+    host: Arc<Host>,
+    pub(crate) definition: Option<Box<Definition>>,
+}
+
+/// How whoever got the pin from [`crate::Hosts::define_host`] described the host. Another one may describe it before the
+/// first is attached, and then the description of the owner must win.
+pub(crate) struct Definition {
+    pub number: u64,
+    pub info: HostInfo,
+}
 
 /// The right to remove a host. Dropping it gives the host back; [`HostRemoval::finish`] makes the removal final.
 pub struct HostRemoval(Arc<Host>);
@@ -35,7 +45,12 @@ impl Host {
                 Ordering::Acquire,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return Some(HostPin(self.clone())),
+                Ok(_) => {
+                    return Some(HostPin {
+                        host: self.clone(),
+                        definition: None,
+                    });
+                }
                 Err(now) => pins = now,
             }
         }
@@ -55,12 +70,12 @@ impl Host {
 impl std::ops::Deref for HostPin {
     type Target = Arc<Host>;
     fn deref(&self) -> &Arc<Host> {
-        &self.0
+        &self.host
     }
 }
 impl Drop for HostPin {
     fn drop(&mut self) {
-        self.0.pins.0.fetch_sub(1, Ordering::Release);
+        self.host.pins.0.fetch_sub(1, Ordering::Release);
     }
 }
 impl std::ops::Deref for HostRemoval {
@@ -118,17 +133,32 @@ impl Connection {
         state.active = true;
         Some(state.id)
     }
+    pub(crate) fn is_active(&self) -> bool {
+        self.state.lock().active
+    }
     /// Refuses new holders and waits for those there are. False when the connection of `id` is over already.
     pub fn deactivate(&self, id: u32) -> bool {
+        let ended = self.end(id);
+        if ended {
+            self.wait_for_holders();
+        }
+        ended
+    }
+    /// The first half of [`Self::deactivate`], for callers with a lock.
+    pub(crate) fn end(&self, id: u32) -> bool {
         let mut state = self.state.lock();
         if !state.active || state.id != id {
             return false;
         }
         state.id = state.id.wrapping_add(1);
         state.active = false;
+        true
+    }
+    /// Only after [`Self::end`], and without a lock that a holder may want.
+    pub(crate) fn wait_for_holders(&self) {
+        let mut state = self.state.lock();
         self.released
             .wait_while(&mut state, |state| state.holders > 0);
-        true
     }
     /// None when the connection of `id` is over. Do not call [`Self::deactivate`] while holding the guard.
     pub fn acquire(&self, id: u32) -> Option<ConnectionGuard<'_>> {

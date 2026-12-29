@@ -7,7 +7,7 @@ pub use clean::CleanupReport;
 pub use define::{HostError, HostSpec, machine_guid};
 pub use report::{Counts, TierLimits, TierReport};
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use indexmap::IndexMap;
 use nd_base::Seconds;
@@ -50,6 +50,8 @@ pub struct Hosts {
     pub(crate) shared: Arc<Shared>,
     pub(crate) localhost: OnceLock<Arc<Host>>,
     pub(crate) index: RwLock<IndexMap<Uuid, Arc<Host>, FxBuildHasher>>,
+    /// The daemon stops: no host starts to be collected.
+    pub(crate) has_ended: AtomicBool,
 }
 
 impl Hosts {
@@ -65,6 +67,7 @@ impl Hosts {
             hooks,
             localhost: OnceLock::new(),
             index: RwLock::default(),
+            has_ended: AtomicBool::new(false),
         })
     }
     /// How many points collection stored in each tier since the start, in all hosts. Not counted are the last points of

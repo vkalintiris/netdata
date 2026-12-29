@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What happens to the collection of a chart besides samples.
 
+use std::sync::atomic::Ordering;
+
 use nd_base::Seconds;
 
 use super::store::Storing;
-use crate::{Chart, ChartFlags};
+use crate::{Chart, ChartFlags, Host, Hosts};
 
 impl Chart {
     /// The seconds between points from now on. Nothing changes when they are not between 1 and 2^31 - 1, or the chart was
@@ -48,5 +50,31 @@ impl Chart {
             state.finish_collectors(self.mode);
         }
         collection.groups.clear();
+    }
+}
+
+impl Host {
+    /// [`Chart::end_collection`] for all charts, and no chart can be added any more. It waits for those that are locked.
+    /// Only a host that was archived since can be collected again.
+    pub fn end_collection(&self) {
+        let charts: Vec<_> = {
+            let mut charts = self.charts.write();
+            charts.closed = true;
+            charts.by_id.values().cloned().collect()
+        };
+        for chart in charts {
+            chart.end_collection();
+        }
+    }
+}
+
+impl Hosts {
+    /// [`Host::end_collection`] for all hosts, and [`Self::define_host`] refuses from now on: the daemon stops.
+    pub fn end_collection(&self) {
+        // First, and hosts look at it under the locks that are taken next: none is added or opened unseen.
+        self.has_ended.store(true, Ordering::Release);
+        for host in self.all() {
+            host.end_collection();
+        }
     }
 }

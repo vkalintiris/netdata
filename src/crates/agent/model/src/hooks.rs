@@ -14,8 +14,8 @@ use crate::{Chart, ChartCollection, Dimension, DimensionCollection, Host, HostDa
 /// same identity can exist. All others run without any lock of the model; collection calls them after it unlocked the
 /// chart.
 ///
-/// Because of that a change can be told after the removal of the object. Whoever adds an object to a list of its own does
-/// it under its own lock, and there looks for the flag `REMOVED` first: it is set before the removal is told.
+/// Because of that a change can be told after the removal of the object, also of a host. Whoever adds an object to a list of
+/// its own does it under its own lock, and there looks for the flag `REMOVED` first: it is set before the removal is told.
 #[expect(unused_variables, reason = "the names document the arguments")]
 pub trait Hooks: Send + Sync {
     /// The identity a chart had before in the same context, so that its history goes on.
@@ -32,13 +32,16 @@ pub trait Hooks: Send + Sync {
     /// Its collection ended for good, and its charts are about to go. Subsystems finish their work on it, in the order that
     /// the daemon decides; this may wait. The host stays known, without charts.
     fn host_archiving(&self, host: &Arc<Host>) {}
-    /// An archived host is collected again.
+    /// An archived host is about to be collected again, and has its new description. It counts as archived until this ends,
+    /// so nobody defines a chart before the subsystems are ready. This may wait.
     fn host_revived(&self, host: &Arc<Host>) {}
     fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {}
     /// It was archived before and leaves the index next. `replaced` when a host with this identity takes its place, so
     /// nothing may be forgotten: it only needs other storage.
     fn host_removed(&self, host: &Arc<Host>, replaced: bool) {}
-    /// A virtual node takes the place of a child with the same identity: end the connection of the child. May wait.
+    /// A virtual node takes the place of a child with the same identity: end the connection of the child. Return when
+    /// [`Host::detach`] is done, or when it takes too long: then the plugin is told to try again. No child can attach
+    /// meanwhile.
     fn disconnect_child(&self, host: &Arc<Host>) {}
     /// What the subsystems know of a host. It is asked for reports, and before a host is archived or deleted.
     fn host_data(&self, host: &Host) -> HostData {

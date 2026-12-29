@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod labels;
-mod life;
+pub(crate) mod life;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -23,7 +23,8 @@ use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
 use crate::{
-    Chart, Connection, Hosts, Labels, Slots, Text, Variables, flags::atomic_flags, lifetime::Pins,
+    Chart, Connection, Hosts, Labels, Slots, Text, Variables, flags::atomic_flags,
+    host::life::Presence, lifetime::Pins,
 };
 
 bitflags::bitflags! {
@@ -46,6 +47,9 @@ bitflags::bitflags! {
         const METADATA_CLAIM_ID = 1 << 27;
         const GLOBAL_FUNCTIONS_UPDATED = 1 << 28;
         const CONTEXTS_NEED_RETENTION = 1 << 29;
+        /// It leaves the index, and nobody can pin it any more. Set before subsystems hear of the removal, never cleared.
+        /// C has no number for it.
+        const REMOVED = 1 << 31;
     }
 }
 
@@ -72,7 +76,7 @@ type ChartIndex = IndexMap<Text, Arc<Chart>, FxBuildHasher>;
 pub(crate) struct Charts {
     pub by_id: ChartIndex,
     pub by_name: ChartIndex,
-    /// The host is archived: nobody can add a chart.
+    /// The host is archived, or its collection ended: nobody can add a chart.
     pub closed: bool,
 }
 
@@ -111,8 +115,7 @@ pub struct Host {
     pub(crate) info: ArcSwap<HostInfo>,
     pub(crate) labels: ArcSwap<Labels>,
     pub(crate) pins: Pins,
-    /// Who changes whether the host is connected, virtual or archived.
-    pub(crate) presence: Mutex<()>,
+    pub(crate) presence: Mutex<Presence>,
     pub(crate) charts: RwLock<Charts>,
     pub(crate) flags: AtomicU32,
 }
@@ -202,8 +205,11 @@ impl Host {
         changed
     }
     fn described(self: &Arc<Self>, what: HostFlags) {
-        self.set_flags(what | HostFlags::METADATA_UPDATE);
-        if let Some(hosts) = self.hosts.upgrade() {
+        let before = self.set_flags(what | HostFlags::METADATA_UPDATE);
+        // It can still be removed before the hook runs: see [`crate::Hooks`].
+        if !before.contains(HostFlags::REMOVED)
+            && let Some(hosts) = self.hosts.upgrade()
+        {
             hosts.hooks.host_changed(self);
         }
     }

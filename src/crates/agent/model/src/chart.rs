@@ -141,8 +141,15 @@ impl Chart {
         self.last_accessed.load(Ordering::Relaxed)
     }
 
+    /// It follows the clock back too: otherwise a jump forward would keep the chart until that time comes.
     pub fn touch_accessed(&self, now: Seconds) {
-        self.last_accessed.fetch_max(now, Ordering::Relaxed);
+        self.last_accessed.store(now, Ordering::Relaxed);
+    }
+    /// Collectors publish a number for alerts. Parents get it with the next samples.
+    pub fn set_variable(&self, name: &str, value: f64) {
+        if self.variables.set(name, value) {
+            self.set_flags(ChartFlags::UPSTREAM_SEND_VARIABLES);
+        }
     }
     /// When the last sample arrived, in seconds since boot; zero when none did since the start. Unlike the times of
     /// samples it does not depend on the clock of a child.
@@ -232,16 +239,22 @@ impl ChartCollection {
         state.dimension.position.store(position, Ordering::Relaxed);
         self.dimensions.push(state);
     }
-    pub(crate) fn remove_dimension(
+    /// In one pass: those that stay move to their new places once.
+    pub(crate) fn remove_dimensions(
         &mut self,
-        dimension: &Dimension,
-    ) -> Option<DimensionCollection> {
-        self.dimension_mut(dimension)?;
-        let at = dimension.position.swap(u32::MAX, Ordering::Relaxed) as usize;
-        let mut later = self.dimensions.split_off(at).into_iter();
-        let removed = later.next();
-        for state in later {
-            self.push_dimension(state);
+        goes: impl Fn(&DimensionCollection) -> bool,
+    ) -> Vec<DimensionCollection> {
+        let Some(first) = self.dimensions.iter().position(&goes) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        for state in self.dimensions.split_off(first) {
+            if goes(&state) {
+                state.dimension.position.store(u32::MAX, Ordering::Relaxed);
+                removed.push(state);
+            } else {
+                self.push_dimension(state);
+            }
         }
         removed
     }

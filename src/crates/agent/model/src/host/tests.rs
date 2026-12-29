@@ -173,13 +173,7 @@ fn a_child_that_left_is_archived_and_comes_back() {
     pin.detach(id, 1000);
     hooks.take();
 
-    hosts.clean_up(1101);
-    assert!(
-        !chart.flags().contains(ChartFlags::OBSOLETE),
-        "somebody holds the host"
-    );
     let host = Arc::clone(&pin);
-    drop(pin);
     hosts.clean_up(1100);
     assert!(!chart.flags().contains(ChartFlags::OBSOLETE));
     hosts.clean_up(1101);
@@ -187,6 +181,8 @@ fn a_child_that_left_is_archived_and_comes_back() {
     hooks.data.lock().receiving.now = 1;
     assert_eq!(hosts.clean_up(1201).hosts_archived, 0, "it replicates");
     hooks.data.lock().receiving.now = 0;
+    assert_eq!(hosts.clean_up(1201).hosts_archived, 0, "somebody holds it");
+    drop(pin);
     assert_eq!(hosts.clean_up(1201).hosts_archived, 1);
     assert_eq!(hooks.take(), ["archiving", "chart removed"]);
     assert!(host.flags().contains(HostFlags::ARCHIVED));
@@ -526,4 +522,331 @@ fn the_report_estimates_retention() {
     assert_eq!(TierReport::text(61 * day + 1), "2mo2d");
     assert_eq!(TierReport::text(2 * day - 1), "2d");
     assert_eq!(TierReport::text(61), "2m");
+}
+
+/// What the hook of a test does.
+type Act<T> = Mutex<Option<Box<dyn Fn(&Arc<Host>) -> T + Send>>>;
+
+/// Runs what a test gives it, while the model works.
+#[derive(Default)]
+struct Acting {
+    revived: Act<()>,
+    disconnect: Act<()>,
+    lines: Mutex<Vec<&'static str>>,
+}
+impl Hooks for Acting {
+    fn host_changed(&self, _: &Arc<Host>) {
+        self.lines.lock().push("changed");
+    }
+    fn host_removed(&self, host: &Arc<Host>, _: bool) {
+        assert!(host.flags().contains(HostFlags::REMOVED));
+        self.lines.lock().push("removed");
+    }
+    fn host_revived(&self, host: &Arc<Host>) {
+        if let Some(act) = &*self.revived.lock() {
+            act(host);
+        }
+    }
+    fn disconnect_child(&self, host: &Arc<Host>) {
+        if let Some(act) = &*self.disconnect.lock() {
+            act(host);
+        }
+    }
+}
+
+/// A deadlock fails the test instead of stopping it.
+fn within_seconds(test: impl FnOnce() + Send + 'static) {
+    let (done, wait) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        test();
+        let _ = done.send(());
+    });
+    let ended = wait.recv_timeout(std::time::Duration::from_secs(20));
+    assert_ne!(
+        ended,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "deadlock"
+    );
+    if let Err(failure) = thread.join() {
+        std::panic::resume_unwind(failure);
+    }
+}
+fn wait_until(condition: impl Fn() -> bool) {
+    while !condition() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn only_the_owner_describes_a_host() {
+    let hooks = Arc::new(Daemon::default());
+    let (hosts, local, engine) = daemon(hooks.clone());
+    let engines = std::slice::from_ref(&engine);
+    let before = local.info().clone();
+    let refused = hosts.define_host(&host_spec(LOCAL, "thief", engines), 1000);
+    assert_eq!(refused.err(), Some(HostError::Local));
+    assert_eq!(*local.info(), before);
+
+    let first = hosts.define_host(&host_spec(CHILD, "first", engines), 1000);
+    let first = first.unwrap();
+    // a second one with the same identity comes in between, and is too late
+    let second = hosts.define_host(&host_spec(CHILD, "second", engines), 1000);
+    let second = second.unwrap();
+    let id = first.attach(1000).unwrap();
+    assert_eq!(&*first.info().hostname, "first");
+    assert_eq!(second.attach(1000), Err(HostError::Online));
+    hooks.take();
+    let refused = hosts.define_host(&host_spec(CHILD, "thief", engines), 1000);
+    assert_eq!(refused.err(), Some(HostError::Online));
+    let labels = Labels::default();
+    let refused = hosts.define_virtual_node(CHILD, "thief", &labels, 1000);
+    assert_eq!(refused.err(), Some(HostError::Online));
+    assert_eq!(&*first.info().hostname, "first");
+    assert_eq!(&*first.info().os, "linux");
+    assert!(hooks.take().is_empty());
+
+    // what the owner changed stays when it attaches again
+    first.change_info(|info| info.hostname = "renamed".into());
+    first.detach(id, 1001);
+    let id = first.attach(1002).unwrap();
+    assert_eq!(&*first.info().hostname, "renamed");
+    first.detach(id, 1003);
+
+    hosts.define_virtual_node(NODE, "node", &labels, 1).unwrap();
+    let refused = hosts.define_host(&host_spec(NODE, "thief", engines), 1000);
+    assert_eq!(refused.err(), Some(HostError::Local));
+    let node = hosts.define_virtual_node(NODE, "new", &labels, 1).unwrap();
+    assert_eq!(&*node.info().hostname, "new", "its plugin may");
+}
+
+#[test]
+fn a_child_that_connects_brings_its_charts_back() {
+    let (hosts, _, engine) = daemon(Arc::new(()));
+    let spec = host_spec(CHILD, "child", &[engine]);
+    let pin = hosts.define_host(&spec, 1000).unwrap();
+    let id = pin.attach(1000).unwrap();
+    let kept = pin.define_chart(&a_chart(), 1000).unwrap();
+    let other = ChartSpec {
+        id: "other",
+        ..a_chart()
+    };
+    let gone = pin.define_chart(&other, 1000).unwrap();
+    for chart in [&kept, &gone] {
+        chart.set_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
+    }
+    pin.detach(id, 1010);
+    let is_obsolete = |chart: &Chart| chart.flags().contains(ChartFlags::OBSOLETE);
+    assert!(
+        !is_obsolete(&kept) && !kept.is_replicating(),
+        "viewers see it"
+    );
+
+    // work of the child before that still has a chart: no waiting for it
+    let locked = kept.lock_collection();
+    assert_eq!(pin.attach(1020), Err(HostError::Busy));
+    drop(locked);
+    kept.set_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
+    pin.attach(1020).unwrap();
+    assert!(is_obsolete(&kept) && is_obsolete(&gone) && !kept.is_replicating());
+    pin.define_chart(&a_chart(), 1020).unwrap();
+    assert!(!is_obsolete(&kept));
+    assert_eq!(hosts.clean_up(1121).charts, 1);
+    assert!(pin.chart_by_id("a.other").is_none() && pin.chart_by_id("a.b").is_some());
+}
+
+#[test]
+fn nobody_waits_for_the_work_of_an_owner_that_goes() {
+    within_seconds(|| {
+        let (hosts, _, engine) = daemon(Arc::new(()));
+        let spec = host_spec(CHILD, "child", &[engine]);
+        let pin = hosts.define_host(&spec, 1000).unwrap();
+        let labels = Labels::default();
+        let define_node = |now| hosts.define_virtual_node(CHILD, "node", &labels, now);
+
+        let id = pin.attach(1000).unwrap();
+        let work = pin.connection.acquire(id).unwrap();
+        std::thread::scope(|scope| {
+            let end = scope.spawn(|| pin.detach(id, 1001));
+            wait_until(|| pin.connection.acquire(id).is_none());
+            // the work itself may do this
+            assert_eq!(hosts.define_host(&spec, 1).err(), Some(HostError::Busy));
+            assert_eq!(pin.attach(1), Err(HostError::Busy));
+            assert_eq!(define_node(1).err(), Some(HostError::Busy));
+            assert!(!pin.detach(id, 1), "another one ends it");
+            assert_eq!(hosts.remove_host(&pin), Err(HostError::Online));
+            drop(work);
+            assert!(end.join().unwrap());
+        });
+        assert_eq!((pin.last_disconnected(), pin.is_online()), (1001, false));
+
+        let node = define_node(1002).unwrap();
+        let id = node.connection.id();
+        let work = node.connection.acquire(id).unwrap();
+        std::thread::scope(|scope| {
+            let end = scope.spawn(|| node.release_virtual());
+            wait_until(|| node.connection.acquire(id).is_none());
+            assert_eq!(pin.claim_virtual(1), Err(HostError::Busy));
+            assert_eq!(hosts.define_host(&spec, 1).err(), Some(HostError::Local));
+            node.release_virtual();
+            drop(work);
+            end.join().unwrap();
+        });
+        assert!(!node.is_virtual() && !node.is_online());
+        assert!(pin.attach(1003).is_ok());
+    });
+}
+
+#[test]
+fn one_claim_at_a_time() {
+    within_seconds(|| {
+        let hooks = Arc::new(Acting::default());
+        let (hosts, _, engine) = daemon(hooks.clone());
+        let spec = host_spec(CHILD, "child", &[engine]);
+        let pin = hosts.define_host(&spec, 1000).unwrap();
+        let id = pin.attach(1000).unwrap();
+        let checks = move |host: &Arc<Host>| {
+            let pin = host.pin().unwrap();
+            assert_eq!(pin.claim_virtual(1), Err(HostError::Busy));
+            assert_eq!(pin.attach(1), Err(HostError::Local));
+            // there is nothing to release yet
+            host.release_virtual();
+            assert!(host.detach(id, 1001));
+            assert_eq!(pin.attach(1), Err(HostError::Local));
+            host.release_virtual();
+        };
+        *hooks.disconnect.lock() = Some(Box::new(checks));
+        assert_eq!(pin.claim_virtual(1002), Ok(()));
+        let online = HostFlags::VIRTUAL | HostFlags::COLLECTOR_ONLINE;
+        assert!(pin.flags().contains(online));
+        assert_eq!(pin.claim_virtual(1003), Ok(()), "it goes on");
+        pin.release_virtual();
+        assert!(!pin.flags().intersects(online));
+
+        // a hook that panics leaves the host usable
+        pin.attach(1004).unwrap();
+        *hooks.disconnect.lock() = Some(Box::new(|_| panic!("on purpose")));
+        let claim = std::panic::AssertUnwindSafe(|| pin.claim_virtual(1));
+        assert!(std::panic::catch_unwind(claim).is_err());
+        assert_eq!(pin.attach(1), Err(HostError::Online));
+    });
+}
+
+#[test]
+fn a_host_opens_after_its_subsystems_are_ready() {
+    within_seconds(|| {
+        let hooks = Arc::new(Acting::default());
+        let (hosts, _, engine) = daemon(hooks.clone());
+        let engines = [engine];
+        let old = host_spec(CHILD, "old", &engines);
+        let host = hosts.define_archived_host(&old, Labels::default(), 1, 1);
+        let host = host.unwrap();
+        host.clear_flags(HostFlags::PENDING_CONTEXT_LOAD);
+        let weak = Arc::downgrade(&hosts);
+        let checks = move |host: &Arc<Host>| {
+            assert_eq!(&*host.info().hostname, "new", "it has its new name");
+            assert!(host.flags().contains(HostFlags::ARCHIVED));
+            let early = host.define_chart(&a_chart(), 1);
+            assert_eq!(early.err(), Some(DefineError::Closed));
+            let pin = host.pin().unwrap();
+            assert_eq!(pin.attach(1), Err(HostError::Busy));
+            assert_eq!(pin.claim_virtual(1), Err(HostError::Busy));
+            let again = weak.upgrade().unwrap().define_host(&old_spec(), 1);
+            assert_eq!(again.err(), Some(HostError::Busy));
+        };
+        fn old_spec() -> HostSpec<'static> {
+            host_spec(CHILD, "other", &[])
+        }
+        *hooks.revived.lock() = Some(Box::new(checks));
+        let new = host_spec(CHILD, "new", &engines);
+        let pin = hosts.define_host(&new, 1000).unwrap();
+        assert!(!pin.flags().contains(HostFlags::ARCHIVED));
+        assert!(pin.define_chart(&a_chart(), 1).is_ok() && pin.attach(1).is_ok());
+    });
+}
+
+#[test]
+fn nothing_is_told_of_a_host_that_was_removed() {
+    let hooks = Arc::new(Acting::default());
+    let (hosts, _, engine) = daemon(hooks.clone());
+    let spec = host_spec(CHILD, "child", &[engine]);
+    let host = Arc::clone(&*hosts.define_host(&spec, 1000).unwrap());
+    assert!(!host.flags().contains(HostFlags::REMOVED));
+    hooks.lines.lock().clear();
+    hosts.remove_host(&host).unwrap();
+    host.change_labels(|labels| labels.set("a", "b", LabelSource::AUTO));
+    host.change_info(|info| info.hostname = "x".into());
+    assert_eq!(*hooks.lines.lock(), ["removed"]);
+}
+
+#[test]
+fn the_cleanup_does_not_wait_for_a_locked_chart() {
+    within_seconds(|| {
+        let (hosts, _, engine) = daemon(Arc::new(()));
+        let spec = host_spec(CHILD, "child", &[engine]);
+        let pin = hosts.define_host(&spec, 1000).unwrap();
+        let id = pin.attach(1000).unwrap();
+        let used = pin.define_chart(&a_chart(), 1000).unwrap();
+        let other = ChartSpec {
+            id: "other",
+            ..a_chart()
+        };
+        let free = pin.define_chart(&other, 1000).unwrap();
+        pin.detach(id, 1000);
+        let host = Arc::clone(&pin);
+        drop(pin);
+        let is_obsolete = |chart: &Chart| chart.flags().contains(ChartFlags::OBSOLETE);
+
+        let locked = used.lock_collection();
+        assert_eq!(hosts.clean_up(1101).hosts_archived, 0);
+        assert!(!is_obsolete(&used) && is_obsolete(&free));
+        assert_eq!(hosts.clean_up(5000).hosts_archived, 0, "it is in use");
+        assert_eq!(hosts.remove_host(&host), Err(HostError::Busy));
+        drop(hosts.define_host(&spec, 5000).unwrap());
+        drop(locked);
+        assert_eq!(hosts.clean_up(5000).hosts_archived, 1);
+        assert!(is_obsolete(&used) && host.charts().is_empty());
+    });
+}
+
+#[test]
+fn collection_ends_for_one_host_and_for_all() {
+    let (hosts, local, engine) = daemon(Arc::new(()));
+    let spec = host_spec(CHILD, "child", std::slice::from_ref(&engine));
+    let archived = host_spec(NODE, "archived", std::slice::from_ref(&engine));
+    let old = hosts.define_archived_host(&archived, Labels::default(), 1, 1);
+    old.unwrap().clear_flags(HostFlags::PENDING_CONTEXT_LOAD);
+    let pin = hosts.define_host(&spec, 1000).unwrap();
+    pin.attach(1000).unwrap();
+    let define = |host: &Arc<Host>, id| {
+        let spec = ChartSpec { id, ..a_chart() };
+        let chart = host.define_chart(&spec, 1000)?;
+        chart.define_dimension(
+            &DimensionSpec {
+                id: "d",
+                ..DimensionSpec::default()
+            },
+            1000,
+        )?;
+        Ok(chart)
+    };
+    let of_child = define(&pin, "b").unwrap();
+    let ours = define(&local, "b").unwrap();
+    assert!(collect(&of_child, 1000) && collect(&ours, 1000));
+
+    pin.end_collection();
+    assert!(!collect(&of_child, 1001) && collect(&ours, 1001));
+    assert_eq!(define(&pin, "new").err(), Some(DefineError::Closed));
+    assert!(define(&local, "new").is_ok());
+    assert!(pin.chart_by_id("a.b").is_some(), "queries go on");
+
+    hosts.end_collection();
+    assert!(!collect(&ours, 1002));
+    assert_eq!(define(&local, "newer").err(), Some(DefineError::Closed));
+    for spec in [
+        &spec,
+        &archived,
+        &host_spec("44444444-4444-4444-4444-444444444444", "x", &[engine]),
+    ] {
+        assert_eq!(hosts.define_host(spec, 1).err(), Some(HostError::Busy));
+    }
 }

@@ -140,10 +140,7 @@ impl<O: Outward> Session<O> {
         if global {
             self.host().set_variable(&name, value);
         } else {
-            let chart = &self.chart_state()?.chart;
-            if chart.variables.set(&name, value) {
-                chart.set_flags(ChartFlags::UPSTREAM_SEND_VARIABLES);
-            }
+            self.chart_state()?.chart.set_variable(&name, value);
         }
         Ok(())
     }

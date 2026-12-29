@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The periodic cleanup, and the end of hosts.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use nd_base::Seconds;
 
-use crate::{Host, HostError, HostFlags, HostRemoval, Hosts};
+use crate::{ChartFlags, Host, HostError, HostFlags, HostRemoval, Hosts};
 
 /// What one cleanup did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,8 +25,8 @@ enum Fate {
 
 impl Hosts {
     /// Removes what has been obsolete, disconnected or empty for as long as [`crate::Settings`] say. The daemon calls it
-    /// every 10 seconds or so, from one thread. It does not wait for locked charts, but [`crate::Hooks::host_archiving`] may
-    /// wait.
+    /// every 10 seconds or so, from one thread. A chart that somebody has locked waits for the next cleanup, and so does the
+    /// archiving of its host. But [`crate::Hooks::host_archiving`] may wait.
     pub fn clean_up(&self, now: Seconds) -> CleanupReport {
         let mut report = CleanupReport::default();
         for host in self.all() {
@@ -45,7 +45,8 @@ impl Hosts {
         }
         let after = self.settings.cleanup_obsolete_charts_after;
         let mut left = HostFlags::empty();
-        for chart in host.charts() {
+        // From the end, so that the index moves less.
+        for chart in host.charts().iter().rev() {
             let done = chart.clean_up(host, now, after, &*self.hooks);
             report.charts += usize::from(done.chart);
             report.dimensions += done.dimensions;
@@ -67,14 +68,18 @@ impl Hosts {
         if !is_disconnected_for(host, after, now) {
             return;
         }
+        let mut live = host.charts();
+        live.retain(|chart| !chart.flags().contains(ChartFlags::OBSOLETE));
+        if live.is_empty() {
+            return;
+        }
         // A child that connects meanwhile is told to try again.
-        let Some(right) = host.try_begin_removal() else {
+        let Some(_changing) = host.begin_change(|| is_disconnected_for(host, after, now)) else {
             return;
         };
-        if is_disconnected_for(&right, after, now) {
-            for chart in right.charts() {
-                chart.set_obsolete(now);
-            }
+        for chart in live {
+            // One in use waits for the next cleanup.
+            chart.try_set_obsolete(now, Instant::now());
         }
     }
 
@@ -114,6 +119,7 @@ impl Hosts {
         // It may have come to life since.
         match self.fate(&right, now) {
             Fate::Stay => {}
+            _ if right.has_locked_charts() => {}
             Fate::Archive => {
                 right.archive(&*self.hooks);
                 tracing::info!(host = %right.info().hostname, "the host is archived");
@@ -126,7 +132,8 @@ impl Hosts {
         }
     }
 
-    /// Deletes a host that is not online, whatever its age, because a user asked for it.
+    /// Deletes a host that is not online, whatever its age, because a user asked for it. Busy while somebody holds the host
+    /// or has one of its charts locked.
     pub fn remove_host(&self, host: &Arc<Host>) -> Result<(), HostError> {
         if host.is_localhost {
             return Err(HostError::Local);
@@ -138,6 +145,9 @@ impl Hosts {
         if right.is_online() {
             return Err(HostError::Online);
         }
+        if right.has_locked_charts() {
+            return Err(HostError::Busy);
+        }
         self.forget(right, false);
         Ok(())
     }
@@ -148,6 +158,7 @@ impl Hosts {
             host.archive(&*self.hooks);
         }
         tracing::info!(host = %host.info().hostname, replaced, "the host is removed");
+        host.set_flags(HostFlags::REMOVED);
         self.hooks.host_removed(&host, replaced);
         self.index.write().shift_remove(&host.machine_guid);
         host.finish();

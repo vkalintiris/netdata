@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use crate::{
     Connection, Host, HostFlags, HostInfo, HostPin, HostTier, Hosts, LabelSource, Labels, Slots,
-    Variables, host::Charts, lifetime::Pins,
+    Variables,
+    host::{Charts, life::By},
+    lifetime::{Definition, Pins},
 };
 
 /// The longest round robin: one year of seconds.
@@ -50,7 +52,7 @@ pub struct HostSpec<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostError {
     InvalidMachineGuid,
-    /// It is being archived, removed or loaded. Try again later.
+    /// It is being archived, removed or loaded, it comes back or changes its owner, or the daemon stops. Try again later.
     Busy,
     /// A child or a plugin collects it already.
     Online,
@@ -177,17 +179,33 @@ impl Hosts {
         Ok(host)
     }
 
-    /// Creates a host that a child or a plugin is about to collect, or brings the known one up to date and back from the
-    /// archive. The host stays while the pin lives: keep it until the host is attached or virtual.
+    /// Creates a host that a child is about to collect, or brings the known one up to date and back from the archive. The
+    /// host stays while the pin lives: keep it until the host is attached.
+    ///
+    /// A host that somebody has is refused and stays as it is: [`HostError::Local`] for this daemon and virtual nodes,
+    /// [`HostError::Online`] for one with a child, [`HostError::Busy`] while work for the last child is not over. When
+    /// several define a host at once, it gets the description of the one that attaches with its pin.
     pub fn define_host(
         self: &Arc<Self>,
         spec: &HostSpec<'_>,
         now: Seconds,
     ) -> Result<HostPin, HostError> {
+        self.find_or_create(spec, By::Child, now)
+    }
+
+    fn find_or_create(
+        self: &Arc<Self>,
+        spec: &HostSpec<'_>,
+        by: By,
+        now: Seconds,
+    ) -> Result<HostPin, HostError> {
         let guid = machine_guid(spec.machine_guid).ok_or(HostError::InvalidMachineGuid)?;
         loop {
             if let Some(known) = self.by_guid(&guid) {
-                let pin = known.pin().ok_or(HostError::Busy)?;
+                if self.has_ended() {
+                    return Err(HostError::Busy);
+                }
+                let mut pin = known.pin().ok_or(HostError::Busy)?;
                 let flags = known.flags();
                 if flags.contains(HostFlags::PENDING_CONTEXT_LOAD) {
                     return Err(HostError::Busy);
@@ -197,15 +215,21 @@ impl Hosts {
                     self.make_room(&known)?;
                     continue;
                 }
-                known.redefine(spec, now, &*self.hooks);
+                let definition = known.redefine(self, spec, by, now)?;
+                pin.definition = Some(Box::new(definition));
                 return Ok(pin);
             }
             // Orphan until somebody attaches, so that the cleanup finds a host that nobody ever did.
             let flags = HostFlags::ORPHAN | HostFlags::METADATA_INFO | HostFlags::METADATA_UPDATE;
             let host = spec.make(self, guid, flags);
             host.last_disconnected.store(now, Ordering::Relaxed);
-            let pin = host.pin().ok_or(HostError::Busy)?;
-            if self.insert(&host) {
+            let mut pin = host.pin().ok_or(HostError::Busy)?;
+            // As a new host counts them.
+            pin.definition = Some(Box::new(Definition {
+                number: 0,
+                info: spec.info(),
+            }));
+            if self.insert(&host)? {
                 tracing::info!(host = %host.info().hostname, guid = %host.machine_guid_text, "new host");
                 self.hooks.host_changed(&host);
                 return Ok(pin);
@@ -242,19 +266,26 @@ impl Hosts {
                 // Its time to live starts now.
                 host.last_disconnected.store(now, Ordering::Relaxed);
             }
-            if self.insert(&host) {
+            if self.insert(&host)? {
                 return Ok(host);
             }
         }
     }
 
-    fn insert(&self, host: &Arc<Host>) -> bool {
+    pub(crate) fn has_ended(&self) -> bool {
+        self.has_ended.load(Ordering::Acquire)
+    }
+    /// False when another one is there already.
+    fn insert(&self, host: &Arc<Host>) -> Result<bool, HostError> {
         let mut index = self.index.write();
+        if self.has_ended() {
+            return Err(HostError::Busy);
+        }
         let is_new = !index.contains_key(&host.machine_guid);
         if is_new {
             index.insert(host.machine_guid, host.clone());
         }
-        is_new
+        Ok(is_new)
     }
 
     /// Takes an archived host out, because one with other storage must take its place.
@@ -268,7 +299,8 @@ impl Hosts {
     }
 
     /// Creates a virtual node, or brings the known one up to date, and lets the caller collect it. Everything that the labels
-    /// do not say is that of this host. Give all labels: those of the definition before are gone. Whoever collects the node
+    /// do not say is that of this host. Give all labels: those of the definition before are gone. A host that a child does
+    /// not give up in time is refused and stays as it is. Whoever collects the node
     /// ends that with [`Host::release_virtual`].
     pub fn define_virtual_node(
         self: &Arc<Self>,
@@ -314,7 +346,7 @@ impl Hosts {
             history: local.history,
             tiers: local.tiers.clone(),
         };
-        let known = self.define_host(&spec, now)?;
+        let known = self.find_or_create(&spec, By::Plugin, now)?;
         known.claim_virtual(now)?;
         known.change_info(|info| info.ephemeral = ephemeral);
         known.change_labels(|own| {

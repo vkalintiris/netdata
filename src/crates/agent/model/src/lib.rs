@@ -8,7 +8,8 @@
 //! - Subsystems above this crate keep their own data in the [`Slots`] of an object and learn of changes by [`Hooks`].
 //!
 //! Locks are taken in this order: index of hosts, collection of a chart, index of charts, dimensions of a chart. The
-//! indexes are private to the crate and are never held while a hook runs or while an engine works.
+//! indexes are private to the crate and are never held while a hook runs or while an engine works. Neither is the lock of a
+//! host that decides who collects it: it is taken before the index of charts, and never with a chart locked.
 //!
 //! # Changing objects while others use them
 //!
@@ -25,11 +26,16 @@
 //! 4. The cleanup looks at an object under the lock again, so what was revived or collected meanwhile stays. It does not
 //!    wait for a locked chart: that one is in use, and can wait for the next cleanup.
 //! 5. An archived host takes no new charts: its index is closed under the index lock before the charts go, and opens when
-//!    somebody defines the host again.
+//!    somebody defines the host again and the hook `host_revived` has ended. The index of a host whose collection ended
+//!    stays closed.
 //! 6. A host is archived or removed with a [`HostRemoval`], brought to life with a [`HostPin`], and never both at once.
 //!    Whoever gets the removal looks again whether the host can go. A host leaves the index before it is gone for good,
-//!    and only then another one can take its identity.
-//! 7. Subsystems are told of changes after the lock was given back, and of removals under it. See [`Hooks`] for what that
+//!    and only then another one can take its identity. It has the flag `REMOVED` before subsystems hear of it.
+//! 7. A host has one owner: this daemon, a child from [`HostPin::attach`] to [`Host::detach`], or a plugin from
+//!    [`HostPin::claim_virtual`] to [`Host::release_virtual`]. Only the owner describes the host. An owner is gone when all
+//!    its work is done, and nobody waits for that except the one who ends it: others get [`HostError::Busy`]. When a child
+//!    attaches, the charts of the one before are obsolete.
+//! 8. Subsystems are told of changes after the lock was given back, and of removals under it. See [`Hooks`] for what that
 //!    means to them.
 
 mod chart;
