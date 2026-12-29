@@ -20,14 +20,14 @@ const REBUILD_MAGIC: u32 = 0x0023_0317;
 const SKIP_MAGIC: u32 = 0x0223_0317;
 const SAMPLES_MAGIC: u32 = 0x3253_4d53;
 /// The C header struct on amd64, padding included. The file trailer checksums exactly this.
-const HEADER_BYTES: usize = 72;
+pub(crate) const HEADER_BYTES: usize = 72;
 const SAMPLES_DESCRIPTOR_AT: usize = 2048;
 const SAMPLES_DESCRIPTOR_BYTES: usize = 24;
-const CRC_BYTES: usize = 4;
-const EXTENT_BYTES: usize = 16;
-const METRIC_BYTES: usize = 36;
-const PAGE_HEADER_BYTES: usize = 28;
-const PAGE_BYTES: usize = 20;
+pub(crate) const CRC_BYTES: usize = 4;
+pub(crate) const EXTENT_BYTES: usize = 16;
+pub(crate) const METRIC_BYTES: usize = 36;
+pub(crate) const PAGE_HEADER_BYTES: usize = 28;
+pub(crate) const PAGE_BYTES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Rejected {
@@ -56,6 +56,33 @@ pub struct Header {
     pub metric_trailer_offset: u32,
     pub journal_v1_file_size: u32,
     pub journal_v2_file_size: u32,
+}
+
+impl Header {
+    /// From the first [`HEADER_BYTES`] of a file. Only the magic number is checked.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Rejected> {
+        match u32_at(bytes, 0) {
+            REBUILD_MAGIC => return Err(Rejected::Rebuild),
+            SKIP_MAGIC => return Err(Rejected::Skip),
+            MAGIC => {}
+            _ => return Err(Rejected::Invalid),
+        }
+        let field = |at| u32_at(bytes, at);
+        Ok(Self {
+            start_time_ut: u64_at(bytes, 8),
+            end_time_ut: u64_at(bytes, 16),
+            extent_count: field(24),
+            extent_offset: field(28),
+            metric_count: field(32),
+            metric_offset: field(36),
+            page_count: field(40),
+            page_offset: field(44),
+            extent_trailer_offset: field(48),
+            metric_trailer_offset: field(52),
+            journal_v1_file_size: field(56),
+            journal_v2_file_size: field(60),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,27 +150,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
         if bytes.len() < HEADER_BYTES {
             return Err(Rejected::Invalid);
         }
-        match u32_at(bytes, 0) {
-            REBUILD_MAGIC => return Err(Rejected::Rebuild),
-            SKIP_MAGIC => return Err(Rejected::Skip),
-            MAGIC => {}
-            _ => return Err(Rejected::Invalid),
-        }
-        let field = |at| u32_at(bytes, at);
-        let header = Header {
-            start_time_ut: u64_at(bytes, 8),
-            end_time_ut: u64_at(bytes, 16),
-            extent_count: field(24),
-            extent_offset: field(28),
-            metric_count: field(32),
-            metric_offset: field(36),
-            page_count: field(40),
-            page_offset: field(44),
-            extent_trailer_offset: field(48),
-            metric_trailer_offset: field(52),
-            journal_v1_file_size: field(56),
-            journal_v2_file_size: field(60),
-        };
+        let header = Header::decode(bytes)?;
         // C keeps the size of the journal v1 in 32 bits
         let journal_v1_size = journal_v1_size as u32;
         if header.journal_v2_file_size as usize != bytes.len()
@@ -204,28 +211,14 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
 
     fn page_lists_are_intact(&self) -> bool {
         self.metrics().all(|metric| {
-            let bytes: &[u8] = &self.data;
             let at = metric.page_offset as usize;
-            let Some(header) = bytes.get(at..at.saturating_add(PAGE_HEADER_BYTES)) else {
+            let Some(list) = self.data.get(at..) else {
                 return false;
             };
-            let mut unsigned = [0; PAGE_HEADER_BYTES];
-            unsigned.copy_from_slice(header);
-            put(&mut unsigned, 0, &MAGIC.to_le_bytes());
-            if u32_at(header, 0) != crc32fast::hash(&unsigned) {
-                return false;
-            }
-            let start = at + PAGE_HEADER_BYTES;
-            let entries = u32_at(header, 8) as usize;
-            match entries.checked_mul(PAGE_BYTES) {
-                Some(size)
-                    if bytes.len() - start >= CRC_BYTES
-                        && size <= bytes.len() - start - CRC_BYTES =>
-                {
-                    crc_matches(bytes, start, start + size)
-                }
-                _ => false,
-            }
+            list.get(..PAGE_HEADER_BYTES)
+                .and_then(page_list_len)
+                .and_then(|len| list.get(PAGE_HEADER_BYTES..PAGE_HEADER_BYTES + len))
+                .is_some_and(page_list_is_intact)
         })
     }
 
@@ -278,12 +271,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
         );
         let start = (index as usize).checked_mul(EXTENT_BYTES)?;
         let entry = list.get(start..start.checked_add(EXTENT_BYTES)?)?;
-        Some(ExtentEntry {
-            datafile_offset: u64_at(entry, 0),
-            datafile_size: u32_at(entry, 8),
-            file_index: u16_at(entry, 12),
-            pages: entry[14],
-        })
+        Some(extent_entry(entry))
     }
 
     /// The page list of a metric, in start time order. `None` when it is not inside the file.
@@ -296,14 +284,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
         let start = at + PAGE_HEADER_BYTES;
         let size = (u32_at(header, 8) as usize).checked_mul(PAGE_BYTES)?;
         let list = self.data.get(start..start.checked_add(size)?)?;
-        Some(list.as_chunks::<PAGE_BYTES>().0.iter().map(|p| PageEntry {
-            delta_start_s: u32_at(p, 0),
-            delta_end_s: u32_at(p, 4),
-            extent_index: u32_at(p, 8),
-            update_every_s: u32_at(p, 12),
-            page_length: u16_at(p, 16),
-            page_type: p[18],
-        }))
+        Some(page_entries(list))
     }
 
     /// The pages of a metric that overlap `start_s..=end_s` (C: `get_page_list_from_journal_v2`).
@@ -419,7 +400,46 @@ pub fn estimated_samples(metric: &MetricEntry) -> u64 {
     .max(entries)
 }
 
-fn metric_entry(bytes: &[u8]) -> MetricEntry {
+/// The bytes after the header of a page list, checksum included. `None` when the header is damaged.
+pub(crate) fn page_list_len(header: &[u8]) -> Option<usize> {
+    let mut unsigned = [0; PAGE_HEADER_BYTES];
+    unsigned.copy_from_slice(header);
+    put(&mut unsigned, 0, &MAGIC.to_le_bytes());
+    if u32_at(header, 0) != crc32fast::hash(&unsigned) {
+        return None;
+    }
+    (u32_at(header, 8) as usize)
+        .checked_mul(PAGE_BYTES)?
+        .checked_add(CRC_BYTES)
+}
+
+/// Checks the entries of a page list, which its checksum follows.
+pub(crate) fn page_list_is_intact(list: &[u8]) -> bool {
+    list.len() >= CRC_BYTES && crc_matches(list, 0, list.len() - CRC_BYTES)
+}
+
+/// Decodes whole entries; what remains at the end is left out.
+pub(crate) fn page_entries(list: &[u8]) -> impl ExactSizeIterator<Item = PageEntry> {
+    list.as_chunks::<PAGE_BYTES>().0.iter().map(|p| PageEntry {
+        delta_start_s: u32_at(p, 0),
+        delta_end_s: u32_at(p, 4),
+        extent_index: u32_at(p, 8),
+        update_every_s: u32_at(p, 12),
+        page_length: u16_at(p, 16),
+        page_type: p[18],
+    })
+}
+
+pub(crate) fn extent_entry(entry: &[u8]) -> ExtentEntry {
+    ExtentEntry {
+        datafile_offset: u64_at(entry, 0),
+        datafile_size: u32_at(entry, 8),
+        file_index: u16_at(entry, 12),
+        pages: entry[14],
+    }
+}
+
+pub(crate) fn metric_entry(bytes: &[u8]) -> MetricEntry {
     MetricEntry {
         uuid: bytes[..16].try_into().expect("16 bytes"),
         entries: u32_at(bytes, 16),

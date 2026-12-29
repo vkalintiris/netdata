@@ -72,3 +72,132 @@ pub fn names(dir: &TierDir) -> Vec<String> {
     names.sort();
     names
 }
+
+// ---- the engine
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use nd_base::{Microseconds, Seconds, SnFlags, StoragePoint};
+use nd_dbengine::{Engine, EngineConfig, TierConfig};
+use nd_storage::{Collector, Priority, Sample, Tier};
+
+/// An engine for tests: no direct I/O and no wish to see the memory of the machine.
+pub fn config(dir: impl Into<PathBuf>, tiers: &[TierConfig]) -> EngineConfig {
+    EngineConfig {
+        direct_io: false,
+        reader_threads: 2,
+        available_memory: || None,
+        ..EngineConfig::new(dir, tiers.to_vec())
+    }
+}
+
+pub fn open(config: EngineConfig) -> (Engine, Arc<dyn Tier>) {
+    let engine = Engine::open(config).unwrap();
+    let tier = engine.tier(0).unwrap();
+    (engine, tier)
+}
+
+pub fn quota(max_disk_bytes: u64) -> TierConfig {
+    TierConfig {
+        max_disk_bytes,
+        max_retention: None,
+    }
+}
+
+pub fn id(n: u128) -> uuid::Uuid {
+    // spread like real ones
+    uuid::Uuid::from_u128(n.wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835))
+}
+
+pub fn now() -> Seconds {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_secs() as Seconds
+}
+
+pub fn gauge(time: Seconds, value: f64) -> Sample {
+    Sample {
+        end_time: time as Microseconds * 1_000_000,
+        sum: value,
+        min: value,
+        max: value,
+        count: 1,
+        anomaly_count: 0,
+        flags: SnFlags::NOT_ANOMALOUS,
+    }
+}
+
+pub fn rate(time: Seconds, value: f64) -> Sample {
+    Sample {
+        flags: SnFlags::NOT_ANOMALOUS.with(SnFlags::COUNTER_SOURCE),
+        ..gauge(time, value)
+    }
+}
+
+pub fn collect(tier: &Arc<dyn Tier>, metric: u128, update_every: u32) -> Box<dyn Collector> {
+    let group = tier.group(metric as u64 / 10);
+    tier.metric_or_create(&id(metric), update_every, 0)
+        .collect(update_every, &group)
+}
+
+/// All points of a range.
+pub fn points(
+    tier: &Arc<dyn Tier>,
+    metric: u128,
+    after: Seconds,
+    before: Seconds,
+) -> Vec<StoragePoint> {
+    let Some(metric) = tier.metric(&id(metric)) else {
+        return Vec::new();
+    };
+    let mut cursor = metric.query(after, before, Priority::Normal);
+    let mut points = Vec::new();
+    let mut batch = [StoragePoint::GAP; 100];
+    loop {
+        let count = cursor.next_batch(&mut batch);
+        if count == 0 {
+            return points;
+        }
+        points.extend_from_slice(&batch[..count]);
+    }
+}
+
+/// The times and values; NAN is `None`. The number format of tier 0 is not exact, so they are rounded.
+pub fn values(
+    tier: &Arc<dyn Tier>,
+    metric: u128,
+    after: Seconds,
+    before: Seconds,
+) -> Vec<(Seconds, Option<f64>)> {
+    points(tier, metric, after, before)
+        .iter()
+        .map(|p| {
+            let value = Some(p.sum).filter(|sum| !sum.is_nan());
+            (p.end_time, value.map(|sum| (sum * 1e6).round() / 1e6))
+        })
+        .collect()
+}
+
+/// Compares long lists, and shows only where they differ.
+#[track_caller]
+pub fn same<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T], what: &str) {
+    let common = actual
+        .iter()
+        .zip(expected)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let near = |list: &[T]| {
+        format!(
+            "{:?}",
+            &list[common.min(list.len())..(common + 2).min(list.len())]
+        )
+    };
+    assert!(
+        actual.len() == common && expected.len() == common,
+        "{what}: {} of {} are right, then {} instead of {}",
+        common,
+        expected.len(),
+        near(actual),
+        near(expected),
+    );
+}

@@ -2780,6 +2780,7 @@ dependencies = [
  "nd-query",
  "nd-registry",
  "nd-storage",
+ "nd-system-info",
  "nd-text",
  "nd-timegroup",
  "nd-weights",
@@ -2817,6 +2818,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2878,11 +2880,16 @@ name = "nd-dbengine"
 version = "0.1.3"
 dependencies = [
  "crc32fast",
+ "hashbrown 0.17.1",
  "libc",
  "lz4_flex 0.12.2",
  "nd-base",
+ "nd-storage",
+ "nix",
  "tempfile",
  "thiserror 2.0.20",
+ "tracing",
+ "uuid",
  "zstd",
 ]
 
@@ -3000,6 +3007,7 @@ dependencies = [
  "nd-system-info",
  "nd-text",
  "rustc-hash",
+ "serde_json",
  "tokio",
  "tracing",
  "uuid",

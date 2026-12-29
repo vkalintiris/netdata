@@ -262,6 +262,21 @@ impl<'a> DecodedExtent<'a> {
         })
     }
 
+    /// The same extent without the bytes it was decoded from.
+    pub fn into_owned(self) -> DecodedExtent<'static> {
+        DecodedExtent {
+            descriptors: self.descriptors,
+            compression: self.compression,
+            payload: Cow::Owned(self.payload.into_owned()),
+            damaged: self.damaged,
+        }
+    }
+
+    /// Bytes of memory it holds.
+    pub fn memory_len(&self) -> usize {
+        self.payload.len() + self.descriptors.len() * size_of::<PageDescriptor>()
+    }
+
     pub fn descriptors(&self) -> &[PageDescriptor] {
         &self.descriptors
     }

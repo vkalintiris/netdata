@@ -386,7 +386,8 @@ fn failed_writes_leave_nothing() {
         assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
         assert!(names(&dir).is_empty());
     }
-    std::os::unix::fs::symlink("/dev/full", dir.file(FileKind::JournalV2, 1)).unwrap();
+    let unfinished = format!("{}.new", FileKind::JournalV2.file_name(1));
+    std::os::unix::fs::symlink("/dev/full", dir.path().join(unfinished)).unwrap();
     assert!(write_journal_v2(&dir, 1, &[0; 8192]).is_err());
     assert!(names(&dir).is_empty());
 }

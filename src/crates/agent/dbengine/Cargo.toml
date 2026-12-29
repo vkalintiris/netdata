@@ -11,10 +11,15 @@ workspace = true
 
 [dependencies]
 nd-base = { workspace = true }
+nd-storage = { workspace = true }
 crc32fast = { workspace = true }
+hashbrown = { workspace = true }
 libc = { workspace = true }
 lz4_flex = { workspace = true }
+nix = { workspace = true, features = ["fs"] }
 thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]

@@ -362,7 +362,7 @@ fn rejected_pages_are_reported() {
 
 #[test]
 fn a_journal_v2_that_cannot_be_read_is_reported() {
-    // a directory under its name: it can be neither read nor replaced
+    // a directory under its name cannot be read; it makes way for the index of the journal v1
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     fs::create_dir(dir.file(V2, 1)).unwrap();
     let (state, table) = run(&dir, 0);
@@ -370,12 +370,11 @@ fn a_journal_v2_that_cannot_be_read_is_reported() {
         state.events[0],
         Event::JournalV2Unreadable(1, ErrorKind::InvalidData)
     );
-    assert!(matches!(state.events[1], Event::JournalV2NotWritten(1, _)));
-    // the journal v1 has given the pages, and they stay open
-    assert_eq!(state.datafiles[0].open_pages.len(), 8);
+    assert_eq!(state.events[1], Event::JournalV2Written(1));
+    assert_eq!(aside(&dir), ["journalfile-1-0000000001.njfv2.invalid"]);
     assert!(table.0.contains_key(&plain()));
 
-    // a link to itself cannot even be looked at; writing over it fails too
+    // a link to itself cannot even be looked at
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     symlink(dir.file(V2, 1), dir.file(V2, 1)).unwrap();
     let (state, _) = run(&dir, 0);

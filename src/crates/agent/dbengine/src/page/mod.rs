@@ -441,6 +441,15 @@ impl Page {
         })
     }
 
+    /// Bytes of memory the samples take.
+    pub fn memory_len(&self) -> usize {
+        size_of::<Self>()
+            + match &self.data {
+                Data::Array(bytes) => bytes.capacity(),
+                Data::Gorilla(gorilla) => gorilla.byte_len(),
+            }
+    }
+
     /// Bytes the page takes in an extent.
     pub fn disk_len(&self) -> usize {
         if self.used == 0 {
@@ -520,6 +529,13 @@ impl Cursor {
     /// The slot the next point comes from.
     pub fn position(&self) -> u32 {
         self.position
+    }
+
+    /// Of a counter page: the counter before the next slot. `None` when it is not known.
+    pub fn counter(&self) -> Option<f64> {
+        self.counter
+            .and_then(|(_, counter)| counter)
+            .filter(|counter| counter.is_finite())
     }
 
     /// The point of the next slot of `page`, the page the cursor was made for. Its times are left zero: they

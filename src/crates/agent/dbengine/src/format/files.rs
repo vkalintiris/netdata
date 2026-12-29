@@ -194,7 +194,15 @@ fn write_blocks(file: &File, offset: u64, bytes: &Aligned) -> io::Result<()> {
         };
         let permanent = matches!(
             error.raw_os_error(),
-            Some(libc::ENOSPC | libc::EBADF | libc::EACCES | libc::EROFS | libc::EINVAL)
+            Some(
+                libc::ENOSPC
+                    | libc::EDQUOT
+                    | libc::EFBIG
+                    | libc::EBADF
+                    | libc::EACCES
+                    | libc::EROFS
+                    | libc::EINVAL
+            )
         );
         if permanent || attempt == WRITE_ATTEMPTS {
             return Err(error);
@@ -345,24 +353,45 @@ pub fn create_pair(dir: &TierDir, fileno: u32) -> io::Result<(Datafile, Journal)
     }
 }
 
-/// Writes the journal v2 of datafile `fileno`, or removes what it could not finish. The header goes last, so
-/// that an interrupted write leaves a file that fails validation.
+/// What a journal v2 is called while it is written. Neither daemon takes it for a database file.
+const UNFINISHED: &str = ".new";
+
+/// Writes the journal v2 of datafile `fileno`, or leaves nothing. The file gets its name only when it is complete. A file
+/// that already has the name is set aside; when that is not possible nothing is written.
 pub fn write_journal_v2(dir: &TierDir, fileno: u32, bytes: &[u8]) -> io::Result<()> {
     let path = dir.file(FileKind::JournalV2, fileno);
+    let name = FileKind::JournalV2.file_name(fileno);
+    let unfinished = dir.path().join(format!("{name}{UNFINISHED}"));
     let write = || {
-        let file = OpenOptions::new()
-            .read(true)
+        OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o664)
-            .open(&path)?;
-        file.set_len(bytes.len() as u64)?;
-        let head = bytes.len().min(BLOCK_SIZE);
-        file.write_all_at(&bytes[head..], head as u64)?;
-        file.write_all_at(&bytes[..head], 0)
+            .open(&unfinished)?
+            .write_all_at(bytes, 0)?;
+        if fs::symlink_metadata(&path).is_ok() {
+            dir.set_aside(FileKind::JournalV2, fileno)?;
+        }
+        fs::rename(&unfinished, &path)
     };
     write().inspect_err(|_| {
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&unfinished);
     })
+}
+
+/// Removes the journals v2 that were being written when a daemon died.
+pub(crate) fn remove_unfinished(dir: &TierDir) -> io::Result<()> {
+    for entry in fs::read_dir(dir.path())? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let journal = name.to_str().and_then(|name| name.strip_suffix(UNFINISHED));
+        if matches!(
+            journal.and_then(FileKind::parse),
+            Some((FileKind::JournalV2, _))
+        ) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
