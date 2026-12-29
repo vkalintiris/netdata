@@ -370,32 +370,17 @@ static netdata_database_settings_t sqlite_settings(void) {
     };
 }
 
-static int set_pragma(sqlite3 *database, const char *description, const char *format, ...) PRINTFLIKE(3, 4);
-
-static int set_pragma(sqlite3 *database, const char *description, const char *format, ...) {
-    char buf[1024 + 1];
-    va_list args;
-    va_start(args, format);
-    vsnprintfz(buf, sizeof(buf) - 1, format, args);
-    va_end(args);
-
-    const char *list[2] = { buf, NULL };
-    return init_database_batch(database, list, description);
-}
-
-int configure_sqlite_database(sqlite3 *database, int target_version, const char *description)
+int sqlite_configure_connection(sqlite3 *database)
 {
     netdata_database_settings_t s = sqlite_settings();
 #define BYTES_ARG(text) (int)(text).len, (const char *)(text).data
-    return set_pragma(database, description, "PRAGMA auto_vacuum=%.*s", BYTES_ARG(s.auto_vacuum)) ||
-           set_pragma(database, description, "PRAGMA synchronous=%.*s", BYTES_ARG(s.synchronous)) ||
-           set_pragma(database, description, "PRAGMA journal_mode=%.*s", BYTES_ARG(s.journal_mode)) ||
-           set_pragma(database, description, "PRAGMA temp_store=%.*s", BYTES_ARG(s.temp_store)) ||
-           set_pragma(database, description, "PRAGMA journal_size_limit=%lld", (long long)s.journal_size_limit) ||
-           set_pragma(database, description, "PRAGMA cache_size=%lld", (long long)s.cache_size) ||
-           set_pragma(database, description, "PRAGMA user_version=%d", target_version) ||
-           set_pragma(database, description, "PRAGMA optimize=0x10002");
+    char sql[1024 + 1];
+    snprintfz(sql, sizeof(sql) - 1,
+              "PRAGMA synchronous=%.*s; PRAGMA temp_store=%.*s; PRAGMA journal_size_limit=%lld; PRAGMA cache_size=%lld",
+              BYTES_ARG(s.synchronous), BYTES_ARG(s.temp_store), (long long)s.journal_size_limit, (long long)s.cache_size);
 #undef BYTES_ARG
+    int rc = sqlite3_exec(database, sql, NULL, NULL, NULL);
+    return rc == SQLITE_OK ? sqlite3_busy_timeout(database, SQLITE_BUSY_DELAY_MS) : rc;
 }
 
 static void finalize_and_free_stmt_list(struct stmt_pool_s *stmt_list)
@@ -566,125 +551,6 @@ int prepare_statement(sqlite3 *database, const char *query, sqlite3_stmt **state
     return rc;
 }
 
-static __thread SQLITE_INIT_FAILURE sqlite_init_failure_last;
-
-void sqlite_init_failure_clear(void)
-{
-    memset(&sqlite_init_failure_last, 0, sizeof(sqlite_init_failure_last));
-}
-
-void sqlite_init_failure_record(sqlite3 *database, const char *stage, const char *statement, int rc)
-{
-    SQLITE_INIT_FAILURE *f = &sqlite_init_failure_last;
-    memset(f, 0, sizeof(*f));
-    f->stage = stage;
-    f->rc = rc;
-    // the connection's codes describe the call that just failed, as long as nothing else used it since
-    f->extended_rc = database ? sqlite3_extended_errcode(database) : rc;
-
-    // the returned code is authoritative; if the connection reports another error, it is not about this call
-    if ((f->extended_rc & 0xff) != (rc & 0xff))
-        f->extended_rc = rc;
-
-    // SQLite updates the OS error only on CANTOPEN and IOERR; for any other code it belongs to an earlier failure
-    if (database && ((rc & 0xff) == SQLITE_CANTOPEN || (rc & 0xff) == SQLITE_IOERR))
-        f->os_errno = sqlite3_system_errno(database);
-    if (statement)
-        strncpyz(f->statement, statement, sizeof(f->statement) - 1);
-}
-
-void sqlite_init_failure_get(SQLITE_INIT_FAILURE *dst)
-{
-    *dst = sqlite_init_failure_last;
-}
-
-void sqlite_init_failure_format(const SQLITE_INIT_FAILURE *f, char *dst, size_t dst_size)
-{
-    if (!f->stage) {
-        strncpyz(dst, "no SQLite error recorded", dst_size - 1);
-        return;
-    }
-
-    // SQLITE_CORRUPT asks the next start to recover the database, SQLITE_NOTADB to move it aside and start empty
-    bool reset = (f->rc & 0xff) == SQLITE_NOTADB;
-    const char *recovery = "";
-    if (f->recovery == SQLITE_INIT_RECOVERY_REQUESTED)
-        recovery = reset ? "; reset requested for the next start" : "; recovery requested for the next start";
-    else if (f->recovery == SQLITE_INIT_RECOVERY_NOT_MARKED)
-        recovery = reset ? "; reset could not be requested" : "; recovery could not be requested";
-
-#if defined(OS_WINDOWS)
-    // SQLite uses its Win32 VFS here, so the OS error is a GetLastError() code
-    const char *os_error_label = "Windows error";
-#else
-    const char *os_error_label = "OS errno";
-#endif
-
-    snprintfz(dst, dst_size - 1, "%s%s%s failed: SQLite rc %d, extended %d (%s), %s %d%s",
-              f->stage, *f->statement ? " " : "", f->statement,
-              f->rc, f->extended_rc, sqlite3_errstr(f->extended_rc), os_error_label, f->os_errno, recovery);
-}
-
-// A statement id that is safe to report: the PRAGMA name, or the index in the batch.
-static void init_statement_id(char *dst, size_t dst_size, const char *sql, int index)
-{
-    if (strncasecmp(sql, "PRAGMA ", 7) == 0) {
-        const char *s = sql + 7;
-        size_t len = strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.");
-        if (len && len + 8 < dst_size) {
-            snprintfz(dst, dst_size - 1, "PRAGMA %.*s", (int)len, s);
-            return;
-        }
-    }
-    snprintfz(dst, dst_size - 1, "#%d", index);
-}
-
-// alerts.db is opened again and again when the disk is full, which would fill the log
-static bool is_init_failure_new(const char *description)
-{
-    static __thread const char *last_description = NULL;
-    static __thread time_t last_time = 0;
-
-    time_t now = now_monotonic_sec();
-    if (last_description == description && now - last_time < 60)
-        return false;
-
-    last_description = description;
-    last_time = now;
-    return true;
-}
-
-int init_database_batch(sqlite3 *database, const char *batch[], const char *description)
-{
-    int rc;
-    char *err_msg = NULL;
-    for (int i = 0; batch[i]; i++) {
-        rc = sqlite3_exec_monitored(database, batch[i], 0, 0, &err_msg);
-        if (rc != SQLITE_OK) {
-            char statement[sizeof(sqlite_init_failure_last.statement)];
-            init_statement_id(statement, sizeof(statement), batch[i], i);
-            sqlite_init_failure_record(database, description, statement, rc);
-
-            if (is_init_failure_new(description)) {
-                error_report("SQLite error during database initialization, rc = %d (%s)", rc, err_msg);
-                error_report("SQLite failed statement %s", batch[i]);
-            }
-            sqlite3_free(err_msg);
-            if (SQLITE_CORRUPT == rc || SQLITE_NOTADB == rc) {
-                bool marked = mark_database_to_recover(NULL, database, rc);
-                if (database == db_meta)
-                    sqlite_init_failure_last.recovery =
-                        marked ? SQLITE_INIT_RECOVERY_REQUESTED : SQLITE_INIT_RECOVERY_NOT_MARKED;
-                if (marked)
-                    error_report("Database is corrupted will attempt to fix");
-                return SQLITE_CORRUPT;
-            }
-            return 1;
-        }
-    }
-    return 0;
-}
-
 // Return 0 OK
 // Return 1 Failed
 // sqlite_rc - if not NULL, it will be set to the return code of the sqlite3_exec_monitored call
@@ -731,22 +597,6 @@ int bind_text_null(sqlite3_stmt *res, int position, const char *text, bool can_b
     if (!can_be_null)
         return 1;
     return sqlite3_bind_null(res, position);
-}
-
-#define SQL_DROP_TABLE "DROP table %s"
-
-void sql_drop_table(const char *table)
-{
-    if (!table)
-        return;
-
-    char wstr[255];
-    snprintfz(wstr, sizeof(wstr) - 1, SQL_DROP_TABLE, table);
-
-    int rc = sqlite3_exec_monitored(db_meta, wstr, 0, 0, NULL);
-    if (rc != SQLITE_OK) {
-        error_report("DES SQLite error during drop table operation for %s, rc = %d", table, rc);
-    }
 }
 
 int sqlite_get_pragma_value(sqlite3 *database, const char *sql)
@@ -1019,34 +869,6 @@ static size_t sqlite_lease_test_leases(void)
 static bool sqlite_lease_test_while_busy(struct sqlite_lease_test *t, usec_t started_ut, usec_t finished_ut)
 {
     return t->blocked.started_ut && t->blocked.started_ut < started_ut && finished_ut < t->released_ut;
-}
-
-// Unit tests: open an in-memory database with double-quoted string literals disabled, as on an SQLite built
-// with SQLITE_DQS=0, and load the test's fixture. Returns NULL (after logging) if any step fails.
-sqlite3 *sqlite_unittest_open_without_dqs(const char *test_name, const char *fixture_sql)
-{
-    sqlite3 *database = NULL;
-    const char *failed = NULL;
-    const char *detail = "";
-    int dqs_dml = -1, dqs_ddl = -1;
-
-    if (sqlite3_open(":memory:", &database) != SQLITE_OK)
-        failed = "cannot open an in-memory database";
-    else if (
-        sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DML, 0, &dqs_dml) != SQLITE_OK ||
-        sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DDL, 0, &dqs_ddl) != SQLITE_OK || dqs_dml || dqs_ddl)
-        failed = "cannot disable double-quoted string literals";
-    else if (sqlite3_exec(database, fixture_sql, NULL, NULL, NULL) != SQLITE_OK) {
-        failed = "cannot create the fixture: ";
-        detail = sqlite3_errmsg(database);
-    }
-
-    if (failed) {
-        fprintf(stderr, "%s: %s%s\n", test_name, failed, detail);
-        sqlite3_close_v2(database);
-        return NULL;
-    }
-    return database;
 }
 
 int sqlite_lease_unittest(void)

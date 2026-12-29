@@ -16,6 +16,10 @@ mod agent {
         line(Journal::Daemon, Priority::Error, text.as_bytes());
     }
 
+    pub(crate) fn info(text: &str) {
+        line(Journal::Daemon, Priority::Info, text.as_bytes());
+    }
+
     pub(crate) fn warning(text: &str) {
         line(Journal::Daemon, Priority::Warning, text.as_bytes());
     }
@@ -36,6 +40,8 @@ pub(crate) mod listener {
     pub(crate) fn error(text: &str) {
         ERRORS.with_borrow_mut(|errors| errors.push(text.into()));
     }
+
+    pub(crate) fn info(_: &str) {}
 
     pub(crate) fn warning(text: &str) {
         WARNINGS.with_borrow_mut(|warnings| warnings.push(text.into()));

@@ -19,6 +19,8 @@ bool ml_streaming_enabled() {
 
 void ml_init(void) {}
 
+void ml_open_models(void) {}
+
 void ml_fini(void) {}
 
 void ml_start_threads(void) {}

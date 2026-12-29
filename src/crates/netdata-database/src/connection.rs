@@ -2,10 +2,12 @@
 //! Opens the files, the only place that does.
 use crate::{failure::Failure, interface::Cache, loose, settings, told, work::Work};
 use rusqlite::{
-    Connection, Error, InterruptHandle, OpenFlags, Transaction, TransactionBehavior,
+    Connection, Error, ErrorCode, InterruptHandle, OpenFlags, Transaction, TransactionBehavior,
     config::DbConfig, ffi, hooks::Wal, wal::CheckpointMode,
 };
 use std::{
+    fmt::Display,
+    fs::OpenOptions,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -13,6 +15,8 @@ use std::{
     },
     time::Duration,
 };
+
+const TO_WRITE: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_CREATE);
 
 /// How long a statement waits for another program that has the file.
 const WAIT: Duration = Duration::from_secs(1);
@@ -53,20 +57,46 @@ impl File {
 
     /// Opens it to write, and makes it when there is none.
     pub(crate) fn write(self: &Arc<Self>) -> Result<Writer, Failure> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
-        let connection = self.open(flags)?;
+        self.try_write().map_err(|error| Failure::from(&error))
+    }
+
+    /// As [`File::write`], for who has to say more than that it failed.
+    pub(crate) fn try_write(self: &Arc<Self>) -> Result<Writer, Error> {
+        let connection = self.open(TO_WRITE)?;
         let file = Arc::clone(self);
         Ok(Writer { file, connection })
     }
 
     /// Opens it only to read, while another connection may write.
     pub(crate) fn read(self: &Arc<Self>) -> Result<Reader, Failure> {
-        let connection = self.open(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = self.open(OpenFlags::SQLITE_OPEN_READ_ONLY);
+        let connection = connection.map_err(|error| Failure::from(&error))?;
         let file = Arc::clone(self);
         Ok(Reader { file, connection })
     }
 
-    fn open(&self, flags: OpenFlags) -> Result<Connection, Failure> {
+    /// For SQLite's own function that repairs it.
+    #[cfg(feature = "recover")]
+    pub(crate) fn open_to_repair(&self) -> Result<Connection, Error> {
+        let connection = self.open(TO_WRITE)?;
+        // Has SQLite look at the log, which it removes at the end only then. The answer, or that there is none, is not needed.
+        let _ = connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()));
+        Ok(connection)
+    }
+
+    /// Why the system did not open it, 0 if it was not the system. SQLite forgets that together with the connection.
+    pub(crate) fn os_error_of_opening(&self, error: &Error) -> i32 {
+        if error.sqlite_error_code() != Some(ErrorCode::CannotOpen) {
+            return 0;
+        }
+        let opened = OpenOptions::new().read(true).write(true).open(&self.path);
+        opened
+            .err()
+            .and_then(|error| error.raw_os_error())
+            .unwrap_or_default()
+    }
+
+    fn open(&self, flags: OpenFlags) -> Result<Connection, Error> {
         // `Connection` is for one thread at a time, so SQLite needs no lock of its own
         let mut flags = flags | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         // only a test has one: all other paths are absolute
@@ -89,7 +119,9 @@ impl File {
             }
             Ok(connection)
         };
-        open().map_err(|error| self.failed("opening it", &error))
+        open().inspect_err(|error| {
+            self.failed("opening it", error);
+        })
     }
 
     /// Writes a line to the log, at most one a minute. None for a statement that this process ended.
@@ -120,32 +152,38 @@ impl Writer {
     /// Must come first, before there is a table.
     /// `synchronous`: in place of the setting of the user. `version`: which one the file gets.
     pub(crate) fn set_up(&self, version: u32, synchronous: Option<&str>) -> Result<(), Failure> {
+        let work = self.work();
+        let mut statements = Self::settings(version.into(), synchronous).into_iter();
+        statements.try_for_each(|sql| work.run_once(&sql))
+    }
+
+    /// The statements of [`Writer::set_up`].
+    pub(crate) fn settings(version: i64, synchronous: Option<&str>) -> [String; 8] {
         let settings = settings::get();
-        // before the first table, or it has no effect
-        self.set("auto_vacuum", &settings.auto_vacuum)?;
-        self.set("synchronous", synchronous.unwrap_or(&settings.synchronous))?;
-        self.set("journal_mode", &settings.journal_mode)?;
-        self.set_up_connection()?;
-        self.set("user_version", &version.to_string())?;
-        self.set("optimize", "0x10002")
+        let set = |name, value: &dyn Display| format!("PRAGMA {name}={value}");
+        [
+            // before the first table, or it has no effect
+            set("auto_vacuum", &settings.auto_vacuum),
+            set("synchronous", &synchronous.unwrap_or(&settings.synchronous)),
+            set("journal_mode", &settings.journal_mode),
+            set("temp_store", &settings.temp_store),
+            set("journal_size_limit", &settings.journal_size_limit),
+            set("cache_size", &settings.cache_size),
+            set("user_version", &version),
+            set("optimize", &"0x10002"),
+        ]
     }
 
-    /// For a file that another connection has set up.
-    pub(crate) fn join(&self) -> Result<(), Failure> {
-        self.set("synchronous", &settings::get().synchronous)?;
-        self.set_up_connection()
+    /// Whether the log stays when the last connection closes, and the file as it is.
+    pub(crate) fn keep_log_at_end(&self, keeps: bool) -> Result<(), Error> {
+        let option = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        self.connection.set_db_config(option, keeps).map(|_| ())
     }
 
-    fn set_up_connection(&self) -> Result<(), Failure> {
-        let settings = settings::get();
-        self.set("temp_store", &settings.temp_store)?;
-        let limit = settings.journal_size_limit.to_string();
-        self.set("journal_size_limit", &limit)?;
-        self.set("cache_size", &settings.cache_size.to_string())
-    }
-
-    fn set(&self, name: &str, value: &str) -> Result<(), Failure> {
-        self.work().run_once(&format!("PRAGMA {name}={value}"))
+    /// What the system said when SQLite could not open, read or write last.
+    pub(crate) fn os_error(&self) -> i32 {
+        // SAFETY: the connection lives as long as `self`.
+        unsafe { ffi::sqlite3_system_errno(self.connection.handle()) }
     }
 
     /// Has `has_to_copy` called after each commit to a file with a WAL, with the number of its pages. When it returns `true`, this

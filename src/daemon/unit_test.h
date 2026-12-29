@@ -10,7 +10,6 @@ int run_all_mockup_tests(void);
 int unit_test_str2ld(void);
 int unit_test_buffer(void);
 int unit_test_static_threads(void);
-int test_sqlite(void);
 int unit_test_bitmaps(void);
 int stacktrace_unittest(void);
 #ifdef ENABLE_DBENGINE

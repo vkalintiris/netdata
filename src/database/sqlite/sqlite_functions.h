@@ -73,8 +73,8 @@ SQLITE_API int sqlite3_exec_monitored(
     );
 
 // Initialization and shutdown
-int init_database_batch(sqlite3 *database, const char *batch[], const char *description);
-int configure_sqlite_database(sqlite3 *database, int target_version, const char *description);
+// Gives a connection to a file that Rust has prepared the settings of the user. Returns SQLite's code.
+int sqlite_configure_connection(sqlite3 *database);
 
 // Helpers
 int bind_text_null(sqlite3_stmt *res, int position, const char *text, bool can_be_null);
@@ -94,33 +94,6 @@ const char *sqlite_teardown_unsafe_reason(void);
 
 int execute_insert(sqlite3_stmt *res);
 int db_execute(sqlite3 *database, const char *cmd, int *sqlite_rc);
-
-// Why a database initialization step failed, captured where it failed, before anything else touches the connection.
-// Startup reports it in the fatal message and the status file. It holds no SQL text and no paths.
-typedef enum {
-    SQLITE_INIT_RECOVERY_NONE = 0,      // not a corruption error
-    SQLITE_INIT_RECOVERY_REQUESTED,     // the .recover (CORRUPT) or .delete (NOTADB) marker was created
-    SQLITE_INIT_RECOVERY_NOT_MARKED,    // corruption error, but no marker was created
-} SQLITE_INIT_RECOVERY;
-
-typedef struct sqlite_init_failure {
-    const char *stage;                  // static string, e.g. "meta_open", "meta_config"; NULL = nothing recorded
-    char statement[48];                 // the PRAGMA name, or the statement index in the batch
-    int rc;                             // the code the failing call returned
-    int extended_rc;                    // sqlite3_extended_errcode() of the connection
-    int os_errno;                       // sqlite3_system_errno() of the connection, 0 = none; a GetLastError() code on Windows
-    SQLITE_INIT_RECOVERY recovery;
-} SQLITE_INIT_FAILURE;
-
-// The last failure recorded by this thread (init_database_batch() records every failing statement).
-void sqlite_init_failure_clear(void);
-void sqlite_init_failure_record(sqlite3 *database, const char *stage, const char *statement, int rc);
-void sqlite_init_failure_get(SQLITE_INIT_FAILURE *dst);
-void sqlite_init_failure_format(const SQLITE_INIT_FAILURE *f, char *dst, size_t dst_size);
-
-void sql_drop_table(const char *table);
-void sqlite_now_usec(sqlite3_context *context, int argc, sqlite3_value **argv);
-
 
 int sqlite_get_pragma_value(sqlite3 *database, const char *sql);
 int get_free_page_count(sqlite3 *database);
@@ -171,7 +144,6 @@ int sqlite_library_init(void);
 
 void sql_close_database(sqlite3 *database, const char *database_name);
 void sqlite_close_databases(void);
-sqlite3 *sqlite_unittest_open_without_dqs(const char *test_name, const char *fixture_sql);
 int sqlite_lease_unittest(void);
 // Runs the real sqlite_close_databases(): it MUST be the last SQLite work of its process (the end of -W unittest, or
 // -W sqlite-lease-test).

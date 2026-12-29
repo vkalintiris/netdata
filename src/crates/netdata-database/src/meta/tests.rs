@@ -17,13 +17,16 @@ struct Test {
 
 fn open(journal: &str) -> Test {
     settings::set_usual();
+    if journal == "DELETE" {
+        settings::set_no_wal();
+    }
     let directory = TempDir::new().unwrap();
-    let of_c = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
-    of_c.pragma_update(None, "journal_mode", journal).unwrap();
-    of_c.execute_batch("CREATE TABLE t (a)").unwrap();
     let turns = Box::leak(Box::<Turns>::default());
+    let meta = Meta::open(Some(directory.path()), turns).unwrap();
+    let of_c = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
+    of_c.execute_batch("CREATE TABLE t (a)").unwrap();
     Test {
-        meta: Meta::open(Some(directory.path()), turns),
+        meta,
         turns,
         of_c,
         directory,
@@ -148,10 +151,10 @@ fn nothing_is_stored_after_the_end() {
 fn the_one_of_the_agent_for_tests_is_in_memory() {
     settings::set_usual();
     assert!(matches!(of_agent(), Err(Failure::Closed)));
+    open_of_agent(None).unwrap();
     let of_c = Connection::open(FOR_TESTS).unwrap();
     of_c.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (5), (6)")
         .unwrap();
-    open_of_agent(None);
     assert!(probe::change("INSERT INTO t VALUES (?), (x'01')", &[&7]));
     assert_eq!(
         probe::numbers("SELECT a, 1 FROM t LIMIT 3", &[]),

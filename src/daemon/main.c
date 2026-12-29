@@ -7,6 +7,8 @@
 #include "static_threads.h"
 #include "health/health-unittest.h"
 #include "database/contexts/rrdcontext-rust-test.h"
+#include "daemon/rust-bytes.h"
+#include "netdata-database.h"
 #include "netdata-health-engine.h"
 #include "web/api/queries/backfill.h"
 #include "web/mcp/mcp.h"
@@ -377,6 +379,10 @@ static void fatal_status_file_save(void) {
     exit(1);
 }
 
+static bool care_for_database(netdata_database_care_t care) {
+    return !sqlite_library_init() && netdata_database_care_for_meta(nd_bytes_of_text(netdata_configured_cache_dir), care);
+}
+
 int netdata_main(int argc, char **argv) {
     libjudy_malloc_init();
     string_init();
@@ -491,24 +497,24 @@ int netdata_main(int argc, char **argv) {
                             return pgd_counter_test();
 #endif
 
-                        if(strcmp(optarg, "sqlite-meta-recover") == 0) {
-                            return sql_init_meta_database(DB_CHECK_RECOVER, 0) ? 1 : 0;
-                        }
+                        if(strcmp(optarg, "sqlite-meta-recover") == 0)
+                            return care_for_database(NETDATA_DATABASE_CARE_REPAIR) ? 0 : 1;
 
                         if(strcmp(optarg, "sqlite-compact") == 0) {
-                            sql_init_meta_database(DB_CHECK_RECLAIM_SPACE, 0);
+                            care_for_database(NETDATA_DATABASE_CARE_COMPACT);
                             return 0;
                         }
 
                         if(strcmp(optarg, "sqlite-analyze") == 0) {
-                            sql_init_meta_database(DB_CHECK_ANALYZE, 0);
+                            care_for_database(NETDATA_DATABASE_CARE_ANALYZE);
                             return 0;
                         }
 
                         if(strcmp(optarg, "sqlite-alert-cleanup") == 0) {
                             errno_clear();
-                            if(sqlite_library_init() || sql_init_meta_database(DB_CHECK_NONE, 0))
-                                netdata_log_error("Failed to open database");
+                            netdata_database_trouble_t trouble = { 0 };
+                            if(sqlite_library_init() || !sql_init_meta_database(false, &trouble))
+                                netdata_log_error("Failed to open database: %s", trouble.reason);
                             else
                                 netdata_health_end_deleted_charts();
                             return 0;
@@ -636,7 +642,7 @@ int netdata_main(int argc, char **argv) {
 #ifdef ENABLE_DBENGINE
                             if (test_dbengine()) return 1;
 #endif
-                            if (test_sqlite()) return 1;
+                            if (sqlite_lease_unittest()) return 1;
                             if (string_unittest(10000)) return 1;
                             if (dictionary_unittest(10000)) return 1;
                             if (aral_unittest(10000)) return 1;

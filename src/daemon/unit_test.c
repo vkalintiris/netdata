@@ -5,7 +5,6 @@
 #include "web/api/queries/query-internal.h"
 #include "web/api/v1/api_v1_calls.h"
 #include "database/contexts/rrdcontext-internal.h"
-#include "database/sqlite/sqlite_db_migration.h"
 #include "unit_test_bridge.h"
 #include "netdata-health-engine.h"
 #ifdef OS_WINDOWS
@@ -3970,77 +3969,6 @@ int run_all_mockup_tests(void)
 
 
     return 0;
-}
-
-int test_sqlite(void) {
-    fprintf(stderr, "%s() running...\n", __FUNCTION__ );
-    sqlite3  *db_mt;
-    fprintf(stderr, "Testing SQLIte\n");
-
-    int rc = sqlite3_open(":memory:", &db_mt);
-    if (rc != SQLITE_OK) {
-        fprintf(stderr,"Failed to test SQLite: DB init failed\n");
-        return 1;
-    }
-
-    rc = sqlite3_exec_monitored(db_mt, "CREATE TABLE IF NOT EXISTS mine (id1, id2);", 0, 0, NULL);
-    if (rc != SQLITE_OK) {
-        fprintf(stderr,"Failed to test SQLite: Create table failed\n");
-        return 1;
-    }
-
-    rc = sqlite3_create_function(db_mt, "now_usec", 1, SQLITE_ANY, 0, sqlite_now_usec, 0, 0);
-    if (unlikely(rc != SQLITE_OK)) {
-        fprintf(stderr, "Failed to register internal now_usec function");
-        return 1;
-    }
-
-    // an UPDATE of the empty table would succeed without ever calling the function
-    sqlite3_stmt *res = NULL;
-    rc = sqlite3_prepare_v2(db_mt, "SELECT now_usec(0);", -1, &res, 0);
-    if (rc != SQLITE_OK) {
-        fprintf(stderr,"Failed to test SQLite: prepare of now_usec() failed\n");
-        return 1;
-    }
-    // realtime is not monotonic: a clock step during an attempt can put a correct value outside
-    // [before, after], so retry; a wrong clock or unit misses on every attempt
-    bool in_bounds = false;
-    usec_t before = 0, after = 0;
-    int64_t usec = 0;
-    for (int attempt = 0; attempt < 3 && !in_bounds; attempt++) {
-        if (attempt && sqlite3_reset(res) != SQLITE_OK) {
-            fprintf(stderr,"Failed to test SQLite: reset of now_usec() failed\n");
-            sqlite3_finalize(res);
-            return 1;
-        }
-        before = now_realtime_usec();
-        rc = sqlite3_step(res);
-        after = now_realtime_usec();
-        if (rc != SQLITE_ROW || sqlite3_column_type(res, 0) != SQLITE_INTEGER) {
-            fprintf(stderr,"Failed to test SQLite: now_usec() returned rc %d, not an integer row\n", rc);
-            sqlite3_finalize(res);
-            return 1;
-        }
-        usec = sqlite3_column_int64(res, 0);
-        in_bounds = (before <= after && (int64_t)before <= usec && usec <= (int64_t)after);
-    }
-    sqlite3_finalize(res);
-    if (!in_bounds) {
-        fprintf(stderr,"Failed to test SQLite: now_usec() returned %" PRId64 ", outside [%" PRIu64 ", %" PRIu64 "]\n",
-                usec, (uint64_t)before, (uint64_t)after);
-        return 1;
-    }
-
-    fprintf(stderr,"SQLite is OK\n");
-    (void) sqlite3_close_v2(db_mt);
-
-    // summed, not short-circuited, so each failing suite reports
-    int schema_errors = sql_migration_dqs_unittest();
-    schema_errors += sql_migration_alert_hash_unittest();
-    if (schema_errors)
-        return 1;
-
-    return sqlite_lease_unittest();
 }
 
 #ifdef OS_WINDOWS

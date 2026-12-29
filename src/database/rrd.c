@@ -98,23 +98,25 @@ int rrd_init(const char *hostname, struct rrdhost_system_info *system_info, bool
 
     rrdhost_init();
 
-    if (unlikely(sql_init_meta_database(DB_CHECK_NONE, system_info ? 0 : 1))) {
-        char reason[256];
-        int os_errno = 0;
-        sql_init_meta_failure_reason(reason, sizeof(reason), &os_errno);
-
-        if (default_rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
+    netdata_database_trouble_t trouble;
+    if (unlikely(!sql_init_meta_database(system_info == NULL, &trouble))) {
+        // without the charts and alerts of an older Agent, this one would look as if it had lost them
+        if (trouble.is_too_old || default_rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
             // report the OS error SQLite saw, not whatever errno the startup code left behind
-            errno = os_errno;
-            fatal("Failed to initialize SQLite metadata database: %s", reason);
+            errno = trouble.os_error;
+            fatal("Failed to initialize SQLite metadata database: %s", trouble.reason);
         }
 
         nd_log(NDLS_DAEMON, NDLP_WARNING,
                "Failed to initialize SQLite metadata database: %s; continuing without it since memory mode is not dbengine",
-               reason);
+               trouble.reason);
     }
 
     netdata_database_open_contexts(nd_bytes_of_text(system_info ? netdata_configured_cache_dir : NULL));
+
+    // after the metadata, so that an Agent that refuses those of an old version changes no file
+    if (!unittest)
+        ml_open_models();
 
     if (unlikely(unittest)) {
         dbengine_enabled = true;

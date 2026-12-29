@@ -15,6 +15,10 @@ bool ml_enabled(RRDHOST *rh);
 bool ml_streaming_enabled();
 
 void ml_init(void);
+
+// Opens ml.db when ml_init() has turned the detection on.
+void ml_open_models(void);
+
 void ml_fini(void);
 
 void ml_start_threads(void);

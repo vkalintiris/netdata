@@ -16,6 +16,7 @@
 #include "database/sqlite/sqlite_metadata.h"
 #include "health/health_internals.h"
 #include "netdata-agent.h"
+#include "netdata-database.h"
 #include "nrpc/nrpc.h"
 #include "rust-bytes.h"
 #include "streaming/stream-control.h"
@@ -110,7 +111,8 @@ size_t nd_agent_play_users_of_texts(void) {
 bool nd_agent_play_open_database(void) {
     netdata_database_close_meta();
     sqlite3_close_v2(db_meta);
-    if(sql_init_meta_database(DB_CHECK_NONE, 0) != 0)
+    netdata_database_trouble_t trouble;
+    if(!sql_init_meta_database(false, &trouble))
         return false;
 
     // it was stored in the database that is closed now

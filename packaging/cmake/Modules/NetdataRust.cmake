@@ -103,6 +103,9 @@ endif()
 if(ENABLE_PROMQL)
     corrosion_set_features(netdata_rust FEATURES promql)
 endif()
+if(ENABLE_BUNDLED_SQLITE)
+    corrosion_set_features(netdata_rust FEATURES recover)
+endif()
 
 if(ENABLE_NETDATA_JOURNAL_FILE_READER)
     corrosion_import_crate(MANIFEST_PATH src/crates/jf/Cargo.toml

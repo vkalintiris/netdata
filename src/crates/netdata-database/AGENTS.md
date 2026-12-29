@@ -12,7 +12,8 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 - Rust calls the modules, and C calls `interface.rs`. The build makes the C header from it: never write or edit the header.
 - What the crate needs of the Agent, as the log and the charts about SQLite, comes from `netdata-agent` through `told.rs`. The
   tests have a listener there, so they need no Agent.
-- SQLite itself is the exception to the rule that `netdata-agent` declares all functions of C: `rusqlite` calls it.
+- SQLite itself is the exception to the rule that `netdata-agent` declares all functions of C: `rusqlite` calls it. Its
+  extension `recover` is not in `rusqlite`, so `meta/repair.rs` declares its functions.
 
 ## One copy of SQLite
 
@@ -44,6 +45,15 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 - The tests of the Agent write and read rows with `meta::probe`, which only builds with the feature `agent-tests` have.
 - Texts that came from collectors are bytes. They MUST NOT pass through `loose::text`, which replaces what is not UTF-8:
   `loose::bytes` reads them. They are bound as `ValueRef::Text`; as a blob, no `WHERE` of an older Agent finds them.
+
+## The tables of `netdata-meta.db`
+
+- `meta/tables.rs` has them, for a new file. A change of an existing table also needs a step in `meta/opening.rs` and a higher
+  `VERSION`; each step is one transaction together with its version.
+- A file from before Netdata 2.0 is refused, and not a byte of it or its log changes: the user can go back and take the way
+  over a 2.x version. Nothing that writes, a `PRAGMA` neither, MUST run before its version is known.
+- A damaged file is repaired by the next start of the Agent (`meta/repair.rs`), with an extension that only the bundled SQLite
+  has: the feature `recover`, which CMake turns on.
 
 ## To add a database
 

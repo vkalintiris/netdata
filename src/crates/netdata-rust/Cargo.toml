@@ -15,6 +15,9 @@ agent-tests = ["netdata-alerts?/agent-tests", "netdata-health/agent-tests", "net
 # The PromQL API, and the alerts of alerts.d, whose rules are PromQL queries. Needs an Agent with DBengine.
 promql = ["dep:netdata-alerts", "dep:netdata-promql", "netdata-health/promql"]
 
+# The bundled SQLite has an extension that repairs a damaged database.
+recover = ["netdata-database/recover"]
+
 [dependencies]
 netdata-alerts = { workspace = true, optional = true }
 netdata-database = { workspace = true }

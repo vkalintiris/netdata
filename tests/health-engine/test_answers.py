@@ -615,7 +615,7 @@ def digests(lines):
 
 
 def older(root):
-    """The oldest database that an Agent still takes over: a log for each node, no transitions, no summaries, definitions with few columns."""
+    """The oldest database that an Agent still takes over, that of Netdata 2.0."""
     first = [chart(labels={"device": "sda"}), chart("test.b", "test.other"), values(4, a=100, b=10), values(4, a=3, b=3)]
     asked = [log(), log("after=1000000003"), *(history(f"{WINDOW}&last=100&options={one}") for one in ("minify", "config", "debug,mcp")),
              alerts(), *alarms()]
@@ -630,101 +630,13 @@ def older(root):
 
 
 def make_old(root):
-    """Makes the database of the last run one of the first version. Returns no steps: it is called before a run."""
+    """Makes the database of the last run one of Netdata 2.0. Returns no steps: it is called before a run."""
     with sqlite3.connect(root / "cache/netdata-meta.db") as db:
-        old = ("unique_id, d.alarm_id, alarm_event_id, updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, "
-               "delay_up_to_timestamp, info, exec_code, new_status, old_status, delay, new_value, old_value, last_repeat, name, chart, family, "
-               "exec, recipient, units, config_hash_id")
-        for host, in db.execute("SELECT DISTINCT host_id FROM health_log").fetchall():
-            db.execute(f"CREATE TABLE health_log_{str(uuid.UUID(bytes=host)).replace('-', '_')} AS SELECT {old} FROM health_log h, "
-                       "health_log_detail d USING (health_log_id) WHERE host_id = ?", (host,))
-        for table in "health_log", "health_log_detail":
-            db.execute(f"DROP TABLE {table}")
-        gone = {"alert_hash": ("source", "chart_labels", "summary", "time_group_condition", "time_group_value", "time_group_options", "dims_group",
-                               "data_source", "kind"),
-                "host": ("hops", "memory_mode", "abbrev_timezone", "utc_offset", "program_name", "program_version", "entries", "health_enabled",
-                         "last_connected")}
-        for table, columns in gone.items():
-            for column in columns:
-                db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
-        db.execute("PRAGMA user_version = 0")
-    return []
-
-
-SECOND = "health_log_00000000_0000_4000_8000_000000000002"
-UNREADABLE = "health_log_00000000_0000_4000_8000_000000000003"
-
-
-def make_unreadable(db, column):
-    db.execute(f"ALTER TABLE {UNREADABLE} DROP COLUMN {column}")
-    db.execute(f"ALTER TABLE {UNREADABLE} ADD COLUMN {column} AS (json(name))")  # no JSON: who reads it gets an error
-
-
-def make_old_tables(root):
-    """As `make_old`, with a second node, with one whose events cannot be read, and with tables that are not of a node."""
-    make_old(root)
-    with sqlite3.connect(root / "cache/netdata-meta.db") as db:
-        first, = db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'health_log_%'").fetchone()
-        node = uuid.UUID(SECOND[11:].replace("_", "-")).bytes
-        db.execute(f"CREATE TABLE {SECOND} AS SELECT * FROM {first} WHERE unique_id % 2")
-        db.execute(f"UPDATE {SECOND} SET recipient = 'of the second', alarm_id = alarm_id + 7")
-        db.execute(f"CREATE TABLE {UNREADABLE} AS SELECT * FROM {SECOND}")
-        make_unreadable(db, "info")
-        db.execute(f"CREATE TABLE health_log_short AS SELECT * FROM {first}")
-        db.execute(f"CREATE TABLE health_log_no_guid_{'x' * 40} AS SELECT * FROM {first}")
-        db.execute("INSERT INTO host (host_id, hostname, registry_hostname, update_every, os, timezone, tags) VALUES (?, 'second', 'parent', 1, 'linux', 'UTC', '')", (node,))
-        db.execute("INSERT INTO chart (chart_id, host_id, type, id) VALUES (x'a1', ?, 'test', 'a')", (node,))
+        for table, column in ("alert_hash", "time_group_options"), ("alert_hash", "kind"), ("health_log", "kind"):
+            db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        db.execute("PRAGMA user_version = 18")
     db.close()
     return []
-
-
-def test_old_tables(pytestconfig, tmp_path):
-    """The logs of two nodes in tables of their own, as in the oldest database, come into the shared ones. A table whose name has no GUID stays, as
-    does one whose events cannot be copied: they would be lost."""
-    if not pytestconfig.getoption("--agent"):
-        pytest.skip("no --agent given")
-
-    def play(program, name, engine):
-        root = tmp_path / name
-        root.mkdir()
-        left(program, root, engine, [[chart(), values(4, a=100), values(4, a=3)], [make_old_tables, chart(), values(1, a=3)]], [ONE], "", None, {"file": 1})
-        with sqlite3.connect(root / "cache/netdata-meta.db") as db:
-            tables = [name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'health_log%' ORDER BY name")]
-            assert SECOND not in tables and UNREADABLE in tables and len(tables) == 5, tables
-            node = SECOND[11:].replace("_", "").upper()
-            rows = db.execute(f"SELECT hex(host_id) = '{node}', h.alarm_id, name, chart, chart_context, h.recipient, h.exec, units, hex(config_hash_id), d.unique_id, d.alarm_id, alarm_event_id, "
-                              "updated_by_id, updates_id, when_key, duration, non_clear_duration, flags, exec_run_timestamp, delay_up_to_timestamp, info, exec_code, new_status, old_status, delay, "
-                              "new_value, old_value, last_repeat, length(transition_id), global_id > 0, transition_id = last_transition_id "
-                              "FROM health_log h, health_log_detail d USING (health_log_id) ORDER BY 1, d.rowid").fetchall()
-        db.close()
-        assert {row[0] for row in rows} == {0, 1} and all(sum(row[-1] for row in rows if row[0] == node) == 1 for node in (0, 1))
-        return [f"{line}\n" for line in (*tables, *rows)]
-
-    check_all(pytestconfig, "old_tables", play)
-
-
-@pytest.mark.parametrize("column", ["units", "info"])
-def test_old_table_stays(pytestconfig, tmp_path, column):
-    """The alerts of a node (they have the units) or its events (they have the info) cannot be copied: its table stays, and nothing of it is in the shared ones.
-    C removed the table when only the alerts could not be copied."""
-    if not pytestconfig.getoption("--agent"):
-        pytest.skip("no --agent given")
-
-    def make(root):
-        make_old(root)
-        with sqlite3.connect(root / "cache/netdata-meta.db") as db:
-            first, = db.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'health_log_%'").fetchone()
-            db.execute(f"CREATE TABLE {UNREADABLE} AS SELECT * FROM {first}")
-            make_unreadable(db, column)
-        db.close()
-        return []
-
-    left(pytestconfig.getoption("--agent"), tmp_path, "rust", [[chart(), values(4, a=100), values(4, a=3)], [make, chart(), values(1, a=3)]], [ONE], "", None, {"file": 1})
-    with sqlite3.connect(tmp_path / "cache/netdata-meta.db") as db:
-        nodes = [len(rows) for rows in (db.execute("SELECT DISTINCT host_id FROM health_log").fetchall(), db.execute(f"SELECT unique_id FROM {UNREADABLE}").fetchall(),
-                                        db.execute("SELECT 1 FROM health_log_detail WHERE health_log_id IS NULL").fetchall())]
-    db.close()
-    assert nodes[0] == 1 and nodes[1] > 0 and nodes[2] == 0, nodes
 
 
 RULES_NEEDED = forms, kinds, copies, odd_rows_of_rules, same_time, same_id, pages, facets, definitions, tools, who_asks, broken

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `netdata-meta.db`: the nodes, their charts, and the alerts. C still makes and writes a part of it, on a connection of its own.
+//! `netdata-meta.db`: the nodes, their charts, and the alerts. C still writes a part of it, on a connection of its own.
 //!
 //! [`crate::charts`] and [`crate::health`] have the functions for what is stored.
 use crate::{
@@ -7,11 +7,16 @@ use crate::{
     connection::File,
     database::{Database, turn},
     failure::Failure,
-    interface::Cache,
+    interface::{Cache, Care},
     told,
     turns::Turns,
     work::Work,
 };
+mod opening;
+mod repair;
+mod tables;
+
+pub(crate) use opening::Trouble;
 use std::{
     fs,
     path::Path,
@@ -30,6 +35,12 @@ const PAGES: i32 = 1000;
 
 const NAME: &str = "netdata-meta.db";
 
+/// The next start of the Agent repairs the file if there is one with this name.
+const RECOVER: &str = ".netdata-meta.db.recover";
+
+/// The next start of the Agent sets the file aside if there is one with this name.
+const DELETE: &str = ".netdata-meta.db.delete";
+
 /// In memory, for all connections of the process.
 const FOR_TESTS: &str = "file:/netdata-meta.db?vfs=memdb";
 
@@ -38,17 +49,40 @@ pub(crate) static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
 
 static OF_AGENT: RwLock<Option<Arc<Meta>>> = RwLock::new(None);
 
-/// That of the Agent, which C opened.
+/// That of the Agent.
 pub fn of_agent() -> Result<Arc<Meta>, Failure> {
     let meta = OF_AGENT.read().unwrap_or_else(PoisonError::into_inner);
     meta.clone().ok_or(Failure::Closed)
 }
 
 /// Opens that of the Agent, in place of an earlier one.
-pub(crate) fn open_of_agent(directory: Option<&Path>) {
+pub(crate) fn open_of_agent(directory: Option<&Path>) -> Result<(), Trouble> {
     let meta = Meta::open(directory, &TURNS);
-    let mut of_agent = OF_AGENT.write().unwrap_or_else(PoisonError::into_inner);
-    *of_agent = Some(Arc::new(meta));
+    let (meta, result) = match meta {
+        Ok(meta) => (Some(Arc::new(meta)), Ok(())),
+        Err(trouble) => (None, Err(trouble)),
+    };
+    *OF_AGENT.write().unwrap_or_else(PoisonError::into_inner) = meta;
+    result
+}
+
+/// Returns whether this build can do it with this file. The log has whether it worked.
+pub(crate) fn care(directory: &Path, care: Care) -> bool {
+    let file = File::new(directory.join(NAME));
+    let path = file.path().display();
+    if let Err(trouble @ Trouble::TooOld { .. }) = opening::look(&file) {
+        told::error(&format!("SQL: {path}: {trouble}"));
+        return false;
+    }
+    let (sql, what) = match care {
+        Care::Repair => return repair::repair(&file),
+        Care::Compact => ("VACUUM", "making it smaller"),
+        Care::Analyze => ("ANALYZE", "counting what is in it"),
+    };
+    told::info(&format!("SQL: {path}: {what}"));
+    // the log has what does not work
+    let _ = file.write().and_then(|writer| writer.work().run_once(sql));
+    true
 }
 
 /// The file, whose tables are there.
@@ -60,8 +94,8 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// Opens the one in this directory. Without a directory it is one for tests, in memory.
-    pub(crate) fn open(directory: Option<&Path>, turns: &'static Turns) -> Self {
+    /// Opens the one in this directory, with all of its tables. Without a directory it is one for tests, in memory.
+    pub(crate) fn open(directory: Option<&Path>, turns: &'static Turns) -> Result<Self, Trouble> {
         let path = match directory {
             Some(directory) => directory.join(NAME),
             None => FOR_TESTS.into(),
@@ -76,9 +110,20 @@ impl Meta {
             let checkpoints = turn(&checkpoints).clone();
             checkpoints.map_or(pages >= PAGES, |thread| thread.committed(pages.into()))
         };
-        // the log has what does not work
-        let _ = meta.database.join(has_to_copy);
-        meta
+        if directory.is_some() {
+            opening::mend(meta.file());
+        }
+        let mut writer = match opening::open(meta.file()) {
+            Ok(writer) => writer,
+            Err(trouble) => {
+                let is_marked = meta.mark(trouble.failure());
+                return Err(trouble.with_mark(is_marked));
+            }
+        };
+        // the log has why SQLite copies the log itself then
+        let _ = writer.after_commit(has_to_copy);
+        meta.database.begin(writer);
+        Ok(meta)
     }
 
     pub(crate) fn file(&self) -> &Arc<File> {
@@ -160,15 +205,16 @@ impl Meta {
         result
     }
 
-    /// Has the next start repair a damaged file, or set it aside if it is none of SQLite. C does that.
-    fn mark(&self, failure: Failure) {
+    /// Has the next start repair a damaged file, or set it aside if it is none of SQLite. Returns whether it will, `None` if this is
+    /// no such failure.
+    fn mark(&self, failure: Failure) -> Option<bool> {
         let (name, what) = match failure {
-            Failure::Damaged => (".netdata-meta.db.recover", "repairs it"),
-            Failure::NotADatabase => (".netdata-meta.db.delete", "makes a new one"),
-            _ => return,
+            Failure::Damaged => (RECOVER, "repairs it"),
+            Failure::NotADatabase => (DELETE, "makes a new one"),
+            _ => return None,
         };
         if self.is_marked.swap(true, Ordering::Relaxed) {
-            return;
+            return Some(true);
         }
         let file = self.file();
         let mark = file.path().with_file_name(name);
@@ -177,7 +223,8 @@ impl Meta {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let name = file.name();
-        match options.open(&mark) {
+        let marked = options.open(&mark);
+        match &marked {
             Ok(_) => told::error(&format!(
                 "SQL: {name} is damaged. The next start of the Agent {what}."
             )),
@@ -189,6 +236,7 @@ impl Meta {
                 ));
             }
         }
+        Some(marked.is_ok())
     }
 }
 

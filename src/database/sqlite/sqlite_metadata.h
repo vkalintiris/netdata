@@ -6,9 +6,6 @@
 #include "sqlite3.h"
 #include "sqlite_functions.h"
 
-// the schema version an agent migrates its metadata database to on startup
-#define DB_METADATA_VERSION 20
-
 extern sqlite3 *db_meta;
 
 typedef enum event_log_type {
@@ -19,14 +16,6 @@ typedef enum event_log_type {
     EVENT_AGENT_MAX,
 } event_log_type_t;
 void get_agent_event_time_median_init(void);
-
-typedef enum db_check_action_type {
-    DB_CHECK_NONE          = (1 << 0),
-    DB_CHECK_RECLAIM_SPACE = (1 << 1),
-    DB_CHECK_ANALYZE       = (1 << 2),
-    DB_CHECK_CONT          = (1 << 3),
-    DB_CHECK_RECOVER       = (1 << 4),
-} db_check_action_type_t;
 
 // To initialize and shutdown
 void metadata_sync_init(void);
@@ -50,10 +39,10 @@ void invalidate_node_instances(nd_uuid_t *host_id, nd_uuid_t *claim_id);
 RRDLABELS *sql_load_host_labels(nd_uuid_t *host_id);
 bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *label_value);
 
-int sql_init_meta_database(db_check_action_type_t rebuild, int memory);
-// *os_errno gets the OS errno for CANTOPEN/IOERR failures and 0 otherwise; on Windows it is always 0 because SQLite
-// reports GetLastError() codes there
-void sql_init_meta_failure_reason(char *dst, size_t dst_size, int *os_errno);
+// Rust gets netdata-meta.db ready, then the code here opens a connection of its own to it. in_memory: for tests, without a file.
+// When this returns false, trouble says why.
+struct netdata_database_trouble_t;
+bool sql_init_meta_database(bool in_memory, struct netdata_database_trouble_t *trouble);
 
 void cleanup_agent_event_log(void);
 void add_agent_event(event_log_type_t event_id, int64_t value);

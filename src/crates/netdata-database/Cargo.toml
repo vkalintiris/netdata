@@ -12,6 +12,8 @@ workspace = true
 [features]
 # Rust has the alerts of `alerts.d`, whose copies are in the tables of the others.
 promql = []
+# The Agent has its own SQLite with the extension `recover`, which repairs a damaged file.
+recover = []
 # For the tests that run in the Agent: they read and write any row.
 agent-tests = ["rusqlite/backup"]
 # SQLite itself, for the tests of this crate and of the crates that use it. The Agent has its own copy, and two of them in one

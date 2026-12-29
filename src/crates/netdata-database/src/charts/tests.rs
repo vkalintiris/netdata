@@ -7,17 +7,8 @@ use tempfile::TempDir;
 
 const HOST: [u8; 16] = [7; 16];
 
-/// As C makes them, with the rows of a node that has two charts, and of another node.
-const TABLES: &str = "
-    CREATE TABLE chart(chart_id blob PRIMARY KEY, host_id blob, type text, id text, name text,
-        family text, context text, title text, unit text, plugin text, module text, priority int, update_every int,
-        chart_type int, memory_mode int, history_entries);
-    CREATE TABLE dimension(dim_id blob PRIMARY KEY, chart_id blob, id text, name text,
-        multiplier int, divisor int , algorithm int, options text);
-    CREATE TABLE chart_label(chart_id blob, source_type int, label_key text,
-        label_value text, date_created int, PRIMARY KEY (chart_id, label_key));
-    CREATE INDEX ind_d2 on dimension (chart_id);
-    CREATE INDEX ind_c3 on chart (host_id);
+/// The rows of a node that has two charts, and of another node.
+const ROWS: &str = "
     INSERT INTO chart VALUES
         (x'22222222222222222222222222222222', x'07070707070707070707070707070707', 'disk', 'sda', NULL,
          NULL, 'disk.io', 'Title', 'KiB/s', 'plugin', 'module', 2000, 2, 3, 0, 0),
@@ -39,15 +30,15 @@ const TABLES: &str = "
 fn directory() -> (TempDir, Connection) {
     settings::set_usual();
     let directory = TempDir::new().unwrap();
+    drop(open(&directory));
     let writer = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
-    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
-    writer.execute_batch(TABLES).unwrap();
+    writer.execute_batch(ROWS).unwrap();
     (directory, writer)
 }
 
 fn open(directory: &TempDir) -> Meta {
     let turns = Box::leak(Box::<Turns>::default());
-    Meta::open(Some(directory.path()), turns)
+    Meta::open(Some(directory.path()), turns).unwrap()
 }
 
 fn dimension(last: u8) -> [u8; 16] {
@@ -149,16 +140,22 @@ fn the_dimensions_of_a_node_come_in_the_order_in_which_they_were_made() {
 #[test]
 fn the_labels_of_a_chart() {
     let (directory, _writer) = directory();
-    let label = |key, value, source| Label { key, value, source };
-    let mut expected = vec![
-        label(Some(b"b".as_slice()), Some(b"two".as_slice()), 2),
-        label(Some(b"a"), None, 1),
-    ];
-    let result = open(&directory).labels(&[0x11; 16], |found| {
-        assert_eq!(Some(found), expected.pop().as_ref());
+    // SQLite may give them in any order
+    let mut found = Vec::new();
+    let result = open(&directory).labels(&[0x11; 16], |label| {
+        found.push((
+            label.key.map(<[u8]>::to_vec),
+            label.value.map(<[u8]>::to_vec),
+            label.source,
+        ));
         true
     });
-    assert_eq!((result, expected.len()), (Ok(true), 0));
+    found.sort_unstable();
+    let expected = [
+        (Some(b"a".into()), None, 1),
+        (Some(b"b".into()), Some(b"two".into()), 2),
+    ];
+    assert_eq!((result, found), (Ok(true), expected.into()));
 }
 
 #[test]
@@ -211,34 +208,24 @@ fn a_damaged_file_is_marked_for_the_next_start() {
     let (directory, writer) = directory();
     drop(writer);
     let path = directory.path().join("netdata-meta.db");
-    let good = fs::read(&path).unwrap();
     let marks = |names: [&str; 2]| names.map(|name| directory.path().join(name).exists());
     let marks = || marks([".netdata-meta.db.recover", ".netdata-meta.db.delete"]);
 
-    let mut damaged = good.clone();
+    // a disk fails while the Agent runs
+    let charts = open(&directory);
+    let mut damaged = fs::read(&path).unwrap();
     // all but the schema
     damaged[4096..].fill(0xff);
     fs::write(&path, damaged).unwrap();
-    assert_eq!(ids(&open(&directory)).0, Err(Failure::Damaged));
+    assert_eq!(ids(&charts).0, Err(Failure::Damaged));
     assert_eq!(marks(), [true, false]);
-    assert!(ERRORS.take()[1].ends_with("The next start of the Agent repairs it."));
-
-    fs::remove_file(directory.path().join(".netdata-meta.db.recover")).unwrap();
-    fs::write(&path, [b'x'; 8192]).unwrap();
-    let charts = open(&directory);
-    assert_eq!(charts.labels(&HOST, |_| true), Err(Failure::NotADatabase));
-    assert_eq!(marks(), [false, true]);
-    // once is enough
-    fs::remove_file(directory.path().join(".netdata-meta.db.delete")).unwrap();
-    assert_eq!(ids(&charts).0, Err(Failure::NotADatabase));
-    assert_eq!(marks(), [false, false]);
-}
-
-#[test]
-fn a_file_that_is_missing_is_a_failure() {
-    settings::set_usual();
-    let directory = TempDir::new().unwrap();
-    assert_eq!(ids(&open(&directory)), (Err(Failure::Failed), vec![]));
+    let errors = ERRORS.take();
+    assert!(
+        errors
+            .last()
+            .unwrap()
+            .ends_with("The next start of the Agent repairs it.")
+    );
 }
 
 #[test]

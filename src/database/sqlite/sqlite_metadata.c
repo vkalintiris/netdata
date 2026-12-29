@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sqlite_metadata.h"
-#ifdef ENABLE_BUNDLED_SQLITE
-#include "sqlite3recover.h"
-#endif
 #include "health/health_internals.h"
 #include "netdata-health-engine.h"
+#include "netdata-database.h"
 
-#include "sqlite_db_migration.h"
 #ifdef ENABLE_PROMQL
 #include "web/api/promql/operations.h"
 #endif
@@ -20,136 +17,6 @@
 #define SHUTDOWN_REQUESTED(config) (__atomic_load_n(&(config)->shutdown_requested, __ATOMIC_RELAXED))
 
 extern long long def_journal_size_limit;
-
-const char *database_config[] = {
-    "CREATE TABLE IF NOT EXISTS host(host_id BLOB PRIMARY KEY, hostname TEXT NOT NULL, "
-    "registry_hostname TEXT NOT NULL default 'unknown', update_every INT NOT NULL default 1, "
-    "os TEXT NOT NULL default 'unknown', timezone TEXT NOT NULL default 'unknown', tags TEXT NOT NULL default '',"
-    "hops INT NOT NULL DEFAULT 0,"
-    "memory_mode INT DEFAULT 0, abbrev_timezone TEXT DEFAULT '', utc_offset INT NOT NULL DEFAULT 0,"
-    "program_name TEXT NOT NULL DEFAULT 'unknown', program_version TEXT NOT NULL DEFAULT 'unknown', "
-    "entries INT NOT NULL DEFAULT 0,"
-    "health_enabled INT NOT NULL DEFAULT 0, last_connected INT NOT NULL DEFAULT 0)",
-
-    "CREATE TABLE IF NOT EXISTS chart(chart_id blob PRIMARY KEY, host_id blob, type text, id text, name text, "
-    "family text, context text, title text, unit text, plugin text, module text, priority int, update_every int, "
-    "chart_type int, memory_mode int, history_entries)",
-
-    "CREATE TABLE IF NOT EXISTS dimension(dim_id blob PRIMARY KEY, chart_id blob, id text, name text, "
-    "multiplier int, divisor int , algorithm int, options text)",
-
-    "CREATE TABLE IF NOT EXISTS metadata_migration(filename text, file_size, date_created int)",
-
-    "CREATE TABLE IF NOT EXISTS chart_label(chart_id blob, source_type int, label_key text, "
-    "label_value text, date_created int, PRIMARY KEY (chart_id, label_key))",
-
-    "CREATE TRIGGER IF NOT EXISTS del_chart_label AFTER DELETE ON chart "
-    "BEGIN DELETE FROM chart_label WHERE chart_id = old.chart_id; END",
-
-    "CREATE TRIGGER IF NOT EXISTS del_chart "
-    "AFTER DELETE ON dimension "
-    "FOR EACH ROW "
-    "BEGIN"
-    "  DELETE FROM chart WHERE chart_id = OLD.chart_id "
-    "  AND NOT EXISTS (SELECT 1 FROM dimension WHERE chart_id = OLD.chart_id);"
-    "END",
-
-    "CREATE TABLE IF NOT EXISTS node_instance (host_id blob PRIMARY KEY, claim_id, node_id, date_created)",
-
-    "CREATE TABLE IF NOT EXISTS alert_hash(hash_id blob PRIMARY KEY, date_updated int, alarm text, template text, "
-    "on_key text, class text, component text, type text, os text, hosts text, lookup text, "
-    "every text, units text, calc text, families text, plugin text, module text, charts text, green text, "
-    "red text, warn text, crit text, exec text, to_key text, info text, delay text, options text, "
-    "repeat text, host_labels text, p_db_lookup_dimensions text, p_db_lookup_method text, p_db_lookup_options int, "
-    "p_db_lookup_after int, p_db_lookup_before int, p_update_every int, source text, chart_labels text, "
-    "summary text, time_group_condition INT, time_group_value DOUBLE, time_group_options text, dims_group INT, data_source INT, "
-    "kind INT)",
-
-    "CREATE TABLE IF NOT EXISTS host_info(host_id blob, system_key text NOT NULL, system_value text NOT NULL, "
-    "date_created INT, PRIMARY KEY(host_id, system_key))",
-
-    "CREATE TABLE IF NOT EXISTS host_label(host_id blob, source_type int, label_key text NOT NULL, "
-    "label_value text NOT NULL, date_created INT, PRIMARY KEY (host_id, label_key))",
-
-    "CREATE TRIGGER IF NOT EXISTS ins_host AFTER INSERT ON host BEGIN INSERT INTO node_instance (host_id, date_created)"
-    " SELECT new.host_id, unixepoch() WHERE new.host_id NOT IN (SELECT host_id FROM node_instance); END",
-
-    "CREATE TABLE IF NOT EXISTS health_log (health_log_id INTEGER PRIMARY KEY, host_id blob, alarm_id int, "
-    "config_hash_id blob, name text, chart text, family text, recipient text, units text, exec text, "
-    // kind: 1 for the alerts of alerts.d, see src/crates/netdata-alerts/src/cloud.rs
-    "chart_context text, last_transition_id blob, chart_name text, kind INT, UNIQUE (host_id, alarm_id))",
-
-    "CREATE TABLE IF NOT EXISTS health_log_detail (health_log_id int, unique_id int, alarm_id int, alarm_event_id int, "
-    "updated_by_id int, updates_id int, when_key int, duration int, non_clear_duration int, "
-    "flags int, exec_run_timestamp int, delay_up_to_timestamp int, "
-    "info text, exec_code int, new_status real, old_status real, delay int, "
-    "new_value double, old_value double, last_repeat int, transition_id blob, global_id int, summary text)",
-
-    "CREATE INDEX IF NOT EXISTS ind_d2 on dimension (chart_id)",
-    "CREATE INDEX IF NOT EXISTS ind_c3 on chart (host_id)",
-    "CREATE INDEX IF NOT EXISTS health_log_ind_1 ON health_log (host_id)",
-    // each new alert looks for the number that it had before
-    "CREATE INDEX IF NOT EXISTS health_log_ind_2 ON health_log (host_id, chart, name)",
-    "CREATE INDEX IF NOT EXISTS health_log_d_ind_2 ON health_log_detail (global_id)",
-    "CREATE INDEX IF NOT EXISTS health_log_d_ind_3 ON health_log_detail (transition_id)",
-    "CREATE INDEX IF NOT EXISTS health_log_d_ind_9 ON health_log_detail (unique_id DESC, health_log_id)",
-    "CREATE INDEX IF NOT EXISTS health_log_d_ind_6 on health_log_detail (health_log_id, when_key)",
-
-    "CREATE TABLE IF NOT EXISTS agent_event_log (id INTEGER PRIMARY KEY, version TEXT, event_type INT, value, date_created INT)",
-    "CREATE INDEX IF NOT EXISTS idx_agent_event_log1 on agent_event_log (event_type)",
-
-    "CREATE TABLE IF NOT EXISTS alert_queue "
-    " (host_id BLOB, health_log_id INT, unique_id INT, alarm_id INT, status INT, date_scheduled INT, "
-    " UNIQUE(host_id, health_log_id, alarm_id))",
-
-    "CREATE INDEX IF NOT EXISTS ind_alert_queue1 ON alert_queue(host_id, date_scheduled)",
-
-    "CREATE TABLE IF NOT EXISTS alert_version (health_log_id INTEGER PRIMARY KEY, unique_id INT, status INT, "
-    "version INT, date_submitted INT)",
-
-    "CREATE TABLE IF NOT EXISTS aclk_queue (sequence_id INTEGER PRIMARY KEY, host_id blob, health_log_id INT, "
-    "unique_id INT, date_created INT,  UNIQUE(host_id, health_log_id))",
-
-    "CREATE TABLE IF NOT EXISTS alert_hash_cloud (hash_id BLOB PRIMARY KEY)",
-
-    "CREATE TABLE IF NOT EXISTS ctx_metadata_cleanup (id INTEGER PRIMARY KEY, host_id BLOB, context TEXT NOT NULL, date_created INT NOT NULL, "
-    "UNIQUE (host_id, context))",
-
-    NULL
-};
-
-const char *database_cleanup[] = {
-    "DELETE FROM host WHERE host_id NOT IN (SELECT host_id FROM chart)",
-    "DELETE FROM node_instance WHERE host_id NOT IN (SELECT host_id FROM host)",
-    "DELETE FROM host_info WHERE host_id NOT IN (SELECT host_id FROM host)",
-    "DELETE FROM host_label WHERE host_id NOT IN (SELECT host_id FROM host)",
-    "DELETE FROM ctx_metadata_cleanup WHERE host_id NOT IN (SELECT host_id FROM host)",
-    "DROP TRIGGER IF EXISTS tr_dim_del",
-    "DROP INDEX IF EXISTS ind_d1",
-    "DROP INDEX IF EXISTS ind_c1",
-    "DROP INDEX IF EXISTS ind_c2",
-    "DROP INDEX IF EXISTS alert_hash_index",
-    "DROP INDEX IF EXISTS health_log_d_ind_4",
-    "DROP INDEX IF EXISTS health_log_d_ind_1",
-    "DROP INDEX IF EXISTS health_log_d_ind_5",
-    // health_log_d_ind_7 (alarm_id) and health_log_d_ind_8 (new_status, updated_by_id) are
-    // dropped because nothing can drive a lookup through them. alarm_id is only ever filtered
-    // alongside a far more selective column (transition_id, ~1 row/value, or health_log_id,
-    // ~81), so once the database has statistics the planner prefers those - and on the
-    // databases that have none yet it picks health_log_d_ind_7, which is the worse choice on a
-    // parent, where one alarm_id spans every child's rows. new_status only appears as
-    // "(new_status > 2 OR old_status > 2)" - a range OR'd with an unindexed column, which
-    // cannot drive an index - and updated_by_id only as "<> 0", which never constrains one.
-    // On a large parent they cost ~800MB and 2 of 7 b-tree updates on every insert and delete.
-    //
-    // A conditional drop is enough - this list runs on every startup, after the migrations and
-    // after database_config[], so it covers both new and existing databases and is a no-op once
-    // they are gone. No version bump.
-    "DROP INDEX IF EXISTS health_log_d_ind_7",
-    "DROP INDEX IF EXISTS health_log_d_ind_8",
-    "DELETE FROM alert_hash_cloud WHERE hash_id NOT IN (SELECT hash_id FROM alert_hash)",
-    NULL
-};
 
 sqlite3 *db_meta = NULL;
 
@@ -663,102 +530,6 @@ done:
     return result;
 }
 
-// Returns 0 when a recovery was attempted and 1 when this build cannot run one at all. The outcome
-// of a recovery that did run is only logged, as before.
-static int recover_database(const char *sqlite_database, const char *new_sqlite_database)
-{
-#ifdef ENABLE_BUNDLED_SQLITE
-    sqlite3 *database;
-    int rc = sqlite3_open(sqlite_database, &database);
-    if (rc != SQLITE_OK)
-        return 0;
-
-    netdata_log_info("Recover %s", sqlite_database);
-    netdata_log_info("     to %s", new_sqlite_database);
-
-    // This will remove the -shm and -wal files when we close the database
-    (void)db_execute(database, "select count(*) from sqlite_master limit 0", NULL);
-
-    sqlite3_recover *recover = sqlite3_recover_init(database, "main", new_sqlite_database);
-    if (recover) {
-
-        rc = sqlite3_recover_run(recover);
-
-        if (rc == SQLITE_OK)
-            netdata_log_info("Recover complete");
-        else
-            netdata_log_error("Recover encountered an error but the database may be usable");
-
-        rc = sqlite3_recover_finish(recover);
-
-        (void) sqlite3_close_v2(database);
-
-        if (rc == SQLITE_OK) {
-            rc = rename(new_sqlite_database, sqlite_database);
-            if (rc == 0) {
-                netdata_log_info("Renamed %s", new_sqlite_database);
-                netdata_log_info("     to %s", sqlite_database);
-            }
-        }
-        else
-            netdata_log_error("Recover failed to free resources");
-    }
-    else
-        (void) sqlite3_close_v2(database);
-
-    return 0;
-#else
-    // The recover extension is not part of the SQLite library and is not built in this mode
-    (void) new_sqlite_database;
-    netdata_log_error("Cannot recover %s, this agent is built with the system SQLite library and without the SQLite recover extension",
-                      sqlite_database);
-    return 1;
-#endif
-}
-
-
-static void sqlite_uuid_parse(sqlite3_context *context, int argc, sqlite3_value **argv)
-{
-    nd_uuid_t  uuid;
-
-    if ( argc != 1 ){
-        sqlite3_result_null(context);
-        return ;
-    }
-    int rc = uuid_parse((const char *) sqlite3_value_text(argv[0]), uuid);
-    if (rc == -1)  {
-        sqlite3_result_null(context);
-        return ;
-    }
-
-    sqlite3_result_blob(context, &uuid, sizeof(nd_uuid_t), SQLITE_TRANSIENT);
-}
-
-void sqlite_now_usec(sqlite3_context *context, int argc, sqlite3_value **argv)
-{
-    if (argc != 1 ){
-        sqlite3_result_null(context);
-        return ;
-    }
-
-    if (sqlite3_value_int(argv[0]) != 0) {
-        struct timespec req = {.tv_sec = 0, .tv_nsec = 1};
-        nanosleep(&req, NULL);
-    }
-
-    sqlite3_result_int64(context, (sqlite_int64) now_realtime_usec());
-}
-
-void sqlite_uuid_random(sqlite3_context *context, int argc, sqlite3_value **argv)
-{
-    (void)argc;
-    (void)argv;
-
-    nd_uuid_t uuid;
-    uuid_generate_random(uuid);
-    sqlite3_result_blob(context, &uuid, sizeof(nd_uuid_t), SQLITE_TRANSIENT);
-}
-
 static int64_t sql_get_wal_size(const char *database_file)
 {
     char filename[FILENAME_MAX + 1];
@@ -786,142 +557,28 @@ bool sql_metadata_wal_size_acceptable()
 
 // Init
 
-// Why the last sql_init_meta_database() failed; written and read on the thread that initializes the database.
-static __thread SQLITE_INIT_FAILURE meta_init_failure;
-
-void sql_init_meta_failure_reason(char *dst, size_t dst_size, int *os_errno)
+bool sql_init_meta_database(bool in_memory, netdata_database_trouble_t *trouble)
 {
-    sqlite_init_failure_format(&meta_init_failure, dst, dst_size);
-    if (os_errno) {
-#if defined(OS_WINDOWS)
-        // a GetLastError() code is not an errno; the reason above carries it
-        *os_errno = 0;
-#else
-        *os_errno = meta_init_failure.os_errno;
-#endif
-    }
-}
+    if (!netdata_database_open_meta(nd_bytes_of_text(in_memory ? NULL : netdata_configured_cache_dir), trouble))
+        return false;
 
-/*
- * Initialize the SQLite database
- * Return 0 on success
- */
-int sql_init_meta_database(db_check_action_type_t rebuild, int memory)
-{
-    char *err_msg = NULL;
-    char sqlite_database[FILENAME_MAX + 1];
-    int rc;
+    // the one in memory lives as long as one of the two connections
+    char filename[FILENAME_MAX + 1] = "file:/netdata-meta.db?vfs=memdb";
+    if (!in_memory)
+        snprintfz(filename, sizeof(filename) - 1, "%s/netdata-meta.db", netdata_configured_cache_dir);
 
-    memset(&meta_init_failure, 0, sizeof(meta_init_failure));
-    sqlite_init_failure_clear();
+    int rc = sqlite3_open_v2(filename, &db_meta, SQLITE_OPEN_READWRITE | (in_memory ? SQLITE_OPEN_URI : 0), NULL);
+    if (rc == SQLITE_OK)
+        rc = sqlite_configure_connection(db_meta);
+    if (rc == SQLITE_OK)
+        return true;
 
-    if (likely(!memory)) {
-        snprintfz(sqlite_database, sizeof(sqlite_database) - 1, "%s/.netdata-meta.db.recover", netdata_configured_cache_dir);
-        rc = unlink(sqlite_database);
-        snprintfz(sqlite_database, FILENAME_MAX, "%s/netdata-meta.db", netdata_configured_cache_dir);
-
-        if (rc == 0 || (rebuild & DB_CHECK_RECOVER)) {
-            char new_sqlite_database[FILENAME_MAX + 1];
-            snprintfz(new_sqlite_database, sizeof(new_sqlite_database) - 1, "%s/netdata-meta-recover.db", netdata_configured_cache_dir);
-            int recover_rc = recover_database(sqlite_database, new_sqlite_database);
-            if (rebuild & DB_CHECK_RECOVER)
-                return recover_rc;
-        }
-
-        snprintfz(sqlite_database, sizeof(sqlite_database) - 1, "%s/.netdata-meta.db.delete", netdata_configured_cache_dir);
-        rc = unlink(sqlite_database);
-        snprintfz(sqlite_database, FILENAME_MAX, "%s/netdata-meta.db", netdata_configured_cache_dir);
-        if (rc == 0) {
-            char new_sqlite_database[FILENAME_MAX + 1];
-            snprintfz(new_sqlite_database, sizeof(new_sqlite_database) - 1, "%s/netdata-meta.bad", netdata_configured_cache_dir);
-            rc = rename(sqlite_database, new_sqlite_database);
-            if (rc)
-                error_report("Failed to rename %s to %s", sqlite_database, new_sqlite_database);
-        }
-        // note: sqlite_database contains the right name
-    }
-    else
-        // the connection of Rust has the same one; it lives as long as one of the two
-        strncpyz(sqlite_database, "file:/netdata-meta.db?vfs=memdb", sizeof(sqlite_database) - 1);
-
-    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | (memory ? SQLITE_OPEN_URI : 0);
-    rc = sqlite3_open_v2(sqlite_database, &db_meta, flags, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite_init_failure_record(db_meta, "meta_open", NULL, rc);
-        error_report("Failed to initialize database at %s, due to \"%s\"", sqlite_database, sqlite3_errstr(rc));
-        goto close_database;
-    }
-
-    if (rebuild & DB_CHECK_RECLAIM_SPACE) {
-        netdata_log_info("Reclaiming space of %s", sqlite_database);
-        rc = sqlite3_exec_monitored(db_meta, "VACUUM", 0, 0, &err_msg);
-        if (rc != SQLITE_OK) {
-            error_report("Failed to execute VACUUM rc = %d (%s)", rc, err_msg);
-            sqlite3_free(err_msg);
-        }
-        else {
-            (void)db_execute(db_meta, "select count(*) from sqlite_master limit 0", NULL);
-            (void) sqlite3_close_v2(db_meta);
-        }
-        return 1;
-    }
-
-    if (rebuild & DB_CHECK_ANALYZE) {
-        errno_clear();
-        netdata_log_info("Running ANALYZE on %s", sqlite_database);
-        rc = sqlite3_exec_monitored(db_meta, "ANALYZE", 0, 0, &err_msg);
-        if (rc != SQLITE_OK) {
-            error_report("Failed to execute ANALYZE rc = %d (%s)", rc, err_msg);
-            sqlite3_free(err_msg);
-        }
-        else {
-            (void)db_execute(db_meta, "select count(*) from sqlite_master limit 0", NULL);
-            (void) sqlite3_close_v2(db_meta);
-        }
-        return 1;
-    }
-
-    errno_clear();
-    netdata_log_info("SQLite database %s initialization", sqlite_database);
-
-    rc = sqlite3_create_function(db_meta, "u2h", 1, SQLITE_ANY | SQLITE_DETERMINISTIC, 0, sqlite_uuid_parse, 0, 0);
-    if (unlikely(rc != SQLITE_OK))
-        error_report("Failed to register internal u2h function");
-
-    rc = sqlite3_create_function(db_meta, "now_usec", 1, SQLITE_ANY, 0, sqlite_now_usec, 0, 0);
-    if (unlikely(rc != SQLITE_OK))
-        error_report("Failed to register internal now_usec function");
-
-    rc = sqlite3_create_function(db_meta, "uuid_random", 0, SQLITE_ANY, 0, sqlite_uuid_random, 0, 0);
-    if (unlikely(rc != SQLITE_OK))
-        error_report("Failed to register internal uuid_random function");
-
-    int target_version = DB_METADATA_VERSION;
-
-    if (likely(!memory))
-        target_version = perform_database_migration(db_meta, DB_METADATA_VERSION);
-
-    if (configure_sqlite_database(db_meta, target_version, "meta_config"))
-        goto close_database;
-
-    if (init_database_batch(db_meta, &database_config[0], "meta_init"))
-        goto close_database;
-
-    if (init_database_batch(db_meta, &database_cleanup[0], "meta_cleanup"))
-        goto close_database;
-
-    netdata_log_info("SQLite database initialization completed");
-    if (sqlite3_busy_timeout(db_meta, SQLITE_BUSY_DELAY_MS) != SQLITE_OK)
-        nd_log_daemon(NDLP_WARNING, "SQLITE: Failed to set busy timeout to %d ms", SQLITE_BUSY_DELAY_MS);
-
-    netdata_database_open_meta(nd_bytes_of_text(memory ? NULL : netdata_configured_cache_dir));
-    return 0;
-
-close_database:
-    sqlite_init_failure_get(&meta_init_failure);
+    *trouble = (netdata_database_trouble_t){ 0 };
+    snprintfz(trouble->reason, sizeof(trouble->reason) - 1, "opening it again failed: SQLite rc %d (%s)", rc, sqlite3_errstr(rc));
     sqlite3_close_v2(db_meta);
     db_meta = NULL;
-    return 1;
+    netdata_database_close_meta();
+    return false;
 }
 
 // Metadata functions

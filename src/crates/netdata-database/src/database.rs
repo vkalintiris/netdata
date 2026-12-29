@@ -73,19 +73,8 @@ impl Database {
         prepared
     }
 
-    /// Opens it after another connection has set it up. `has_to_copy`: see [`Writer::after_commit`].
-    pub(crate) fn join(
-        &self,
-        has_to_copy: impl FnMut(i32) -> bool + Send + 'static,
-    ) -> Result<(), Failure> {
-        let mut writer = self.readers.file.write()?;
-        let joined = writer.join();
-        let joined = joined.and_then(|()| writer.after_commit(has_to_copy));
-        self.begin(writer);
-        joined
-    }
-
-    fn begin(&self, writer: Writer) {
+    /// Uses this connection from now on.
+    pub(crate) fn begin(&self, writer: Writer) {
         let has_wal = writer.has_wal().unwrap_or(false);
         self.has_wal.store(has_wal, Ordering::Release);
         *turn(&self.writer) = Some(writer);

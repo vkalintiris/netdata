@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! For the tests that run in the Agent: any row, and what a disk can do.
-use super::{NAME, of_agent};
+use super::{Meta, NAME, RECOVER, of_agent};
+use crate::turns::Turns;
 use rusqlite::{Connection, OpenFlags, ToSql, backup::Backup, params_from_iter};
 use std::{
+    env,
     error::Error,
     fs,
+    io::{Seek, SeekFrom, Write},
     path::Path,
+    process,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -94,6 +98,60 @@ pub fn load(from: &Path) -> Result<(), Box<dyn Error>> {
     let loaded = from.with_extension("loaded");
     fs::write(&loaded, bytes)?;
     copy(&Connection::open(loaded)?, &mut another()?)
+}
+
+/// Whether the start of an Agent repairs a file with a mark, without the loss of a row. An SQLite of the system cannot.
+pub fn is_repaired() -> Result<bool, Box<dyn Error>> {
+    if cfg!(not(feature = "recover")) {
+        return Ok(true);
+    }
+    let directory = env::temp_dir().join(format!("netdata-repair-{}", process::id()));
+    fs::create_dir(&directory)?;
+    let is_repaired = is_repaired_in(&directory);
+    fs::remove_dir_all(&directory)?;
+    is_repaired
+}
+
+fn is_repaired_in(directory: &Path) -> Result<bool, Box<dyn Error>> {
+    let path = directory.join(NAME);
+    let open = || {
+        let turns = Box::leak(Box::<Turns>::default());
+        Meta::open(Some(directory), turns).map_err(|trouble| trouble.to_string())
+    };
+    let is_whole = || -> rusqlite::Result<bool> {
+        let file = Connection::open(&path)?;
+        file.query_row("PRAGMA integrity_check", [], |row| {
+            Ok(row.get::<_, String>(0)? == "ok")
+        })
+    };
+
+    drop(open()?);
+    let file = Connection::open(&path)?;
+    file.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+         INSERT INTO alert_hash (hash_id, alarm) SELECT CAST(i AS BLOB), 'alert ' || i FROM n",
+    )?;
+    let (page, size): (u32, u32) = file.query_row(
+        "SELECT rootpage, (SELECT page_size FROM pragma_page_size)
+         FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'alert_hash' LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    file.close().map_err(|(_, error)| error)?;
+    let mut file = fs::OpenOptions::new().write(true).open(&path)?;
+    file.seek(SeekFrom::Start(u64::from(page - 1) * u64::from(size)))?;
+    file.write_all(&[0xff; 100])?;
+    drop(file);
+    let was_whole = is_whole()?;
+
+    fs::write(directory.join(RECOVER), "")?;
+    drop(open()?);
+    let rows: i64 = Connection::open(&path)?.query_row(
+        "SELECT count(*) FROM alert_hash WHERE alarm = 'alert ' || CAST(hash_id AS TEXT)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(!was_whole && is_whole()? && rows == 1000 && !directory.join(RECOVER).exists())
 }
 
 fn another() -> Result<Connection, Box<dyn Error>> {

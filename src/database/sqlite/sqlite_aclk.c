@@ -1260,7 +1260,7 @@ void create_aclk_config(RRDHOST *host, nd_uuid_t *host_uuid __maybe_unused, nd_u
 // in the previous shape but never read by the consumer.
 //
 // Both LEFT JOINs are guaranteed to match at most one row per host by the
-// schema (sqlite_metadata.c database_config[]): host_label has
+// schema (netdata-database/src/meta/tables.rs): host_label has
 // PRIMARY KEY (host_id, label_key), and node_instance has host_id PRIMARY KEY.
 // Row multiplication is therefore impossible here without a SQLite invariant
 // violation; no DISTINCT / GROUP BY / EXISTS wrapper needed.

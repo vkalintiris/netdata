@@ -286,9 +286,12 @@ fn only_this_crate_declares_functions_of_c() {
     {
         search(crates, &directory.join("src"), &mut found);
     }
-    assert!(
-        found.is_empty(),
-        "declare functions of C in src/sys of netdata-agent, see its AGENTS.md: {found:?}"
+    // an extension of SQLite, which rusqlite does not have
+    let of_sqlite = ("netdata-database/src/meta/repair.rs".to_owned(), 3);
+    assert_eq!(
+        found,
+        [of_sqlite],
+        "declare functions of C in src/sys of netdata-agent, see its AGENTS.md"
     );
 }
 

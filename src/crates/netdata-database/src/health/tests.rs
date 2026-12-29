@@ -10,34 +10,6 @@ use rusqlite::Connection;
 use std::collections::HashSet;
 use tempfile::TempDir;
 
-/// As C makes them.
-const TABLES: &str = "
-    CREATE TABLE host(host_id BLOB PRIMARY KEY, hostname TEXT);
-    CREATE TABLE chart(chart_id blob PRIMARY KEY, host_id blob, type text, id text);
-    CREATE TABLE alert_hash(hash_id blob PRIMARY KEY, date_updated int, alarm text, template text,
-        on_key text, class text, component text, type text, os text, hosts text, lookup text,
-        every text, units text, calc text, families text, plugin text, module text, charts text, green text,
-        red text, warn text, crit text, exec text, to_key text, info text, delay text, options text,
-        repeat text, host_labels text, p_db_lookup_dimensions text, p_db_lookup_method text, p_db_lookup_options int,
-        p_db_lookup_after int, p_db_lookup_before int, p_update_every int, source text, chart_labels text,
-        summary text, time_group_condition INT, time_group_value DOUBLE, time_group_options text, dims_group INT,
-        data_source INT, kind INT);
-    CREATE TABLE health_log (health_log_id INTEGER PRIMARY KEY, host_id blob, alarm_id int,
-        config_hash_id blob, name text, chart text, family text, recipient text, units text, exec text,
-        chart_context text, last_transition_id blob, chart_name text, kind INT, UNIQUE (host_id, alarm_id));
-    CREATE TABLE health_log_detail (health_log_id int, unique_id int, alarm_id int, alarm_event_id int,
-        updated_by_id int, updates_id int, when_key int, duration int, non_clear_duration int,
-        flags int, exec_run_timestamp int, delay_up_to_timestamp int,
-        info text, exec_code int, new_status real, old_status real, delay int,
-        new_value double, old_value double, last_repeat int, transition_id blob, global_id int, summary text);
-    CREATE TABLE alert_queue (host_id BLOB, health_log_id INT, unique_id INT, alarm_id INT, status INT, date_scheduled INT,
-        UNIQUE(host_id, health_log_id, alarm_id));
-    CREATE TABLE alert_version (health_log_id INTEGER PRIMARY KEY, unique_id INT, status INT, version INT, date_submitted INT);
-    CREATE TABLE aclk_queue (sequence_id INTEGER PRIMARY KEY, host_id blob, health_log_id INT,
-        unique_id INT, date_created INT,  UNIQUE(host_id, health_log_id));
-    CREATE TABLE alert_hash_cloud (hash_id BLOB PRIMARY KEY);
-";
-
 const NODE: [u8; 16] = [7; 16];
 const OTHER_NODE: [u8; 16] = [8; 16];
 const RULE: [u8; 16] = [9; 16];
@@ -59,13 +31,11 @@ impl Test {
     fn new() -> Self {
         settings::set_usual();
         let directory = TempDir::new().unwrap();
-        let of_c = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
-        of_c.pragma_update(None, "journal_mode", "WAL").unwrap();
-        of_c.execute_batch(TABLES).unwrap();
         let turns = Box::leak(Box::<Turns>::default());
+        let meta = Meta::open(Some(directory.path()), turns).unwrap();
         Self {
-            meta: Meta::open(Some(directory.path()), turns),
-            of_c,
+            meta,
+            of_c: Connection::open(directory.path().join("netdata-meta.db")).unwrap(),
             _directory: directory,
         }
     }
@@ -631,8 +601,10 @@ fn alerts_of_charts_that_are_gone() {
     test.store(&of_disk, None);
     test.meta.store_event(&OTHER_NODE, &of_disk, None).unwrap();
     test.change(
-        "INSERT INTO host VALUES (x'07070707070707070707070707070707', 'mine'), (x'0808', NULL);
-         INSERT INTO chart VALUES (x'01', x'07070707070707070707070707070707', 'system', 'cpu')",
+        // old Agents made the table with names that can be NULL
+        "CREATE TABLE old AS SELECT * FROM host; DROP TABLE host; ALTER TABLE old RENAME TO host;
+         INSERT INTO host (host_id, hostname) VALUES (x'07070707070707070707070707070707', 'mine'), (x'0808', NULL);
+         INSERT INTO chart (chart_id, host_id, type, id) VALUES (x'01', x'07070707070707070707070707070707', 'system', 'cpu')",
     );
     let mut nodes = Vec::new();
     let read = test
@@ -900,7 +872,9 @@ fn a_long_history_ends_when_nobody_waits_for_it() {
     };
     let mut seen = 0;
     assert_eq!(test.meta.history(which, &|| true, |_| seen += 1), Ok(()));
-    assert_eq!(seen, 0);
+    // SQLite asks from time to time only
+    assert!(seen < 1000, "{seen}");
+    seen = 0;
     assert_eq!(test.meta.history(which, &|| false, |_| seen += 1), Ok(()));
     assert_eq!(seen, 49_002);
 }

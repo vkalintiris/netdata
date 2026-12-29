@@ -154,6 +154,22 @@ For detailed instructions, see [Update your Netdata Docker container](/packaging
 <br/>
 </details>
 
+## Update from a Version Before 2.0
+
+This version cannot read the metadata database of a Netdata that is older than 2.0. If it finds one, it does not start and it does not change your files. The log of the daemon then contains this text:
+
+```text
+netdata-meta.db is from a Netdata older than 2.0
+```
+
+To keep your metrics and your alert history, do these steps:
+
+1. Install Netdata 2.13. For example, use the [kickstart script](/packaging/installer/methods/kickstart.md) with the option `--install-version 2.13.1`.
+2. Start it one time. It converts the database to the format that this version can read.
+3. Update to the latest version.
+
+If you do not need the old data, stop Netdata and delete the files in its [cache directory](/docs/netdata-agent/backup-and-restore-an-agent.md). Netdata then starts with an empty database.
+
 ## Additional Configuration
 
 Source and static installations download updates from `https://artifacts.netdata.cloud/<channel>/latest`,

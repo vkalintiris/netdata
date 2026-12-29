@@ -21,7 +21,7 @@ use crate::{
 };
 use netdata_agent::Bytes;
 use std::{
-    ffi::c_void,
+    ffi::{c_char, c_void},
     path::Path,
     ptr, slice,
     sync::{Arc, OnceLock},
@@ -537,16 +537,72 @@ pub extern "C" fn netdata_database_close_contexts() {
     }
 }
 
-/// Opens `netdata-meta.db` in this directory, after C has made its tables. An empty name of the directory is for tests: that is the
-/// one in memory, `file:/netdata-meta.db?vfs=memdb`. A later call closes the one of before.
+/// Why `netdata-meta.db` cannot be used.
+#[repr(C)]
+pub struct Trouble {
+    /// It is of a version that this Agent does not know any more. Nothing was changed, and another version has to open it first.
+    pub is_too_old: bool,
+    /// The `errno` of the system, 0 if it has nothing to do with it.
+    pub os_error: i32,
+    /// For the user and for the reports of failed starts. It ends with a zero, and is cut if it is too long.
+    pub reason: [c_char; 512],
+}
+
+/// Opens `netdata-meta.db` in this directory. Before that it repairs a damaged one or sets it aside, if the last run asked for it; then
+/// it gives the file the tables that it lacks. An empty name of the directory is for tests: that is the one in memory,
+/// `file:/netdata-meta.db?vfs=memdb`. A later call closes the one of before. When this returns false, `trouble` says why, and nothing is
+/// stored or loaded.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_open_meta(
+    directory: Bytes,
+    trouble: *mut Trouble,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let directory = unsafe { directory.get() };
+    let opened = meta::open_of_agent((!directory.is_empty()).then(|| path(directory)));
+    let Err(why) = opened else {
+        return true;
+    };
+    let mut reason = [0; 512];
+    let text = why.to_string();
+    // the last one stays 0
+    for (to, byte) in reason[..511].iter_mut().zip(text.bytes()) {
+        *to = byte.cast_signed() as c_char;
+    }
+    let why = Trouble {
+        is_too_old: why.is_too_old(),
+        os_error: why.errno(),
+        reason,
+    };
+    // SAFETY: as above.
+    unsafe { trouble.write(why) };
+    false
+}
+
+/// What a user can have done with the file while no Agent runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub enum Care {
+    /// Reads all that is left of a damaged file into a new one.
+    Repair,
+    /// Gives free pages back to the disk.
+    Compact,
+    /// Counts what is in the tables, so that SQLite finds better ways to read them.
+    Analyze,
+}
+
+/// Takes care of `netdata-meta.db` in this directory, which nobody uses. Returns false when this build cannot do it. The log has
+/// whether it worked.
 ///
 /// # Safety
 /// The argument must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_database_open_meta(directory: Bytes) {
+pub unsafe extern "C" fn netdata_database_care_for_meta(directory: Bytes, care: Care) -> bool {
     // SAFETY: the caller follows the rules above.
-    let directory = unsafe { directory.get() };
-    meta::open_of_agent((!directory.is_empty()).then(|| path(directory)));
+    meta::care(path(unsafe { directory.get() }), care)
 }
 
 /// Closes what [`netdata_database_open_meta`] opened. Nothing of Rust is stored or loaded from now on. It waits some seconds for the

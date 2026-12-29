@@ -576,8 +576,12 @@ void ml_init()
         worker->stream_payload_buffer = buffer_create(0, NULL);
         worker->stream_wb_buffer = buffer_create(0, NULL);
     }
+}
 
-    ml_db_open();
+void ml_open_models()
+{
+    if (Cfg.enable_anomaly_detection)
+        ml_db_open();
 }
 
 void ml_db_open()

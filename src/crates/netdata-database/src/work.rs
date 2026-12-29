@@ -39,8 +39,19 @@ impl<'a> Work<'a> {
         &self,
         sql: &'static str,
         values: impl Params,
-        mut visit: impl FnMut(&Row<'_>) -> bool,
+        visit: impl FnMut(&Row<'_>) -> bool,
     ) -> Result<(), Failure> {
+        let result = self.try_each(sql, values, visit);
+        result.map_err(|error| Failure::from(&error))
+    }
+
+    /// As [`Work::each`], for who has to say more than that it failed.
+    pub(crate) fn try_each(
+        &self,
+        sql: &'static str,
+        values: impl Params,
+        mut visit: impl FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), Error> {
         #[cfg(any(test, feature = "agent-tests"))]
         crate::meta::probe::runs(sql);
         let answer = || {
@@ -54,7 +65,7 @@ impl<'a> Work<'a> {
             }
             Ok(())
         };
-        self.ended(sql, answer())
+        self.noted(sql, answer())
     }
 
     /// Runs `work`, and ends its statement when `is_over`, which is asked from time to time, also while no row comes. That is no
@@ -113,17 +124,27 @@ impl<'a> Work<'a> {
 
     /// For a text that is made for this one time.
     pub(crate) fn run_once(&self, sql: &str) -> Result<(), Failure> {
+        self.try_once(sql).map_err(|error| Failure::from(&error))
+    }
+
+    /// As [`Work::run_once`], for who has to say more than that it failed.
+    pub(crate) fn try_once(&self, sql: &str) -> Result<(), Error> {
         let run = || {
             let mut statement = self.connection.prepare(sql)?;
             let mut rows = statement.query([])?;
             while rows.next()?.is_some() {}
             Ok(())
         };
-        self.ended(sql, run())
+        self.noted(sql, run())
     }
 
     /// Notes the end of a statement.
     pub(crate) fn ended<T>(&self, sql: &str, result: Result<T, Error>) -> Result<T, Failure> {
+        let result = self.noted(sql, result);
+        result.map_err(|error| Failure::from(&error))
+    }
+
+    fn noted<T>(&self, sql: &str, result: Result<T, Error>) -> Result<T, Error> {
         let mut counts = self.counts.borrow_mut();
         match &result {
             Ok(_) => counts.ok += 1,
@@ -136,7 +157,9 @@ impl<'a> Work<'a> {
                 }
             }
         }
-        result.map_err(|error| self.file.failed(sql, &error))
+        result.inspect_err(|error| {
+            self.file.failed(sql, error);
+        })
     }
 }
 

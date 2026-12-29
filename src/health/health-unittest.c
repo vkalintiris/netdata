@@ -7,6 +7,7 @@
 #include "health-unittest.h"
 #include "database/sqlite/sqlite_functions.h"
 #include "database/sqlite/sqlite_metadata.h"
+#include "netdata-database.h"
 
 #ifdef NETDATA_RUST_AGENT_TESTS
 
@@ -57,7 +58,8 @@ int health_cloud_unittest(void) {
         return 1;
 
     // in memory, so the tests can change all rows
-    if(sql_init_meta_database(DB_CHECK_NONE, 1) == SQLITE_OK) {
+    netdata_database_trouble_t trouble;
+    if(sql_init_meta_database(true, &trouble)) {
         RRDHOST *host = host_new(true), *unknown = host_new(false);
         netdata_health_test_saves(host, (const uint8_t (*)[16])&host->host_id.uuid, report);
         netdata_health_test_cloud(

@@ -45,6 +45,10 @@ pub(crate) fn run(of: &'static Host) -> usize {
             row_stays(),
         ),
         (
+            "the start repairs a damaged database",
+            probe::is_repaired().is_ok_and(|it| it),
+        ),
+        (
             "who frees a chart waits for who uses it",
             shown::does_who_frees_wait(),
         ),
