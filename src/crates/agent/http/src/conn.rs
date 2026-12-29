@@ -72,6 +72,13 @@ pub struct Connection {
     pub client: Client,
 }
 
+/// For the options and addresses of the socket. Reading or writing it directly breaks TLS.
+impl AsFd for Connection {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.fd()
+    }
+}
+
 impl AsyncRead for Connection {
     fn poll_read(
         mut self: Pin<&mut Self>,
