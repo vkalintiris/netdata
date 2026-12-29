@@ -271,6 +271,7 @@ fn site(needs: Needs, promql: Option<&Promql>, runtime: Handle) -> Web {
         max_cells: MAX_CELLS,
         threads: settings.threads.cpus,
         nodes_version: Box::new(move || nodes_version.load(Ordering::Relaxed)),
+        transactions: transactions.clone(),
     });
     let view = Arc::new(AgentView {
         hosts: hosts.clone(),

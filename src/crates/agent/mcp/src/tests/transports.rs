@@ -58,6 +58,12 @@ fn http_answers_are_those_of_c() {
             .server
             .serve(&world.nodes.localhost(), transport, &request, &mut response);
 
+        // C reads a `GET` as a `POST` without a body; no stream is offered, which the protocol says with 405
+        if label == "GET /mcp" {
+            assert_eq!(response.code, 405, "{label}");
+            assert!(response.headers.contains("Allow: POST"), "{label}");
+            continue;
+        }
         assert_eq!(response.code, status, "{label}");
         let body = String::from_utf8(response.body).unwrap();
         let c = case["body"].as_str().unwrap();
@@ -89,9 +95,9 @@ fn http_answers_are_those_of_c() {
 #[test]
 fn a_protected_agent_wants_the_key() {
     let mut world = World::new();
-    std::sync::Arc::get_mut(&mut world.server)
+    let server = std::sync::Arc::get_mut(&mut world.server).unwrap();
+    std::sync::Arc::get_mut(&mut server.deps)
         .unwrap()
-        .deps
         .bearer_protected = Box::new(|| true);
     let mut request = Request::default();
     request.method = Method::Post;

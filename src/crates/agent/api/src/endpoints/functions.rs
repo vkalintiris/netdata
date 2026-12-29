@@ -32,6 +32,10 @@ impl Operation for FunctionsEndpoint {
         self.describe.parse(call)
     }
 
+    fn timeout_ms(&self, request: &DescribeRequest) -> u64 {
+        request.timeout
+    }
+
     fn run(&self, caller: &Caller<'_>, request: &DescribeRequest) -> Result<Reply, ApiError> {
         self.describe
             .answer(caller, request, &|json, listed, for_model| {

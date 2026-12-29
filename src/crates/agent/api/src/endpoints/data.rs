@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use nd_base::Seconds;
 use nd_http::route::ApiVersion;
-use nd_query::{Control as EngineControl, Request, Role, Table, Timeframe, execute};
+use nd_query::{Control as EngineControl, Request, Role, Table, Timeframe, execute_observed};
 use nd_text::json::RELATIVE_TIME_MAX;
 
 use crate::data::{Answer, AnswerOptions as _, DataRequest, Options, Timings, write};
@@ -109,8 +109,9 @@ impl Data {
         } else {
             "Failed to prepare the query."
         };
+        let progress = &self.0.transactions;
         let table = watched(&control, None, |cancelled| {
-            execute(
+            execute_observed(
                 engine,
                 &picked.metrics,
                 &EngineControl {
@@ -118,6 +119,10 @@ impl Data {
                     cancelled: Some(cancelled),
                     max_cells: self.0.max_cells,
                     threads: self.0.threads,
+                },
+                |done, all| match done {
+                    0 => progress.expect(caller.transaction, all as u64),
+                    _ => progress.step(caller.transaction, 1),
                 },
             )
         })
@@ -137,6 +142,10 @@ impl Operation for Data {
 
     fn parse(&self, call: &Call<'_>) -> Result<DataRequest, ApiError> {
         DataRequest::parse(call.caller.version, &call.params, self.0.tier_count())
+    }
+
+    fn timeout_ms(&self, request: &DataRequest) -> u64 {
+        request.timeout_ms
     }
 
     fn run(&self, caller: &Caller<'_>, request: &DataRequest) -> Result<Reply, ApiError> {

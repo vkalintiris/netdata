@@ -77,14 +77,14 @@ fn facet(arguments: &Params, name: &str) -> Result<Option<String>, McpError> {
     .pattern(arguments)
 }
 
-/// The cursor of the answer before: the digits of a time in microseconds.
+/// The `nextCursor` of the answer before. It has three parts; health reads them, and refuses what it cannot.
 fn cursor(arguments: &Params) -> Result<Option<String>, McpError> {
     let Some(value) = params::given(arguments, "cursor") else {
         return Ok(None);
     };
     match value.as_str() {
         Some("") => Ok(None),
-        Some(text) if text.parse::<u64>().is_ok_and(|at| at > 1) => Ok(Some(text.to_string())),
+        Some(text) if text.split('.').count() == 3 => Ok(Some(text.to_string())),
         _ => Err(McpError::bad_request("Invalid cursor value")),
     }
 }

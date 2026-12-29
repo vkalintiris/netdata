@@ -13,7 +13,7 @@ Example filtering:
   "columns": ["MESSAGE", "PRIORITY", "_HOSTNAME"],
   "conditions": [
     ["PRIORITY", "match", "1|2|3"],
-    ["_HOSTNAME", "=", "server1"]
+    ["_HOSTNAME", "==", "server1"]
   ],
   "q": "*systemd*|*logind*|*dbus*",
   "direction": "backward",

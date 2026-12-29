@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -8,13 +8,14 @@ use super::*;
 use crate::tests::World;
 
 /// A connection, and what it says.
-fn connect(world: &World) -> (Connection, Receiver<String>, impl Fn(String) + Clone) {
+fn connect(world: &World) -> (Connection, Receiver<String>, Say) {
     let (said, hears) = channel();
-    let say = move |text| {
-        let _ = said.send(text);
-    };
-    let mut connection = Connection::new(world.server.clone(), world.anonymous());
-    connection.start(say.clone());
+    let say: Say = Arc::new(move |text| {
+        if let Some(text) = text {
+            let _ = said.send(text);
+        }
+    });
+    let connection = Connection::new((*world.server).clone(), world.anonymous());
     (connection, hears, say)
 }
 
@@ -47,44 +48,85 @@ fn frames_are_answered_as_c_answers_them() {
     assert_eq!(next(&hears)["id"], "last");
 }
 
-fn slow(id: u64) -> String {
+fn hang(id: u64) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
-        "name": "execute_function", "_meta": {"progressToken": "p"},
-        "arguments": {"node": "agent", "function": "fx-slow", "timeout": 30}}})
+        "name": "execute_function", "arguments": {"node": "agent", "function": "fx-hang"}}})
     .to_string()
 }
 
+fn until(what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
-fn a_cancelled_request_is_not_answered() {
+fn a_cancelled_call_ends_the_function_and_is_not_answered() {
     let world = World::new();
+    let hanging = world.register_hanging("fx-hang");
     let (mut connection, hears, say) = connect(&world);
-    let started = std::time::Instant::now();
-    connection.take(&slow(1), &say);
+    connection.take(&hang(1), &say);
+    until("the call", || hanging.calls() == 1);
+    // the frames that follow are read and answered meanwhile
+    connection.take(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, &say);
+    assert_eq!(next(&hears)["id"], 2);
     connection.take(
         r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
         &say,
     );
-    connection.take(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, &say);
-    let mut answer = next(&hears);
-    while answer["method"] == "notifications/progress" {
-        answer = next(&hears);
-    }
-    assert_eq!(answer["id"], 2, "{answer}");
-    // the function takes four seconds, and is not waited for
-    assert!(started.elapsed() < Duration::from_secs(3));
+    until("the cancellation", || hanging.cancelled() == 1);
+    connection.take(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, &say);
+    assert_eq!(next(&hears)["id"], 3);
 }
 
 #[test]
-fn a_full_queue_refuses() {
+fn a_connection_with_enough_that_waits_takes_no_more() {
+    let world = World::new();
+    let hanging = world.register_hanging("fx-hang");
+    let (mut connection, hears, say) = connect(&world);
+    for id in 0..MOST_WAITING as u64 {
+        assert!(!connection.full(), "{id}");
+        connection.take(&hang(id), &say);
+    }
+    assert!(connection.full());
+    until("the calls", || hanging.calls() == MOST_WAITING);
+    // one that ends makes room
+    connection.take(
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}"#,
+        &say,
+    );
+    until("room", || !connection.full());
+    connection.on_disconnect();
+    until("the cancellations", || hanging.cancelled() == MOST_WAITING);
+    assert!(hears.try_recv().is_err());
+}
+
+#[test]
+fn large_messages_that_wait_fill_a_connection_sooner() {
+    let world = World::new();
+    let hanging = world.register_hanging("fx-hang");
+    let (mut connection, _hears, say) = connect(&world);
+    let large = |id: u64| {
+        let mut message: Value = serde_json::from_str(&hang(id)).unwrap();
+        message["params"]["arguments"]["q"] = "x".repeat(MOST_WAITING_BYTES * 2 / 3).into();
+        message.to_string()
+    };
+    connection.take(&large(1), &say);
+    assert!(!connection.full());
+    connection.take(&large(2), &say);
+    assert!(connection.full());
+    until("the calls", || hanging.calls() == 2);
+}
+
+/// Text of a few bytes a value takes many times as much memory once parsed.
+#[test]
+fn a_message_of_too_many_values_is_not_parsed() {
     let world = World::new();
     let (mut connection, hears, say) = connect(&world);
-    for id in 0..QUEUE as u64 + 2 {
-        connection.take(&slow(id), &say);
-    }
-    let mut answer = next(&hears);
-    while answer["method"] == "notifications/progress" {
-        answer = next(&hears);
-    }
-    assert_eq!(answer["error"]["code"], -32000, "{answer}");
-    connection.on_disconnect();
+    let message = format!("[{}{{}}]", r#"{"":0},"#.repeat(140_000));
+    assert!(message.len() > 900_000 && message.len() <= nd_http::MAX_REQUEST_SIZE);
+    connection.take(&message, &say);
+    assert_eq!(next(&hears)["error"]["code"], -32700);
 }

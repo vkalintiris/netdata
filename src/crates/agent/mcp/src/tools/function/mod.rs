@@ -7,10 +7,14 @@ mod info;
 mod requirements;
 mod table;
 
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use nd_api::endpoints::FunctionCalls;
 use nd_api::{Endpoint, Host};
 use nd_functions::{Access, Request, gone_when, is_dyncfg_command};
-use nd_http::AuthMethod;
+use nd_http::{AuthMethod, Room};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -18,13 +22,15 @@ use crate::Run;
 use crate::error::McpError;
 use crate::params::{self, Params};
 pub(crate) use info::InfoCache;
-use info::{Info, MAX_NAME, Pagination};
+use info::{Info, MAX_NAME};
 
 const TOOL: &str = "execute_function";
 const DEFAULT_TIMEOUT: u64 = 60;
 const INFO_TIMEOUT: i32 = 10;
 const MAX_TIMEOUT: u64 = 3600;
 const MAX_SELECTED_COLUMNS: usize = 100;
+/// Bytes of memory that a byte of a table takes while it is worked on.
+const TABLE_MEMORY: usize = 4;
 
 /// The arguments of a call, checked.
 struct Call {
@@ -160,24 +166,21 @@ fn source(run: &Run<'_>) -> String {
 }
 
 /// Waits for a function on behalf of the client.
-struct Waiting<'a, 'r> {
-    run: &'a Run<'r>,
+struct Waiting {
+    gone: Arc<dyn Fn() -> bool + Send + Sync>,
+    notify: Arc<dyn Fn(String) + Send + Sync>,
     /// What the client gave to be told the progress of.
-    token: Option<&'a Value>,
-    told: std::sync::atomic::AtomicU64,
+    token: Option<Value>,
+    told: AtomicU64,
 }
 
-impl nd_functions::Caller for Waiting<'_, '_> {
+impl nd_functions::Caller for Waiting {
     fn progress(&self, done: u64, all: u64) {
-        let Some(token) = self.token else {
+        let Some(token) = &self.token else {
             return;
         };
         // the protocol wants each notification to be further than the one before
-        if self
-            .told
-            .fetch_max(done, std::sync::atomic::Ordering::Relaxed)
-            >= done
-        {
+        if self.told.fetch_max(done, Relaxed) >= done {
             return;
         }
         let notification = json!({
@@ -185,67 +188,77 @@ impl nd_functions::Caller for Waiting<'_, '_> {
             "method": "notifications/progress",
             "params": {"progressToken": token, "progress": done, "total": all},
         });
-        (self.run.notify)(notification.to_string());
+        (self.notify)(notification.to_string());
     }
 
     async fn gone(&self) {
-        let gone = self.run.gone;
-        gone_when(gone).await;
+        let gone = self.gone.clone();
+        gone_when(move || gone()).await;
     }
 }
 
-struct Runner<'a, 'r> {
-    run: &'a Run<'r>,
-    calls: &'a FunctionCalls,
-    host: std::sync::Arc<nd_functions::HostFunctions>,
+/// What it takes to run functions after the thread of the request has moved on.
+struct Runner {
+    calls: FunctionCalls,
+    cache: Arc<InfoCache>,
+    host: Arc<nd_functions::HostFunctions>,
+    node: Uuid,
+    access: u32,
     source: String,
+    waiting: Waiting,
 }
 
-impl Runner<'_, '_> {
-    fn call(
+impl Runner {
+    async fn call(
         &self,
         command: &str,
         timeout_s: i32,
         payload: Option<Vec<u8>>,
-        token: Option<&Value>,
+        waiting: &Waiting,
     ) -> nd_functions::Reply {
-        let transaction = Uuid::new_v4();
         let request = Request {
             command: command.as_bytes(),
             source: self.source.as_bytes(),
-            access: Access(self.run.client.auth.access),
+            access: Access(self.access),
             timeout_s,
             allow_restricted: false,
-            transaction: Some(transaction),
+            transaction: Some(Uuid::new_v4()),
             payload,
         };
-        let waiting = Waiting {
-            run: self.run,
-            token,
-            told: Default::default(),
-        };
         self.calls
-            .runtime
-            .block_on(self.calls.functions.call(&self.host, request, &waiting))
+            .functions
+            .call(&self.host, request, waiting)
+            .await
     }
 
-    fn info(&self, node: Uuid, function: &str) -> Result<std::sync::Arc<Info>, McpError> {
+    async fn info(&self, function: &str) -> Result<Arc<Info>, McpError> {
         let failed = |why: String| McpError::failed(format!("Failed to get function info: {why}"));
         if function.len() > MAX_NAME {
             return Err(failed(format!(
                 "Function name is longer than {MAX_NAME} bytes"
             )));
         }
-        let key = (node, self.run.client.auth.access, function.to_string());
-        self.run.server.info.get(key, || {
-            let reply = self.call(&format!("{function} info"), INFO_TIMEOUT, None, None);
-            if reply.status != 200 {
-                return Err(failed(format!("HTTP {}", reply.status)));
-            }
+        let key = (self.node, self.access, function.to_string());
+        if let Some(info) = self.cache.fresh(&key) {
+            return Ok(info);
+        }
+        // nobody is told the progress of this one
+        let quiet = Waiting {
+            gone: self.waiting.gone.clone(),
+            notify: self.waiting.notify.clone(),
+            token: None,
+            told: Default::default(),
+        };
+        let command = format!("{function} info");
+        let reply = self.call(&command, INFO_TIMEOUT, None, &quiet).await;
+        let asked = if reply.status != 200 {
+            Err(failed(format!("HTTP {}", reply.status)))
+        } else {
             serde_json::from_slice(&reply.body)
                 .map(|answer| Info::parse(&answer))
                 .map_err(|_| failed("Failed to parse JSON response".into()))
-        })
+        };
+        self.cache.store(key, asked)
     }
 }
 
@@ -359,11 +372,15 @@ fn find_node(run: &Run<'_>, node: &str) -> Option<std::sync::Arc<Host>> {
         .or_else(|| nodes.by_node_id(node))
 }
 
+/// The texts of an answer, and where the next page starts.
+type Told = Result<(Vec<String>, Option<String>), McpError>;
+
+/// Checks the call on the thread of the request. The future runs the function.
 pub(super) fn execute(
     run: &Run<'_>,
     arguments: &Params,
     token: Option<&Value>,
-) -> Result<(Vec<String>, Option<String>), McpError> {
+) -> Result<impl Future<Output = Told> + Send + 'static, McpError> {
     super::allow(run, TOOL, Endpoint::Function)?;
     let call = parse(arguments)?;
     let Some(node) = find_node(run, &call.node) else {
@@ -394,28 +411,48 @@ pub(super) fn execute(
         ));
     }
 
-    let runner = Runner {
-        run,
-        calls,
-        host,
-        source: source(run),
-    };
-    let info = runner.info(node.machine_guid, &call.function)?;
     let selections = match arguments.get("selections") {
         None | Some(Value::Null) => None,
-        Some(Value::Object(selections)) => Some(selections),
+        Some(Value::Object(selections)) => Some(selections.clone()),
         Some(_) => {
             return Err(McpError::bad_request(
                 "The 'selections' parameter must be an object with key-value pairs where values are arrays of strings",
             ));
         }
     };
+    let runner = Runner {
+        calls: calls.clone(),
+        cache: run.server.info.clone(),
+        host,
+        node: node.machine_guid,
+        access: run.client.auth.access,
+        source: source(run),
+        waiting: Waiting {
+            gone: run.gone.clone(),
+            notify: run.notify.clone(),
+            token: token.cloned(),
+            told: Default::default(),
+        },
+    };
+    Ok(answer(runner, call, selections, run.client.room.clone()))
+}
+
+async fn answer(
+    runner: Runner,
+    call: Call,
+    selections: Option<Map<String, Value>>,
+    room: Room,
+) -> Told {
+    let info = runner.info(&call.function).await?;
+    let selections = selections.as_ref();
     if let Some(told) = requirements::violations(&call, &info, selections) {
         return Ok((vec![told], None));
     }
 
     let (command, payload) = request(&call, &info, selections);
-    let reply = runner.call(&command, call.timeout_s, payload, token);
+    let reply = runner
+        .call(&command, call.timeout_s, payload, &runner.waiting)
+        .await;
     if reply.status != 200 {
         return Err(McpError::failed(format!(
             "Failed to execute function '{command}' on node '{}', http error code {} ({}):\n```json\n{}\n```",
@@ -425,8 +462,17 @@ pub(super) fn execute(
             String::from_utf8_lossy(&reply.body)
         )));
     }
-    let pagination: &Pagination = &info.pagination;
-    let answer = table::process(&String::from_utf8_lossy(&reply.body), &call, pagination);
+    // The table is parsed and written again, which takes a few times the memory of its text. It is counted, and a
+    // refusal ignored: the function has run and may have changed something, so the client must not try again.
+    let _ = room.grow(reply.body.len().saturating_mul(TABLE_MEMORY));
+    // a large table takes long to work on, which is not for the threads that wait
+    let work = move || {
+        let body = String::from_utf8_lossy(&reply.body);
+        table::process(&body, &call, &info.pagination)
+    };
+    let answer = tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| McpError::failed("Internal error (HTTP 500)"))?;
     Ok((answer.texts, answer.next_cursor))
 }
 

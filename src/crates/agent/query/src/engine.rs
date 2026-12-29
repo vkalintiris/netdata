@@ -248,6 +248,17 @@ pub fn execute(
     metrics: &[MetricInput],
     control: &Control,
 ) -> Result<Table, QueryError> {
+    execute_observed(request, metrics, control, |_, _| {})
+}
+
+/// [`execute`], which tells `progress` how many of the metrics it has to query are done: once with 0, then after each.
+/// The calls come on the calling thread, however many threads query.
+pub fn execute_observed(
+    request: &Request,
+    metrics: &[MetricInput],
+    control: &Control,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Table, QueryError> {
     request.check().map_err(|_| QueryError::InvalidCondition)?;
     stopped(control)?;
 
@@ -490,12 +501,14 @@ pub fn execute(
 
     let mut reports: Vec<MetricReport> = Vec::with_capacity(queried.len());
     let width = members.len();
+    progress(0, queried.len());
     run_all(
         settings,
         &aggregator,
         &queried,
         control,
         |i, samples, duration| {
+            progress(i + 1, queried.len());
             let Some(candidate) = queried.get(i) else {
                 return;
             };

@@ -25,9 +25,13 @@ pub struct Control<'a> {
 
 impl Control<'_> {
     /// Ends the request after `ms` milliseconds from now, or earlier if it already had to. 0 is no limit.
-    pub fn with_timeout_ms(mut self, ms: u64) -> Self {
+    pub fn with_timeout_ms(self, ms: u64) -> Self {
+        self.with_timeout_from(Instant::now(), ms)
+    }
+
+    fn with_timeout_from(mut self, start: Instant, ms: u64) -> Self {
         if ms != 0
-            && let Some(deadline) = Instant::now().checked_add(Duration::from_millis(ms))
+            && let Some(deadline) = start.checked_add(Duration::from_millis(ms))
         {
             self.deadline = Some(self.deadline.map_or(deadline, |d| d.min(deadline)));
         }
@@ -115,6 +119,17 @@ pub struct Call<'a> {
     pub request: &'a Request,
 }
 
+impl<'a> Call<'a> {
+    /// The caller, with the `timeout` of the request in milliseconds. As in C it counts from the arrival of the request,
+    /// so the time in the queue of the web server is a part of it. 0 is no limit.
+    pub fn with_timeout_ms(&self, ms: u64) -> Caller<'a> {
+        let start = self.request.received().unwrap_or_else(Instant::now);
+        let mut caller = self.caller.clone();
+        caller.control = caller.control.with_timeout_from(start, ms);
+        caller
+    }
+}
+
 /// Serves an endpoint. Runs on a thread that may block.
 pub trait Handler: Send + Sync + 'static {
     fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError>;
@@ -127,11 +142,17 @@ pub trait Operation: Send + Sync + 'static {
 
     fn parse(&self, call: &Call<'_>) -> Result<Self::Request, ApiError>;
     fn run(&self, caller: &Caller<'_>, request: &Self::Request) -> Result<Reply, ApiError>;
+
+    /// The `timeout` of the request in milliseconds, for [`Call::with_timeout_ms`]. 0 is no limit.
+    fn timeout_ms(&self, _request: &Self::Request) -> u64 {
+        0
+    }
 }
 
 impl<O: Operation> Handler for O {
     fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
-        self.run(&call.caller, &self.parse(call)?)
+        let request = self.parse(call)?;
+        self.run(&call.with_timeout_ms(self.timeout_ms(&request)), &request)
     }
 }
 

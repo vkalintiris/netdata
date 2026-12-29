@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::world::{Asked, World};
-use super::{cases, differences, request};
+use super::{as_result, cases, differences, differs_on_purpose, mend_examples, request};
 use crate::{Client, Hooks};
 
 /// The words of a line of the plugins protocol, quoted or not.
@@ -63,13 +63,18 @@ fn answers_and_calls_are_those_of_c() {
             .message(&client, request(&case).as_bytes(), &Hooks::default())
             .unwrap();
         let ours: Value = serde_json::from_str(&ours).unwrap();
-        let c: Value = serde_json::from_str(case["reply"].as_str().unwrap()).unwrap();
+        let mut c: Value = serde_json::from_str(case["reply"].as_str().unwrap()).unwrap();
+        as_result(&mut c, &request(&case));
+        mend_examples(&mut c);
         let mut out = Vec::new();
         differences("", &ours, &c, &mut out);
         let asked = world.asked.lock().unwrap().clone();
         let asked_of_c = calls_of_c(case["calls"].as_str().unwrap());
         if asked != asked_of_c {
             out.insert(0, format!("calls {asked:?}\n    | {asked_of_c:?}"));
+        }
+        if differs_on_purpose(label) {
+            continue;
         }
         if !out.is_empty() {
             out.truncate(4);
@@ -103,7 +108,7 @@ fn a_protected_function_is_refused_before_anything_of_it_is_asked() {
         json!({"node": "agent", "function": "fx-secret"}),
     );
     assert_eq!(
-        answer["error"]["message"],
+        answer["result"]["content"][0]["text"],
         "You are not authorized to execute function 'fx-secret' on node 'agent'."
     );
     assert!(world.asked.lock().unwrap().is_empty());
@@ -113,7 +118,7 @@ fn a_protected_function_is_refused_before_anything_of_it_is_asked() {
         &world.admin(),
         json!({"node": "agent", "function": "fx-secret"}),
     );
-    assert!(answer["result"].is_object(), "{answer}");
+    assert!(answer["result"]["isError"].is_null(), "{answer}");
 }
 
 #[test]
@@ -150,7 +155,7 @@ fn a_name_longer_than_the_limit_is_not_looked_up() {
         json!({"node": "agent", "function": long(251)}),
     );
     assert_eq!(
-        answer["error"]["message"],
+        answer["result"]["content"][0]["text"],
         "Failed to get function info: Function name is longer than 250 bytes"
     );
     assert!(world.asked.lock().unwrap().is_empty());
@@ -177,10 +182,7 @@ fn bad_conditions_run_nothing() {
             &world.anonymous(),
             json!({"node": "agent", "function": "fx-table", "conditions": conditions}),
         );
-        assert_eq!(
-            answer["error"]["data"]["code"], "INVALID_PARAMS",
-            "{answer}"
-        );
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
     }
     assert!(world.asked.lock().unwrap().is_empty());
 }
@@ -193,7 +195,7 @@ fn dynamic_configuration_is_refused() {
         &world.admin(),
         json!({"node": "agent", "function": "config"}),
     );
-    assert!(answer["error"].is_object(), "{answer}");
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
     assert!(world.asked.lock().unwrap().is_empty());
 }
 

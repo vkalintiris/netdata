@@ -111,7 +111,29 @@ impl FunctionCalls {
         timeout_s: i32,
         payload: &[u8],
     ) -> Result<Reply, ApiError> {
-        let answer = self.start(caller, command, timeout_s, payload)?;
+        self.wait(caller, self.start(caller, command, timeout_s, payload)?)
+    }
+
+    /// [`run`](Self::run) of a function that is hidden from clients. It skips the check for restricted functions, so
+    /// `command` must be made of checked parts, never be text of a client, and the request must be authorized.
+    pub(super) fn run_restricted(
+        &self,
+        caller: &Caller<'_>,
+        command: &str,
+        timeout_s: i32,
+        payload: &[u8],
+    ) -> Result<Reply, ApiError> {
+        self.wait(
+            caller,
+            self.begin(caller, command, timeout_s, payload, true)?,
+        )
+    }
+
+    fn wait(
+        &self,
+        caller: &Caller<'_>,
+        answer: impl Future<Output = Reply> + Send + 'static,
+    ) -> Result<Reply, ApiError> {
         if caller.can_wait && caller.control.deadline.is_none() {
             return Ok(Reply::later(answer));
         }
@@ -135,6 +157,17 @@ impl FunctionCalls {
         timeout_s: i32,
         payload: &[u8],
     ) -> Result<impl Future<Output = Reply> + Send + 'static, ApiError> {
+        self.begin(caller, command, timeout_s, payload, false)
+    }
+
+    fn begin(
+        &self,
+        caller: &Caller<'_>,
+        command: &str,
+        timeout_s: i32,
+        payload: &[u8],
+        allow_restricted: bool,
+    ) -> Result<impl Future<Output = Reply> + Send + 'static, ApiError> {
         check_payload(payload)?;
         let Some(node) = self.nodes.of(&caller.host.machine_guid) else {
             return Err(ApiError::json(
@@ -157,7 +190,7 @@ impl FunctionCalls {
                 source: source.as_bytes(),
                 access,
                 timeout_s: timeout_s.min(MAX_TIMEOUT),
-                allow_restricted: false,
+                allow_restricted,
                 transaction: (!progress.transaction.is_nil()).then_some(progress.transaction),
                 payload,
             };

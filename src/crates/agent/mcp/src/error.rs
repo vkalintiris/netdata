@@ -70,12 +70,17 @@ impl McpError {
         Self::new(Code::Error, message)
     }
 
-    /// The member `error` of a response.
-    pub fn to_json(&self) -> Value {
-        let message = match self.message.as_str() {
+    /// What is told: the message, or else the name of the code.
+    pub fn text(&self) -> &str {
+        match self.message.as_str() {
             "" => self.code.name(),
             message => message,
-        };
+        }
+    }
+
+    /// The member `error` of a response.
+    pub fn to_json(&self) -> Value {
+        let message = self.text();
         json!({
             "code": self.code.rpc(),
             "message": message,

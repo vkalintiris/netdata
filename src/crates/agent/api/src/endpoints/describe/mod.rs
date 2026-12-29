@@ -139,6 +139,10 @@ impl Operation for Describe {
         Ok(DescribeRequest::parse(self.what, &call.params))
     }
 
+    fn timeout_ms(&self, request: &DescribeRequest) -> u64 {
+        request.timeout
+    }
+
     fn run(&self, caller: &Caller<'_>, request: &DescribeRequest) -> Result<Reply, ApiError> {
         self.answer(caller, request, &|_, _, _| {})
     }

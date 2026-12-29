@@ -174,27 +174,37 @@ pub(crate) fn timeout(params: &Params, default: u64, min: u64, max: u64) -> Resu
 }
 
 /// A time: a number, RFC3339, `now`, or a duration like `-1h`.
-fn time(params: &Params, name: &str, default: i64) -> i64 {
-    match given(params, name) {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .unwrap_or_else(|| n.as_f64().unwrap_or_default() as i64),
+fn time(params: &Params, name: &str, default: i64) -> Result<i64, McpError> {
+    let read = match given(params, name) {
+        None => return Ok(default),
+        Some(Value::Number(n)) => n.as_i64().or_else(|| whole(n.as_f64()?)),
         Some(Value::String(text)) => time_of(text),
-        _ => default,
-    }
+        Some(_) => None,
+    };
+    read.ok_or_else(|| {
+        McpError::invalid_params(format!(
+            "The '{name}' parameter must be a timestamp in seconds, a number of seconds relative to now, an RFC3339 \
+             datetime, 'now', or a duration like '-1h'."
+        ))
+    })
 }
 
-fn time_of(text: &str) -> i64 {
+/// A number without a fraction.
+pub(crate) fn whole(number: f64) -> Option<i64> {
+    (number.fract() == 0.0 && number.abs() < 9.2e18).then_some(number as i64)
+}
+
+fn time_of(text: &str) -> Option<i64> {
     if let Some((usec, used)) = nd_text::datetime::parse_rfc3339(text.as_bytes())
         && matches!(text.as_bytes().get(used), None | Some(b' '))
     {
-        return (usec / 1_000_000) as i64;
+        return Some((usec / 1_000_000) as i64);
     }
-    if text == "now" {
-        return 0;
+    if text == "now" || text.is_empty() {
+        return Some(0);
     }
-    nd_text::duration::parse(text, "s", "s")
-        .unwrap_or_else(|| nd_text::number::str2l(text.as_bytes()))
+    let number = || text.trim().parse::<f64>().ok().and_then(whole);
+    number().or_else(|| nd_text::duration::parse(text, "s", "s"))
 }
 
 /// `after` and `before`. Both relative ones are put the way round that the queries want.
@@ -203,8 +213,8 @@ pub(crate) fn window(
     default: (i64, i64),
     allow_both_zero: bool,
 ) -> Result<(i64, i64), McpError> {
-    let mut after = time(params, "after", default.0);
-    let mut before = time(params, "before", default.1);
+    let mut after = time(params, "after", default.0)?;
+    let mut before = time(params, "before", default.1)?;
     let relative = |t: i64| t.unsigned_abs() <= RELATIVE_MAX.unsigned_abs();
     if after == 0 && before == 0 && !allow_both_zero {
         return Err(McpError::bad_request(

@@ -1051,3 +1051,51 @@ fn a_thousand_nodes() {
         println!("{url}: median {:?}, {size} bytes", times[4]);
     }
 }
+
+/// The time in the queue of the web server is a part of the `timeout`.
+#[test]
+fn a_timeout_counts_from_the_arrival() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    /// Lets every request wait, as others in the queue do.
+    struct Queue(Fixture);
+
+    impl nd_http::Handler for Queue {
+        fn handle(&self, req: &Request, resp: &mut Response) {
+            std::thread::sleep(Duration::from_millis(1100));
+            let files = StaticFiles::new("/nonexistent");
+            self.0.site.serve(&files, req, resp);
+        }
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let config = nd_http::Config {
+        bind_to: "127.0.0.1:0=dashboard".into(),
+        ..nd_http::Config::default()
+    };
+    let guard = runtime.enter();
+    let server = nd_http::Server::bind(config, Arc::new(Queue(like_c()))).unwrap();
+    let address = server.listeners()[0].address.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = runtime.spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+    drop(guard);
+    for (path, code) in [
+        ("/api/v3/contexts?timeout=1000", 504),
+        ("/api/v3/contexts?timeout=60000", 200),
+        ("/api/v3/contexts", 200),
+    ] {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(
+            reply.starts_with(&format!("HTTP/1.1 {code} ")),
+            "{path}: {reply}"
+        );
+    }
+    stop.send(()).unwrap();
+    runtime.block_on(served).unwrap();
+}

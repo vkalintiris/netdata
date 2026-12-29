@@ -17,8 +17,10 @@ mod ws;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nd_api::endpoints::AgentView;
 use nd_api::endpoints::FunctionCalls;
@@ -26,7 +28,11 @@ use nd_api::selection::QueryData;
 use nd_api::{Caller, Control, Host, QueryCounter};
 use nd_http::route::ApiVersion;
 use nd_http::{Acl, Auth, Room, Transport};
+use serde_json::Value;
+use tokio::runtime::Handle;
 use uuid::Uuid;
+
+use crate::error::McpError;
 
 pub use alerts::{Alerts, AlertsQuestion, TransitionsQuestion};
 pub use key::PreviewKey;
@@ -56,7 +62,6 @@ pub struct Client {
     /// The node of the URL.
     pub host: Arc<Host>,
     pub auth: Auth,
-    pub acl: Acl,
     pub transport: Transport,
     pub ip: String,
     pub forwarded_for: String,
@@ -65,28 +70,42 @@ pub struct Client {
     pub room: Room,
 }
 
+/// Says whether the client does not wait any more for the request with this id.
+pub type Cancelled = Arc<dyn Fn(Option<&Value>) -> bool + Send + Sync>;
+
 /// What the work for a message reports and listens to.
-pub struct Hooks<'a> {
-    /// Whether the client does not wait any more for the request with this id.
-    pub cancelled: &'a (dyn Fn(Option<&serde_json::Value>) -> bool + Sync),
+#[derive(Clone)]
+pub struct Hooks {
+    pub cancelled: Cancelled,
     /// A notification to the client. Only transports that can send one while a request runs pass it on.
-    pub notify: &'a (dyn Fn(String) + Sync),
+    pub notify: Arc<dyn Fn(String) + Send + Sync>,
 }
 
-impl Default for Hooks<'_> {
+impl Default for Hooks {
     fn default() -> Self {
         Self {
-            cancelled: &|_| false,
-            notify: &|_| {},
+            cancelled: Arc::new(|_| false),
+            notify: Arc::new(|_| {}),
         }
     }
 }
 
+/// The result of a request that is waited for without a thread. Dropping it ends what it waits for.
+pub(crate) type Pending = Pin<Box<dyn Future<Output = Result<Value, McpError>> + Send>>;
+
+/// How often a thread that waits looks whether the client is still there.
+const LOOK: Duration = Duration::from_millis(10);
+
+/// What a message has to wait for first.
+type Waited = Option<(Option<Value>, Pending)>;
+
+/// Cheap to clone: the clones share what they know.
+#[derive(Clone)]
 pub struct Server {
-    deps: Deps,
-    info: tools::function::InfoCache,
+    deps: Arc<Deps>,
+    info: Arc<tools::function::InfoCache>,
     /// Seconds since the epoch; tests set their own.
-    clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 fn wall_clock() -> i64 {
@@ -95,40 +114,92 @@ fn wall_clock() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// For a caller that cannot wait: its thread waits for `future`, which runs on `runtime`, so this is safe to call
+/// also where a runtime must not be blocked on. `None` when the client left, which ends the work.
+fn wait<T: Send + 'static>(
+    runtime: &Handle,
+    future: impl Future<Output = T> + Send + 'static,
+    gone: &dyn Fn() -> bool,
+) -> Option<T> {
+    let (answer, waiting) = mpsc::sync_channel(1);
+    let task = runtime.spawn(async move {
+        let _ = answer.send(future.await);
+    });
+    loop {
+        match waiting.recv_timeout(LOOK) {
+            Ok(value) => return Some(value),
+            Err(mpsc::RecvTimeoutError::Timeout) if !gone() => {}
+            Err(_) => {
+                task.abort();
+                return None;
+            }
+        }
+    }
+}
+
 impl Server {
     pub fn new(deps: Deps) -> Arc<Self> {
         Arc::new(Self {
-            deps,
+            deps: Arc::new(deps),
             info: Default::default(),
-            clock: Box::new(wall_clock),
+            clock: Arc::new(wall_clock),
         })
     }
 
-    /// Answers one message or batch. `None` when there is nothing to send.
-    pub fn message(&self, client: &Client, message: &[u8], hooks: &Hooks<'_>) -> Option<String> {
-        match rpc::parse(message) {
-            Ok(message) => self.parsed(client, &message, hooks).text(),
-            Err(error) => Some(rpc::refusal(&serde_json::Value::Null, -32700, &error)),
-        }
+    /// Answers one message or batch. `None` when there is nothing to send. The thread waits for functions; the
+    /// transports of this crate do not.
+    pub fn message(&self, client: &Client, message: &[u8], hooks: &Hooks) -> Option<String> {
+        let message = match rpc::parse(message) {
+            Ok(message) => message,
+            Err(error) => return Some(rpc::refusal(&Value::Null, -32700, &error)),
+        };
+        let mut work = rpc::Work::new(message);
+        let Some(first) = self.begin(client, &mut work, hooks) else {
+            return work.finish().text();
+        };
+        let rest = self.clone().end(client.clone(), work, first, hooks.clone());
+        wait(&self.deps.functions.runtime, rest, &|| false)??.text()
     }
 
-    fn parsed(
-        &self,
-        client: &Client,
-        message: &serde_json::Value,
-        hooks: &Hooks<'_>,
-    ) -> rpc::Responses {
-        rpc::answer(message, &mut |request| {
-            let gone = || (hooks.cancelled)(request.id);
+    /// Runs the requests of `work` on this thread, up to one that has to be waited for.
+    fn begin(&self, client: &Client, work: &mut rpc::Work, hooks: &Hooks) -> Waited {
+        work.step(&mut |request| {
+            let (cancelled, id) = (hooks.cancelled.clone(), request.id.cloned());
             let run = Run {
                 server: self,
                 client,
                 now: (self.clock)(),
-                gone: &gone,
-                notify: hooks.notify,
+                gone: Arc::new(move || cancelled(id.as_ref())),
+                notify: hooks.notify.clone(),
             };
             methods::dispatch(&run, request)
         })
+    }
+
+    /// The rest of a message that has to wait. What runs after a wait runs on the threads for blocking work.
+    /// `None` when that failed.
+    async fn end(
+        self,
+        client: Client,
+        mut work: rpc::Work,
+        first: (Option<Value>, Pending),
+        hooks: Hooks,
+    ) -> Option<rpc::Responses> {
+        let mut next = Some(first);
+        while let Some((id, pending)) = next.take() {
+            work.complete(id, pending.await);
+            if work.done() {
+                break;
+            }
+            let (server, client, hooks) = (self.clone(), client.clone(), hooks.clone());
+            (work, next) = tokio::task::spawn_blocking(move || {
+                let next = server.begin(&client, &mut work, &hooks);
+                (work, next)
+            })
+            .await
+            .ok()?;
+        }
+        Some(work.finish())
     }
 }
 
@@ -138,8 +209,8 @@ pub(crate) struct Run<'a> {
     pub client: &'a Client,
     /// Seconds since the epoch.
     pub now: i64,
-    pub gone: &'a (dyn Fn() -> bool + Sync),
-    pub notify: &'a (dyn Fn(String) + Sync),
+    pub gone: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub notify: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl<'a> Run<'a> {
@@ -148,12 +219,13 @@ impl<'a> Run<'a> {
     }
 
     /// The sender as the API knows callers, asking about `host`.
-    pub fn caller(&self, host: Arc<Host>) -> Caller<'a> {
+    pub fn caller(&'a self, host: Arc<Host>) -> Caller<'a> {
         Caller {
             version: ApiVersion::V3,
             host,
             auth: &self.client.auth,
-            acl: self.client.acl,
+            // the list of MCP let the message in; no other is asked, see `tools::allow`
+            acl: Acl::ALL_FEATURES,
             transport: self.client.transport,
             client_ip: &self.client.ip,
             forwarded_for: &self.client.forwarded_for,
@@ -161,7 +233,7 @@ impl<'a> Run<'a> {
             now: self.now,
             control: Control {
                 deadline: None,
-                gone: Some(self.gone),
+                gone: Some(&*self.gone),
             },
             room: self.client.room.clone(),
             can_wait: false,

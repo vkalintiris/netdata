@@ -296,6 +296,31 @@ fn a_time_limit_a_client_that_left_and_a_query_too_large_are_answers() {
     }
 }
 
+#[test]
+fn a_data_query_tells_its_progress() {
+    let spec: Value = serde_json::from_str(include_str!("testdata/badges.json")).unwrap();
+    let world = World::new(&spec);
+    let now = spec["now"].as_i64().unwrap() + 1;
+    let mut request = nd_http::Request::default();
+    request.transaction = uuid::Uuid::from_u128(7);
+    let _running = world.data.transactions.start(&request);
+
+    let auth = Auth::default();
+    let (mut caller, _) = world.caller("/api/v3/data", now, &auth);
+    caller.transaction = request.transaction;
+    let params = Params::new("scope_contexts=fx.*&after=-600");
+    let tiers = world.data.tier_count();
+    let query = DataRequest::parse(caller.version, &params, tiers);
+    assert_eq!(
+        operate(&Data(world.data.clone()), &caller, query).status,
+        200
+    );
+
+    let told = world.data.transactions.get(request.transaction).unwrap();
+    assert!(told.all > 1, "{}", told.all);
+    assert_eq!(told.done, told.all);
+}
+
 /// Run with `--ignored --nocapture`: the time from the parameters to the bytes over 10,000 metrics, 600 samples each.
 #[test]
 #[ignore = "a measurement, not a check"]

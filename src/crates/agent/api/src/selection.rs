@@ -18,6 +18,7 @@ use crate::call::Control;
 use crate::data::{AlertInfo, MetricInfo, Scope, Versions};
 use crate::error::ApiError;
 use crate::host::Hosts;
+use crate::transactions::Transactions;
 
 /// What queries ask of health.
 pub trait Health: Send + Sync + 'static {
@@ -55,6 +56,8 @@ pub struct QueryData {
     pub threads: usize,
     /// A version of the list of nodes.
     pub nodes_version: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// Where the progress of a data query is shown.
+    pub transactions: Arc<Transactions>,
 }
 
 /// What a request selects.

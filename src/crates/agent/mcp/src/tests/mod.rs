@@ -2,7 +2,9 @@
 //! The server against recordings of C (`fixtures/`): the same requests, over the same nodes, samples and functions,
 //! and answers that mean the same.
 
+mod arguments;
 mod functions;
+mod server;
 mod transports;
 mod world;
 
@@ -140,12 +142,74 @@ fn request(case: &Value) -> String {
     }
 }
 
+/// C answers a tool that failed with an error of the protocol; here that is the result of the tool, and only what is
+/// wrong with the request itself is an error, of invalid parameters.
+fn as_result(c: &mut Value, request: &str) {
+    let tool_call = request.contains("tools/call");
+    let Some(message) = c["error"]["message"].as_str().map(str::to_string) else {
+        return;
+    };
+    if !tool_call {
+        return;
+    }
+    let id = c["id"].clone();
+    *c = if message.starts_with("Unknown tool") || message.contains("'name'") {
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": message,
+            "data": {"status": "error", "code": "INVALID_PARAMS", "codeNumeric": 2, "message": message}}})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "result": {
+            "content": [{"type": "text", "text": message}], "isError": true}})
+    };
+}
+
+/// The examples of C's help texts that the server does not accept, corrected here.
+fn mend_examples(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            *text = text
+                .replace("*docker*\"],\n", "*docker*\"]\n")
+                .replace("[\"_HOSTNAME\", \"=\", ", "[\"_HOSTNAME\", \"==\", ");
+        }
+        Value::Array(items) => items.iter_mut().for_each(mend_examples),
+        Value::Object(members) => members.values_mut().for_each(mend_examples),
+        _ => {}
+    }
+}
+
 /// Where the answer is meant to differ, and why. Each is told to users.
 fn differs_on_purpose(label: &str) -> bool {
     // C's parser words its own errors
     label == "parse error"
     // C reads `after` and `before` where the baseline is asked, so it never finds anything
     || label.starts_with("find_correlated_metrics")
+    // a value of another type: C takes it for absent and answers another question, or words the error otherwise.
+    // Here it is converted or refused; see `arguments`
+    || [
+        "list_metrics: metrics array",
+        "list_metrics: nodes string",
+        "list_metrics: limit string",
+        "get_metrics_details: string",
+        "list_nodes: nodes",
+        "list_nodes: unknown",
+        "list_nodes: pattern",
+        "list_functions: string",
+        "query_metrics: metric number",
+        "query_metrics: percentile number",
+        "query_metrics: points string",
+        "query_metrics: group_by bad",
+        "query_metrics: group_by string",
+        "query_metrics: labels string",
+        "query_metrics: labels array",
+        "find_anomalous_metrics: metrics string",
+        "find_unstable_metrics: metrics string",
+        "list_alert_transitions: status string",
+        "list_alert_transitions: cursor number",
+        "execute_function: cond not array",
+        "execute_function: selections string",
+    ]
+    .contains(&label)
+    // C moves a `cardinality_limit` under the minimum of the schema up to it without saying so
+    || (label.starts_with("find_") && label.contains(": limit"))
 }
 
 #[test]
@@ -165,6 +229,8 @@ fn answers_are_those_of_c() {
         } else {
             serde_json::from_str(c).unwrap()
         };
+        as_result(&mut c, &request(&case));
+        mend_examples(&mut c);
         comparable(label, &mut ours);
         comparable(label, &mut c);
         if differs_on_purpose(label) {
@@ -279,7 +345,7 @@ fn what_is_asked_of_alerts_is_what_c_asks() {
     call(
         "list_alert_transitions",
         json!({"status": ["CRITICAL", "WARNING"], "roles": ["sysadmin"], "metrics": ["disk.io"],
-            "cursor": "1700000000000000", "timeout": 5}),
+            "cursor": "1700000000.1700000000000000.33333333-0000-4000-8000-000000000003", "timeout": 5}),
     );
     assert_eq!(
         *world.alerts.transitions.lock().unwrap(),
@@ -291,7 +357,7 @@ fn what_is_asked_of_alerts_is_what_c_asks() {
             before: 0,
             timeout_ms: 5000,
             last: 100,
-            cursor: Some("1700000000000000".into()),
+            cursor: Some("1700000000.1700000000000000.33333333-0000-4000-8000-000000000003".into()),
             ..Default::default()
         }]
     );

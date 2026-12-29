@@ -40,7 +40,8 @@
 //! # Rules
 //!
 //! - Handlers run on threads that may block. Work that takes long calls [`Control::check`] now and then: it fails when
-//!   the deadline passed or the client is gone. [`Control::with_timeout_ms`] adds the `timeout` of a request.
+//!   the deadline passed or the client is gone.
+//!   [`Operation::timeout_ms`] says what the `timeout` of a request is.
 //! - A loop that writes an answer whose size depends on how much the agent stores asks a [`Watch`] at each step. It
 //!   stops the loop when the client is gone, and when all answers together take too much memory.
 //! - Requests are heavy: a few run at a time, and clients take turns. Only an endpoint that answers from a few facts

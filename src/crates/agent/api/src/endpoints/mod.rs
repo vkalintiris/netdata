@@ -3,6 +3,7 @@
 //! [`crate::Handler`] when it needs the HTTP request itself.
 
 mod aclk;
+mod alerts;
 mod allmetrics;
 mod allmetrics_source;
 mod api_calls;
@@ -30,6 +31,7 @@ mod stream_path;
 mod weights;
 
 pub use aclk::Aclk;
+pub use alerts::{AlertsQuestion, HealthFacts, ModelAlerts, RuleAnswers, TransitionsQuestion};
 pub use allmetrics::AllMetricsEndpoint;
 pub use api_calls::register_api_calls;
 pub use badge::{Badge, BadgeRequest, BadgeSource, BadgeValue, Look, Refresh, render};

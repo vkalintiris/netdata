@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The tools that list and describe metrics, nodes and functions. C: `mcp-tools-list-metadata.c`.
 
+use nd_api::Caller;
 use nd_api::endpoints::FunctionsEndpoint;
 use nd_api::endpoints::{Describe, DescribeRequest, What};
 use nd_api::names::ContextsOptions;
@@ -33,6 +34,9 @@ fn nodes(required: bool) -> List<'static> {
     }
 }
 
+/// Bytes of memory that a byte of a parsed answer takes.
+const PARSED_MEMORY: usize = 4;
+
 /// The window and the limit of an answer, which every tool but `list_functions` takes.
 fn frame(request: &mut DescribeRequest, arguments: &Params) -> Result<(), McpError> {
     (request.after, request.before) = params::window(arguments, DEFAULT_WINDOW, false)?;
@@ -54,6 +58,7 @@ fn request(what: What, more: ContextsOptions) -> DescribeRequest {
 /// The members of an answer of the API.
 fn members(
     tool: &str,
+    caller: &Caller<'_>,
     answer: Result<Reply, nd_api::ApiError>,
 ) -> Result<Map<String, Value>, McpError> {
     let reply = answer.map_err(|error| McpError::api(tool, error))?;
@@ -63,6 +68,8 @@ fn members(
             reply.code
         )));
     }
+    // taken apart and written again, a list takes a few times the memory of its text
+    super::room(tool, caller, reply.body.len().saturating_mul(PARSED_MEMORY))?;
     serde_json::from_slice(&reply.body)
         .map_err(|_| McpError::failed(format!("Failed to fetch {tool}")))
 }
@@ -78,7 +85,7 @@ fn describe(
         view: run.deps().view.clone(),
     };
     let caller = run.caller(run.client.host.clone());
-    members(tool, operation.run(&caller, request))
+    members(tool, &caller, operation.run(&caller, request))
 }
 
 /// The answer with only the members that C's has.
@@ -212,7 +219,7 @@ pub(super) fn list_functions(run: &Run<'_>, arguments: &Params) -> Texts {
         FunctionsEndpoint::new(run.deps().view.clone(), run.deps().functions.nodes.clone());
     let caller = run.caller(run.client.host.clone());
     only(
-        members(TOOL, operation.run(&caller, &request))?,
+        members(TOOL, &caller, operation.run(&caller, &request))?,
         &["functions"],
     )
 }

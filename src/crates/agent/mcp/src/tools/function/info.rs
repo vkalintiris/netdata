@@ -3,7 +3,7 @@
 //! C: `mcp-tools-execute-function-registry.c`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -139,23 +139,24 @@ pub(crate) struct InfoCache {
 }
 
 impl InfoCache {
-    /// What `ask` answers, or what it answered lately. An old answer is used when it cannot answer again.
-    pub(super) fn get<E>(
-        &self,
-        key: Key,
-        ask: impl FnOnce() -> Result<Info, E>,
-    ) -> Result<Arc<Info>, E> {
-        let lock = || self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let old = lock().get(&key).cloned();
-        if let Some((at, info)) = &old
-            && at.elapsed() < TTL
-        {
-            return Ok(info.clone());
-        }
-        match ask() {
+    fn entries(&self) -> MutexGuard<'_, HashMap<Key, (Instant, Arc<Info>)>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What was answered lately.
+    pub(super) fn fresh(&self, key: &Key) -> Option<Arc<Info>> {
+        self.entries()
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < TTL)
+            .map(|(_, info)| info.clone())
+    }
+
+    /// Keeps a new answer. When there is none, an old one is used.
+    pub(super) fn store<E>(&self, key: Key, asked: Result<Info, E>) -> Result<Arc<Info>, E> {
+        let mut entries = self.entries();
+        match asked {
             Ok(info) => {
                 let info = Arc::new(info);
-                let mut entries = lock();
                 if entries.len() >= MAX_ENTRIES {
                     entries.retain(|_, (at, _)| at.elapsed() < TTL);
                     if entries.len() >= MAX_ENTRIES {
@@ -165,7 +166,7 @@ impl InfoCache {
                 entries.insert(key, (Instant::now(), info.clone()));
                 Ok(info)
             }
-            Err(error) => old.map(|(_, info)| info).ok_or(error),
+            Err(error) => entries.get(&key).map(|(_, info)| info.clone()).ok_or(error),
         }
     }
 }

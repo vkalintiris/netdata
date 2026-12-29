@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use nd_api::Watch;
 use nd_api::data::Scope;
 use nd_api::selection::Selector;
 use nd_api::{ApiError, Caller, Endpoint};
@@ -22,6 +23,9 @@ const DEFAULT_LIMIT: u64 = 50;
 const MIN_LIMIT: usize = 30;
 const DEFAULT_TIMEOUT: u64 = 300;
 const MAX_TIMEOUT: u64 = 3600;
+/// Bytes of memory that a row of the table takes, roughly.
+const ROW_MEMORY: usize = 1024;
+
 /// The baseline that is not given is this many times the window.
 const BASELINE_TIMES: i64 = 4;
 /// The daemon's own metrics, and the interrupts, which are too noisy to say anything.
@@ -211,16 +215,25 @@ fn score(
 }
 
 /// The table: a row for each of the strongest metrics, the strongest first.
-fn table(method: Method, limit: usize, metrics: &[MetricInput], weights: &Weights) -> Value {
+fn table(
+    method: Method,
+    limit: usize,
+    metrics: &[MetricInput],
+    weights: &Weights,
+    watch: &Watch<'_>,
+) -> Value {
     let (score, method_name) = match method {
         Method::Ks2 => ("KS2 Score", "ks2"),
         Method::Volume => ("Volume Score", "volume"),
         Method::AnomalyRate => ("Anomaly Rate", "anomaly-rate"),
         Method::Value => ("Coefficient of Variation", "value"),
     };
+    // as many rows as the agent has metrics, when so many are asked
+    watch.besides(weights.results.len().min(limit).saturating_mul(ROW_MEMORY));
     let rows: Vec<Value> = weights
         .strongest(metrics, limit)
         .into_iter()
+        .take_while(|_| watch.more(0))
         .filter_map(|weight| {
             let metric = metrics.get(weight.metric)?;
             let instance = &metric.instance;
@@ -281,7 +294,18 @@ pub(super) fn find(run: &Run<'_>, arguments: &Params, find: Find) -> Result<Vec<
     super::allow(run, find.tool(), Endpoint::Weights)?;
     let question = question(run, arguments, find)?;
     let (metrics, weights) = score(run, find.tool(), &question)?;
-    Ok(vec![
-        table(question.query.method, question.limit, &metrics, &weights).to_string(),
-    ])
+    let caller = run.caller(run.client.host.clone());
+    let watch = Watch::new(&caller);
+    let table = table(
+        question.query.method,
+        question.limit,
+        &metrics,
+        &weights,
+        &watch,
+    );
+    let text = table.to_string();
+    let text = watch
+        .finish(text)
+        .map_err(|error| McpError::api(find.tool(), error))?;
+    Ok(vec![text])
 }

@@ -1,0 +1,26 @@
+groups:
+  - name: fixture
+    interval: 5s
+    labels:
+      team: fixture
+    rules:
+      - alert: PromLevel
+        expr: fx_level
+        unit: "%"
+        warning: {above: 50}
+        critical: {above: 80}
+        labels:
+          type: System
+          class: Errors
+          component: Fixture
+        annotations:
+          summary: Level of {{ $labels.netdata_chart_id }}
+          description: "{{ $value | humanize }} on {{ $labels.netdata_host_name }}"
+      - alert: PromHigh
+        expr: fx_level > 50
+        for: 10s
+        keep_firing_for: 20s
+        notify: silent
+      - alert: PromSum
+        expr: sum(fx_level)
+        warning: {above: 100}

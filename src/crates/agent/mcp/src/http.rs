@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use nd_api::{Host, Mcp};
 use nd_http::route::McpTransport;
-use nd_http::{Auth, AuthMethod, ContentType, Method, Request, Response, Role, access};
+use nd_http::{Auth, AuthMethod, ContentType, Later, Method, Request, Response, Role, access};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Client, Hooks, Server, rpc};
+use crate::{Client, Hooks, Server, rpc, wait};
 
 const NO_KEY: &str = "MCP API key is required when bearer token protection is enabled";
 const EMPTY: &str = "Empty request body";
@@ -46,6 +46,37 @@ fn refuse(resp: &mut Response, events: bool, code: u16, data: &str) {
     }
 }
 
+/// How the responses of a request are put on the wire.
+struct Frame {
+    events: bool,
+    /// Only `/mcp` names a session.
+    session: Option<Uuid>,
+}
+
+impl Frame {
+    fn write(&self, resp: &mut Response, responses: rpc::Responses) {
+        if !self.events {
+            match responses.text() {
+                Some(text) => send(resp, 200, ContentType::Json, text),
+                None => send(resp, 202, ContentType::Json, ""),
+            }
+        } else if responses.list.is_empty() {
+            send(resp, 202, ContentType::Json, "");
+        } else {
+            let mut out = String::new();
+            for response in &responses.list {
+                event(&mut out, "message", response);
+            }
+            event(&mut out, "complete", "{}");
+            resp.headers = SSE_HEADERS.into();
+            send(resp, 200, ContentType::EventStream, out);
+        }
+        if let Some(session) = self.session {
+            let _ = write!(resp.headers, "Mcp-Session-Id: {session}\r\n");
+        }
+    }
+}
+
 impl Server {
     /// Whether the request carries the key that opens everything.
     fn has_key(&self, req: &Request) -> bool {
@@ -62,7 +93,6 @@ impl Server {
         Client {
             host,
             auth,
-            acl: req.acl,
             transport: req.client.transport,
             ip: req.client.ip.clone(),
             forwarded_for: req.forwarded_for.clone(),
@@ -75,9 +105,11 @@ impl Server {
 impl Mcp for Server {
     fn serve(&self, host: &Arc<Host>, transport: McpTransport, req: &Request, resp: &mut Response) {
         let sse = transport == McpTransport::Sse;
-        if !matches!(req.method, Method::Get | Method::Post) {
+        // no stream of the server's own is offered, which the protocol says with 405 to a `GET`
+        if req.method != Method::Post {
             let name = if sse { "sse" } else { "mcp" };
             resp.text(405, format!("Unsupported HTTP method for /{name}\n"));
+            resp.headers.push_str("Allow: POST, OPTIONS\r\n");
             return;
         }
 
@@ -116,41 +148,37 @@ impl Mcp for Server {
             req.auth.clone()
         };
         let client = self.client(host.clone(), req, auth);
-        let cancelled = |_: Option<&Value>| req.cancelled();
-        let hooks = Hooks {
-            cancelled: &cancelled,
-            ..Hooks::default()
-        };
-        let responses = self.parsed(&client, &message, &hooks);
-
-        let events = sse
-            || req.accept_sse
-            || parameter(&req.query, "transport=")
-                .is_some_and(|value| value.eq_ignore_ascii_case("sse"));
-        if events {
-            if responses.list.is_empty() {
-                send(resp, 202, ContentType::Json, "");
-            } else {
-                let mut out = String::new();
-                for response in &responses.list {
-                    event(&mut out, "message", response);
-                }
-                event(&mut out, "complete", "{}");
-                resp.headers = SSE_HEADERS.into();
-                send(resp, 200, ContentType::EventStream, out);
-            }
-        } else {
-            match responses.text() {
-                Some(text) => send(resp, 200, ContentType::Json, text),
-                None => send(resp, 202, ContentType::Json, ""),
-            }
-        }
-        if !sse {
-            let session = match req.mcp_session_id {
+        let frame = Frame {
+            events: sse
+                || req.accept_sse
+                || parameter(&req.query, "transport=")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("sse")),
+            session: (!sse).then(|| match req.mcp_session_id {
                 id if id.is_nil() => Uuid::new_v4(),
                 id => id,
-            };
-            let _ = write!(resp.headers, "Mcp-Session-Id: {session}\r\n");
+            }),
+        };
+        // a client that leaves drops the answer that is not there yet, so nothing has to be asked
+        let hooks = Hooks::default();
+        let mut work = rpc::Work::new(message);
+        let Some(first) = self.begin(&client, &mut work, &hooks) else {
+            return frame.write(resp, work.finish());
+        };
+        let rest = self.clone().end(client, work, first, hooks);
+        if req.can_wait() {
+            resp.later = Some(Later::new(async move {
+                let mut resp = Response::default();
+                match rest.await {
+                    Some(responses) => frame.write(&mut resp, responses),
+                    None => resp.code = 500,
+                }
+                resp
+            }));
+            return;
+        }
+        match wait(&self.deps.functions.runtime, rest, &|| req.cancelled()).flatten() {
+            Some(responses) => frame.write(resp, responses),
+            None => resp.code = 500,
         }
     }
 }

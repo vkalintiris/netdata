@@ -8,6 +8,7 @@ use common::{BASE, fixture, memory, point};
 use nd_query::{
     Aggregation, Control, Dimension, Evaluator, GroupBy, Lookup, MetricInput, Options, Pass,
     Priority, QueryError, Request, Role, Table, Tier, TimeGrouping, ValueFlags, execute,
+    execute_observed,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -77,6 +78,29 @@ fn threads_change_nothing() {
         let a = execute(&request, &metrics, &one).unwrap();
         let b = execute(&request, &metrics, &four).unwrap();
         assert_same(&a, &b);
+    }
+}
+
+#[test]
+fn progress_is_told_for_each_metric_on_the_calling_thread() {
+    let metrics = many(300);
+    let request = request(10);
+    let caller = std::thread::current().id();
+    for threads in [1, 4] {
+        let control = Control {
+            threads,
+            ..Control::default()
+        };
+        let mut told = Vec::new();
+        let observed = execute_observed(&request, &metrics, &control, |done, all| {
+            assert_eq!(std::thread::current().id(), caller);
+            told.push((done, all));
+        })
+        .unwrap();
+        let all = told.len() - 1;
+        assert!(all > 1 && all <= metrics.len());
+        assert_eq!(told, (0..=all).map(|done| (done, all)).collect::<Vec<_>>());
+        assert_same(&observed, &execute(&request, &metrics, &control).unwrap());
     }
 }
 

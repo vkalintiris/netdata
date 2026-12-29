@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::data::AlertInfo;
 use crate::selection::{AlertValue, Health, QueryData};
+use crate::transactions::Transactions;
 use crate::{Caller, Control, Host, Hosts};
 
 #[derive(Default)]
@@ -227,6 +228,7 @@ impl World {
             max_cells: 20_000_000,
             threads: 2,
             nodes_version: Box::new(|| 1),
+            transactions: Transactions::new(),
         });
         Self { data, nodes }
     }

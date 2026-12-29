@@ -24,7 +24,7 @@ mod table;
 mod testing;
 mod window;
 
-pub use engine::execute;
+pub use engine::{execute, execute_observed};
 pub use flags::{Aggregation, DimFlags, GroupBy, Options, ValueFlags};
 pub use lookup::{Answer, Dimension, Evaluator, Lookup};
 pub use nd_storage::Priority;

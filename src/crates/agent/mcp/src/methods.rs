@@ -3,11 +3,12 @@
 
 use serde_json::{Value, json};
 
-use crate::Run;
 use crate::error::{Code, McpError};
 use crate::params::Params;
+use crate::rpc::Outcome;
 use crate::rpc::Request;
 use crate::tools;
+use crate::{Pending, Run};
 
 const OLDEST_VERSION: &str = "2024-11-05";
 const LATEST_VERSION: &str = "2025-03-26";
@@ -25,7 +26,14 @@ const LOG_LEVELS: [&str; 8] = [
 
 const INSTRUCTIONS: &str = include_str!("instructions.txt");
 
-pub(crate) fn dispatch(run: &Run<'_>, request: &Request<'_>) -> Result<Value, McpError> {
+pub(crate) fn dispatch(run: &Run<'_>, request: &Request<'_>) -> Outcome<Pending> {
+    if request.method == "tools/call" {
+        return tools::call(run, &request.params());
+    }
+    Outcome::Done(answer(run, request))
+}
+
+fn answer(run: &Run<'_>, request: &Request<'_>) -> Result<Value, McpError> {
     let method = request.method;
     if method.is_empty() {
         return Err(McpError::invalid_params("Empty method name"));
@@ -34,7 +42,6 @@ pub(crate) fn dispatch(run: &Run<'_>, request: &Request<'_>) -> Result<Value, Mc
     match method.split_once('/') {
         _ if method == "notifications/initialized" => Ok(json!({})),
         Some(("tools", "list")) => Ok(json!({"tools": tools::list()})),
-        Some(("tools", "call")) => tools::call(run, &params),
         Some(("tools", other)) => Err(unsupported("tools", other, "'list' and 'call' methods")),
         Some(("resources", name)) => resources(name, &params),
         Some(("prompts", "list")) => Ok(json!({"prompts": []})),

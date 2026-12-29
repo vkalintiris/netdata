@@ -338,7 +338,8 @@
      "description": "Array of column names to include in the result. Each function has its own columns, so first check the function without this parameter.",
      "items": {
       "type": "string"
-     }
+     },
+     "maxItems": 100
     },
     "sort_column": {
      "type": "string",
@@ -359,7 +360,8 @@
      "type": "number",
      "title": "Limit",
      "description": "Number of entries to return",
-     "default": 0
+     "default": 0,
+     "minimum": 0
     },
     "after": {
      "title": "Start time",
@@ -416,41 +418,23 @@
      "description": "Array of conditions to filter rows. Each condition is an array of [column, operator, value] where operator can be ==, !=, <>, <, <=, >, >=, match, not match. Use '*' or '' (empty string) as column name to search across all columns.",
      "items": {
       "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
       "items": {
        "oneOf": [
         {
          "type": "string"
         },
         {
-         "type": "string",
-         "enum": [
-          "==",
-          "!=",
-          "<>",
-          "<",
-          "<=",
-          ">",
-          ">=",
-          "match",
-          "not match"
-         ]
+         "type": "number"
         },
         {
-         "oneOf": [
-          {
-           "type": "string"
-          },
-          {
-           "type": "number"
-          },
-          {
-           "type": "boolean"
-          }
-         ]
+         "type": "boolean"
         }
        ]
       }
-     }
+     },
+     "maxItems": 20
     },
     "selections": {
      "type": "object",
@@ -523,7 +507,7 @@
      "description": "Limit the response cardinality (number of dimensions, instances, labels, etc.). When the limit is exceeded, the response will indicate how many items were omitted.",
      "default": 10,
      "minimum": 1,
-     "maximum": 500
+     "maximum": 1000
     },
     "after": {
      "title": "Start time",
@@ -557,13 +541,17 @@
      "type": "number",
      "title": "Data Points",
      "description": "Number of data points to return.",
-     "default": 60
+     "default": 60,
+     "minimum": 1,
+     "maximum": 1000
     },
     "timeout": {
      "type": "number",
      "title": "Timeout",
      "description": "Query timeout in seconds.",
-     "default": 60
+     "default": 60,
+     "minimum": 0,
+     "maximum": 3600
     },
     "options": {
      "type": "string",
@@ -622,7 +610,11 @@
        "dimension",
        "instance",
        "node",
-       "label"
+       "label",
+       "context",
+       "units",
+       "selected",
+       "percentage-of-instance"
       ]
      }
     },

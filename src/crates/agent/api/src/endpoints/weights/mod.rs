@@ -244,6 +244,12 @@ impl Operation for MetricWeights {
         ))
     }
 
+    fn timeout_ms(&self, request: &Self::Request) -> u64 {
+        let ms = request.as_ref().map_or(0, |r| r.query.timeout_ms);
+        // the engine has the same least
+        if ms == 0 { 0 } else { ms.max(1000) as u64 }
+    }
+
     fn run(&self, caller: &Caller<'_>, request: &Self::Request) -> Result<Reply, ApiError> {
         let request = match request {
             Ok(request) => request,

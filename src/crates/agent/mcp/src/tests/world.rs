@@ -2,7 +2,7 @@
 //! The daemon that the recordings of C were made with, rebuilt: its nodes and samples over the memory engine, and the
 //! functions of its plugin. Alerts are a fake that notes what it is asked. After `testing.rs` of `nd-api`.
 
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use nd_functions::{
     Access, Definition, Functions, HostFunctions, Invocation, Limits, Origin, Provider, Reply,
     Responder, ResultFormat,
 };
-use nd_http::{Acl, Auth, AuthMethod, Role, Transport, access};
+use nd_http::{Auth, AuthMethod, Role, Transport, access};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::collect::{Anomalies, Now};
 use nd_model::{
@@ -243,6 +243,40 @@ impl Provider for Plugin {
             };
             responder.respond(Reply::new(status, format, body.as_str().unwrap()));
         });
+    }
+}
+
+/// The calls of a hanging function.
+#[derive(Default)]
+pub(crate) struct Hanging {
+    pub waiting: Mutex<Vec<Responder>>,
+    pub cancelled: AtomicUsize,
+}
+
+impl Hanging {
+    pub fn calls(&self) -> usize {
+        self.waiting.lock().unwrap().len()
+    }
+
+    pub fn cancelled(&self) -> usize {
+        self.cancelled.load(Relaxed)
+    }
+}
+
+struct Hangs(Arc<Hanging>);
+
+impl Provider for Hangs {
+    fn start(&self, call: Invocation, responder: Responder) {
+        if call.command.ends_with(" info") {
+            let info = r#"{"v":1,"status":200,"type":"table","accepted_params":["info"],"required_params":[]}"#;
+            responder.respond(Reply::new(200, ResultFormat::Json, info));
+        } else {
+            self.0.waiting.lock().unwrap().push(responder);
+        }
+    }
+
+    fn cancel(&self, _: Uuid) {
+        self.0.cancelled.fetch_add(1, Relaxed);
     }
 }
 
@@ -494,6 +528,7 @@ impl World {
             max_cells: 20_000_000,
             threads: 2,
             nodes_version: Box::new(|| 1),
+            transactions: Transactions::new(),
         });
         let directory = tempfile::tempdir().unwrap();
         let quiet = Arc::new(Quiet);
@@ -536,7 +571,7 @@ impl World {
             counter: None,
         });
         let at = clock.clone();
-        Arc::get_mut(&mut server).unwrap().clock = Box::new(move || at.load(Relaxed));
+        Arc::get_mut(&mut server).unwrap().clock = Arc::new(move || at.load(Relaxed));
         Self {
             server,
             alerts,
@@ -549,8 +584,7 @@ impl World {
         }
     }
 
-    /// A function of the agent besides those of the recordings, with what it says of itself.
-    pub fn register(&self, name: &str, info: &Value) {
+    fn add(&self, name: &str, needs: u32, info: &Value, data: &str) {
         let definition = Definition {
             name: name.as_bytes(),
             help: b"",
@@ -558,9 +592,8 @@ impl World {
             timeout_s: 10,
             priority: 100,
             version: 3,
-            access: Access(access::ANONYMOUS_DATA),
+            access: Access(needs),
         };
-        let data = r#"{"status":200,"type":"traces"}"#;
         let function = serde_json::json!({
             "delay": 0, "code": 200, "content_type": "application/json", "data": data,
             "info": info.to_string(),
@@ -573,6 +606,44 @@ impl World {
             self.functions
                 .register(Origin::Plugin, definition, provider)
         );
+    }
+
+    /// A function of the agent besides those of the recordings, with what it says of itself.
+    pub fn register(&self, name: &str, info: &Value) {
+        let data = r#"{"status":200,"type":"traces"}"#;
+        self.add(name, access::ANONYMOUS_DATA, info, data);
+    }
+
+    /// One whose answer is `data`.
+    pub fn register_large(&self, name: &str, info: &Value, data: &str) {
+        self.add(name, access::ANONYMOUS_DATA, info, data);
+    }
+
+    /// One that only callers with `needs` may run.
+    pub fn register_needing(&self, name: &str, needs: u32) {
+        let info =
+            serde_json::json!({"v": 1, "status": 200, "type": "table", "required_params": []});
+        self.add(name, needs, &info, r#"{"status":200,"type":"text"}"#);
+    }
+
+    /// A function of the agent that answers what it is asked about itself, and nothing else until it is told to.
+    pub fn register_hanging(&self, name: &str) -> Arc<Hanging> {
+        let hanging: Arc<Hanging> = Arc::default();
+        let definition = Definition {
+            name: name.as_bytes(),
+            help: b"",
+            tags: b"top",
+            timeout_s: 60,
+            priority: 100,
+            version: 1,
+            access: Access(access::ANONYMOUS_DATA),
+        };
+        let provider = Arc::new(Hangs(hanging.clone()));
+        assert!(
+            self.functions
+                .register(Origin::Plugin, definition, provider)
+        );
+        hanging
     }
 
     /// Somebody who did not sign in, on the machine of the agent.
@@ -597,7 +668,6 @@ impl World {
         Client {
             host: self.nodes.localhost(),
             auth,
-            acl: Acl::ALL_FEATURES,
             transport: Transport::Tcp,
             ip: "localhost".into(),
             forwarded_for: String::new(),

@@ -11,7 +11,7 @@ Example filtering:
   "columns": ["CmdLine", "CPU", "Memory", "Status"],
   "conditions": [
     ["Memory", ">", 1.0],
-    ["CmdLine", "match", "*systemd*|*postgresql*|*docker*"],
+    ["CmdLine", "match", "*systemd*|*postgresql*|*docker*"]
   ],
   "sort_column": "CPU",
   "sort_order": "desc",
