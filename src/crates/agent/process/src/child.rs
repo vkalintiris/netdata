@@ -12,11 +12,11 @@ use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
 use nix::unistd::Pid;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::net::unix::pipe;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal as Exits, SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::keeper::Keeper;
-use crate::spawn::Command;
+use crate::spawn::{Command, Started};
 use crate::stderr::{self, StderrLimits, StderrLog};
 use crate::stdin::Stdin;
 use crate::sys;
@@ -46,11 +46,21 @@ impl Spawner {
         self.0.keeper.pid()
     }
 
+    #[cfg(test)]
+    pub(crate) fn keeper_groups(&self) -> usize {
+        self.0.keeper.groups()
+    }
+
     /// Starts a command. Must be called inside a tokio runtime.
     pub fn spawn(&self, command: &Command) -> io::Result<Child> {
         // subscribed before the child exists, so that its exit cannot be missed
-        let mut exits = signal(SignalKind::child())?;
+        let exits = signal(SignalKind::child())?;
         let started = command.start()?;
+        self.adopt(command.keeps_background, started, exits)
+    }
+
+    /// Takes over a process that has just started.
+    fn adopt(&self, keeps_background: bool, started: Started, exits: Exits) -> io::Result<Child> {
         let process = Arc::new(Process {
             pid: started.pid,
             state: Mutex::new(State {
@@ -58,36 +68,40 @@ impl Spawner {
                 sent: Sent::Nothing,
             }),
             spawner: self.clone(),
-            keeps_background: command.keeps_background,
+            keeps_background,
         });
         self.0.keeper.add(started.pid);
-        // from here the guard ends the group if anything fails
+        // from here the guard ends the group if the child is dropped
         let guard = Guard(process.clone());
-        let stdin = started.stdin.map(Stdin::new).transpose()?;
-        let stdout = started
-            .stdout
-            .map(pipe::Receiver::from_owned_fd)
-            .transpose()?;
+        let pipes = (|| -> io::Result<_> {
+            let stdin = started.stdin.map(Stdin::new).transpose()?;
+            let stdout = started
+                .stdout
+                .map(pipe::Receiver::from_owned_fd)
+                .transpose()?;
+            let stderr = match started.stderr {
+                Some((name, fd)) => Some((name, pipe::Receiver::from_owned_fd(fd)?)),
+                None => None,
+            };
+            Ok((stdin, stdout, stderr))
+        })();
+        let (stdin, stdout, stderr) = match pipes {
+            Ok(pipes) => pipes,
+            Err(e) => {
+                // killed, and reaped as any other child, which also takes its group from the keeper
+                drop(guard);
+                tokio::spawn(process.reaped(exits));
+                return Err(e);
+            }
+        };
 
         let (ended, watched) = watch::channel(None);
-        let forward = match started.stderr {
-            Some((name, fd)) => Some(stderr::forward(
-                pipe::Receiver::from_owned_fd(fd)?,
-                name,
-                started.pid,
-                self.0.log.clone(),
-                self.0.limits,
-            )),
-            None => None,
-        };
+        let forward = stderr.map(|(name, pipe)| {
+            stderr::forward(pipe, name, started.pid, self.0.log.clone(), self.0.limits)
+        });
         tokio::spawn(async move {
-            let end = loop {
-                if let Some(end) = process.try_reap() {
-                    break end;
-                }
-                if exits.recv().await.is_none() {
-                    return;
-                }
+            let Some(end) = process.reaped(exits).await else {
+                return;
             };
             // the last lines of the child are logged before its end is reported
             if let Some(forward) = forward {
@@ -173,6 +187,21 @@ impl Process {
         true
     }
 
+    fn has_exited(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.reaped
+    }
+
+    /// Waits for the exit and reaps it. `None` when the runtime is shutting down.
+    async fn reaped(self: Arc<Self>, mut exits: Exits) -> Option<Ended> {
+        loop {
+            if let Some(end) = self.try_reap() {
+                return Some(end);
+            }
+            exits.recv().await?;
+        }
+    }
+
     fn try_reap(&self) -> Option<Ended> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let peek = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
@@ -237,6 +266,11 @@ impl Child {
     /// The process id, which is also the id of its process group.
     pub fn id(&self) -> u32 {
         self.guard.0.pid.as_raw().unsigned_abs()
+    }
+
+    /// Whether it has been reaped, which can be before [`Child::wait`] tells.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.guard.0.has_exited()
     }
 
     /// Signals the whole group. False when the child has been reaped or may not be signalled.

@@ -16,7 +16,8 @@ const LAST_OUTPUT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// How long the command may run.
+    /// How long the command may run. With [`Command::keep_background`], collecting what it wrote before it exited
+    /// may take half a second more.
     pub timeout: Duration,
     /// The output must be shorter than this.
     pub max_output: usize,
@@ -58,8 +59,8 @@ impl Spawner {
         let mut child = self.spawn(&command).map_err(RunError::Spawn)?;
         let pipe = child.stdout.take();
         let mut stdout = Vec::new();
-        let finished = tokio::time::timeout(limits.timeout, async {
-            let read = async {
+        let finished = {
+            let mut read = std::pin::pin!(async {
                 if let Some(pipe) = pipe {
                     pipe.take(limits.max_output as u64)
                         .read_to_end(&mut stdout)
@@ -70,37 +71,50 @@ impl Spawner {
                     return Err(RunError::TooLong);
                 }
                 Ok(())
-            };
-            let mut read = std::pin::pin!(read);
-            tokio::select! {
-                result = &mut read => {
-                    result?;
-                    Ok(child.wait().await)
-                }
-                ended = child.wait() => {
-                    if command.keeps_background {
-                        // what still runs may hold the pipe open: only what the command itself wrote counts
-                        if let Ok(result) = tokio::time::timeout(LAST_OUTPUT, read).await {
-                            result?;
-                        }
-                    } else {
-                        read.await?;
+            });
+            let mut read_done = false;
+            let within = tokio::time::timeout(limits.timeout, async {
+                tokio::select! {
+                    result = &mut read => {
+                        read_done = true;
+                        result?;
+                        Ok(child.wait().await)
                     }
-                    Ok(ended)
+                    ended = child.wait() => {
+                        if !command.keeps_background {
+                            read.as_mut().await?;
+                            read_done = true;
+                        }
+                        Ok(ended)
+                    }
                 }
+            })
+            .await;
+            let ended = match within {
+                Ok(result) => result,
+                // it has exited and its end is still on the way, behind the last lines of its stderr
+                Err(_) if command.keeps_background && child.has_exited() => Ok(child.wait().await),
+                Err(_) => Err(RunError::Deadline),
+            };
+            match ended {
+                // what still runs may hold the pipe open: only what the command itself wrote counts, and the
+                // wait for it is not part of the limit
+                Ok(ended) if command.keeps_background && !read_done => {
+                    match tokio::time::timeout(LAST_OUTPUT, read).await {
+                        Ok(Err(e)) => Err(e),
+                        _ => Ok(ended),
+                    }
+                }
+                other => other,
             }
-        })
-        .await;
+        };
         match finished {
-            Ok(Ok(ended)) => Ok(Output { stdout, ended }),
-            failed => {
+            Ok(ended) => Ok(Output { stdout, ended }),
+            Err(e) => {
                 // nothing is left running or unreaped when this returns
                 child.signal(crate::Signal::SIGKILL);
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                Err(match failed {
-                    Ok(Err(e)) => e,
-                    _ => RunError::Deadline,
-                })
+                Err(e)
             }
         }
     }

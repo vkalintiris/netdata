@@ -125,6 +125,8 @@ pub struct Session {
     stale_copies_removed: bool,
     fatal_seen: bool,
     timed_out: bool,
+    /// The exit reasons found here, which the caller's may not have.
+    reasons: ExitReason,
 }
 
 impl Session {
@@ -163,6 +165,7 @@ impl Session {
             stale_copies_removed: false,
             fatal_seen: false,
             timed_out: false,
+            reasons: ExitReason::NONE,
         }
     }
 
@@ -190,14 +193,19 @@ impl Session {
         let Ok(text) = serde_json::to_vec_pretty(&self.current) else {
             return false;
         };
-        let Some(dir) = self.locations.save(filename, &text, sync) else {
+        let Some(dir) = self
+            .locations
+            .save(filename, &text, sync, Some(&self.crash))
+        else {
             return false;
         };
         if filename == STATUS_FILENAME {
             // older copies elsewhere must not be taken for newer ones
             if dir == self.locations.primary && !self.stale_copies_removed {
                 self.stale_copies_removed = true;
-                self.locations.remove_fallbacks(filename);
+                // the crash record may be one of them
+                self.crash
+                    .unless_crashed(|| self.locations.remove_fallbacks(filename));
             }
         }
         true
@@ -250,7 +258,7 @@ impl Session {
             self.system_info_read = true;
         }
         set(&mut ds.host.timezone, now.timezone, SHORT_MAX);
-        ds.agent.exit_reason = now.exit_reason;
+        ds.agent.exit_reason = now.exit_reason | self.reasons;
         ds.agent.profile = now.profile;
         if let Some(status) = status {
             ds.agent.status = status;
@@ -315,13 +323,18 @@ impl Session {
         self.update(Some(DaemonStatus::Exiting), now);
     }
 
+    fn add_reason(&mut self, reason: ExitReason) {
+        self.reasons |= reason;
+        self.current.agent.exit_reason |= reason;
+    }
+
     /// The fatal log hook. Only the first one is recorded; it returns `false` for the others. It saves without a
     /// stack trace, to be sure to have the event: capture one next and give it to [`Session::stack_trace`].
     pub fn fatal(&mut self, fatal: &Fatal<'_>) -> bool {
         if std::mem::replace(&mut self.fatal_seen, true) {
             return false;
         }
-        self.current.agent.exit_reason |= ExitReason::FATAL;
+        self.add_reason(ExitReason::FATAL);
         let f = &mut self.current.fatal;
         if f.thread_id == 0 {
             f.thread_id = fatal.thread_id;
@@ -368,7 +381,7 @@ impl Session {
         if std::mem::replace(&mut self.timed_out, true) {
             return;
         }
-        self.current.agent.exit_reason |= ExitReason::SHUTDOWN_TIMEOUT;
+        self.add_reason(ExitReason::SHUTDOWN_TIMEOUT);
         if !timings.is_empty() && trace_is_empty(&self.current) {
             let trace = if let Some(rest) = timings.strip_prefix(TIMINGS_HEADER) {
                 format!("shutdown timings:{rest}")
@@ -475,21 +488,12 @@ impl Session {
         (!Reported::load(&self.locations).contains(&report, now_ut)).then_some(report)
     }
 
-    /// Posts the report with `send`, which returns whether it was delivered. A delivered one is counted and
-    /// remembered.
-    pub fn post(
-        &mut self,
-        report: &Report,
-        now_ut: u64,
-        send: impl FnOnce(&Report) -> bool,
-    ) -> bool {
-        let sent = send(report);
-        if sent {
-            self.current.agent.posts += 1;
-            Reported::load(&self.locations).add(report, now_ut, &self.locations);
-            self.save();
-        }
-        sent
+    /// Counts and remembers a report that was delivered. Send it without holding the session: it may take
+    /// [`crate::POST_TIMEOUT`].
+    pub fn posted(&mut self, report: &Report, now_ut: u64) {
+        self.current.agent.posts += 1;
+        Reported::load(&self.locations).add(report, now_ut, &self.locations);
+        self.save();
     }
 }
 

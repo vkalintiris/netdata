@@ -173,6 +173,35 @@ fn the_shutdown_timeout_and_what_was_abandoned() {
     assert!(abandoned.len() <= 639 && abandoned.ends_with("..."));
 }
 
+#[test]
+fn an_update_keeps_the_reasons_of_the_session() {
+    for timed_out in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut session = start(root);
+        session.update(Some(DaemonStatus::Running), &at(NOW));
+        let (reason, cause) = if timed_out {
+            session.update(Some(DaemonStatus::Exiting), &at(NOW));
+            session.shutdown_timeout("db", "", None);
+            (ExitReason::SHUTDOWN_TIMEOUT, "exit timeout")
+        } else {
+            session.fatal(&Fatal::default());
+            (ExitReason::FATAL, "killed fatal")
+        };
+        // the caller's reasons do not have the bit
+        session.update(None, &at(NOW));
+        assert_eq!(session.status().agent.exit_reason, reason);
+        assert_eq!(start(root).check_last_exit().exit.cause, cause);
+    }
+}
+
+fn saved_record<'a>(writer: &'a CrashWriter, crash: &Crash<'a>) -> CrashRecord<'a> {
+    match writer.record(crash) {
+        Recorded::Saved(record) => record,
+        _ => panic!("not saved"),
+    }
+}
+
 fn crash(thread_name: &str) -> Crash<'_> {
     Crash {
         reason: ExitReason::SIGSEGV,
@@ -194,8 +223,10 @@ fn a_signal_handler_saves_the_crash() {
     let writer = session.crash_writer();
     let before = saved(root);
 
-    let record = writer.record(&crash("PLUGIN[12]")).unwrap();
-    assert!(writer.record(&crash("other")).is_none());
+    let first = crash("PLUGIN[12]");
+    let record = saved_record(&writer, &first);
+    // a signal inside the handler of the first thread does not wait for itself
+    assert!(matches!(writer.record(&crash("other")), Recorded::Done));
     let status = saved(root);
     assert_eq!(status.agent.exit_reason, ExitReason::SIGSEGV);
     assert_eq!(status.fatal.thread, "PLUGIN");
@@ -231,7 +262,7 @@ fn an_allocation_failure_is_saved_the_same_way() {
         will_capture_stack_trace: false,
         ..crash("MAIN")
     };
-    session.crash_writer().record(&oom).unwrap();
+    drop(saved_record(&session.crash_writer(), &oom));
     let status = saved(root);
     assert_eq!(status.agent.exit_reason, ExitReason::OUT_OF_MEMORY);
     assert!(status.fatal.signal_code.is_empty() && status.fatal.fault_address.is_empty());
@@ -251,11 +282,97 @@ fn a_signal_keeps_what_a_fatal_error_recorded() {
     });
     session.stack_trace("#0 first", "");
     let writer = session.crash_writer();
-    writer.record(&crash("OTHER")).unwrap();
+    drop(saved_record(&writer, &crash("OTHER")));
     let f = saved(root).fatal;
     assert_eq!((f.function.as_str(), f.thread.as_str()), ("first", "MAIN"));
     assert_eq!((f.thread_id, f.worker_job_id), (5, 2));
     assert_eq!(f.stack_trace, "#0 first");
+}
+
+#[test]
+fn a_second_crashing_thread_waits_for_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let writer = start(root).crash_writer();
+    let second = Crash {
+        thread_id: 78,
+        ..crash("B")
+    };
+    let first = crash("A");
+    let record = saved_record(&writer, &first);
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| matches!(writer.record(&second), Recorded::Done));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!other.is_finished(), "it must not raise the signal yet");
+        record.stack_trace("#0 a", "");
+        drop(record);
+        assert!(other.join().unwrap());
+    });
+}
+
+#[test]
+fn a_crash_that_cannot_be_saved_is_said_to_have_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let writer = start(root).crash_writer();
+    for location in ["lib", "cache"] {
+        fs::remove_dir(root.join(location)).unwrap();
+    }
+    assert!(matches!(writer.record(&crash("A")), Recorded::Failed));
+    let second = Crash {
+        thread_id: 78,
+        ..crash("B")
+    };
+    assert!(matches!(writer.record(&second), Recorded::Failed));
+}
+
+#[test]
+fn a_fifo_in_place_of_the_temporary_file_does_not_block_the_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let writer = start(root).crash_writer();
+    let temp = root.join("lib").join(format!("{STATUS_FILENAME}-crash"));
+    nix::unistd::mkfifo(&temp, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let saved = matches!(writer.record(&crash("A")), Recorded::Saved(_));
+        done.send(saved).unwrap();
+    });
+    let saved = finished.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(saved, Ok(true));
+    assert!(root.join("cache").join(STATUS_FILENAME).is_file());
+}
+
+#[test]
+fn a_temporary_file_left_behind_is_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let writer = start(root).crash_writer();
+    let temp = root.join("lib").join(format!("{STATUS_FILENAME}-crash"));
+    fs::write(&temp, "x".repeat(100_000)).unwrap();
+    drop(saved_record(&writer, &crash("A")));
+    assert_eq!(saved(root).agent.exit_reason, ExitReason::SIGSEGV);
+}
+
+#[test]
+fn a_save_that_races_a_crash_does_not_replace_its_record() {
+    for round in 0..100 {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut session = start(root);
+        session.update(Some(DaemonStatus::Running), &at(NOW));
+        let writer = session.crash_writer();
+        std::thread::scope(|scope| {
+            scope.spawn(|| while session.update(None, &at(NOW)) {});
+            std::thread::sleep(std::time::Duration::from_micros(round * 97 % 5000));
+            drop(saved_record(&writer, &crash("A")));
+        });
+        assert_eq!(
+            saved(root).agent.exit_reason,
+            ExitReason::SIGSEGV,
+            "round {round}"
+        );
+    }
 }
 
 #[test]
@@ -270,12 +387,14 @@ fn an_event_is_posted_once_a_day() {
     let report = |s: &mut Session, now| s.report(&last, ReportMode::All, false, 1, now);
 
     let first = report(&mut session, NOW).unwrap();
-    assert!(!session.post(&first, NOW, |_| false));
+    // not delivered, so not marked
     assert!(report(&mut session, NOW).is_some());
-    assert!(session.post(&first, NOW, |_| true));
+    session.posted(&first, NOW);
     assert_eq!(saved(root).agent.posts, 1);
     assert!(report(&mut session, NOW + 22 * 3_600_000_000).is_none());
     assert!(report(&mut session, NOW + 24 * 3_600_000_000).is_some());
+    // the clock went back: the time of the post is in the future
+    assert!(report(&mut session, NOW - 3_600_000_000).is_some());
 
     // a test machine does not report its first run; off reports nothing
     assert!(

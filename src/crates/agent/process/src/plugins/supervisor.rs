@@ -5,8 +5,11 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -41,6 +44,8 @@ pub struct Plugin {
 pub trait Handler: Send + Sync + 'static {
     /// Serves one run of a plugin: reads `lines` until it gives `None` or the plugin must be disconnected, and writes
     /// to `stdin` what the plugin has to be told. `stdin` may be cloned to write from elsewhere.
+    ///
+    /// A panic is logged and ends the run as one that collected nothing.
     fn serve(
         &self,
         plugin: &Plugin,
@@ -281,6 +286,19 @@ async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
     }
 }
 
+/// The output of `future`, or `None` when it panicked.
+async fn unless_panicked<F: Future>(future: F) -> Option<F::Output> {
+    let mut future = pin!(future);
+    std::future::poll_fn(|context| {
+        // the future is not polled again after a panic
+        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(context))) {
+            Ok(poll) => poll.map(Some),
+            Err(_) => Poll::Ready(None),
+        }
+    })
+    .await
+}
+
 /// One run: the handler reads the lines. `None` when the child has no pipes, which its command asked for.
 async fn connect<H: Handler>(
     context: &Context<H>,
@@ -295,14 +313,27 @@ async fn connect<H: Handler>(
     );
     let mut shutdown = context.shutdown.clone();
     let mut report = {
-        let serve = context.handler.serve(plugin, &mut lines, &stdin);
+        let serve =
+            unless_panicked(async { context.handler.serve(plugin, &mut lines, &stdin).await });
         let overdue = async {
             stopped(&mut shutdown).await;
             tokio::time::sleep(HANDLER_GRACE).await;
         };
+        // what a handler that did not return had collected is not known
+        let unknown = Report {
+            collections: 0,
+            end: End::Closed,
+        };
         tokio::select! {
-            report = serve => report,
-            () = overdue => Report { collections: 0, end: End::Closed },
+            report = serve => report.unwrap_or_else(|| {
+                tracing::error!(
+                    "PLUGINSD: the reader of '{}' (pid {}) panicked, disconnecting it",
+                    plugin.path.display(),
+                    plugin.pid
+                );
+                unknown
+            }),
+            () = overdue => unknown,
         }
     };
     if lines.end() == Some(LinesEnd::TooLong) {

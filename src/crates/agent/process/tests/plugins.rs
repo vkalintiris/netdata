@@ -203,3 +203,50 @@ async fn dropping_the_supervisor_kills_the_plugins() {
     drop(supervisor);
     wait_until("the plugin", || !exists(pid)).await;
 }
+
+/// Panics in the second run.
+#[derive(Default)]
+struct Panics(std::sync::atomic::AtomicU32);
+
+impl Handler for Panics {
+    async fn serve(&self, _: &Plugin, lines: &mut Lines, _: &Stdin) -> Report {
+        let run = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        lines.next().await;
+        assert!(run != 1, "a panic of the handler, on purpose");
+        let end = if run == 0 { End::Closed } else { End::Disabled };
+        Report {
+            collections: 1,
+            end,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_in_the_handler_restarts_the_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pids");
+    plugin(
+        dir.path(),
+        "x.plugin",
+        &format!(
+            "echo $$ >>{}; echo line; while read l; do :; done",
+            file.display()
+        ),
+    );
+    let handler = Arc::new(Panics::default());
+    let supervisor = Supervisor::start(
+        spawner(),
+        Arc::new(Config::default()),
+        Settings {
+            directories: vec![dir.path().to_owned()],
+            scan_every: Duration::from_secs(60),
+            update_every: 1,
+            ipmi_by_default: false,
+            environment: Vec::new(),
+        },
+        handler,
+    );
+    let started = pids(&file, 3).await;
+    wait_until("the plugins", || started.iter().all(|&pid| !exists(pid))).await;
+    supervisor.shutdown().await;
+}

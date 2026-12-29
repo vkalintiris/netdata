@@ -18,7 +18,7 @@ mod status;
 mod store;
 
 pub use classify::{Exit, Priority, STARTUP_MESSAGE_ID};
-pub use crash::{Crash, CrashRecord, CrashWriter, SignalCode};
+pub use crash::{Crash, CrashRecord, CrashWriter, Recorded, SignalCode};
 pub use exit::{ExitReason, ExitTracker};
 pub use hardware::{Bios, Board, Chassis, Dmi, DmiProduct, HardwarePaths, Sys};
 pub use report::{POST_TIMEOUT, POST_URL, Report, ReportMode, default_reports_enabled};

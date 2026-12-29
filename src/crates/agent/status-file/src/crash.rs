@@ -5,15 +5,17 @@
 //! crash does not change, and publishes them in a [`Slot`]. The handler takes them out and writes the file with
 //! system calls, formatting only the members of the crash in between.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt::{self, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
+use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, OFlag, open, renameat};
-use nix::sys::stat::Mode;
-use nix::unistd::{fsync, write};
+use nix::poll::{PollTimeout, poll};
+use nix::sys::stat::{FileStat, Mode, SFlag, fchmod, fstat, lstat};
+use nix::unistd::{fsync, ftruncate, write};
 
 use crate::exit::ExitReason;
 use crate::status::{SHORT_MAX, Status, TRACE_MAX, cut};
@@ -389,6 +391,66 @@ struct Target {
     path: CString,
 }
 
+/// How far the thread that records the crash is.
+const WRITING: u8 = 0;
+/// The record is on disk; a stack trace may still be added.
+const SAVED: u8 = 1;
+const FINISHED: u8 = 2;
+const FAILED: u8 = 3;
+
+/// How long the handler waits for a save that is renaming its file. A rename takes microseconds.
+const SAVER_WAIT_MS: u32 = 1000;
+/// How long a second crashing thread waits for the first: a sync on a slow disk and a stack trace.
+const OTHER_WAIT_MS: u32 = 5000;
+const TICK_MS: u8 = 10;
+
+/// Waits for `done`, at most about `ms`. Async-signal-safe.
+fn wait_for(ms: u32, done: impl Fn() -> bool) {
+    for _ in 0..ms / u32::from(TICK_MS) {
+        if done() {
+            return;
+        }
+        // with nothing to watch it is a sleep, one that a handler may call
+        let _ = poll(&mut [], PollTimeout::from(TICK_MS));
+    }
+}
+
+/// Opens the temporary file as C does: a regular file left by an interrupted save is reused, an absent one is
+/// created, and nothing else is opened, so that a FIFO cannot block the handler. Async-signal-safe.
+fn open_temp(path: &CStr, mode: Mode) -> Option<OwnedFd> {
+    let regular =
+        |s: &FileStat| SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG;
+    let before = match lstat(path) {
+        Ok(found) if regular(&found) => Some(found),
+        Err(Errno::ENOENT) => None,
+        _ => return None,
+    };
+    let mut flags = OFlag::O_WRONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW;
+    if before.is_none() {
+        flags |= OFlag::O_CREAT | OFlag::O_EXCL;
+    }
+    let fd = open(path, flags, mode).ok()?;
+    let after = fstat(&fd).ok()?;
+    let replaced = before.is_some_and(|b| (b.st_dev, b.st_ino) != (after.st_dev, after.st_ino));
+    if !regular(&after) || replaced {
+        return None;
+    }
+    if before.is_some() {
+        ftruncate(&fd, 0).ok()?;
+    }
+    Some(fd)
+}
+
+/// What [`CrashWriter::record`] tells the handler.
+pub enum Recorded<'a> {
+    /// This call saved the crash. Add the stack trace if there is one, drop the record, raise the signal.
+    Saved(CrashRecord<'a>),
+    /// The crash is on disk, saved by the first call. Raise the signal.
+    Done,
+    /// No record could be saved, or the first call did not finish in time. Raise the signal.
+    Failed,
+}
+
 /// Writes the status after a crash, from a signal handler or an allocation failure hook.
 ///
 /// The daemon must:
@@ -396,9 +458,14 @@ struct Target {
 ///    reach it, such as a `static OnceLock`;
 /// 2. in the handler, fill a [`Crash`] from values that need no allocation or lock (`siginfo`, the cached thread
 ///    id and name), and call [`CrashWriter::record`];
-/// 3. optionally capture a stack trace into a buffer prepared earlier and give it to
-///    [`CrashRecord::stack_trace`];
-/// 4. restore the default action and raise the signal again.
+/// 3. on [`Recorded::Saved`], optionally capture a stack trace into a buffer prepared earlier and give it to
+///    [`CrashRecord::stack_trace`], then drop the record;
+/// 4. whatever the answer, restore the default action and raise the signal again. Not before step 3 is over, and
+///    so not with `SA_RESETHAND`: the death of the process ends the write of another thread.
+///
+/// Only the first call records. A call of another thread waits, for at most 5 seconds, until the first has
+/// dropped its record, so that it does not kill the process before. A call of the same thread, from a signal that
+/// interrupted its own handler, returns at once.
 ///
 /// It runs on any thread. Its frames are small; a few KiB of alternate signal stack are enough, but a stack trace
 /// capture may need much more.
@@ -408,6 +475,11 @@ pub struct CrashWriter {
     targets: Vec<Target>,
     slot: Slot<Snapshot>,
     crashed: AtomicBool,
+    /// The saves of the session that are renaming their file now.
+    saving: AtomicUsize,
+    /// The thread id of the first crash.
+    owner: AtomicU64,
+    state: AtomicU8,
 }
 
 impl CrashWriter {
@@ -429,6 +501,9 @@ impl CrashWriter {
             targets,
             slot: Slot::new(),
             crashed: AtomicBool::new(false),
+            saving: AtomicUsize::new(0),
+            owner: AtomicU64::new(0),
+            state: AtomicU8::new(WRITING),
         }
     }
 
@@ -439,36 +514,69 @@ impl CrashWriter {
     }
 
     pub(crate) fn has_crashed(&self) -> bool {
-        self.crashed.load(Ordering::Acquire)
+        self.crashed.load(Ordering::SeqCst)
     }
 
-    /// Adds the crash to the last published status and saves it. Only the first call does it; later ones return
-    /// `None`. Async-signal-safe; it may change `errno`.
-    pub fn record<'a>(&'a self, crash: &Crash<'a>) -> Option<CrashRecord<'a>> {
-        if self.crashed.swap(true, Ordering::AcqRel) {
-            return None;
+    /// Runs `replace`, which renames or removes files that may hold the crash record, unless a crash has been
+    /// recorded. A crash that comes meanwhile waits for it, so that its record is written last.
+    pub(crate) fn unless_crashed<T>(&self, replace: impl FnOnce() -> T) -> Option<T> {
+        // SeqCst here and in record(): either this sees the crash, or the crash sees this save
+        self.saving.fetch_add(1, Ordering::SeqCst);
+        let result = (!self.has_crashed()).then(replace);
+        self.saving.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    /// Adds the crash to the last published status and saves it. Async-signal-safe; it may change `errno`.
+    pub fn record<'a>(&'a self, crash: &Crash<'a>) -> Recorded<'a> {
+        if self.crashed.swap(true, Ordering::SeqCst) {
+            return self.follow(crash.thread_id);
         }
-        let record = CrashRecord {
-            writer: self,
-            snapshot: self.slot.take()?,
-            crash: *crash,
+        self.owner.store(crash.thread_id, Ordering::Release);
+        // bounded: the interrupted save may be one of this thread
+        wait_for(SAVER_WAIT_MS, || self.saving.load(Ordering::SeqCst) == 0);
+        let saved = self
+            .slot
+            .take()
+            .filter(|snapshot| self.write(snapshot, crash, None));
+        let Some(snapshot) = saved else {
+            self.state.store(FAILED, Ordering::Release);
+            return Recorded::Failed;
         };
-        record.save(None);
-        Some(record)
+        self.state.store(SAVED, Ordering::Release);
+        Recorded::Saved(CrashRecord {
+            writer: self,
+            snapshot,
+            crash: *crash,
+        })
     }
 
-    fn write(&self, snapshot: &Snapshot, crash: &Crash<'_>, trace: Option<&Trace<'_>>) {
-        let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_TRUNC | OFlag::O_NOFOLLOW;
+    /// The answer to every call after the first.
+    fn follow<'a>(&self, thread_id: u64) -> Recorded<'a> {
+        let state = || self.state.load(Ordering::Acquire);
+        // the first thread would wait for itself
+        if thread_id == 0 || self.owner.load(Ordering::Acquire) != thread_id {
+            wait_for(OTHER_WAIT_MS, || matches!(state(), FINISHED | FAILED));
+        }
+        match state() {
+            SAVED | FINISHED => Recorded::Done,
+            _ => Recorded::Failed,
+        }
+    }
+
+    /// Whether one of the locations took it.
+    fn write(&self, snapshot: &Snapshot, crash: &Crash<'_>, trace: Option<&Trace<'_>>) -> bool {
         let mode = Mode::from_bits_truncate(0o664);
         for target in &self.targets {
-            let Ok(fd) = open(target.temp.as_c_str(), flags, mode) else {
+            let Some(fd) = open_temp(&target.temp, mode) else {
                 continue;
             };
             let mut sink = Sink { fd, failed: false };
             if render(&mut sink, snapshot, crash, trace).is_err() || sink.failed {
                 continue;
             }
-            // an unsynced file is better than none
+            // readable by the group whatever the umask is, and an unsynced file is better than none
+            let _ = fchmod(&sink.fd, mode);
             let _ = fsync(sink.fd.as_fd());
             drop(sink);
             let renamed = renameat(
@@ -478,13 +586,14 @@ impl CrashWriter {
                 target.path.as_c_str(),
             );
             if renamed.is_ok() {
-                return;
+                return true;
             }
         }
+        false
     }
 }
 
-/// The saved crash, to which a stack trace can still be added.
+/// The saved crash, to which a stack trace can still be added. Dropping it lets the other crashing threads go.
 pub struct CrashRecord<'a> {
     writer: &'a CrashWriter,
     snapshot: &'static Snapshot,
@@ -492,21 +601,67 @@ pub struct CrashRecord<'a> {
 }
 
 impl CrashRecord<'_> {
-    fn save(&self, trace: Option<&Trace<'_>>) {
-        self.writer.write(self.snapshot, &self.crash, trace);
-    }
-
     /// Saves again with the captured stack trace and the first function of the daemon in it (empty when unknown).
     /// Async-signal-safe.
     pub fn stack_trace(&self, trace: &str, root_function: &str) {
-        self.save(Some(&Trace {
+        let trace = Trace {
             text: trace,
             root_function,
-        }));
+        };
+        // on a failure the record without the trace stays
+        self.writer.write(self.snapshot, &self.crash, Some(&trace));
+    }
+}
+
+impl Drop for CrashRecord<'_> {
+    fn drop(&mut self) {
+        self.writer.state.store(FINISHED, Ordering::Release);
     }
 }
 
 /// Whether the status can still take a stack trace: it has none, or only a note.
 pub(crate) fn trace_is_empty(status: &Status) -> bool {
     status.fatal.stack_trace.is_empty() || status.fatal.stack_trace.starts_with(INFO_PREFIX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_crash_is_written_after_a_save_that_is_renaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = Locations {
+            primary: dir.path().to_owned(),
+            fallbacks: Vec::new(),
+        };
+        let writer = CrashWriter::new(&locations);
+        writer.publish(&Status::default());
+        let file = dir.path().join(STATUS_FILENAME);
+        let crash = Crash {
+            reason: ExitReason::SIGSEGV,
+            signal: None,
+            fault_address: 0,
+            thread_id: 1,
+            thread_name: "",
+            worker_job_id: 0,
+            will_capture_stack_trace: false,
+        };
+
+        std::thread::scope(|scope| {
+            let handler = writer.unless_crashed(|| {
+                let handler = scope.spawn(|| drop(writer.record(&crash)));
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(!file.exists(), "the crash did not wait");
+                std::fs::write(&file, "the save").unwrap();
+                handler
+            });
+            handler.unwrap().join().unwrap();
+        });
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("signal-segmentation-fault"), "{text}");
+        assert!(writer.unless_crashed(|| ()).is_none());
+    }
 }

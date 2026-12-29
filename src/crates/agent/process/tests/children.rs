@@ -353,3 +353,23 @@ async fn a_script_may_leave_a_sender_in_the_background() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(!late.exists());
 }
+
+#[tokio::test]
+async fn a_script_that_ends_close_to_the_limit_succeeded() {
+    let spawner = spawner();
+    // the background holds stdout, and then stderr, whose last lines delay the news of the end
+    for (limit, log) in [(400, false), (150, true)] {
+        let mut command = Command::shell("echo done; sleep 2 &");
+        command.keep_background();
+        if log {
+            command.stderr(nd_process::Stderr::Log("late".into()));
+        }
+        let short = Limits {
+            timeout: Duration::from_millis(limit),
+            ..limits()
+        };
+        let out = spawner.run(command, short).await.unwrap();
+        assert!(out.ended.success(), "{}", out.ended);
+        assert_eq!(out.stdout, b"done\n");
+    }
+}

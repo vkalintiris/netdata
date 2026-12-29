@@ -6,6 +6,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::crash::CrashWriter;
+
 pub const STATUS_FILENAME: &str = "status-netdata.json";
 /// The shutdown progress records. They are not synced, so that a slow disk does not delay the shutdown, and they
 /// have their own file, so that a power loss cannot empty the synced record.
@@ -66,9 +68,16 @@ impl Locations {
     }
 
     /// Replaces the file in the primary directory, or in the first fallback that works. Returns the directory used.
-    pub(crate) fn save(&self, filename: &str, data: &[u8], sync: bool) -> Option<&Path> {
+    /// With `crash`, nothing is replaced once it has recorded a crash.
+    pub(crate) fn save(
+        &self,
+        filename: &str,
+        data: &[u8],
+        sync: bool,
+        crash: Option<&CrashWriter>,
+    ) -> Option<&Path> {
         self.all()
-            .find(|dir| replace(dir, filename, data, sync).is_ok())
+            .find(|dir| replace(dir, filename, data, sync, crash).is_ok())
             .map(PathBuf::as_path)
     }
 
@@ -86,7 +95,13 @@ impl Locations {
 }
 
 /// Writes a temporary file and renames it over the target.
-fn replace(dir: &Path, filename: &str, data: &[u8], sync: bool) -> io::Result<()> {
+fn replace(
+    dir: &Path,
+    filename: &str,
+    data: &[u8],
+    sync: bool,
+    crash: Option<&CrashWriter>,
+) -> io::Result<()> {
     let target = dir.join(filename);
     let temp = dir.join(format!("{filename}-{}", std::process::id()));
     // whatever is there, a link included, is not written through
@@ -102,7 +117,13 @@ fn replace(dir: &Path, filename: &str, data: &[u8], sync: bool) -> io::Result<()
         if sync {
             file.sync_all()?;
         }
-        fs::rename(&temp, &target)
+        let rename = || fs::rename(&temp, &target);
+        match crash {
+            Some(crash) => crash
+                .unless_crashed(rename)
+                .unwrap_or_else(|| Err(io::Error::other("a crash was recorded"))),
+            None => rename(),
+        }
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);

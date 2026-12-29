@@ -43,3 +43,8 @@ pub use stdin::Stdin;
 
 /// The signals of [`Child::signal`].
 pub use nix::sys::signal::Signal;
+
+/// Unit tests that start processes take turns: a child that has not reached `exec` holds every pipe of the others,
+/// which hides the death of a keeper from its writer.
+#[cfg(test)]
+static SPAWNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

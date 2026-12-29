@@ -154,9 +154,15 @@ impl Reported {
     }
 
     pub(crate) fn contains(&self, report: &Report, now_ut: u64) -> bool {
+        // a time in the future, left by a clock that went back, has expired
+        let recent = |at_ut| {
+            now_ut
+                .checked_sub(at_ut)
+                .is_some_and(|age| age < REPEAT_AFTER_UT)
+        };
         self.0
             .iter()
-            .any(|p| p.key.0 == report.key && now_ut.saturating_sub(p.at_ut) < REPEAT_AFTER_UT)
+            .any(|p| p.key.0 == report.key && recent(p.at_ut))
     }
 
     pub(crate) fn add(&mut self, report: &Report, now_ut: u64, locations: &Locations) {
@@ -169,7 +175,7 @@ impl Reported {
         self.0.drain(..excess);
         if let Ok(text) = serde_json::to_vec(self) {
             // without the record the event is at worst reported twice
-            let _ = locations.save(REPORTED_FILENAME, &text, true);
+            let _ = locations.save(REPORTED_FILENAME, &text, true, None);
         }
     }
 }
