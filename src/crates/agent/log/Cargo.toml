@@ -12,12 +12,12 @@ workspace = true
 [dependencies]
 libc = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true, features = ["fs", "poll", "process", "socket", "uio"] }
+nix = { workspace = true, features = ["fs", "poll", "process", "socket", "term", "uio"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 libc = { workspace = true }
-nix = { workspace = true, features = ["fs", "socket", "uio"] }
+nix = { workspace = true, features = ["fs", "socket", "term", "uio"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

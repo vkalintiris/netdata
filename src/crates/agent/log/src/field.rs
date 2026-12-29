@@ -151,11 +151,13 @@ impl Default for Record {
 }
 
 impl Record {
-    /// Sets a field. An empty text or a null UUID leaves what is there, so that an inner context without a value
-    /// does not hide the value of an outer one.
+    /// Sets a field. An empty text, a null UUID or `errno` 0 leaves what is there, so that an inner context without
+    /// a value does not hide the value of an outer one.
     pub(crate) fn set(&mut self, field: Field, value: Value) {
         let value = match (field.key().kind, value) {
             (_, Value::Text(t)) if t.is_empty() => return,
+            (Kind::Errno, Value::Signed(0) | Value::Unsigned(0)) => return,
+            (Kind::Errno, Value::Text(t)) if t == "0" => return,
             (Kind::Uuid, Value::Text(t)) => match uuid::parse(&t) {
                 Some(u) if uuid::is_null(&u) => return,
                 Some(u) => Value::Text(uuid::unparse_lower_compact(&u)),
@@ -253,6 +255,11 @@ impl tracing::field::Visit for Collect {
     }
 
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+        // in place, so that what is formatted before an argument panics is not lost
+        if field.name() == "message" {
+            let _ = write!(self.message, "{value:?}");
+            return;
+        }
         let mut text = String::new();
         // a failing Debug leaves what it wrote
         let _ = write!(text, "{value:?}");

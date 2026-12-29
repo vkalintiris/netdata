@@ -310,3 +310,53 @@ fn reopen_after_rotation() {
     );
     assert_eq!(messages("daemon.log"), ["\"Log files re-opened.\"", "3"]);
 }
+
+#[test]
+fn a_nul_does_not_cut_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let logger = logger();
+    let mut s = settings(dir.path(), "");
+    s.health = format!("json@{}/health.log", dir.path().display());
+    logger.configure(&s);
+    tracing::subscriber::with_default(logger.subscriber(), || {
+        tracing::info!("seen\0hidden");
+        tracing::info!(source = "health", node = "a\0b", "seen\0");
+    });
+    assert_eq!(
+        lines(dir.path().join("daemon.log")),
+        [r#"comm=netdata source=daemon level=info msg="seen\u0000hidden""#]
+    );
+    let health = std::fs::read_to_string(dir.path().join("health.log")).unwrap();
+    let line: serde_json::Value = serde_json::from_str(health.trim_end()).unwrap();
+    assert_eq!(line["node"], "a\0b");
+    assert_eq!(line["msg"], "seen\0");
+}
+
+#[test]
+fn errno_zero_is_no_errno() {
+    let dir = tempfile::tempdir().unwrap();
+    let logger = logger();
+    let mut s = settings(dir.path(), "");
+    s.health = format!("json@{}/health.log", dir.path().display());
+    logger.configure(&s);
+    tracing::subscriber::with_default(logger.subscriber(), || {
+        for source in ["daemon", "health"] {
+            tracing::info!(source, errno = 0, "signed");
+            tracing::info!(source, errno = 0u64, "unsigned");
+            tracing::info!(source, errno = "0", "text");
+        }
+        // as an empty text, it does not hide what the context says
+        let _span = tracing::info_span!("call", errno = 2).entered();
+        tracing::info!(errno = 0, "inner");
+    });
+    let daemon = lines(dir.path().join("daemon.log"));
+    assert_eq!(daemon.len(), 4, "{daemon:?}");
+    assert!(
+        daemon[..3].iter().all(|l| !l.contains("errno")),
+        "{daemon:?}"
+    );
+    assert!(daemon[3].contains(r#"errno="2, "#), "{daemon:?}");
+    let health = lines(dir.path().join("health.log"));
+    assert_eq!(health.len(), 3, "{health:?}");
+    assert!(health.iter().all(|l| !l.contains("errno")), "{health:?}");
+}

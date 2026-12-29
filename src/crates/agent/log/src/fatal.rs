@@ -3,8 +3,12 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use nd_text::uuid::Uuid;
+use tracing::subscriber::DefaultGuard;
+
+use crate::logger::Logger;
 use crate::{sink, sys};
 
 /// The name of the field that marks the event of a [`fatal!`](crate::fatal!).
@@ -32,11 +36,45 @@ static THREADS_IN_FATAL: AtomicUsize = AtomicUsize::new(0);
 
 fn complain(text: &str) {
     // no lock: the first fatal may hold the one of stderr
-    sink::write_stderr(&Default::default(), text.as_bytes());
+    let deadline = Instant::now() + sys::STALL;
+    sink::write_stderr(&Default::default(), text.as_bytes(), deadline);
+}
+
+/// Ends the process when the fatal statement is done, also when a panic unwinds out of it: a thread that only
+/// dies would leave the daemon running.
+#[doc(hidden)]
+#[must_use]
+pub struct Ending {
+    file: &'static str,
+    line: u32,
+    /// Takes the event to stderr when no logger is there to take it.
+    _fallback: Option<DefaultGuard>,
+}
+
+impl Ending {
+    pub fn end(self) -> ! {
+        self.exit()
+    }
+
+    fn exit(&self) -> ! {
+        if !LOGGED.get() {
+            complain(&format!(
+                "FATAL at {}@{}, and it could not be logged\n",
+                self.line, self.file
+            ));
+        }
+        std::process::exit(1)
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.exit()
+    }
 }
 
 #[doc(hidden)]
-pub fn begin(file: &str, line: u32, function: &str) {
+pub fn begin(file: &'static str, line: u32, function: &str) -> Ending {
     if IN_FATAL.replace(true) {
         complain(&format!(
             "\nRECURSIVE FATAL STATEMENTS, latest from {function}() of {line}@{file}, EXITING NOW! {}\n",
@@ -51,20 +89,19 @@ pub fn begin(file: &str, line: u32, function: &str) {
         std::thread::sleep(Duration::from_secs(2));
         sys::exit_now(1);
     }
+    let installed = tracing::dispatcher::get_default(|d| d.downcast_ref::<Logger>().is_some());
+    let fallback = (!installed).then(|| {
+        tracing::subscriber::set_default(Logger::new("netdata", Uuid::default()).subscriber())
+    });
+    Ending {
+        file,
+        line,
+        _fallback: fallback,
+    }
 }
 
 pub(crate) fn logged() {
     LOGGED.set(true);
-}
-
-#[doc(hidden)]
-pub fn end(file: &str, line: u32) -> ! {
-    if !LOGGED.get() {
-        complain(&format!(
-            "FATAL at {line}@{file}, and it could not be logged\n"
-        ));
-    }
-    std::process::exit(1)
 }
 
 /// Logs a fatal error, calls the hook of the daemon and ends the process with code 1.
@@ -73,8 +110,8 @@ pub fn end(file: &str, line: u32) -> ! {
 #[macro_export]
 macro_rules! fatal {
     ($($args:tt)+) => {{
-        $crate::fatal::begin(file!(), line!(), module_path!());
+        let ending = $crate::fatal::begin(file!(), line!(), module_path!());
         $crate::tracing::error!(nd_fatal = true, $($args)+);
-        $crate::fatal::end(file!(), line!())
+        ending.end()
     }};
 }

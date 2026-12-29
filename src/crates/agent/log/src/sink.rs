@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The outputs. None of them lets a log call wait for long: after one stall an output is written without waiting
-//! until it takes data again.
+//! The outputs. None of them lets a log call wait for long: a call has one deadline for all its waiting, and after
+//! one stall an output is written without waiting until it takes data again.
 
 use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::io::{self, IsTerminal as _};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
 use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
@@ -23,12 +23,54 @@ pub(crate) struct StreamState {
     cut: bool,
 }
 
-/// Writes a whole line. A regular file takes it at once; anything else gets a bounded wait.
-pub(crate) fn write_line(fd: BorrowedFd<'_>, state: &Mutex<StreamState>, line: &[u8]) {
-    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+/// The lock of a stream, unless it is not free by `deadline`.
+fn lock_before<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T>> {
+    let mut pause = Duration::from_micros(10);
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::sleep(pause.min(left));
+        pause = (pause * 2).min(Duration::from_millis(1));
+    }
+}
+
+/// A non-blocking open file of our own for the terminal `fd`: a blocking write to a terminal can wait for its
+/// reader whatever `poll` said, and `O_NONBLOCK` on `fd` itself would reach every process that shares it.
+fn own_terminal(fd: BorrowedFd<'_>) -> Option<File> {
+    let open = |path: &str| {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)
+            .ok()
+    };
+    open(&format!("/proc/self/fd/{}", fd.as_raw_fd())).or_else(|| {
+        // the daemon may have given up the user that owns the terminal; /dev/tty is open to all, and is this
+        // terminal when `tcgetpgrp` answers
+        nix::unistd::tcgetpgrp(fd).ok()?;
+        open("/dev/tty")
+    })
+}
+
+/// Writes a whole line. A regular file takes it at once; anything else is waited for until `deadline` at most,
+/// and loses the line, or the end of it, after that.
+pub(crate) fn write_line(
+    fd: BorrowedFd<'_>,
+    state: &Mutex<StreamState>,
+    line: &[u8],
+    deadline: Instant,
+) {
     let regular =
         nix::sys::stat::fstat(fd).is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFREG);
     if regular {
+        let _lock = state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut rest = line;
         while !rest.is_empty() {
             match nix::unistd::write(fd, rest) {
@@ -40,12 +82,23 @@ pub(crate) fn write_line(fd: BorrowedFd<'_>, state: &Mutex<StreamState>, line: &
         }
         return;
     }
-    let wait = if state.stalled {
-        Default::default()
-    } else {
-        sys::STALL
+    let Some(mut state) = lock_before(state, deadline) else {
+        return;
     };
-    let deadline = Instant::now() + wait;
+    let terminal;
+    let fd = if fd.is_terminal() {
+        // without one, writing could hang the daemon: the line is lost instead
+        let Some(file) = own_terminal(fd) else { return };
+        terminal = file;
+        terminal.as_fd()
+    } else {
+        fd
+    };
+    let deadline = if state.stalled {
+        Instant::now()
+    } else {
+        deadline
+    };
     if state.cut && sys::write_before(fd, b"\n", deadline) == 1 {
         state.cut = false;
     }
@@ -82,8 +135,8 @@ impl LogFile {
         &self.file
     }
 
-    pub(crate) fn write(&self, line: &[u8]) {
-        write_line(self.file.as_fd(), &self.state, line);
+    pub(crate) fn write(&self, line: &[u8], deadline: Instant) {
+        write_line(self.file.as_fd(), &self.state, line, deadline);
     }
 }
 
@@ -160,12 +213,12 @@ pub(crate) fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<D
         .find_map(|p| Datagrams::connect(&p).ok())
 }
 
-pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8]) {
+pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) {
     let stderr = io::stderr();
-    write_line(stderr.as_fd(), state, line);
+    write_line(stderr.as_fd(), state, line, deadline);
 }
 
-pub(crate) fn write_stdout(state: &Mutex<StreamState>, line: &[u8]) {
+pub(crate) fn write_stdout(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) {
     let stdout = io::stdout();
-    write_line(stdout.as_fd(), state, line);
+    write_line(stdout.as_fd(), state, line, deadline);
 }

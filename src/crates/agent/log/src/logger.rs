@@ -4,8 +4,10 @@
 use std::cell::Cell;
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::thread::LocalKey;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use nd_text::uuid::{Uuid, unparse_lower_compact};
@@ -119,20 +121,22 @@ pub struct Logger(Arc<Inner>);
 
 thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    static RAW: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Refuses to log while the thread is already logging, which formatting a field could try.
-struct Busy;
+struct Busy(&'static LocalKey<Cell<bool>>);
 
 impl Busy {
-    fn enter() -> Option<Self> {
-        (!BUSY.replace(true)).then_some(Self)
+    fn enter(flag: &'static LocalKey<Cell<bool>>) -> Option<Self> {
+        // lazily: a guard that is made and dropped would clear the flag of the one that holds it
+        (!flag.replace(true)).then(|| Self(flag))
     }
 }
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        BUSY.set(false);
+        self.0.set(false);
     }
 }
 
@@ -164,6 +168,17 @@ impl Visit for Route {
             self.record_str(field, &format!("{value:?}"));
         }
     }
+}
+
+/// The fields of an event. Of a fatal error, what could be formatted is kept when an argument panics.
+fn collect(event: &Event<'_>, fatal: bool) -> Collect {
+    let mut fields = Collect::default();
+    if !fatal {
+        event.record(&mut fields);
+    } else if catch_unwind(AssertUnwindSafe(|| event.record(&mut fields))).is_err() {
+        fields.message.push_str(" (formatting panicked)");
+    }
+    fields
 }
 
 /// What a span gives to the events under it.
@@ -330,7 +345,8 @@ impl Logger {
         record.number(Field::Level, priority.number().into());
         self.origin(&mut record);
         record.text(Field::Msg, message);
-        self.write(&state, Source::Daemon, priority, &record);
+        let deadline = Instant::now() + sys::STALL;
+        self.write(&state, Source::Daemon, priority, &record, deadline);
     }
 
     fn report(&self, errors: Vec<String>) {
@@ -361,7 +377,15 @@ impl Logger {
         }
     }
 
-    fn write(&self, state: &State, source: Source, priority: Priority, record: &Record) {
+    /// Waits for an output until `deadline` at the latest.
+    fn write(
+        &self,
+        state: &State,
+        source: Source,
+        priority: Priority,
+        record: &Record,
+        deadline: Instant,
+    ) {
         let line = |format: Format| {
             let mut line = match format {
                 Format::Json => format::json(record),
@@ -373,12 +397,12 @@ impl Logger {
         let format = state.config.source(source).format;
         match state.sink(source) {
             Sink::Off => {}
-            Sink::Stderr => sink::write_stderr(&self.0.stderr, &line(format)),
-            Sink::Stdout => sink::write_stdout(&self.0.stdout, &line(format)),
-            Sink::File(file) => file.write(&line(format)),
+            Sink::Stderr => sink::write_stderr(&self.0.stderr, &line(format), deadline),
+            Sink::Stdout => sink::write_stdout(&self.0.stdout, &line(format), deadline),
+            Sink::File(file) => file.write(&line(format), deadline),
             Sink::Journal(journal) => {
                 if !journal.send(&format::journal(record), true) {
-                    sink::write_stderr(&self.0.stderr, &line(format));
+                    sink::write_stderr(&self.0.stderr, &line(format), deadline);
                 }
             }
             Sink::Syslog(socket) => {
@@ -393,7 +417,7 @@ impl Logger {
                 .into_bytes();
                 message.extend(format::logfmt(record));
                 if !socket.as_ref().is_some_and(|s| s.send(&message, false)) {
-                    sink::write_stderr(&self.0.stderr, &line(format));
+                    sink::write_stderr(&self.0.stderr, &line(format), deadline);
                 }
             }
         }
@@ -410,6 +434,76 @@ impl Logger {
                 drop: false,
                 notice: None,
             },
+        }
+    }
+
+    /// The record of an event: `context` is what its spans give.
+    fn compose(
+        &self,
+        meta: &Metadata<'_>,
+        source: Source,
+        priority: Priority,
+        context: &Record,
+        fields: Collect,
+        fatal: bool,
+    ) -> Record {
+        let mut record = self.head(source);
+        record.number(Field::Level, priority.number().into());
+        self.origin(&mut record);
+        if let Some(line) = meta.line() {
+            record.number(Field::CodeLine, line.into());
+        }
+        record.text(Field::CodeFile, meta.file().unwrap_or_default());
+        record.text(Field::CodeFunc, meta.module_path().unwrap_or_default());
+        record.merge(context);
+        record.merge(&fields.record);
+
+        let mut message = fields.message;
+        if !fields.extra.is_empty() {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&fields.extra);
+        }
+        if fatal {
+            record.text(Field::MsgId, msgid::FATAL);
+        }
+        record.text(Field::Msg, message);
+        record
+    }
+
+    /// An event of a thread that is already logging: formatting a field made it, or the panic hook did. Only what
+    /// must not be lost is written, straight to stderr, without the spans, the configuration or the lock that
+    /// belong to the line being made.
+    fn log_raw(&self, event: &Event<'_>) {
+        let mut route = Route::default();
+        event.record(&mut route);
+        if !(route.fatal || std::thread::panicking()) {
+            return;
+        }
+        let Some(_raw) = Busy::enter(&RAW) else {
+            return;
+        };
+        let meta = event.metadata();
+        let (source, priority) = if route.fatal {
+            (Source::Daemon, Priority::Alert)
+        } else {
+            (
+                route.source.unwrap_or(Source::Daemon),
+                route
+                    .priority
+                    .unwrap_or_else(|| Priority::from_level(meta.level())),
+            )
+        };
+        let fields = collect(event, route.fatal);
+        let context = Record::default();
+        let record = self.compose(meta, source, priority, &context, fields, route.fatal);
+        let mut line = format::logfmt(&record);
+        line.push(b'\n');
+        let deadline = Instant::now() + sys::STALL;
+        sink::write_stderr(&Default::default(), &line, deadline);
+        if route.fatal {
+            fatal::logged();
         }
     }
 
@@ -463,31 +557,17 @@ impl Logger {
             self.flood_verdict(&state, source)
         };
 
+        let record = (!verdict.drop).then(|| {
+            let fields = collect(event, route.fatal);
+            self.compose(meta, source, priority, &spans, fields, route.fatal)
+        });
+        // one for the whole call, however many lines and outputs it takes
+        let deadline = Instant::now() + sys::STALL;
+
         let mut fatal_error = None;
-        if !verdict.drop {
-            let mut fields = Collect::default();
-            event.record(&mut fields);
-
-            let mut record = self.head(source);
-            record.number(Field::Level, priority.number().into());
-            self.origin(&mut record);
-            if let Some(line) = meta.line() {
-                record.number(Field::CodeLine, line.into());
-            }
-            record.text(Field::CodeFile, meta.file().unwrap_or_default());
-            record.text(Field::CodeFunc, meta.module_path().unwrap_or_default());
-            record.merge(&spans);
-            record.merge(&fields.record);
-
-            let mut message = fields.message;
-            if !fields.extra.is_empty() {
-                if !message.is_empty() {
-                    message.push(' ');
-                }
-                message.push_str(&fields.extra);
-            }
+        if let Some(record) = record {
+            self.write(&state, source, priority, &record, deadline);
             if route.fatal {
-                record.text(Field::MsgId, msgid::FATAL);
                 let errno = match record.get(Field::Errno) {
                     Some(Value::Signed(n)) => format::errno_field(*n),
                     Some(Value::Unsigned(n)) => {
@@ -495,18 +575,20 @@ impl Logger {
                     }
                     _ => None,
                 };
+                let message = match record.get(Field::Msg) {
+                    Some(Value::Text(t)) => t.clone(),
+                    _ => String::new(),
+                };
                 fatal_error = Some(Fatal {
                     file: meta.file().unwrap_or_default(),
                     line: meta.line().unwrap_or_default(),
                     function: meta.module_path().unwrap_or_default(),
-                    message: message.clone(),
+                    message,
                     errno,
                     thread: std::thread::current().name().unwrap_or_default().to_owned(),
                 });
                 fatal::logged();
             }
-            record.text(Field::Msg, message);
-            self.write(&state, source, priority, &record);
         }
 
         if let Some(notice) = verdict.notice {
@@ -515,7 +597,7 @@ impl Logger {
             record.text(Field::InvocationId, self.0.invocation_id.as_str());
             record.text(Field::MsgId, msgid::FLOOD_PROTECTION);
             record.text(Field::Msg, notice);
-            self.write(&state, source, priority, &record);
+            self.write(&state, source, priority, &record, deadline);
         }
         fatal_error
     }
@@ -550,7 +632,9 @@ where
         let mut route = Route::default();
         let mut fields = Collect::default();
         {
-            let Some(_busy) = Busy::enter() else { return };
+            let Some(_busy) = Busy::enter(&BUSY) else {
+                return;
+            };
             attrs.record(&mut route);
             attrs.record(&mut fields);
         }
@@ -565,7 +649,9 @@ where
         let mut route = Route::default();
         let mut fields = Collect::default();
         {
-            let Some(_busy) = Busy::enter() else { return };
+            let Some(_busy) = Busy::enter(&BUSY) else {
+                return;
+            };
             values.record(&mut route);
             values.record(&mut fields);
         }
@@ -577,7 +663,10 @@ where
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let fatal_error = {
-            let Some(_busy) = Busy::enter() else { return };
+            let Some(_busy) = Busy::enter(&BUSY) else {
+                self.log_raw(event);
+                return;
+            };
             self.log(event, &ctx)
         };
         // outside the guard, so that the hook can log

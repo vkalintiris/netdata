@@ -24,7 +24,7 @@
 //!
 //! The fields of the enclosing spans are part of every line logged inside them. An inner span wins over an outer
 //! one, and the event wins over both. A span's level does not matter. A field that is not known yet is declared
-//! with `tracing::field::Empty` and recorded later. Empty texts and null UUIDs set nothing.
+//! with `tracing::field::Empty` and recorded later. Empty texts, null UUIDs and `errno = 0` set nothing.
 //!
 //! ```
 //! let span = tracing::info_span!("collect", node = "host1", instance = "disk.sda", context = "disk.io");
@@ -65,8 +65,12 @@
 //! [`Settings`]. On `SIGHUP` it calls [`Logger::reopen`]. It gives [`Logger::child_env`] and
 //! [`Logger::child_stderr`] to the processes it starts.
 //!
-//! A log call writes on the thread that makes it. An output that takes no data holds one call for at most a
-//! second; after that its lines are dropped or cut until it takes data again.
+//! A log call writes on the thread that makes it. An output that takes no data, or takes it slowly, holds one call
+//! for at most a second; after that the line is dropped or cut. A terminal that the process may not open again gets
+//! no lines.
+//!
+//! An event made while the thread is formatting another one is dropped, unless it is fatal or the thread is
+//! panicking: then it goes to stderr.
 
 #![cfg_attr(
     not(test),

@@ -258,3 +258,136 @@ fn a_reader_that_stops_reading_does_not_hold_the_daemon() {
         );
     });
 }
+
+#[test]
+fn errno_zero_is_not_sent_to_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = socket(&dir.path().join("journal"));
+    let logger = logger();
+    let mut s = settings(dir.path(), "");
+    s.daemon = "journal".to_owned();
+    s.journal_socket = Some(dir.path().join("journal"));
+    logger.configure(&s);
+    tracing::subscriber::with_default(logger.subscriber(), || tracing::info!(errno = 0, "fine"));
+    assert!(!fields(&receive(&journal).1).contains_key("ERRNO"));
+}
+
+/// Runs `work` on a thread of its own, and fails instead of hanging with it.
+fn within(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    finished.recv_timeout(limit).is_ok()
+}
+
+#[test]
+fn a_terminal_that_nobody_reads_does_not_hold_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let pty = nix::pty::openpty(None, None).unwrap();
+    let terminal = std::fs::read_link(format!("/proc/self/fd/{}", pty.slave.as_raw_fd())).unwrap();
+    let logger = logger();
+    let mut s = settings(dir.path(), "");
+    s.flood_logs = 0;
+    s.daemon = terminal.display().to_string();
+    s.collector = s.daemon.clone();
+    logger.configure(&s);
+
+    let child_stderr = logger.child_stderr().unwrap();
+    let finished = within(Duration::from_secs(4), move || {
+        tracing::subscriber::with_default(logger.subscriber(), || {
+            let line = "y".repeat(10_000);
+            for _ in 0..100 {
+                tracing::info!("{line}");
+            }
+        });
+    });
+    assert!(finished);
+    // what other processes share is left as it was
+    let flags = nix::fcntl::fcntl(&child_stderr, nix::fcntl::FcntlArg::F_GETFL).unwrap();
+    assert_eq!(flags & libc::O_NONBLOCK, 0);
+    // a hung write of a failed run ends with the master
+    drop(pty.master);
+}
+
+#[test]
+fn a_slow_reader_does_not_add_up_the_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("daemon.log");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let mut reader = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap()
+    };
+    let logger = logger();
+    let mut s = settings(dir.path(), "");
+    s.flood_logs = 0;
+    logger.configure(&s);
+    let line = "y".repeat(8_000);
+    // fills the pipe: 8 lines are just under its 64 KiB
+    tracing::subscriber::with_default(logger.subscriber(), || {
+        for _ in 0..8 {
+            tracing::info!("{line}");
+        }
+    });
+
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let longest = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut buf = [0; 4096];
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = reader.read(&mut buf);
+            }
+        });
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    tracing::subscriber::with_default(logger.subscriber(), || {
+                        let start = Instant::now();
+                        tracing::info!("{line}");
+                        start.elapsed()
+                    })
+                })
+            })
+            .collect();
+        let longest = calls.into_iter().map(|c| c.join().unwrap()).max().unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        longest
+    });
+    assert!(longest < Duration::from_millis(1600), "{longest:?}");
+}
+
+#[test]
+fn a_terminal_that_cannot_be_opened_by_name() {
+    const CASE: &str = "ND_LOG_TEST_TERMINAL";
+    if std::env::var_os(CASE).is_some() {
+        let logger = logger();
+        tracing::subscriber::with_default(logger.subscriber(), || tracing::info!("still here"));
+        return;
+    }
+    let pty = nix::pty::openpty(None, None).unwrap();
+    // as for a daemon that gave up the user that owns the terminal; root opens it anyway
+    nix::sys::stat::fchmod(&pty.slave, nix::sys::stat::Mode::empty()).unwrap();
+    // setsid makes it the controlling terminal of the child
+    let status = std::process::Command::new("setsid")
+        .arg("--ctty")
+        .arg(std::env::current_exe().unwrap())
+        .args(["a_terminal_that_cannot_be_opened_by_name", "--exact"])
+        .env(CASE, "1")
+        .stdin(pty.slave.try_clone().unwrap())
+        .stdout(std::process::Stdio::null())
+        .stderr(pty.slave.try_clone().unwrap())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status:?}");
+    let mut buf = [0; 4096];
+    let n = nix::unistd::read(&pty.master, &mut buf).unwrap();
+    let text = String::from_utf8_lossy(&buf[..n]);
+    assert!(text.contains("msg=\"still here\""), "{text}");
+}

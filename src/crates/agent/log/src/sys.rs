@@ -2,7 +2,7 @@
 //! The operating system calls of the logs, and the only `unsafe` of the crate.
 
 use std::io::{self, IoSlice};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::time::{Duration, Instant};
 
@@ -38,7 +38,8 @@ pub(crate) fn is_stream(fd: BorrowedFd<'_>, journal_stream: &str) -> bool {
 
 /// Writes to a pipe, socket or terminal, waiting for room at most until `deadline`. Returns the bytes written.
 ///
-/// A pipe or socket that reports room takes `PIPE_BUF` bytes without blocking.
+/// A pipe or socket that reports room takes `PIPE_BUF` bytes without blocking. A terminal does not promise that,
+/// so its `fd` must be non-blocking.
 pub(crate) fn write_before(fd: BorrowedFd<'_>, buf: &[u8], deadline: Instant) -> usize {
     let mut written = 0;
     while let Some(rest) = buf.get(written..).filter(|r| !r.is_empty()) {
@@ -54,9 +55,18 @@ pub(crate) fn write_before(fd: BorrowedFd<'_>, buf: &[u8], deadline: Instant) ->
         let chunk = rest.get(..libc::PIPE_BUF).unwrap_or(rest);
         match nix::unistd::write(fd, chunk) {
             Ok(0) => break,
-            Ok(n) => written += n,
-            // another writer of the same pipe took the room
-            Err(nix::errno::Errno::EINTR | nix::errno::Errno::EAGAIN) if !wait.is_zero() => {}
+            Ok(n) => {
+                written += n;
+                // past the deadline, only what goes in at once: a reader that trickles must not extend the call
+                if wait.is_zero() && n < chunk.len() {
+                    break;
+                }
+            }
+            Err(nix::errno::Errno::EINTR) if !wait.is_zero() => {}
+            // a terminal can report room and have none, or another writer of the same pipe took it
+            Err(nix::errno::Errno::EAGAIN) if !wait.is_zero() => {
+                std::thread::sleep(wait.min(Duration::from_millis(10)));
+            }
             Err(_) => break,
         }
     }
@@ -73,9 +83,10 @@ pub(crate) fn send_datagram(socket: &UnixDatagram, data: &[u8], wait: bool) -> i
     Ok(())
 }
 
-/// Passes `data` to the journal in a sealed memory file, for what does not fit in a datagram.
-pub(crate) fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::Result<()> {
-    let memfd = memfd_create(c"journald", MFdFlags::MFD_ALLOW_SEALING)?;
+/// A memory file with `data`, that nothing can change any more and that children do not inherit.
+fn sealed_memfd(data: &[u8]) -> io::Result<OwnedFd> {
+    let flags = MFdFlags::MFD_ALLOW_SEALING | MFdFlags::MFD_CLOEXEC;
+    let memfd = memfd_create(c"journald", flags)?;
     let mut rest = data;
     while !rest.is_empty() {
         let n = nix::unistd::write(memfd.as_fd(), rest)?;
@@ -83,6 +94,12 @@ pub(crate) fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::
     }
     let seals = SealFlag::F_SEAL_SHRINK | SealFlag::F_SEAL_GROW | SealFlag::F_SEAL_WRITE;
     fcntl(memfd.as_fd(), FcntlArg::F_ADD_SEALS(seals))?;
+    Ok(memfd)
+}
+
+/// Passes `data` to the journal in a sealed memory file, for what does not fit in a datagram.
+pub(crate) fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::Result<()> {
+    let memfd = sealed_memfd(data)?;
 
     let fds = [memfd.as_raw_fd()];
     let mut flags = MsgFlags::MSG_NOSIGNAL;
@@ -102,3 +119,15 @@ pub(crate) fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::
 
 /// How long a log call may wait for an output that does not take data.
 pub(crate) const STALL: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_file_is_not_inherited() {
+        let memfd = sealed_memfd(b"MESSAGE=x\n").unwrap();
+        let flags = fcntl(memfd.as_fd(), FcntlArg::F_GETFD).unwrap();
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+    }
+}

@@ -47,6 +47,16 @@ fn needs_quotes(text: &[u8]) -> bool {
             .any(|&c| c <= b' ' || c >= 0x80 || matches!(c, b'=' | b'"' | b'\\'))
 }
 
+/// JSON escapes, also past a NUL, where [`escape_into`] stops.
+fn escape(out: &mut Vec<u8>, text: &[u8]) {
+    for (i, part) in text.split(|&c| c == 0).enumerate() {
+        if i > 0 {
+            out.extend_from_slice(b"\\u0000");
+        }
+        escape_into(out, part);
+    }
+}
+
 /// One line, without the newline.
 pub(crate) fn logfmt(record: &Record) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
@@ -77,7 +87,7 @@ pub(crate) fn logfmt(record: &Record) -> Vec<u8> {
         if quotes {
             out.push(b'"');
         }
-        escape_into(&mut out, &text);
+        escape(&mut out, &text);
         if quotes {
             out.push(b'"');
         }
@@ -100,7 +110,7 @@ pub(crate) fn json(record: &Record) -> Vec<u8> {
         match value {
             Value::Text(t) => {
                 out.push(b'"');
-                escape_into(&mut out, t);
+                escape(&mut out, t.as_bytes());
                 out.push(b'"');
             }
             other => raw(&mut out, other),
