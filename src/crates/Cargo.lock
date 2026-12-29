@@ -2758,6 +2758,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
+ "tokio",
  "tracing",
  "twox-hash",
  "uuid",
@@ -2773,7 +2774,6 @@ version = "0.1.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
- "nd-base",
  "nd-cloud-proto",
  "nd-mqtt",
  "nd-text",
@@ -2858,7 +2858,16 @@ name = "nd-dyncfg"
 version = "0.1.3"
 dependencies = [
  "nd-functions",
+ "nd-log",
+ "nd-plugin-proto",
  "nd-text",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -2985,9 +2994,11 @@ dependencies = [
  "bitflags 2.13.2",
  "indexmap",
  "nd-base",
+ "nd-memdb",
  "nd-storage",
  "nd-system-info",
  "nd-text",
+ "nix",
  "parking_lot",
  "rustc-hash",
  "tracing",
@@ -3169,6 +3180,15 @@ name = "nd-timegroup"
 version = "0.1.3"
 dependencies = [
  "nd-base",
+]
+
+[[package]]
+name = "nd-weights"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-query",
+ "nd-storage",
 ]
 
 [[package]]
