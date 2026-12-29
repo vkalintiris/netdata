@@ -1,0 +1,15 @@
+[package]
+name = "nd-query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Queries: from the samples of many metrics to one table over time, grouped as asked"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-storage = { workspace = true }
+nd-timegroup = { workspace = true }

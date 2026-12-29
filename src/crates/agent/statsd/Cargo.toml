@@ -1,0 +1,14 @@
+[package]
+name = "nd-statsd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "StatsD: receiving, parsing and aggregating metrics that applications send"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }

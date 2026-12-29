@@ -67,8 +67,10 @@ members = [
     "agent/model",
     "agent/mqtt",
     "agent/plugin-proto",
+    "agent/query",
     "agent/registry",
     "agent/sqlite",
+    "agent/statsd",
     "agent/status-file",
     "agent/storage",
     "agent/stream-proto",
@@ -145,8 +147,10 @@ nd-ml-core = { path = "agent/ml-core" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
+nd-query = { path = "agent/query" }
 nd-registry = { path = "agent/registry" }
 nd-sqlite = { path = "agent/sqlite" }
+nd-statsd = { path = "agent/statsd" }
 nd-status-file = { path = "agent/status-file" }
 nd-storage = { path = "agent/storage" }
 nd-stream-proto = { path = "agent/stream-proto" }
