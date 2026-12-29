@@ -21,6 +21,8 @@ use nix::unistd::Pid;
 mod gaps;
 #[path = "daemon/signals.rs"]
 mod signals;
+#[path = "daemon/streaming.rs"]
+mod streaming;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Nothing listens there, if a report would ever be sent against the rules.

@@ -42,7 +42,6 @@ pub struct Settings {
     pub legacy_disk_space: bool,
     pub stream: Config,
     pub cloud: Arc<Config>,
-    pub cloud_url: String,
 }
 
 /// stream.conf, that of the user or else the stock one.
@@ -116,7 +115,6 @@ impl Settings {
         let extended_pulse = pulse::extended(&config);
         let plugins = pulse::plugins(&config);
         load_cloud(&cloud, &directories);
-        let cloud_url = cloud.get("global", "url", DEFAULT_CLOUD_URL);
         Self {
             config,
             facts,
@@ -135,7 +133,17 @@ impl Settings {
             legacy_disk_space: startup.legacy_disk_space,
             stream,
             cloud,
-            cloud_url,
+        }
+    }
+
+    /// The address of Netdata Cloud. A parent can tell another one, while this agent is not connected itself.
+    pub fn cloud_url(&self) -> String {
+        self.cloud.get("global", "url", DEFAULT_CLOUD_URL)
+    }
+
+    pub fn set_cloud_url(&self, url: &str) {
+        if !url.is_empty() && url != self.cloud_url() {
+            self.cloud.set("global", "url", url);
         }
     }
 

@@ -6,9 +6,9 @@
 //! - Start: twice. The sockets are opened by [`Bound::open`] before the change of user; what connects then waits in the
 //!   queue of the kernel. [`start`] serves them, after all that endpoints need. Stop: [`Step::ExportersHealthWeb`],
 //!   which closes the sockets, ends the WebSocket sessions and lets running requests finish.
-//! - To join: `Claim`, `Aclk`, `BearerProtection` and `BearerGetToken` need Cloud, `StreamInfo` streaming, and `PromqlRules`
+//! - To join: `Claim`, `Aclk`, `BearerProtection` and `BearerGetToken` need Cloud, and `PromqlRules`
 //!   and `PromqlAlerts` the alerts of `alerts.d`. [`facts`] says what of these the other endpoints ask, until they are
-//!   there. The handler gets `stream()` from streaming, and `websocket()` from the dashboard and MCP. An endpoint that is
+//!   there. The handler gets `websocket()` from the dashboard and MCP. An endpoint that is
 //!   not in the router answers 503 or 404 by itself, see `nd-api`.
 
 mod facts;
@@ -21,7 +21,7 @@ use nd_api::endpoints::{
     AgentView, AllMetricsEndpoint, Badge, ChartV1, ChartsV1, ConfigEndpoint, ContextV1, Data,
     Describe, FunctionCalls, FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1,
     Manage, ManagementKey, Me, MetricWeights, ProgressEndpoint, RegistryEndpoint,
-    Settings as SettingsFile, WeightsShape, What, register_api_calls,
+    Settings as SettingsFile, StreamInfo, WeightsShape, What, register_api_calls,
 };
 use nd_api::selection::QueryData;
 use nd_api::{
@@ -31,9 +31,10 @@ use nd_api::{
 use nd_config::Config;
 use nd_exporting::ModelSource;
 use nd_functions::Functions;
+use nd_health::Health;
 use nd_http::{
     Bearer, Completed, Handler, Lane, Limits, Load, Request, Response, Server, ServerError,
-    StaticFiles,
+    StaticFiles, StreamReply,
 };
 use nd_model::Hosts;
 use nd_promql::Api;
@@ -53,6 +54,7 @@ use super::contexts::Contexts;
 use super::ml::{self, Ml};
 use super::model::functions_of;
 use super::storage;
+use super::streaming::Streaming;
 use crate::frame::Parts;
 use crate::scripts::Scripts;
 use crate::settings::Settings;
@@ -72,6 +74,7 @@ struct Web {
     site: Site,
     files: StaticFiles,
     tokens: Arc<BearerTokens>,
+    streaming: Arc<Streaming>,
 }
 
 /// The handler that the server has from the beginning. It is filled when the parts are ready.
@@ -120,6 +123,17 @@ impl Handler for Front {
 
     fn bearer_protected(&self) -> bool {
         self.web.get().is_some_and(|web| web.tokens.is_protected())
+    }
+
+    fn stream(&self, request: &Request) -> StreamReply {
+        let receivers = self.web.get().and_then(|web| web.streaming.receivers());
+        match receivers {
+            Some(receivers) => receivers.accept(request),
+            None => StreamReply::Refuse {
+                code: 503,
+                body: Vec::new(),
+            },
+        }
     }
 
     fn completed(&self, request: &Request, done: &Completed) {
@@ -224,6 +238,7 @@ pub struct Needs {
     pub storage: Arc<storage::Joined>,
     pub build: Arc<BuildInfo>,
     pub ml: Option<Arc<Ml>>,
+    pub health: Arc<Health>,
     /// Queries of users that run now.
     pub queries: Arc<AtomicUsize>,
     pub counters: Arc<Counters>,
@@ -333,6 +348,7 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         storage,
         build,
         ml,
+        health,
         queries,
         counters,
         all_metrics,
@@ -342,12 +358,12 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
     let nodes = known.nodes.clone();
     let tokens = Arc::new(BearerTokens::open(lib, guid, settings.bearer_protection()));
     let transactions = Transactions::new();
-    let health = known.health.clone();
     let alerts = Arc::new(HealthFacts {
         health: health.clone(),
         hosts: hosts.clone(),
     });
     let started = known.started;
+    let streaming = known.streaming.clone();
     let facts = Arc::new(Facts::new(&settings, known));
     let nodes_version = facts.nodes_version.clone();
     let data = Arc::new(QueryData {
@@ -368,8 +384,12 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         cloud: facts.clone(),
         bearer: tokens.clone(),
         alerts: alerts.clone(),
-        streams: facts.clone(),
-        ml: Arc::new(ml::Facts { ml, started }),
+        streams: streaming.clone(),
+        ml: Arc::new(ml::Facts {
+            ml,
+            streaming: streaming.clone(),
+            started,
+        }),
         agent: facts.clone(),
     });
     let describe = |what| Describe {
@@ -434,6 +454,13 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         .on(Endpoint::NodeInstances, describe(What::NodeInstances))
         .on(Endpoint::Info, describe(What::Info))
         .on(Endpoint::Versions, describe(What::Versions))
+        .on(
+            Endpoint::StreamInfo,
+            StreamInfo {
+                hosts: nodes.clone(),
+                streams: streaming.clone(),
+            },
+        )
         .on(Endpoint::StreamPath, describe(What::StreamPath))
         .on(Endpoint::ContextV1, context(true))
         .on(Endpoint::ContextsV1, context(false))
@@ -502,6 +529,7 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         },
         files,
         tokens,
+        streaming,
     }
 }
 
@@ -555,7 +583,10 @@ pub async fn start(parts: &mut Parts, bound: Bound, needs: Needs) {
         Step::ExportersHealthWeb,
         "web server",
         |stopping| async move {
-            server.run(stopping.cancelled_owned()).await;
+            let running = server.run(stopping.cancelled_owned()).await;
+            if running > 0 {
+                tracing::warn!("WEB: {running} requests did not end in time and still run");
+            }
         },
     );
 }

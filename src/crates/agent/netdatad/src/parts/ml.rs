@@ -10,21 +10,21 @@
 //! - Stop: [`Step::MachineLearning`]: detection and the reader first, then the workers, which store the models that wait.
 //!   `ml.db` closes in [`Step::Databases`].
 //! - Without `ml.db` the models live only in memory.
-//! - To join with streaming: `Target::stream`, `Trainer::model_received`, start and stop of a child, and
-//!   `Registry::may_train` while children replicate.
+//! - Streaming: a child is trained and judged while it is connected. Its models replace ours, and ours go to the parent.
 
 mod store;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use nd_api::endpoints::{MlFacts, MlMetrics, MlState};
 use nd_base::{DbMode, Seconds};
 use nd_collect::HostSink;
+use nd_ml::wire::{MessageIds, encode_message};
 use nd_ml::{
-    Environment, MlChart, MlConfig, MlDimension, MlHost, ModelStore, Registry, Resolved,
-    SampleSource, Target, Trainer, Workers,
+    Environment, Lookup, MlChart, MlConfig, MlDimension, MlHost, Model, ModelStore, Registry,
+    Resolved, SampleSource, Target, Trainer, Workers,
 };
 use nd_model::{
     Chart, ChartFlags, ChartInfo, Dimension, DimensionFlags, Host, HostFlags, Hosts, IngestStatus,
@@ -36,6 +36,7 @@ use nd_text::JsonWriter;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
+use super::streaming::Streaming;
 use crate::frame::Parts;
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
@@ -73,6 +74,15 @@ struct Found {
     update_every: u32,
     is_replicating: bool,
     samples: Arc<dyn Metric>,
+    parent: Option<Parent>,
+}
+
+/// The way of a model to the parent.
+struct Parent {
+    streaming: Arc<Streaming>,
+    host: Arc<Host>,
+    chart: Arc<Chart>,
+    dimension: Arc<Dimension>,
 }
 
 impl Target for Found {
@@ -94,21 +104,51 @@ impl Target for Found {
     fn source(&self) -> &dyn SampleSource {
         &self.samples
     }
+    fn stream(&self, model: &Model) -> bool {
+        let Some(parent) = &self.parent else {
+            return false;
+        };
+        let ids = MessageIds {
+            machine_guid: &parent.host.machine_guid_text,
+            chart: &parent.chart.id,
+            dimension: &parent.dimension.id,
+        };
+        let is_connected = |sender: &nd_streaming::send::Sender| sender.sending(&parent.host).1;
+        let sender = parent.streaming.sender();
+        sender
+            .filter(|sender| is_connected(sender))
+            .is_some_and(|sender| {
+                let message = encode_message(ids, model);
+                sender.send_model(&parent.chart, &parent.dimension, message.as_bytes())
+            })
+    }
 }
 
 /// The dimensions of the model, for the trainer.
 struct Dimensions {
     /// Queries of users that run now.
     queries: Arc<AtomicUsize>,
+    streaming: Arc<OnceLock<Arc<Streaming>>>,
 }
 
-fn target(chart: &Chart, dimension: &Dimension) -> Option<Found> {
+fn target(
+    host: &Arc<Host>,
+    chart: &Arc<Chart>,
+    dimension: &Arc<Dimension>,
+    streaming: Option<&Arc<Streaming>>,
+) -> Option<Found> {
     Some(Found {
         of: dimension.slots.get(SlotId::Ml)?,
         uuid: dimension.uuid,
         update_every: chart.update_every(),
         is_replicating: chart.is_replicating(),
         samples: dimension.metrics.first()?.clone(),
+        parent: streaming.map(|streaming| Parent {
+            streaming: streaming.clone(),
+            host: host.clone(),
+            chart: chart.clone(),
+            dimension: dimension.clone(),
+        }),
     })
 }
 
@@ -133,11 +173,12 @@ impl Registry for Dimensions {
         if host.flags().intersects(away) || chart.flags().contains(ChartFlags::OBSOLETE) {
             return Resolved::Unavailable;
         }
-        target(&chart, &dimension).map_or(Resolved::Gone, Resolved::Found)
+        target(&host, &chart, &dimension, self.streaming.get())
+            .map_or(Resolved::Gone, Resolved::Found)
     }
 
     fn may_train(&self) -> bool {
-        self.queries.load(Relaxed) == 0
+        self.queries.load(Relaxed) == 0 && self.streaming.get().is_none_or(|s| s.may_train())
     }
 }
 
@@ -145,6 +186,8 @@ pub struct Ml {
     trainer: Arc<Trainer<Dimensions>>,
     /// New dimensions, whose models are not read yet.
     new: Mutex<Vec<Weak<Dimension>>>,
+    /// It is made later.
+    streaming: Arc<OnceLock<Arc<Streaming>>>,
     /// Of the state of all hosts, as of the last detection.
     bytes: AtomicU64,
 }
@@ -187,14 +230,46 @@ pub async fn open(
         }
         Err(_) => nd_log::fatal!("the start of machine learning panicked"),
     };
+    let streaming = Arc::default();
     let registry = Dimensions {
         queries: queries.clone(),
+        streaming: Arc::clone(&streaming),
     };
     Some(Arc::new(Ml {
         trainer: Arc::new(Trainer::new(Arc::new(config), registry, store)),
         new: Mutex::default(),
+        streaming,
         bytes: AtomicU64::new(0),
     }))
+}
+
+impl Ml {
+    pub fn connect(&self, streaming: &Arc<Streaming>) {
+        // there is one
+        let _ = self.streaming.set(streaming.clone());
+    }
+
+    /// The charts of the detection go to the parent too.
+    pub fn streams_charts(&self) -> bool {
+        self.trainer.config().stream_anomaly_charts
+    }
+
+    /// A trained model that a child sent.
+    pub fn model_received(&self, host: &Arc<Host>, payload: &[u8]) {
+        let find = |chart: &str, dimension: &str| {
+            let Some(chart) = host.chart_by_id(chart) else {
+                return Lookup::Unknown;
+            };
+            let Some(dimension) = chart.dimension(dimension) else {
+                return Lookup::Unknown;
+            };
+            target(host, &chart, &dimension, self.streaming.get())
+                .map_or(Lookup::NoMl, Lookup::Found)
+        };
+        // the trainer logs and counts what is wrong with it
+        self.trainer
+            .model_received(&host.machine_guid_text, payload, find);
+    }
 }
 
 /// What the hooks of the model tell.
@@ -336,7 +411,11 @@ impl Ml {
             let Some(chart) = dimension.chart.upgrade() else {
                 continue;
             };
-            let Some(target) = target(&chart, &dimension) else {
+            let Some(host) = chart.host.upgrade() else {
+                continue;
+            };
+            // these models are not sent
+            let Some(target) = target(&host, &chart, &dimension, None) else {
                 continue;
             };
             // a database that is gone is not asked for each of them
@@ -441,9 +520,22 @@ pub fn start(parts: &mut Parts, ml: &Arc<Ml>, hosts: &Arc<Hosts>, localhost: &Ar
     );
 }
 
+/// `None` for a host without machine learning.
+pub fn metrics(host: &Host) -> Option<MlMetrics> {
+    let counts = host_state(host)?.counts();
+    Some(MlMetrics {
+        anomalous: counts.anomalous,
+        normal: counts.normal,
+        trained: counts.trained,
+        pending: counts.pending,
+        silenced: counts.silenced,
+    })
+}
+
 /// What the API asks.
 pub struct Facts {
     pub ml: Option<Arc<Ml>>,
+    pub streaming: Arc<Streaming>,
     /// When the daemon did.
     pub started: Seconds,
 }
@@ -462,19 +554,16 @@ impl MlFacts for Facts {
         };
         MlState {
             status,
-            kind: "self",
+            kind: if self.streaming.has_models_of_child(host) {
+                "received"
+            } else {
+                "self"
+            },
         }
     }
 
     fn metrics(&self, host: &Arc<Host>) -> Option<MlMetrics> {
-        let counts = host_state(host)?.counts();
-        Some(MlMetrics {
-            anomalous: counts.anomalous,
-            normal: counts.normal,
-            trained: counts.trained,
-            pending: counts.pending,
-            silenced: counts.silenced,
-        })
+        metrics(host)
     }
 
     fn write_info(&self, host: &Arc<Host>, json: &mut JsonWriter) {

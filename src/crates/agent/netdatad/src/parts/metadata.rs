@@ -31,6 +31,8 @@ use crate::status::StatusFile;
 
 /// How long the writer has for what waits. The watcher of the shutdown is there for a disk that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Changes that may wait. [`pending`] stays far below it, so there is always room for what the others submit.
+const CAPACITY: usize = 1 << 20;
 const CLOSE_PATIENCE: Duration = Duration::from_secs(5);
 
 pub struct Metadata {
@@ -119,7 +121,7 @@ pub async fn start(
     let writer = Writer::start(
         store.clone(),
         WriterOptions {
-            capacity: WriterOptions::CAPACITY,
+            capacity: CAPACITY,
             data,
             maintenance: Some(Maintenance::new(limits, Instant::now())),
         },

@@ -61,7 +61,7 @@ steps! {
     CloudConnection = "stop ACLK MQTT connection thread", 3;
     Workers = "stop all remaining worker threads", 20;
     MainThreads = "cancel main threads", 5;
-    HostCollection = "stop collection for all hosts", 5;
+    HostCollection = "stop collection for all hosts", ALL_THERE_IS;
     StorageCollectors = "wait for dbengine collectors to finish", ALL_THERE_IS;
     Storage = "stop dbengine tiers", ALL_THERE_IS;
     Metadata = "stop metasync threads", ALL_THERE_IS;

@@ -23,6 +23,7 @@ use nd_memdb::{MemTier, MemoryMode};
 use nd_metadata::{DimensionData, DimensionRetention};
 use nd_model::{Chart, HostTier};
 use nd_storage::Tier;
+use parking_lot::Mutex;
 use tracing::error;
 use uuid::Uuid;
 
@@ -36,6 +37,9 @@ const MIB: u64 = 1 << 20;
 const MIN_DISK_MIB: u64 = 25;
 /// A million open pages take 10 seconds.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// What makes the ring of a host in memory: the mode, the entries and the interval.
+type Ring = (MemoryMode, u32, u32);
 
 type Listener = Arc<OnceLock<Weak<Catalogue<Chart>>>>;
 
@@ -54,6 +58,19 @@ pub struct Joined {
     /// The caches leave memory for others.
     pub leaves_memory: bool,
     listener: Listener,
+    groupings: Vec<u32>,
+    /// Those of children, which can want other rings than this daemon. All that want the same share one engine.
+    rings: Mutex<Vec<(Ring, Arc<dyn Tier>)>>,
+}
+
+/// `None` for dbengine.
+fn memory_mode(mode: DbMode) -> Option<MemoryMode> {
+    match mode {
+        DbMode::DbEngine => None,
+        DbMode::None => Some(MemoryMode::None),
+        DbMode::Ram => Some(MemoryMode::Ram),
+        DbMode::Alloc => Some(MemoryMode::Alloc),
+    }
 }
 
 /// What is stored of a dimension, for the clean-up of the metadata.
@@ -75,6 +92,26 @@ impl DimensionData for Retained {
 }
 
 impl Joined {
+    /// The tiers of a child. `history` is the number of samples for modes in memory. The higher tiers are on disk whenever
+    /// dbengine runs.
+    pub fn tiers_of_child(&self, mode: DbMode, history: u32, update_every: u32) -> Box<[HostTier]> {
+        if mode == self.mode && (mode == DbMode::DbEngine || history == self.history) {
+            return self.tiers.clone();
+        }
+        let memory = memory_mode(mode).map(|mode| {
+            let wanted = (mode, history, update_every);
+            let mut rings = self.rings.lock();
+            if let Some((_, tier)) = rings.iter().find(|(ring, _)| *ring == wanted) {
+                return tier.clone();
+            }
+            let tier: Arc<dyn Tier> = Arc::new(MemTier::new(mode, history, update_every));
+            rings.push((wanted, tier.clone()));
+            tier
+        });
+        let engine = self.engine.as_deref();
+        tiers(memory, engine.map(|engine| (engine, &*self.groupings))).collect()
+    }
+
     /// For the clean-up of the metadata.
     pub fn retained(&self, cache: &Path) -> Arc<dyn DimensionData> {
         let has_engine = |tier: &HostTier| tier.engine.mode() == DbMode::DbEngine;
@@ -210,18 +247,12 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
         None => None,
     };
 
-    let memory = |mode| {
+    let memory = memory_mode(mode).map(|mode| {
         let every = u32::try_from(settings.db.update_every).unwrap_or(1);
         let wanted = settings.db.history_entries;
         let tier = MemTier::new(mode, mode.ring_entries(wanted), every);
-        Some(Arc::new(tier) as Arc<dyn Tier>)
-    };
-    let memory = match mode {
-        DbMode::DbEngine => None,
-        DbMode::None => memory(MemoryMode::None),
-        DbMode::Ram => memory(MemoryMode::Ram),
-        DbMode::Alloc => memory(MemoryMode::Alloc),
-    };
+        Arc::new(tier) as Arc<dyn Tier>
+    });
     let groupings = options.as_ref().map(groupings).unwrap_or_default();
     let tiers: Box<[HostTier]> = tiers(
         memory,
@@ -255,6 +286,8 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
         engine,
         disk_quota,
         listener,
+        groupings,
+        rings: Mutex::default(),
     }
 }
 
@@ -283,6 +316,8 @@ mod tests {
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
+            groupings: Vec::new(),
+            rings: Mutex::default(),
         };
         let id = Uuid::from_u128(7);
         let answer = || joined.retained(dir.path()).retention(id);
@@ -304,6 +339,8 @@ mod tests {
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
+            groupings: Vec::new(),
+            rings: Mutex::default(),
         };
         let id = Uuid::from_u128(7);
         let answer = |id| joined.retained(dir.path()).retention(id);

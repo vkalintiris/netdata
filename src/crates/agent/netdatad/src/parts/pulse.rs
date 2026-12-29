@@ -7,7 +7,7 @@
 //! - Start: [`open`] after the model, the thread last. Stop: [`Step::Workers`], late, so that it sees what the others do.
 //!   What it asks then may be stopped, but is still there.
 //! - Not with `[plugins] netdata pulse = no`.
-//! - To join: streaming and Cloud.
+//! - To join: Cloud.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use tokio::runtime::Handle;
 use super::metadata::Metadata;
 use super::ml::Ml;
 use super::storage;
+use super::streaming::Streaming;
 use crate::frame::Parts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
@@ -37,6 +38,7 @@ pub struct Sources {
     pub functions: Arc<Functions>,
     pub health: Arc<Health>,
     pub ml: Option<Arc<Ml>>,
+    pub streaming: Arc<Streaming>,
     pub web: Option<nd_http::Load>,
     /// Only when dbengine leaves memory for others.
     pub memory: Option<Arc<StatusFile>>,
@@ -135,7 +137,7 @@ pub fn start(
                     ..tick
                 },
             };
-            pulse.collect(&cx, &sources.figures(), None);
+            pulse.collect(&cx, &sources.figures(), Some(&*sources.streaming));
         },
     );
 }

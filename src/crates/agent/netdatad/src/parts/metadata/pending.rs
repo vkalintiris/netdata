@@ -2,11 +2,13 @@
 //! Stores what changed in the model. The model marks the objects, and every few seconds all marked ones go to the writer. So
 //! a collector never waits for the disk, and a chart that changes often is written once.
 //!
+//! The model of a large parent changes faster than a disk takes it. So marks stay where they are while the writer is behind.
+//!
 //! A mark is cleared before the object is read: what changes later marks it again. When a batch is not stored, everything
 //! of its host is marked, as nobody knows what of it is in the database.
 
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nd_health::Health;
 use nd_metadata::{Chart as ChartRow, Dimension as DimensionRow, Host as HostRow, Label, Write};
@@ -14,15 +16,21 @@ use nd_model::{
     Chart, ChartFlags, Dimension, DimensionFlags, Host, HostFlags, Hosts, LabelSource, Labels,
 };
 use nd_system_info::SYSTEM_FIELDS;
+use parking_lot::Mutex;
+use tokio::task::JoinHandle;
 
-use super::Metadata;
+use super::{Metadata, PATIENCE};
 use crate::frame::Parts;
 use crate::shutdown::Step;
 
 /// As C looks (`METADATA_HOST_CHECK_INTERVAL`).
 const EVERY: Duration = Duration::from_secs(5);
-/// One batch is one transaction, in which the clean-up and others wait. A chart is never split.
-const BATCH: usize = 2000;
+/// One batch is one transaction, in which the clean-up and others wait. The keys are random, so a small one writes almost
+/// as many pages as a large one: with 2000 changes each, storing a large parent takes six times longer. A chart is never
+/// split.
+const BATCH: usize = 20_000;
+/// Changes that wait for the writer before the next ones are read from the model.
+const MOST_WAITING: usize = 2 * BATCH;
 
 pub fn rows(labels: &Labels) -> Vec<Label> {
     labels
@@ -162,25 +170,45 @@ fn of_chart(host: &Host, chart: &Chart, batch: &mut Vec<Write>) {
     }
 }
 
-fn submit(metadata: &Metadata, host: &Arc<Host>, batch: Vec<Write>) {
-    if batch.is_empty() {
-        return;
-    }
-    let host = Arc::downgrade(host);
-    metadata.submit(batch, move |e| {
-        let Some(host) = Weak::upgrade(&host) else {
-            return;
-        };
-        tracing::error!(
-            "METADATA: 'host:{}': what changed was not stored, and is stored again: {e}",
-            host.info().hostname
-        );
-        mark_all(&host);
-    });
+/// The changes of some hosts.
+#[derive(Default)]
+struct Batch {
+    writes: Vec<Write>,
+    hosts: Vec<Weak<Host>>,
 }
 
-/// Queues everything that is marked.
-fn store(metadata: &Metadata, hosts: &Hosts, health: &Health) {
+impl Batch {
+    fn submit(&mut self, metadata: &Metadata) {
+        let Self { writes, hosts } = std::mem::take(self);
+        if writes.is_empty() {
+            return;
+        }
+        metadata.submit(writes, move |e| {
+            for host in hosts.iter().filter_map(Weak::upgrade) {
+                tracing::error!(
+                    "METADATA: 'host:{}': what changed was not stored, and is stored again: {e}",
+                    host.info().hostname
+                );
+                mark_all(&host);
+            }
+        });
+    }
+}
+
+/// Waits until the writer has caught up. `false` when it has not in time.
+fn has_room(metadata: &Metadata, until: Instant) -> bool {
+    while metadata.waiting() > MOST_WAITING {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// Queues what is marked, as fast as the writer takes it. What is left at `until` keeps its marks.
+fn store(metadata: &Metadata, hosts: &Hosts, health: &Health, until: Instant) -> bool {
+    let mut batch = Batch::default();
     for host in hosts.all() {
         let flags = host.flags();
         if flags.intersects(HostFlags::ARCHIVED | HostFlags::REMOVED)
@@ -189,16 +217,22 @@ fn store(metadata: &Metadata, hosts: &Hosts, health: &Health) {
             continue;
         }
         host.clear_flags(HostFlags::METADATA_UPDATE);
-        let mut batch = Vec::new();
-        of_host(&host, health, &mut batch);
+        batch.hosts.push(Arc::downgrade(&host));
+        of_host(&host, health, &mut batch.writes);
         for chart in host.charts() {
-            of_chart(&host, &chart, &mut batch);
-            if batch.len() >= BATCH {
-                submit(metadata, &host, std::mem::take(&mut batch));
+            of_chart(&host, &chart, &mut batch.writes);
+            if batch.writes.len() >= BATCH {
+                batch.submit(metadata);
+                batch.hosts.push(Arc::downgrade(&host));
+                if !has_room(metadata, until) {
+                    host.set_flags(HostFlags::METADATA_UPDATE);
+                    return false;
+                }
             }
         }
-        submit(metadata, &host, batch);
     }
+    batch.submit(metadata);
+    true
 }
 
 /// Stores the changes until collection has ended, and then the last ones.
@@ -210,8 +244,34 @@ pub fn start(
 ) {
     let store = {
         let (metadata, hosts, health) = (metadata.clone(), hosts.clone(), health.clone());
-        move || store(&metadata, &hosts, &health)
+        move |patience| store(&metadata, &hosts, &health, Instant::now() + patience)
     };
-    parts.on_stop_blocking(Step::Workers, "changes of the metadata", store.clone());
-    parts.every_blocking(Step::Workers, "metadata", EVERY, store);
+    // the last changes of a large parent take long: they are written while the storage writes its own
+    let last: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::default();
+    let begun = last.clone();
+    parts.on_stop(
+        Step::Metadata,
+        "last changes of the metadata",
+        move || async move {
+            let last = begun.lock().take();
+            if let Some(last) = last {
+                let _ = last.await;
+            }
+        },
+    );
+    let store_last = store.clone();
+    parts.on_stop(
+        Step::Workers,
+        "changes of the metadata",
+        move || async move {
+            *last.lock() = Some(tokio::task::spawn_blocking(move || {
+                if !store_last(PATIENCE) {
+                    tracing::error!("METADATA: not all of the last changes were stored in time");
+                }
+            }));
+        },
+    );
+    parts.every_blocking(Step::Workers, "metadata", EVERY, move || {
+        store(EVERY);
+    });
 }

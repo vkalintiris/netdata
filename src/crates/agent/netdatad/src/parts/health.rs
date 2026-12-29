@@ -9,7 +9,7 @@
 //! - Stop: [`Step::ExportersHealthWeb`]. The log is written before that ends.
 //! - Command: `reload-health`, also the signal USR2.
 //! - To join: `nd-alerts` for `alerts.d` ([`Health::set_others`]), and Cloud for the queue of alerts
-//!   ([`Health::tell_cloud`]). A child tells `Health` when it comes and goes.
+//!   ([`Health::tell_cloud`]).
 
 mod page;
 
@@ -31,7 +31,8 @@ use crate::protocol::Answer;
 use crate::settings::Settings;
 use crate::shutdown::Step;
 
-const CLEAN_EVERY: Duration = Duration::from_secs(3600);
+/// The log is cleaned each hour, for the first time when half of one is over.
+const HALF_AN_HOUR: Duration = Duration::from_secs(1800);
 
 pub struct Needs<'a> {
     pub settings: &'a Settings,
@@ -102,15 +103,16 @@ pub async fn start(
         move || running.run(),
     );
     let cleaned = health.clone();
-    let mut is_first = true;
+    let mut is_due = false;
     parts.every_blocking(
         Step::Maintenance,
         "log of the alerts",
-        CLEAN_EVERY,
+        HALF_AN_HOUR,
         move || {
-            if !std::mem::take(&mut is_first) {
+            if is_due {
                 cleaned.clean_logs();
             }
+            is_due = !is_due;
         },
     );
 }

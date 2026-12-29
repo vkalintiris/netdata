@@ -1,28 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the endpoints ask of the daemon. The engines that are not joined yet answer here as they are: streaming is off, and
-//! the agent is not claimed.
+//! What the endpoints ask of the daemon. Cloud is not joined yet: the agent is not claimed. Streaming
+//! answers for itself, see [`Streaming`].
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use nd_api::endpoints::{
-    AgentFacts, DaemonFacts, Link, NodeFunctions, RegistryFacts, Sender, StreamFacts,
-    write_streaming_path,
-};
+use nd_api::endpoints::{AgentFacts, DaemonFacts, NodeFunctions, RegistryFacts, StreamFacts};
 use nd_api::{Cloud, Host, Hosts};
 use nd_base::Seconds;
 use nd_functions::HostFunctions;
-use nd_health::Health;
-use nd_model::{Chart, HostFlags};
-use nd_stream_proto::Capabilities;
-use nd_stream_proto::path::{OwnEntry, PathEntry, StreamPath};
+use nd_model::Chart;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
 use crate::built;
-use crate::parts::ml::Ml;
 use crate::parts::model::functions_of;
+use crate::parts::streaming::Streaming;
 use crate::settings::Settings;
 
 type ModelHost = Arc<nd_model::Host>;
@@ -100,18 +94,14 @@ fn release_channel(config: &Path) -> &'static str {
 }
 
 pub struct Facts {
-    pub nodes: Arc<Nodes>,
     pub nodes_version: Arc<AtomicU64>,
     pub hits: Arc<Hits>,
-    pub cloud_url: String,
+    settings: Arc<Settings>,
+    streaming: Arc<Streaming>,
     /// The methods of `alarm-notify.sh`, once it told them.
     pub notification_methods: Arc<OnceLock<String>>,
     pub disk_quota_mib: u64,
     pub started: Seconds,
-    /// The medians of the last starts and stops, in milliseconds.
-    pub start_time_ms: u32,
-    pub shutdown_time_ms: u32,
-    health: Arc<Health>,
     exporting: Option<String>,
     telemetry: bool,
     page_cache_mib: u64,
@@ -126,32 +116,27 @@ pub struct Known {
     pub notification_methods: Arc<OnceLock<String>>,
     pub disk_quota_mib: u64,
     pub started: Seconds,
-    pub start_time_ms: u32,
-    pub shutdown_time_ms: u32,
-    pub health: Arc<Health>,
+    pub streaming: Arc<Streaming>,
     /// The connectors that are configured, when exporting is on.
     pub exporting: Option<String>,
 }
 
 impl Facts {
-    pub fn new(settings: &Settings, known: Known) -> Self {
+    pub fn new(settings: &Arc<Settings>, known: Known) -> Self {
         let config = &settings.config;
         Self {
-            nodes: known.nodes,
             nodes_version: known.nodes_version,
             hits: Arc::default(),
-            cloud_url: settings.cloud_url.clone(),
+            streaming: known.streaming,
             notification_methods: known.notification_methods,
             disk_quota_mib: known.disk_quota_mib,
             started: known.started,
-            start_time_ms: known.start_time_ms,
-            shutdown_time_ms: known.shutdown_time_ms,
-            health: known.health,
             exporting: known.exporting,
             telemetry: settings.telemetry(),
             page_cache_mib: settings.db.page_cache_mib,
             channel: release_channel(&settings.directories.config),
             custom_info: config.get("web", "custom dashboard_info.js", ""),
+            settings: settings.clone(),
         }
     }
 
@@ -170,7 +155,7 @@ impl RegistryFacts for Facts {
         "available"
     }
     fn cloud_url(&self) -> String {
-        self.cloud_url.clone()
+        self.settings.cloud_url()
     }
     fn anonymous_statistics(&self) -> bool {
         // the dashboard asks it when it says hello
@@ -192,46 +177,9 @@ impl Cloud for Facts {
         json.member_add_string("status", "available");
         json.member_add_time_t("since", self.started);
         json.member_add_time_t("age", now.saturating_sub(self.started));
-        json.member_add_string("url", &self.cloud_url);
+        json.member_add_string("url", self.settings.cloud_url());
         json.member_add_string("reason", "Agent is not claimed yet");
         json.object_close();
-    }
-}
-
-impl StreamFacts for Facts {
-    fn source(&self, _: &ModelHost) -> Option<Link> {
-        None
-    }
-    fn offline_reason(&self, _: &ModelHost) -> Option<&'static str> {
-        None
-    }
-    fn sender(&self, _: &ModelHost) -> Option<Sender> {
-        None
-    }
-    fn write_parents(&self, _: &ModelHost, _: &mut JsonWriter) {}
-    fn write_path(&self, host: &ModelHost, json: &mut JsonWriter) {
-        let own = self.nodes.localhost();
-        let flags = host.flags();
-        let entry = PathEntry::own(&OwnEntry {
-            hostname: &own.hostname,
-            host_id: own.machine_guid,
-            node_id: own.node_id.unwrap_or_default(),
-            claim_id: Uuid::nil(),
-            start_time_ms: self.start_time_ms,
-            shutdown_time_ms: self.shutdown_time_ms,
-            capabilities: Capabilities::ours(Capabilities::empty()),
-            receiver: None,
-            is_local: host.is_localhost || flags.contains(HostFlags::VIRTUAL),
-            agent_start: self.started,
-            ephemeral: host.info().ephemeral,
-            virtual_host: flags.contains(HostFlags::VIRTUAL),
-            health: self.health.is_host_on(host),
-            ml: Ml::is_on(host),
-            first_time: nd_contexts::model::host_data(host)
-                .retention
-                .map_or(0, |known| known.first),
-        });
-        write_streaming_path(json, &StreamPath::default(), &entry);
     }
 }
 
@@ -288,10 +236,11 @@ impl DaemonFacts for Facts {
         true
     }
     fn stream_enabled(&self) -> bool {
-        false
+        self.settings.facts.stream_child
     }
-    fn stream_compression(&self, _: &ModelHost) -> bool {
-        false
+    fn stream_compression(&self, host: &ModelHost) -> bool {
+        let sender = StreamFacts::sender(&*self.streaming, host);
+        sender.is_some_and(|sender| sender.compression)
     }
     fn notification_methods(&self) -> Option<String> {
         self.notification_methods.get().cloned()

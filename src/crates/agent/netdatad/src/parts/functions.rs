@@ -6,14 +6,15 @@
 //!   host, for plugins and collectors; [`DynCfg`], for plugins, collectors and health.
 //! - Start: before everything that registers a function. Stop: [`Step::RefuseWork`], which ends the running calls; so
 //!   nobody waits for a plugin that is stopped later.
-//! - To join: the model asks for one [`HostFunctions`] for each host, with hooks that send changes to the parent and to
-//!   Cloud. Then [`agent`](dyncfg) has to give the node id of the claimed agent.
+//! - The model makes one [`HostFunctions`] for each host. Its [`Announcer`] tells the parent of changes.
+//! - To join: Cloud wants to know of them too, and then [`agent`](dyncfg) has to give the node id of the claimed agent.
 
 use std::sync::Arc;
 
 use nd_dyncfg::{Agent, DynCfg};
 use nd_functions::{Access, Functions, HostFunctions, Limits, Request, status};
 
+use super::streaming::Announcer;
 use crate::commands::{Command, Commands};
 use crate::frame::Parts;
 use crate::protocol::Answer;
@@ -24,16 +25,23 @@ use crate::status::Guid;
 pub struct Joined {
     pub calls: Arc<Functions>,
     pub localhost: Arc<HostFunctions>,
+    /// Tells the parent of them, once there is a local host.
+    pub announcer: Announcer,
 }
 
 pub fn start(parts: &mut Parts) -> Joined {
     let calls = Arc::new(Functions::new(Limits::default()));
-    let localhost = calls.host(());
+    let announcer = Announcer::default();
+    let localhost = calls.host(announcer.clone());
     let stopped = calls.clone();
     parts.on_stop(Step::RefuseWork, "functions", move || async move {
         stopped.shutdown();
     });
-    Joined { calls, localhost }
+    Joined {
+        calls,
+        localhost,
+        announcer,
+    }
 }
 
 /// The user of the command socket is one of the group of the daemon, which C treats as a signed-in member of the space

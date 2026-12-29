@@ -20,7 +20,13 @@ fn database(agent: &Agent) -> Connection {
 /// An agent that ran once, so that it has its databases.
 fn used_agent() -> Agent {
     let agent = Agent::new();
-    assert!(agent.start().stop(Signal::SIGTERM).success());
+    let running = agent.start();
+    // a host without charts is dropped when the database is opened, and the first ones come with the next second
+    wait_for("a chart", || {
+        let charts = agent.json("/api/v1/charts");
+        (charts["charts_count"].as_u64()? > 0).then_some(())
+    });
+    assert!(running.stop(Signal::SIGTERM).success());
     agent
 }
 

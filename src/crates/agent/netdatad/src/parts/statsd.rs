@@ -51,11 +51,13 @@ pub async fn start(parts: &mut Parts, settings: &Settings, localhost: &Arc<Host>
         }
     });
     let mut charts = HostCharts::new(localhost.clone());
-    parts.every_blocking(
+    // on the clock: a flush that drifts leaves a second without a sample now and then
+    parts.ticking(
         Step::CollectorsStreaming,
         "statsd charts",
+        "STATSD_FLUSH",
         every,
-        move || {
+        move |_late| {
             // collected without the lock: the server must not wait for the charts
             let flushed = statsd.lock().flush(now_s());
             charts.apply(&flushed, Now::read());

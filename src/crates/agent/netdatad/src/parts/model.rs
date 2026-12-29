@@ -8,7 +8,7 @@
 //!   [`Step::Maintenance`]; [`local`] looks at what changes on this machine.
 //! - Stop: [`Step::HostCollection`] closes the metrics of all hosts in the engine, before [`Step::Storage`] closes that. It
 //!   waits for charts that are locked, up to the limit of the step.
-//! - To join: the parts that the table names and that are not joined yet.
+//! - To join: Cloud, wherever the table names it.
 //! - [`removal`]: the commands of `netdatacli` for nodes that do not come back.
 //!
 //! # Who gets a hook, in this order
@@ -16,14 +16,14 @@
 //! | Hook | Goes to |
 //! |------|---------|
 //! | `known_chart`, `known_dimension` | contexts; if they do not know it, metadata |
-//! | `host_changed` | metadata, contexts (`add_host`), ML, health, streaming, Cloud |
+//! | `host_changed` | metadata, contexts (`add_host`), ML, health, functions, streaming, Cloud |
 //! | `host_revived` | metadata, functions, streaming, health, ML, contexts |
 //! | `host_variable_changed` | health, streaming |
 //! | `host_archiving` | streaming: the receiver ends, and is waited for; health; ML; streaming: the sender; functions; Cloud |
 //! | `host_removed` | Cloud, contexts (`remove_host`, and `add_host` again when `replaced`), health, metadata if not `replaced` |
 //! | `disconnect_child` | streaming, waiting for the end of the receiver |
 //! | `host_data` | asked of streaming, health, ML, contexts |
-//! | `chart_changed` | streaming (its slot), contexts, health, ML, metadata |
+//! | `chart_changed` | contexts, health, ML, streaming, metadata |
 //! | `chart_removed` | streaming (its slot), health, contexts, ML, metadata |
 //! | `dimension_changed` | contexts, ML, metadata |
 //! | `dimension_removed` | contexts, ML, metadata if not `has_retention` |
@@ -50,7 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use nd_base::{DbMode, Seconds};
+use nd_base::{DbMode, Microseconds, Seconds};
 use nd_config::sections::db::{Backfill, Db};
 use nd_contexts::Identity;
 use nd_functions::{Functions, HostFunctions};
@@ -59,8 +59,10 @@ use nd_log::fatal;
 use nd_metadata::{ArchivedHost, LoadPolicy, Write};
 use nd_model::{
     Chart, Counts, Dimension, Hooks, Host, HostData, HostFlags, HostSpec, Hosts, Settings, SlotId,
+    UpdateStream,
 };
 use nd_status_file::{Metrics, NodeCounts, Pair};
+use nd_stream_proto::handshake::HandshakeReason;
 use nd_system_info::SystemInfo;
 use uuid::Uuid;
 
@@ -68,6 +70,7 @@ use super::contexts::{Contexts, Late};
 use super::metadata::{Metadata, pending};
 use super::ml::Ml;
 use super::storage;
+use super::streaming::{Announcer, Streaming};
 use crate::built;
 use crate::frame::Parts;
 use crate::settings::Settings as Options;
@@ -89,8 +92,10 @@ struct Engines {
     functions: Arc<Functions>,
     health: Arc<Health>,
     ml: Option<Arc<Ml>>,
+    streaming: Arc<Streaming>,
     /// Those of the local host exist before it.
     local_functions: Arc<HostFunctions>,
+    local_announcer: Announcer,
     /// Changes when a host comes or goes.
     nodes_version: Arc<AtomicU64>,
 }
@@ -128,12 +133,15 @@ impl Engines {
         }
     }
 
-    fn offer_functions(&self, host: &Host) {
+    fn offer_functions(&self, host: &Arc<Host>) {
         if functions_of(host).is_none() {
             let functions = if host.is_localhost {
+                self.local_announcer.connect(host, &self.streaming);
                 self.local_functions.clone()
             } else {
-                self.functions.host(())
+                let announcer = Announcer::default();
+                announcer.connect(host, &self.streaming);
+                self.functions.host(announcer)
             };
             host.slots.set(SlotId::Functions, functions);
         }
@@ -157,11 +165,19 @@ impl Hooks for Engines {
         if !host.flags().contains(HostFlags::ARCHIVED) {
             self.offer_functions(host);
         }
+        if let Some(sender) = self.streaming.sender() {
+            sender.host_changed(host);
+        }
     }
     fn host_archiving(&self, host: &Arc<Host>) {
+        let reason = HandshakeReason::HOST_CLEANUP;
+        self.streaming.disconnect(host, reason);
         self.health.host_archiving(host);
         if let Some(ml) = &self.ml {
             ml.stop_host(host);
+        }
+        if let Some(sender) = self.streaming.sender() {
+            sender.stop(host, reason);
         }
         if let Some(functions) = functions_of(host) {
             functions.close();
@@ -186,8 +202,27 @@ impl Hooks for Engines {
                 .submit_or_log(vec![Write::UnregisterNode(host.machine_guid)]);
         }
     }
+    fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {
+        if let Some(sender) = self.streaming.sender() {
+            sender.host_variable_changed(host, name, value);
+        }
+    }
+    fn disconnect_child(&self, host: &Arc<Host>) {
+        let reason = HandshakeReason::LOCAL_VNODE_CLAIMED;
+        self.streaming.disconnect(host, reason);
+    }
     fn host_data(&self, host: &Host) -> HostData {
-        nd_contexts::model::host_data(host)
+        let mut data = nd_contexts::model::host_data(host);
+        self.streaming.complete(host, &mut data);
+        data
+    }
+    #[inline]
+    fn update_stream(
+        &self,
+        chart: &Arc<Chart>,
+        now: Microseconds,
+    ) -> Option<Box<dyn UpdateStream>> {
+        self.streaming.sender()?.update_stream(chart, now)
     }
 
     fn chart_changed(&self, chart: &Arc<Chart>) {
@@ -196,8 +231,14 @@ impl Hooks for Engines {
         if let Some(ml) = &self.ml {
             ml.chart_changed(chart);
         }
+        if let Some(sender) = self.streaming.sender() {
+            sender.chart_changed(chart);
+        }
     }
     fn chart_removed(&self, chart: &Arc<Chart>) {
+        if let Some(sender) = self.streaming.sender() {
+            sender.chart_removed(chart);
+        }
         self.health.chart_removed(chart);
         nd_contexts::model::chart_removed(chart);
     }
@@ -275,7 +316,9 @@ pub struct Needs {
     pub functions: Arc<Functions>,
     pub health: Arc<Health>,
     pub ml: Option<Arc<Ml>>,
+    pub streaming: Arc<Streaming>,
     pub local_functions: Arc<HostFunctions>,
+    pub local_announcer: Announcer,
     /// Filled here.
     pub late: Late,
     pub about: local::About,
@@ -358,7 +401,9 @@ pub fn open(needs: &Needs) -> Joined {
         functions: needs.functions.clone(),
         health: needs.health.clone(),
         ml: needs.ml.clone(),
+        streaming: needs.streaming.clone(),
         local_functions: needs.local_functions.clone(),
+        local_announcer: needs.local_announcer.clone(),
         nodes_version: nodes_version.clone(),
     };
     let hosts = Hosts::new(settings(&options.db, storage.backfill), Arc::new(engines));

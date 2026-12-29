@@ -9,7 +9,7 @@ use nd_exporting::{AllMetrics, ModelSource};
 use nd_log::{Logger, fatal};
 use nd_process::{Command as Program, Spawner, Stderr, StderrLimits, TracingLog};
 use nd_status_file::ExitReason;
-use nd_system_info::{SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
+use nd_system_info::{InstallType, SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -20,7 +20,7 @@ use crate::frame::Parts;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
     collectors, contexts, exporting, functions, health, metadata, ml, model, pulse, registry,
-    statsd, storage, web,
+    statsd, storage, streaming, web,
 };
 use crate::protocol::Answer;
 use crate::scripts::Scripts;
@@ -354,15 +354,31 @@ pub async fn run(ground: Ground) -> bool {
     let ml = ml::open(&mut parts, &settings, &queries).await;
     // parents and Cloud learn it from the system information
     let mut info = SystemInfo::clone(&info);
+    info.set_install_type(&InstallType::read(&settings.directories.config));
     info.ml_capable = true;
     info.ml_enabled = ml
         .as_ref()
         .is_some_and(|ml| ml.takes(&settings.host.hostname));
     let info = Arc::new(info);
 
+    let streaming = streaming::open(
+        &mut parts,
+        streaming::Needs {
+            settings: settings.clone(),
+            functions: functions.calls.clone(),
+            health: health.clone(),
+            ml: ml.clone(),
+            metadata: metadata.clone(),
+            storage: storage.clone(),
+            status: status.clone(),
+            queries: Arc::clone(&queries),
+            started,
+        },
+    );
+
     steps.next("RRD structures");
     let late = contexts::Late::default();
-    let contexts = contexts::open(&settings.config, &storage, &metadata, &late);
+    let contexts = contexts::open(&settings.config, &storage, &metadata, &late, &streaming);
     let needs = model::Needs {
         settings: settings.clone(),
         storage: storage.clone(),
@@ -371,7 +387,9 @@ pub async fn run(ground: Ground) -> bool {
         functions: functions.calls.clone(),
         health: health.clone(),
         ml: ml.clone(),
+        streaming: streaming.clone(),
         local_functions: functions.localhost.clone(),
+        local_announcer: functions.announcer.clone(),
         late,
         about: About {
             guid: guid.text.clone(),
@@ -382,6 +400,7 @@ pub async fn run(ground: Ground) -> bool {
     let Ok(model) = tokio::task::spawn_blocking(move || model::open(&needs)).await else {
         fatal!("the start of the model panicked");
     };
+    streaming::receive(&streaming, &model.hosts);
     model::start(&mut parts, &model, &status);
     contexts::start(&mut parts, &contexts);
     model::removal::start(&commands, &model.hosts, &metadata);
@@ -417,7 +436,6 @@ pub async fn run(ground: Ground) -> bool {
         bound.count(pulse.counters().clone());
         let notification_methods = Arc::default();
         web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
-        let (start_time_ms, shutdown_time_ms) = metadata.restart_times();
         let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
         let disk_quota_mib = storage.disk_quota;
         let needs = web::Needs {
@@ -427,10 +445,11 @@ pub async fn run(ground: Ground) -> bool {
             functions: functions.calls.clone(),
             registry: registry.clone(),
             hosts: model.hosts.clone(),
-            contexts,
+            contexts: contexts.clone(),
             storage: storage.clone(),
             build: Arc::new(build),
             ml: ml.clone(),
+            health: health.clone(),
             queries,
             counters: pulse.counters().clone(),
             all_metrics: AllMetricsEndpoint {
@@ -446,9 +465,7 @@ pub async fn run(ground: Ground) -> bool {
                 notification_methods,
                 disk_quota_mib,
                 started,
-                start_time_ms,
-                shutdown_time_ms,
-                health: health.clone(),
+                streaming: streaming.clone(),
                 exporting: connectors,
             },
         };
@@ -456,6 +473,7 @@ pub async fn run(ground: Ground) -> bool {
     }
 
     steps.next("static threads");
+    streaming::start(&mut parts, &streaming, &model.hosts, &contexts);
     statsd::start(&mut parts, &settings, &model.localhost).await;
     let needs = collectors::Needs {
         settings: &settings,
@@ -478,6 +496,7 @@ pub async fn run(ground: Ground) -> bool {
         functions: functions.calls.clone(),
         health,
         ml,
+        streaming,
         web: web_load,
         runtime: tokio::runtime::Handle::current(),
     };

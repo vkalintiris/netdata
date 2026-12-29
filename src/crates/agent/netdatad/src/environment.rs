@@ -87,7 +87,7 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
             unique_id: found.guid.to_owned(),
             hostname: settings.registry_hostname(),
             url: settings.registry().announce,
-            cloud_base_url: settings.cloud_url.clone(),
+            cloud_base_url: settings.cloud_url(),
         },
         internals_monitoring: settings.plugins.pulse,
         path: config.get(SECTION, "PATH", &path),

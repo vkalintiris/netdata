@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use super::metadata::{Metadata, pending};
 use super::storage;
+use super::streaming::Streaming;
 use crate::frame::Parts;
 use crate::shutdown::Step;
 use crate::status::now_s;
@@ -40,6 +41,7 @@ const EVERY: Duration = Duration::from_secs(1);
 struct Database {
     metadata: Arc<Metadata>,
     hosts: Late,
+    streaming: Arc<Streaming>,
     /// Of hosts that are gone from the model.
     tiers: Box<[HostTier]>,
 }
@@ -196,8 +198,11 @@ impl Backend for Database {
         }
     }
 
-    // Only parents and children want to know, on the streaming path.
-    fn host_retention_changed(&self, _: &Uuid, _: Option<Span>) {}
+    fn host_retention_changed(&self, host: &Uuid, _: Option<Span>) {
+        if let Some(host) = self.hosts.get().and_then(|hosts| hosts.by_guid(host)) {
+            self.streaming.path_changed(&host);
+        }
+    }
 }
 
 fn settings(config: &Config, has_higher_tiers: bool) -> Settings {
@@ -237,10 +242,12 @@ pub fn open(
     storage: &storage::Joined,
     metadata: &Arc<Metadata>,
     hosts: &Late,
+    streaming: &Arc<Streaming>,
 ) -> Contexts {
     let backend = Database {
         metadata: metadata.clone(),
         hosts: hosts.clone(),
+        streaming: streaming.clone(),
         tiers: storage.tiers.clone(),
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
