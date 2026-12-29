@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nd_base::Seconds;
-use nd_http::route::{self, ApiVersion, McpTransport};
-use nd_http::{Acl, Auth, Request, Response, access, html_escape};
+use nd_http::route::{self, ApiVersion, McpTransport, Target};
+use nd_http::{Acl, Auth, Lane, Later, Request, Response, access, html_escape};
 
 use crate::call::{Call, Caller, Control, Handler};
 use crate::error::ApiError;
 use crate::host::{Host, Hosts};
 use crate::params::Params;
+use crate::queries::QueryCounter;
 use crate::table::{self, Endpoint, Rule};
 use crate::transactions::{Transactions, now};
 
@@ -32,6 +33,7 @@ pub fn authorize(rule: &Rule, acl: Acl, auth: &Auth) -> Result<(), ApiError> {
 #[derive(Default)]
 pub struct Router {
     handlers: HashMap<Endpoint, Arc<dyn Handler>>,
+    counter: Option<Arc<dyn QueryCounter>>,
 }
 
 impl Router {
@@ -42,6 +44,12 @@ impl Router {
     /// Serves `endpoint`, under every path it has. A second handler replaces the first.
     pub fn on(mut self, endpoint: Endpoint, handler: impl Handler) -> Self {
         self.handlers.insert(endpoint, Arc::new(handler));
+        self
+    }
+
+    /// Tells `counter` what the queries cost.
+    pub fn count_queries(mut self, counter: Arc<dyn QueryCounter>) -> Self {
+        self.counter = Some(counter);
         self
     }
 
@@ -98,9 +106,19 @@ impl Router {
         // it may have waited too long already, and what it changes nobody would learn
         control.check()?;
         let now = (now() / 1_000_000) as Seconds;
+        let params = Params::new(&req.query);
+        if let Some(name) = params.too_long() {
+            let name = html_escape(name);
+            return Err(ApiError::bad_request(format!(
+                "The parameter '{name}' has too many words."
+            )));
+        }
+        let mut caller = Caller::new(version, host.clone(), req, control, now);
+        caller.can_wait = req.can_wait();
+        caller.counter = self.counter.as_deref();
         handler.handle(&Call {
-            caller: Caller::new(version, host.clone(), req, control, now),
-            params: Params::new(&req.query),
+            caller,
+            params,
             subpath: subpath.unwrap_or_default(),
             request: req,
         })
@@ -125,6 +143,17 @@ pub struct Site {
 }
 
 impl Site {
+    /// Which threads of the web server a request is for: what `nd_http::Handler::lane` asks.
+    pub fn lane(&self, req: &Request) -> Lane {
+        match route::target(req) {
+            Target::Api(version, path) => {
+                table::find(version, path).map_or(Lane::Light, |(route, _)| route.endpoint.lane())
+            }
+            Target::Mcp => Lane::Heavy,
+            Target::Other => Lane::Light,
+        }
+    }
+
     /// Answers a request that came to a socket.
     pub fn serve(&self, files: &nd_http::StaticFiles, req: &Request, resp: &mut Response) {
         let gone = || req.cancelled();
@@ -196,6 +225,18 @@ impl route::Api for Visit<'_> {
         let mut running = self.site.transactions.start(req);
         let router = &self.site.router;
         router.serve(version, host, path, req, self.control, resp);
+        if let Some(later) = resp.later.take() {
+            // when it is dropped before it is there, the client has left
+            running.code = 499;
+            resp.later = Some(Later::new(async move {
+                // all of it, or the block would take copies of its fields
+                let mut running = running;
+                let resp = later.await;
+                (running.code, running.size) = (resp.code, resp.body.len());
+                resp
+            }));
+            return;
+        }
         (running.code, running.size) = (resp.code, resp.body.len());
     }
 

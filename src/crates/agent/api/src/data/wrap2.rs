@@ -293,6 +293,9 @@ fn detailed(json: &mut JsonWriter, answer: &Answer<'_>) {
         open: [None, None, None],
     };
     for report in &table.metrics {
+        if !answer.watch.more(json.as_bytes().len()) {
+            break;
+        }
         let queried = report.flags.contains(DimFlags::QUERIED);
         if !queried && !unqueried {
             continue;

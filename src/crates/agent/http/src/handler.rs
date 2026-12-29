@@ -25,14 +25,31 @@ pub struct Completed {
     /// Bytes of the body after compression, without headers or chunk framing: the sent bytes
     /// of the C access log.
     pub sent: usize,
+    /// Bytes of the request, headers included.
+    pub received: usize,
     /// Bytes written, headers included.
     pub wire: usize,
     pub prepare: Duration,
     pub send: Duration,
 }
 
-/// The callbacks of a server. The synchronous ones run on blocking threads.
+/// Which threads serve a request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lane {
+    /// Answers at once, with little work that does not depend on how much data there is, and waits for nobody.
+    Light,
+    /// Everything else. These requests take turns, see [`Limits`](crate::Limits).
+    #[default]
+    Heavy,
+}
+
+/// The callbacks of a server. Those that answer run on the threads of the server, where they may block.
 pub trait Handler: Send + Sync + 'static {
+    /// Where [`Handler::handle`] runs for this request. It is called on an async thread, so it must not block.
+    fn lane(&self, _req: &Request) -> Lane {
+        Lane::Heavy
+    }
+
     /// Serves a request that passed the access lists. Set `resp.code`.
     fn handle(&self, req: &Request, resp: &mut Response);
 
@@ -65,6 +82,11 @@ pub trait Handler: Send + Sync + 'static {
     }
 
     fn completed(&self, _req: &Request, _done: &Completed) {}
+
+    /// A client was admitted. [`Handler::disconnected`] follows, also when somebody else takes the connection over.
+    fn connected(&self) {}
+
+    fn disconnected(&self) {}
 }
 
 impl<F> Handler for F

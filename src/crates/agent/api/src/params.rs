@@ -5,6 +5,20 @@ use nd_base::Seconds;
 use nd_text::number::{str2l, str2ul};
 use uuid::Uuid;
 
+/// Lists that programs make have the names of all charts or nodes. C has no limit but the length of the URL.
+const MAX_WORDS: usize = 10_000;
+
+/// Whether a pattern has more than `limit` words.
+pub(crate) fn more_words_than(pattern: &str, limit: usize) -> bool {
+    // the shortest words take two bytes
+    pattern.len() >= limit * 2
+        && pattern
+            .split(|c: char| matches!(c, ',' | '|') || c.is_ascii_whitespace())
+            .filter(|word| !word.is_empty())
+            .nth(limit)
+            .is_some()
+}
+
 /// A UUID with or without hyphens. The nil one is nobody's.
 pub(crate) fn uuid(text: &str) -> Option<Uuid> {
     nd_http::uuid_parse_flexi(text.as_bytes()).filter(|id| !id.is_nil())
@@ -28,6 +42,14 @@ impl Params {
             })
             .collect();
         Self(pairs)
+    }
+
+    /// A parameter with more words than a list can sensibly have. Each word costs time for each name it is held
+    /// against.
+    pub(crate) fn too_long(&self) -> Option<&str> {
+        let mut all = self.iter();
+        all.find(|(_, value)| more_words_than(value, MAX_WORDS))
+            .map(|(name, _)| name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {

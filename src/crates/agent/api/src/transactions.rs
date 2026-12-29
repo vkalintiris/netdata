@@ -52,14 +52,14 @@ struct State {
 pub struct Transactions(Mutex<State>);
 
 /// Ends the transaction when it goes away, whatever happens to the handler.
-pub(crate) struct Running<'a> {
-    of: &'a Transactions,
+pub(crate) struct Running {
+    of: Arc<Transactions>,
     id: Uuid,
     pub code: u16,
     pub size: usize,
 }
 
-impl Drop for Running<'_> {
+impl Drop for Running {
     fn drop(&mut self) {
         self.of.finish(self.id, self.code, self.size);
     }
@@ -81,7 +81,7 @@ impl Transactions {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn start(&self, req: &Request) -> Running<'_> {
+    pub(crate) fn start(self: &Arc<Self>, req: &Request) -> Running {
         let id = req.transaction;
         let mut end = req.url_as_received.len().min(MAX_QUERY);
         while end > 0
@@ -112,7 +112,7 @@ impl Transactions {
             }
         }
         Running {
-            of: self,
+            of: self.clone(),
             id,
             code: 500,
             size: 0,
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn keeps_what_runs_and_the_last_finished() {
-        let all = Transactions::default();
+        let all = Transactions::new();
         let running = all.start(&request(1));
         for id in 2..=(KEPT as u128 + 3) {
             drop(all.start(&request(id)));

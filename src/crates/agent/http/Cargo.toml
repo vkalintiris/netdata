@@ -14,7 +14,7 @@ base64 = { workspace = true }
 dns-lookup = "4"
 libc = { workspace = true }
 nd-text = { workspace = true }
-rustix = { version = "1", features = ["event", "net", "process"] }
+rustix = { version = "1", features = ["event", "net", "process", "system"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 sha1 = "0.10"
 socket2 = { workspace = true, features = ["all"] }

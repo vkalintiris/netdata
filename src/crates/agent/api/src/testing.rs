@@ -256,6 +256,9 @@ impl World {
             transaction: Uuid::nil(),
             now,
             control: Control::default(),
+            room: Default::default(),
+            can_wait: false,
+            counter: None,
         };
         (caller, url)
     }

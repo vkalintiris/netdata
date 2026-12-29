@@ -1,8 +1,11 @@
 //! The response, its header block and the wire form of its body.
 
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use zlib_rs::{Deflate, DeflateConfig, DeflateFlush, ReturnCode, Strategy};
+use zlib_rs::{Deflate, DeflateConfig, DeflateFlush, Status, Strategy};
 
 use crate::protocol::{ContentType, rfc7231_date, status_text};
 use crate::request::{Method, Request, Transport};
@@ -10,10 +13,38 @@ use crate::request::{Method, Request, Transport};
 /// The pseudo status of the redirect to HTTPS; it goes out as `399` and counts as 301.
 pub(crate) const HTTPS_UPGRADE: u16 = 399;
 const CHUNK: usize = 16 * 1024;
+/// How much is compressed between two looks at the client.
+const STEP: usize = 1024 * 1024;
 const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
 
+/// An answer that is not there yet. No thread waits for it. It is dropped when the client leaves.
+pub struct Later(Pin<Box<dyn Future<Output = Response> + Send>>);
+
+impl Later {
+    pub fn new(answer: impl Future<Output = Response> + Send + 'static) -> Self {
+        Self(Box::pin(answer))
+    }
+}
+
+impl Future for Later {
+    type Output = Response;
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Response> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
+impl fmt::Debug for Later {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Later")
+    }
+}
+
 /// What a handler fills in.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Response {
     pub code: u16,
     pub content_type: ContentType,
@@ -28,9 +59,22 @@ pub struct Response {
     pub expires: i64,
     pub has_cookies: bool,
     pub tracking_required: bool,
+    /// The answer comes later, and replaces everything here. Only for a request that [can
+    /// wait](Request::can_wait).
+    pub later: Option<Later>,
 }
 
 impl Response {
+    /// The server has too much to do. The client should try again.
+    pub(crate) fn busy() -> Self {
+        let mut busy = Self {
+            headers: "Retry-After: 5\r\n".into(),
+            ..Self::default()
+        };
+        busy.text(503, "The server is busy. Please try again later.");
+        busy
+    }
+
     /// Replaces the body by a plain text message.
     pub fn text(&mut self, code: u16, message: impl Into<Vec<u8>>) -> u16 {
         self.content_type = ContentType::TextPlain;
@@ -115,9 +159,10 @@ impl Default for Gzip {
 }
 
 impl Gzip {
-    fn compress(self, body: &[u8]) -> Vec<u8> {
-        let config = DeflateConfig {
+    fn deflate(self) -> Deflate {
+        Deflate::new_with_config(DeflateConfig {
             level: self.level.clamp(1, 9),
+            // 15, and 16 for the header of gzip
             window_bits: 31,
             mem_level: 8,
             strategy: match self.strategy {
@@ -128,14 +173,53 @@ impl Gzip {
                 GzipStrategy::Fixed => Strategy::Fixed,
             },
             ..DeflateConfig::default()
-        };
-        // fixed and huffman-only coding can exceed compress_bound()
-        let mut out = vec![0; body.len() + body.len() / 4 + 1024];
-        let (written, rc) = zlib_rs::compress_slice(&mut out, body, config);
-        debug_assert_eq!(rc, ReturnCode::Ok);
-        let n = written.len();
-        out.truncate(n);
-        out
+        })
+    }
+
+    /// Gives the compressed body to `sink` in pieces of at most [`CHUNK`] bytes. `false` when `gone` said that nobody
+    /// wants it, or when it failed.
+    fn compress(self, body: &[u8], gone: &dyn Fn() -> bool, mut sink: impl FnMut(&[u8])) -> bool {
+        let mut deflate = self.deflate();
+        let mut buf = vec![0u8; CHUNK];
+        let mut filled = 0;
+        let mut steps = body.chunks(STEP).peekable();
+        loop {
+            let mut input = steps.next().unwrap_or_default();
+            let last = steps.peek().is_none();
+            let flush = if last {
+                DeflateFlush::Finish
+            } else {
+                DeflateFlush::NoFlush
+            };
+            loop {
+                let (consumed, produced) = (deflate.total_in(), deflate.total_out());
+                let Some(free) = buf.get_mut(filled..) else {
+                    return false;
+                };
+                let Ok(status) = deflate.compress(input, free, flush) else {
+                    return false;
+                };
+                let consumed = (deflate.total_in() - consumed) as usize;
+                filled += (deflate.total_out() - produced) as usize;
+                input = input.get(consumed..).unwrap_or_default();
+                let ended = matches!(status, Status::StreamEnd);
+                let full = filled == buf.len();
+                if full || ended {
+                    sink(buf.get(..filled).unwrap_or_default());
+                    filled = 0;
+                }
+                if ended {
+                    return true;
+                }
+                // with room left in the buffer, everything was taken
+                if !last && !full {
+                    break;
+                }
+            }
+            if gone() {
+                return false;
+            }
+        }
     }
 
     /// A stream that is flushed and never finished, which is what C does outside the data methods.
@@ -144,6 +228,15 @@ impl Gzip {
         let mut out = GZIP_HEADER.to_vec();
         deflate_sync(&mut deflate, body, &mut out);
         out
+    }
+}
+
+/// Appends `bytes` as chunks of `Transfer-Encoding: chunked`.
+fn push_chunks(out: &mut Vec<u8>, bytes: &[u8]) {
+    for chunk in bytes.chunks(CHUNK) {
+        out.extend_from_slice(format!("{:X}\r\n", chunk.len()).as_bytes());
+        out.extend_from_slice(chunk);
+        out.extend_from_slice(b"\r\n");
     }
 }
 
@@ -187,6 +280,8 @@ pub(crate) fn now() -> i64 {
 pub(crate) struct Encoded {
     pub header: Vec<u8>,
     pub body: Vec<u8>,
+    /// Bytes of the body before compression.
+    pub plain: usize,
     /// Bytes of the body after compression, before chunking.
     pub content: usize,
     pub keep_alive: bool,
@@ -195,13 +290,15 @@ pub(crate) struct Encoded {
 }
 
 /// Drops a body the status does not allow, compresses, and writes the header block, as
-/// `web_client_build_http_header()` and the send functions of `web_client.c` do.
+/// `web_client_build_http_header()` and the send functions of `web_client.c` do. `None` when the client was `gone`
+/// before the body was compressed.
 pub(crate) fn encode(
     req: &Request,
     resp: &mut Response,
     settings: &HeaderSettings,
     gzip: Gzip,
-) -> Encoded {
+    gone: &dyn Fn() -> bool,
+) -> Option<Encoded> {
     let cloud = req.client.transport == Transport::Cloud;
     let mut keep_alive = req.keep_alive;
     let mut zipped = req.gzip;
@@ -212,8 +309,13 @@ pub(crate) fn encode(
     }
 
     let mut body = std::mem::take(&mut resp.body);
+    let plain = body.len();
     if cloud && zipped && !body.is_empty() {
-        body = gzip.compress(&body);
+        let mut zipped = Vec::new();
+        if !gzip.compress(&body, gone, |piece| zipped.extend_from_slice(piece)) {
+            return None;
+        }
+        body = zipped;
     }
 
     let cacheable = resp.cacheable && resp.code == 200;
@@ -324,29 +426,34 @@ pub(crate) fn encode(
                 req.method,
                 Method::Get | Method::Post | Method::Put | Method::Delete
             );
-            let compressed = if data {
-                gzip.compress(&body)
+            let mut framed = Vec::new();
+            if data {
+                content = 0;
+                let complete = gzip.compress(&body, gone, |piece| {
+                    content += piece.len();
+                    push_chunks(&mut framed, piece);
+                });
+                if !complete {
+                    return None;
+                }
             } else {
-                gzip.compress_open(&body)
-            };
-            content = compressed.len();
-            body = Vec::with_capacity(compressed.len() + 64);
-            for chunk in compressed.chunks(CHUNK) {
-                body.extend_from_slice(format!("{:X}\r\n", chunk.len()).as_bytes());
-                body.extend_from_slice(chunk);
-                body.extend_from_slice(b"\r\n");
+                let open = gzip.compress_open(&body);
+                content = open.len();
+                push_chunks(&mut framed, &open);
             }
+            body = framed;
             body.extend_from_slice(b"0\r\n\r\n");
         }
     }
 
-    Encoded {
+    Some(Encoded {
         header: h,
         body,
+        plain,
         content,
         keep_alive,
         code,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -354,9 +461,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compression_ends_with_the_client() {
+        let body = vec![b'x'; 10 * STEP];
+        let looks = std::cell::Cell::new(0);
+        let gone = || {
+            looks.set(looks.get() + 1);
+            looks.get() == 3
+        };
+        assert!(!Gzip::default().compress(&body, &gone, |_| ()));
+        assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
     fn every_strategy_fits_incompressible_data() {
         let mut x = 1u64;
-        let body: Vec<u8> = (0..300_000)
+        let body: Vec<u8> = (0..STEP + 300_000)
             .map(|_| {
                 x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
                 (x >> 56) as u8
@@ -369,7 +488,11 @@ mod tests {
                     strategy: GzipStrategy::from_name(name),
                 };
                 let mut plain = Vec::new();
-                let compressed = gzip.compress(&body);
+                let mut compressed = Vec::new();
+                let whole = gzip.compress(&body, &|| false, |piece| {
+                    compressed.extend_from_slice(piece)
+                });
+                assert!(whole);
                 std::io::Read::read_to_end(
                     &mut flate2::read::GzDecoder::new(&compressed[..]),
                     &mut plain,

@@ -15,6 +15,7 @@ use super::{json2, rows, text, wrap1, wrap2};
 use crate::host::Host;
 use crate::names::Format;
 use crate::reply::Reply;
+use crate::{ApiError, Watch};
 
 /// The versions of what Cloud and the dashboard keep, so that they know when to ask again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,6 +76,7 @@ pub struct Answer<'a> {
     pub versions: Versions,
     pub now: Seconds,
     pub timings: Timings,
+    pub watch: Watch<'a>,
 }
 
 impl Answer<'_> {
@@ -84,7 +86,14 @@ impl Answer<'_> {
 }
 
 /// The answer in the format of the request.
-pub fn write(answer: &Answer<'_>) -> Reply {
+/// Fails when the watch says that nobody can have it.
+pub fn write(answer: Answer<'_>) -> Result<Reply, ApiError> {
+    let reply = written(&answer);
+    answer.watch.finish(reply)
+}
+
+fn written(answer: &Answer<'_>) -> Reply {
+    let watch = &answer.watch;
     let (request, table) = (answer.request, answer.table);
     let format = request.format;
     let wrap = format == Format::Json2 || table.options.contains(Options::JSON_WRAP);
@@ -93,12 +102,12 @@ pub fn write(answer: &Answer<'_>) -> Reply {
         wrapped(answer)
     } else {
         match format {
-            Format::Ssv => text::ssv(table, b' ').0,
-            Format::SsvComma => text::ssv(table, b',').0,
-            Format::Array => [b"[", text::ssv(table, b',').0.as_slice(), b"]"].concat(),
-            Format::DataTable | Format::DataSource => rows::datatable(table),
-            Format::Json | Format::Json2 | Format::JsonP => rows::json(table, What::Values),
-            _ => text::csv(table, format, false),
+            Format::Ssv => text::ssv(table, b' ', watch).0,
+            Format::SsvComma => text::ssv(table, b',', watch).0,
+            Format::Array => [b"[", text::ssv(table, b',', watch).0.as_slice(), b"]"].concat(),
+            Format::DataTable | Format::DataSource => rows::datatable(table, watch),
+            Format::Json | Format::Json2 | Format::JsonP => rows::json(table, What::Values, watch),
+            _ => text::csv(table, format, false, watch),
         }
     };
     let script = request.jsonp.around(format, answer.now);
@@ -122,7 +131,7 @@ pub fn write(answer: &Answer<'_>) -> Reply {
 }
 
 fn wrapped(answer: &Answer<'_>) -> Vec<u8> {
-    let table = answer.table;
+    let (table, watch) = (answer.table, &answer.watch);
     let (mut min, mut max) = (table.min, table.max);
     let mut json = wrap2::writer(table.options);
     if table.group_by.is_none() {
@@ -136,10 +145,10 @@ fn wrapped(answer: &Answer<'_>) -> Vec<u8> {
         json.raw(bytes);
     };
     match answer.request.format {
-        Format::Json2 => json2::write(&mut json, table),
+        Format::Json2 => json2::write(&mut json, table, watch),
         format @ (Format::Ssv | Format::SsvComma | Format::Array) => {
             let separator = if format == Format::Ssv { b' ' } else { b',' };
-            let (text, low, high) = text::ssv(table, separator);
+            let (text, low, high) = text::ssv(table, separator, watch);
             (min, max) = (low, high);
             if format == Format::Array {
                 raw(&mut json, "result", [b"[", text.as_slice(), b"]"].concat());
@@ -147,23 +156,25 @@ fn wrapped(answer: &Answer<'_>) -> Vec<u8> {
                 json.member_add_string("result", text);
             }
         }
-        Format::DataTable | Format::DataSource => raw(&mut json, "result", rows::datatable(table)),
+        Format::DataTable | Format::DataSource => {
+            raw(&mut json, "result", rows::datatable(table, watch))
+        }
         Format::CsvJsonArray => raw(
             &mut json,
             "result",
-            text::csv(table, Format::CsvJsonArray, true),
+            text::csv(table, Format::CsvJsonArray, true, watch),
         ),
         format @ (Format::Json | Format::JsonP) => {
-            raw(&mut json, "result", rows::json(table, What::Values));
+            raw(&mut json, "result", rows::json(table, What::Values, watch));
             if format == Format::Json && table.options.contains(Options::ANOMALY_RATES) {
                 raw(
                     &mut json,
                     "anomaly_rates",
-                    rows::json(table, What::AnomalyRates),
+                    rows::json(table, What::AnomalyRates, watch),
                 );
             }
         }
-        format => json.member_add_string("result", text::csv(table, format, true)),
+        format => json.member_add_string("result", text::csv(table, format, true, watch)),
     }
 
     if table.group_by.is_none() {

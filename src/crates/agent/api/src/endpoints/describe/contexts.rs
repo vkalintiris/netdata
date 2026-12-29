@@ -11,6 +11,7 @@ use nd_text::JsonWriter;
 
 use super::request::Asked;
 use super::search::Matched;
+use crate::Watch;
 use crate::names::ContextsOptions as O;
 
 /// Names in the order they were first seen.
@@ -213,7 +214,7 @@ const DETAILS_NEXT: &str = "Next Steps: run the 'get_metrics_details' tool to ge
 const GROUPED: &str = "The response has been grouped into categories to minimize size.\nNext Steps: repeat the 'list_metrics' call with a pattern to match what is interesting, or run 'get_metrics_details' to get more information for the contexts of interest.";
 
 /// The member `contexts`: ids alone, or an object for each with what the options ask for.
-pub(super) fn write(json: &mut JsonWriter, asked: &Asked, merged: &Merged) {
+pub(super) fn write(json: &mut JsonWriter, asked: &Asked, merged: &Merged, watch: &Watch<'_>) {
     let total = merged.list.len();
     let limit = asked.limit;
     let mcp = asked.has(O::MCP);
@@ -242,6 +243,9 @@ pub(super) fn write(json: &mut JsonWriter, asked: &Asked, merged: &Merged) {
     let rfc3339 = asked.has(O::RFC3339);
     json.member_add_object("contexts");
     for entry in merged.list.iter().take(shown) {
+        if !watch.more(json.as_bytes().len()) {
+            break;
+        }
         json.member_add_object(&*entry.id);
         if asked.has(O::TITLES) {
             json.member_add_string("title", &*entry.title);

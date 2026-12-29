@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The answer of a handler.
 
-use nd_http::{ContentType, Response};
+use std::future::Future;
+
+use nd_http::{ContentType, Later, Response};
 
 /// An answer. It is not cacheable unless the handler says so.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Reply {
     pub code: u16,
     pub content_type: ContentType,
@@ -16,6 +18,7 @@ pub struct Reply {
     pub has_cookies: bool,
     pub tracking_required: bool,
     headers: String,
+    later: Option<Later>,
 }
 
 impl Reply {
@@ -25,6 +28,20 @@ impl Reply {
             content_type,
             body: body.into(),
             ..Self::default()
+        }
+    }
+
+    /// An answer that is not there yet. No thread waits for it, and it is dropped when the client leaves. Only for a
+    /// [`Caller`](crate::Caller) that `can_wait`.
+    pub fn later(answer: impl Future<Output = Reply> + Send + 'static) -> Self {
+        let later = Later::new(async {
+            let mut resp = Response::default();
+            answer.await.write(&mut resp);
+            resp
+        });
+        Self {
+            later: Some(later),
+            ..Self::new(ContentType::TextPlain, "")
         }
     }
 
@@ -75,6 +92,7 @@ impl Reply {
         resp.has_cookies |= self.has_cookies;
         resp.tracking_required |= self.tracking_required;
         resp.headers.push_str(&self.headers);
+        resp.later = self.later;
     }
 }
 

@@ -6,6 +6,7 @@ use nd_text::JsonWriter;
 use super::result::{Aggregation, AnswerOptions as _, GroupBy, Options, Pass, Table, ValueFlags};
 use super::rows::row_order;
 use super::wrap2::keys;
+use crate::Watch;
 
 const INFO: &str = "The 'result' section contains the actual time-series data points.
 Each point of each dimension is represented as an array of 3 values:
@@ -29,7 +30,7 @@ fn ends_in_percentage(passes: &[Pass; 2]) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn write(json: &mut JsonWriter, table: &Table) {
+pub(super) fn write(json: &mut JsonWriter, table: &Table, watch: &Watch<'_>) {
     let options = table.options;
     let keys = keys(options);
     // Cloud merges raw answers of many agents, so it needs to know what is behind each value
@@ -65,6 +66,9 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table) {
     json.member_add_array("data");
     if !columns.is_empty() {
         for row in row_order(table) {
+            if !watch.more(json.as_bytes().len()) {
+                break;
+            }
             json.add_array_item_array();
             let time = table.time(row);
             if options.contains(Options::MILLISECONDS) {

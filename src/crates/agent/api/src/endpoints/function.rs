@@ -2,6 +2,7 @@
 //! `function` of v1 and v3, which runs a function, and `functions` of v1, which lists those of a node.
 //! C: `api_v1_function.c`.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use nd_functions::{
@@ -12,7 +13,6 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::pretty;
-use crate::call::Control;
 use crate::transactions::Transactions;
 use crate::{ApiError, Call, Caller, Operation, Reply};
 
@@ -27,27 +27,24 @@ pub trait NodeFunctions: Send + Sync + 'static {
 pub struct FunctionCalls {
     pub functions: Arc<Functions>,
     pub nodes: Arc<dyn NodeFunctions>,
-    /// A runtime with worker threads: the request blocks its thread until the function answers.
+    /// A runtime with worker threads, for callers that cannot wait: they block their thread until the function answers.
     pub runtime: Handle,
     /// Where the progress of a function is shown.
     pub transactions: Arc<Transactions>,
 }
 
-/// Whoever waits for the answer of a call.
-struct Waiting<'a> {
-    control: Control<'a>,
-    transactions: &'a Transactions,
+/// The longest `timeout` that a client may ask for, in seconds. C has no limit.
+const MAX_TIMEOUT: i32 = 3600;
+
+/// Shows the progress of a call.
+struct Progress {
+    transactions: Arc<Transactions>,
     transaction: Uuid,
 }
 
-impl Waiter for Waiting<'_> {
+impl Waiter for Progress {
     fn progress(&self, done: u64, all: u64) {
         self.transactions.report(self.transaction, done, all);
-    }
-
-    async fn gone(&self) {
-        let control = self.control;
-        gone_when(move || control.check().is_err()).await;
     }
 }
 
@@ -106,8 +103,7 @@ pub(super) fn check_payload(payload: &[u8]) -> Result<(), ApiError> {
 }
 
 impl FunctionCalls {
-    /// Runs `command` on the node of the caller and waits for the answer. `timeout_s` of 0 or less means the
-    /// timeout of the function.
+    /// Runs `command` on the node of the caller. `timeout_s` of 0 or less means the timeout of the function.
     pub(super) fn run(
         &self,
         caller: &Caller<'_>,
@@ -115,6 +111,30 @@ impl FunctionCalls {
         timeout_s: i32,
         payload: &[u8],
     ) -> Result<Reply, ApiError> {
+        let answer = self.start(caller, command, timeout_s, payload)?;
+        if caller.can_wait && caller.control.deadline.is_none() {
+            return Ok(Reply::later(answer));
+        }
+        let control = caller.control;
+        self.runtime.block_on(async {
+            tokio::select! {
+                answer = answer => Ok(answer),
+                () = gone_when(move || control.check().is_err()) => {
+                    Err(control.check().err().unwrap_or(ApiError::Cancelled))
+                }
+            }
+        })
+    }
+
+    /// The answer of `command`, for whoever can wait for it without a thread. Dropping it cancels the function. The
+    /// control of the caller is not looked at.
+    pub fn start(
+        &self,
+        caller: &Caller<'_>,
+        command: &str,
+        timeout_s: i32,
+        payload: &[u8],
+    ) -> Result<impl Future<Output = Reply> + Send + 'static, ApiError> {
         check_payload(payload)?;
         let Some(node) = self.nodes.of(&caller.host.machine_guid) else {
             return Err(ApiError::json(
@@ -123,28 +143,26 @@ impl FunctionCalls {
             ));
         };
         let source = source(caller);
-        let request = Request {
-            command: command.as_bytes(),
-            source: source.as_bytes(),
-            access: Access(caller.auth.access),
-            timeout_s,
-            allow_restricted: false,
-            transaction: (!caller.transaction.is_nil()).then_some(caller.transaction),
-            payload: (!payload.is_empty()).then(|| payload.to_vec()),
-        };
-        let waiting = Waiting {
-            control: caller.control,
-            transactions: &self.transactions,
+        let functions = self.functions.clone();
+        let command = command.as_bytes().to_vec();
+        let payload = (!payload.is_empty()).then(|| payload.to_vec());
+        let (access, now) = (Access(caller.auth.access), caller.now);
+        let progress = Progress {
+            transactions: self.transactions.clone(),
             transaction: caller.transaction,
         };
-        let answer = self
-            .runtime
-            .block_on(self.functions.call(&node, request, &waiting));
-        // a deadline that passed is not a client that left
-        if answer.status == 499 {
-            caller.control.check()?;
-        }
-        Ok(reply(answer, caller.now))
+        Ok(async move {
+            let request = Request {
+                command: &command,
+                source: source.as_bytes(),
+                access,
+                timeout_s: timeout_s.min(MAX_TIMEOUT),
+                allow_restricted: false,
+                transaction: (!progress.transaction.is_nil()).then_some(progress.transaction),
+                payload,
+            };
+            reply(functions.call(&node, request, &progress).await, now)
+        })
     }
 }
 

@@ -8,6 +8,7 @@ use nd_text::JsonWriter;
 
 use super::request::Asked;
 use super::{AgentView, HealthState, Link, What};
+use crate::Watch;
 use crate::names::ContextsOptions as O;
 
 /// The names of the members that identify things, short or long.
@@ -44,10 +45,19 @@ impl Keys {
     }
 }
 
-pub(super) fn write(json: &mut JsonWriter, view: &AgentView, asked: &Asked, nodes: &[Arc<Host>]) {
+pub(super) fn write(
+    json: &mut JsonWriter,
+    view: &AgentView,
+    asked: &Asked,
+    nodes: &[Arc<Host>],
+    watch: Option<&Watch<'_>>,
+) {
     let keys = Keys::new(asked);
     json.member_add_array("nodes");
     for (ni, host) in nodes.iter().enumerate() {
+        if watch.is_some_and(|watch| !watch.more(json.as_bytes().len())) {
+            break;
+        }
         json.add_array_item_object();
         if asked.has(O::MCP) {
             write_for_model(json, host);

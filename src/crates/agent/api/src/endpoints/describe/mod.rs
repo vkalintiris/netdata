@@ -20,10 +20,12 @@ pub use facts::{
     MlMetrics, MlState, Sender, StreamFacts,
 };
 pub use request::DescribeRequest;
+pub(crate) use walk::{matches_host, node_span};
 
 use self::request::Asked;
 use crate::names::ContextsOptions;
-use crate::{ApiError, Call, Caller, Operation, Reply};
+use crate::params::more_words_than;
+use crate::{ApiError, Call, Caller, Operation, Reply, Watch};
 
 /// Which sections an answer has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +97,23 @@ impl What {
     }
 }
 
+/// The member `nodes` as the answers about alerts have it: what says which node it is.
+pub(crate) fn write_nodes(
+    json: &mut JsonWriter,
+    view: &AgentView,
+    options: ContextsOptions,
+    nodes: &[Arc<nd_model::Host>],
+) {
+    // versions have no nodes of their own, so this asks for nothing but their names
+    let mut request = DescribeRequest::new(What::Versions);
+    request.options = options;
+    let asked = Asked::new(What::Versions, &request, 0);
+    node::write(json, view, &asked, nodes, None);
+}
+
+/// Every word is searched for in every name of every metric. C has no limit; a dashboard sends what the user typed.
+const MAX_SEARCH_WORDS: usize = 256;
+
 /// How long the parts of an answer took.
 struct Timings {
     received: Instant,
@@ -136,6 +155,11 @@ impl Describe {
         request: &DescribeRequest,
         functions: &WriteFunctions<'_>,
     ) -> Result<Reply, ApiError> {
+        if let Some(q) = &request.q
+            && more_words_than(q, MAX_SEARCH_WORDS)
+        {
+            return Err(ApiError::bad_request("The search has too many words."));
+        }
         let received = Instant::now();
         let control = caller.control.with_timeout_ms(request.timeout);
         let asked = Asked::new(self.what, request, caller.now);
@@ -150,6 +174,7 @@ impl Describe {
             walked: Instant::now(),
         };
 
+        let watch = Watch::new(caller);
         let minified = asked.has(ContextsOptions::MINIFY) && !asked.has(ContextsOptions::DEBUG);
         let mut json = JsonWriter::new(if minified {
             JsonOptions::MINIFY
@@ -163,11 +188,11 @@ impl Describe {
             write_request(&mut json, &asked, request);
         }
         if self.what.has_nodes() {
-            node::write(&mut json, &self.view, &asked, &found.nodes);
+            node::write(&mut json, &self.view, &asked, &found.nodes, Some(&watch));
         }
         match self.what {
-            What::Contexts => contexts::write(&mut json, &asked, &found.contexts),
-            What::Search => search::write(&mut json, &asked, &found),
+            What::Contexts => contexts::write(&mut json, &asked, &found.contexts, &watch),
+            What::Search => search::write(&mut json, &asked, &found, &watch),
             What::Functions => functions(&mut json, &found.nodes, asked.has(ContextsOptions::MCP)),
             _ => {}
         }
@@ -184,11 +209,11 @@ impl Describe {
             json.member_add_double("total_ms", Timings::ms(received, Instant::now()));
             json.object_close();
         }
-        Ok(Reply::json(json.finalize()))
+        watch.finish(Reply::json(json.finalize()))
     }
 }
 
-const OPTION_NAMES: [&str; 17] = [
+pub(crate) const OPTION_NAMES: [&str; 17] = [
     "minify",
     "debug",
     "config",

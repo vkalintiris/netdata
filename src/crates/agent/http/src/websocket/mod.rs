@@ -20,6 +20,7 @@ use crate::acl::{Acl, Auth, AuthMethod, Role, access};
 use crate::handler::Handler;
 use crate::request::{Bearer, MAX_REQUEST_SIZE, Request};
 use crate::response::Response;
+use crate::workers::{Key, Workers};
 use compression::Options;
 use engine::{Engine, Limits, Outbound, State};
 
@@ -106,7 +107,8 @@ impl Sender {
     }
 }
 
-/// What the owner of a connection does with it. Calls run on a blocking thread, one at a time.
+/// What the owner of a connection does with it. Calls run on the threads of heavy
+/// requests, one at a time, so they may block.
 pub trait Session: Send + 'static {
     fn on_connect(&mut self, _ws: &Sender) {}
     fn on_message(&mut self, ws: &Sender, message: Message);
@@ -329,17 +331,31 @@ impl Default for Timers {
     }
 }
 
-/// Runs a session callback away from the async workers.
-async fn blocking(
-    mut engine: Engine,
-    work: impl FnOnce(&mut Engine) + Send + 'static,
-) -> Option<Engine> {
-    tokio::task::spawn_blocking(move || {
-        work(&mut engine);
-        engine
-    })
-    .await
-    .ok()
+/// Where the callbacks of a session run, away from the async workers.
+pub(crate) enum Callbacks {
+    /// They take turns with the requests of the clients.
+    Workers(Arc<Workers>, Key),
+    /// The virtual time of tests stands still only for the threads of the runtime.
+    #[cfg(test)]
+    Runtime,
+}
+
+impl Callbacks {
+    async fn run(
+        &self,
+        mut engine: Engine,
+        work: impl FnOnce(&mut Engine) + Send + 'static,
+    ) -> Option<Engine> {
+        let work = move || {
+            work(&mut engine);
+            engine
+        };
+        match self {
+            Self::Workers(workers, key) => workers.run(key, None, || false, work).await.ok(),
+            #[cfg(test)]
+            Self::Runtime => tokio::task::spawn_blocking(work).await.ok(),
+        }
+    }
 }
 
 /// Serves an upgraded connection until either side ends it. The 101 has already been written.
@@ -349,6 +365,7 @@ pub(crate) async fn serve<S>(
     clients: Clients,
     mut shutdown: watch::Receiver<bool>,
     timers: Timers,
+    callbacks: Callbacks,
 ) where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -359,12 +376,12 @@ pub(crate) async fn serve<S>(
         return;
     }
     let id = clients.insert(sender);
-    let Some(mut engine) = blocking(engine, Engine::connect).await else {
+    let Some(mut engine) = callbacks.run(engine, Engine::connect).await else {
         clients.remove(id);
         return;
     };
 
-    let mut buf = vec![0u8; 4096];
+    let mut buf = vec![0u8; 16 * 1024];
     let mut unflushed = false;
     let mut activity = Instant::now();
     let mut tick = tokio::time::interval_at(activity + timers.tick, timers.tick);
@@ -375,7 +392,7 @@ pub(crate) async fn serve<S>(
                 let Ok(n @ 1..) = read else { break };
                 activity = Instant::now();
                 let bytes = buf[..n].to_vec();
-                let Some(e) = blocking(engine, move |e| e.receive(&bytes)).await else {
+                let Some(e) = callbacks.run(engine, move |e| e.receive(&bytes)).await else {
                     clients.remove(id);
                     return;
                 };
@@ -426,7 +443,7 @@ pub(crate) async fn serve<S>(
     } else {
         Duration::from_millis(100)
     };
-    if let Some(engine) = blocking(engine, Engine::disconnect).await {
+    if let Some(engine) = callbacks.run(engine, Engine::disconnect).await {
         flush(&mut writer, &engine.out[engine.sent..], limit).await;
     }
     let _ = tokio::time::timeout(Duration::from_millis(100), writer.shutdown()).await;

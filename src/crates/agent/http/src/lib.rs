@@ -5,12 +5,23 @@
 //! headers. What a request does is up to the [`Handler`]; [`route::dispatch`] offers the path
 //! scheme of the agent on top of an [`route::Api`]. A STREAM request and a WebSocket upgrade take
 //! the connection over.
+//!
+//! # What requests may use
+//!
+//! [`Limits`] has the figures. They hold for every request, also those of handlers that know nothing of them:
+//!
+//! - The server has its own threads. [`Handler::lane`] keeps requests with little work apart from the others, which
+//!   take turns by client.
+//! - All answers together have a limited memory. A handler that makes a large answer tells its [`Room`] how it grows.
+//! - A client has to read its answer at a minimum pace.
+//! - A handler that waits for somebody else returns a [`Later`], which holds no thread.
 
 mod acl;
 mod conn;
 mod files;
 mod handler;
 mod listen;
+mod memory;
 mod pattern;
 mod protocol;
 mod request;
@@ -20,12 +31,14 @@ mod server;
 mod sys;
 mod tls;
 mod websocket;
+mod workers;
 
 pub use acl::{AccessLists, Acl, Auth, AuthMethod, DEFAULT_NETDATA_CONF_FROM, Role, access};
 pub use conn::Connection;
 pub use files::StaticFiles;
-pub use handler::{Completed, Handler, StreamReply};
+pub use handler::{Completed, Handler, Lane, StreamReply};
 pub use listen::{BindKind, Binding, DEFAULT_PORT, Listener};
+pub use memory::Room;
 pub use pattern::AccessPattern;
 pub use protocol::{
     ContentType, html_escape, rfc7231_date, status_text, url_decode, url_encode, uuid_parse_flexi,
@@ -34,8 +47,10 @@ pub use request::{
     Bearer, Client, MAX_REQUEST_SIZE, Method, ParseRules, Request, RequestReader, Transport,
     Upgrade, Validation,
 };
-pub use response::{Gzip, GzipStrategy, HeaderSettings, Response};
-pub use server::{CloudReply, CloudScope, Config, Server, ServerError, execute_cloud};
+pub use response::{Gzip, GzipStrategy, HeaderSettings, Later, Response};
+pub use server::{
+    CloudReply, CloudScope, Config, Limits, Load, LoadFigures, Server, ServerError, execute_cloud,
+};
 pub use tls::TlsConfig;
 pub use websocket::{
     Clients, MAX_DECOMPRESSED_SIZE, Message, Protocol, Sender, Session, close_code,

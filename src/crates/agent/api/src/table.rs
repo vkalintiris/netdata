@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Every endpoint of every version, with what a client needs to use it.
 
-use nd_http::Acl;
 use nd_http::route::ApiVersion::{self, V1, V2, V3};
+use nd_http::{Acl, Lane};
 
 use crate::access;
 
@@ -64,6 +64,27 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
+    /// Where the endpoint runs. The light ones answer from a few facts, however much the agent stores, and wait for
+    /// nobody: functions answer [later](crate::Reply::later).
+    pub fn lane(self) -> Lane {
+        match self {
+            Self::Me
+            | Self::Info
+            | Self::InfoV1
+            | Self::Aclk
+            | Self::MlInfo
+            | Self::Progress
+            | Self::Registry
+            | Self::Settings
+            | Self::StreamInfo
+            | Self::Manage
+            | Self::BearerProtection
+            | Self::Function
+            | Self::Config => Lane::Light,
+            _ => Lane::Heavy,
+        }
+    }
+
     pub const ALL: [Self; 51] = [
         Self::DataV1,
         Self::WeightsV1,

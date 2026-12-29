@@ -5,6 +5,7 @@ mod plain;
 mod prometheus;
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -58,7 +59,9 @@ pub struct AllMetrics {
     config: PullConfig,
     /// Where `etc/os-release` is read from.
     host_prefix: PathBuf,
-    scrapers: Mutex<HashMap<(String, String), Seconds>>,
+    scrapers: Mutex<HashMap<u64, Seconds>>,
+    /// The key of a server and a host. The names come from anybody and may be long, so they are not kept.
+    keys: RandomState,
 }
 
 /// The options of one Prometheus request.
@@ -79,19 +82,20 @@ impl AllMetrics {
             config,
             host_prefix: host_prefix.into(),
             scrapers: Mutex::new(HashMap::new()),
+            keys: RandomState::new(),
         }
     }
 
     /// The time since `server` last asked about `host`, or one update interval the first time.
     fn window(&self, server: &str, host: &str, now: Seconds) -> Window {
         let server = if server.is_empty() { "default" } else { server };
-        let key = (server.to_string(), host.to_string());
+        let key = self.keys.hash_one((server, host));
         let mut scrapers = self.scrapers.lock().unwrap_or_else(PoisonError::into_inner);
         if scrapers.len() >= SCRAPERS_MAX && !scrapers.contains_key(&key) {
             let oldest = scrapers
                 .iter()
                 .min_by_key(|(_, at)| **at)
-                .map(|(key, _)| key.clone());
+                .map(|(key, _)| *key);
             if let Some(oldest) = oldest {
                 scrapers.remove(&oldest);
             }

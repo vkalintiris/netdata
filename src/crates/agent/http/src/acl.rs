@@ -187,6 +187,22 @@ impl Default for AccessLists {
 }
 
 impl AccessLists {
+    /// Whether a list has to look up the name of this address, which may take long.
+    pub(crate) fn need_name(&self, ip: &str) -> bool {
+        [
+            &self.connections,
+            &self.dashboard,
+            &self.registry,
+            &self.badges,
+            &self.management,
+            &self.streaming,
+            &self.mcp,
+            &self.netdata_conf,
+        ]
+        .iter()
+        .any(|list| list.needs_name(ip))
+    }
+
     /// The ACL of a connection accepted on a port that offers `port_acl`.
     pub fn connection_acl(
         &self,

@@ -12,7 +12,7 @@ use nd_text::json::RELATIVE_TIME_MAX;
 use crate::data::{Answer, AnswerOptions as _, DataRequest, Options, Timings, write};
 use crate::limits::{query_error, watched};
 use crate::selection::{Picked, QueryData, Selector};
-use crate::{ApiError, Call, Caller, Operation, Reply};
+use crate::{ApiError, Call, Caller, Operation, QuerySource, Reply, Watch};
 
 pub struct Data(pub Arc<QueryData>);
 
@@ -45,6 +45,13 @@ fn echoed(request: &Request, options: Options) -> Options {
     } else {
         options.difference(Options::NATURAL_POINTS) | Options::VIRTUAL_POINTS
     }
+}
+
+/// About what the engine's table takes: value, anomaly rate, flags and count of each cell.
+fn table_bytes(table: &Table) -> usize {
+    const CELL: usize = 24;
+    let cells = table.window.points.saturating_mul(table.columns.len());
+    cells.saturating_mul(CELL)
 }
 
 /// The chart that a v1 request is for, when it names one without a context.
@@ -115,6 +122,12 @@ impl Data {
             )
         })
         .map_err(|error| query_error(error, failed))?;
+        caller.queried(
+            QuerySource::Data,
+            picked.queried(),
+            table.points_read,
+            table.points_generated,
+        );
         Ok((picked, table, prepared))
     }
 }
@@ -139,7 +152,9 @@ impl Operation for Data {
             return Err(ApiError::not_found("No metrics where matched to query."));
         }
         let agent = self.0.agents.localhost();
-        Ok(write(&Answer {
+        let watch = Watch::new(caller);
+        watch.besides(table_bytes(&table));
+        write(Answer {
             request,
             table: &table,
             metrics: &picked.infos,
@@ -154,6 +169,7 @@ impl Operation for Data {
                 prepared,
                 executed: Instant::now(),
             },
-        }))
+            watch,
+        })
     }
 }

@@ -12,6 +12,7 @@ use nd_text::pattern::SimplePattern;
 use super::contexts::{Names, write_truncated};
 use super::request::Asked;
 use super::walk::Found;
+use crate::Watch;
 use crate::names::ContextsOptions as O;
 
 const ID: u8 = 1;
@@ -119,7 +120,7 @@ pub(super) fn search(
     (matched.kinds != 0).then_some(matched)
 }
 
-pub(super) fn write(json: &mut JsonWriter, asked: &Asked, found: &Found) {
+pub(super) fn write(json: &mut JsonWriter, asked: &Asked, found: &Found, watch: &Watch<'_>) {
     let total = found.contexts.len();
     let shown = if asked.limit > 0 {
         total.min(asked.limit)
@@ -134,6 +135,9 @@ pub(super) fn write(json: &mut JsonWriter, asked: &Asked, found: &Found) {
     let mcp = asked.has(O::MCP);
     json.member_add_object("contexts");
     for (id, title, family, units, matched) in found.contexts.matched().take(shown) {
+        if !watch.more(json.as_bytes().len()) {
+            break;
+        }
         json.member_add_object(&**id);
         for (kind, key, text) in [
             (TITLE, "title", title),

@@ -11,7 +11,7 @@ use zlib_rs::{Deflate, DeflateFlush};
 
 use super::compression::{Decompressor, InflateFailure, Options};
 use super::engine::{Engine, Limits, State};
-use super::{Accepted, Clients, Message, Sender, Session, Timers, serve};
+use super::{Accepted, Callbacks, Clients, Message, Sender, Session, Timers, serve};
 
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<String>>>);
@@ -343,7 +343,16 @@ fn served(timers: Timers) -> (tokio::io::DuplexStream, Log, watch::Sender<bool>)
         sender,
     };
     let (stop, stopped) = watch::channel(false);
-    tokio::spawn(serve(server, accepted, Clients::default(), stopped, timers));
+    let clients = Clients::default();
+    let served = serve(
+        server,
+        accepted,
+        clients,
+        stopped,
+        timers,
+        Callbacks::Runtime,
+    );
+    tokio::spawn(served);
     (client, log, stop)
 }
 

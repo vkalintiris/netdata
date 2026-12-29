@@ -91,6 +91,14 @@ pub struct Picked {
     pub chart_type: Option<ChartType>,
 }
 
+impl Picked {
+    /// How many metrics the engine queries.
+    pub(crate) fn queried(&self) -> u64 {
+        let queried = |m: &&MetricInput| m.role != nd_query::Role::Excluded;
+        self.metrics.iter().filter(queried).count() as u64
+    }
+}
+
 fn pattern(text: Option<&str>) -> Option<SimplePattern> {
     SimplePattern::from_config(text?, PrefixMode::Exact, true)
 }

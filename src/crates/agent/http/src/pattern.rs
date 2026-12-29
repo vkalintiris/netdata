@@ -28,6 +28,15 @@ impl AccessPattern {
         }
     }
 
+    /// Whether [`Self::allows`] would look the name of this address up.
+    pub(crate) fn needs_name(&self, ip: &str) -> bool {
+        self.allow_dns
+            && self
+                .pattern
+                .as_ref()
+                .is_some_and(|pattern| pattern.check(ip) == PatternMatch::NotMatched)
+    }
+
     /// The IP address is matched first; only when no word matches it is the client's name looked
     /// up (once, cached in `host`) and verified by a forward lookup. This blocks on DNS.
     pub fn allows(&self, peer: Option<SocketAddr>, ip: &str, host: &mut String) -> bool {
@@ -102,6 +111,22 @@ mod tests {
             let pattern = AccessPattern::new(list, "no");
             let got = inputs.map(|i| pattern.allows(None, i, &mut String::new()));
             assert_eq!(got, expected, "{list}");
+        }
+    }
+
+    #[test]
+    fn only_an_address_that_nothing_matches_needs_its_name() {
+        for (list, dns, needs) in [
+            ("", "yes", false),
+            ("localhost *", "heuristic", false),
+            ("10.* 192.168.*", "yes", false),
+            ("192.168.*", "yes", true),
+            ("192.168.*", "no", false),
+            ("!10.* *.lan", "heuristic", false),
+            ("*.lan", "heuristic", true),
+        ] {
+            let list_of = AccessPattern::new(list, dns);
+            assert_eq!(list_of.needs_name("10.0.0.1"), needs, "{list}");
         }
     }
 

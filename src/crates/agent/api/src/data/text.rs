@@ -7,6 +7,7 @@ use nd_text::sanitize::html_escape_into;
 
 use super::result::{AnswerOptions as _, Options, Table};
 use super::rows::{local_date, push_value, row_order};
+use crate::Watch;
 use crate::names::Format;
 
 struct Style {
@@ -57,7 +58,7 @@ fn style(format: Format, wrapped: bool) -> Style {
 }
 
 /// CSV, TSV, Markdown, HTML and the array of arrays. `wrapped` is for a member of a JSON answer.
-pub(super) fn csv(table: &Table, format: Format, wrapped: bool) -> Vec<u8> {
+pub(super) fn csv(table: &Table, format: Format, wrapped: bool, watch: &Watch<'_>) -> Vec<u8> {
     let options = table.options;
     let json = format == Format::CsvJsonArray;
     let style = style(format, wrapped);
@@ -92,6 +93,9 @@ pub(super) fn csv(table: &Table, format: Format, wrapped: bool) -> Vec<u8> {
             header(&mut std::iter::repeat_n(":---:", columns.len() + 1));
         }
         for row in row_order(table) {
+            if !watch.more(out.len()) {
+                break;
+            }
             let time = table.time(row);
             out.extend_from_slice(style.between.as_bytes());
             out.extend_from_slice(style.start.as_bytes());
@@ -116,10 +120,13 @@ pub(super) fn csv(table: &Table, format: Format, wrapped: bool) -> Vec<u8> {
 }
 
 /// One value per row, and the smallest and largest of them.
-pub(super) fn ssv(table: &Table, separator: u8) -> (Vec<u8>, f64, f64) {
+pub(super) fn ssv(table: &Table, separator: u8, watch: &Watch<'_>) -> (Vec<u8>, f64, f64) {
     let mut out = Vec::new();
     let (mut min, mut max) = (f64::NAN, f64::NAN);
     for (i, row) in row_order(table).enumerate() {
+        if !watch.more(out.len()) {
+            break;
+        }
         let one = table.reduce(row, table.options);
         min = min.min(one.value);
         max = max.max(one.value);

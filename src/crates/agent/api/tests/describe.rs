@@ -3,6 +3,7 @@
 //! `fixtures/describe/c.jsonl`: an agent with a child that is connected, one that left and one that is only stored. A
 //! `fix.plugin` made the charts of each, with the names that `define` repeats here.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -272,21 +273,26 @@ fn define(host: &Arc<nd_model::Host>, name: &str, now: Seconds, first: Seconds, 
                 chart.define_dimension(&spec, now).unwrap()
             })
             .collect();
-        for end in (now - first)..=(now - last) {
-            let clock = Now {
-                wall: end as u64 * 1_000_000,
-                since_boot: end,
-            };
-            let mut points = chart
-                .begin_points(clock, 0, end, end, Anomalies::Here)
+        store(&chart, &dims, now, first, last);
+    }
+}
+
+/// A sample for every second from `first` to `last` seconds ago.
+fn store(chart: &Arc<Chart>, dims: &[Arc<Dimension>], now: Seconds, first: Seconds, last: Seconds) {
+    for end in (now - first)..=(now - last) {
+        let clock = Now {
+            wall: end as u64 * 1_000_000,
+            since_boot: end,
+        };
+        let mut points = chart
+            .begin_points(clock, 0, end, end, Anomalies::Here)
+            .unwrap();
+        for dimension in dims {
+            points
+                .store(dimension, Collected::Integer(1), 1.0, SnFlags::NONE)
                 .unwrap();
-            for dimension in &dims {
-                points
-                    .store(dimension, Collected::Integer(1), 1.0, SnFlags::NONE)
-                    .unwrap();
-            }
-            points.finish();
         }
+        points.finish();
     }
 }
 
@@ -715,24 +721,28 @@ fn decoded(query: &str) -> String {
     out + rest
 }
 
+fn request(url: &str) -> Request {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut req = Request::default();
+    req.path = path.into();
+    if !query.is_empty() {
+        req.query = format!("?{}", decoded(query));
+    }
+    req.acl = Acl::ALL_FEATURES | Acl::API;
+    req.auth = Auth {
+        method: AuthMethod::Bearer,
+        role: Role::Admin,
+        access: nd_http::access::ALL,
+        ..Auth::default()
+    };
+    req
+}
+
 impl Fixture {
     fn get(&self, url: &str) -> (u16, String) {
-        let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        let mut req = Request::default();
-        req.path = path.into();
-        if !query.is_empty() {
-            req.query = format!("?{}", decoded(query));
-        }
-        req.acl = Acl::ALL_FEATURES | Acl::API;
-        req.auth = Auth {
-            method: AuthMethod::Bearer,
-            role: Role::Admin,
-            access: nd_http::access::ALL,
-            ..Auth::default()
-        };
         let mut resp = Response::default();
         self.site
-            .serve(&StaticFiles::new("/nonexistent"), &req, &mut resp);
+            .serve(&StaticFiles::new("/nonexistent"), &request(url), &mut resp);
         (resp.code, String::from_utf8(resp.body).unwrap())
     }
 }
@@ -919,6 +929,87 @@ fn a_request_stops_at_its_time_limit_and_when_the_client_leaves() {
         let error = describe.run(&caller, &request).unwrap_err();
         assert_eq!(error, ApiError::new(code, text));
     }
+}
+
+/// A context with many instances is long work too.
+#[test]
+fn a_single_context_ends_when_the_client_leaves() {
+    let (hosts, contexts) = model();
+    let agent = add_host(&hosts, &contexts, "agent", guid("agent"), 8);
+    let now = seconds_now();
+    for n in 0..300 {
+        let id = format!("c{n}");
+        let spec = ChartSpec {
+            type_id: "many",
+            id: &id,
+            name: &id,
+            title: "t",
+            units: "u",
+            family: "f",
+            context: "many.ctx",
+            plugin: "fix.plugin",
+            module: "m",
+            priority: 1,
+            update_every: 1,
+            chart_type: ChartType::Line,
+            obsolete: false,
+            hidden: false,
+            store_first: false,
+        };
+        let chart = agent.define_chart(&spec, now).unwrap();
+        let spec = DimensionSpec {
+            id: "d",
+            name: "d",
+            algorithm: Algorithm::Absolute,
+            multiplier: 1,
+            divisor: 1,
+            hidden: false,
+            ignore_resets: false,
+            float: false,
+            obsolete: false,
+        };
+        let dimension = chart.define_dimension(&spec, now).unwrap();
+        store(&chart, &[dimension], now, 2, 0);
+    }
+    contexts.tick(now, nd_contexts::Cloud::Unclaimed);
+    while contexts.work() {}
+    let f = fixture(hosts, contexts);
+    for (url, at_least) in [
+        ("/api/v1/context?context=many.ctx&options=instances", 5),
+        ("/api/v1/charts", 5),
+    ] {
+        let run = |last: usize| {
+            let looks = AtomicUsize::new(0);
+            let gone = || looks.fetch_add(1, Ordering::Relaxed) + 1 >= last;
+            let control = Control {
+                deadline: None,
+                gone: Some(&gone),
+            };
+            let mut resp = Response::default();
+            f.site.serve_cloud(&request(url), control, &mut resp);
+            (resp.code, looks.into_inner())
+        };
+        let (_, looks) = run(usize::MAX);
+        assert!(looks >= at_least, "{url}: {looks}");
+        // the last time it is looked at, too
+        assert_eq!(run(looks), (499, looks), "{url}");
+    }
+}
+
+#[test]
+fn a_search_has_a_limited_number_of_words() {
+    let f = fixture_of_one();
+    let ask = |words: usize| {
+        let url = format!("/api/v3/q?q={}", vec!["zz"; words].join("|"));
+        f.get(&url).0
+    };
+    assert_eq!((ask(256), ask(257)), (200, 400));
+}
+
+fn fixture_of_one() -> Fixture {
+    let (hosts, contexts) = model();
+    add_host(&hosts, &contexts, "agent", guid("agent"), 8);
+    fixture(hosts, contexts)
 }
 
 /// `cargo test --release -p nd-api --test describe -- --ignored --nocapture`

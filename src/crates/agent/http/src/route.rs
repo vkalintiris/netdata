@@ -19,11 +19,54 @@ pub enum ApiVersion {
     V3,
 }
 
+impl ApiVersion {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "v1" => Some(Self::V1),
+            "v2" => Some(Self::V2),
+            "v3" => Some(Self::V3),
+            _ => None,
+        }
+    }
+}
+
 /// The `/mcp` and `/sse` transports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpTransport {
     Http,
     Sse,
+}
+
+/// What a path leads to, whatever the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// `/api/vN/<path>`
+    Api(ApiVersion, &'a str),
+    Mcp,
+    /// Files, `netdata.conf`, and everything that [`dispatch`] refuses by itself.
+    Other,
+}
+
+/// Where [`dispatch`] takes a request, without looking for the host.
+pub fn target(req: &Request) -> Target<'_> {
+    let mut rest = Some(truncated(&req.path));
+    loop {
+        match token(&mut rest, &['/', '?']) {
+            Some("api") => {
+                let version = token(&mut rest, &['/']).and_then(ApiVersion::from_name);
+                return match (version, rest) {
+                    (Some(version), Some(path)) => Target::Api(version, path),
+                    _ => Target::Other,
+                };
+            }
+            Some("mcp" | "sse") => return Target::Mcp,
+            Some("host" | "node") => {
+                token(&mut rest, &['/']);
+            }
+            Some("v0" | "v1" | "v2" | "v3") => {}
+            _ => return Target::Other,
+        }
+    }
 }
 
 /// The endpoints behind the paths, and the hosts they can be asked about.
@@ -134,14 +177,14 @@ impl<A: Api> Walk<'_, A> {
 
     fn api_request(&mut self, host: &A::Host, mut rest: Option<&str>, resp: &mut Response) {
         let version = match token(&mut rest, &['/']) {
-            Some("v1") => ApiVersion::V1,
-            Some("v2") => ApiVersion::V2,
-            Some("v3") => ApiVersion::V3,
-            Some(other) => {
-                let message = format!("Unsupported API version: {}", html_escape(other));
-                resp.html(404, message);
-                return;
-            }
+            Some(name) => match ApiVersion::from_name(name) {
+                Some(version) => version,
+                None => {
+                    let message = format!("Unsupported API version: {}", html_escape(name));
+                    resp.html(404, message);
+                    return;
+                }
+            },
             None => {
                 resp.text(400, "Which API version?");
                 return;

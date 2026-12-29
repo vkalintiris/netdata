@@ -3,11 +3,14 @@
 //! C: `web_client_api_request_v1_allmetrics()`.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 use nd_exporting::{AllMetrics, ContentType as Format, Host, PullRequest, Source};
 use nd_http::ContentType;
 use uuid::Uuid;
 
+use super::allmetrics_source::{Read, Reading};
+use crate::limits::watched;
 use crate::transactions::now;
 use crate::{ApiError, Call, Caller, Operation, Reply};
 
@@ -42,15 +45,33 @@ impl<S: Source> Operation for AllMetricsEndpoint<S> {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
-        let answer = self.metrics.answer(
-            &*self.source,
-            &host,
-            PullRequest {
-                params: &params,
-                client_ip: caller.client_ip,
-                now_us: now(),
-            },
-        );
+        let request = PullRequest {
+            params: &params,
+            client_ip: caller.client_ip,
+            now_us: now(),
+        };
+        let reading = Arc::new(Reading::default());
+        let source = Read {
+            of: self.source.clone(),
+            reading: reading.clone(),
+        };
+        let host = Read {
+            of: host,
+            reading: reading.clone(),
+        };
+        let (room, control) = (&caller.room, &caller.control);
+        let look = || {
+            if !room.grow(reading.bytes()) || control.check().is_err() {
+                reading.stop.store(true, Relaxed);
+            }
+        };
+        let answer = watched(control, Some(&look), |_| {
+            self.metrics.answer(&source, &host, request)
+        });
+        if reading.stop.load(Relaxed) {
+            control.check()?;
+            return Err(ApiError::busy());
+        }
         let content_type = match answer.content_type {
             Format::Text => ContentType::TextPlain,
             Format::Json => ContentType::Json,

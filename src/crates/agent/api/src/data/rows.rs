@@ -8,6 +8,7 @@ use nd_text::json::escape_into;
 use nd_text::number::{print_f64, print_i64};
 
 use super::result::{AnswerOptions as _, Options, Table, ValueFlags};
+use crate::Watch;
 
 /// Which numbers of the cells go into the rows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,7 +72,7 @@ fn separated<T>(
 }
 
 /// `{"labels":["time","a"],"data":[[t,1]]}`, or rows as objects with `objectrows`.
-pub(super) fn json(table: &Table, what: What) -> Vec<u8> {
+pub(super) fn json(table: &Table, what: What, watch: &Watch<'_>) -> Vec<u8> {
     let options = table.options;
     let columns: Vec<usize> = table.exposed().collect();
     let objects = options.contains(Options::OBJECT_ROWS);
@@ -92,6 +93,9 @@ pub(super) fn json(table: &Table, what: What) -> Vec<u8> {
     }
     out.extend_from_slice(b"],\"data\":[\n");
     separated(&mut out, row_order(table), ",\n", |out, row| {
+        if !watch.more(out.len()) {
+            return;
+        }
         let time = table.time(row);
         out.extend_from_slice(if objects { b"{\"time\":" } else { b"[" });
         if options.contains(Options::GOOGLE_JSON) {
@@ -137,7 +141,7 @@ fn single_quoted(out: &mut Vec<u8>, text: &str) {
 }
 
 /// The `DataTable` of the Google charts. With `google_json`, keys have no quotes and strings have single ones.
-pub(super) fn datatable(table: &Table) -> Vec<u8> {
+pub(super) fn datatable(table: &Table, watch: &Watch<'_>) -> Vec<u8> {
     let google = table.options.contains(Options::GOOGLE_JSON);
     let key = |name: &str| {
         if google {
@@ -194,6 +198,9 @@ pub(super) fn datatable(table: &Table) -> Vec<u8> {
     if !columns.is_empty() {
         let cell = format!("{{{}:", key("v"));
         separated(&mut out, row_order(table), ",\n", |out, row| {
+            if !watch.more(out.len()) {
+                return;
+            }
             out.extend_from_slice(format!("{{{}:[{cell}", key("c")).as_bytes());
             string(out, &js_date(table.time(row)));
             // one annotation per row is all that Google supports

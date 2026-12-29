@@ -7,6 +7,7 @@ use std::sync::Weak;
 use uuid::Uuid;
 
 use crate::acl::{Acl, Auth, AuthMethod, Role, access};
+use crate::memory::Room;
 use crate::protocol::{ContentType, url_decode, uuid_parse_flexi};
 
 /// The request, headers and body together, may not exceed this.
@@ -130,22 +131,35 @@ pub struct Request {
     /// The path is `/mcp` or `/sse`, or below them.
     pub path_is_mcp: bool,
     pub upgrade: Upgrade,
-    pub(crate) cancel: Cancel,
+    pub(crate) link: Link,
 }
 
-/// Tells a running handler that nobody is waiting any more. The server owns the descriptor: a copy of the request that
-/// outlives the handler must not keep the connection open.
+/// What ties a request to the server that runs it. The server owns both: a copy of the request that outlives the
+/// handler must neither keep the connection open nor hold memory.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Cancel(pub Weak<OwnedFd>);
+pub(crate) struct Link {
+    pub socket: Weak<OwnedFd>,
+    pub room: Room,
+}
 
 impl Request {
     /// The client closed the connection while the request was being served. Meaningful only
     /// while the handler runs.
     pub fn cancelled(&self) -> bool {
-        self.cancel
-            .0
+        self.link
+            .socket
             .upgrade()
             .is_some_and(|fd| crate::sys::peer_closed(fd.as_fd()))
+    }
+
+    /// The memory for the answer. A handler that makes a large one asks for it while the answer grows.
+    pub fn room(&self) -> Room {
+        self.link.room.clone()
+    }
+
+    /// Whether the server takes a [`Later`](crate::Later). Cloud and tests do not.
+    pub fn can_wait(&self) -> bool {
+        self.link.socket.strong_count() > 0
     }
 
     /// `X-Forwarded-For` when present, else the address of the connection.

@@ -13,7 +13,7 @@ use nd_text::pattern::{PatternMatch, PrefixMode, SimplePattern};
 use super::describe::{AgentView, DaemonFacts};
 use super::pretty;
 use crate::names::{ContextOptions as O, context_options};
-use crate::{ApiError, Call, Caller, Operation, Reply};
+use crate::{ApiError, Call, Caller, Operation, Reply, Watch};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContextRequest {
@@ -95,13 +95,14 @@ impl Combined {
     }
 }
 
-struct Writing {
+struct Writing<'a> {
+    watch: Watch<'a>,
     options: O,
     filters: Filters,
     now: i64,
 }
 
-impl Writing {
+impl Writing<'_> {
     fn times(&self, json: &mut JsonWriter, of: Combined) {
         let rfc3339 = self.options.contains(O::RFC3339);
         let last = if of.collected { self.now } else { of.last };
@@ -261,6 +262,9 @@ impl Writing {
         if let Some(open) = open {
             combined = Combined::default();
             for instance in open.instances(context) {
+                if !self.watch.more(json.as_bytes().len()) {
+                    break;
+                }
                 if let Some((labels, own)) = self.instance(&instance) {
                     combined.add(own);
                     instances.push((instance, labels, own));
@@ -284,6 +288,9 @@ impl Writing {
         if open.is_some() {
             json.member_add_object("charts");
             for (instance, labels, own) in &instances {
+                if !self.watch.more(json.as_bytes().len()) {
+                    break;
+                }
                 self.write_instance(json, context, instance, labels.as_deref(), *own);
             }
             json.object_close();
@@ -339,6 +346,7 @@ impl Operation for ContextV1 {
             (after, before) = (frame.after, frame.before);
         }
         let writing = Writing {
+            watch: Watch::new(caller),
             options: request.options,
             filters: Filters {
                 after,
@@ -364,7 +372,9 @@ impl Operation for ContextV1 {
             // a context that the request leaves out is an empty object
             let shown = writing.context(&mut json, None, open.as_ref(), &context);
             let code = if shown { 200 } else { 404 };
-            return Ok(Reply::json(json.finalize()).code(code));
+            return writing
+                .watch
+                .finish(Reply::json(json.finalize()).code(code));
         }
 
         json.member_add_string("hostname", &*host.info().hostname);
@@ -380,11 +390,13 @@ impl Operation for ContextV1 {
         json.member_add_object("contexts");
         if let Some(of) = &of {
             for context in of.contexts() {
-                caller.control.check()?;
+                if !writing.watch.more(json.as_bytes().len()) {
+                    break;
+                }
                 writing.context(&mut json, Some(&context.id), open.as_ref(), &context);
             }
         }
         json.object_close();
-        Ok(Reply::json(json.finalize()))
+        writing.watch.finish(Reply::json(json.finalize()))
     }
 }

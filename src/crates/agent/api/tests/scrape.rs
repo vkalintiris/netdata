@@ -89,19 +89,28 @@ fn text(resp: &Response) -> &str {
     std::str::from_utf8(&resp.body).unwrap()
 }
 
-/// One chart with one dimension, as the chart of the comparison with C.
+/// Charts with one dimension, as the chart of the comparison with C.
 #[derive(Clone, Copy)]
-struct OneChart;
+struct Charts {
+    count: usize,
+    /// How long it takes to read one.
+    pause: Duration,
+}
 
-impl Source for OneChart {
-    type Host = OneChart;
-    fn hosts(&self) -> Vec<OneChart> {
-        vec![OneChart]
+const ONE: Charts = Charts {
+    count: 1,
+    pause: Duration::ZERO,
+};
+
+impl Source for Charts {
+    type Host = Charts;
+    fn hosts(&self) -> Vec<Charts> {
+        vec![*self]
     }
 }
 
-impl nd_exporting::Host for OneChart {
-    type Chart = OneChart;
+impl nd_exporting::Host for Charts {
+    type Chart = Charts;
     fn info(&self) -> nd_exporting::HostInfo<'_> {
         nd_exporting::HostInfo {
             hostname: "fxhost",
@@ -115,13 +124,13 @@ impl nd_exporting::Host for OneChart {
     fn variables(&self) -> Vec<(String, f64)> {
         Vec::new()
     }
-    fn charts(&self) -> Vec<OneChart> {
-        vec![OneChart]
+    fn charts(&self) -> Vec<Charts> {
+        vec![*self; self.count]
     }
 }
 
-impl Chart for OneChart {
-    type Dimension = OneChart;
+impl Chart for Charts {
+    type Dimension = Charts;
     fn info(&self) -> ChartInfo<'_> {
         ChartInfo {
             id: "fx.c",
@@ -139,12 +148,13 @@ impl Chart for OneChart {
         }
     }
     fn labels(&self, _: &mut dyn FnMut(Label<'_>)) {}
-    fn dimensions(&self) -> Vec<OneChart> {
-        vec![OneChart]
+    fn dimensions(&self) -> Vec<Charts> {
+        std::thread::sleep(self.pause);
+        vec![*self]
     }
 }
 
-impl Dimension for OneChart {
+impl Dimension for Charts {
     fn info(&self) -> DimensionInfo<'_> {
         DimensionInfo {
             id: "d",
@@ -173,17 +183,62 @@ impl Dimension for OneChart {
     }
 }
 
-#[test]
-fn allmetrics_in_every_format_with_the_types_of_c() {
+fn all_metrics(source: Charts) -> Site {
     let metrics = AllMetrics::new(
         Config::from_sections(&[], "fxhost").prometheus,
         "/nonexistent",
     );
     let endpoint = AllMetricsEndpoint {
         metrics,
-        source: Arc::new(OneChart),
+        source: Arc::new(source),
     };
-    let site = site(Router::new().on(Endpoint::AllMetrics, endpoint));
+    site(Router::new().on(Endpoint::AllMetrics, endpoint))
+}
+
+#[test]
+fn all_metrics_end_when_the_client_leaves() {
+    // reading them all takes minutes
+    let site = all_metrics(Charts {
+        count: 100_000,
+        pause: Duration::from_millis(1),
+    });
+    for format in ["shell", "json", "prometheus", "prometheus_all_hosts"] {
+        let started = Instant::now();
+        let gone = || started.elapsed() > Duration::from_millis(100);
+        let control = Control {
+            deadline: None,
+            gone: Some(&gone),
+        };
+        let mut resp = Response::default();
+        let req = request(&format!("/api/v1/allmetrics?format={format}"));
+        site.serve_cloud(&req, control, &mut resp);
+        assert_eq!(resp.code, 499);
+        assert!(started.elapsed() < Duration::from_secs(5), "{format}");
+    }
+}
+
+fn resident_bytes() -> usize {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: usize = statm.split(' ').nth(1).unwrap().parse().unwrap();
+    pages * 4096
+}
+
+#[test]
+fn the_names_of_servers_are_not_kept() {
+    let site = all_metrics(ONE);
+    let before = resident_bytes();
+    for n in 0..200 {
+        let name = format!("{n}{}", "s".repeat(900_000));
+        let url = format!("/api/v1/allmetrics?format=prometheus&server={name}");
+        assert_eq!(send(&site, &request(&url)).code, 200);
+    }
+    let grown = resident_bytes().saturating_sub(before);
+    assert!(grown < 60_000_000, "{grown} bytes");
+}
+
+#[test]
+fn allmetrics_in_every_format_with_the_types_of_c() {
+    let site = all_metrics(ONE);
     let ask = |query: &str| send(&site, &request(&format!("/api/v1/allmetrics{query}")));
 
     for query in ["", "?format=shell"] {

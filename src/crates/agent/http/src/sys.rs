@@ -37,6 +37,12 @@ pub(crate) fn open_files_limit() -> usize {
         })
 }
 
+/// Bytes of memory that the machine has.
+pub(crate) fn total_memory() -> u64 {
+    let info = rustix::system::sysinfo();
+    (info.totalram as u64).saturating_mul(info.mem_unit.into())
+}
+
 /// The index of a network interface, 0 when there is none of that name.
 pub(crate) fn interface_index(name: &str) -> u32 {
     // the question is asked through any socket

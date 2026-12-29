@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use nd_api::endpoints::*;
 use nd_api::*;
 use nd_http::route::ApiVersion;
-use nd_http::{Acl, Auth, AuthMethod, Method, Request, Response, Role, StaticFiles, Transport};
+use nd_http::{
+    Acl, Auth, AuthMethod, Lane, Method, Request, Response, Role, StaticFiles, Transport,
+};
 use nd_text::JsonWriter;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -346,6 +348,48 @@ fn a_typed_request_needs_no_http() {
     let reply = endpoint.run(&caller, &Some(CHILD.to_string())).unwrap();
     let json: Value = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(json["ingest_status"], "archived");
+}
+
+#[test]
+fn a_parameter_has_a_limited_number_of_words() {
+    let site = Fixture::new();
+    let words = |n: usize, separator: &str| {
+        let list = vec!["a"; n].join(separator);
+        site.get(&format!("/api/v3/settings?file=default&x={list}"))
+            .0
+    };
+    for separator in ["|", ",", " "] {
+        assert_eq!(words(10_000, separator), 200);
+        assert_eq!(words(10_001, separator), 400);
+    }
+}
+
+#[test]
+fn requests_that_wait_or_grow_are_heavy() {
+    let site = Fixture::new();
+    let lane = |path: &str| site.site.lane(&request(path));
+    for light in [
+        "/api/v3/me",
+        "/api/v1/info",
+        "/host/child/api/v3/info",
+        "/v3/api/v1/function",
+        "/api/v3/nonexistent",
+        "/index.html",
+        "/netdata.conf",
+    ] {
+        assert_eq!(lane(light), Lane::Light, "{light}");
+    }
+    for heavy in [
+        "/api/v3/data",
+        "/api/v3/q",
+        "/node/x/api/v1/allmetrics",
+        "/api/v1/label/x/values",
+        "/api/v2/claim",
+        "/mcp",
+        "/host/child/sse",
+    ] {
+        assert_eq!(lane(heavy), Lane::Heavy, "{heavy}");
+    }
 }
 
 #[test]

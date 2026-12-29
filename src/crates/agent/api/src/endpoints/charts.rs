@@ -8,9 +8,9 @@ use nd_base::DbMode;
 use nd_model::{Chart, DimensionFlags, Host};
 use nd_text::JsonWriter;
 
-use super::describe::{AgentView, DaemonFacts, HealthState};
+use super::describe::{AgentView, DaemonFacts};
 use super::pretty;
-use crate::{ApiError, Call, Caller, Operation, Reply};
+use crate::{ApiError, Call, Caller, Operation, Reply, Watch};
 
 /// What `charts` adds up.
 #[derive(Default)]
@@ -121,13 +121,16 @@ impl Operation for ChartsV1 {
         json.member_add_string("memory_mode", host.mode.name());
         json.member_add_string("custom_info", self.daemon.custom_info());
 
+        let watch = Watch::new(caller);
         let mut totals = Totals::default();
         json.member_add_object("charts");
         for chart in host.charts() {
             if !chart.is_available_for_viewers() {
                 continue;
             }
-            caller.control.check()?;
+            if !watch.more(json.as_bytes().len()) {
+                break;
+            }
             json.member_add_object(&*chart.id);
             write_chart(&mut json, view, &host, &chart, caller.now, &mut totals);
             json.object_close();
@@ -136,12 +139,8 @@ impl Operation for ChartsV1 {
         }
         json.object_close();
 
-        let alarms = match view.alerts.health(&host) {
-            HealthState::Disabled => 0,
-            HealthState::Initializing(n) | HealthState::Online(n) => {
-                n.critical + n.warning + n.clear + n.undefined + n.uninitialized
-            }
-        };
+        let n = view.alerts.of_health_d(&host);
+        let alarms = n.critical + n.warning + n.clear + n.undefined + n.uninitialized;
         let hosts = view.hosts.all();
         json.member_add_int64("charts_count", totals.charts as i64);
         json.member_add_int64("dimensions_count", totals.dimensions as i64);
@@ -155,7 +154,7 @@ impl Operation for ChartsV1 {
             json.object_close();
         }
         json.array_close();
-        Ok(Reply::json(json.finalize()))
+        watch.finish(Reply::json(json.finalize()))
     }
 }
 

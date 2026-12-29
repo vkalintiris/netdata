@@ -21,7 +21,7 @@ use crate::names::{options, time_grouping};
 use crate::params::Params;
 use crate::selection::{QueryData, Selector};
 use crate::transactions::Transactions;
-use crate::{ApiError, Call, Caller, Operation, Reply};
+use crate::{ApiError, Call, Caller, Operation, QuerySource, Reply};
 
 /// Which of the endpoints: they differ in their defaults, parameters and answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +300,13 @@ impl Operation for MetricWeights {
             Ok(weights) => weights,
             Err(error) => return Ok(refused(error)),
         };
+        let cost = &weights.statistics;
+        caller.queried(
+            QuerySource::Weights,
+            cost.db_queries,
+            cost.db_points,
+            cost.result_points,
+        );
 
         let scored = Scored {
             request,

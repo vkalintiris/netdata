@@ -33,6 +33,13 @@ pub enum HealthState {
 
 pub trait AlertFacts: Send + Sync + 'static {
     fn health(&self, host: &Arc<Host>) -> HealthState;
+    /// Those of `health.d` alone, which `info` and `charts` count. [`health`](Self::health) has both kinds.
+    fn of_health_d(&self, host: &Arc<Host>) -> AlertCounts {
+        match self.health(host) {
+            HealthState::Disabled => AlertCounts::default(),
+            HealthState::Initializing(counts) | HealthState::Online(counts) => counts,
+        }
+    }
     /// The hard and the soft hash of the alerts of a node.
     fn versions(&self, host: &Arc<Host>) -> (u64, u64);
     /// Writes the member `alarms` of a chart, in the form of `/api/v1/charts`.

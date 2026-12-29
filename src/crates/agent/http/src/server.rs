@@ -2,8 +2,9 @@
 //! `static-threaded.c` and `web_client_process_request_from_web_server()`.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,17 +15,27 @@ use uuid::Uuid;
 
 use crate::acl::{AccessLists, Acl, Auth, AuthMethod, Role};
 use crate::conn::{Connection, Stream};
-use crate::handler::{Completed, Handler, StreamReply, ensure_authorization};
+use crate::handler::{Completed, Handler, Lane, StreamReply, ensure_authorization};
 use crate::listen::{DEFAULT_PORT, ListenSocket, Listener};
+use crate::memory::{Memory, Room, Share};
 use crate::request::{
-    Cancel, Client, MAX_REQUEST_SIZE, Method, ParseRules, Request, RequestReader, Transport,
+    Client, Link, MAX_REQUEST_SIZE, Method, ParseRules, Request, RequestReader, Transport,
     Validation,
 };
-use crate::response::{Encoded, Gzip, HTTPS_UPGRADE, HeaderSettings, Response, encode};
+use crate::response::{Encoded, Gzip, HTTPS_UPGRADE, HeaderSettings, Later, Response, encode};
+use crate::sys::peer_closed;
 use crate::tls::TlsConfig;
-use crate::websocket::{self, Clients};
+use crate::websocket::{self, Callbacks, Clients};
+use crate::workers::{Key, NotRun, Workers};
 
 const READ_SIZE: usize = 16 * 1024;
+/// Threads for light requests, and for looking up the names of clients.
+const LIGHT_THREADS: usize = 4;
+const NAME_THREADS: usize = 4;
+/// A body up to this size is compressed on an async thread, when no other is at hand.
+const SMALL_BODY: usize = 64 * 1024;
+/// How often a client that waits for a [`Later`] is looked at.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// The `[web]` section.
 #[derive(Debug, Clone)]
@@ -61,6 +72,40 @@ impl Default for Config {
     }
 }
 
+/// What requests may use of the machine. None of it is an option of netdata.conf, except where noted.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Threads of heavy requests: `[web] web server threads`. A quarter more run only for a client when others have
+    /// that many.
+    pub threads: usize,
+    /// Of each of the threads.
+    pub stack_size: usize,
+    /// How long a request waits for a thread before it is refused with 503.
+    pub queue_wait: Duration,
+    /// Bytes of all the answers that are made or sent. One answer at a time may go beyond.
+    pub answer_memory: usize,
+    /// A client has this long for its answer, and a second more for every `send_pace` bytes.
+    pub send_grace: Duration,
+    pub send_pace: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        const MIB: u64 = 1024 * 1024;
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let memory = (crate::sys::total_memory() / 16).clamp(64 * MIB, 512 * MIB);
+        Self {
+            // as C, for an agent that is no parent
+            threads: cpus.clamp(6, 256),
+            stack_size: 2 * 1024 * 1024,
+            queue_wait: Duration::from_secs(30),
+            answer_memory: memory as usize,
+            send_grace: Duration::from_secs(60),
+            send_pace: 64 * 1024,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     #[error("cannot setup listen port(s) from '{0}'. Is Netdata already running?")]
@@ -73,11 +118,75 @@ struct Shared {
     tls: Option<tokio_rustls::TlsAcceptor>,
     clients: Clients,
     connections: AtomicU64,
+    limits: Limits,
+    load: Load,
+    light: Workers,
+    names: Workers,
+}
+
+impl Shared {
+    fn workers(&self, lane: Lane) -> &Workers {
+        match lane {
+            Lane::Light => &self.light,
+            Lane::Heavy => &self.load.heavy,
+        }
+    }
+}
+
+/// How busy a server is, to be asked at any time.
+#[derive(Clone)]
+pub struct Load {
+    memory: Arc<Memory>,
+    heavy: Arc<Workers>,
+    refused: Arc<AtomicU64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoadFigures {
+    /// Heavy requests that wait for a thread, and that run.
+    pub waiting: usize,
+    pub running: usize,
+    /// Bytes of the answers that are made or sent.
+    pub answer_bytes: usize,
+    /// Requests refused since the start because the server was busy.
+    pub refused: u64,
+}
+
+impl Load {
+    fn new(limits: &Limits) -> Self {
+        let of_one = limits.threads.max(1);
+        let all = of_one + of_one.div_ceil(4);
+        Self {
+            memory: Memory::new(limits.answer_memory),
+            heavy: Arc::new(Workers::new("WEB", all, of_one, limits.stack_size)),
+            refused: Arc::default(),
+        }
+    }
+
+    pub fn figures(&self) -> LoadFigures {
+        let (waiting, running) = self.heavy.load();
+        LoadFigures {
+            waiting,
+            running,
+            answer_bytes: self.memory.used(),
+            refused: self.refused.load(Ordering::Relaxed),
+        }
+    }
+
+    fn refuse(&self) -> Response {
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        Response::busy()
+    }
 }
 
 /// The web server: open sockets and what serves them.
 pub struct Server {
-    shared: Arc<Shared>,
+    config: Config,
+    handler: Arc<dyn Handler>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    clients: Clients,
+    limits: Limits,
+    load: Load,
     listeners: Vec<Listener>,
 }
 
@@ -93,14 +202,30 @@ impl Server {
         if listeners.is_empty() {
             return Err(ServerError::NoListener(config.bind_to));
         }
-        let shared = Arc::new(Shared {
+        let limits = Limits::default();
+        Ok(Self {
             config,
             handler,
             tls,
             clients: Clients::default(),
-            connections: AtomicU64::new(0),
-        });
-        Ok(Self { shared, listeners })
+            limits,
+            load: Load::new(&limits),
+            listeners,
+        })
+    }
+
+    /// Replaces the default limits.
+    pub fn with_limits(self, limits: Limits) -> Self {
+        Self {
+            limits,
+            load: Load::new(&limits),
+            ..self
+        }
+    }
+
+    /// For charts. To be taken after [`Server::with_limits`].
+    pub fn load(&self) -> Load {
+        self.load.clone()
     }
 
     pub fn listeners(&self) -> &[Listener] {
@@ -109,12 +234,25 @@ impl Server {
 
     /// The connected WebSocket clients, for broadcasts.
     pub fn websocket_clients(&self) -> Clients {
-        self.shared.clients.clone()
+        self.clients.clone()
     }
 
     /// Serves until `stop` completes, then closes the WebSockets and every connection.
     pub async fn run(self, stop: impl Future<Output = ()> + Send) {
-        let max = match self.shared.config.max_sockets {
+        let limits = self.limits;
+        let light = |name, threads| Workers::new(name, threads, threads - 1, limits.stack_size);
+        let shared = Arc::new(Shared {
+            config: self.config,
+            handler: self.handler,
+            tls: self.tls,
+            clients: self.clients,
+            connections: AtomicU64::new(0),
+            limits,
+            load: self.load,
+            light: light("WEBLIGHT", LIGHT_THREADS),
+            names: light("WEBNAMES", NAME_THREADS),
+        });
+        let max = match shared.config.max_sockets {
             0 => crate::sys::open_files_limit() / 4,
             n => n,
         };
@@ -123,13 +261,13 @@ impl Server {
             .clamp(1, Semaphore::MAX_PERMITS);
         let permits = Arc::new(Semaphore::new(permits));
         let (stopping, stopped) = watch::channel(false);
-        let connections = Arc::new(std::sync::Mutex::new(JoinSet::new()));
+        let connections = Arc::new(Mutex::new(JoinSet::new()));
 
         let mut accepting = JoinSet::new();
         let mut udp = Vec::new();
         for listener in self.listeners {
             let acceptor = Acceptor {
-                shared: self.shared.clone(),
+                shared: shared.clone(),
                 port_acl: listener.acl,
                 permits: permits.clone(),
                 stopped: stopped.clone(),
@@ -172,7 +310,7 @@ struct Acceptor {
     port_acl: Acl,
     permits: Arc<Semaphore>,
     stopped: watch::Receiver<bool>,
-    connections: Arc<std::sync::Mutex<JoinSet<()>>>,
+    connections: Arc<Mutex<JoinSet<()>>>,
 }
 
 impl Acceptor {
@@ -341,6 +479,36 @@ fn process(req: &mut Request, resp: &mut Response, handler: &dyn Handler) -> Act
     Action::Respond
 }
 
+/// Makes the bytes of an answer that has its place in the memory, or of a refusal.
+fn finish(req: &Request, resp: &mut Response, share: &Share, shared: &Shared) -> Encoded {
+    let config = &shared.config;
+    if share.refused() || !share.grow(resp.body.len()) {
+        *resp = shared.load.refuse();
+    }
+    let gzip = config.gzip.unwrap_or_default();
+    let encoded = encode(req, resp, &config.headers, gzip, &|| req.cancelled())
+        .or_else(|| encode(req, &mut left(), &config.headers, gzip, &|| false))
+        .unwrap_or_default();
+    share.send(encoded.header.len() + encoded.body.len());
+    encoded
+}
+
+/// The answer to a client that is not there any more, for the access log.
+fn left() -> Response {
+    let mut resp = new_response();
+    resp.text(499, "The client left.");
+    resp
+}
+
+/// What became of a request.
+struct Done {
+    req: Request,
+    resp: Response,
+    action: Action,
+    /// Made with the answer, on the same thread. Not there when the answer is not either.
+    encoded: Option<Encoded>,
+}
+
 fn new_response() -> Response {
     Response {
         code: 200,
@@ -403,12 +571,30 @@ async fn detect_tls(
     Ok(Stream::Tls(Box::new(stream)))
 }
 
+/// Tells the handler of a client, whatever ends the connection.
+struct Connected(Arc<dyn Handler>);
+
+impl Connected {
+    fn new(handler: Arc<dyn Handler>) -> Self {
+        handler.connected();
+        Self(handler)
+    }
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.disconnected();
+    }
+}
+
 impl Session {
-    /// Applies the access lists, which may look names up.
+    /// Applies the access lists. Names are looked up apart from everything else, as that may take long.
     async fn admit(&self, mut client: Client) -> Option<(Client, Acl)> {
         let shared = self.shared.clone();
         let port_acl = self.port_acl;
-        tokio::task::spawn_blocking(move || {
+        let slow = shared.config.access.need_name(&client.ip);
+        let key = Key::from(client.ip.as_str());
+        let judge = move || {
             let lists = &shared.config.access;
             if !lists
                 .connections
@@ -423,10 +609,13 @@ impl Session {
             }
             let acl = lists.connection_acl(port_acl, client.peer, &client.ip, &mut client.host);
             Some((client, acl))
-        })
-        .await
-        .ok()
-        .flatten()
+        };
+        if !slow {
+            return judge();
+        }
+        let wait = self.shared.limits.queue_wait;
+        let judged = self.shared.names.run(&key, Some(wait), || false, judge);
+        judged.await.ok().flatten()
     }
 
     async fn run(mut self, stream: Stream, client: Client, permit: OwnedSemaphorePermit) {
@@ -435,7 +624,11 @@ impl Session {
         let first = self.shared.config.first_request_timeout;
         let deadline = (!first.is_zero()).then(|| started + first);
 
-        let Some((mut client, acl)) = self.admit(client).await else {
+        let admitted = tokio::select! {
+            a = until(deadline, self.admit(client)) => a.flatten(),
+            () = websocket::stopped(&mut stopped) => return,
+        };
+        let Some((mut client, acl)) = admitted else {
             return;
         };
         let stream = match (stream, &self.shared.tls) {
@@ -456,8 +649,118 @@ impl Session {
 
         tracing::debug!("connected: {} [{}]:{}", client.id, client.ip, client.port);
         let id = client.id;
+        let _here = Connected::new(self.shared.handler.clone());
         self.serve(stream, client, acl, deadline, permit).await;
         tracing::debug!("disconnected: {id}");
+    }
+
+    /// Runs the handler. `None` when it failed.
+    async fn handle(&self, req: Request, key: &Key, share: &Arc<Share>) -> Option<Done> {
+        let lane = match req.method {
+            Method::Get | Method::Post | Method::Put | Method::Delete
+                if !(req.upgrade.connection_upgrade && req.upgrade.websocket) =>
+            {
+                self.shared.handler.lane(&req)
+            }
+            _ => Lane::Light,
+        };
+        let link = req.link.clone();
+        let gone = || {
+            link.socket
+                .upgrade()
+                .is_some_and(|fd| peer_closed(fd.as_fd()))
+        };
+        // the request comes back when it has to be refused
+        let shelf = Arc::new(Mutex::new(Some(req)));
+        let take = |shelf: &Mutex<Option<Request>>| {
+            let mut shelf = shelf.lock().unwrap_or_else(|e| e.into_inner());
+            shelf.take()
+        };
+        let (shared, inside, share) = (self.shared.clone(), shelf.clone(), share.clone());
+        let work = move || {
+            let mut req = take(&inside)?;
+            let mut resp = new_response();
+            let action = process(&mut req, &mut resp, shared.handler.as_ref());
+            // the server has more to say to a handshake that failed
+            let complete = matches!(action, Action::Respond)
+                && resp.later.is_none()
+                && req.method != Method::WebSocket;
+            let encoded = complete.then(|| finish(&req, &mut resp, &share, &shared));
+            Some(Done {
+                req,
+                resp,
+                action,
+                encoded,
+            })
+        };
+        let wait = Some(self.shared.limits.queue_wait);
+        let workers = self.shared.workers(lane);
+        let resp = match workers.run(key, wait, gone, work).await {
+            Ok(done) => return done,
+            Err(NotRun::Failed) => return None,
+            Err(NotRun::Busy) => self.shared.load.refuse(),
+            Err(NotRun::Gone) => left(),
+        };
+        Some(Done {
+            req: take(&shelf)?,
+            resp,
+            action: Action::Respond,
+            encoded: None,
+        })
+    }
+
+    /// Waits for an answer without a thread, as long as the client does.
+    async fn wait(&self, later: Later, req: &Request) -> Response {
+        let mut later = later;
+        let mut look = tokio::time::interval(LOOK);
+        let mut stopped = self.stopped.clone();
+        loop {
+            tokio::select! {
+                biased;
+                resp = &mut later => return resp,
+                _ = look.tick() => if req.cancelled() {
+                    return left();
+                },
+                () = websocket::stopped(&mut stopped) => return self.shared.load.refuse(),
+            }
+        }
+    }
+
+    /// Encodes an answer that the thread of the handler did not. Never refused: the work is done.
+    async fn encode(
+        &self,
+        req: Request,
+        mut resp: Response,
+        key: &Key,
+        share: &Arc<Share>,
+    ) -> Option<(Request, Encoded)> {
+        let (shared, share) = (self.shared.clone(), share.clone());
+        let size = resp.body.len();
+        let work = move || {
+            let encoded = finish(&req, &mut resp, &share, &shared);
+            (req, encoded)
+        };
+        if size <= SMALL_BODY {
+            return Some(work());
+        }
+        let heavy = &self.shared.load.heavy;
+        heavy.run(key, None, || false, work).await.ok()
+    }
+
+    /// Sends an answer, and gives up when the client reads too slowly or others need the memory.
+    async fn send(&self, stream: &mut Stream, encoded: &Encoded, share: &Share) -> bool {
+        let limits = &self.shared.limits;
+        let idle = self.shared.config.idle_timeout;
+        let total = encoded.header.len() + encoded.body.len();
+        let pace = (total / limits.send_pace.max(1)) as u64;
+        let whole = async {
+            send(stream, &encoded.header, idle).await?;
+            send(stream, &encoded.body, idle).await
+        };
+        tokio::select! {
+            sent = within(limits.send_grace + Duration::from_secs(pace), whole) => sent.is_ok(),
+            () = share.evicted() => false,
+        }
     }
 
     fn request(&self, client: &Client, acl: Acl) -> Request {
@@ -484,6 +787,7 @@ impl Session {
         let mut req = self.request(&client, acl);
         let mut buf = vec![0u8; READ_SIZE];
         let mut served = false;
+        let key = Key::from(client.ip.as_str());
 
         loop {
             // As in C, the idle timeout counts as soon as anything has arrived, and the first
@@ -519,24 +823,26 @@ impl Session {
             }
             served = true;
 
+            let share = shared.load.memory.share();
             let mut resp = new_response();
             let mut action = Action::Respond;
+            let mut encoded = None;
+            // a descriptor of its own, so that a handler never polls a reused one
+            let mut socket = None;
             if verdict == Validation::Ok {
-                // a descriptor of its own, so that a handler never polls a reused one
-                let socket = stream.fd().try_clone_to_owned().ok().map(Arc::new);
-                req.cancel = Cancel(socket.as_ref().map(Arc::downgrade).unwrap_or_default());
-                let handler = shared.handler.clone();
-                let mut owned = std::mem::take(&mut req);
-                let work = tokio::task::spawn_blocking(move || {
-                    let action = process(&mut owned, &mut resp, handler.as_ref());
-                    (owned, resp, action)
-                });
-                let Ok(done) = work.await else {
+                socket = stream.fd().try_clone_to_owned().ok().map(Arc::new);
+                req.link = Link {
+                    socket: socket.as_ref().map(Arc::downgrade).unwrap_or_default(),
+                    room: Room(Arc::downgrade(&share)),
+                };
+                let Some(done) = self.handle(std::mem::take(&mut req), &key, &share).await else {
                     tracing::error!("the request handler failed");
                     return;
                 };
-                (req, resp, action) = done;
-                drop(socket);
+                (req, resp, action, encoded) = (done.req, done.resp, done.action, done.encoded);
+                if let Some(later) = resp.later.take() {
+                    resp = self.wait(later, &req).await;
+                }
             } else {
                 refusal(verdict, reader.len(), &mut req, &mut resp);
             }
@@ -548,12 +854,19 @@ impl Session {
                     let size = body.len();
                     let sent = send(&mut stream, &body, config.idle_timeout).await;
                     let sent = sent.map_or(0, |()| size);
-                    self.completed(&req, code, (size, sent, sent), started, Instant::now());
+                    self.completed(
+                        &req,
+                        code,
+                        reader.len(),
+                        (size, sent, sent),
+                        started,
+                        Instant::now(),
+                    );
                     let _ = stream.shutdown().await;
                     return;
                 }
                 Action::Takeover(owner) => {
-                    self.completed(&req, 200, (0, 0, 0), started, Instant::now());
+                    self.completed(&req, 200, reader.len(), (0, 0, 0), started, Instant::now());
                     drop(permit);
                     let client = req.client;
                     owner(Connection { stream, client });
@@ -568,11 +881,13 @@ impl Session {
                         return;
                     }
                     let bytes = (0, 0, header.len());
-                    self.completed(&req, 101, bytes, started, Instant::now());
+                    self.completed(&req, 101, reader.len(), bytes, started, Instant::now());
                     drop(permit);
                     let clients = shared.clients.clone();
                     let stopped = self.stopped.clone();
-                    websocket::serve(stream, *accepted, clients, stopped, Default::default()).await;
+                    let callbacks = Callbacks::Workers(shared.load.heavy.clone(), key);
+                    let timers = Default::default();
+                    websocket::serve(stream, *accepted, clients, stopped, timers, callbacks).await;
                     return;
                 }
             }
@@ -582,33 +897,27 @@ impl Session {
                 resp.body = reader.bytes().to_vec();
             }
 
-            let size = resp.body.len();
-            let gzip = config.gzip.unwrap_or_default();
-            let encoded: Encoded = {
-                let headers = config.headers.clone();
-                let owned = std::mem::take(&mut req);
-                // compression of a large body is not for the async workers
-                let work = tokio::task::spawn_blocking(move || {
-                    let encoded = encode(&owned, &mut resp, &headers, gzip);
-                    (owned, encoded)
-                });
-                let Ok(done) = work.await else { return };
-                req = done.0;
-                done.1
+            let encoded = match encoded {
+                Some(encoded) => encoded,
+                None => {
+                    let owned = std::mem::take(&mut req);
+                    let Some(done) = self.encode(owned, resp, &key, &share).await else {
+                        return;
+                    };
+                    req = done.0;
+                    done.1
+                }
             };
+            drop(socket);
             let ready = Instant::now();
-            let sent = async {
-                send(&mut stream, &encoded.header, config.idle_timeout).await?;
-                send(&mut stream, &encoded.body, config.idle_timeout).await
-            }
-            .await;
-            let total = encoded.header.len() + encoded.body.len();
-            let (content, wire) = match sent {
-                Ok(()) => (encoded.content, total),
-                Err(_) => (0, 0),
+            let sent = self.send(&mut stream, &encoded, &share).await;
+            let (content, wire) = if sent {
+                (encoded.content, encoded.header.len() + encoded.body.len())
+            } else {
+                (0, 0)
             };
-            let bytes = (size, content, wire);
-            self.completed(&req, encoded.code, bytes, started, ready);
+            let bytes = (encoded.plain, content, wire);
+            self.completed(&req, encoded.code, reader.len(), bytes, started, ready);
             if wire == 0 || !encoded.keep_alive {
                 let _ = within(Duration::from_secs(1), stream.shutdown()).await;
                 return;
@@ -624,6 +933,7 @@ impl Session {
         &self,
         req: &Request,
         code: u16,
+        received: usize,
         (size, sent, wire): (usize, usize, usize),
         started: Instant,
         ready: Instant,
@@ -632,6 +942,7 @@ impl Session {
             code,
             size,
             sent,
+            received,
             wire,
             prepare: ready - started,
             send: ready.elapsed(),
@@ -733,6 +1044,7 @@ pub fn execute_cloud(
             code,
             size: raw.len(),
             sent: raw.len(),
+            received: raw.len(),
             wire: 0,
             prepare: Duration::ZERO,
             send: Duration::ZERO,
@@ -745,14 +1057,15 @@ pub fn execute_cloud(
     }
     let mut resp = new_response();
     handler.handle_cloud(&req, &mut resp);
-    let size = resp.body.len();
-    let encoded = encode(&req, &mut resp, headers, gzip.unwrap_or_default());
+    let gzip = gzip.unwrap_or_default();
+    let encoded = encode(&req, &mut resp, headers, gzip, &|| false).unwrap_or_default();
     let mut data = encoded.header;
     data.extend_from_slice(&encoded.body);
     let done = Completed {
         code: encoded.code,
-        size,
+        size: encoded.plain,
         sent: encoded.content,
+        received: raw.len(),
         wire: data.len(),
         prepare: started.elapsed(),
         // the caller sends it

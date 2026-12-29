@@ -41,9 +41,15 @@
 //!
 //! - Handlers run on threads that may block. Work that takes long calls [`Control::check`] now and then: it fails when
 //!   the deadline passed or the client is gone. [`Control::with_timeout_ms`] adds the `timeout` of a request.
+//! - A loop that writes an answer whose size depends on how much the agent stores asks a [`Watch`] at each step. It
+//!   stops the loop when the client is gone, and when all answers together take too much memory.
+//! - Requests are heavy: a few run at a time, and clients take turns. Only an endpoint that answers from a few facts
+//!   and waits for nobody is light ([`Endpoint::lane`]).
+//! - Do not hold a thread to wait for a plugin, a child or a server: return a [`Reply::later`] if the
+//!   [`Caller::can_wait`], as `endpoints/function.rs` does.
 //! - Report the progress of long work to [`Transactions`], under [`Caller::transaction`].
-//! - The parameters are decoded: do not decode again. All of them come from anybody, so bound what they can allocate,
-//!   and never make a path of one. Names (`options`, `format`, ...) are in [`names`], the time window is [`TimeWindow`].
+//! - The parameters are decoded: do not decode again. All of them come from anybody, so bound what they can allocate
+//!   (no parameter has more than 10,000 words), and never make a path of one. Names (`options`, `format`, ...) are in [`names`], the time window is [`TimeWindow`].
 //! - A [`Reply`] is not cacheable unless you say so. Use [`Reply::untrusted`] for a body that others made.
 //! - Text answers are for errors ([`ApiError::bad_request`]); keep the words of C, scripts look for them.
 //! - The rows and wrappers of data queries are in [`data`]: make a [`data::Answer`] and call [`data::write`].
@@ -69,6 +75,7 @@ mod limits;
 mod metric_tests;
 pub mod names;
 mod params;
+mod queries;
 mod reply;
 mod router;
 pub mod selection;
@@ -76,6 +83,7 @@ mod table;
 #[cfg(test)]
 mod testing;
 mod transactions;
+mod watch;
 
 pub use bearer::{BearerTokens, Issued};
 pub use call::{Call, Caller, Control, Handler, Operation};
@@ -83,7 +91,9 @@ pub use cloud::Cloud;
 pub use error::ApiError;
 pub use host::{Host, Hosts};
 pub use params::{Params, TimeWindow};
+pub use queries::{QueryCounter, QuerySource};
 pub use reply::Reply;
 pub use router::{Mcp, Router, Site, authorize};
 pub use table::{Endpoint, ROUTES, Route, Rule, find, of};
 pub use transactions::{Finished, Transaction, Transactions};
+pub use watch::Watch;

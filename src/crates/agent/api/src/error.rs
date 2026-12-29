@@ -48,6 +48,11 @@ impl ApiError {
         Self::new(503, "This service is currently unavailable.")
     }
 
+    /// There is no memory for the answer now.
+    pub(crate) fn busy() -> Self {
+        Self::new(503, "The server is busy. Please try again later.")
+    }
+
     pub fn json(code: u16, message: impl Into<String>) -> Self {
         Self::Json {
             code,

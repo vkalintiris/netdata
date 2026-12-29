@@ -4,6 +4,7 @@
 
 mod aclk;
 mod allmetrics;
+mod allmetrics_source;
 mod api_calls;
 mod badge;
 mod badge_source;

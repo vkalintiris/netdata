@@ -53,11 +53,13 @@ impl NodeFunctions for Registered {
 #[derive(Default)]
 struct Silent {
     cancelled: OnceLock<Uuid>,
+    timeout_s: OnceLock<i32>,
     pending: std::sync::Mutex<Vec<Responder>>,
 }
 
 impl Provider for Silent {
-    fn start(&self, _: Invocation, responder: Responder) {
+    fn start(&self, call: Invocation, responder: Responder) {
+        let _ = self.timeout_s.set(call.timeout_s);
         responder.progress(3, 4);
         self.pending.lock().unwrap().push(responder);
     }
@@ -595,4 +597,96 @@ fn cloud_with_a_license_manager_gets_nodes_and_nothing_else() {
     for path in ["/api/v3/nodes", "/api/v3/node_instances", "/api/v3/me"] {
         assert_eq!(code(path, CloudScope::LicenseManager), 200, "{path}");
     }
+}
+
+struct Web(Arc<Site>);
+
+impl nd_http::Handler for Web {
+    fn lane(&self, req: &Request) -> nd_http::Lane {
+        self.0.lane(req)
+    }
+
+    fn handle(&self, req: &Request, resp: &mut Response) {
+        self.0.serve(&StaticFiles::new("/nonexistent"), req, resp);
+    }
+}
+
+/// Behind the web server a function that hangs takes neither a thread nor, once the client leaves, anything else.
+#[test]
+fn functions_that_hang_hold_no_thread() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let site = Fixture::new();
+    let config = nd_http::Config {
+        bind_to: "127.0.0.1:0=dashboard".into(),
+        ..nd_http::Config::default()
+    };
+    let guard = site._runtime.enter();
+    let server = nd_http::Server::bind(config, Arc::new(Web(site.site.clone()))).unwrap();
+    let address = server.listeners()[0].address.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = site._runtime.spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+    drop(guard);
+
+    let ask = |function: &str| {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let limit = Some(Duration::from_secs(10));
+        stream.set_read_timeout(limit).unwrap();
+        // the plugin would have a lifetime
+        let query = format!("function={function}&timeout=4000000000");
+        write!(stream, "GET /api/v3/function?{query} HTTP/1.1\r\n\r\n").unwrap();
+        stream
+    };
+    let running = |n: usize| {
+        let started = Instant::now();
+        while site.functions.running() != n {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let hanging: Vec<_> = (0..50).map(|_| ask("fx-slow")).collect();
+    running(50);
+    let mut reply = String::new();
+    ask("fx-table").read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    assert!(reply.contains("fx-table"));
+
+    let slow = |t: &Transaction| t.query.contains("fx-slow");
+    assert!(
+        site.transactions
+            .list()
+            .iter()
+            .filter(|t| slow(t))
+            .all(|t| t.finished.is_none())
+    );
+    drop(hanging);
+    running(0);
+    let ended = site.transactions.list();
+    let codes = ended
+        .iter()
+        .filter(|t| slow(t))
+        .map(|t| t.finished.unwrap().code);
+    assert!(codes.eq([499; 50]));
+    stop.send(()).unwrap();
+    site._runtime.block_on(served).unwrap();
+}
+
+/// Who runs a function asks for more time than any plugin may have.
+#[test]
+fn a_timeout_has_an_upper_limit() {
+    let site = Fixture::new();
+    let seen = site.silent.clone();
+    let req = anonymous("/api/v3/function?function=fx-slow&timeout=4000000000");
+    let started = Instant::now();
+    let gone = || started.elapsed() > Duration::from_millis(50);
+    let control = Control {
+        deadline: None,
+        gone: Some(&gone),
+    };
+    site.site
+        .serve_cloud(&req, control, &mut Response::default());
+    assert_eq!(seen.timeout_s.get(), Some(&3600));
 }

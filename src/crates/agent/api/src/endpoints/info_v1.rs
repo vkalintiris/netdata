@@ -8,7 +8,7 @@ use std::sync::Arc;
 use nd_model::{Host, HostFlags};
 use nd_text::JsonWriter;
 
-use super::describe::{AgentView, DaemonFacts, HealthState};
+use super::describe::{AgentView, DaemonFacts};
 use super::pretty;
 use crate::{ApiError, Call, Caller, Operation, Reply};
 
@@ -118,14 +118,9 @@ impl Operation for InfoV1 {
         json.member_add_string("uid", &*host.machine_guid_text);
         self.write_mirrored(&mut json, &view.hosts.all());
 
-        let (normal, warning, critical) = match view.alerts.health(&host) {
-            HealthState::Disabled => (0, 0, 0),
-            HealthState::Initializing(n) | HealthState::Online(n) => (
-                n.clear + n.undefined + n.uninitialized,
-                n.warning,
-                n.critical,
-            ),
-        };
+        let counts = view.alerts.of_health_d(&host);
+        let normal = counts.clear + counts.undefined + counts.uninitialized;
+        let (warning, critical) = (counts.warning, counts.critical);
         json.member_add_object("alarms");
         json.member_add_uint64("normal", normal);
         json.member_add_uint64("warning", warning);

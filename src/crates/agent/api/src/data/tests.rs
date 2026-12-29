@@ -62,6 +62,71 @@ fn ask(world: &World, url: &str) -> Reply {
     data.run(&caller, &request).unwrap()
 }
 
+#[test]
+fn the_writing_of_an_answer_ends_with_the_client() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let world = world();
+    let auth = Default::default();
+    let data = Data(world.data.clone());
+    // the client leaves when it is looked at for the `last` time
+    let run = |url: &str, last: usize| {
+        let looks = AtomicUsize::new(0);
+        let gone = || looks.fetch_add(1, Relaxed) + 1 >= last;
+        let (mut caller, url) = world.caller(url, DB_LAST, &auth);
+        caller.control.gone = Some(&gone);
+        let (_, query) = url.split_once('?').unwrap();
+        let request = DataRequest::parse(caller.version, &Params::new(query), 1).unwrap();
+        let answer = data.run(&caller, &request);
+        (answer.map(|_| ()), looks.load(Relaxed))
+    };
+    for format in [
+        "json",
+        "json2",
+        "datatable",
+        "csv",
+        "html",
+        "ssv",
+        "array",
+        "csvjsonarray",
+    ] {
+        let url =
+            |rows| format!("/api/v1/data?chart=test.a&after=-240&points={rows}&format={format}");
+        let (few, many) = (run(&url(2), usize::MAX).1, run(&url(240), usize::MAX).1);
+        assert!(many >= few + 2, "{format}: {few} looks, then {many}");
+        let left = run(&url(240), few + 2).0;
+        assert_eq!(left, Err(crate::ApiError::Cancelled), "{format}");
+    }
+}
+
+#[test]
+fn queries_are_counted() {
+    use crate::{QueryCounter, QuerySource};
+
+    #[derive(Default)]
+    struct Seen(std::sync::Mutex<Vec<(QuerySource, u64, u64, u64)>>);
+    impl QueryCounter for Seen {
+        fn queried(&self, source: QuerySource, metrics: u64, read: u64, made: u64) {
+            self.0.lock().unwrap().push((source, metrics, read, made));
+        }
+    }
+
+    let world = world();
+    let (auth, seen) = (Default::default(), Seen::default());
+    let url = "/api/v1/data?chart=test.a&after=-240&points=240";
+    let (mut caller, url) = world.caller(url, DB_LAST, &auth);
+    caller.counter = Some(&seen);
+    let (_, query) = url.split_once('?').unwrap();
+    let request = DataRequest::parse(caller.version, &Params::new(query), 1).unwrap();
+    Data(world.data.clone()).run(&caller, &request).unwrap();
+    let seen = seen.0.into_inner().unwrap();
+    let [(QuerySource::Data, 2, read, made)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    // two dimensions, of which one has a gap
+    assert!(read >= 479 && made >= 480, "{read} read, {made} made");
+}
+
 /// Without layout and timings.
 fn squeezed(text: &str) -> String {
     text.lines()

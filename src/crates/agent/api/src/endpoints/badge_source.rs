@@ -6,11 +6,11 @@ use nd_base::{Algorithm, Seconds};
 use nd_query::Timeframe;
 
 use super::badge::{BadgeRequest, BadgeSource, BadgeValue};
-use crate::Caller;
 use crate::data::{AnswerOptions as _, Options, Scope};
 use crate::error::ApiError;
 use crate::limits::watched;
 use crate::selection::{QueryData, Selector};
+use crate::{Caller, QuerySource};
 
 /// The data of a chart is too old for a badge when it has missed more than one collection.
 const MISSED: Seconds = 1;
@@ -114,6 +114,12 @@ impl QueryData {
             Err(nd_query::QueryError::Cancelled) => return Err(ApiError::Cancelled),
             Err(_) => return Ok(None),
         };
+        caller.queried(
+            QuerySource::Badge,
+            picked.queried(),
+            table.points_read,
+            table.points_generated,
+        );
         // rows are oldest first, unless reversed
         let row = if table.options.contains(Options::REVERSED) {
             Some(0)

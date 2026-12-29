@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use nd_base::Seconds;
 use nd_http::route::ApiVersion;
-use nd_http::{Acl, Auth, Request, Transport};
+use nd_http::{Acl, Auth, Request, Room, Transport};
 use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::host::Host;
 use crate::params::Params;
+use crate::queries::{QueryCounter, QuerySource};
 use crate::reply::Reply;
 
 /// Until when a request may run, and whether somebody still waits for it.
@@ -65,6 +66,11 @@ pub struct Caller<'a> {
     /// The wall clock when the request came.
     pub now: Seconds,
     pub control: Control<'a>,
+    /// The memory for the answer, which [`Watch`](crate::Watch) asks for.
+    pub room: Room,
+    /// Whoever called takes a [`Reply::later`].
+    pub can_wait: bool,
+    pub counter: Option<&'a dyn QueryCounter>,
 }
 
 impl<'a> Caller<'a> {
@@ -86,6 +92,16 @@ impl<'a> Caller<'a> {
             transaction: req.transaction,
             now,
             control,
+            room: req.room(),
+            can_wait: false,
+            counter: None,
+        }
+    }
+
+    /// Counts what a query cost.
+    pub fn queried(&self, source: QuerySource, metrics: u64, points_read: u64, points_made: u64) {
+        if let Some(counter) = self.counter {
+            counter.queried(source, metrics, points_read, points_made);
         }
     }
 }
