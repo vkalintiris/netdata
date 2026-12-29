@@ -1,0 +1,20 @@
+[package]
+name = "nd-streaming"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Streaming of metrics between children and parents, with replication"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-model = { workspace = true }
+nd-plugin-proto = { workspace = true }
+nd-storage = { workspace = true }
+nd-stream-proto = { workspace = true }
+nd-text = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

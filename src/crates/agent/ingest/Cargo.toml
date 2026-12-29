@@ -1,0 +1,20 @@
+[package]
+name = "nd-ingest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Applies what plugins and children send to the data model"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-functions = { workspace = true }
+nd-model = { workspace = true }
+nd-plugin-proto = { workspace = true }
+nd-process = { workspace = true }
+nd-storage = { workspace = true }
+nd-text = { workspace = true }
+tracing = { workspace = true }

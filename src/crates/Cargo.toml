@@ -66,6 +66,7 @@ members = [
     "agent/exporting",
     "agent/functions",
     "agent/http",
+    "agent/ingest",
     "agent/log",
     "agent/memdb",
     "agent/metadata",
@@ -84,6 +85,7 @@ members = [
     "agent/status-file",
     "agent/storage",
     "agent/stream-proto",
+    "agent/streaming",
     "agent/system-info",
     "agent/text",
     "agent/timegroup",
@@ -156,6 +158,7 @@ nd-dyncfg = { path = "agent/dyncfg" }
 nd-exporting = { path = "agent/exporting" }
 nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
+nd-ingest = { path = "agent/ingest" }
 nd-log = { path = "agent/log" }
 nd-memdb = { path = "agent/memdb" }
 nd-metadata = { path = "agent/metadata" }
@@ -174,6 +177,7 @@ nd-statsd = { path = "agent/statsd" }
 nd-status-file = { path = "agent/status-file" }
 nd-storage = { path = "agent/storage" }
 nd-stream-proto = { path = "agent/stream-proto" }
+nd-streaming = { path = "agent/streaming" }
 nd-system-info = { path = "agent/system-info" }
 nd-text = { path = "agent/text" }
 nd-timegroup = { path = "agent/timegroup" }

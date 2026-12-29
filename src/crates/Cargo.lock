@@ -2928,6 +2928,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-ingest"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-functions",
+ "nd-model",
+ "nd-plugin-proto",
+ "nd-process",
+ "nd-storage",
+ "nd-text",
+ "tracing",
+]
+
+[[package]]
 name = "nd-log"
 version = "0.1.3"
 dependencies = [
@@ -3152,6 +3166,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-streaming"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-model",
+ "nd-plugin-proto",
+ "nd-storage",
+ "nd-stream-proto",
+ "nd-text",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nd-system-info"
 version = "0.1.3"
 dependencies = [
@@ -3189,6 +3217,7 @@ dependencies = [
  "nd-base",
  "nd-query",
  "nd-storage",
+ "serde_json",
 ]
 
 [[package]]
