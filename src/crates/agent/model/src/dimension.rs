@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, Guard};
 use nd_base::{Algorithm, Microseconds, STORAGE_TIERS, Seconds, StoragePoint};
 use nd_storage::{Collector, Metric};
 use uuid::Uuid;
 
-use crate::{Chart, Slots, Text};
+use crate::{Chart, DIMENSION_SLOTS, Slots, Text, flags::atomic_flags};
 
 bitflags::bitflags! {
     /// The numbers are those of the C daemon, for logs and support tools.
@@ -19,6 +19,8 @@ bitflags::bitflags! {
         const METADATA_UPDATE = 1 << 1;
         const META_HIDDEN = 1 << 2;
         const ML_MODEL_LOAD = 1 << 3;
+        /// As [`crate::ChartFlags::REMOVED`]. C has no number for it.
+        const REMOVED = 1 << 31;
     }
 }
 
@@ -39,24 +41,70 @@ pub struct Dimension {
     pub uuid: Uuid,
     pub id: Text,
     pub chart: Weak<Chart>,
-    pub info: ArcSwap<DimensionInfo>,
     /// One for each tier in use, shared with readers.
-    pub metrics: Vec<Arc<dyn Metric>>,
-    pub slots: Slots,
+    pub metrics: Box<[Arc<dyn Metric>]>,
+    pub latest: Latest,
+    pub slots: Slots<DIMENSION_SLOTS>,
+    /// The version of the chart that the parent knows for this dimension; zero when it knows none.
+    pub sent_version: AtomicU32,
+    pub(crate) info: ArcSwap<DimensionInfo>,
     pub(crate) flags: AtomicU32,
+    /// Its place in [`crate::ChartCollection`], changed only under that lock.
+    pub(crate) position: AtomicU32,
 }
 
+atomic_flags!(Dimension, DimensionFlags);
+
 impl Dimension {
-    pub fn flags(&self) -> DimensionFlags {
-        DimensionFlags::from_bits_retain(self.flags.load(Ordering::Acquire))
+    pub fn info(&self) -> Guard<Arc<DimensionInfo>> {
+        self.info.load()
     }
-    /// Returns the flags before the change.
-    pub fn set_flags(&self, flags: DimensionFlags) -> DimensionFlags {
-        DimensionFlags::from_bits_retain(self.flags.fetch_or(flags.bits(), Ordering::AcqRel))
+}
+
+/// A value as the collector gave it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Collected {
+    Integer(i64),
+    Float(f64),
+}
+
+/// The latest values of a dimension, for alerts, exporters and queries. The fields are written one after the other, so a
+/// reader may see a value and the time of the update before.
+#[derive(Debug)]
+pub struct Latest {
+    stored: AtomicU64,
+    collected: AtomicU64,
+    is_float: AtomicBool,
+    collected_time: AtomicU64,
+}
+
+impl Default for Latest {
+    fn default() -> Self {
+        Self {
+            stored: AtomicU64::new(f64::NAN.to_bits()),
+            collected: AtomicU64::new(0),
+            is_float: AtomicBool::new(false),
+            collected_time: AtomicU64::new(0),
+        }
     }
-    /// Returns the flags before the change.
-    pub fn clear_flags(&self, flags: DimensionFlags) -> DimensionFlags {
-        DimensionFlags::from_bits_retain(self.flags.fetch_and(!flags.bits(), Ordering::AcqRel))
+}
+
+impl Latest {
+    /// NaN after a gap.
+    pub fn stored(&self) -> f64 {
+        f64::from_bits(self.stored.load(Relaxed))
+    }
+    pub fn collected(&self) -> Collected {
+        let bits = self.collected.load(Relaxed);
+        if self.is_float.load(Relaxed) {
+            Collected::Float(f64::from_bits(bits))
+        } else {
+            Collected::Integer(bits.cast_signed())
+        }
+    }
+    /// Zero when nothing was collected.
+    pub fn collected_time(&self) -> Microseconds {
+        self.collected_time.load(Relaxed)
     }
 }
 
@@ -88,9 +136,26 @@ pub struct DimensionCollection {
     pub calculated: f64,
     pub last_calculated: f64,
     pub last_stored: f64,
-    pub tiers: Vec<TierCollection>,
-    /// The version of the chart that the parent knows for this dimension; zero when it knows none.
-    pub sent_version: u32,
+    pub tiers: Box<[TierCollection]>,
+    /// The higher tiers got what the lower ones had when collection started.
+    pub backfilled: bool,
+}
+
+impl DimensionCollection {
+    /// Shows the values of this update to those who do not collect. Call it at the end of each update.
+    pub fn publish(&self) {
+        let latest = &self.dimension.latest;
+        let (bits, is_float) = match self.lane {
+            Lane::Integer { last, .. } => (last.cast_unsigned(), false),
+            Lane::Float { last, .. } => (last.to_bits(), true),
+        };
+        latest.stored.store(self.last_stored.to_bits(), Relaxed);
+        latest.collected.store(bits, Relaxed);
+        latest.is_float.store(is_float, Relaxed);
+        latest
+            .collected_time
+            .store(self.last_collected_time, Relaxed);
+    }
 }
 
 /// How samples reach one tier.

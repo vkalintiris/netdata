@@ -2453,6 +2453,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-functions"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-text",
+]
+
+[[package]]
 name = "nd-http"
 version = "0.1.3"
 dependencies = [
@@ -2474,6 +2482,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-log"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-text",
+]
+
+[[package]]
+name = "nd-memdb"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-storage",
+ "uuid",
+]
+
+[[package]]
 name = "nd-ml-core"
 version = "0.1.3"
 dependencies = [
@@ -2491,6 +2516,8 @@ dependencies = [
  "indexmap",
  "nd-base",
  "nd-storage",
+ "nd-system-info",
+ "nd-text",
  "parking_lot",
  "rustc-hash",
  "uuid",
@@ -2522,6 +2549,14 @@ version = "0.1.3"
 dependencies = [
  "memchr",
  "nd-base",
+]
+
+[[package]]
+name = "nd-registry"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+ "nd-text",
 ]
 
 [[package]]

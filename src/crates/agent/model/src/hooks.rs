@@ -4,13 +4,13 @@ use std::sync::Arc;
 use nd_base::{Microseconds, Seconds, SnFlags};
 use uuid::Uuid;
 
-use crate::{Chart, Dimension, Host};
+use crate::{Chart, ChartCollection, Dimension, DimensionCollection, Host};
 
 /// What the model tells and asks the subsystems above it. The daemon gives one implementation that calls contexts,
 /// machine learning, health, streaming and metadata in the order the C daemon does. The defaults do nothing, for tests.
 ///
-/// Hooks named `collect_*` run with the collection lock of the chart held: they must not wait, nor touch the
-/// collection of any chart.
+/// Hooks named `collect_*` run with the collection lock of the chart held: they must not wait, nor lock the collection of
+/// any chart. All others run without any lock of the model; collection calls them after it unlocked the chart.
 #[expect(unused_variables, reason = "the names document the arguments")]
 pub trait Hooks: Send + Sync {
     /// The identity a chart had before, so that its history goes on.
@@ -22,7 +22,14 @@ pub trait Hooks: Send + Sync {
         None
     }
 
+    /// Created or described differently.
     fn host_changed(&self, host: &Arc<Host>) {}
+    /// Its collection ended for good, and its charts are about to go. Subsystems finish their work on it, in the order that
+    /// the daemon decides; this may wait. The host stays known, without charts.
+    fn host_archiving(&self, host: &Arc<Host>) {}
+    /// An archived host is collected again.
+    fn host_revived(&self, host: &Arc<Host>) {}
+    fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {}
     fn host_removed(&self, host: &Arc<Host>) {}
     /// Created, revived, made obsolete, or described differently.
     fn chart_changed(&self, chart: &Arc<Chart>) {}
@@ -38,8 +45,17 @@ pub trait Hooks: Send + Sync {
     ) {
     }
 
-    /// Before the points of an update are stored.
-    fn collect_begin(&self, chart: &Chart, now: Microseconds) {}
+    /// Before the chart is locked for an update. The answer gets everything of the update that goes to a parent.
+    fn update_stream(
+        &self,
+        chart: &Arc<Chart>,
+        now: Microseconds,
+    ) -> Option<Box<dyn UpdateStream>> {
+        None
+    }
+
+    /// Before the values of one point in time are stored. An update after missed ones stores several points.
+    fn collect_point_begin(&self, chart: &Chart) {}
     /// For each value about to be stored in tier 0; the answer is its anomaly bit.
     fn collect_is_anomalous(
         &self,
@@ -50,11 +66,32 @@ pub trait Hooks: Send + Sync {
     ) -> bool {
         false
     }
-    /// For each point stored in tier 0, to stream it.
-    fn collect_stored(&self, dimension: &Dimension, end_time: Seconds, value: f64, flags: SnFlags) {
+    /// Instead of [`Self::collect_is_anomalous`], when the child already decided.
+    fn collect_received_anomaly(&self, dimension: &Dimension, anomalous: bool) {}
+    fn collect_point_end(&self, chart: &Chart) {}
+
+    /// After the update, with the chart unlocked.
+    fn chart_collected(&self, chart: &Arc<Chart>) {}
+}
+
+/// Sends one update of one chart to a parent. Samples that a child replicates do not come here.
+#[expect(unused_variables, reason = "the names document the arguments")]
+pub trait UpdateStream {
+    /// The values as collected, before interpolation, for parents that interpolate themselves. After a `reset` the time
+    /// since the last update means nothing.
+    fn collected(&mut self, chart: &Chart, state: &ChartCollection, reset: bool) {}
+    /// A value stored in tier 0. `state` still has the collected value of the update before as `last`.
+    fn stored(
+        &mut self,
+        chart: &Chart,
+        state: &DimensionCollection,
+        end_time: Microseconds,
+        value: f64,
+        flags: SnFlags,
+    ) {
     }
-    /// After all points of an update are stored.
-    fn collect_end(&self, chart: &Chart, now: Microseconds) {}
+    /// After the chart was unlocked, also when the update was refused.
+    fn finish(self: Box<Self>, chart: &Chart) {}
 }
 
 /// Hooks that do nothing.

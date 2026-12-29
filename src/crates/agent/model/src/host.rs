@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicI64, AtomicU32},
 };
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::{ArcSwap, ArcSwapOption, Guard};
 use indexmap::IndexMap;
 use nd_base::DbMode;
+use nd_storage::Tier;
+use nd_system_info::SystemInfo;
 use parking_lot::RwLock;
 use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
-use crate::{Chart, Hosts, Labels, Slots, Text};
+use crate::{
+    Chart, Connection, Hosts, Labels, Slots, Text, Variables, flags::atomic_flags, lifetime::Pins,
+};
 
 bitflags::bitflags! {
     /// The numbers are those of the C daemon, for logs and support tools. State of the stream sender, health and other
@@ -24,7 +28,6 @@ bitflags::bitflags! {
         const ARCHIVED = 1 << 9;
         const PENDING_OBSOLETE_CHARTS = 1 << 10;
         const PENDING_OBSOLETE_DIMENSIONS = 1 << 11;
-        const PENDING_HEALTH_INITIALIZATION = 1 << 17;
         const EXPORTING_SEND = 1 << 19;
         const EXPORTING_DONT_SEND = 1 << 20;
         const METADATA_UPDATE = 1 << 23;
@@ -33,7 +36,9 @@ bitflags::bitflags! {
         const PENDING_CONTEXT_LOAD = 1 << 26;
         const METADATA_CLAIM_ID = 1 << 27;
         const GLOBAL_FUNCTIONS_UPDATED = 1 << 28;
-        const PENDING_LABEL_RECHECK = 1 << 31;
+        const CONTEXTS_NEED_RETENTION = 1 << 29;
+        /// All its charts are being made obsolete: a child that connects must try again later.
+        const OBSOLETE_ALL_IN_PROGRESS = 1 << 30;
     }
 }
 
@@ -50,6 +55,7 @@ pub struct HostInfo {
     pub program_version: Text,
     pub update_every: u32,
     pub ephemeral: bool,
+    pub system: Arc<SystemInfo>,
 }
 
 type ChartIndex = IndexMap<Text, Arc<Chart>, FxBuildHasher>;
@@ -61,32 +67,54 @@ pub(crate) struct Charts {
     pub by_name: ChartIndex,
 }
 
+/// Where a host keeps its samples at one resolution.
+#[derive(Clone)]
+pub struct HostTier {
+    pub engine: Arc<dyn Tier>,
+    /// How many points of tier 0 make one of this tier.
+    pub grouping: u32,
+}
+
 pub struct Host {
     pub machine_guid: Uuid,
     /// The machine GUID as the host wrote it: it is an identity in protocols and databases.
     pub machine_guid_text: Text,
     pub hosts: Weak<Hosts>,
     pub mode: DbMode,
+    /// How many samples a memory engine keeps for each dimension.
     pub history: u32,
-    pub info: ArcSwap<HostInfo>,
-    pub labels: ArcSwap<Labels>,
+    /// Highest resolution first. Tier 0 follows [`mode`](Self::mode); the others are always on disk.
+    pub tiers: Box<[HostTier]>,
+    pub variables: Variables,
+    pub connection: Connection,
+    /// Seconds of the wall clock, also for archived hosts; zero when unknown.
+    pub last_connected: AtomicI64,
+    pub last_disconnected: AtomicI64,
     pub node_id: ArcSwapOption<Uuid>,
     pub slots: Slots,
+    pub(crate) info: ArcSwap<HostInfo>,
+    pub(crate) labels: ArcSwap<Labels>,
+    pub(crate) pins: Pins,
     pub(crate) charts: RwLock<Charts>,
     pub(crate) flags: AtomicU32,
 }
 
+atomic_flags!(Host, HostFlags);
+
 impl Host {
-    pub fn flags(&self) -> HostFlags {
-        HostFlags::from_bits_retain(self.flags.load(Ordering::Acquire))
+    pub fn info(&self) -> Guard<Arc<HostInfo>> {
+        self.info.load()
     }
-    /// Returns the flags before the change.
-    pub fn set_flags(&self, flags: HostFlags) -> HostFlags {
-        HostFlags::from_bits_retain(self.flags.fetch_or(flags.bits(), Ordering::AcqRel))
+    pub fn labels(&self) -> Guard<Arc<Labels>> {
+        self.labels.load()
     }
-    /// Returns the flags before the change.
-    pub fn clear_flags(&self, flags: HostFlags) -> HostFlags {
-        HostFlags::from_bits_retain(self.flags.fetch_and(!flags.bits(), Ordering::AcqRel))
+    /// Collectors publish a number for the whole host. Parents learn of it at once.
+    pub fn set_variable(&self, name: &str, value: f64) {
+        if self.variables.set(name, value)
+            && let Some(hosts) = self.hosts.upgrade()
+        {
+            hosts.hooks.host_variable_changed(self, name, value);
+        }
     }
 
     /// A copy of the list, so that callers hold no lock while they work.

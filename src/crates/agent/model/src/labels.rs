@@ -14,6 +14,13 @@ bitflags::bitflags! {
     }
 }
 
+impl LabelSource {
+    /// Marks of this daemon do not count: parents and the database never see them.
+    fn is_same_origin(self, other: Self) -> bool {
+        (self ^ other).difference(Self::DONT_DELETE).is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
     pub name: Text,
@@ -21,7 +28,10 @@ pub struct Label {
     pub source: LabelSource,
 }
 
-/// Labels with one value per name, sorted by name. The version changes only when the content does.
+/// Labels with one value per name, sorted by name.
+///
+/// The version grows when the content changes, and only then. Change a copy of the current labels, never start a new set
+/// for the same object: readers compare versions to see whether something changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Labels {
     pub(crate) entries: Vec<Label>,
@@ -56,10 +66,12 @@ impl Labels {
         {
             Ok(at) => {
                 let label = &mut self.entries[at];
-                if *label.value != *value || label.source != source {
+                if *label.value != *value || !label.source.is_same_origin(source) {
                     label.value = value.into();
                     label.source = source;
                     self.version += 1;
+                } else {
+                    label.source = source;
                 }
             }
             Err(at) => {

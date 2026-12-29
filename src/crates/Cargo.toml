@@ -57,11 +57,15 @@ members = [
     "agent/cloud-proto",
     "agent/config",
     "agent/dbengine",
+    "agent/functions",
     "agent/http",
+    "agent/log",
+    "agent/memdb",
     "agent/ml-core",
     "agent/model",
     "agent/mqtt",
     "agent/plugin-proto",
+    "agent/registry",
     "agent/sqlite",
     "agent/status-file",
     "agent/storage",
@@ -129,11 +133,15 @@ nd-base = { path = "agent/base" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
 nd-config = { path = "agent/config" }
 nd-dbengine = { path = "agent/dbengine" }
+nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
+nd-log = { path = "agent/log" }
+nd-memdb = { path = "agent/memdb" }
 nd-ml-core = { path = "agent/ml-core" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
+nd-registry = { path = "agent/registry" }
 nd-sqlite = { path = "agent/sqlite" }
 nd-status-file = { path = "agent/status-file" }
 nd-storage = { path = "agent/storage" }

@@ -1,0 +1,14 @@
+[package]
+name = "nd-functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Functions: their registry, permissions, and calls that can be cancelled and time out"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }

@@ -1,0 +1,14 @@
+[package]
+name = "nd-log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The logs of the daemon: sources, formats, outputs and flood protection"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }

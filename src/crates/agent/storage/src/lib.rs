@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What a storage engine offers. One [`Tier`] keeps the samples of all hosts at one resolution. The engines are
+//! What a storage engine offers. One [`Tier`] keeps samples at one resolution, for one host or many. The engines are
 //! `nd-dbengine` and the memory engine; collection, queries, contexts and retention use only these traits.
+//!
+//! Readers that need the pages of a metric over several tiers, as PromQL does, are methods of the engines themselves:
+//! one plan must cover all tiers under one lock. They reach the engine by casting [`Tier`] to [`Any`].
 //!
 //! Releasing is dropping: a metric stays registered while someone holds it, and dropping a [`Collector`] without
 //! [`Collector::finish`] stores what it has.
 
-use std::sync::Arc;
+use std::{any::Any, sync::Arc};
 
 use nd_base::{DbMode, Microseconds, Seconds, SnFlags, StoragePoint};
 use uuid::Uuid;
@@ -41,13 +44,19 @@ pub struct TierStatistics {
     pub disk_used: u64,
     /// Zero when the size is not limited.
     pub disk_max: u64,
+    /// What the file system of the tier can still take.
+    pub disk_free: u64,
+    /// The configured limit in time, if any.
+    pub max_retention: Option<Seconds>,
     pub first_time: Option<Seconds>,
 }
 
-pub trait Tier: Send + Sync {
+pub trait Tier: Any + Send + Sync {
     fn mode(&self) -> DbMode;
     fn metric(&self, id: &Uuid) -> Option<Arc<dyn Metric>>;
-    fn metric_or_create(&self, id: &Uuid, update_every: u32) -> Arc<dyn Metric>;
+    /// For a dimension that is being created. `entries` is how many samples a memory engine keeps; others ignore it. A
+    /// memory engine always starts empty, also when readers still hold an older metric with this id.
+    fn metric_or_create(&self, id: &Uuid, update_every: u32, entries: u32) -> Arc<dyn Metric>;
     /// Without registering the metric.
     fn retention(&self, id: &Uuid) -> Option<Retention>;
     /// Forgets the retention of a metric. Its samples on disk are dropped by rotation.
@@ -59,7 +68,7 @@ pub trait Tier: Send + Sync {
 }
 
 /// Opaque to callers: it is given back to the engine that made it.
-pub trait MetricGroup: Send + Sync + std::any::Any {}
+pub trait MetricGroup: Any + Send + Sync {}
 
 pub trait Metric: Send + Sync {
     fn id(&self) -> Uuid;
@@ -69,6 +78,8 @@ pub trait Metric: Send + Sync {
     fn collect(&self, update_every: u32, group: &Arc<dyn MetricGroup>) -> Box<dyn Collector>;
     /// Starts reading both ends included. It may load ahead, and does not wait.
     fn query(&self, after: Seconds, before: Seconds, priority: Priority) -> Box<dyn Cursor>;
+    /// Seconds until the page being collected is full, if the engine has pages. It does not wait for the collector.
+    fn page_time_to_close(&self) -> Option<Seconds>;
 }
 
 /// A value to store. Tier 0 uses only `sum`, with a count of 1.
@@ -80,22 +91,24 @@ pub struct Sample {
     pub max: f64,
     pub count: u32,
     pub anomaly_count: u32,
-    /// With [`SnFlags::COUNTER_SOURCE`] the sample is the rate of a counter, and the engine keeps the counter too.
+    /// When the only source in them is [`SnFlags::COUNTER_SOURCE`] the sample is the rate of a counter, and the engine
+    /// keeps the counter too.
     pub flags: SnFlags,
 }
 
+/// An engine without pages forgets all samples of the metric on [`flush`](Self::flush), on
+/// [`set_update_every`](Self::set_update_every), and when [`Metric::collect`] gets another interval than before.
 pub trait Collector: Send {
     fn store(&mut self, sample: Sample);
     /// Closes the page in memory; the next sample starts a new one.
     fn flush(&mut self);
     fn set_update_every(&mut self, update_every: u32);
-    /// Seconds until the page in memory is full, if the engine has pages.
-    fn page_time_to_close(&self) -> Option<Seconds>;
     /// Ends collection. True when the metric still has samples, so its identity must be kept.
     fn finish(self: Box<Self>) -> bool;
 }
 
-/// Points in time order. Gaps inside the retention come as points with a count of zero.
+/// Points in time order. A gap is [`StoragePoint::GAP`] with its times: no sum, but a count of 1. A count of zero means
+/// that there is no point at all, and a cursor never returns it.
 pub trait Cursor: Send {
     fn next(&mut self) -> Option<StoragePoint>;
     /// Writes points to the front of `out` and returns how many; zero means the end. Engines override it to avoid one
@@ -111,6 +124,6 @@ pub trait Cursor: Send {
         }
         count
     }
-    /// The end of the query, moved to where the engine can stop without reading another page.
-    fn optimal_before(&self) -> Seconds;
+    /// Moves the end of the query to where the engine can stop without reading another page, and returns it. May wait.
+    fn extend_to_optimal_before(&mut self) -> Seconds;
 }

@@ -1,0 +1,14 @@
+[package]
+name = "nd-registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The registry: which browsers know which agents, for the menu of the dashboard"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }
