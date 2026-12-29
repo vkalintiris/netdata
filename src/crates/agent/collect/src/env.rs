@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
+
+use crate::{
+    ChartDef, DynTable, Interfaces, ModuleDef, Options, Section, Stop, Table, Toggle, Worker,
+    charts::Origin, file, schedule::Threads,
+};
+
+/// What all modules share.
+pub struct Setup {
+    pub options: Arc<dyn Options>,
+    /// Where the `/` of the host is, when the daemon runs in a container; empty otherwise.
+    pub host_prefix: PathBuf,
+    /// Seconds between samples of the host.
+    pub update_every: u32,
+    /// The files of `/proc` come from lxcfs.
+    pub in_lxc: bool,
+    pub shared: Shared,
+    pub(crate) threads: Threads,
+}
+
+/// What one module offers to another.
+#[derive(Default)]
+pub struct Shared {
+    /// Network interfaces that belong to containers: written by cgroups, read by `/proc/net/dev`.
+    pub interfaces: Interfaces,
+    /// Bytes of the cache of ZFS that it gives back under pressure: written by its module, read by `/proc/meminfo`.
+    pub zfs_shrinkable: Number,
+}
+
+/// A number that one module writes and others read. Zero at the start.
+#[derive(Default)]
+pub struct Number(AtomicU64);
+
+impl Number {
+    pub fn set(&self, value: u64) {
+        self.0.store(value, Relaxed);
+    }
+    pub fn get(&self) -> u64 {
+        self.0.load(Relaxed)
+    }
+}
+
+impl Setup {
+    /// Of this host.
+    pub fn new(options: Arc<dyn Options>, host_prefix: PathBuf, update_every: u32) -> Arc<Self> {
+        let mounts = file::read_once(Path::new("/proc/self/mounts")).unwrap_or_default();
+        let is_lxcfs = |line| {
+            file::Separators::SPACE
+                .first::<2>(line)
+                .is_some_and(|[source, point]| source == "lxcfs" && point.starts_with("/proc"))
+        };
+        Self::with_lxc(
+            options,
+            host_prefix,
+            update_every,
+            mounts.lines().any(is_lxcfs),
+        )
+    }
+    /// Reads nothing from the host, for tests.
+    pub fn with_lxc(
+        options: Arc<dyn Options>,
+        host_prefix: PathBuf,
+        update_every: u32,
+        in_lxc: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            options,
+            host_prefix,
+            update_every: update_every.max(1),
+            in_lxc,
+            shared: Shared::default(),
+            threads: Threads::default(),
+        })
+    }
+    pub fn env(self: &Arc<Self>, module: &ModuleDef) -> Env {
+        Env {
+            setup: self.clone(),
+            module: *module,
+        }
+    }
+}
+
+/// What a module gets when it starts. It may keep a clone.
+#[derive(Clone)]
+pub struct Env {
+    pub setup: Arc<Setup>,
+    module: ModuleDef,
+}
+
+impl Env {
+    /// The section of the module, as `[plugin:proc:/proc/loadavg]`.
+    pub fn options(&self) -> Section {
+        self.section(&self.module.section())
+    }
+    pub fn section(&self, name: &str) -> Section {
+        Section::new(self.setup.options.clone(), name)
+    }
+
+    /// Where a file of the host is seen from here.
+    pub fn host_path(&self, path: &str) -> PathBuf {
+        let prefix = &self.setup.host_prefix;
+        if prefix.as_os_str().is_empty() {
+            path.into()
+        } else {
+            prefix.join(path.trim_start_matches('/'))
+        }
+    }
+    /// The same, unless the option says otherwise: `env.path("filename to monitor", "/proc/loadavg")`.
+    pub fn path(&self, option: &str, default: &str) -> PathBuf {
+        self.options().path(option, &self.host_path(default))
+    }
+
+    /// Reads the options of the table from the section of the module.
+    pub fn table<S>(&self, defs: &'static [ChartDef<S>]) -> Table<S> {
+        self.table_with(defs, |_, default| default)
+    }
+    /// For options whose default depends on the host: `default` gets the name of the option and the default of the table.
+    pub fn table_with<S>(
+        &self,
+        defs: &'static [ChartDef<S>],
+        default: impl Fn(&str, Toggle) -> Toggle,
+    ) -> Table<S> {
+        Table::new(defs, self.origin(), &self.options(), default)
+    }
+    pub fn dynamic(&self, def: &'static ChartDef<()>) -> DynTable {
+        DynTable::new(self.table(std::slice::from_ref(def)))
+    }
+    fn origin(&self) -> Origin {
+        Origin {
+            plugin: self.module.plugin,
+            module: self.module.module,
+        }
+    }
+
+    /// The modules must stop.
+    pub fn stop(&self) -> &Stop {
+        &self.setup.threads.stop
+    }
+    /// A thread beside the module, for what may wait: slow mounts, helpers, servers. It ends with the collectors, so it must
+    /// return when [`Worker::next`] says None or the [`Stop`] is set.
+    pub fn spawn(&self, name: &str, body: impl FnOnce(&Worker) + Send + 'static) {
+        self.setup.threads.spawn(name, &self.module, Box::new(body));
+    }
+}
