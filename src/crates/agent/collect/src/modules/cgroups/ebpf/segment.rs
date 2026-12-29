@@ -23,6 +23,8 @@ const SEGMENT: &str = "netdata_shm_integration_ebpfgo_v6";
 const SEMAPHORE: &str = "netdata_sem_integration_ebpfgo_v6";
 /// How long the writer may hold the semaphore before the last copy is used again.
 const PATIENCE: Duration = Duration::from_millis(200);
+/// After this many waits in vain it is taken only if it is free, so that a writer that died with it costs nothing.
+const FAILURES: u32 = 3;
 const ROWS_AT_ONCE: usize = 64;
 /// A writer that does not say its interval is gone after this.
 const STALE: u64 = 60_000_000;
@@ -43,20 +45,29 @@ impl Lock for Semaphore {
     }
 }
 
+/// Why something of the plugin is not used; None when it is not there.
+pub(super) type Refusal = Option<&'static str>;
+
 /// Opens the semaphore of a segment.
-pub(super) type OpenLock = Box<dyn Fn() -> Option<Box<dyn Lock>> + Send>;
+pub(super) type OpenLock = Box<dyn Fn() -> Result<Box<dyn Lock>, Refusal> + Send>;
 
 /// The semaphore as the plugin makes it. One that somebody else may write to could be cut under our feet.
-fn open_semaphore(dir: &Path) -> Option<Box<dyn Lock>> {
-    let file = fs::symlink_metadata(dir.join(format!("sem.{SEMAPHORE}"))).ok()?;
+fn open_semaphore(dir: &Path) -> Result<Box<dyn Lock>, Refusal> {
+    let file = fs::symlink_metadata(dir.join(format!("sem.{SEMAPHORE}"))).map_err(refusal)?;
     let owner = file.uid() == 0 || file.uid() == sys::user();
     let whole = file.len() >= std::mem::size_of::<libc::sem_t>() as u64;
     if !file.is_file() || !owner || !whole || file.mode() & 0o002 != 0 {
-        return None;
+        return Err(Some(
+            "its semaphore is not a file of this user or of root that only they write",
+        ));
     }
-    let name = CString::new(format!("/{SEMAPHORE}")).ok()?;
-    let semaphore = Semaphore::open(&name).ok()?;
-    Some(Box::new(semaphore))
+    let name = CString::new(format!("/{SEMAPHORE}")).map_err(|_| None)?;
+    let semaphore = Semaphore::open(&name).map_err(refusal)?;
+    Ok(Box::new(semaphore))
+}
+
+fn refusal(error: io::Error) -> Refusal {
+    (error.kind() != io::ErrorKind::NotFound).then_some("it cannot be opened")
 }
 
 /// The monotonic clock in microseconds, which the writer stamps with.
@@ -131,6 +142,10 @@ pub(super) struct Segment {
     open: Option<Open>,
     copy: Option<Copy>,
     buffer: Vec<u8>,
+    /// Waits for the semaphore that were in vain, since it was last taken.
+    failures: u32,
+    /// What was last said about why it is not used.
+    refused: Refusal,
 }
 
 impl Segment {
@@ -147,6 +162,8 @@ impl Segment {
             open: None,
             copy: None,
             buffer: Vec::new(),
+            failures: 0,
+            refused: None,
         }
     }
 
@@ -156,29 +173,51 @@ impl Segment {
     }
 
     /// Only a regular file of the user of the daemon, of a size that the plugin makes.
-    fn open(&self) -> Option<Open> {
+    fn open(&self) -> Result<Open, Refusal> {
         let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(flags)
             .open(&self.path)
-            .ok()?;
-        let meta = file.metadata().ok()?;
-        let entries = usize::try_from(meta.len()).ok()?.checked_sub(HEADER)?;
-        let rows = entries / ROW;
-        if !meta.is_file()
-            || meta.uid() != sys::user()
-            || entries % ROW != 0
-            || !(1..=ROWS_MAX).contains(&rows)
-        {
-            return None;
+            .map_err(refusal)?;
+        let meta = file.metadata().map_err(refusal)?;
+        if !meta.is_file() {
+            return Err(Some("it is not a regular file"));
         }
-        Some(Open {
+        if meta.uid() != sys::user() {
+            return Err(Some("it is of another user"));
+        }
+        // empty between its creation and its sizing
+        if meta.len() == 0 {
+            return Err(None);
+        }
+        let entries = usize::try_from(meta.len())
+            .ok()
+            .and_then(|length| length.checked_sub(HEADER))
+            .filter(|entries| entries % ROW == 0 && (1..=ROWS_MAX).contains(&(entries / ROW)))
+            .ok_or(Some("its size is not one that the plugin makes"))?;
+        Ok(Open {
             file,
             identity: (meta.dev(), meta.ino(), meta.len()),
-            rows,
+            rows: entries / ROW,
             lock: None,
         })
+    }
+
+    /// Says why it is not used, once for as long as the reason stays.
+    fn refuse(&mut self, why: Refusal) {
+        if let Some(why) = why.filter(|why| self.refused != Some(why)) {
+            tracing::warn!(
+                "the shared memory '{}' of the eBPF plugin is not used: {why}",
+                self.path.display()
+            );
+        }
+        self.refused = why;
+    }
+
+    #[cfg(test)]
+    pub fn refused(&self) -> Refusal {
+        self.refused
     }
 
     /// Takes what is there now, `now` being the monotonic clock. None when no writer lives.
@@ -190,18 +229,36 @@ impl Segment {
             }
         }
         if self.open.is_none() {
-            self.open = Some(self.open()?);
+            match self.open() {
+                Ok(open) => self.open = Some(open),
+                Err(why) => {
+                    self.refuse(why);
+                    return None;
+                }
+            }
         }
+        if self.open.as_ref()?.lock.is_none() {
+            match (self.open_lock)() {
+                Ok(lock) => self.open.as_mut()?.lock = Some(lock),
+                Err(why) => {
+                    self.refuse(why);
+                    return None;
+                }
+            }
+        }
+        self.refused = None;
         let open = self.open.as_mut()?;
-        if open.lock.is_none() {
-            open.lock = Some((self.open_lock)()?);
-        }
         let lock = open.lock.as_deref()?;
+        let patience = if self.failures < FAILURES {
+            PATIENCE
+        } else {
+            Duration::ZERO
+        };
         let start = Instant::now();
         let locked = loop {
             match lock.try_lock() {
                 Ok(true) => break true,
-                Ok(false) if start.elapsed() < PATIENCE => {
+                Ok(false) if start.elapsed() < patience => {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 _ => break false,
@@ -216,6 +273,20 @@ impl Segment {
         let now = now();
         if let Some(lock) = open.lock.as_deref().filter(|_| locked) {
             lock.unlock();
+        }
+        if locked {
+            self.failures = 0;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            if self.failures == FAILURES {
+                tracing::warn!(
+                    "the semaphore of the eBPF plugin stays taken; it is no longer waited for"
+                );
+            }
+            // a plugin that started again may have made a new one
+            if self.failures >= FAILURES {
+                open.lock = None;
+            }
         }
         if !whole {
             self.close();

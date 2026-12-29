@@ -236,8 +236,8 @@ pub(super) struct Collector {
     reader: Reader,
     monitored: HashMap<u64, Monitored>,
     sources: Vec<Box<dyn Source>>,
-    /// Of the snapshot whose cgroups are known.
-    generation: u64,
+    /// The snapshot whose cgroups are known.
+    known: Option<Arc<Snapshot>>,
 }
 
 /// The CPUs of the host, as the kernel counts them.
@@ -294,16 +294,20 @@ impl Collector {
             reader: Reader::default(),
             monitored: HashMap::new(),
             sources,
-            generation: 0,
+            known: None,
         }
     }
 
     /// Ends what is not in the snapshot any more, before what is new takes its chart ids.
-    fn forget_gone(&mut self, snapshot: &Snapshot) {
-        if snapshot.generation == self.generation {
+    fn forget_gone(&mut self, snapshot: &Arc<Snapshot>) {
+        if self
+            .known
+            .as_ref()
+            .is_some_and(|known| Arc::ptr_eq(known, snapshot))
+        {
             return;
         }
-        self.generation = snapshot.generation;
+        self.known = Some(snapshot.clone());
         let enabled = snapshot.cgroups.iter().filter(|c| c.is_enabled());
         let enabled: HashSet<u64> = enabled.map(|c| c.instance).collect();
         let rows = &self.env.setup.shared.cgroup_rows;

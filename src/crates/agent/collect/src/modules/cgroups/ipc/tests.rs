@@ -10,8 +10,8 @@ use std::{
 use netipc::{
     protocol::{
         CGROUP_LOOKUP_KNOWN as KNOWN, CGROUP_LOOKUP_UNKNOWN_PERMANENT as PERMANENT,
-        CGROUP_LOOKUP_UNKNOWN_RETRY_LATER as RETRY, PROFILE_BASELINE, PROFILE_SHM_FUTEX,
-        PROFILE_SHM_HYBRID,
+        CGROUP_LOOKUP_UNKNOWN_RETRY_LATER as RETRY, CgroupsResponseView, PROFILE_BASELINE,
+        PROFILE_SHM_FUTEX, PROFILE_SHM_HYBRID,
     },
     service::{cgroups_lookup, cgroups_snapshot},
 };
@@ -236,6 +236,10 @@ fn the_lookup() {
         [(KNOWN, 1, "b".to_owned())]
     );
     assert_eq!(served.setup.shared.cgroups.scans(), (1, 1));
+    let counts = served.setup.shared.cgroups.lookups.counts();
+    assert_eq!((counts.signalled, counts.failed), (1, 0));
+    assert!(counts.responded > 0);
+    assert_eq!(counts.durations.iter().sum::<u64>(), counts.responded);
 
     fs::remove_dir_all(
         served
@@ -252,7 +256,7 @@ fn the_lookup() {
 }
 
 #[test]
-fn answers_that_do_not_fit() {
+fn a_busy_host_fits() {
     let ids: Vec<String> = (0..600)
         .map(|at| format!("/system.slice/{}{at}.service", "x".repeat(100)))
         .collect();
@@ -264,7 +268,11 @@ fn answers_that_do_not_fit() {
         client.refresh();
         client.ready()
     });
-    assert!(client.call_snapshot_with_timeout(2000).is_err());
+    // far more than the 64 KiB of C hold
+    assert_eq!(
+        all(&mut client).len(),
+        served.setup.shared.cgroups.snapshot().cgroups.len()
+    );
 
     // the lookup pages: all paths are answered, in several requests of the client
     let config = cgroups_lookup::ClientConfig {
@@ -286,6 +294,29 @@ fn answers_that_do_not_fit() {
     });
     let answers = ask(&mut lookup, &ids);
     assert!(answers.iter().all(|answer| answer.0 == KNOWN));
+}
+
+#[test]
+fn a_response_that_is_too_small_takes_what_fits() {
+    let ids: Vec<String> = (0..20).map(|at| format!("/c{at}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let served = Served::new(host(&ids));
+    let handler = snapshot::handler(served.setup.clone(), Arc::new(Stores::default()));
+    let mut request = [0; 4];
+    request[..2].copy_from_slice(&1u16.to_ne_bytes());
+    let mut response = vec![0; 1024];
+    let length = handler(&request, &mut response).unwrap();
+    let view = CgroupsResponseView::decode(&response[..length]).unwrap();
+    assert!(
+        (1..20).contains(&view.item_count),
+        "{} items",
+        view.item_count
+    );
+    // whole ones, the first of the list
+    for at in 0..view.item_count {
+        let item = view.item(at).unwrap();
+        assert!(item.name.as_str().unwrap().starts_with("cgroup_"));
+    }
 }
 
 #[test]

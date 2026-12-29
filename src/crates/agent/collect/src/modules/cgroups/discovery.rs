@@ -31,6 +31,8 @@ const TOO_MANY_EVERY: Duration = Duration::from_secs(3600);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     New,
+    /// Nothing is left to ask about its name.
+    Settle,
     /// The helper of names is asked once a scan, this many times more.
     Naming(u8),
     Done,
@@ -163,24 +165,31 @@ impl Discovery {
         Duration::from_secs(self.config.scan_every.into())
     }
 
-    /// Looks at the tree, decides what it can about what it found, and publishes.
+    /// Looks at the tree, decides what it can about what it found, and publishes. A scan that asks helpers publishes on
+    /// the way too, so that what is ready does not wait for the names of the others. The last publication is returned.
     pub fn scan(&mut self) -> Arc<Snapshot> {
+        self.generation += 1;
         self.walk();
         self.process();
         self.remove_gone();
-        self.generation += 1;
-        let snapshot = Arc::new(Snapshot {
+        let snapshot = self.found();
+        self.env.setup.shared.cgroups.publish(snapshot.clone());
+        snapshot
+    }
+
+    /// What the last walk found.
+    fn found(&self) -> Arc<Snapshot> {
+        Arc::new(Snapshot {
             generation: self.generation,
             hierarchy: self.config.hierarchy.clone(),
             in_kubernetes: self.in_kubernetes,
             cgroups: self
                 .nodes
                 .values()
+                .filter(|node| node.seen)
                 .map(|node| node.cgroup.clone())
                 .collect(),
-        });
-        self.env.setup.shared.cgroups.publish(snapshot.clone());
-        snapshot
+        })
     }
 
     fn walk(&mut self) {
@@ -258,55 +267,93 @@ impl Discovery {
             .values()
             .filter(|n| n.seen && n.cgroup.is_enabled());
         let mut taken: Taken = enabled.map(|node| key(&node.cgroup)).collect();
+        let mut unpublished = self.nodes.values().any(|node| !node.seen);
+
+        // first what needs no helper
+        let mut waiting = Vec::new();
         for at in 0..self.nodes.len() {
+            let Some((mut cgroup, mut stage)) = self.unfinished(at) else {
+                continue;
+            };
+            if stage == Stage::New {
+                self.classify(&mut cgroup, &mut stage, proxmox);
+            }
+            // a container has a helper for its name, or for its interfaces
+            if stage == Stage::Done || (stage == Stage::Settle && cgroup.service) {
+                unpublished = true;
+                self.advance(&mut cgroup, &mut stage, &mut taken);
+            } else if stage != Stage::New {
+                waiting.push(at);
+            }
+            self.keep(at, cgroup, stage);
+        }
+        // then the others, as their helpers answer. What is ready is published before each of them: a helper can take
+        // minutes.
+        for at in waiting {
             if self.env.stop().is_set() {
                 return;
             }
-            let Some((_, node)) = self.nodes.get_index(at) else {
-                return;
-            };
-            if !node.seen || node.stage == Stage::Done {
+            if unpublished {
+                self.env.setup.shared.cgroups.publish_part(self.found());
+                unpublished = false;
+            }
+            let Some((mut cgroup, mut stage)) = self.unfinished(at) else {
                 continue;
-            }
-            let (mut cgroup, mut stage) = (node.cgroup.clone(), node.stage);
-            self.advance(&mut cgroup, &mut stage, proxmox, &mut taken);
-            if let Some((_, node)) = self.nodes.get_index_mut(at) {
-                node.cgroup = cgroup;
-                node.stage = stage;
-            }
+            };
+            self.advance(&mut cgroup, &mut stage, &mut taken);
+            unpublished |= stage == Stage::Done;
+            self.keep(at, cgroup, stage);
         }
     }
 
-    /// Takes a cgroup as far as it can go in this scan.
-    fn advance(&self, of: &mut Arc<Cgroup>, stage: &mut Stage, proxmox: bool, taken: &mut Taken) {
-        if *stage == Stage::New {
-            let cgroup = Arc::make_mut(of);
-            cgroup.orchestrator = match orchestrator::detect(&cgroup.id, proxmox) {
-                Orchestrator::Unknown if self.config.services.matches(&cgroup.id) => {
-                    Orchestrator::Systemd
-                }
-                found => found,
-            };
-            if self.in_kubernetes {
-                match first_process(&self.env, &self.config.hierarchy, &cgroup.id) {
-                    FirstProcess::Starting => return,
-                    FirstProcess::Pause => {
-                        *stage = Stage::Done;
-                        cgroup.state = State::Disabled(Disabled::Pause);
-                        return;
-                    }
-                    FirstProcess::Other => {}
-                }
+    fn unfinished(&self, at: usize) -> Option<(Arc<Cgroup>, Stage)> {
+        let (_, node) = self.nodes.get_index(at)?;
+        (node.seen && node.stage != Stage::Done).then(|| (node.cgroup.clone(), node.stage))
+    }
+
+    fn keep(&mut self, at: usize, cgroup: Arc<Cgroup>, stage: Stage) {
+        if let Some((_, node)) = self.nodes.get_index_mut(at) {
+            node.cgroup = cgroup;
+            node.stage = stage;
+        }
+    }
+
+    /// Tells what a new cgroup is, and whether a helper has to name it. It stays new while its runtime starts it.
+    fn classify(&self, of: &mut Arc<Cgroup>, stage: &mut Stage, proxmox: bool) {
+        let cgroup = Arc::make_mut(of);
+        cgroup.orchestrator = match orchestrator::detect(&cgroup.id, proxmox) {
+            Orchestrator::Unknown if self.config.services.matches(&cgroup.id) => {
+                Orchestrator::Systemd
             }
-            if self.config.services.matches(&cgroup.id) {
-                cgroup.service = true;
-                cgroup.name = service_name(&cgroup.id).to_owned();
-                cgroup.chart_id = chart_id(&cgroup.name);
-            } else if self.config.name_script.is_some() && self.config.rename.matches(&cgroup.id) {
-                // the API of Kubernetes may take a minute to know about a container
-                let slow = self.in_kubernetes && is_kubernetes_container(&cgroup.id);
-                *stage = Stage::Naming(if slow { 9 } else { 2 });
+            found => found,
+        };
+        if self.in_kubernetes {
+            match first_process(&self.env, &self.config.hierarchy, &cgroup.id) {
+                FirstProcess::Starting => return,
+                FirstProcess::Pause => {
+                    *stage = Stage::Done;
+                    cgroup.state = State::Disabled(Disabled::Pause);
+                    return;
+                }
+                FirstProcess::Other => {}
             }
+        }
+        *stage = Stage::Settle;
+        if self.config.services.matches(&cgroup.id) {
+            cgroup.service = true;
+            cgroup.name = service_name(&cgroup.id).to_owned();
+            cgroup.chart_id = chart_id(&cgroup.name);
+        } else if self.config.name_script.is_some() && self.config.rename.matches(&cgroup.id) {
+            // the API of Kubernetes may take a minute to know about a container
+            let slow = self.in_kubernetes && is_kubernetes_container(&cgroup.id);
+            *stage = Stage::Naming(if slow { 9 } else { 2 });
+        }
+    }
+
+    /// Takes a classified cgroup as far as it can go in this scan.
+    fn advance(&self, of: &mut Arc<Cgroup>, stage: &mut Stage, taken: &mut Taken) {
+        if *stage == Stage::Done {
+            return;
         }
         let mut ignored = false;
         if let Stage::Naming(left) = *stage {
@@ -472,6 +519,7 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{MemoryOptions, Setup, modules::cgroups::MODULE};
 
     #[test]
     fn names_from_paths() {
@@ -484,5 +532,66 @@ mod tests {
         assert!(is_kubernetes_container("/kubepods/pod1/abc"));
         assert!(!is_kubernetes_container("/kubepods/pod1"));
         assert!(!is_kubernetes_container("/pod1/abc"));
+    }
+
+    #[test]
+    fn what_is_ready_does_not_wait_for_the_names_of_others() {
+        let host = tempfile::tempdir().unwrap();
+        // a parent is found before its child, and so is named first
+        for id in ["system.slice/a.service", "quick.scope/slow.scope"] {
+            let dir = host.path().join("sys/fs/cgroup").join(id);
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let helper = host.path().join("helper");
+        std::fs::create_dir_all(&helper).unwrap();
+        // the helper of this one does not answer before it is killed
+        let names = "/quick.scope\t*\t0\tquick_name\n/quick.scope/slow.scope\t*\thang\t\n";
+        std::fs::write(helper.join("names"), names).unwrap();
+        let fixtures = format!("{}/tests/fixtures/cgroups", env!("CARGO_MANIFEST_DIR"));
+        let name = format!("{fixtures}/cgroup-name");
+        let network = format!("{fixtures}/cgroup-network");
+        let section = "plugin:cgroups";
+        let options = MemoryOptions::new([
+            (section, "use unified cgroups", "yes"),
+            (section, "cgroup-name timeout", "3"),
+            (section, "script to get cgroup names", name.as_str()),
+            (
+                section,
+                "script to get cgroup network interfaces",
+                network.as_str(),
+            ),
+        ]);
+        let setup = Setup::with_lxc(options, host.path().into(), 1, false);
+        let env = setup.env(&MODULE);
+        let mut discovery = Discovery::new(&env, false);
+        let registry = &setup.shared.cgroups;
+        let enabled = |snapshot: &Snapshot| {
+            let cgroups = snapshot.cgroups.iter().filter(|c| c.is_enabled());
+            let mut names: Vec<String> = cgroups.map(|c| c.name.clone()).collect();
+            names.sort();
+            names
+        };
+        std::thread::scope(|scope| {
+            let scanned = scope.spawn(move || discovery.scan());
+            // one that is named is published while the helper of the next still runs; none appears under the name of
+            // its path
+            let start = Instant::now();
+            loop {
+                let names = enabled(&registry.snapshot());
+                if names == ["a", "quick_name"] {
+                    break;
+                }
+                assert!(names.is_empty() || names == ["a"], "{names:?}");
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!scanned.is_finished());
+            assert!(!registry.wait_after(0, Duration::ZERO));
+            let last = scanned.join().unwrap();
+            assert_eq!(
+                enabled(&last),
+                ["/quick.scope/slow.scope", "a", "quick_name"]
+            );
+        });
     }
 }

@@ -183,7 +183,8 @@ impl Hierarchy {
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    /// The number of the scan; zero before the first one.
+    /// The number of the scan; zero before the first one. A scan that asks helpers publishes more than once, with the
+    /// same cgroups under this number: more of them are ready each time.
     pub generation: u64,
     pub hierarchy: Hierarchy,
     /// The daemon runs in Kubernetes: CPU shares are charted too.
@@ -223,6 +224,65 @@ struct Requests {
     read_error: AtomicBool,
 }
 
+/// The upper bounds in microseconds of the buckets of durations; a last one takes the rest.
+const DURATIONS: [u128; 7] = [1_000, 5_000, 10_000, 50_000, 100_000, 500_000, 1_000_000];
+
+/// What the server of lookups did, for the charts about it.
+#[derive(Debug, Default)]
+pub(super) struct Lookups {
+    responded: AtomicU64,
+    failed: AtomicU64,
+    /// Scans that a miss asked for, and those that one asked for already.
+    signalled: AtomicU64,
+    coalesced: AtomicU64,
+    durations: [AtomicU64; DURATIONS.len() + 1],
+}
+
+/// [`Lookups`] at one time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct LookupCounts {
+    pub responded: u64,
+    pub failed: u64,
+    pub signalled: u64,
+    pub coalesced: u64,
+    pub durations: [u64; DURATIONS.len() + 1],
+}
+
+impl Lookups {
+    pub fn answered(&self, success: bool, took: Duration) {
+        let of = if success {
+            &self.responded
+        } else {
+            &self.failed
+        };
+        of.fetch_add(1, Relaxed);
+        let micros = took.as_micros();
+        let at = DURATIONS.partition_point(|bound| micros > *bound);
+        if let Some(bucket) = self.durations.get(at) {
+            bucket.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn asked_for_scan(&self, sent: bool) {
+        let of = if sent {
+            &self.signalled
+        } else {
+            &self.coalesced
+        };
+        of.fetch_add(1, Relaxed);
+    }
+
+    pub fn counts(&self) -> LookupCounts {
+        LookupCounts {
+            responded: self.responded.load(Relaxed),
+            failed: self.failed.load(Relaxed),
+            signalled: self.signalled.load(Relaxed),
+            coalesced: self.coalesced.load(Relaxed),
+            durations: self.durations.each_ref().map(|bucket| bucket.load(Relaxed)),
+        }
+    }
+}
+
 /// What woke the thread of discovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Why {
@@ -240,6 +300,7 @@ pub struct Registry {
     reach: OnceLock<Reach>,
     timed_scans: AtomicU64,
     lookup_scans: AtomicU64,
+    pub(super) lookups: Lookups,
 }
 
 impl Default for Registry {
@@ -255,6 +316,7 @@ impl Default for Registry {
             reach: OnceLock::new(),
             timed_scans: AtomicU64::new(0),
             lookup_scans: AtomicU64::new(0),
+            lookups: Lookups::default(),
         }
     }
 }
@@ -268,17 +330,23 @@ impl Registry {
             .clone()
     }
 
+    /// What a whole scan found: those who wait for one are told.
     pub(super) fn publish(&self, snapshot: Arc<Snapshot>) {
         let generation = snapshot.generation;
+        self.publish_part(snapshot);
+        let (lock, changed) = &self.published;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = generation;
+        changed.notify_all();
+    }
+
+    /// What a scan has ready while it asks helpers about the rest.
+    pub(super) fn publish_part(&self, snapshot: Arc<Snapshot>) {
         let old = {
             let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
             std::mem::replace(&mut *current, snapshot)
         };
         // freed outside of the lock
         drop(old);
-        let (lock, changed) = &self.published;
-        *lock.lock().unwrap_or_else(PoisonError::into_inner) = generation;
-        changed.notify_all();
     }
 
     /// Waits until a scan after `generation` was published. False when none was in `patience`.

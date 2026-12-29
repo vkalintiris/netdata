@@ -3,7 +3,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 use netipc::{
@@ -17,27 +17,22 @@ use crate::Setup;
 /// systemd services have charts of their own, always.
 const SYSTEMD_ENABLED: u32 = 1;
 
-/// Which scan was last said something about, so that a client that asks each second does not fill the log.
-struct Once(AtomicU64);
-
-impl Once {
-    fn first(&self, generation: u64) -> bool {
-        self.0.swap(generation, Relaxed) != generation
-    }
-}
-
 pub(super) fn handler(setup: Arc<Setup>, stores: Arc<Stores>) -> DispatchHandler {
-    let too_large = Once(AtomicU64::new(u64::MAX));
+    // said once for as long as it lasts: a client asks every few seconds
+    let cut = AtomicBool::new(false);
     Arc::new(move |request, response| {
         CgroupsRequest::decode(request).map_err(|_| DispatchError::BadEnvelope)?;
-        let most = estimate_cgroups_max_items(response.len());
-        if most == 0 {
+        let fit = estimate_cgroups_max_items(response.len());
+        if fit == 0 {
             return Err(DispatchError::Overflow);
         }
         let store = stores.last(&setup.shared.cgroups);
+        let entries = store.entries();
+        // room in the directory only for those there are
+        let most = fit.min(u32::try_from(entries.len()).unwrap_or(u32::MAX).max(1));
         let generation = store.snapshot.generation;
         let mut builder = CgroupsBuilder::new(response, most, SYSTEMD_ENABLED, generation);
-        for (count, entry) in store.entries().iter().enumerate() {
+        let added = entries.iter().take_while(|entry| {
             let added = builder.add(
                 entry.hash,
                 entry.options,
@@ -45,16 +40,16 @@ pub(super) fn handler(setup: Arc<Setup>, stores: Arc<Stores>) -> DispatchHandler
                 &entry.name,
                 &entry.procs,
             );
-            if added.is_err() {
-                if too_large.first(generation) {
-                    tracing::error!(
-                        "the snapshot of {} cgroups does not fit in a response, only {count} do; \
-                         clients get none",
-                        store.entries().len()
-                    );
-                }
-                return Err(DispatchError::Overflow);
-            }
+            added.is_ok()
+        });
+        let sent = added.count();
+        let missing = entries.len() - sent;
+        // C sends nothing then; the client is better served with what fits
+        if !cut.swap(missing > 0, Relaxed) && missing > 0 {
+            tracing::error!(
+                "the snapshot of {} cgroups does not fit in a response: {missing} are left out",
+                entries.len()
+            );
         }
         Ok(builder.finish())
     })

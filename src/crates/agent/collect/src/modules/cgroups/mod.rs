@@ -27,8 +27,8 @@ use std::time::Instant;
 use collector::Collector;
 pub use discovery::Discovery;
 pub(crate) use function::{CONTAINERS_HELP, Row, SERVICES_HELP, table};
-use record::Why;
 pub use record::{Cgroup, Disabled, Hierarchy, Orchestrator, Registry, Snapshot, State, directory};
+use record::{LookupCounts, Why};
 
 use crate::{
     Body, ChartDef, Clock, Env, Failure, Instance, ModuleDef, Start, Tick, Value, Worker, dim,
@@ -67,6 +67,59 @@ static SCANS: [ChartDef<Scans>; 1] = [ChartDef {
     ..ChartDef::LINE
 }];
 
+macro_rules! counted {
+    ($name:literal, $value:expr) => {
+        dim($name).incremental(|c: &LookupCounts| Value::from($value(c)))
+    };
+}
+
+/// The buckets of [`LookupCounts::durations`].
+macro_rules! took {
+    ($name:literal, $at:literal) => {
+        counted!($name, |c: &LookupCounts| c.durations[$at])
+    };
+}
+
+static LOOKUPS: [ChartDef<LookupCounts>; 2] = [
+    ChartDef {
+        type_id: "netdata",
+        id: "collector_ipc_cgroups_lookup_server_requests",
+        context: "netdata.collector.ipc.cgroups_lookup.server.requests",
+        family: "ipc",
+        title: "CGROUPS_LOOKUP Server Requests",
+        units: "requests/s",
+        priority: 43000,
+        dims: &[
+            counted!("requests_responded", |c: &LookupCounts| c.responded),
+            counted!("requests_error", |c: &LookupCounts| c.failed),
+            counted!("lookup_miss_signals_sent", |c: &LookupCounts| c.signalled),
+            counted!("lookup_miss_signals_coalesced", |c: &LookupCounts| c
+                .coalesced),
+        ],
+        ..ChartDef::LINE
+    },
+    ChartDef {
+        type_id: "netdata",
+        id: "collector_ipc_cgroups_lookup_server_request_duration_ms",
+        context: "netdata.collector.ipc.cgroups_lookup.server.request_duration_ms",
+        family: "ipc",
+        title: "CGROUPS_LOOKUP Server Request Duration Histogram",
+        units: "requests/s",
+        priority: 43001,
+        dims: &[
+            took!("le_1ms", 0),
+            took!("le_5ms", 1),
+            took!("le_10ms", 2),
+            took!("le_50ms", 3),
+            took!("le_100ms", 4),
+            took!("le_500ms", 5),
+            took!("le_1000ms", 6),
+            took!("gt_1000ms", 7),
+        ],
+        ..ChartDef::LINE
+    },
+];
+
 fn in_kubernetes() -> bool {
     let set = |name| std::env::var_os(name).is_some();
     set("KUBERNETES_SERVICE_HOST") && set("KUBERNETES_SERVICE_PORT")
@@ -98,6 +151,7 @@ fn start(env: &Env) -> Result<Body, Failure> {
     let discovery = Discovery::new(env, in_kubernetes());
     let update_every = discovery.update_every();
     let scans = env.table(&SCANS);
+    let lookups = env.table(&LOOKUPS);
     let of_discovery = env.clone();
     env.spawn("CGDISCOVER", move |worker| {
         discover(discovery, &of_discovery, worker);
@@ -113,12 +167,14 @@ fn start(env: &Env) -> Result<Body, Failure> {
     let env = env.clone();
     Ok(Box::new(move |worker: &Worker| {
         let mut chart = scans.charts(Instance::default());
+        let mut served = lookups.charts(Instance::default());
         let mut clock = Clock::new(update_every);
         while let Some(tick) = worker.next(&mut clock) {
             worker.work(tick, |cx| {
                 let (timed, lookup) = env.setup.shared.cgroups.scans();
                 collector.collect(cx);
                 chart.update(cx, &Scans { timed, lookup });
+                served.update(cx, &env.setup.shared.cgroups.lookups.counts());
             });
         }
     }))

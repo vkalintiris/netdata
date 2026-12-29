@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
 };
 
@@ -25,10 +25,12 @@ use crate::{
     modules::cgroups::{Cgroup, Hierarchy, MODULE, State, collector::Source},
 };
 
-struct Fake(Arc<AtomicBool>);
+/// Held or not, and how often it was tried.
+struct Fake(Arc<AtomicBool>, Arc<AtomicUsize>);
 
 impl Lock for Fake {
     fn try_lock(&self) -> std::io::Result<bool> {
+        self.1.fetch_add(1, SeqCst);
         Ok(!self.0.load(SeqCst))
     }
     fn unlock(&self) {}
@@ -87,6 +89,7 @@ impl Process {
 struct Plugin {
     dir: TempDir,
     held: Arc<AtomicBool>,
+    tries: Arc<AtomicUsize>,
 }
 
 const CAPACITY: usize = 16;
@@ -96,6 +99,7 @@ impl Plugin {
         let plugin = Self {
             dir: tempfile::tempdir().unwrap(),
             held: Arc::default(),
+            tries: Arc::default(),
         };
         let file = fs::File::create(plugin.segment_path()).unwrap();
         file.set_len((HEADER + CAPACITY * ROW) as u64).unwrap();
@@ -105,8 +109,8 @@ impl Plugin {
         self.dir.path().join("segment")
     }
     fn segment(&self) -> Segment {
-        let held = self.held.clone();
-        let open = move || Some(Box::new(Fake(held.clone())) as Box<dyn Lock>);
+        let (held, tries) = (self.held.clone(), self.tries.clone());
+        let open = move || Ok(Box::new(Fake(held.clone(), tries.clone())) as Box<dyn Lock>);
         Segment::new(self.segment_path(), Box::new(open))
     }
     fn write(&self, at: usize, bytes: &[u8]) {
@@ -209,6 +213,65 @@ fn when_there_is_nothing_to_read() {
     assert!(segment.refresh(now).is_none());
     plugin.header(SOCKET, 1, segment::monotonic() + 1_000_000_000, 0);
     assert!(segment.refresh(now).is_none());
+}
+
+#[test]
+fn a_semaphore_that_stays_taken_is_not_waited_for() {
+    let plugin = Plugin::new();
+    let mut segment = plugin.segment();
+    let now = segment::monotonic;
+    plugin.publish(SOCKET, &[Process::new(1)]);
+    assert!(segment.refresh(now).is_some());
+    plugin.held.store(true, SeqCst);
+    let tries = |segment: &mut Segment| {
+        let before = plugin.tries.load(SeqCst);
+        assert!(segment.refresh(now).is_some());
+        plugin.tries.load(SeqCst) - before
+    };
+    // waited for a few times, then tried once
+    for _ in 0..3 {
+        assert!(tries(&mut segment) > 1);
+    }
+    for _ in 0..3 {
+        assert_eq!(tries(&mut segment), 1);
+    }
+    // free again: it serves at once, and a writer is waited for as before
+    plugin.held.store(false, SeqCst);
+    plugin.publish(FD, &[Process::new(2)]);
+    assert!(segment.refresh(now).unwrap().row(2).is_some());
+    plugin.held.store(true, SeqCst);
+    assert!(tries(&mut segment) > 1);
+}
+
+#[test]
+fn why_a_segment_is_not_used_is_said() {
+    let plugin = Plugin::new();
+    let mut segment = plugin.segment();
+    let now = segment::monotonic;
+    plugin.publish(SOCKET, &[]);
+    assert!(segment.refresh(now).is_some() && segment.refused().is_none());
+    let cut = |length| {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(plugin.segment_path())
+            .unwrap();
+        file.set_len(length as u64).unwrap();
+    };
+    cut(HEADER + ROW + 1);
+    for _ in 0..2 {
+        assert!(segment.refresh(now).is_none());
+        assert_eq!(
+            segment.refused(),
+            Some("its size is not one that the plugin makes")
+        );
+    }
+    // being made, or not there: nothing to say
+    cut(0);
+    assert!(segment.refresh(now).is_none() && segment.refused().is_none());
+    fs::remove_file(plugin.segment_path()).unwrap();
+    assert!(segment.refresh(now).is_none() && segment.refused().is_none());
+    fs::create_dir(plugin.segment_path()).unwrap();
+    assert!(segment.refresh(now).is_none() && segment.refused().is_some());
 }
 
 #[test]

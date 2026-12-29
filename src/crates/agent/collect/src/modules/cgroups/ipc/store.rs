@@ -141,7 +141,7 @@ impl Store {
     }
 }
 
-/// The store of the last scan, shared by all workers of both services.
+/// The store of the last publication, shared by all workers of both services.
 #[derive(Default)]
 pub(super) struct Stores(Mutex<Option<Arc<Store>>>);
 
@@ -150,8 +150,7 @@ impl Stores {
         let snapshot = registry.snapshot();
         let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &*last {
-            // another worker may have taken a newer one meanwhile
-            Some(store) if store.snapshot.generation >= snapshot.generation => store.clone(),
+            Some(store) if Arc::ptr_eq(&store.snapshot, &snapshot) => store.clone(),
             _ => {
                 let store = Arc::new(Store::new(snapshot));
                 *last = Some(store.clone());

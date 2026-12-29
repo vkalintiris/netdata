@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The service `cgroups-lookup`: what the cgroups of some paths are, for the plugin of applications.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
+};
 
 use netipc::{
     protocol::{
@@ -105,14 +108,23 @@ fn fill(
     }
     // coalesced by the registry when one is pending
     if scan && builder.error().is_none() {
-        registry.request_scan();
+        let sent = registry.request_scan();
+        registry.lookups.asked_for_scan(sent);
     }
     true
 }
 
 pub(super) fn handler(setup: Arc<Setup>, stores: Arc<Stores>) -> DispatchHandler {
     let resolver = Mutex::new(Resolver::default());
-    cgroups_lookup_dispatch(Arc::new(move |request, builder| {
+    let counted = setup.clone();
+    let dispatch = cgroups_lookup_dispatch(Arc::new(move |request, builder| {
         fill(request, builder, &setup, &stores, &resolver)
-    }))
+    }));
+    Arc::new(move |request, response| {
+        let start = Instant::now();
+        let answered = dispatch(request, response);
+        let lookups = &counted.shared.cgroups.lookups;
+        lookups.answered(answered.is_ok(), start.elapsed());
+        answered
+    })
 }
