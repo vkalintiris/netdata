@@ -10,6 +10,21 @@ description = "The HTTP API: endpoints, their parameters, access and answers"
 workspace = true
 
 [dependencies]
+bitflags = { workspace = true }
+chrono = { workspace = true, default-features = false, features = ["clock"] }
+libc = { workspace = true }
 nd-base = { workspace = true }
 nd-http = { workspace = true }
+nd-registry = { workspace = true }
 nd-text = { workspace = true }
+nd-timegroup = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
