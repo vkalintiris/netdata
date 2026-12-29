@@ -5,10 +5,33 @@ edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
 description = "PromQL: its HTTP API, and the stored metrics as Prometheus series"
+autobins = false
 
 [lints]
 workspace = true
 
+[features]
+# An in-memory catalogue and storage engine, for the tests of this crate and of its users.
+fake = []
+# What the helper program of the conformance suite of the engine calls.
+fixtures = ["dep:serde_json", "netdata-promql-engine/fixtures"]
+
 [dependencies]
+go-regex = { workspace = true }
+go-std = { workspace = true }
 nd-base = { workspace = true }
+nd-config = { workspace = true }
+nd-text = { workspace = true }
 netdata-promql-engine = { workspace = true }
+serde_json = { workspace = true, optional = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+netdata-promql-engine = { workspace = true, features = ["fixtures"] }
+serde_json = { workspace = true }
+
+[[bin]]
+name = "promql-protocol-fixture"
+path = "src/bin/protocol_fixture.rs"
+required-features = ["fixtures"]
