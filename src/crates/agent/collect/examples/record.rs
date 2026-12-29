@@ -1,16 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `record SECONDS [SECTION NAME VALUE]...` runs all modules on this host and prints what they collected, and the tables
-//! of their Functions, as JSON. Counters are recorded as their increase in the last sample, which is the rate when samples
-//! are a second apart. `tools/compare_charts.py` compares it with the C daemon. `record cost` measures the layer and the
-//! modules, with the options given.
+//! `record SECONDS [SECTION NAME VALUE]...` runs all modules on this host and prints what they collected, as JSON: the
+//! charts, for each dimension the points that the data model stored of it, and the tables of the Functions as they were at
+//! each of the last [`SNAPSHOTS`] seconds. `tools/compare_charts.py` compares it with the C daemon. `record cost` measures
+//! the layer and the modules, with the options given.
 
-use std::{hint::black_box, path::PathBuf, sync::Arc, time::Duration, time::Instant};
-
-use nd_collect::{
-    Attribute, ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Gone, Instance, KeptFile,
-    MemoryOptions, Reading, Recorder, Setup, Sink, Start, Tick, Value, dim, modules, start,
+use std::{
+    hint::black_box,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use serde_json::json;
+
+use nd_base::{DbMode, Seconds};
+use nd_collect::{
+    Attribute, ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Gone, HostSink, Instance,
+    KeptFile, MemoryOptions, Reading, Recorder, Setup, Sink, Start, Tick, Value, dim, functions,
+    functions::{BlockDevicesTable, MountPointsTable},
+    modules,
+    modules::network_protocols::{Reader, Sample, reply},
+    start,
+};
+use nd_memdb::{MemTier, MemoryMode};
+use nd_model::{Backfill, Host, HostSpec, HostTier, Hosts, Settings};
+use nd_storage::Priority;
+use nd_system_info::SystemInfo;
+use serde_json::{Value as Json, json};
+
+/// The tables of the Functions are taken in each of this many last seconds.
+const SNAPSHOTS: u64 = 45;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -22,11 +39,30 @@ fn main() {
         cost(options);
         return;
     }
-    let seconds = first.parse().expect("seconds");
+    let seconds: u64 = first.parse().expect("seconds");
     let setup = Setup::new(options.clone(), PathBuf::new(), 1);
     let recorder = Recorder::new();
-    let running = start(modules::ALL, &setup, Arc::new(Rates(recorder.clone())));
-    std::thread::sleep(Duration::from_secs(seconds));
+    let started = now_seconds();
+    let (_hosts, host) = model(seconds, started);
+    let sink = Tee {
+        about: recorder.clone(),
+        model: HostSink::new(host.clone()),
+    };
+    let running = start(modules::ALL, &setup, Arc::new(sink));
+
+    let mut protocols = Reader::new(&setup.host_prefix);
+    let clock = Instant::now();
+    let mut tables = serde_json::Map::new();
+    for second in 1..=seconds {
+        std::thread::sleep(Duration::from_secs(second).saturating_sub(clock.elapsed()));
+        let sample = protocols.sample(|| clock.elapsed());
+        if second + SNAPSHOTS > seconds {
+            for (name, table) in snapshot(&setup, &sample) {
+                let all = tables.entry(name).or_insert_with(|| json!([]));
+                all.as_array_mut().expect("a list").push(table);
+            }
+        }
+    }
     let late = running.stop(Duration::from_secs(5));
     assert!(late.is_empty(), "still running: {late:?}");
 
@@ -40,7 +76,7 @@ fn main() {
                 .map(|d| {
                     json!({
                         "id": d.id, "name": d.name, "algorithm": d.algorithm.name(), "multiplier": d.multiplier,
-                        "divisor": d.divisor, "hidden": d.hidden, "value": d.value,
+                        "divisor": d.divisor, "hidden": d.hidden, "points": points(&host, id, &d.id, started),
                     })
                 })
                 .collect();
@@ -57,74 +93,158 @@ fn main() {
             (id.clone(), about)
         })
         .collect();
-    let table = setup.shared.network_interfaces.table("compare", 1, 0);
-    let table: serde_json::Value = serde_json::from_slice(&table).expect("JSON");
-    let functions = json!({"network-interfaces": table});
     println!(
         "{}",
-        json!({"charts": charts, "options": options.entries(), "functions": functions})
+        json!({"charts": charts, "options": options.entries(), "functions": tables})
     );
 }
 
-/// Records the increase of counters in place of the counters.
-struct Rates(Arc<Recorder>);
-struct RatesOfChart {
-    chart: Box<dyn ChartSink>,
-    /// For each dimension, whether it is a counter, and its last sample.
-    counters: Vec<(bool, Option<i64>)>,
+fn now_seconds() -> Seconds {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs().cast_signed())
 }
 
-impl Sink for Rates {
+/// A data model that keeps the whole run, so that rates and percentages are what the daemon would store.
+fn model(seconds: u64, now: Seconds) -> (Arc<Hosts>, Arc<Host>) {
+    let hosts = Hosts::new(
+        Settings {
+            gap_when_lost: 3,
+            backfill: Backfill::New,
+            cleanup_obsolete_charts_after: 3600,
+            cleanup_orphan_hosts_after: 3600,
+            cleanup_ephemeral_hosts_after: 0,
+        },
+        Arc::new(()),
+    );
+    let history = u32::try_from(seconds)
+        .unwrap_or(u32::MAX)
+        .saturating_add(60);
+    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, history, 1));
+    let spec = HostSpec {
+        machine_guid: "11111111-1111-1111-1111-111111111111",
+        hostname: "compare",
+        registry_hostname: "",
+        os: "linux",
+        timezone: "UTC",
+        abbreviated_timezone: "UTC",
+        utc_offset: 0,
+        program_name: "netdata",
+        program_version: "v2",
+        update_every: 1,
+        ephemeral: false,
+        system: Arc::new(SystemInfo::default()),
+        mode: DbMode::Alloc,
+        history,
+        tiers: Box::new([HostTier {
+            engine,
+            grouping: 1,
+        }]),
+    };
+    let host = hosts.define_localhost(&spec, now).expect("the host");
+    (hosts, host)
+}
+
+/// What was stored of a dimension since `after`, as `[time, value]`; a gap has no value.
+fn points(host: &Host, chart: &str, dimension: &str, after: Seconds) -> Vec<Json> {
+    let found = host.chart_by_id(chart).and_then(|c| c.dimension(dimension));
+    let Some(dimension) = found else {
+        return Vec::new();
+    };
+    let Some(metric) = dimension.metrics.first() else {
+        return Vec::new();
+    };
+    let now = now_seconds();
+    let mut cursor = metric.query(after, now, Priority::Synchronous);
+    let mut points = Vec::new();
+    while let Some(point) = cursor.next() {
+        if point.end_time > after && point.end_time <= now {
+            let value = point.sum.is_finite().then_some(point.sum);
+            points.push(json!([point.end_time, value]));
+        }
+    }
+    points
+}
+
+/// Every Function as it answers now.
+fn snapshot(setup: &Setup, protocols: &Sample) -> [(&'static str, Json); 6] {
+    let parse = |table: &[u8]| -> Json { serde_json::from_slice(table).expect("JSON") };
+    let now = now_seconds();
+    let interfaces = &setup.shared.network_interfaces;
+    let disks = BlockDevicesTable::read(setup).to_json("compare", now);
+    let mounts = MountPointsTable::read(setup).to_json("compare", now);
+    let cgroups = |services| parse(&functions::cgroups_table(setup, services, "compare", now));
+    [
+        (
+            "network-interfaces",
+            parse(&interfaces.table("compare", 1, now)),
+        ),
+        ("block-devices", parse(&disks)),
+        ("mount-points", parse(&mounts)),
+        ("network-protocols", parse(&reply(protocols, false).body)),
+        ("containers-vms", cgroups(false)),
+        ("systemd-services", cgroups(true)),
+    ]
+}
+
+/// Describes the charts to the recorder and feeds them to the data model.
+struct Tee {
+    about: Arc<Recorder>,
+    model: HostSink,
+}
+struct TeeChart {
+    about: Box<dyn ChartSink>,
+    model: Box<dyn ChartSink>,
+}
+
+impl Sink for Tee {
     fn chart(&self, spec: &ChartSpec<'_>) -> Box<dyn ChartSink> {
-        Box::new(RatesOfChart {
-            chart: Sink::chart(&*self.0, spec),
-            counters: Vec::new(),
+        Box::new(TeeChart {
+            about: Sink::chart(&*self.about, spec),
+            model: self.model.chart(spec),
         })
     }
     fn host_variable(&self, name: &str, value: f64) {
-        Sink::host_variable(&*self.0, name, value);
+        Sink::host_variable(&*self.about, name, value);
+        self.model.host_variable(name, value);
     }
 }
 
-impl ChartSink for RatesOfChart {
+impl ChartSink for TeeChart {
     fn describe(&mut self, spec: &ChartSpec<'_>) {
-        self.chart.describe(spec);
+        self.about.describe(spec);
+        self.model.describe(spec);
     }
     fn add_dimension(&mut self, spec: &DimensionSpec<'_>) {
-        self.counters
-            .push((spec.algorithm.name() == "incremental", None));
-        self.chart.add_dimension(spec);
+        self.about.add_dimension(spec);
+        self.model.add_dimension(spec);
     }
     fn describe_dimension(&mut self, position: usize, spec: &DimensionSpec<'_>) {
-        self.chart.describe_dimension(position, spec);
+        self.about.describe_dimension(position, spec);
+        self.model.describe_dimension(position, spec);
     }
     fn remove_dimension(&mut self, position: usize) {
-        self.counters.remove(position);
-        self.chart.remove_dimension(position);
+        self.about.remove_dimension(position);
+        self.model.remove_dimension(position);
     }
     fn set_variable(&mut self, name: &str, value: f64) {
-        self.chart.set_variable(name, value);
+        self.about.set_variable(name, value);
+        self.model.set_variable(name, value);
     }
     fn update(&mut self, values: &[Option<i64>]) -> Result<(), Gone> {
-        let each = values.iter().zip(&mut self.counters);
-        let rates = each.map(|(value, (counter, last))| {
-            if !*counter {
-                return *value;
-            }
-            let before = std::mem::replace(last, *value);
-            Some(value.as_ref()?.wrapping_sub(before?))
-        });
-        self.chart.update(&rates.collect::<Vec<_>>())
+        self.about.update(values)?;
+        self.model.update(values)
     }
     fn restart_rates(&mut self) {
-        self.counters.iter_mut().for_each(|(_, last)| *last = None);
-        self.chart.restart_rates();
+        self.about.restart_rates();
+        self.model.restart_rates();
     }
     fn reading(&self, position: usize) -> Reading {
-        self.chart.reading(position)
+        // the Functions show rates, which only the model has
+        self.model.reading(position)
     }
     fn obsolete(self: Box<Self>) {
-        self.chart.obsolete();
+        self.about.obsolete();
+        self.model.obsolete();
     }
 }
 

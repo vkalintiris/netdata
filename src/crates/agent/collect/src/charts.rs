@@ -239,6 +239,7 @@ impl<S> Table<S> {
             table: self.clone(),
             instance,
             generation: 0,
+            restart: false,
         }
     }
 }
@@ -262,6 +263,8 @@ pub struct Charts<S: 'static> {
     live: Vec<Option<Live>>,
     values: Vec<Option<i64>>,
     generation: u32,
+    /// Charts that the next update creates give no rates either: the data may still have the counters of one before.
+    restart: bool,
 }
 
 impl<S> Charts<S> {
@@ -298,6 +301,11 @@ impl<S> Charts<S> {
                     variables: vec![None; def.vars.len()].into(),
                 });
                 self.generation = self.generation.wrapping_add(1);
+                if self.restart
+                    && let Some(created) = live
+                {
+                    created.chart.restart_rates();
+                }
             }
             let Some(chart) = live else { continue };
             if !chart.every.due(&cx.tick) {
@@ -313,6 +321,7 @@ impl<S> Charts<S> {
                 *live = None;
             }
         }
+        self.restart = false;
     }
 
     /// Ends the charts that exist. An update creates them again.
@@ -327,6 +336,7 @@ impl<S> Charts<S> {
 
     /// The next update gives no rates: the source of the counters was replaced.
     pub fn restart_rates(&mut self) {
+        self.restart = true;
         for live in self.live.iter_mut().flatten() {
             live.chart.restart_rates();
         }

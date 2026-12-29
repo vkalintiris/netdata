@@ -5,18 +5,28 @@
 //! knows in the [`Registry`]. `P[cgroups]` runs at each tick and works from the last [`Snapshot`], so that a helper that
 //! hangs does not stop the collection.
 
+mod charts;
+mod collector;
 mod config;
 mod detect;
 mod discovery;
+mod ebpf;
+mod function;
 mod helpers;
+pub mod ipc;
 mod labels;
 mod orchestrator;
+mod read;
 mod record;
+#[cfg(test)]
+mod tests;
 mod walk;
 
 use std::time::Instant;
 
+use collector::Collector;
 pub use discovery::Discovery;
+pub(crate) use function::{CONTAINERS_HELP, Row, SERVICES_HELP, table};
 use record::Why;
 pub use record::{Cgroup, Disabled, Hierarchy, Orchestrator, Registry, Snapshot, State, directory};
 
@@ -92,6 +102,14 @@ fn start(env: &Env) -> Result<Body, Failure> {
     env.spawn("CGDISCOVER", move |worker| {
         discover(discovery, &of_discovery, worker);
     });
+    match ipc::Endpoint::from_environment() {
+        Some(endpoint) => ipc::serve(env, &endpoint),
+        None => tracing::warn!(
+            "no NETDATA_RUN_DIR or NETDATA_INVOCATION_ID: other plugins are told nothing of cgroups"
+        ),
+    }
+    // other sources of values for each cgroup are added here
+    let mut collector = Collector::new(env, vec![Box::new(ebpf::Charts::new(env))]);
     let env = env.clone();
     Ok(Box::new(move |worker: &Worker| {
         let mut chart = scans.charts(Instance::default());
@@ -99,6 +117,7 @@ fn start(env: &Env) -> Result<Body, Failure> {
         while let Some(tick) = worker.next(&mut clock) {
             worker.work(tick, |cx| {
                 let (timed, lookup) = env.setup.shared.cgroups.scans();
+                collector.collect(cx);
                 chart.update(cx, &Scans { timed, lookup });
             });
         }

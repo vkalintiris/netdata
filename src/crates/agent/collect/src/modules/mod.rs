@@ -45,7 +45,21 @@ mod wireless;
 mod zfs;
 mod zram;
 
-use crate::ModuleDef;
+use crate::{ModuleDef, Shared};
+
+/// Takes from the Functions the rows of a module that does not run again, as the threads of the C daemon do when they end:
+/// nothing updates them, and they would show their last values for good.
+pub(crate) fn unpublish(module: &str, shared: &Shared) {
+    if module == net_dev::MODULE.name {
+        shared.network_interfaces.publish(&mut Vec::new());
+    } else if module == diskstats::MODULE.name {
+        shared.block_devices.clear();
+    } else if module == diskspace::MODULE.name {
+        shared.mount_points.clear();
+    } else if module == cgroups::MODULE.name {
+        shared.cgroup_rows.clear();
+    }
+}
 
 /// All of them, in the order in which they run.
 pub const ALL: &[ModuleDef] = &[

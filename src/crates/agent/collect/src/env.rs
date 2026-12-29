@@ -13,7 +13,7 @@ use crate::{
     charts::Origin,
     file,
     functions::Published,
-    modules::{diskspace, diskstats},
+    modules::{cgroups, diskspace, diskstats},
     schedule::Threads,
 };
 
@@ -41,6 +41,8 @@ pub struct Shared {
     pub network_interfaces: NetworkInterfaces,
     /// Bytes of the cache of ZFS that it gives back under pressure: written by its module, read by `/proc/meminfo`.
     pub zfs_shrinkable: Number,
+    /// The rows of the Functions `containers-vms` and `systemd-services`: written by the cgroups module.
+    pub(crate) cgroup_rows: Published<cgroups::Row>,
     /// The label `_virtualization` of the host, which the daemon sets before it starts the collectors. `/sys/devices/pci`
     /// looks at root ports by default only on `none`.
     pub virtualization: OnceLock<String>,

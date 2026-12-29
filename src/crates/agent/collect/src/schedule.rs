@@ -18,7 +18,7 @@ use std::{
 
 use nd_base::Microseconds;
 
-use crate::{Env, Setup, Sink};
+use crate::{Env, Setup, Sink, modules::unpublish};
 
 const SECOND: u64 = 1_000_000;
 
@@ -482,7 +482,17 @@ fn run(thread: &str, modules: &[ModuleDef], setup: &Arc<Setup>, sink: &Arc<dyn S
             Start::Loop(start) => {
                 // it shares its thread with nobody
                 start(&env).map(|body| {
-                    env.spawn(thread, body);
+                    let (setup, name) = (setup.clone(), def.name);
+                    env.spawn(thread, move |worker| {
+                        let ended = catch_unwind(AssertUnwindSafe(|| body(worker)));
+                        // at the stop of the daemon the rows stay
+                        if ended.is_err() || !worker.stop.is_set() {
+                            unpublish(name, &setup.shared);
+                        }
+                        if let Err(panic) = ended {
+                            std::panic::resume_unwind(panic);
+                        }
+                    });
                     None
                 })
             }
@@ -518,7 +528,13 @@ fn run(thread: &str, modules: &[ModuleDef], setup: &Arc<Setup>, sink: &Arc<dyn S
     while !slots.is_empty()
         && let Some(tick) = clock.wait(stop)
     {
-        slots.retain_mut(|slot| stop.is_set() || slot.run(&**sink, tick));
+        slots.retain_mut(|slot| {
+            let stays = stop.is_set() || slot.run(&**sink, tick);
+            if !stays {
+                unpublish(slot.name, &setup.shared);
+            }
+            stays
+        });
     }
 }
 
@@ -547,5 +563,84 @@ impl Running {
             drop(running);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MemoryOptions, Recorder, network_interfaces::Row};
+
+    fn publish(env: &Env) {
+        let row = Row {
+            name: "eth0".into(),
+            is_virtual: false,
+            in_container: false,
+            carrier_up: true,
+            operstate: "up",
+            duplex: "full",
+            speed: None,
+            mtu: None,
+            traffic: Arc::default(),
+        };
+        env.setup.shared.network_interfaces.publish(&mut vec![row]);
+    }
+
+    /// Publishes at its first tick and does at the second what `END` says.
+    struct Ends<const END: u8>(Env, bool);
+
+    impl<const END: u8> Module for Ends<END> {
+        fn collect(&mut self, _: &Cx<'_>) -> Result<(), Failure> {
+            if !std::mem::replace(&mut self.1, true) {
+                publish(&self.0);
+                return Ok(());
+            }
+            match END {
+                0 => Ok(()),
+                1 => Err(Failure::Disable("no more".into())),
+                _ => panic!("a bug of the test"),
+            }
+        }
+    }
+
+    fn module<const END: u8>(env: &Env) -> Result<Box<dyn Module>, Failure> {
+        Ok(Box::new(Ends::<END>(env.clone(), false)))
+    }
+
+    fn looping<const PANIC: bool>(env: &Env) -> Result<Body, Failure> {
+        let env = env.clone();
+        Ok(Box::new(move |_| {
+            publish(&env);
+            assert!(!PANIC, "a bug of the test");
+        }))
+    }
+
+    /// Whether the Function still has a row after the module ran for two ticks.
+    fn row_stays(start_it: Start) -> bool {
+        let setup = Setup::with_lxc(MemoryOptions::new([]), "/nonexistent".into(), 1, false);
+        let def = ModuleDef::proc("/proc/net/dev", "netdev", start_it);
+        let running = start(&[def], &setup, Recorder::new());
+        std::thread::sleep(Duration::from_millis(2700));
+        assert!(running.stop(Duration::from_secs(5)).is_empty());
+        let table = setup.shared.network_interfaces.table("here", 1, 0);
+        String::from_utf8_lossy(&table).contains("eth0")
+    }
+
+    #[test]
+    fn a_module_that_ends_leaves_no_rows() {
+        std::thread::scope(|scope| {
+            let cases = [
+                (Start::Module(module::<0>), true),
+                (Start::Module(module::<1>), false),
+                (Start::Module(module::<2>), false),
+                (Start::Loop(looping::<false>), false),
+                (Start::Loop(looping::<true>), false),
+            ];
+            let runs = cases.map(|(start, stays)| scope.spawn(move || (row_stays(start), stays)));
+            for run in runs {
+                let (stayed, expected) = run.join().unwrap();
+                assert_eq!(stayed, expected);
+            }
+        });
     }
 }

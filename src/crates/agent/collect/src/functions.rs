@@ -22,6 +22,11 @@ pub use crate::modules::{
 };
 use crate::{ModuleDef, Setup, modules};
 
+/// The answer of `systemd-services` when `services`, of `containers-vms` otherwise. `now` is in seconds since the epoch.
+pub fn cgroups_table(setup: &Setup, services: bool, hostname: &str, now: i64) -> Vec<u8> {
+    modules::cgroups::table(setup, services, hostname, now)
+}
+
 /// The rows that a module keeps up to date for its Function, in the order they came. The Function reads them from another
 /// thread, so a row holds [`Reading`](crate::Reading)s and no values.
 pub(crate) struct Published<R>(Mutex<IndexMap<String, Arc<R>>>);
@@ -48,6 +53,9 @@ impl<R> Published<R> {
     }
     pub fn remove(&self, key: &str) {
         self.all().shift_remove(key);
+    }
+    pub fn clear(&self) {
+        self.all().clear();
     }
     pub fn rows(&self) -> Vec<Arc<R>> {
         self.all().values().cloned().collect()
@@ -146,6 +154,7 @@ fn add(
     host: &HostFunctions,
     name: &str,
     help: &str,
+    priority: i32,
     body: impl Fn(i64) -> Vec<u8> + Send + Sync + 'static,
 ) {
     let definition = Definition {
@@ -153,7 +162,7 @@ fn add(
         help: help.as_bytes(),
         tags: b"top",
         timeout_s: 10,
-        priority: 0,
+        priority,
         version: 0,
         // anonymous data
         access: Access::ANY,
@@ -162,7 +171,8 @@ fn add(
     host.register(Origin::Daemon, definition, provider);
 }
 
-/// Registers `block-devices` and `mount-points` for this host, each only when its module is not switched off.
+/// Registers `block-devices`, `mount-points`, `containers-vms` and `systemd-services` for this host, each only when its
+/// module is not switched off.
 pub fn register(setup: &Arc<Setup>, host: &HostFunctions, hostname: &str) {
     let on = |module: &ModuleDef| {
         let options = &setup.options;
@@ -174,13 +184,40 @@ pub fn register(setup: &Arc<Setup>, host: &HostFunctions, hostname: &str) {
             host,
             "block-devices",
             modules::diskstats::HELP,
+            0,
             move |now| BlockDevicesTable::read(&setup).to_json(&hostname, now),
         );
     }
     if on(&modules::diskspace::MODULE) {
         let (setup, hostname) = (setup.clone(), hostname.to_owned());
-        add(host, "mount-points", modules::diskspace::HELP, move |now| {
-            MountPointsTable::read(&setup).to_json(&hostname, now)
-        });
+        add(
+            host,
+            "mount-points",
+            modules::diskspace::HELP,
+            0,
+            move |now| MountPointsTable::read(&setup).to_json(&hostname, now),
+        );
+    }
+    if on(&modules::cgroups::MODULE) {
+        // a half and a third of the default: they are listed before the others
+        for (name, help, services, priority) in [
+            (
+                "containers-vms",
+                modules::cgroups::CONTAINERS_HELP,
+                false,
+                50,
+            ),
+            (
+                "systemd-services",
+                modules::cgroups::SERVICES_HELP,
+                true,
+                33,
+            ),
+        ] {
+            let (setup, hostname) = (setup.clone(), hostname.to_owned());
+            add(host, name, help, priority, move |now| {
+                cgroups_table(&setup, services, &hostname, now)
+            });
+        }
     }
 }
