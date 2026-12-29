@@ -5,8 +5,10 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use nd_base::Seconds;
 
+use crate::engine::stopped;
 use crate::flags::{Aggregation, DimFlags, GroupBy, Options, ValueFlags};
-use crate::request::{MAX_LABEL_KEYS, MetricInput, Pass, percentage_of_group};
+use crate::labels::{Distinct, Labels};
+use crate::request::{Control, MAX_LABEL_KEYS, MetricInput, Pass, QueryError, percentage_of_group};
 use crate::stats::Stats;
 use crate::table::{Column, Table};
 
@@ -64,6 +66,12 @@ pub(crate) fn normalize(passes: &[Pass; 2]) -> [Pass; 2] {
         }
     }
     passes
+}
+
+/// Whether a percentage of a group is calculated by passes that run: a second pass without keys does not.
+pub(crate) fn calculates_percentage_of_group(passes: &[Pass; 2]) -> bool {
+    let used = if passes[1].by.is_empty() { 1 } else { 2 };
+    passes.iter().take(used).any(Pass::is_percentage)
 }
 
 /// v2 answers make values positive when totals over different things are asked.
@@ -294,7 +302,8 @@ impl Grid {
         }
     }
 
-    /// Each value becomes its share of itself and the hidden total.
+    /// Each value becomes its share of itself and the hidden total. With nothing left out each is 100; C answers
+    /// the raw sums there, labelled "%".
     fn percentage_of_group(&mut self) {
         for (i, value) in self.values.iter_mut().enumerate() {
             let hidden = self.hidden.get(i).copied().unwrap_or(f64::NAN);
@@ -336,17 +345,15 @@ pub(crate) struct Setup<'a> {
     pub units: Units,
     pub points: usize,
     pub max_cells: usize,
+    pub control: &'a Control<'a>,
 }
 
 impl Grouping {
-    /// `None` when the tables would be too large.
-    pub fn new(passes: [Pass; 2], setup: &Setup) -> Option<Self> {
+    /// Fails when the tables would be too large, or the query has to stop.
+    pub fn new(passes: [Pass; 2], setup: &Setup) -> Result<Self, QueryError> {
         let has_percentage = percentage_of_group(&passes);
         let used = if passes[1].by.is_empty() { 1 } else { 2 };
-        let percentage_pass = passes.iter().take(used).position(|p| {
-            p.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE)
-                || p.aggregation == Aggregation::Percentage
-        });
+        let percentage_pass = passes.iter().take(used).position(Pass::is_percentage);
         let raw = setup.options.contains(Options::RAW);
         let last = &passes[used - 1];
         let needs_anomaly_counts = !raw
@@ -357,7 +364,7 @@ impl Grouping {
             ) || last.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE));
 
         let mut levels = Vec::new();
-        let mut label_keys: Vec<String> = Vec::new();
+        let mut label_keys: Distinct<&str> = Distinct::default();
         for (g, pass) in passes.iter().take(used).enumerate() {
             let mode = if !has_percentage {
                 HiddenMode::Global
@@ -372,7 +379,12 @@ impl Grouping {
             let mut slots = Vec::with_capacity(setup.members.len());
             let mut groups: HashMap<String, usize> = HashMap::new();
             let mut hidden_members = 0usize;
-            for member in setup.members {
+            // of each column
+            let mut labels: Vec<Labels<&str>> = Vec::new();
+            for (i, member) in setup.members.iter().enumerate() {
+                if i % 64 == 63 {
+                    stopped(setup.control)?;
+                }
                 let input = member.input;
                 if member.flags.contains(DimFlags::HIDDEN) {
                     hidden_members += 1;
@@ -414,29 +426,24 @@ impl Grouping {
                 }
                 column.flags |= flags;
                 if with_labels {
-                    for (key, value) in &input.instance.labels {
-                        let values = match column.labels.iter().position(|(k, _)| k == key) {
-                            Some(i) => &mut column.labels[i].1,
-                            None => {
-                                if !label_keys.contains(key) {
-                                    label_keys.push(key.clone());
-                                }
-                                column.labels.push((key.clone(), Vec::new()));
-                                let i = column.labels.len() - 1;
-                                &mut column.labels[i].1
-                            }
-                        };
-                        if !values.contains(value) {
-                            values.push(value.clone());
+                    labels.resize_with(grid.columns.len(), Labels::default);
+                    if let Some(labels) = labels.get_mut(slot) {
+                        for (key, value) in &input.instance.labels {
+                            label_keys.insert(key);
+                            labels.add(key, value);
                         }
                     }
                 }
             }
-
-            let cells = setup.points.checked_mul(grid.columns.len())?;
-            if cells > setup.max_cells {
-                return None;
+            for (column, labels) in grid.columns.iter_mut().zip(labels) {
+                column.labels = labels.into_owned();
             }
+
+            let cells = setup
+                .points
+                .checked_mul(grid.columns.len())
+                .filter(|&cells| cells <= setup.max_cells)
+                .ok_or(QueryError::TooLarge)?;
             grid.points = setup.points;
             grid.values = vec![f64::NAN; cells];
             grid.anomaly = vec![0.0; cells];
@@ -465,11 +472,15 @@ impl Grouping {
                 }
             }
         }
-        Some(Self {
+        Ok(Self {
             passes,
             levels,
             up,
-            label_keys,
+            label_keys: label_keys
+                .into_vec()
+                .into_iter()
+                .map(String::from)
+                .collect(),
             percentage_pass,
         })
     }
@@ -490,10 +501,7 @@ impl Grouping {
     }
 
     fn calculates_percentage(&self, g: usize) -> bool {
-        self.passes.get(g).is_some_and(|p| {
-            p.aggregation == Aggregation::Percentage
-                || p.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE)
-        })
+        self.passes.get(g).is_some_and(Pass::is_percentage)
     }
 
     /// Runs the later passes and returns the last one.
@@ -594,7 +602,7 @@ impl Grouping {
         wire: bool,
     ) {
         grid.stamp_partial(expected, expected_hidden);
-        // a percentage without any hidden dimension is all of its group
+        // a percentage without any hidden dimension is all of its group, 100; C leaves the raw sums there
         if self.calculates_percentage(g)
             && !wire
             && (!grid.hidden.is_empty() || self.percentage_pass == Some(g))
@@ -793,5 +801,46 @@ pub(crate) fn percentage_of_total(table: &mut Table) {
         if let Some(column) = table.columns.get_mut(d) {
             column.view = stats;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use super::*;
+    use crate::testing::inputs;
+
+    #[test]
+    fn collecting_labels_stops_when_asked() {
+        let inputs = inputs(200, 1, &Arc::default());
+        let members: Vec<Member> = inputs
+            .iter()
+            .map(|input| Member {
+                input,
+                flags: DimFlags::SELECTED,
+            })
+            .collect();
+        let cancelled = AtomicBool::new(true);
+        let control = Control {
+            cancelled: Some(&cancelled),
+            ..Control::default()
+        };
+        let setup = Setup {
+            members: &members,
+            options: Options::GROUP_BY_LABELS,
+            units: Units {
+                replaced: None,
+                volume: false,
+            },
+            points: 1,
+            max_cells: 1000,
+            control: &control,
+        };
+        let passes = normalize(&Default::default());
+        assert_eq!(
+            Grouping::new(passes, &setup).err(),
+            Some(QueryError::Cancelled)
+        );
     }
 }

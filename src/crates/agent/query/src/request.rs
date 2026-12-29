@@ -79,10 +79,15 @@ impl Request {
     }
 }
 
+impl Pass {
+    pub(crate) fn is_percentage(&self) -> bool {
+        self.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE)
+            || self.aggregation == Aggregation::Percentage
+    }
+}
+
 pub(crate) fn percentage_of_group(passes: &[Pass; 2]) -> bool {
-    passes.iter().any(|p| {
-        p.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE) || p.aggregation == Aggregation::Percentage
-    })
+    passes.iter().any(Pass::is_percentage)
 }
 
 #[derive(Debug, PartialEq, Eq)]

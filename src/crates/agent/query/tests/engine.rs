@@ -235,6 +235,109 @@ fn nothing_selected_is_an_empty_table() {
     assert_eq!(Arc::strong_count(&metrics[0].instance), 4);
 }
 
+/// Two dimensions of one chart, which answer 0 and 3.
+fn zero_and_three() -> Vec<MetricInput> {
+    let mut metrics = fixture();
+    metrics.truncate(2);
+    for (metric, value) in metrics.iter_mut().zip([0.0, 3.0]) {
+        let points = (1..=1200)
+            .map(|i| point(BASE + i - 1, BASE + i, Some(value), false, false))
+            .collect();
+        metric.tiers = vec![Some(Tier {
+            metric: memory(1, points),
+            update_every: 1,
+        })];
+    }
+    metrics
+}
+
+#[test]
+fn nonzero_is_as_in_c() {
+    let mut metrics = zero_and_three();
+    let mut request = request(1);
+    request.options = Options::NONZERO | Options::DIMS_MIN;
+    let answer = |metrics: &[MetricInput], request: &Request| {
+        let table = execute(request, metrics, &Control::default()).unwrap();
+        let value = table.reduce(0, table.options).value;
+        (value, table.exposed().count())
+    };
+    // v1 ignores it
+    assert_eq!(answer(&metrics, &request), (0.0, 2));
+
+    // v2 hides what is zero
+    let mut v2 = grouped(GroupBy::DIMENSION);
+    v2.options |= Options::NONZERO;
+    let table = execute(&v2, &metrics, &Control::default()).unwrap();
+    assert_eq!(table.exposed().count(), 1);
+
+    // and so does the value of alerts
+    let dimensions: Vec<Dimension> = metrics
+        .iter()
+        .map(|m| Dimension {
+            metric: &m.tiers[0].as_ref().unwrap().metric,
+            stored_as_rate: false,
+            role: Role::Selected,
+            last_value: None,
+        })
+        .collect();
+    let lookup = Lookup {
+        after: -600,
+        before: BASE + 1200,
+        now: NOW,
+        grouping: TimeGrouping::Average,
+        grouping_options: "",
+        options: request.options,
+        priority: Priority::Synchronous,
+    };
+    let value = Evaluator::default()
+        .lookup(&lookup, 1, &dimensions)
+        .unwrap()
+        .value;
+    assert_eq!(value, 3.0);
+
+    // which has no value when everything is zero, though data answers then show everything
+    let zeroes = [dimensions[0], dimensions[0]];
+    for (options, empty_value) in [
+        (request.options, f64::NAN),
+        (request.options | Options::NULL2ZERO, 0.0),
+    ] {
+        let answer = Evaluator::default()
+            .lookup(&Lookup { options, ..lookup }, 1, &zeroes)
+            .unwrap();
+        assert!(answer.empty);
+        assert!(same(answer.value, empty_value), "{}", answer.value);
+    }
+
+    // naming a dimension keeps the option, and the dimension
+    for metric in &mut metrics {
+        metric.role = Role::Named;
+    }
+    assert_eq!(answer(&metrics, &request), (0.0, 2));
+}
+
+/// `selected` leaves no second pass, so there is no percentage and the values keep their units.
+#[test]
+fn units_agree_with_the_values() {
+    let mut metrics = fixture();
+    for metric in &mut metrics {
+        if &*metric.id != "d1" {
+            metric.role = Role::Hidden;
+        }
+    }
+    let plain = execute(&grouped(GroupBy::SELECTED), &metrics, &Control::default()).unwrap();
+    let mut request = grouped(GroupBy::SELECTED);
+    if let Some(passes) = &mut request.group_by {
+        passes[1].by = GroupBy::PERCENTAGE_OF_INSTANCE;
+    }
+    for options in [Options::empty(), Options::PERCENTAGE] {
+        request.options = Options::VIRTUAL_POINTS | options;
+        let table = execute(&request, &metrics, &Control::default()).unwrap();
+        assert_eq!(table.columns[0].units, plain.columns[0].units);
+        assert_ne!(table.columns[0].units, "%");
+        assert_same(&table, &plain);
+    }
+}
+
 /// Lookups per second, as alerts make them: 600 seconds of three dimensions.
 #[test]
 #[ignore = "a measurement"]

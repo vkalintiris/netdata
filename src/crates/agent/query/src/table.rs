@@ -99,8 +99,8 @@ pub struct Cardinality {
 #[derive(Clone, Debug)]
 pub struct Table {
     pub window: Window,
-    /// The options in effect: v2 forces `absolute` for some groupings, and `nonzero` is dropped when it would hide
-    /// everything.
+    /// The options in effect: v2 forces `absolute` for some groupings. `nonzero` is dropped when it would hide
+    /// everything, and in v1 unless dimensions were named.
     pub options: Options,
     /// The passes as they ran, with the keys that later passes need added to earlier ones. `None` is v1.
     pub group_by: Option<Arc<[Pass; 2]>>,

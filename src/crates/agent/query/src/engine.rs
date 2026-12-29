@@ -21,8 +21,12 @@ use crate::summary;
 use crate::table::{Column, DbStats, MetricReport, Table, Trimming};
 use crate::window::{self, Database, Timeframe, WindowRequest};
 
-/// Metrics a thread takes at a time; their results travel together, which costs fewer wake-ups.
+/// The most metrics a thread takes at a time; their results travel together, which costs fewer wake-ups.
 const CHUNK: usize = 32;
+/// Chunks of one thread that may wait for their turn.
+const QUEUED: usize = 2;
+/// The rows of single metrics that the threads of one query may hold, about 70 MB of them.
+const IN_FLIGHT: usize = 1 << 22;
 /// Cursors each thread keeps open ahead, so that the engines can load them.
 const LOOKAHEAD: usize = 4;
 /// Fewer metrics than this are not worth starting threads for.
@@ -65,10 +69,13 @@ pub(crate) fn aggregator(
     )
 }
 
-/// The units the request replaces those of the metrics with.
-fn replaced_units(request: &Request, percentage_of_group: bool) -> Option<&'static str> {
-    let percentage =
-        request.options.contains(Options::PERCENTAGE) && !request.options.contains(Options::RAW);
+/// The units the request replaces those of the metrics with. `options` are those in effect.
+fn replaced_units(
+    request: &Request,
+    options: Options,
+    percentage_of_group: bool,
+) -> Option<&'static str> {
+    let percentage = options.contains(Options::PERCENTAGE) && !options.contains(Options::RAW);
     if percentage || percentage_of_group {
         return Some("%");
     }
@@ -82,12 +89,25 @@ fn replaced_units(request: &Request, percentage_of_group: bool) -> Option<&'stat
     }
 }
 
+/// The threads of a query and the metrics each takes at a time, so that what they hold stays within
+/// [`IN_FLIGHT`]: the memory must not grow with metrics times rows.
+fn share(metrics: usize, rows: usize, threads: usize) -> (usize, usize) {
+    // a thread holds the chunk it fills, the queued ones, the one being consumed and the metric it runs
+    const HELD: usize = QUEUED + 2;
+    let columns = IN_FLIGHT / rows.max(1);
+    let threads = threads.min(columns / (HELD + 1)).max(1);
+    let chunk = (columns / threads).saturating_sub(1) / HELD;
+    let chunk = chunk.clamp(1, CHUNK);
+    (threads.min(metrics.div_ceil(chunk)), chunk)
+}
+
 /// Runs the metrics of one thread: the chunks `first`, `first + step` and so on.
 struct Worker<'a, 'c> {
     settings: Settings,
     candidates: &'c [&'c Candidate<'a>],
     control: &'c Control<'c>,
     aggregator: Aggregator,
+    chunk: usize,
 }
 
 impl Worker<'_, '_> {
@@ -102,7 +122,7 @@ impl Worker<'_, '_> {
         let mut ready: VecDeque<(&Candidate, Prepared)> = VecDeque::with_capacity(LOOKAHEAD);
         let mut upcoming = self
             .candidates
-            .chunks(CHUNK)
+            .chunks(self.chunk)
             .skip(first)
             .step_by(step)
             .flatten()
@@ -149,14 +169,15 @@ fn run_all(
     control: &Control,
     mut consume: impl FnMut(usize, &Samples, Duration),
 ) -> Result<(), QueryError> {
+    let (threads, chunk) = share(candidates.len(), settings.window.points, control.threads);
     let worker = || Worker {
         settings,
         candidates,
         control,
         aggregator: aggregator.clone(),
+        chunk,
     };
-    let chunks = candidates.len().div_ceil(CHUNK);
-    let threads = control.threads.min(chunks);
+    let chunks = candidates.len().div_ceil(chunk);
     if candidates.len() < PARALLEL_FROM || threads < 2 {
         let mut next = 0;
         return worker().work(0, 1, |samples, duration| {
@@ -169,17 +190,17 @@ fn run_all(
         let receivers: Vec<_> = (0..threads)
             .map(|first| {
                 // the bound keeps the results that wait for their turn few
-                let (send, receive) = mpsc::sync_channel(2);
+                let (send, receive) = mpsc::sync_channel(QUEUED);
                 // the buffers come back: allocating them on one thread and freeing on another does not scale
                 let (give_back, returned) = mpsc::channel::<Vec<(Samples, Duration)>>();
                 let worker = worker();
                 scope.spawn(move || {
-                    let mut batch = Vec::with_capacity(CHUNK);
+                    let mut batch = Vec::with_capacity(chunk);
                     // every chunk is full but the last one of the query
                     let total = worker.candidates.len();
                     let mut left = (first..chunks)
                         .step_by(threads)
-                        .map(|chunk| CHUNK.min(total - chunk * CHUNK));
+                        .map(|i| chunk.min(total - i * chunk));
                     let mut size = left.next().unwrap_or(0);
                     let mut spare: Vec<Samples> = Vec::new();
                     let result = worker.work(first, threads, |samples, duration| {
@@ -193,7 +214,7 @@ fn run_all(
                             return Ok(());
                         }
                         size = left.next().unwrap_or(0);
-                        send.send(Ok(std::mem::replace(&mut batch, Vec::with_capacity(CHUNK))))
+                        send.send(Ok(std::mem::replace(&mut batch, Vec::with_capacity(chunk))))
                             .map_err(|_| QueryError::Cancelled)
                     });
                     if let Err(error) = result {
@@ -355,7 +376,13 @@ pub fn execute(
     .ok_or(QueryError::InvalidWindow)?;
 
     let units = Units {
-        replaced: replaced_units(request, has_percentage),
+        replaced: replaced_units(
+            request,
+            options,
+            passes
+                .as_ref()
+                .is_some_and(group::calculates_percentage_of_group),
+        ),
         volume: request.grouping == TimeGrouping::Sum,
     };
     let settings = Settings::new(
@@ -389,20 +416,18 @@ pub fn execute(
         })
         .collect();
     let mut grouping = match &passes {
-        Some(passes) => Some(
-            Grouping::new(
-                passes.clone(),
-                &group::Setup {
-                    members: &members,
-                    options,
-                    units,
-                    points: window.points,
-                    max_cells: control.max_cells,
-                },
-            )
-            .filter(|_| fits(1))
-            .ok_or(QueryError::TooLarge)?,
-        ),
+        Some(_) if !fits(1) => return Err(QueryError::TooLarge),
+        Some(passes) => Some(Grouping::new(
+            passes.clone(),
+            &group::Setup {
+                members: &members,
+                options,
+                units,
+                points: window.points,
+                max_cells: control.max_cells,
+                control,
+            },
+        )?),
         None => None,
     };
 
@@ -539,9 +564,15 @@ pub fn execute(
     )?;
 
     let any_queried = reports.iter().any(|r| r.flags.contains(DimFlags::QUERIED));
-    let any_nonzero = reports
-        .iter()
-        .any(|r| r.flags.contains(DimFlags::QUERIED | DimFlags::NONZERO));
+    // As C: a v1 answer does not learn what the query found to be nonzero, only what naming a dimension preset,
+    // so `nonzero` is dropped there unless dimensions were named.
+    let any_nonzero = reports.iter().any(|r| {
+        r.flags.contains(DimFlags::QUERIED)
+            && match grouping {
+                Some(_) => r.flags.contains(DimFlags::NONZERO),
+                None => r.role == Role::Named,
+            }
+    });
     if any_queried && !any_nonzero {
         table.options.remove(Options::NONZERO);
     }
@@ -621,7 +652,103 @@ pub fn execute(
     reports.sort_by_key(|r| r.input);
     table.summary = summary::build(metrics, &reports);
     table.metrics = reports;
-    limit::apply(&mut table, request.cardinality_limit);
+    limit::apply(&mut table, request.cardinality_limit, control)?;
     stopped(control)?;
     Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+    use crate::testing::{START, inputs};
+
+    #[test]
+    fn what_the_threads_hold_does_not_grow_with_the_metrics() {
+        const METRICS: usize = 300;
+        const ROWS: usize = 1 << 16;
+        const THREADS: usize = 8;
+        let seconds = ROWS as Seconds;
+        let opened = Arc::new(AtomicUsize::new(0));
+        let inputs = inputs(METRICS, seconds, &opened);
+        let candidates: Vec<Candidate> = inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| {
+                let mut tiers: Tiers = [None; STORAGE_TIERS];
+                tiers[0] = input.tiers[0]
+                    .as_ref()
+                    .map(|t| TierData::new(&*t.metric, t.update_every));
+                Candidate {
+                    index,
+                    input,
+                    tiers,
+                    flags: DimFlags::SELECTED,
+                }
+            })
+            .collect();
+        let candidates: Vec<&Candidate> = candidates.iter().collect();
+        let request = Request::new(START, START + seconds, 0, START + seconds + 100);
+        let database = Database {
+            first: START + 1,
+            last: START + seconds,
+            update_every: 1,
+            tier_update_every: None,
+        };
+        let window = window::calculate(
+            &WindowRequest {
+                after: request.after,
+                before: request.before,
+                points: 0,
+                now: request.now,
+                resampling: 0,
+                options: request.options,
+                latest: false,
+            },
+            &database,
+        )
+        .unwrap();
+        assert!(window.points >= ROWS);
+        let settings = Settings::new(
+            window,
+            request.grouping,
+            request.options,
+            None,
+            request.priority,
+            0,
+        );
+        let aggregator = aggregator(request.grouping, "", &request.smoothing, &window);
+        let control = Control {
+            threads: THREADS,
+            ..Control::default()
+        };
+
+        let (mut consumed, mut most) = (0, 0);
+        let consume = |i: usize, samples: &Samples, _| {
+            assert_eq!(i, consumed);
+            assert_eq!(samples.values.last(), Some(&(i as f64)));
+            // let the threads run as far ahead as they can
+            if i == 0 {
+                let mut seen = 0;
+                while seen != opened.load(Ordering::SeqCst) {
+                    seen = opened.load(Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            most = most.max(opened.load(Ordering::SeqCst) - consumed);
+            consumed += 1;
+        };
+        run_all(settings, &aggregator, &candidates, &control, consume).unwrap();
+        assert_eq!(consumed, METRICS);
+        // and the cursors opened ahead, which hold no rows yet
+        let limit = IN_FLIGHT / ROWS + THREADS * LOOKAHEAD;
+        assert!(most <= limit, "{most} metrics in flight, at most {limit}");
+    }
+
+    #[test]
+    fn usual_queries_keep_their_threads() {
+        assert_eq!(share(5000, 600, 16), (16, CHUNK));
+        assert_eq!(share(100, 600, 16), (4, CHUNK));
+    }
 }

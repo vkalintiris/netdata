@@ -12,6 +12,7 @@ mod engine;
 mod execute;
 mod flags;
 mod group;
+mod labels;
 mod limit;
 mod lookup;
 mod plan;
@@ -19,6 +20,8 @@ mod request;
 mod stats;
 mod summary;
 mod table;
+#[cfg(test)]
+mod testing;
 mod window;
 
 pub use engine::execute;

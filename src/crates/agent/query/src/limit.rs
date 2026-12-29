@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The cardinality limit: the largest columns stay, the rest become one. C: `query-cardinality-limit.c`.
 
+use crate::engine::stopped;
 use crate::flags::{DimFlags, Options, ValueFlags};
+use crate::labels::Labels;
+use crate::request::{Control, QueryError};
 use crate::stats::Stats;
 use crate::table::{Cardinality, Column, Table, exposed};
 
-pub(crate) fn apply(table: &mut Table, limit: usize) {
+pub(crate) fn apply(table: &mut Table, limit: usize, control: &Control) -> Result<(), QueryError> {
     let width = table.columns.len();
     if limit == 0 || width <= limit {
-        return;
+        return Ok(());
     }
     let raw = table.options.contains(Options::RAW);
     // hidden columns are only denominators: they are neither shown nor folded
@@ -32,7 +35,7 @@ pub(crate) fn apply(table: &mut Table, limit: usize) {
         })
         .collect();
     if ranked.len() <= limit {
-        return;
+        return Ok(());
     }
     ranked.sort_by(|a, b| {
         b.1.total_cmp(&a.1)
@@ -82,25 +85,22 @@ pub(crate) fn apply(table: &mut Table, limit: usize) {
     if !same_units {
         rest.units.clone_from(&table.columns[first].source_units);
     }
-    for &(d, _) in &folded {
+    let mut labels: Labels<&str> = Labels::default();
+    for (i, &(d, _)) in folded.iter().enumerate() {
+        if i % 64 == 63 {
+            stopped(control)?;
+        }
         let column = &table.columns[d];
         rest.flags |= column.flags & DimFlags::NOT_RATE;
         rest.contributors += column.contributors;
         rest.stored.merge(&column.stored);
         for (key, values) in &column.labels {
-            match rest.labels.iter_mut().find(|(k, _)| k == key) {
-                Some((_, all)) => {
-                    let new: Vec<String> = values
-                        .iter()
-                        .filter(|v| !all.contains(v))
-                        .cloned()
-                        .collect();
-                    all.extend(new);
-                }
-                None => rest.labels.push((key.clone(), values.clone())),
+            for value in values {
+                labels.add(key, value);
             }
         }
     }
+    rest.labels = labels.into_owned();
 
     let last = limit - 1;
     let mut view = Stats::ZERO;
@@ -215,5 +215,28 @@ pub(crate) fn apply(table: &mut Table, limit: usize) {
         .any(|c| exposed(c.flags, table.options))
     {
         table.options.remove(Options::NONZERO);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use super::*;
+    use crate::testing::{START, inputs};
+    use crate::{Request, execute};
+
+    #[test]
+    fn folding_stops_when_asked() {
+        let metrics = inputs(200, 10, &Arc::default());
+        let request = Request::new(START, START + 10, 1, START + 100);
+        let mut table = execute(&request, &metrics, &Control::default()).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let control = Control {
+            cancelled: Some(&cancelled),
+            ..Control::default()
+        };
+        assert_eq!(apply(&mut table, 2, &control), Err(QueryError::Cancelled));
     }
 }

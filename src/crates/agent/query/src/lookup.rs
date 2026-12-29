@@ -166,14 +166,8 @@ impl Evaluator {
             }
         }
 
-        let mut options = lookup.options;
-        if !self
-            .cells
-            .iter()
-            .any(|c| c.3.contains(DimFlags::QUERIED | DimFlags::NONZERO))
-        {
-            options.remove(Options::NONZERO);
-        }
+        // as C, `nonzero` stays also when it leaves nothing: only data answers drop it then
+        let options = lookup.options;
         let counted = |c: &&mut (f64, f64, ValueFlags, DimFlags)| {
             c.3.contains(DimFlags::QUERIED) && !c.2.contains(ValueFlags::EMPTY)
         };
