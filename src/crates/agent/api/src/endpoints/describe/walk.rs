@@ -50,7 +50,7 @@ impl Versions {
 }
 
 /// The first word of the pattern that says something about the name, the GUID or the node id of a node decides.
-fn matches_host(pattern: &SimplePattern, host: &Host) -> bool {
+pub(crate) fn matches_host(pattern: &SimplePattern, host: &Host) -> bool {
     let by = |text: &str| match pattern.check(text) {
         PatternMatch::Positive => Some(true),
         PatternMatch::Negative => Some(false),
@@ -63,6 +63,18 @@ fn matches_host(pattern: &SimplePattern, host: &Host) -> bool {
             by(&id.to_string())
         })
         .unwrap_or(false)
+}
+
+/// What a window is held against for a node. As in C, a node without data keeps samples from the start of time:
+/// while online it is in every window.
+pub(crate) fn node_span(data: Option<Span>, online: bool) -> Span {
+    let mut span = data.unwrap_or(Span {
+        first: 0,
+        last: 0,
+        collected: false,
+    });
+    span.collected |= online;
+    span
 }
 
 pub(super) fn walk(
@@ -106,11 +118,9 @@ pub(super) fn walk(
                 span.is_some_and(|span| span.overlaps(window, asked.now, update_every))
             })
         };
-        let host_span = of.as_ref().and_then(|of| of.span()).map(|span| Span {
-            collected: span.collected || host.is_online(),
-            ..span
-        });
-        if !in_window(host_span, 0) {
+        let data = of.as_ref().and_then(|of| of.span());
+        let host_span = node_span(data, host.is_online());
+        if !in_window(Some(host_span), 0) {
             continue;
         }
         control.check()?;
@@ -175,4 +185,28 @@ pub(super) fn walk(
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_contexts::Window;
+
+    use super::*;
+
+    #[test]
+    fn an_online_node_without_data_is_in_an_old_window() {
+        let old = Window {
+            after: 100,
+            before: 200,
+        };
+        let now = 1_000_000;
+        assert!(node_span(None, true).overlaps(old, now, 0));
+        assert!(!node_span(None, false).overlaps(old, now, 0));
+        let data = Span {
+            first: 500,
+            last: 600,
+            collected: false,
+        };
+        assert!(!node_span(Some(data), true).overlaps(old, now, 0));
+    }
 }

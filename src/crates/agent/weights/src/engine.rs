@@ -31,6 +31,8 @@ struct Found {
     weight: Weight,
     /// The value is a share of samples, not a ratio to the baseline.
     share: bool,
+    /// False for a metric that only adds to the total of a percentage.
+    scored: bool,
 }
 
 /// What one thread makes.
@@ -143,6 +145,23 @@ impl Engine<'_> {
         Ok(Answer { table, durations })
     }
 
+    /// The value of a metric that is queried alone: all of itself, so 100, when shares are asked and it is not
+    /// zero.
+    fn alone(&self, value: f64) -> f64 {
+        let whole = self.request.shares() && !self.request.together();
+        if whole && value.is_finite() && value != 0.0 {
+            100.0
+        } else {
+            value
+        }
+    }
+
+    fn scored(&self, metric: usize) -> bool {
+        self.metrics
+            .get(metric)
+            .is_some_and(|m| self.request.scores(m.role))
+    }
+
     /// Keeps a score. Scores that are not numbers, and zero ones under `nonzero`, are dropped.
     #[allow(clippy::too_many_arguments)]
     fn register(
@@ -156,6 +175,8 @@ impl Engine<'_> {
         duration: Duration,
     ) {
         let value = value.abs();
+        let scored = self.scored(metric);
+        // under `nonzero` a zero is neither shown nor part of a total
         if !value.is_finite() || (value == 0.0 && self.request.options.contains(Options::NONZERO)) {
             return;
         }
@@ -172,6 +193,7 @@ impl Engine<'_> {
                 node_selected: true,
             },
             share,
+            scored,
         });
     }
 
@@ -186,15 +208,25 @@ impl Engine<'_> {
         let answer = self.ask(&query, metrics, &mut worker.statistics)?;
         let anomaly_over_gaps = self.options.contains(Options::ANOMALY_BIT)
             && self.request.grouping == TimeGrouping::Average
-            && !self.request.options.contains(Options::DIMS_MIN2MAX);
+            && !self.request.options.contains(Options::DIMS_MIN2MAX)
+            && !self.request.shares();
         for ((i, column), (&index, metric)) in answer
             .columns()
             .into_iter()
             .enumerate()
             .zip(job.iter().zip(metrics))
         {
-            let mut value = answer.value(column);
-            let stored = answer.stored(column);
+            let mut value = self.alone(answer.value(column));
+            let mut stored = answer.stored(column);
+            // one query of all metrics has a 0 where there is no data, and totals of nothing
+            if self.request.together() {
+                if value.is_nan() {
+                    value = 0.0;
+                }
+                if stored.count == 0 {
+                    stored.sum = f64::NAN;
+                }
+            }
             // time without samples had no anomalies, but it is part of the window
             let update_every = i64::from(metric.instance.update_every);
             let seconds = answer.table.window.update_every;
@@ -242,10 +274,13 @@ impl Engine<'_> {
                 base_columns.get(i).copied().flatten(),
                 high_columns.get(i).copied().flatten(),
             );
+            if !self.scored(index) {
+                continue;
+            }
             // a metric may have appeared in the highlighted window
-            let average = base.value(b);
+            let average = self.alone(base.value(b));
             let before = if average.is_finite() { average } else { 0.0 };
-            let after = high.value(h);
+            let after = self.alone(high.value(h));
             if !after.is_finite() || before == after {
                 continue;
             }
@@ -257,7 +292,8 @@ impl Engine<'_> {
             let side = if after < before { '<' } else { '>' };
             countif.grouping_options = format!("{side}{before:.7}");
             let count = self.ask(&countif, one, &mut worker.statistics)?;
-            let share = count.value(count.columns().first().copied().flatten()) / 100.0;
+            let percent = self.alone(count.value(count.columns().first().copied().flatten()));
+            let share = percent / 100.0;
             if !share.is_finite() {
                 continue;
             }
@@ -302,6 +338,7 @@ impl Engine<'_> {
             .into_iter()
             .enumerate()
             .filter_map(|(i, column)| Some((i, column.filter(|&c| usable(&high, c))?)))
+            .filter(|&(i, _)| job.get(i).is_some_and(|&index| self.scored(index)))
             .collect();
         if candidates.is_empty() {
             return Ok(());
@@ -318,8 +355,8 @@ impl Engine<'_> {
             };
             let started = Instant::now();
             let probability = worker.samples.probability(
-                (0..base.table.rows).map(|row| base.table.value(row, b)),
-                (0..high.table.rows).map(|row| high.table.value(row, h)),
+                (0..base.table.rows).map(|row| self.alone(base.table.value(row, b))),
+                (0..high.table.rows).map(|row| self.alone(high.table.value(row, h))),
                 shifts,
             );
             let (Some(probability), Some(&index)) = (probability, job.get(i)) else {
@@ -340,7 +377,7 @@ impl Engine<'_> {
     }
 
     fn run(&self, worker: &mut Worker, job: &[usize]) -> Result<(), QueryError> {
-        // the selection's marks do not apply: every metric is queried and scored on its own
+        // every metric is queried on its own: the marks of the selection are applied here, not by the query
         let metrics: Vec<MetricInput> = job
             .iter()
             .filter_map(|&i| self.metrics.get(i))
@@ -370,7 +407,12 @@ impl Engine<'_> {
             .min((self.control.max_cells / rows.max(1)).max(1));
         let mut jobs: Vec<Vec<usize>> = Vec::new();
         let mut open: HashMap<(u32, Option<u32>), usize> = HashMap::new();
-        for (index, metric) in self.metrics.iter().enumerate() {
+        let read = self
+            .metrics
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| self.request.reads(m.role));
+        for (index, metric) in read {
             let forced = self.request.tier.filter(|&t| t > 0);
             let key = (
                 metric.instance.update_every,
@@ -391,9 +433,19 @@ impl Engine<'_> {
     }
 }
 
-/// Scores the metrics. They are all looked at, whatever their role, and their order is that of the
-/// results: nodes, then contexts, instances and dimensions, as the answers nest them. `progress` counts
-/// the metrics done.
+/// Turns the values of metrics that were queried together into shares of their total. C:
+/// `rrd2rrdr_convert_values_to_percentage_of_total()`.
+fn share_of_total(found: &mut [Found]) {
+    let total: f64 = found.iter().map(|f| f.weight.value).sum();
+    let total = if total == 0.0 { 1.0 } else { total };
+    for f in found {
+        f.weight.value = f.weight.value * 100.0 / total;
+    }
+}
+
+/// Scores the metrics. Those [`Role::Excluded`] are ignored. A [`Role::Hidden`] one has no score, unless the
+/// answer has the raw parts of a percentage. Their order is that of the results: nodes, then contexts,
+/// instances and dimensions, as the answers nest them. `progress` counts the metrics done.
 pub fn run(
     request: &Request,
     metrics: &[MetricInput],
@@ -431,6 +483,12 @@ pub fn run(
     };
 
     let jobs = engine.jobs();
+    let examined = metrics.iter().filter(|m| request.examines(m.role)).count();
+    // those that are only counted are done
+    let unread = examined - jobs.iter().map(Vec::len).sum::<usize>();
+    if let Some(progress) = progress {
+        progress.fetch_add(unread, Ordering::Relaxed);
+    }
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let work = || -> Result<Worker, QueryError> {
@@ -477,6 +535,27 @@ pub fn run(
         }
     }
     found.sort_unstable_by_key(|f| f.weight.metric);
+    // C asks the database about a hidden dimension before it drops it, once for each window of `volume`, and
+    // counts no query for one that is only part of a total
+    let windows_asked = if request.method == Method::Volume {
+        2
+    } else {
+        1
+    };
+    if request.together() {
+        let only_total = jobs
+            .iter()
+            .flatten()
+            .filter(|&&i| metrics.get(i).is_some_and(|m| !request.scores(m.role)))
+            .count();
+        statistics.db_queries = statistics.db_queries.saturating_sub(only_total as u64);
+        if request.shares() {
+            share_of_total(&mut found);
+        }
+    } else {
+        statistics.db_queries += unread as u64 * windows_asked;
+    }
+    found.retain(|f| f.scored);
 
     if request.spreads() {
         let mut scores: Vec<(f64, bool)> =
@@ -494,7 +573,7 @@ pub fn run(
         spread: request.spreads(),
         limit: request.limit,
         results: found.into_iter().map(|f| f.weight).collect(),
-        examined: metrics.len(),
+        examined,
         statistics,
         duration: Duration::ZERO,
     };

@@ -151,3 +151,22 @@ fn options_counted_in_samples_are_migrated() {
     assert!(!file.exists("ml", "random sampling ratio"));
     assert!(file.exists("ml", "obsolete random sampling ratio"));
 }
+
+#[test]
+fn negative_numbers_are_the_lowest_of_their_range() {
+    let c = config(&[
+        ("max training vectors", "-1"),
+        ("number of models per dimension", "-1"),
+        ("num training threads", "-4"),
+        ("flush models batch size", "-1"),
+    ]);
+    assert_eq!(
+        (
+            c.max_training_vectors,
+            c.models_per_dimension,
+            c.training_threads,
+            c.flush_batch_size
+        ),
+        (2, 1, 4, 8)
+    );
+}

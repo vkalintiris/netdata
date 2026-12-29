@@ -42,6 +42,8 @@ struct State {
     downstream: bool,
     /// The training queue holds this dimension.
     queued: bool,
+    /// ml.db could not be asked for the models.
+    load_failed: bool,
 }
 
 /// The state of a dimension, for the ML slot of the model.
@@ -355,6 +357,16 @@ impl MlDimension {
     pub(crate) fn wants_stored_models(&self) -> bool {
         let state = self.0.lock();
         state.enabled && state.models.is_empty()
+    }
+
+    pub(crate) fn load_failed(&self, failed: bool) {
+        self.0.lock().load_failed = failed;
+    }
+
+    /// Whether to ask ml.db once more: not when a model was installed meanwhile.
+    pub(crate) fn wants_load_again(&self) -> bool {
+        let state = self.0.lock();
+        state.load_failed && state.models.is_empty()
     }
 
     /// Takes what ml.db holds, oldest first, unless a model was installed while it was asked.

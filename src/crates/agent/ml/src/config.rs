@@ -124,6 +124,9 @@ fn migrate(config: &Config, update_every: u32) {
 
 impl MlConfig {
     /// Reads the section, writing back what C writes back.
+    ///
+    /// A number below the range of its option is taken as the lowest, negative ones too. C reads most of them as
+    /// unsigned, so there a negative one becomes the highest.
     pub fn load(config: &Config, env: &Environment) -> Self {
         migrate(config, env.update_every);
 

@@ -6,7 +6,7 @@ mod common;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use common::{BASE, fixture};
-use nd_query::{Control, MetricInput, QueryError};
+use nd_query::{Control, MetricInput, Options, QueryError, Role};
 use nd_weights::{Error, Method, Request, Weights, Windows, run};
 
 const NOW: i64 = 1_798_571_000;
@@ -165,4 +165,43 @@ fn strongest_of_measured_scores() {
         weights.strongest(&metrics, 1000).len(),
         weights.results.len()
     );
+}
+
+// The selection's roles hold for every caller.
+#[test]
+fn excluded_metrics_are_ignored_and_hidden_ones_are_not_scored() {
+    let mut metrics = fixture();
+    metrics[0].role = Role::Excluded;
+    metrics[1].role = Role::Hidden;
+    for method in [Method::Value, Method::Ks2, Method::Volume] {
+        let weights = run(&request(method), &metrics, &Control::default(), None).unwrap();
+        assert!(!weights.results.is_empty());
+        assert!(weights.results.iter().all(|w| w.metric > 1), "{method:?}");
+        // a hidden one counts as looked at, except where one query leaves it out
+        assert_eq!(weights.examined, metrics.len() - 1);
+    }
+    let mut together = request(Method::Value);
+    together.as_one_query = true;
+    let weights = run(&together, &metrics, &Control::default(), None).unwrap();
+    assert_eq!(weights.examined, metrics.len() - 2);
+}
+
+#[test]
+fn a_percentage_of_one_query_is_of_all_of_it_whatever_the_threads() {
+    let metrics = many(30);
+    let mut request = request(Method::Value);
+    request.as_one_query = true;
+    request.options |= Options::PERCENTAGE | Options::ABSOLUTE;
+    let mut control = Control::default();
+    let one = run(&request, &metrics, &control, None).unwrap();
+    control.threads = 8;
+    let eight = run(&request, &metrics, &control, None).unwrap();
+    assert_eq!(scores(&one), scores(&eight));
+    let total: f64 = one.results.iter().map(|w| w.value).sum();
+    assert!((total - 100.0).abs() < 1e-9, "{total}");
+
+    // each metric alone is all of itself
+    request.as_one_query = false;
+    let alone = run(&request, &metrics, &control, None).unwrap();
+    assert!(alone.results.iter().all(|w| w.value == 100.0));
 }

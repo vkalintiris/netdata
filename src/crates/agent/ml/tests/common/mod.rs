@@ -137,10 +137,15 @@ impl Registry for Daemon {
 pub struct MemoryStore {
     pub batches: Mutex<Vec<Batch>>,
     pub rows: Mutex<Vec<ModelRow>>,
+    /// The next loads fail with these, the last one first.
+    pub load_errors: Mutex<Vec<StoreError>>,
 }
 
 impl ModelStore for MemoryStore {
     fn load(&self, _: &Uuid, after: Seconds, limit: u32) -> Result<Vec<ModelRow>, StoreError> {
+        if let Some(error) = self.load_errors.lock().unwrap().pop() {
+            return Err(error);
+        }
         let rows = self.rows.lock().unwrap();
         Ok(rows
             .iter()

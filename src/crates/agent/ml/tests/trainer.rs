@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use common::{Daemon, MemoryStore, config, wave};
 use nd_ml::{
-    Lookup, MlChart, MlHost, Model, Trainer, Worker, Workers,
+    Lookup, MlChart, MlHost, Model, StoreError, Trainer, Worker, Workers,
     wire::{MessageIds, encode_payload},
 };
 
@@ -222,6 +222,36 @@ fn stored_models_are_loaded_into_an_empty_dimension() {
     let handle = daemon.add(0, &host, Vec::new());
     assert!(trainer.load_models(&handle));
     assert_eq!(handle.metric.state.models(), [model(now - 100, now - 50)]);
+}
+
+#[test]
+fn a_failed_load_is_tried_again_and_a_missing_database_is_not() {
+    let daemon = Daemon::default();
+    let store = Arc::new(MemoryStore::default());
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as u32;
+    *store.rows.lock().unwrap() = vec![(&model(now - 100, now - 50)).into()];
+    let trainer = Trainer::new(config(&[]), daemon.clone(), Some(store.clone()));
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let mut worker = Worker::new(0);
+
+    // the database was busy: the other dimensions are still asked for, this one again at its turn
+    let handle = daemon.add(0, &host, Vec::new());
+    *store.load_errors.lock().unwrap() = vec![StoreError::Failed];
+    assert!(trainer.load_models(&handle));
+    assert!(handle.metric.state.models().is_empty());
+    trainer.enqueue(0, &handle.metric.state);
+    trainer.step(&mut worker).unwrap();
+    assert_eq!(handle.metric.state.models(), [model(now - 100, now - 50)]);
+
+    let gone = daemon.add(1, &host, Vec::new());
+    *store.load_errors.lock().unwrap() = vec![StoreError::Unavailable];
+    assert!(!trainer.load_models(&gone));
+    trainer.enqueue(1, &gone.metric.state);
+    // the first one is queued ahead of it
+    trainer.step(&mut worker).unwrap();
+    trainer.step(&mut worker).unwrap();
+    assert!(gone.metric.state.models().is_empty());
 }
 
 #[test]

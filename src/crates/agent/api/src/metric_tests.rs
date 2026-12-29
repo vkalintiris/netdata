@@ -118,10 +118,23 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("/api/v3/weights?contexts=", "/db/query_result_points", ""),
     ("/api/v3/weights?scope_contexts=", "/db/db_points_read", ""),
     ("/weights?", "/result/", "~"),
-    // `nd-weights` scores every metric alone, and a share of one is meaningless, so C scores and counts otherwise
-    ("options=percentage", "/", ""),
-    // `nd-weights` gives no score to a dimension without data; C scores it 0 when no other option is asked
-    ("method=value&tier=0", "/", ""),
+    // A metric that C asks alone is all of its percentage. C computes `v * 100 / v`, which is not always 100, and
+    // ranks by the rounding; here all of them are equal.
+    (
+        "/v1/weights?after=1798572572&before=1798572652&points=80&method=anomaly-rate&options=percentage",
+        "/contexts/fx.ctx/",
+        "",
+    ),
+    (
+        "/v1/weights?after=1798572572&before=1798572652&points=80&options=percentage",
+        "/contexts/fx.ctx/",
+        "",
+    ),
+    (
+        "/v3/weights?after=1798572572&before=1798572652&points=80&method=anomaly-rate&options=percentage",
+        "/result/",
+        "/5:",
+    ),
 ];
 
 /// Whether two numbers of a line `path: ours | c` are within 5 % of each other.

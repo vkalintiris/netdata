@@ -183,19 +183,23 @@ struct Scored<'a> {
 }
 
 impl MetricWeights {
+    /// Whether C answers with one query of all metrics. It does so for this case, and goes metric by metric
+    /// for every other one.
+    fn one_query(&self, request: &WeightsRequest) -> bool {
+        let by_value = matches!(request.query.method, Method::Value | Method::AnomalyRate);
+        let contexts = [&request.select.contexts, &request.scope.contexts]
+            .iter()
+            .any(|c| c.as_deref().is_some_and(|c| c != "*"));
+        self.shape == WeightsShape::Multinode && by_value && contexts
+    }
+
     fn selected(
         &self,
         caller: &Caller<'_>,
         request: &WeightsRequest,
         windows: &Windows,
-    ) -> Result<(Vec<MetricInput>, usize), ApiError> {
+    ) -> Result<Vec<MetricInput>, ApiError> {
         let v1 = self.shape != WeightsShape::Multinode;
-        let by_value = matches!(request.query.method, Method::Value | Method::AnomalyRate);
-        let contexts = [&request.select.contexts, &request.scope.contexts]
-            .iter()
-            .any(|c| c.as_deref().is_some_and(|c| c != "*"));
-        // C answers this case with one query of the shown dimensions, and every other one metric by metric
-        let shown_only = !v1 && by_value && contexts;
         let named = request.select.dimensions.is_some() || request.scope.dimensions.is_some();
         let highlight = windows.highlight;
         let picked = self.data.select(
@@ -211,19 +215,19 @@ impl MetricWeights {
                 },
                 match_ids: request.query.options.contains(Options::MATCH_IDS),
                 match_names: request.query.options.contains(Options::MATCH_NAMES),
-                all_dimensions: !shown_only && !named,
+                // one query has the other dimensions only as parts of the total of a percentage
+                all_dimensions: if self.one_query(request) {
+                    request.query.options.contains(Options::PERCENTAGE)
+                } else {
+                    !named
+                },
                 host: v1.then_some(caller.host.machine_guid),
                 chart: None,
                 covers: Some(&|first, last, collected| windows.covered_by(first, last, collected)),
             },
             &caller.control,
         )?;
-        let mut metrics = picked.metrics;
-        // hidden dimensions are not scored, but count as looked at, unless one query of all of them left them out
-        let all = metrics.len();
-        metrics.retain(|m| matches!(m.role, Role::Selected | Role::Named));
-        let hidden = if shown_only { 0 } else { all - metrics.len() };
-        Ok((metrics, hidden))
+        Ok(picked.metrics)
     }
 }
 
@@ -249,6 +253,7 @@ impl Operation for MetricWeights {
         let mut query = request.query.clone();
         query.now = caller.now;
         query.smoothing = self.data.smoothing;
+        query.as_one_query = self.one_query(request);
         let refused = |error: Error| {
             let code = match error {
                 Error::Query(nd_query::QueryError::Timeout) => return failure(504, "timed out"),
@@ -264,7 +269,7 @@ impl Operation for MetricWeights {
             Ok(windows) => windows,
             Err(error) => return Ok(refused(error)),
         };
-        let (metrics, hidden) = match self.selected(caller, request, &windows) {
+        let metrics = match self.selected(caller, request, &windows) {
             Ok(selected) => selected,
             Err(ApiError::Timeout) => return Ok(failure(504, "timed out")),
             Err(ApiError::Cancelled) => return Ok(failure(499, "interrupted")),
@@ -272,7 +277,7 @@ impl Operation for MetricWeights {
         };
 
         let done = AtomicUsize::new(0);
-        let all = metrics.len() as u64;
+        let all = metrics.iter().filter(|m| m.role != Role::Excluded).count() as u64;
         self.transactions.expect(caller.transaction, all);
         let tick = || {
             let done = done.load(Relaxed) as u64;
@@ -291,16 +296,11 @@ impl Operation for MetricWeights {
                 Some(&done),
             )
         });
-        let mut weights = match scored {
+        let weights = match scored {
             Ok(weights) => weights,
             Err(error) => return Ok(refused(error)),
         };
 
-        // C asks the database about a hidden dimension before it drops it
-        weights.examined += hidden;
-        // volume asks once for each of its two windows
-        let windows_asked = if query.method == Method::Volume { 2 } else { 1 };
-        weights.statistics.db_queries += (hidden * windows_asked) as u64;
         let scored = Scored {
             request,
             weights: &weights,
@@ -321,7 +321,8 @@ impl Operation for MetricWeights {
             Some(body) => Reply::new(ContentType::Json, body),
             None => failure(404, "no results produced."),
         };
-        Ok(reply.cacheable(!weights.windows.relative))
+        // never cached, as in C: samples of a window can still arrive by replication
+        Ok(reply)
     }
 }
 
@@ -362,5 +363,47 @@ fn times(json: &mut JsonWriter, keys: [&str; 2], after: Seconds, before: Seconds
 
 /// How many database tiers the metrics have.
 fn tiers(metrics: &[MetricInput]) -> usize {
-    metrics.iter().map(|m| m.tiers.len()).max().unwrap_or(1)
+    metrics
+        .iter()
+        // excluded ones come without their database
+        .filter(|m| m.role != Role::Excluded)
+        .map(|m| m.tiers.len())
+        .max()
+        .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_http::Auth;
+    use serde_json::json;
+
+    use super::*;
+    use crate::testing::World;
+
+    #[test]
+    fn answers_of_weights_are_not_cached() {
+        let spec = json!({"now": 1_800_000_000, "agent": {"guid": "11111111-2222-3333-4444-555555555555",
+            "hostname": "agent"}, "hosts": []});
+        let world = World::new(&spec);
+        let auth = Auth::default();
+        let now = 1_800_000_000;
+        let (caller, _) = world.caller("/api/v3/weights", now, &auth);
+        let operation = MetricWeights {
+            data: world.data.clone(),
+            shape: WeightsShape::Multinode,
+            transactions: Transactions::new(),
+        };
+        for query in [
+            "method=value&after=1799999000&before=1799999600",
+            "method=value",
+        ] {
+            let tiers = world.data.tier_count();
+            let request =
+                WeightsRequest::parse(WeightsShape::Multinode, &Params::new(query), tiers, now);
+            let reply = operation.run(&caller, &request).unwrap();
+            let mut response = nd_http::Response::default();
+            reply.write(&mut response);
+            assert!(!response.cacheable, "{query}");
+        }
+    }
 }

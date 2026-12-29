@@ -2,7 +2,7 @@
 //! What is asked, and the two windows that are compared.
 
 use nd_base::Seconds;
-use nd_query::{Options, Priority, QueryError, Smoothing, TimeGrouping, Timeframe};
+use nd_query::{Options, Priority, QueryError, Role, Smoothing, TimeGrouping, Timeframe};
 
 /// The most rows of one window of the Kolmogorov-Smirnov test.
 const MAX_POINTS: usize = 10_000;
@@ -85,6 +85,11 @@ pub struct Request {
     /// Keep the scores as measured, larger being stronger, also without the `raw` option. The MCP
     /// tools do.
     pub measured_scores: bool,
+    /// The metrics are answered as C answers `value` and `anomaly-rate` of v2 and v3 with a filter of contexts,
+    /// by one query of all of them: a metric without data scores 0, and a `percentage` is a share of the total of
+    /// all of them. Without it each metric is alone: it has no score without data, and its share is 100 or 0.
+    /// The other methods ignore it.
+    pub as_one_query: bool,
     pub priority: Priority,
 }
 
@@ -106,6 +111,7 @@ impl Request {
             timeout_ms: 0,
             limit: 0,
             measured_scores: false,
+            as_one_query: false,
             priority: Priority::SynchronousFirst,
         }
     }
@@ -125,6 +131,46 @@ impl Request {
             options |= Options::ANOMALY_BIT;
         }
         options
+    }
+
+    /// Whether the metrics are scored together, as [`Request::as_one_query`] says.
+    pub(crate) fn together(&self) -> bool {
+        self.as_one_query && !self.method.has_baseline()
+    }
+
+    /// Whether values become shares. A `raw` answer keeps them: the one who sums the answers of several agents
+    /// divides.
+    pub(crate) fn shares(&self) -> bool {
+        self.options.contains(Options::PERCENTAGE) && !self.options.contains(Options::RAW)
+    }
+
+    /// Whether a metric gets a score. A hidden one is only shown in the raw parts of a percentage, and never by
+    /// `ks2`.
+    pub(crate) fn scores(&self, role: Role) -> bool {
+        match role {
+            Role::Excluded => false,
+            Role::Hidden => {
+                self.options.contains(Options::PERCENTAGE | Options::RAW)
+                    && self.method != Method::Ks2
+            }
+            Role::Named | Role::Selected => true,
+        }
+    }
+
+    /// Whether the metric counts as looked at. One query of all metrics leaves hidden ones out, unless they are
+    /// part of the total of a percentage.
+    pub(crate) fn examines(&self, role: Role) -> bool {
+        match role {
+            Role::Excluded => false,
+            Role::Hidden => !self.together() || self.options.contains(Options::PERCENTAGE),
+            Role::Named | Role::Selected => true,
+        }
+    }
+
+    /// Whether the metric is queried: for its score, or because it is a part of a percentage, which C reads
+    /// also where it cannot count.
+    pub(crate) fn reads(&self, role: Role) -> bool {
+        self.scores(role) || (role == Role::Hidden && self.options.contains(Options::PERCENTAGE))
     }
 
     /// Whether the scores are replaced by their rank.

@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::{
-    Batch, MlConfig, MlDimension, MlHost, ModelStore, NewModel, Prune, QueueSnapshot,
+    Batch, MlConfig, MlDimension, MlHost, ModelStore, NewModel, Prune, QueueSnapshot, StoreError,
     dimension::Claim,
     queue::{PassTiming, Popped, Queue},
 };
@@ -415,8 +415,8 @@ impl<R: Registry> Trainer<R> {
         taken
     }
 
-    /// Gives a new dimension the models of ml.db. False when the database fails: stop asking for the other
-    /// dimensions of the host.
+    /// Gives a new dimension the models of ml.db. A load that fails is tried again by the workers, so the dimension
+    /// has to be queued as any other. False when ml.db is gone: stop asking for the other dimensions of the host.
     pub fn load_models(&self, target: &R::Target) -> bool {
         let dimension = target.dimension();
         let Some(store) = &self.store else {
@@ -427,8 +427,11 @@ impl<R: Registry> Trainer<R> {
         }
         let limit = self.config.models_per_dimension;
         let after = storage::load_after_cutoff(now(), limit, self.config.train_every);
-        let Ok(rows) = store.load(&target.uuid(), after, limit) else {
-            return false;
+        let rows = store.load(&target.uuid(), after, limit);
+        dimension.load_failed(rows == Err(StoreError::Failed));
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(error) => return error == StoreError::Failed,
         };
         let models = rows.iter().filter_map(|row| {
             let model = row.to_model();
@@ -544,14 +547,19 @@ impl<R: Registry> Trainer<R> {
                 unavailable = true;
                 self.queue.push(key);
             }
-            Resolved::Found(target) => match target.dimension().claim_for_training() {
-                Claim::Drop => {}
-                Claim::Keep => self.queue.push(key),
-                Claim::Train(generation) => {
-                    result = self.train(&target, generation, worker);
-                    self.queue.push(key);
+            Resolved::Found(target) => {
+                if target.dimension().wants_load_again() {
+                    self.load_models(&target);
                 }
-            },
+                match target.dimension().claim_for_training() {
+                    Claim::Drop => {}
+                    Claim::Keep => self.queue.push(key),
+                    Claim::Train(generation) => {
+                        result = self.train(&target, generation, worker);
+                        self.queue.push(key);
+                    }
+                }
+            }
         }
         let consumed = start.elapsed();
         let remaining = allotted.saturating_sub(consumed);
