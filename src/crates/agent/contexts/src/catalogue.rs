@@ -20,6 +20,8 @@ use crate::{
 };
 
 /// After an engine dropped samples, the retention of many metrics is read. More drops tend to follow, so it waits for them.
+/// Engines that keep samples only in memory never tell: with every sample they may drop one, and all of them when the last
+/// user of a metric goes. So their metrics are looked at this often.
 const RECHECK_AFTER: Seconds = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +61,8 @@ pub struct Catalogue<L: LiveChart> {
     hosts: List<Host<L>>,
     /// What to look at again, and since when that is known.
     recheck: Mutex<Option<(Seconds, Recheck)>>,
+    /// When the hosts that are only in memory were last looked at.
+    memory_checked: AtomicI64,
 }
 
 impl<L: LiveChart> Catalogue<L> {
@@ -72,6 +76,7 @@ impl<L: LiveChart> Catalogue<L> {
             }),
             hosts: List::default(),
             recheck: Mutex::default(),
+            memory_checked: AtomicI64::new(now),
         }
     }
     pub(crate) fn now(&self) -> Seconds {
@@ -95,8 +100,7 @@ impl<L: LiveChart> Catalogue<L> {
     }
     /// In the order they were added.
     pub fn hosts(&self) -> impl Iterator<Item = Arc<Host<L>>> + use<L> {
-        let hosts = self.hosts.snapshot();
-        (0..hosts.len()).filter_map(move |at| hosts.get(at).cloned())
+        self.hosts.snapshot().into_filtered(|_| true)
     }
     /// The host was deleted, with its rows and samples.
     pub fn remove_host(&self, guid: &Uuid) {
@@ -127,8 +131,14 @@ impl<L: LiveChart> Catalogue<L> {
         };
         if let Some((_, what)) = due {
             for host in self.hosts().filter(|host| host.is_surveyed()) {
-                let mut recheck = host.recheck.lock();
-                *recheck = Some(recheck.map_or(what, |before| before.and(what)));
+                host.request_check(what);
+            }
+        }
+        let since = self.memory_checked.load(Relaxed);
+        if !(since..since + RECHECK_AFTER).contains(&now) {
+            self.memory_checked.store(now, Relaxed);
+            for host in self.hosts().filter(|host| !host.is_stored) {
+                host.request_check(Recheck::All);
             }
         }
     }
@@ -154,13 +164,6 @@ impl<L: LiveChart> Catalogue<L> {
                 return true;
             }
         }
-        for host in self.hosts() {
-            let what = host.recheck.lock().take();
-            if let Some(what) = what {
-                host.recheck(what);
-                return true;
-            }
-        }
-        false
+        self.hosts().any(|host| host.check_requested())
     }
 }

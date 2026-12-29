@@ -150,7 +150,7 @@ impl<L: LiveChart> Metric<L> {
     pub(crate) fn is_only_in_higher_tiers(&self) -> bool {
         self.has(NOT_IN_TIER0)
     }
-    /// Nothing is left of it, and nobody can add to it. Decided under the lock of the context, where metrics become live.
+    /// Nothing is left of it, and nobody can add to it. Decided under the lock of the instance, where metrics become live.
     pub(crate) fn is_gone(&self) -> bool {
         self.retention().is_none() && self.state.load(Relaxed) & (LIVE | CHECK) == 0
     }

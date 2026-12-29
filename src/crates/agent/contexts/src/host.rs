@@ -5,7 +5,8 @@ use std::{
         Arc, Weak,
         atomic::{
             AtomicBool, AtomicI64, AtomicU64, AtomicUsize,
-            Ordering::{Acquire, Relaxed, Release},
+            Ordering::{Acquire, Relaxed, Release, SeqCst},
+            fence,
         },
     },
 };
@@ -14,13 +15,13 @@ use arc_swap::{ArcSwap, Guard};
 use nd_base::Seconds;
 use nd_model::Text;
 use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use crate::{
-    Backend, CardinalityLimit, ChartDescription, Context, Counts, Instance, LiveChart,
-    LiveDimension, Metric, Settings, Span, Unreadable, Window,
-    context::{Look, State},
+    Backend, CardinalityLimit, ChartDescription, Context, Counts, Instance, LiveChart, Settings,
+    Span, Unreadable, Window,
+    context::Look,
     list::{List, Named},
     publish::Subscription,
 };
@@ -61,14 +62,16 @@ pub struct Host<L: LiveChart> {
     /// Contexts that may differ from what the database and Cloud have.
     pub(crate) unpublished: Mutex<FxHashMap<Text, Arc<Context<L>>>>,
     gate: Mutex<Gate>,
-    /// Held while a chart finds its place or leaves it.
+    /// Held while a chart finds its place. Its removal does not wait for that.
     placing: Mutex<()>,
     /// How many instances have a chart.
     charts: AtomicUsize,
     /// It was loaded at least once, so its contexts are right.
     surveyed: AtomicBool,
     pub(crate) survey_claimed: AtomicBool,
-    pub(crate) recheck: Mutex<Option<Recheck>>,
+    checks: Mutex<Checks>,
+    /// The hidden charts that were dropped from memory. The database does not know which are.
+    pub(crate) hidden: Mutex<FxHashSet<Uuid>>,
     pub(crate) subscription: Mutex<Subscription>,
     span: Mutex<Option<Span>>,
     structure: AtomicU64,
@@ -113,6 +116,16 @@ impl Recheck {
             (Self::Window(window), Some(span)) => span.overlaps(window, now, 0),
         }
     }
+}
+
+/// Requests to read the retention again, and what was done of them. One thread at a time does them.
+#[derive(Default)]
+struct Checks {
+    wanted: Option<Recheck>,
+    running: bool,
+    requests: u64,
+    /// All requests up to this one are done.
+    done: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -180,27 +193,24 @@ impl<L: LiveChart> OpenHost<L> {
             return;
         };
         let known = chart.instance().filter(|instance| instance.is_of(chart));
-        if let Some(instance) = &known {
-            let stays = instance.locked(|place| {
-                let Some((context, state)) = place else {
-                    return false;
-                };
-                if context.id == description.context {
-                    instance.set_info(description.info.clone());
-                    if description.obsolete {
-                        instance.stop();
-                    }
-                    return true;
+        if let Some(instance) = &known
+            && let Some(context) = instance.context()
+        {
+            if context.id == description.context {
+                instance.set_info(description.info);
+                if description.obsolete {
+                    instance.stop();
                 }
-                context.instances.remove_if(|i| Arc::ptr_eq(i, instance));
-                state.moved_away = true;
-                false
-            });
-            // Still the old context, when it leaves it.
-            instance.mark();
-            if stays {
+                instance.mark();
                 return;
             }
+            {
+                let mut state = context.state.lock();
+                context.instances.remove(std::slice::from_ref(instance));
+                state.moved_away = true;
+            }
+            // Still the old context, which it leaves.
+            instance.mark();
         }
 
         loop {
@@ -223,6 +233,12 @@ impl<L: LiveChart> OpenHost<L> {
             instance.mark();
             if known.is_none() {
                 chart.set_instance(instance);
+                // The removal does not wait for us. It comes after the description is gone, and looks for the instance: with
+                // both fences, either it finds the instance or we see here that nothing describes the chart any more.
+                fence(SeqCst);
+                if chart.describe().is_none() {
+                    self.0.archive(chart);
+                }
             }
             return;
         }
@@ -237,104 +253,41 @@ impl<L: LiveChart> OpenHost<L> {
         description: &ChartDescription,
     ) -> Arc<Instance<L>> {
         let archived = context.instances.get(&description.id);
-        let instance = match (moving, archived) {
-            (Some(moving), archived) => {
-                if let Some(archived) = archived {
-                    moving.absorb(&archived);
-                    if archived.leave_chart() {
-                        self.0.charts.fetch_sub(1, Relaxed);
-                    }
+        let instance = if let Some(moving) = moving {
+            if let Some(archived) = archived {
+                if archived.leave() {
+                    self.0.charts.fetch_sub(1, Release);
                 }
-                moving.set_context(context);
-                context.instances.put(moving.clone());
-                moving.clone()
+                moving.absorb(&archived);
             }
-            (None, Some(archived)) => archived,
-            (None, None) => {
+            moving.set_context(context);
+            context.instances.put(moving.clone());
+            moving.clone()
+        } else {
+            // Counted first, because its removal can come at any time.
+            self.0.charts.fetch_add(1, Relaxed);
+            let taken = archived.and_then(|archived| {
+                let had_chart = archived.set_chart(chart)?;
+                Some((archived, had_chart))
+            });
+            if let Some((archived, had_chart)) = taken {
+                if had_chart {
+                    self.0.charts.fetch_sub(1, Release);
+                }
+                archived
+            } else {
                 let new = Instance::new(description.id.clone(), description.info.clone(), context);
+                new.set_chart(chart);
                 let new = Arc::new(new);
                 context.instances.put(new.clone());
                 new
             }
         };
         instance.set_info(description.info.clone());
-        if moving.is_none() && instance.set_chart(chart) {
-            self.0.charts.fetch_add(1, Relaxed);
-        }
         if description.obsolete {
             instance.stop();
         }
         instance
-    }
-}
-
-impl<L: LiveChart> Instance<L> {
-    /// Runs `work` under the lock of the context it is in, or without when it is in none any more.
-    fn locked<R>(&self, work: impl FnOnce(Option<(&Arc<Context<L>>, &mut State)>) -> R) -> R {
-        loop {
-            let Some(context) = self.context() else {
-                return work(None);
-            };
-            let mut state = context.state.lock();
-            // It may have moved while we waited.
-            if self
-                .context()
-                .is_some_and(|now| Arc::ptr_eq(&now, &context))
-            {
-                return work(Some((&context, &mut state)));
-            }
-        }
-    }
-
-    /// A dimension of `chart` came, was described differently, became obsolete or was revived. Nothing happens when another
-    /// chart took the instance over.
-    pub fn dimension_changed(self: &Arc<Self>, chart: &Arc<L>, dimension: &impl LiveDimension<L>) {
-        self.locked(|_| {
-            if !self.is_of(chart) {
-                return;
-            }
-            let Some(description) = dimension.describe() else {
-                return;
-            };
-            let (known, before) = (dimension.metric(), self.metrics.get(&description.id));
-            let is_same = matches!((&known, &before), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-            if let (true, Some(metric)) = (is_same, &before)
-                && metric.is_described_by(&description)
-            {
-                if description.obsolete {
-                    metric.stop();
-                }
-                return;
-            }
-            let instance = Arc::downgrade(self);
-            let metric = Metric::live(description, instance, before.as_deref(), is_same);
-            let metric = Arc::new(metric);
-            self.metrics.put(metric.clone());
-            dimension.set_metric(metric);
-        });
-        self.mark();
-    }
-
-    /// Its dimension is gone. Nothing happens when another dimension took the metric over.
-    pub fn dimension_removed(&self, dimension: &impl LiveDimension<L>) {
-        self.locked(|_| {
-            if let Some(metric) = dimension.metric()
-                && let Some(current) = self.metrics.get(&metric.id)
-                && Arc::ptr_eq(&current, &metric)
-            {
-                metric.archive();
-            }
-        });
-        self.mark();
-    }
-
-    /// Samples of the past were added, by replication.
-    pub fn retention_changed(&self) {
-        self.metrics
-            .snapshot()
-            .iter()
-            .for_each(|m| m.request_check());
-        self.mark();
     }
 }
 
@@ -369,7 +322,8 @@ impl<L: LiveChart> Host<L> {
             charts: AtomicUsize::new(0),
             surveyed: AtomicBool::new(!is_stored),
             survey_claimed: AtomicBool::new(!is_stored),
-            recheck: Mutex::default(),
+            checks: Mutex::default(),
+            hidden: Mutex::default(),
             subscription: Mutex::default(),
             span: Mutex::default(),
             structure: AtomicU64::new(0),
@@ -401,7 +355,9 @@ impl<L: LiveChart> Host<L> {
     }
     /// All that has data, hidden contexts included, in the order they came.
     pub fn contexts(&self) -> impl Iterator<Item = Arc<Context<L>>> + use<L> {
-        crate::instance::with_data(self.contexts.snapshot(), |c: &Context<L>| c.summary().span)
+        self.contexts
+            .snapshot()
+            .into_filtered(|context| context.summary().span.is_some())
     }
     pub fn context(&self, id: &str) -> Option<Arc<Context<L>>> {
         self.contexts.get(id).filter(|c| c.summary().span.is_some())
@@ -441,23 +397,19 @@ impl<L: LiveChart> Host<L> {
     }
 
     /// A chart is gone, and its dimensions too. Its description must be None already. Nothing happens when another chart took
-    /// the instance over.
+    /// the instance over. It does not wait for work on other charts.
     pub fn chart_removed(&self, chart: &Arc<L>) {
-        let _alone = self.placing.lock();
-        let Some(instance) = chart.instance() else {
-            return;
-        };
-        let was_its_chart = instance.locked(|_| {
-            let is_its_chart = instance.is_of(chart);
-            if is_its_chart {
-                instance.archive(chart.labels());
-            }
-            is_its_chart
-        });
-        if was_its_chart {
+        // The counterpart of the one after a chart got its instance.
+        fence(SeqCst);
+        self.archive(chart);
+    }
+    fn archive(&self, chart: &Arc<L>) {
+        if let Some(instance) = chart.instance()
+            && instance.archive(chart)
+        {
             instance.mark();
             // Last: from here on the host may be unloaded, unless a context of it is marked.
-            self.charts.fetch_sub(1, Relaxed);
+            self.charts.fetch_sub(1, Release);
         }
     }
 
@@ -539,13 +491,22 @@ impl<L: LiveChart> Host<L> {
             || !self.is_stored
             || gate.users > 0
             || !is_idle
-            || self.charts.load(Relaxed) > 0
+            || self.charts.load(Acquire) > 0
             || !self.marked.lock().is_empty()
         {
             return;
         }
         gate.loaded = false;
+        let mut hidden = self.hidden.lock();
         for context in self.contexts.snapshot().iter() {
+            for instance in context.instances.snapshot().iter() {
+                let info = instance.info();
+                if info.hidden {
+                    hidden.insert(info.uuid);
+                } else {
+                    hidden.remove(&info.uuid);
+                }
+            }
             context.instances.replace_all(Vec::new());
         }
     }
@@ -565,8 +526,38 @@ impl<L: LiveChart> Host<L> {
         self.refresh_span();
     }
 
-    /// Reads the retention of its metrics again, after samples were dropped.
-    pub(crate) fn recheck(&self, what: Recheck) {
+    /// Has [`Catalogue::work`](crate::Catalogue::work) read the retention of its metrics again. The answer is for
+    /// [`is_checked`](Self::is_checked).
+    pub(crate) fn request_check(&self, what: Recheck) -> u64 {
+        let mut checks = self.checks.lock();
+        checks.wanted = Some(checks.wanted.map_or(what, |before| before.and(what)));
+        checks.requests += 1;
+        checks.requests
+    }
+    pub(crate) fn is_checked(&self, request: u64) -> bool {
+        self.checks.lock().done >= request
+    }
+    /// False when nothing was requested, or another thread is at it.
+    pub(crate) fn check_requested(&self) -> bool {
+        let (what, requests) = {
+            let mut checks = self.checks.lock();
+            if checks.running {
+                return false;
+            }
+            let Some(what) = checks.wanted.take() else {
+                return false;
+            };
+            checks.running = true;
+            (what, checks.requests)
+        };
+        self.recheck(what);
+        let mut checks = self.checks.lock();
+        checks.running = false;
+        checks.done = requests;
+        true
+    }
+
+    fn recheck(&self, what: Recheck) {
         let now = self.now();
         let concerned: Vec<_> = self
             .contexts
@@ -609,13 +600,202 @@ impl<L: LiveChart> Host<L> {
     }
     /// It is marked as removed already.
     pub(crate) fn drop_context(&self, context: &Arc<Context<L>>) {
-        let gone = self.contexts.remove_if(|c| Arc::ptr_eq(c, context));
-        if gone.is_empty() {
+        if !self.contexts.remove(std::slice::from_ref(context)) {
             return;
         }
         self.structure.fetch_add(1, Relaxed);
         if self.is_stored {
             self.backend().delete_context(&self.guid, &context.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::OnceLock, sync::mpsc, time::Duration};
+
+    use nd_base::{Algorithm, ChartType};
+    use nd_model::Labels;
+    use nd_storage::Retention;
+
+    use super::*;
+    use crate::{
+        Catalogue, ChartRow, ContextRecord, DimensionDescription, DimensionRow, InstanceInfo,
+        LiveDimension, Metric, Stored,
+    };
+
+    #[derive(Default)]
+    struct Chart {
+        removed: AtomicBool,
+        instance: OnceLock<Arc<Instance<Self>>>,
+    }
+    impl LiveChart for Chart {
+        fn describe(&self) -> Option<ChartDescription> {
+            (!self.removed.load(Relaxed)).then(|| ChartDescription {
+                id: "a.a".into(),
+                context: "cx".into(),
+                info: InstanceInfo {
+                    uuid: Uuid::nil(),
+                    name: "a.a".into(),
+                    title: "t".into(),
+                    units: "u".into(),
+                    family: "f".into(),
+                    chart_type: ChartType::Line,
+                    priority: 100,
+                    update_every: 1,
+                    hidden: false,
+                },
+                obsolete: false,
+            })
+        }
+        fn labels(&self) -> Arc<Labels> {
+            Arc::default()
+        }
+        fn instance(&self) -> Option<Arc<Instance<Self>>> {
+            self.instance.get().cloned()
+        }
+        fn set_instance(&self, instance: Arc<Instance<Self>>) {
+            let _ = self.instance.set(instance);
+        }
+    }
+
+    #[derive(Default)]
+    struct Dimension(OnceLock<Arc<Metric<Chart>>>);
+    impl LiveDimension<Chart> for Dimension {
+        fn describe(&self) -> Option<DimensionDescription> {
+            Some(DimensionDescription {
+                uuid: Uuid::nil(),
+                id: "one".into(),
+                name: "one".into(),
+                algorithm: Algorithm::Absolute,
+                hidden: false,
+                obsolete: false,
+            })
+        }
+        fn metric(&self) -> Option<Arc<Metric<Chart>>> {
+            self.0.get().cloned()
+        }
+        fn set_metric(&self, metric: Arc<Metric<Chart>>) {
+            let _ = self.0.set(metric);
+        }
+    }
+
+    struct Nothing;
+    impl Backend for Nothing {
+        fn read_contexts(
+            &self,
+            _: &Uuid,
+            _: &mut dyn FnMut(ContextRecord),
+        ) -> Result<(), Unreadable> {
+            Ok(())
+        }
+        fn read_charts(&self, _: &Uuid, _: &mut dyn FnMut(ChartRow<'_>)) -> Result<(), Unreadable> {
+            Ok(())
+        }
+        fn read_dimensions(
+            &self,
+            _: &Uuid,
+            _: &mut dyn FnMut(DimensionRow<'_>),
+        ) -> Result<(), Unreadable> {
+            Ok(())
+        }
+        fn read_labels(&self, _: &Uuid) -> Result<Labels, Unreadable> {
+            Ok(Labels::default())
+        }
+        fn stored(&self, _: &Uuid, _: &Uuid) -> Option<Stored> {
+            let retention = Retention { first: 1, last: 2 };
+            Some(Stored {
+                retention,
+                in_tier0: true,
+            })
+        }
+        fn forget_samples(&self, _: &Uuid, _: &Uuid) {}
+        fn store_context(&self, _: &Uuid, _: &ContextRecord) {}
+        fn delete_context(&self, _: &Uuid, _: &str) {}
+        fn delete_metric(&self, _: &Uuid) {}
+        fn send_updates(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
+        fn send_snapshot(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
+        fn host_surveyed(&self, _: &Uuid) {}
+        fn host_retention_changed(&self, _: &Uuid, _: Option<Span>) {}
+    }
+
+    /// Hooks that run under the collection lock of a chart must not wait for work on other charts.
+    #[test]
+    fn hooks_need_no_lock_of_a_context() {
+        let all = Catalogue::new(Settings::default(), Box::new(Nothing), 1000);
+        let host = all.add_host(Uuid::nil(), Identity::default(), false);
+        let (chart, dimension) = (Arc::new(Chart::default()), Dimension::default());
+        host.open().chart_changed(&chart);
+        let instance = chart.instance().unwrap();
+        instance.dimension_changed(&chart, &dimension);
+        let metric = dimension.metric().unwrap();
+        all.tick(1001, crate::Cloud::Unclaimed);
+
+        let context = host.contexts.get("cx").unwrap();
+        // All that others hold while they do anything with the context, or with other charts.
+        let locks = (
+            host.gate.lock(),
+            context.pass.lock(),
+            host.placing.lock(),
+            context.state.lock(),
+        );
+        std::thread::scope(|scope| {
+            let (done, wait) = mpsc::channel();
+            let (host, chart, instance) = (&host, &chart, &instance);
+            scope.spawn(move || {
+                metric.sampled();
+                instance.dimension_changed(chart, &Dimension::default());
+                chart.removed.store(true, Relaxed);
+                host.chart_removed(chart);
+                instance.dimension_removed(&dimension);
+                done.send(()).unwrap();
+            });
+            // It ends at once, or never. The locks go first, so that a failure does not hang.
+            let result = wait.recv_timeout(Duration::from_secs(20));
+            drop(locks);
+            assert!(result.is_ok(), "a hook waits for a lock");
+        });
+        assert!(instance.chart().is_none());
+        assert_eq!(host.charts.load(Relaxed), 0);
+    }
+
+    /// Between its last look at the description and the moment the chart has its instance, the chart can be removed.
+    #[test]
+    fn a_chart_removed_while_it_joins_is_not_left_behind() {
+        #[derive(Default)]
+        struct Late {
+            chart: Chart,
+            host: OnceLock<Arc<Host<Late>>>,
+            this: OnceLock<Weak<Late>>,
+            instance: OnceLock<Arc<Instance<Late>>>,
+        }
+        impl LiveChart for Late {
+            fn describe(&self) -> Option<ChartDescription> {
+                self.chart.describe()
+            }
+            fn labels(&self) -> Arc<Labels> {
+                Arc::default()
+            }
+            fn instance(&self) -> Option<Arc<Instance<Self>>> {
+                self.instance.get().cloned()
+            }
+            fn set_instance(&self, instance: Arc<Instance<Self>>) {
+                // The removal comes now, and finds no instance.
+                self.chart.removed.store(true, Relaxed);
+                let this = self.this.get().unwrap().upgrade().unwrap();
+                self.host.get().unwrap().chart_removed(&this);
+                let _ = self.instance.set(instance);
+            }
+        }
+        let all = Catalogue::new(Settings::default(), Box::new(Nothing), 1000);
+        let host = all.add_host(Uuid::nil(), Identity::default(), false);
+        let chart = Arc::new(Late::default());
+        let _ = chart.host.set(host.clone());
+        let _ = chart.this.set(Arc::downgrade(&chart));
+        host.open().chart_changed(&chart);
+        assert!(chart.instance().unwrap().chart().is_none());
+        assert_eq!(host.charts.load(Relaxed), 0);
+        all.tick(1001, crate::Cloud::Unclaimed);
+        assert!(host.contexts.is_empty());
     }
 }

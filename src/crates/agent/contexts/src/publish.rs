@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use nd_base::Seconds;
 
-use crate::{Context, ContextRecord, Host, LiveChart, context::Publication};
+use crate::{Context, ContextRecord, Host, LiveChart, context::Publication, host::Recheck};
 
 /// Messages of one host in one tick. The rest goes with the next ones.
 const MAX_UPDATES: usize = 5000;
@@ -28,12 +28,15 @@ pub(crate) struct Subscription {
     streaming: bool,
     /// The hash that Cloud has.
     checkpoint: Option<u64>,
+    /// The request to read the retention again before a snapshot is made.
+    check: Option<u64>,
     /// Counts what Cloud asked, so that an answer in progress does not undo a newer request.
     requests: u64,
 }
 
 impl<L: LiveChart> Host<L> {
-    /// Cloud wants the changes of this host, and has contexts with this hash. The next ticks answer.
+    /// Cloud wants the changes of this host, and has contexts with this hash. The next ticks answer; before a snapshot,
+    /// [`work`](crate::Catalogue::work) reads the retention of the host again.
     pub fn checkpoint(&self, version_hash: u64) {
         let mut subscription = self.subscription.lock();
         subscription.checkpoint = Some(version_hash);
@@ -44,6 +47,7 @@ impl<L: LiveChart> Host<L> {
         let mut subscription = self.subscription.lock();
         subscription.streaming = false;
         subscription.checkpoint = None;
+        subscription.check = None;
         subscription.requests += 1;
     }
     /// What Cloud must have, if it is in step.
@@ -76,15 +80,28 @@ impl<L: LiveChart> Host<L> {
     }
 
     fn answer_checkpoint(&self, now: Seconds) {
-        let (theirs, request) = {
+        let (theirs, request, check) = {
             let mut subscription = self.subscription.lock();
-            let Some(theirs) = subscription.checkpoint.take() else {
+            let Some(theirs) = subscription.checkpoint else {
                 return;
             };
             subscription.streaming = false;
-            (theirs, subscription.requests)
+            (theirs, subscription.requests, subscription.check)
         };
         if self.version_hash() != theirs {
+            // A rotation that was not looked at yet, or nobody told of, must not make the snapshot wrong. That takes long
+            // where there are many metrics, so other threads do it, and this one asks again with the next tick.
+            let Some(check) = check else {
+                let check = self.request_check(Recheck::All);
+                let mut subscription = self.subscription.lock();
+                if subscription.requests == request {
+                    subscription.check = Some(check);
+                }
+                return;
+            };
+            if !self.is_checked(check) {
+                return;
+            }
             let mut records = Vec::new();
             for context in self.contexts.snapshot().iter() {
                 if let Some(publication) = context.publish_now(now)
@@ -99,6 +116,8 @@ impl<L: LiveChart> Host<L> {
         }
         let mut subscription = self.subscription.lock();
         if subscription.requests == request {
+            subscription.checkpoint = None;
+            subscription.check = None;
             subscription.streaming = true;
         }
     }

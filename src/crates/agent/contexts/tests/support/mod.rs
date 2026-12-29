@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed},
     },
 };
 
@@ -23,6 +23,8 @@ pub struct TestChart {
     description: Mutex<Option<ChartDescription>>,
     labels: Mutex<Arc<Labels>>,
     slot: Mutex<Option<Arc<Instance<TestChart>>>>,
+    /// Zero when it does not know.
+    updated: AtomicI64,
 }
 
 impl LiveChart for TestChart {
@@ -37,6 +39,9 @@ impl LiveChart for TestChart {
     }
     fn set_instance(&self, instance: Arc<Instance<Self>>) {
         *self.slot.lock().unwrap() = Some(instance);
+    }
+    fn last_update(&self) -> Option<Seconds> {
+        Some(self.updated.load(Relaxed)).filter(|time| *time != 0)
     }
 }
 
@@ -63,6 +68,7 @@ impl TestChart {
             description: Mutex::new(Some(description)),
             labels: Mutex::default(),
             slot: Mutex::default(),
+            updated: AtomicI64::new(0),
         })
     }
     pub fn edit(&self, edit: impl FnOnce(&mut ChartDescription)) {
@@ -134,6 +140,8 @@ pub struct World {
     pub broken: AtomicBool,
     pub loads: AtomicUsize,
     pub surveys: AtomicUsize,
+    /// How often an engine was asked for a metric.
+    pub reads: AtomicUsize,
 }
 
 impl World {
@@ -259,6 +267,7 @@ impl Backend for Shared {
         Ok(chart.map(|c| c.labels.clone()).unwrap_or_default())
     }
     fn stored(&self, _: &Uuid, metric: &Uuid) -> Option<Stored> {
+        self.0.reads.fetch_add(1, Relaxed);
         self.0.samples.lock().unwrap().get(metric).copied()
     }
     fn forget_samples(&self, _: &Uuid, metric: &Uuid) {
@@ -344,6 +353,7 @@ impl Collector {
             }
             world.sample(dimension.uuid, time);
         }
+        self.chart.updated.fetch_max(time, Relaxed);
     }
     pub fn save(&self, world: &World, host: Uuid) {
         let mut charts = world.charts.lock().unwrap();

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use nd_base::Seconds;
 use nd_model::{Chart, ChartFlags, Dimension, DimensionFlags, HostData, HostTier, Labels, SlotId};
 use nd_storage::Retention;
 use uuid::Uuid;
@@ -40,6 +41,9 @@ impl LiveChart for Chart {
     }
     fn set_instance(&self, instance: Arc<Instance<Self>>) {
         self.slots.set(SlotId::Contexts, instance);
+    }
+    fn last_update(&self) -> Option<Seconds> {
+        Some(self.last_updated()).filter(|time| *time != 0)
     }
 }
 
@@ -109,7 +113,7 @@ pub fn chart_changed(chart: &Arc<Chart>) {
         host.open().chart_changed(chart);
     }
 }
-/// It waits only for short work on other charts, so it can run under the collection lock.
+/// It waits only for short work on this chart, so it can run under the collection lock.
 pub fn chart_removed(chart: &Arc<Chart>) {
     if let Some(host) = host_of(chart) {
         host.chart_removed(chart);

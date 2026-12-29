@@ -243,8 +243,9 @@ fn cloud_is_kept_in_step() {
     assert_eq!(world.take_events(), [], "nobody asked");
     assert_eq!(run.host.version_hash(), 0);
 
+    // The first tick has the retention read again, the second one answers.
     run.host.checkpoint(12345);
-    run.seconds(1, &[&a, &h]);
+    run.seconds(2, &[&a, &h]);
     let events = world.take_events();
     let [Event::Snapshot(records, hash)] = &events[..] else {
         panic!("{events:?}")
@@ -670,6 +671,266 @@ fn selections() {
     let ids: Vec<_> = charts.iter().map(|c| c.describe().unwrap().id).collect();
     assert_eq!(ids, ["disk.sda".into(), "disk.sdb".into()]);
     assert_eq!(run.all.unique_contexts(), 2);
+}
+
+/// Such a chart is listed as collected until it is obsolete, but a query of the time after its last sample does not find it.
+#[test]
+fn a_silent_chart_is_listed_but_not_selected() {
+    let world = Arc::new(World::default());
+    let mut run = Run::new(&world, T);
+    let live = run.start("l.l", "cx.a", &["one", "two"]);
+    let mut silent = run.start("s.s", "cx.a", &["one"]);
+    silent.add("hidden", Uuid::new_v4(), true);
+    run.seconds(10, &[&live, &silent]);
+    let last = run.now;
+    run.seconds(100, &[&live]);
+
+    let find = |run: &Run, after, before, dimensions| {
+        let mut wanted = Selection::new(Window { after, before });
+        wanted.dimensions = pattern(dimensions);
+        let found = run.all.select(&wanted);
+        let contexts = found.nodes.iter().flat_map(|n| &n.contexts);
+        let instances = contexts.flat_map(|c| &c.instances);
+        let metrics = instances.flat_map(|i| i.metrics.iter().map(|m| (&i.instance.id, m)));
+        let names = metrics.map(|(id, m)| format!("{id}/{} {:?}", m.metric.id, m.role));
+        names.collect::<Vec<_>>()
+    };
+    let reads = world.reads.load(Relaxed);
+    let now = run.now;
+    // What is not selected anyway is reported as the lists have it.
+    assert_eq!(
+        find(&run, now - 20, now, "*"),
+        [
+            "l.l/one Selected",
+            "l.l/two Selected",
+            "s.s/hidden Excluded"
+        ]
+    );
+    let asked = world.reads.load(Relaxed) - reads;
+    assert_eq!(asked, 1, "the engine is asked for the silent chart only");
+    assert_eq!(
+        find(&run, now - 20, now, "two"),
+        [
+            "l.l/one Excluded",
+            "l.l/two Selected",
+            "s.s/one Excluded",
+            "s.s/hidden Excluded"
+        ]
+    );
+    // Within the slack of two samples, and before.
+    assert_eq!(find(&run, last + 2, now, "one").len(), 4);
+    assert_eq!(find(&run, last + 3, now, "one").len(), 3);
+    assert_eq!(
+        find(&run, last - 5, now, "one"),
+        [
+            "l.l/one Selected",
+            "l.l/two Excluded",
+            "s.s/one Selected",
+            "s.s/hidden Excluded"
+        ]
+    );
+    // Nothing changed for the lists.
+    let span = silent.instance().span().unwrap();
+    assert!(span.collected);
+    assert_eq!(run.metrics("cx.a").len(), 4);
+    let counts = run.host.context("cx.a").unwrap().summary().counts;
+    assert_eq!(counts.collected_metrics, 4);
+}
+
+/// Engines in memory never tell of a rotation.
+#[test]
+fn memory_is_looked_at_again_and_again() {
+    let world = Arc::new(World::default());
+    let all = catalogue(&world, Settings::default(), T);
+    let host = all.add_host(HOST, identity("box"), false);
+    let mut run = Run {
+        world: world.clone(),
+        all,
+        host,
+        now: T,
+        cloud: Cloud::Online,
+    };
+    let live = run.start("l.l", "cx.a", &["one"]);
+    let gone = run.start("g.g", "cx.g", &["one"]);
+    run.seconds(10, &[&live, &gone]);
+    run.host.checkpoint(1);
+    run.seconds(100, &[&live, &gone]);
+    world.take_events();
+
+    // Somebody still holds the samples, for longer than one look.
+    gone.remove(&run.host);
+    run.seconds(300, &[&live]);
+    assert_eq!(run.ids(), ["cx.a", "cx.g"]);
+    world.set(gone.dimensions[0].uuid, None);
+    run.seconds(121, &[&live]);
+    assert_eq!(run.ids(), ["cx.a"]);
+    run.seconds(70, &[&live]);
+    let events = world.take_events();
+    let is_told = |e: &Event| matches!(e, Event::Updates(r, _) if r.iter().any(|r| &*r.id == "cx.g" && r.deleted));
+    assert!(events.iter().any(is_told), "{events:?}");
+
+    // The ring wraps. That alone is nothing to tell Cloud, which would get it all the time.
+    let hash = run.host.version_hash();
+    let retention = Retention {
+        first: run.now - 60,
+        last: run.now,
+    };
+    let ring = Stored {
+        retention,
+        in_tier0: true,
+    };
+    world.set(live.dimensions[0].uuid, Some(ring));
+    run.seconds(121, &[&live]);
+    let span = run.host.context("cx.a").unwrap().summary().span.unwrap();
+    assert_eq!((span.first, span.collected), (retention.first, true));
+    assert_eq!(run.host.span().unwrap().first, retention.first);
+    run.seconds(200, &[&live]);
+    assert_eq!(world.take_events(), []);
+    assert_eq!(run.host.version_hash(), hash);
+}
+
+/// These looks are no rotations, which would let the protection against cardinality begin.
+#[test]
+fn looking_at_memory_is_no_rotation() {
+    let world = Arc::new(World::default());
+    let settings = Settings {
+        cardinality_limit: Some(CardinalityLimit {
+            keep_instances: 1,
+            min_ephemerality: 1,
+        }),
+        ..Settings::default()
+    };
+    let all = catalogue(&world, settings, T);
+    let host = all.add_host(HOST, identity("box"), false);
+    let mut run = Run {
+        world: world.clone(),
+        all,
+        host,
+        now: T,
+        cloud: Cloud::Unclaimed,
+    };
+    for n in 0..5 {
+        let dead = run.start(&format!("d.{n}"), "cx.a", &["one"]);
+        dead.collect(&world, T);
+        dead.remove(&run.host);
+        let retention = Retention { first: T, last: T };
+        let stored = Stored {
+            retention,
+            in_tier0: false,
+        };
+        world.set(dead.dimensions[0].uuid, Some(stored));
+    }
+    run.seconds(400, &[]);
+    assert_eq!(run.metrics("cx.a").len(), 5);
+    run.all.rotated(None);
+    run.seconds(130, &[]);
+    assert_eq!(run.metrics("cx.a").len(), 1);
+}
+
+#[test]
+fn hidden_contexts_stay_hidden_when_their_host_is_unloaded() {
+    let world = Arc::new(World::default());
+    let mut run = Run::new(&world, T);
+    let hide = |d: &mut ChartDescription| d.info.hidden = true;
+    let shown = run.start("a.a", "cx.a", &["one"]);
+    let hidden = Collector::start(&run.host, "h.h", "cx.h", &["one"], hide);
+    // One of each: the context is shown for as long as the shown one has data.
+    let both = [
+        run.start("b.a", "cx.b", &["one"]),
+        Collector::start(&run.host, "b.h", "cx.b", &["one"], hide),
+    ];
+    let charts = [&shown, &hidden, &both[0], &both[1]];
+    run.seconds(10, &charts);
+    for chart in charts {
+        chart.save(&world, HOST);
+        chart.remove(&run.host);
+    }
+    run.cloud = Cloud::Online;
+    run.host.checkpoint(1);
+    run.seconds(100, &[]);
+    let hash = run.host.version_hash();
+    world.take_events();
+
+    let loads = world.loads.load(Relaxed);
+    run.seconds(601, &[]);
+    assert_eq!(run.metrics("cx.h").len(), 1);
+    assert_eq!(world.loads.load(Relaxed), loads + 1, "it was unloaded");
+    run.seconds(100, &[]);
+    assert!(run.host.context("cx.h").unwrap().summary().hidden);
+    assert!(!run.host.context("cx.b").unwrap().summary().hidden);
+    assert_eq!(run.host.version_hash(), hash);
+    run.host.checkpoint(1);
+    run.seconds(2, &[]);
+    let events = world.take_events();
+    let [Event::Snapshot(records, _)] = &events[..] else {
+        panic!("{events:?}")
+    };
+    let mut ids: Vec<_> = records.iter().map(|r| &*r.id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["cx.a", "cx.b"]);
+
+    // Now only the hidden one is left.
+    world.set(both[0].dimensions[0].uuid, None);
+    run.all.rotated(None);
+    let open = run.host.open();
+    run.seconds(130, &[]);
+    assert!(run.host.context("cx.b").unwrap().summary().hidden);
+    drop(open);
+}
+
+#[test]
+fn a_snapshot_has_the_retention_of_now() {
+    let world = Arc::new(World::default());
+    let mut run = Run::new(&world, T);
+    run.cloud = Cloud::Online;
+    let a = run.start("a.a", "cx.a", &["one"]);
+    let b = run.start("b.b", "cx.b", &["one"]);
+    run.seconds(10, &[&a, &b]);
+    b.remove(&run.host);
+    run.seconds(10, &[&a]);
+
+    // The engine dropped samples, and the metrics are not looked at yet.
+    let first = run.now - 3;
+    let stored = Stored {
+        retention: Retention {
+            first,
+            last: run.now,
+        },
+        in_tier0: true,
+    };
+    world.set(a.dimensions[0].uuid, Some(stored));
+    world.set(b.dimensions[0].uuid, None);
+    run.all.rotated(None);
+    run.host.checkpoint(1);
+    // The tick only asks for it: reading is slow where there are many metrics.
+    let reads = world.reads.load(Relaxed);
+    for _ in 0..3 {
+        run.now += 1;
+        run.all.tick(run.now, run.cloud);
+    }
+    assert_eq!(world.reads.load(Relaxed), reads);
+    assert_eq!(world.take_events(), []);
+    while run.all.work() {}
+    // Cloud asks once more before it has the answer.
+    run.host.checkpoint(2);
+    run.seconds(1, &[&a]);
+    let events = world.take_events();
+    let [Event::Snapshot(records, hash)] = &events[..] else {
+        panic!("{events:?}")
+    };
+    let found: Vec<_> = records.iter().map(|r| (&*r.id, r.first)).collect();
+    assert_eq!(found, [("cx.a", first)]);
+    assert_eq!(*hash, run.host.version_hash());
+
+    // Later changes are sent, and the connection can go while a check runs.
+    run.describe(&a, |d| d.info.title = "Other".into());
+    run.seconds(70, &[&a]);
+    assert!(matches!(&world.take_events()[..], [Event::Updates(..)]));
+    run.host.checkpoint(3);
+    run.all.tick(run.now, run.cloud);
+    run.host.stop_streaming();
+    run.seconds(5, &[&a]);
+    assert_eq!(world.take_events(), []);
 }
 
 /// Charts come, move, are made again and go on many threads, while others read, tick, rotate and unload.

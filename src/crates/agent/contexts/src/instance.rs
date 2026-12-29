@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{
-    ops::Deref,
-    sync::{
-        Arc, Weak,
-        atomic::{
-            AtomicU8, AtomicU32,
-            Ordering::{AcqRel, Relaxed},
-        },
+use std::sync::{
+    Arc, Weak,
+    atomic::{
+        AtomicU8, AtomicU32,
+        Ordering::{AcqRel, Relaxed},
     },
 };
 
@@ -18,7 +15,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::{
-    Backend, Context, LiveChart, Metric, Span, Unreadable,
+    Backend, Context, LiveChart, LiveDimension, Metric, Span, Unreadable,
     list::{List, Named},
     span::AtomicRetention,
 };
@@ -48,6 +45,8 @@ pub struct Instance<L: LiveChart> {
     /// `type.id`, unique in the host while it is collected. Other contexts may have what an older chart with this id left.
     pub id: Text,
     info: ArcSwap<InstanceInfo>,
+    /// Also held while its metrics come, change, go and are added up: work on one chart, however many a context has. Hooks
+    /// that must not wait need no other lock but those of lists.
     place: Mutex<Place<L>>,
     /// The labels of an archived instance, once somebody asked for them or its chart left them.
     labels: ArcSwapOption<Labels>,
@@ -60,8 +59,26 @@ pub struct Instance<L: LiveChart> {
 }
 
 struct Place<L: LiveChart> {
+    /// Dangling once it was dropped: then no chart may take it any more.
     context: Weak<Context<L>>,
     chart: Option<Weak<L>>,
+}
+
+impl<L: LiveChart> Place<L> {
+    fn is_of(&self, chart: &Arc<L>) -> bool {
+        let known = self.chart.as_ref();
+        known.is_some_and(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(chart)))
+    }
+}
+
+/// What became of an instance that was added up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Added {
+    Stays,
+    /// It has no metrics and no chart, and no chart will take it: the context must let go of it.
+    Dropped,
+    /// It moved to another context, or was dropped before.
+    Elsewhere,
 }
 
 impl<L: LiveChart> Named for Instance<L> {
@@ -110,7 +127,9 @@ impl<L: LiveChart> Instance<L> {
 
     /// Those that have data, in the order they came.
     pub fn metrics(&self) -> impl Iterator<Item = Arc<Metric<L>>> + use<L> {
-        with_data(self.metrics.snapshot(), Metric::span)
+        self.metrics
+            .snapshot()
+            .into_filtered(|metric| metric.span().is_some())
     }
     pub fn metric(&self, id: &str) -> Option<Arc<Metric<L>>> {
         self.metrics.get(id).filter(|m| m.span().is_some())
@@ -156,40 +175,45 @@ impl<L: LiveChart> Instance<L> {
         self.has(DIRTY) && self.state.fetch_and(!DIRTY, AcqRel) & DIRTY != 0
     }
 
-    // All below run under the lock of the context.
-
     pub(crate) fn has_chart(&self) -> bool {
         self.place.lock().chart.is_some()
     }
     pub(crate) fn is_of(&self, chart: &Arc<L>) -> bool {
-        let place = self.place.lock();
-        place
-            .chart
-            .as_ref()
-            .is_some_and(|c| std::ptr::eq(c.as_ptr(), Arc::as_ptr(chart)))
+        self.place.lock().is_of(chart)
     }
     pub(crate) fn set_context(&self, context: &Arc<Context<L>>) {
         self.place.lock().context = Arc::downgrade(context);
     }
-    /// True when no chart had it.
-    pub(crate) fn set_chart(&self, chart: &Arc<L>) -> bool {
-        let before = self.place.lock().chart.replace(Arc::downgrade(chart));
+    /// Whether another chart had it. None when it was dropped: then the chart needs a new one.
+    pub(crate) fn set_chart(&self, chart: &Arc<L>) -> Option<bool> {
+        let mut place = self.place.lock();
+        if place.context.strong_count() == 0 {
+            return None;
+        }
+        let before = place.chart.replace(Arc::downgrade(chart));
         self.labels.store(None);
         if before.is_some() {
             // Its metrics belong to the dimensions of another chart. Those of this one take them over one by one.
             self.metrics.snapshot().iter().for_each(|m| m.archive());
         }
-        before.is_none()
+        Some(before.is_some())
     }
-    /// The chart is gone.
-    pub(crate) fn archive(&self, labels: Arc<Labels>) {
-        self.labels.store(Some(labels));
-        self.place.lock().chart = None;
+    /// The chart is gone. False when it had left the instance before.
+    pub(crate) fn archive(&self, chart: &Arc<L>) -> bool {
+        let mut place = self.place.lock();
+        if !place.is_of(chart) {
+            return false;
+        }
+        self.labels.store(Some(chart.labels()));
+        place.chart = None;
         self.metrics.snapshot().iter().for_each(|m| m.archive());
+        true
     }
     /// For an instance that another one replaces. True when a chart had it.
-    pub(crate) fn leave_chart(&self) -> bool {
-        self.place.lock().chart.take().is_some()
+    pub(crate) fn leave(&self) -> bool {
+        let mut place = self.place.lock();
+        place.context = Weak::new();
+        place.chart.take().is_some()
     }
     pub(crate) fn stop(&self) {
         self.metrics.snapshot().iter().for_each(|m| m.stop());
@@ -209,7 +233,11 @@ impl<L: LiveChart> Instance<L> {
     }
 
     /// Drops the metrics of which nothing is left, and adds up the others.
-    pub(crate) fn add_up(&self, gone: &mut Vec<Uuid>) {
+    pub(crate) fn add_up(&self, context: &Arc<Context<L>>, gone: &mut Vec<Uuid>) -> Added {
+        let mut place = self.place.lock();
+        if !std::ptr::eq(place.context.as_ptr(), Arc::as_ptr(context)) {
+            return Added::Elsewhere;
+        }
         gone.extend(
             self.metrics
                 .remove_if(|m| m.is_gone())
@@ -241,6 +269,11 @@ impl<L: LiveChart> Instance<L> {
         }
         self.state.fetch_or(state, AcqRel);
         self.state.fetch_and(state | DIRTY, AcqRel);
+        if place.chart.is_none() && self.metrics.is_empty() {
+            place.context = Weak::new();
+            return Added::Dropped;
+        }
+        Added::Stays
     }
     /// How many metrics have data, and how many of them are collected.
     pub(crate) fn counts(&self) -> (u32, u32) {
@@ -261,18 +294,59 @@ impl<L: LiveChart> Instance<L> {
     }
 }
 
-pub(crate) fn with_data<T: Named, S: Deref<Target = [Arc<T>]>>(
-    snapshot: S,
-    span: impl Fn(&T) -> Option<Span>,
-) -> impl Iterator<Item = Arc<T>> {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        loop {
-            let item = snapshot.get(at)?;
-            at += 1;
-            if span(item).is_some() {
-                return Some(item.clone());
+impl<L: LiveChart> Instance<L> {
+    /// A dimension of `chart` came, was described differently, became obsolete or was revived. Nothing happens when another
+    /// chart took the instance over.
+    pub fn dimension_changed(self: &Arc<Self>, chart: &Arc<L>, dimension: &impl LiveDimension<L>) {
+        self.change_dimension(chart, dimension);
+        self.mark();
+    }
+    fn change_dimension(self: &Arc<Self>, chart: &Arc<L>, dimension: &impl LiveDimension<L>) {
+        let place = self.place.lock();
+        if !place.is_of(chart) {
+            return;
+        }
+        let Some(description) = dimension.describe() else {
+            return;
+        };
+        let (known, before) = (dimension.metric(), self.metrics.get(&description.id));
+        let is_same = matches!((&known, &before), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+        if let (true, Some(metric)) = (is_same, &before)
+            && metric.is_described_by(&description)
+        {
+            if description.obsolete {
+                metric.stop();
+            }
+            return;
+        }
+        let instance = Arc::downgrade(self);
+        let metric = Metric::live(description, instance, before.as_deref(), is_same);
+        let metric = Arc::new(metric);
+        self.metrics.put(metric.clone());
+        dimension.set_metric(metric);
+    }
+
+    /// Its dimension is gone. Nothing happens when another dimension took the metric over. It does not wait for work on
+    /// other charts.
+    pub fn dimension_removed(&self, dimension: &impl LiveDimension<L>) {
+        {
+            let _place = self.place.lock();
+            if let Some(metric) = dimension.metric()
+                && let Some(current) = self.metrics.get(&metric.id)
+                && Arc::ptr_eq(&current, &metric)
+            {
+                metric.archive();
             }
         }
-    })
+        self.mark();
+    }
+
+    /// Samples of the past were added, by replication.
+    pub fn retention_changed(&self) {
+        self.metrics
+            .snapshot()
+            .iter()
+            .for_each(|m| m.request_check());
+        self.mark();
+    }
 }

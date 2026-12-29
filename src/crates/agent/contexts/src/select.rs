@@ -8,7 +8,9 @@ use nd_text::pattern::{
     PrefixMode, Separators, SimplePattern, WEB_SEPARATORS,
 };
 
-use crate::{Catalogue, Context, Host, Instance, LiveChart, Metric, OpenHost, Span, Window};
+use crate::{
+    Catalogue, Context, Host, Instance, LiveChart, Metric, OpenHost, Span, Stored, Window,
+};
 
 /// A condition for an instance.
 pub type InstanceTest<L> = dyn Fn(&Instance<L>) -> bool;
@@ -72,8 +74,9 @@ impl<L: LiveChart> Selection<'_, L> {
     }
 }
 
-/// Conditions on labels, as in `labels=` of a query: words `name:value` or `name`, with wildcards and `!`. Words for the same
-/// name are alternatives of which the first that matches decides; those for different names must all hold.
+/// Conditions on labels, as in `labels=` of a query: words `name:value`, with wildcards and `!`. Words for the same name are
+/// alternatives of which the first that matches decides; those for different names must all hold. A word without a value is
+/// ignored: [`Selection::label_keys`] is for names.
 #[derive(Clone, Debug)]
 pub struct LabelFilter(Vec<LabelCondition>);
 
@@ -94,7 +97,8 @@ impl LabelFilter {
                 None => (false, word),
             };
             let name = positive_word.split(':').next().unwrap_or(positive_word);
-            if positive_word.is_empty() || positive_word == "*" && !negative {
+            // C drops such a word: a name alone is no condition.
+            if !positive_word.contains(':') {
                 continue;
             }
             match by_name.iter_mut().find(|(known, ..)| *known == name) {
@@ -199,6 +203,13 @@ fn wants(
     check: impl FnOnce(&SimplePattern) -> PatternMatch,
 ) -> bool {
     pattern.is_none_or(|pattern| check(pattern) == Positive)
+}
+
+/// Whether its chart may have no samples from then on.
+fn is_silent_since<L: LiveChart>(instance: &Instance<L>, time: Seconds) -> bool {
+    let last = instance.chart().and_then(|chart| chart.last_update());
+    let slack = 2 * Seconds::from(instance.info().update_every);
+    last.is_none_or(|last| last + slack < time)
 }
 
 struct Search<'s, 'a, L: LiveChart> {
@@ -371,9 +382,13 @@ impl<L: LiveChart> Search<'_, '_, L> {
                     wanted.labels.as_ref().is_none_or(|f| f.matches(&labels))
                         && wants(wanted.label_keys.as_ref(), |p| labels.match_names(p))
                 }));
+        // Asked once, and only when it matters.
+        let mut is_silent = None;
         let mut metrics = Vec::new();
         for metric in instance.metrics() {
-            let Some(span) = metric.span() else { continue };
+            let Some(mut span) = metric.span() else {
+                continue;
+            };
             if !span.overlaps(wanted.window, self.now, update_every)
                 || !wants(wanted.scope_dimensions.as_ref(), |p| {
                     self.match_metric(p, &metric)
@@ -391,6 +406,35 @@ impl<L: LiveChart> Search<'_, '_, L> {
                 (true, false) if wanted.all_dimensions => Role::Hidden,
                 _ => Role::Excluded,
             };
+            // A chart that does not get samples any more counts as collected until it is obsolete. A query of the time after
+            // its last sample must not find it, so there the engines decide (`query_metric_add()`). They are asked only for
+            // charts without new samples: a query of many metrics stays fast, and never gets in the way of their collector.
+            let known = Span {
+                collected: false,
+                ..span
+            };
+            if role != Role::Excluded
+                && span.collected
+                && !known.overlaps(wanted.window, self.now, update_every)
+                && *is_silent.get_or_insert_with(|| is_silent_since(instance, wanted.window.after))
+            {
+                let stored = host.backend().stored(&host.guid, &metric.uuid);
+                let Some(Stored { retention, .. }) = stored else {
+                    continue;
+                };
+                let stored = Span {
+                    first: retention.first,
+                    last: retention.last,
+                    collected: false,
+                };
+                if !stored.overlaps(wanted.window, self.now, update_every) {
+                    continue;
+                }
+                span = Span {
+                    collected: true,
+                    ..stored
+                };
+            }
             metrics.push(SelectedMetric { metric, span, role });
         }
         (!metrics.is_empty()).then_some(metrics)
@@ -425,8 +469,8 @@ mod tests {
             ("device:sdb|device:sda", true),
             ("device:sda,kind:tape", false),
             ("device:sd*|kind:disk*", true),
-            ("device", true),
-            ("missing", false),
+            ("device,kind:tape", false),
+            ("missing|device:sda", true),
             ("!device:sdb", true),
             ("!device:sda", false),
             ("!device:sda|*", false),
@@ -437,8 +481,8 @@ mod tests {
             let parsed = LabelFilter::parse(filter).unwrap();
             assert_eq!(parsed.matches(&labels), matches, "{filter}");
         }
-        assert!(LabelFilter::parse("").is_none());
-        assert!(LabelFilter::parse("*").is_none());
-        assert!(LabelFilter::parse(",|").is_none());
+        for nothing in ["", "*", ",|", "device", "missing", "!device", "dev*,kind"] {
+            assert!(LabelFilter::parse(nothing).is_none(), "{nothing}");
+        }
     }
 }

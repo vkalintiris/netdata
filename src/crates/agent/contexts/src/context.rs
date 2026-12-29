@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::{
     ContextRecord, Host, Instance, InstanceInfo, LiveChart, Span,
-    instance::with_data,
-    list::{List, Named},
+    instance::Added,
+    list::{List, Named, Snapshot},
     merge_texts,
 };
 
@@ -58,11 +58,11 @@ pub struct Context<L: LiveChart> {
     host: Weak<Host<L>>,
     pub(crate) instances: List<Instance<L>>,
     summary: ArcSwap<ContextSummary>,
-    /// Held while charts and dimensions come, change and go, and while the changes are added up. Never held while an engine
-    /// or a database works. No thread holds that of two contexts.
+    /// Held while a chart joins or moves away, and while a summary is published. Never held while instances are added up, or
+    /// while an engine or a database works. No thread holds that of two contexts.
     pub(crate) state: Mutex<State>,
     /// One pass at a time, so that an older look at the engines never overwrites a newer one.
-    pass: Mutex<()>,
+    pub(crate) pass: Mutex<()>,
     /// It is in the list of contexts to look at.
     marked: AtomicBool,
 }
@@ -220,7 +220,9 @@ impl<L: LiveChart> Context<L> {
     }
 
     pub(crate) fn instances_with_data(&self) -> impl Iterator<Item = Arc<Instance<L>>> + use<L> {
-        with_data(self.instances.snapshot(), Instance::span)
+        self.instances
+            .snapshot()
+            .into_filtered(|instance| instance.span().is_some())
     }
 
     /// Has the next tick look at it.
@@ -271,15 +273,22 @@ impl<L: LiveChart> Context<L> {
         gone: &mut Vec<Uuid>,
         may_limit: bool,
     ) -> Excess<L> {
-        let mut state = self.state.lock();
-        let mut some_empty = false;
+        // Before the instances are read: a chart that leaves from now on marks the context again.
+        let (texts_unknown, moved_away) = {
+            let mut state = self.state.lock();
+            (state.texts_unknown, std::mem::take(&mut state.moved_away))
+        };
+        let mut dropped = Vec::new();
         for instance in touched {
-            instance.add_up(gone);
-            some_empty |= instance.metrics.is_empty();
+            match instance.add_up(self, gone) {
+                Added::Stays => {}
+                Added::Dropped => dropped.push(instance.clone()),
+                // We took the mark that was meant for its new context.
+                Added::Elsewhere => instance.mark(),
+            }
         }
-        if some_empty {
-            self.instances
-                .remove_if(|i| i.metrics.is_empty() && !i.has_chart());
+        if !dropped.is_empty() {
+            self.instances.remove(&dropped);
         }
 
         let mut counts = Counts::default();
@@ -306,19 +315,19 @@ impl<L: LiveChart> Context<L> {
                 Texts::add(&mut collected, &info);
                 lower(&mut priority_collected, info.priority);
             } else {
-                if state.texts_unknown {
+                if texts_unknown {
                     Texts::add(&mut archived, &info);
                 }
                 lower(&mut priority_archived, info.priority);
             }
         }
-        let is_empty = instances.is_empty();
         let excess = match may_limit {
             true => Excess::of(host, &instances, counts.instances, only_in_higher_tiers),
             false => Excess::default(),
         };
         drop(instances);
 
+        let mut state = self.state.lock();
         let texts = collected.or(archived);
         if texts.is_some() {
             state.texts_unknown = false;
@@ -344,7 +353,8 @@ impl<L: LiveChart> Context<L> {
         };
 
         let is_collected = |s: &ContextSummary| s.span.is_some_and(|s| s.collected);
-        let soon = is_collected(&summary) && !is_collected(&before) || state.moved_away;
+        let moved_away = moved_away || state.moved_away;
+        let soon = is_collected(&summary) && !is_collected(&before) || moved_away;
         // Only what is published counts: where charts come and go all the time, the counts never rest.
         let changed = self.record(&summary, 0) != self.record(&before, 0);
         if changed || state.due.is_none() {
@@ -353,10 +363,10 @@ impl<L: LiveChart> Context<L> {
         if summary != *before {
             self.summary.store(Arc::new(summary));
         }
-        state.moved_away = false;
 
         let nobody_knows_it = state.published.as_ref().is_none_or(|p| p.deleted);
-        if is_empty && nobody_knows_it {
+        // Charts may have joined since they were added up.
+        if nobody_knows_it && self.instances.is_empty() {
             state.removed = true;
             drop(state);
             host.drop_context(self);
@@ -381,12 +391,20 @@ impl<L: LiveChart> Context<L> {
             deleted: summary.span.is_none(),
         }
     }
-    fn is_published(&self, state: &State, summary: &ContextSummary) -> bool {
+    fn is_published(&self, state: &State, summary: &ContextSummary, host: &Host<L>) -> bool {
         match &state.published {
             None => summary.span.is_none(),
             // When it is gone, nothing else of it matters.
             Some(known) if known.deleted => summary.span.is_none(),
-            Some(known) => *known == self.record(summary, known.version),
+            Some(known) => {
+                let mut record = self.record(summary, known.version);
+                // In memory it moves with every sample. Cloud learns of it with the next change of something else, or it
+                // would get every context again and again.
+                if !host.is_stored && record.first > known.first {
+                    record.first = known.first;
+                }
+                *known == record
+            }
         }
     }
     fn schedule(
@@ -396,7 +414,7 @@ impl<L: LiveChart> Context<L> {
         host: &Host<L>,
         soon: bool,
     ) {
-        if self.is_published(state, summary) {
+        if self.is_published(state, summary, host) {
             state.due = None;
             return;
         }
@@ -514,7 +532,7 @@ impl<L: LiveChart> Excess<L> {
     /// Those that came first go first.
     fn of(
         host: &Host<L>,
-        instances: &[Arc<Instance<L>>],
+        instances: &Snapshot<Instance<L>>,
         active: u32,
         only_in_higher_tiers: u32,
     ) -> Self {

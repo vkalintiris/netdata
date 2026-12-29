@@ -7,7 +7,10 @@ use std::sync::{Arc, OnceLock};
 
 use nd_base::{Algorithm, ChartType, DbMode};
 use nd_contexts::*;
-use nd_model::{Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, HostSpec, Hosts};
+use nd_model::{
+    Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, HostSpec, Hosts,
+    collect::{Anomalies, Now},
+};
 use support::{Shared, World, identity};
 use uuid::Uuid;
 
@@ -93,6 +96,16 @@ fn charts_of_the_model() {
     };
     let chart = local.define_chart(&chart_spec("a.b", false), 1000).unwrap();
     let dimension = chart.define_dimension(&dimension_spec, 1000).unwrap();
+    assert_eq!(chart.last_update(), None);
+    let now = Now {
+        wall: 1_001_000_000,
+        since_boot: 1,
+    };
+    chart
+        .begin_points(now, 1, 1001, 1001, Anomalies::Child)
+        .unwrap()
+        .finish();
+    assert_eq!(chart.last_update(), Some(1001));
     model::collect_sample(&dimension);
     world.sample(dimension.uuid, 1001);
     all.tick(1001, Cloud::Unclaimed);

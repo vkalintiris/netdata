@@ -8,14 +8,15 @@
 //! - The model tells what comes, changes and goes: see [`model`] for its hooks. A collected sample costs one load.
 //! - [`Catalogue::tick`] adds up what changed once per second, and gives [`Backend`] what to store and to send.
 //! - [`Catalogue::work`] does what takes long: looking at stored hosts after the start, and at retention after an engine
-//!   dropped old samples.
+//!   dropped old samples, before a snapshot for Cloud, and now and then for hosts that are only in memory.
 //! - Readers get immutable snapshots, so they hold up nobody. [`Host::open`] keeps the instances of a host in memory.
 //! - Instances of hosts without charts are loaded from the database when somebody needs them, and dropped again.
 //!
 //! The crate has no clock and does no I/O of its own.
 //!
-//! Lock order: the gate of a host, the pass of a context, the placing of charts, the state of a context, then the lists and
-//! the place of an instance, which are held for a moment only.
+//! Lock order: the gate of a host, the pass of a context, the placing of charts, the state of a context, the place of an
+//! instance, then the lists. The hooks for removals and samples run under the collection lock of a chart, so they take only
+//! the place of their own instance, its list of metrics and the list of marked contexts.
 
 mod backend;
 mod catalogue;

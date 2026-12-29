@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use nd_model::Text;
 use rustc_hash::{FxHashMap, FxHashSet};
+use uuid::Uuid;
 
 use crate::{
     Backend, ChartRow, Context, DimensionDescription, DimensionRow, Host, Instance, InstanceInfo,
@@ -18,6 +19,8 @@ fn small(number: i64) -> u32 {
 /// The instances of a host while its rows come. Those without data are never shown.
 struct Loading<'a, L: LiveChart> {
     host: &'a Host<L>,
+    /// Charts that were hidden when they were dropped from memory.
+    hidden: &'a FxHashSet<Uuid>,
     contexts: FxHashMap<Text, Loaded<L>>,
     /// The instance of the last dimension: they come chart by chart.
     current: Option<(Text, Arc<Instance<L>>)>,
@@ -44,7 +47,7 @@ impl<L: LiveChart> Loading<'_, L> {
             chart_type: row.chart_type,
             priority: small(row.priority),
             update_every: small(row.update_every),
-            hidden: false,
+            hidden: self.hidden.contains(&row.uuid),
         };
         let loaded = self
             .contexts
@@ -155,8 +158,10 @@ impl<L: LiveChart> Host<L> {
                 }
             }),
         };
+        let mut hidden = self.hidden.lock();
         let mut loading = Loading {
             host: self,
+            hidden: &hidden,
             contexts: FxHashMap::default(),
             current: None,
             doubled: FxHashSet::default(),
@@ -176,6 +181,11 @@ impl<L: LiveChart> Host<L> {
             }
             loaded.context.instances.replace_all(instances);
         }
+        if complete.is_ok() {
+            // The instances know it now.
+            *hidden = FxHashSet::default();
+        }
+        drop(hidden);
         for context in self.contexts.snapshot().iter() {
             // What could not be read is not gone.
             if complete.is_ok() || !context.instances.is_empty() {

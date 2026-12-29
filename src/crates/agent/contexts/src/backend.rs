@@ -19,6 +19,10 @@ pub trait LiveChart: Sized + Send + Sync + 'static {
     /// What the catalogue kept with this chart.
     fn instance(&self) -> Option<Arc<Instance<Self>>>;
     fn set_instance(&self, instance: Arc<Instance<Self>>);
+    /// The time of its newest samples. None when it does not know: then the engines are asked for each metric.
+    fn last_update(&self) -> Option<Seconds> {
+        None
+    }
 }
 
 /// A dimension of a collected chart, as [`LiveChart`].
