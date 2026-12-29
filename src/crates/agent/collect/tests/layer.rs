@@ -271,6 +271,40 @@ fn an_attribute_that_fails_is_left_alone_for_a_minute() {
 }
 
 #[test]
+fn an_attribute_that_worked_is_tried_again_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capacity");
+    let mut capacity = Attribute::new(&path);
+    let at = Duration::from_secs;
+    fs::write(&path, "80").unwrap();
+    assert_eq!(capacity.number(at(0)), Some(80));
+
+    // one failure, or four in a row
+    for failures in [1, 4] {
+        fs::remove_file(&path).unwrap();
+        for second in 1..=failures {
+            assert_eq!(capacity.number(at(second)), None);
+        }
+        fs::write(&path, "79").unwrap();
+        assert_eq!(capacity.number(at(failures + 1)), Some(79));
+    }
+
+    // the fifth in a row makes it wait, and each retry that fails waits again
+    fs::remove_file(&path).unwrap();
+    for second in [10, 11, 12, 13, 14, 74] {
+        assert_eq!(capacity.number(at(second)), None);
+    }
+    fs::write(&path, "78").unwrap();
+    assert_eq!(capacity.number(at(133)), None);
+    assert_eq!(capacity.number(at(134)), Some(78));
+    // and it starts over
+    fs::remove_file(&path).unwrap();
+    assert_eq!(capacity.number(at(135)), None);
+    fs::write(&path, "77").unwrap();
+    assert_eq!(capacity.number(at(136)), Some(77));
+}
+
+#[test]
 fn words() {
     let separators = Separators::new(":|");
     let words: Vec<_> = separators.words(" a:b| \tç,d\r").collect();

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::Path,
-    sync::{Arc, Condvar},
+    sync::{Arc, Condvar, PoisonError},
 };
 
 use tempfile::TempDir;
@@ -14,28 +14,52 @@ use super::*;
 use crate::{MemoryOptions, Recorder, Tick, functions::MountPointsTable};
 
 #[derive(Default)]
+struct Held {
+    /// Calls on these do not return.
+    paths: HashSet<String>,
+    /// But this many of them do.
+    allowed: HashMap<String, usize>,
+}
+
+#[derive(Default)]
 struct Fake {
     sizes: Mutex<HashMap<String, Sizes>>,
-    /// These do not answer until they are taken out.
-    hanging: Mutex<HashSet<String>>,
+    held: Mutex<Held>,
     released: Condvar,
+    calls: Mutex<HashMap<String, usize>>,
 }
 
 impl Fake {
     fn wait(&self, path: &Path) {
         let path = path.to_string_lossy().into_owned();
-        let hanging = lock(&self.hanging);
-        drop(self.released.wait_while(hanging, |h| h.contains(&path)));
+        *lock(&self.calls).entry(path.clone()).or_default() += 1;
+        let blocked = |held: &mut Held| {
+            held.paths.contains(&path) && held.allowed.get(&path).is_none_or(|n| *n == 0)
+        };
+        let held = self.released.wait_while(lock(&self.held), blocked);
+        let mut held = held.unwrap_or_else(PoisonError::into_inner);
+        if let Some(allowed) = held.allowed.get_mut(&path) {
+            *allowed = allowed.saturating_sub(1);
+        }
     }
     fn hang(&self, path: &str, hangs: bool) {
-        let mut hanging = lock(&self.hanging);
+        let mut held = lock(&self.held);
+        held.allowed.remove(path);
         if hangs {
-            hanging.insert(path.into());
+            held.paths.insert(path.into());
         } else {
-            hanging.remove(path);
+            held.paths.remove(path);
         }
-        drop(hanging);
+        drop(held);
         self.released.notify_all();
+    }
+    /// One call on a path that hangs returns.
+    fn answer_one(&self, path: &str) {
+        *lock(&self.held).allowed.entry(path.into()).or_default() += 1;
+        self.released.notify_all();
+    }
+    fn calls(&self, path: &str) -> usize {
+        lock(&self.calls).get(path).copied().unwrap_or(0)
     }
     fn set(&self, path: &str, sizes: Sizes) {
         lock(&self.sizes).insert(path.into(), sizes);
@@ -76,6 +100,8 @@ type Line = (
     &'static str,
 );
 
+const PATIENT: Duration = Duration::from_millis(100);
+
 const ROOT: Line = ("8:1", "/", "/", "rw", "ext4", "/dev/sda1");
 
 struct Host {
@@ -88,7 +114,13 @@ struct Host {
 }
 
 fn mountinfo_of(lines: &[Line]) -> String {
+    numbered(0, lines)
+}
+
+/// The mounts have the numbers from `first` on.
+fn numbered(first: usize, lines: &[Line]) -> String {
     let line = |(at, (device, root, point, options, filesystem, source)): (usize, &Line)| {
+        let at = first + at;
         format!("{at} 0 {device} {root} {point} {options} - {filesystem} {source} rw\n")
     };
     lines.iter().enumerate().map(line).collect()
@@ -107,7 +139,7 @@ fn host<'a>(
     }
     let setup = Setup::with_lxc(MemoryOptions::new(options), dir.path().into(), 1, false);
     let env = setup.env(&MODULE);
-    let patience = Duration::from_millis(200);
+    let patience = PATIENT;
     let (main, slow) = Diskspace::new(&env, fake.clone(), patience).unwrap();
     Host {
         dir,
@@ -150,6 +182,21 @@ impl Host {
     }
     fn live(&self) -> Vec<String> {
         self.recorder.live()
+    }
+    /// Passes of the slow thread until `done`, as an answer takes a moment to arrive.
+    fn pass_until(&mut self, done: impl Fn(&Self) -> bool) {
+        let started = Instant::now();
+        loop {
+            self.slow_pass();
+            if done(self) {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn updates(&self, chart: &str) -> usize {
+        self.recorder.chart(chart).map_or(0, |c| c.updates)
     }
 }
 
@@ -230,48 +277,111 @@ fn options_of_mount_points() {
     assert_eq!(host.live(), ["disk_space./", "disk_space./ro"]);
 }
 
+const NFS: Line = ("0:40", "/", "/hang", "rw", "nfs4", "server:/data");
+
 #[test]
-fn a_mount_point_that_hangs_moves_to_the_slow_thread() {
-    let nfs = ("0:40", "/", "/hang", "rw", "nfs4", "server:/data");
-    let mut host = host(&[ROOT, nfs], []);
+fn a_mount_point_that_hangs_costs_one_call_and_comes_back() {
+    let mut host = host(&[ROOT, NFS], []);
     host.after(0);
     assert!(host.live().contains(&"disk_space./hang".into()));
 
     host.fake.hang("/hang", true);
+    let asked = host.fake.calls("/hang");
     let started = Instant::now();
-    host.after(1);
-    host.after(1);
-    host.after(1);
-    // it is waited for once
-    assert!(started.elapsed() < Duration::from_secs(1));
-    let root = host.recorder.chart("disk_space./").unwrap();
-    assert_eq!(root.updates, 4);
-    // the slow thread does not wait for what still hangs
-    let started = Instant::now();
-    host.slow_pass();
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(host.recorder.chart("disk_space./hang").unwrap().updates, 1);
+    for _ in 0..3 {
+        host.after(1);
+        host.slow_pass();
+    }
+    // it is waited for once, and asked once
+    assert!(started.elapsed() < PATIENT * 3);
+    assert_eq!(host.fake.calls("/hang"), asked + 1);
+    assert_eq!(host.updates("disk_space./"), 4);
+    assert_eq!(host.updates("disk_space./hang"), 1);
 
     // the server is back
     host.fake.hang("/hang", false);
-    std::thread::sleep(Duration::from_millis(50));
-    host.slow_pass();
-    let chart = host.recorder.chart("disk_space./hang").unwrap();
-    assert!(!chart.obsolete);
-    assert_eq!((chart.updates, chart.update_every), (1, SLOW_UPDATE_EVERY));
+    // the chart is made again, with the interval of the slow thread
+    host.pass_until(|host| {
+        let chart = host.recorder.chart("disk_space./hang").unwrap();
+        chart.update_every == SLOW_UPDATE_EVERY && chart.updates == 1
+    });
     assert_eq!(MountPointsTable::read(&host.main.both.setup).rows.len(), 2);
 }
 
+/// Every call takes longer than is waited for, as on a far server.
 #[test]
-fn a_mount_point_that_hangs_from_the_start_delays_nothing() {
-    let nfs = ("0:40", "/", "/hang", "rw", "nfs4", "server:/data");
-    let mut host = host(&[nfs, ROOT], []);
+fn a_mount_point_that_is_always_late_is_charted_all_the_same() {
+    let mut host = host(&[NFS], []);
     host.fake.hang("/hang", true);
     host.after(0);
-    assert_eq!(host.live(), ["disk_inodes./", "disk_space./"]);
+    assert_eq!((host.fake.calls("/hang"), host.live().len()), (1, 0));
+
+    // that it is a directory, then its sizes
+    host.fake.answer_one("/hang");
     host.after(1);
-    host.slow_pass();
+    host.pass_until(|host| host.fake.calls("/hang") == 2);
+    for turn in 1..=3 {
+        host.slow_pass();
+        assert_eq!(host.updates("disk_space./hang"), turn - 1);
+        host.fake.answer_one("/hang");
+        host.pass_until(|host| host.updates("disk_space./hang") == turn);
+        // the next call is under way, and only that one
+        host.pass_until(|host| host.fake.calls("/hang") >= 2 + turn);
+        assert_eq!(host.fake.calls("/hang"), 2 + turn);
+    }
     host.fake.hang("/hang", false);
+}
+
+#[test]
+fn the_slow_thread_waits_for_its_mount_points_together() {
+    let lines = [
+        ("0:41", "/", "/a", "rw", "nfs4", "server:/a"),
+        ("0:42", "/", "/b", "rw", "nfs4", "server:/b"),
+        ("0:43", "/", "/c", "rw", "nfs4", "server:/c"),
+    ];
+    let mut host = host(&lines, []);
+    let points = ["/a", "/b", "/c"];
+    points.iter().for_each(|p| host.fake.hang(p, true));
+    host.after(0);
+    host.after(1);
+    points.iter().for_each(|p| host.fake.hang(p, false));
+    // the directory answers, then the sizes
+    host.pass_until(|host| host.live().len() == 6);
+    points.iter().for_each(|p| host.fake.hang(p, true));
+    let started = Instant::now();
+    host.slow_pass();
+    assert!(started.elapsed() < PATIENT * 2);
+    points.iter().for_each(|p| host.fake.hang(p, false));
+}
+
+#[test]
+fn an_answer_about_a_mount_that_is_gone_is_dropped() {
+    let mut host = host(&[ROOT, NFS], []);
+    host.after(0);
+    host.fake.hang("/hang", true);
+    host.after(1);
+    let updates = host.updates("disk_space./hang");
+
+    // another filesystem is mounted there while the call runs
+    let path = host.dir.path().join("proc/self/mountinfo");
+    let other = ("0:50", "/", "/hang", "rw", "nfs4", "other:/data");
+    fs::write(path, numbered(7, &[ROOT, other])).unwrap();
+    host.fake.answer_one("/hang");
+    std::thread::sleep(Duration::from_millis(20));
+    host.after(15);
+    let asked = host.fake.calls("/hang");
+    host.slow_pass();
+    assert_eq!(host.updates("disk_space./hang"), updates);
+    assert_eq!(host.fake.calls("/hang"), asked + 1);
+
+    // and then it is unmounted while the next call runs
+    host.mounts(&[ROOT]);
+    host.after(15);
+    host.fake.hang("/hang", false);
+    std::thread::sleep(Duration::from_millis(20));
+    host.slow_pass();
+    assert!(!host.live().contains(&"disk_space./hang".into()));
+    assert_eq!(MountPointsTable::read(&host.main.both.setup).rows.len(), 1);
 }
 
 #[test]
@@ -294,11 +404,4 @@ fn zfs_datasets_without_a_quota() {
     assert!(live.contains(&"disk_space./tank".into()));
     assert!(!live.contains(&"disk_space./tank/all".into()));
     assert!(live.contains(&"disk_space./tank/quota".into()));
-}
-
-#[test]
-fn a_long_pass_stretches_the_interval() {
-    assert_eq!(stretched(5, Duration::from_secs(5)), 5);
-    assert_eq!(stretched(5, Duration::from_secs(8)), 15);
-    assert_eq!(stretched(5, Duration::from_secs(20)), 30);
 }

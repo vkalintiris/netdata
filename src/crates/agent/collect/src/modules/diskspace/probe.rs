@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `stat` and `statvfs` of mount points. On a network filesystem whose server is gone they do not return, so each call
-//! runs on a helper thread, which is left behind when it takes too long.
+//! runs on a thread of its own, and whoever asked can come back for the answer.
 
 use std::{
-    collections::HashMap,
     io,
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc,
-    },
+    path::Path,
+    sync::{Arc, Mutex, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 
@@ -57,77 +52,89 @@ impl Filesystems for Kernel {
     }
 }
 
-type Job = Box<dyn FnOnce(&dyn Filesystems) + Send>;
+type Job = Box<dyn FnOnce() + Send>;
 
-/// An answer, and how long the call took.
-pub(super) type Answer<T> = Option<(T, Duration)>;
+/// A call that runs on a thread of its own.
+pub(super) struct Call<T> {
+    answer: mpsc::Receiver<(T, Duration)>,
+}
 
+pub(super) enum Wait<T> {
+    /// The answer, and how long the call took.
+    Done(T, Duration),
+    /// Not yet; ask again later.
+    Late(Call<T>),
+    /// The thread ended without an answer.
+    Lost,
+}
+
+impl<T> Call<T> {
+    /// With a time that has passed it does not wait.
+    pub fn wait(self, until: Instant) -> Wait<T> {
+        let patience = until.saturating_duration_since(Instant::now());
+        match self.answer.recv_timeout(patience) {
+            Ok((result, taken)) => Wait::Done(result, taken),
+            Err(mpsc::RecvTimeoutError::Timeout) => Wait::Late(self),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Wait::Lost,
+        }
+    }
+}
+
+/// The threads of the calls. One is used again when its call returned; one that hangs stays with its call.
 pub(super) struct Prober {
     filesystems: Arc<dyn Filesystems>,
-    /// After this a call is given up.
-    patience: Duration,
-    worker: Option<mpsc::Sender<Job>>,
-    /// Calls that were given up, and whether they have returned since. A path is not asked again while one hangs.
-    hanging: HashMap<PathBuf, Arc<AtomicBool>>,
+    idle: Arc<Mutex<Vec<mpsc::Sender<Job>>>>,
 }
 
 impl Prober {
-    pub fn new(filesystems: Arc<dyn Filesystems>, patience: Duration) -> Self {
+    pub fn new(filesystems: Arc<dyn Filesystems>) -> Self {
         Self {
             filesystems,
-            patience,
-            worker: None,
-            hanging: HashMap::new(),
+            idle: Arc::default(),
         }
     }
 
-    fn worker(&mut self) -> Option<&mpsc::Sender<Job>> {
-        if self.worker.is_none() {
-            let (jobs, queue) = mpsc::channel::<Job>();
-            let filesystems = self.filesystems.clone();
-            let thread = std::thread::Builder::new().name("P[diskspace fs]".into());
-            // it ends when its sender is gone, and is not waited for: it may hang
-            let spawned =
-                thread.spawn(move || queue.into_iter().for_each(|job| job(&*filesystems)));
-            match spawned {
-                Ok(_) => self.worker = Some(jobs),
-                Err(error) => tracing::error!("cannot start a thread: {error}"),
+    fn thread() -> Option<mpsc::Sender<Job>> {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let thread = std::thread::Builder::new().name("P[diskspace fs]".into());
+        // it ends when its sender is gone, and is not waited for: it may hang
+        match thread.spawn(move || queue.into_iter().for_each(|job| job())) {
+            Ok(_) => Some(jobs),
+            Err(error) => {
+                tracing::error!("cannot start a thread: {error}");
+                None
             }
         }
-        self.worker.as_ref()
     }
 
-    /// None when it hangs.
+    /// None when there is no thread for it.
     pub fn call<T: Send + 'static>(
-        &mut self,
+        &self,
         path: &Path,
         call: impl FnOnce(&dyn Filesystems, &Path) -> T + Send + 'static,
-    ) -> Answer<T> {
-        if let Some(done) = self.hanging.get(path) {
-            if !done.load(Relaxed) {
-                return None;
-            }
-            self.hanging.remove(path);
-        }
-        let (answer, wait) = mpsc::sync_channel(1);
-        let done = Arc::new(AtomicBool::new(false));
-        let (path_, done_) = (path.to_owned(), done.clone());
-        let job: Job = Box::new(move |filesystems| {
+    ) -> Option<Call<T>> {
+        let idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        let thread = idle.or_else(Self::thread)?;
+        let (sender, answer) = mpsc::sync_channel(1);
+        let (filesystems, path) = (self.filesystems.clone(), path.to_owned());
+        let (again, idle) = (thread.clone(), Arc::downgrade(&self.idle));
+        let job: Job = Box::new(move || {
             let start = Instant::now();
-            let result = call(filesystems, &path_);
-            done_.store(true, Relaxed);
-            let _ = answer.send((result, start.elapsed()));
+            let result = call(&*filesystems, &path);
+            let taken = start.elapsed();
+            // before the answer, so that the next call finds it
+            if let Some(idle) = idle.upgrade() {
+                idle.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(again);
+            }
+            let _ = sender.send((result, taken));
         });
-        self.worker()?.send(job).ok()?;
-        let answered = wait.recv_timeout(self.patience).ok();
-        if answered.is_none() {
-            tracing::error!(
-                "'{}' does not answer; it is left alone until it does",
-                path.display()
-            );
-            self.worker = None;
-            self.hanging.insert(path.to_owned(), done);
-        }
-        answered
+        thread.send(job).ok()?;
+        Some(Call { answer })
     }
 }

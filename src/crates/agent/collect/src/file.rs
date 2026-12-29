@@ -124,16 +124,22 @@ pub fn read_once(path: &Path) -> io::Result<String> {
     })
 }
 
-/// A small file with one value, as those of `/sys`. When it cannot be read it is left alone for a minute.
+/// A small file with one value, as those of `/sys`. One that cannot be read and never could is left alone for a minute. One
+/// that could is read again next time, as some fail now and then; after [`FAILURES`] failures in a row it too is left alone.
 #[derive(Debug)]
 pub struct Attribute {
     path: PathBuf,
     kept: Option<File>,
     keep: bool,
     retry_at: Option<Duration>,
+    /// It was read once.
+    worked: bool,
+    /// In a row.
+    failures: u8,
 }
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const FAILURES: u8 = 5;
 
 impl Attribute {
     pub fn new(path: impl Into<PathBuf>) -> Self {
@@ -142,6 +148,8 @@ impl Attribute {
             kept: None,
             keep: false,
             retry_at: None,
+            worked: false,
+            failures: 0,
         }
     }
     /// Keeps it open, which makes reading faster. Mind the number of open files.
@@ -161,15 +169,21 @@ impl Attribute {
         match self.fill(&mut buffer) {
             Ok(size) => {
                 self.retry_at = None;
+                self.worked = true;
+                self.failures = 0;
                 let text = String::from_utf8_lossy(buffer.get(..size).unwrap_or_default());
                 Some(parse(text.trim()))
             }
             Err(error) => {
-                if self.retry_at.is_none() {
-                    tracing::info!(source = "collector", "{}", with_path(&self.path, &error));
-                }
                 self.kept = None;
-                self.retry_at = Some(now + RETRY_AFTER);
+                self.failures = self.failures.saturating_add(1);
+                if !self.worked || self.failures >= FAILURES {
+                    // said once, not at each retry of a file that stays unreadable
+                    if self.retry_at.is_none() {
+                        tracing::info!(source = "collector", "{}", with_path(&self.path, &error));
+                    }
+                    self.retry_at = Some(now + RETRY_AFTER);
+                }
                 None
             }
         }

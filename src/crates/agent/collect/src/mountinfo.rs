@@ -16,6 +16,8 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
+    /// The number of this mount. What is mounted at the same place later has another one.
+    pub number: u32,
     pub major: u32,
     pub minor: u32,
     /// What is mounted, within its filesystem.
@@ -99,9 +101,13 @@ fn parse(text: &str, seen_at: impl Fn(&str) -> PathBuf) -> Vec<Mount> {
     let mut widest: HashMap<(u32, u32), usize> = HashMap::new();
     for line in text.lines() {
         let mut words = Separators::SPACE.words(line);
-        let (Some(device), Some(root), Some(point), Some(options)) =
-            (words.nth(2), words.next(), words.next(), words.next())
-        else {
+        let (Some(mount_number), Some(device), Some(root), Some(point), Some(options)) = (
+            words.next(),
+            words.nth(1),
+            words.next(),
+            words.next(),
+            words.next(),
+        ) else {
             continue;
         };
         let Some((major, minor)) = device.split_once(':') else {
@@ -119,6 +125,7 @@ fn parse(text: &str, seen_at: impl Fn(&str) -> PathBuf) -> Vec<Mount> {
         let device_number = |word| u32::try_from(number(word)).unwrap_or_default();
         let is_read_only = |options: &str| options.split(',').any(|one| one == "ro");
         let mut mount = Mount {
+            number: device_number(mount_number),
             major: device_number(major),
             minor: device_number(minor),
             root: root.into(),
@@ -208,6 +215,7 @@ broken line\n";
         assert!(mounts[2].protected && mounts[3].dummy && mounts[4].remote);
         assert_eq!(mounts[4].path, PathBuf::from("/seen/mnt/a b_x"));
         assert_eq!(mounts[1].source_name(), "sda1");
+        assert_eq!((mounts[0].number, mounts[4].number), (22, 26));
         assert!(mounts[4].has_super_option("vers=4.2") && !mounts[4].has_super_option("vers"));
     }
 }

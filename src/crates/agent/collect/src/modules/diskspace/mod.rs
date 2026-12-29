@@ -26,7 +26,7 @@ use crate::{
     mountinfo::{self, Mount},
 };
 
-use probe::{Filesystems, Kernel, Prober, Sizes};
+use probe::{Call, Filesystems, Kernel, Prober, Sizes, Wait};
 use zfs::Zfs;
 
 pub(crate) const MODULE: ModuleDef = ModuleDef {
@@ -47,7 +47,7 @@ const EXCLUDED_INODE_FILESYSTEMS: &str = "msdosfs msdos vfat overlayfs aufs* *un
 
 /// A mount point whose first answers take longer than this, per second of the interval, is slow.
 const SLOW: Duration = Duration::from_millis(10);
-/// And this long is waited for any answer.
+/// And this long is waited for an answer. A later one is used by the slow thread when it comes.
 const PATIENCE: Duration = Duration::from_secs(1);
 const SLOW_UPDATE_EVERY: u32 = 5;
 
@@ -197,6 +197,18 @@ impl Config {
     }
 }
 
+/// A call that was not answered in time.
+enum Question {
+    Directory(Call<std::io::Result<bool>>),
+    Sizes(Call<std::io::Result<Sizes>>),
+}
+
+struct Pending {
+    /// Of the mount that was asked: the answer says nothing about a later one at the same place.
+    mount: u32,
+    question: Question,
+}
+
 /// What is kept for one mount point, by both threads.
 struct Entry {
     space: Toggle,
@@ -214,6 +226,56 @@ struct Entry {
     filesystem: String,
     root: String,
     charts: Charts<Usage>,
+    /// The number of the mount that is there now.
+    mount: u32,
+    /// There is never a second call beside it.
+    pending: Option<Pending>,
+    late_shown: bool,
+    /// The options of this mount point alone.
+    own: Section,
+}
+
+impl Entry {
+    fn off(&self) -> bool {
+        self.space == Toggle::No && self.inodes == Toggle::No
+    }
+
+    /// The answer about whether it is a directory. Only those are charted.
+    fn directory(&mut self, m: &Mount, result: std::io::Result<bool>) {
+        let problem = match result {
+            Ok(true) => return,
+            Ok(false) => "is not a directory".to_owned(),
+            Err(error) => format!("cannot be read: {error}"),
+        };
+        // many bind mounts are files that never get a chart, as each network namespace of a container
+        if !m.bind {
+            tracing::error!(
+                "mount point '{}' (filesystem '{}', root '{}') {problem}",
+                m.path.display(),
+                m.filesystem,
+                m.root
+            );
+        }
+        self.space = self.own.toggle("space usage", Toggle::No);
+        self.inodes = self.own.toggle("inodes usage", Toggle::No);
+    }
+
+    /// Keeps a call that is still running.
+    fn late(&mut self, m: &Mount, question: Question) {
+        self.slow = true;
+        self.pending = Some(Pending {
+            mount: m.number,
+            question,
+        });
+        if !std::mem::replace(&mut self.late_shown, true) {
+            tracing::error!(
+                "mount point '{}' (filesystem '{}', root '{}') is slow to answer; it is charted when it does",
+                m.path.display(),
+                m.filesystem,
+                m.root
+            );
+        }
+    }
 }
 
 type Shared = Arc<Mutex<Entry>>;
@@ -286,6 +348,26 @@ impl Both {
         true
     }
 
+    /// What the filesystem said. False when it is a ZFS dataset that is left out.
+    fn answered(
+        &self,
+        cx: &Cx<'_>,
+        entry: &mut Entry,
+        m: &Mount,
+        result: std::io::Result<Sizes>,
+    ) -> bool {
+        match result {
+            Ok(sizes) => {
+                entry.error_shown = false;
+                self.render(cx, entry, m, &sizes)
+            }
+            Err(error) => {
+                self.report(entry, m, &error);
+                true
+            }
+        }
+    }
+
     fn report(&self, entry: &mut Entry, m: &Mount, error: &std::io::Error) {
         if !std::mem::replace(&mut entry.error_shown, true) {
             tracing::error!(
@@ -303,7 +385,8 @@ struct Diskspace {
     both: Arc<Both>,
     env: Env,
     table: Table<Usage>,
-    prober: Prober,
+    prober: Arc<Prober>,
+    patience: Duration,
     mounts: Vec<Mount>,
     read_at: Option<Duration>,
     /// By mount point.
@@ -324,16 +407,19 @@ impl Diskspace {
             zfs: Mutex::new(zfs),
             slow: Mutex::default(),
         });
+        let prober = Arc::new(Prober::new(filesystems));
         let slow = Slow {
             both: both.clone(),
-            prober: Prober::new(filesystems.clone(), patience),
+            prober: prober.clone(),
+            patience,
         };
         let main = Self {
             config,
             both,
             env: env.clone(),
             table: env.table(&CHARTS),
-            prober: Prober::new(filesystems, patience),
+            prober,
+            patience,
             mounts,
             read_at: None,
             known: IndexMap::new(),
@@ -351,33 +437,6 @@ impl Diskspace {
         if config.inode_filesystems.matches(&m.filesystem) {
             inodes = Toggle::No;
         }
-        let mut slow = false;
-        // not before it is wanted: some paths must not be touched
-        if space != Toggle::No || inodes != Toggle::No {
-            match self.prober.call(&m.path, |fs, path| fs.is_dir(path)) {
-                None => slow = true,
-                Some((result, elapsed)) => {
-                    // many bind mounts are files that never get a chart, as each network namespace of a container
-                    let problem = match result {
-                        Ok(true) => None,
-                        Ok(false) => Some("is not a directory".to_owned()),
-                        Err(error) => Some(format!("cannot be read: {error}")),
-                    };
-                    if let Some(problem) = problem {
-                        if !m.bind {
-                            tracing::error!(
-                                "mount point '{}' (filesystem '{}', root '{}') {problem}",
-                                m.path.display(),
-                                m.filesystem,
-                                m.root
-                            );
-                        }
-                        (space, inodes) = (Toggle::No, Toggle::No);
-                    }
-                    slow = elapsed > SLOW * config.update_every;
-                }
-            }
-        }
         let own = Section::new(
             self.env.setup.options.clone(),
             format!("{}:{}", config.options.name(), m.point),
@@ -388,10 +447,12 @@ impl Diskspace {
             .label("mount_point", m.point.clone())
             .label("filesystem", m.filesystem.clone())
             .label("mount_root", m.root.clone());
-        Entry {
+        // not before it is wanted: some paths must not be touched
+        let wanted = space != Toggle::No || inodes != Toggle::No;
+        let mut entry = Entry {
             space: own.toggle("space usage", space),
             inodes: own.toggle("inodes usage", inodes),
-            slow,
+            slow: false,
             collected: false,
             gone: false,
             published: false,
@@ -400,7 +461,23 @@ impl Diskspace {
             filesystem: m.filesystem.clone(),
             root: m.root.clone(),
             charts: self.table.charts(instance),
+            mount: m.number,
+            pending: None,
+            late_shown: false,
+            own,
+        };
+        let call = wanted
+            .then(|| self.prober.call(&m.path, |fs, path| fs.is_dir(path)))
+            .flatten();
+        match call.map(|call| call.wait(Instant::now() + self.patience)) {
+            Some(Wait::Done(result, taken)) => {
+                entry.directory(m, result);
+                entry.slow = taken > SLOW * self.config.update_every;
+            }
+            Some(Wait::Late(call)) => entry.late(m, Question::Directory(call)),
+            Some(Wait::Lost) | None => {}
         }
+        entry
     }
 
     /// True when the mount point is collected, here or by the slow thread.
@@ -416,8 +493,9 @@ impl Diskspace {
                 shared
             }
         };
-        let entry = lock(&shared);
-        let off = entry.space == Toggle::No && entry.inodes == Toggle::No;
+        let mut entry = lock(&shared);
+        entry.mount = m.number;
+        let off = entry.off();
         // read-only filesystems are full from the start; the slow thread charts them nevertheless
         let read_only = !entry.slow
             && m.read_only
@@ -435,22 +513,24 @@ impl Diskspace {
         }
         // the slow thread may not wait for this answer
         drop(entry);
-        let answer = self.prober.call(&m.path, |fs, path| fs.sizes(path));
-        let mut entry = lock(&shared);
-        let Some((result, elapsed)) = answer else {
-            entry.slow = true;
+        let Some(call) = self.prober.call(&m.path, |fs, path| fs.sizes(path)) else {
             return true;
         };
-        let sizes = match result {
-            Ok(sizes) => sizes,
-            Err(error) => {
-                self.both.report(&mut entry, m, &error);
-                return true;
+        let answer = call.wait(Instant::now() + self.patience);
+        let mut entry = lock(&shared);
+        match answer {
+            Wait::Done(result, taken) => {
+                if result.is_ok() {
+                    entry.slow = taken > SLOW * self.config.update_every;
+                }
+                self.both.answered(cx, &mut entry, m, result)
             }
-        };
-        entry.slow = elapsed > SLOW * self.config.update_every;
-        entry.error_shown = false;
-        self.both.render(cx, &mut entry, m, &sizes)
+            Wait::Late(call) => {
+                entry.late(m, Question::Sizes(call));
+                true
+            }
+            Wait::Lost => true,
+        }
     }
 }
 
@@ -509,50 +589,85 @@ impl Module for Diskspace {
 /// The part of the thread of the slow mount points.
 struct Slow {
     both: Arc<Both>,
-    prober: Prober,
+    prober: Arc<Prober>,
+    patience: Duration,
 }
 
 impl Slow {
+    fn ask(&self, m: &Mount) -> Option<Question> {
+        let call = self.prober.call(&m.path, |fs, path| fs.sizes(path));
+        call.map(Question::Sizes)
+    }
+
+    /// Asks every mount point that has no call running, and waits for those together. An answer to an earlier call is
+    /// taken when it is there.
     fn pass(&mut self, cx: &Cx<'_>) {
         let mounts = lock(&self.both.slow).clone();
+        let mut asked = Vec::new();
         for (m, shared) in mounts {
-            let Some((result, _)) = self.prober.call(&m.path, |fs, path| fs.sizes(path)) else {
-                continue;
-            };
             let mut entry = lock(&shared);
-            match result {
-                Ok(sizes) => {
-                    entry.error_shown = false;
-                    self.both.render(cx, &mut entry, &m, &sizes);
+            let now = entry.mount;
+            let earlier = entry.pending.take().filter(|p| p.mount == now);
+            let question = match earlier {
+                Some(pending) => Some((pending.question, true)),
+                None if m.number == now && !entry.off() => self.ask(&m).map(|q| (q, false)),
+                None => None,
+            };
+            drop(entry);
+            if let Some((question, earlier)) = question {
+                asked.push((m, shared, question, earlier));
+            }
+        }
+
+        let started = Instant::now();
+        let until = started + self.patience;
+        for (m, shared, question, earlier) in asked {
+            let until = if earlier { started } else { until };
+            match question {
+                Question::Directory(call) => {
+                    let answer = call.wait(until);
+                    let mut entry = lock(&shared);
+                    match answer {
+                        // the next pass asks for the sizes
+                        Wait::Done(result, _) if entry.mount == m.number => {
+                            entry.directory(&m, result);
+                        }
+                        Wait::Late(call) => entry.late(&m, Question::Directory(call)),
+                        Wait::Done(..) | Wait::Lost => {}
+                    }
                 }
-                Err(error) => self.both.report(&mut entry, &m, &error),
+                Question::Sizes(call) => {
+                    let answer = call.wait(until);
+                    let mut entry = lock(&shared);
+                    match answer {
+                        Wait::Done(result, taken) if entry.mount == m.number => {
+                            let slow = taken > self.patience;
+                            entry.late_shown &= slow;
+                            self.both.answered(cx, &mut entry, &m, result);
+                            // one that is this slow is asked at once, or it would be charted only at every other turn
+                            if earlier && slow && !entry.gone && !entry.off() {
+                                entry.pending = self.ask(&m).map(|question| Pending {
+                                    mount: m.number,
+                                    question,
+                                });
+                            }
+                        }
+                        Wait::Late(call) => entry.late(&m, Question::Sizes(call)),
+                        Wait::Done(..) | Wait::Lost => {}
+                    }
+                }
             }
         }
     }
 }
 
-/// A pass that takes longer than the interval stretches it to half more, in steps of the slow interval.
-fn stretched(every: u32, taken: Duration) -> u32 {
-    if taken <= Duration::from_secs(every.into()) {
-        return every;
-    }
-    let seconds = u32::try_from(taken.as_secs()).unwrap_or(u32::MAX / 2);
-    (seconds.saturating_mul(3) / 2).next_multiple_of(SLOW_UPDATE_EVERY)
-}
-
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     let (main, mut slow) = Diskspace::new(env, Arc::new(Kernel), PATIENCE)?;
-    let mut every = main.config.update_every.max(SLOW_UPDATE_EVERY);
+    let every = main.config.update_every.max(SLOW_UPDATE_EVERY);
     env.spawn("P[diskspace slow]", move |worker| {
         let mut clock = Clock::new(every);
         while let Some(tick) = worker.next(&mut clock) {
-            let started = Instant::now();
             worker.work(tick, |cx| slow.pass(cx));
-            let next = stretched(every, started.elapsed());
-            if next != every {
-                every = next;
-                clock = Clock::new(every);
-            }
         }
     });
     Ok(Box::new(main))
