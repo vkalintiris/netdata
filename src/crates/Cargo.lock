@@ -3018,6 +3018,7 @@ dependencies = [
  "nd-text",
  "rustc-hash",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
