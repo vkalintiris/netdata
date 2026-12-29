@@ -14,13 +14,13 @@ use crate::{
     mail::Mails,
     nodes::{Node, Nodes},
     page::{self, ACCEPTED_BUT_OFF, BUSY, Form, OK, REFUSED, ROOT},
-    place::{self, LOOK_BACK, Place},
+    place::{self, LOOK_BACK, Place, Series},
     post::{self, Raised, Script},
     prometheus::{self, Data as Listing, Endpoint, Filter},
     published::{Published, refusal},
     readers::Shelf,
     schedule::{Look, Schedule, next_second_ms, until_next_look},
-    store::{News, State as Stored, Store},
+    store::{News, Past, State as Stored, Store},
     transition::{Origin, Shown, Transition},
     trial::Trial,
 };
@@ -39,13 +39,16 @@ use netdata_promql_engine::{
     storage::{Cancellation, Control},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
     rc::Rc,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, atomic::Ordering},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -59,13 +62,20 @@ const LAST_MESSAGES: Duration = Duration::from_secs(1);
 const TRIAL_TIME: Duration = Duration::from_secs(5);
 /// When there are no rules and the disk does not work: how long until the files are stored again.
 const SAVE_AGAIN_MS: i64 = 10_000;
+/// How long the first run waits for a database that cannot be read, so that nobody is told again what is in it.
+const DATABASE_WAIT_US: u64 = 60_000_000;
+/// How often the thread looks for a script that ended, while some are on their way.
+const SENDING: Duration = Duration::from_millis(10);
+/// After so long the log says that nobody called [`Alerts::replay_ended`].
+const REPLAY_PATIENCE_US: u64 = 60_000_000;
 /// How long the thread waits while the daemon is not ready.
 const NOT_READY: Duration = Duration::from_millis(15);
 
 const DEFECT: &str = "a defect stopped the alert rules, until the files are loaded again";
 
-/// The alerts of `alerts.d`. The daemon makes one, calls [`load`](Self::load), and has a thread call
-/// [`run`](Self::run).
+/// The alerts of `alerts.d`. The daemon makes one and calls [`load`](Self::load). It has a thread call
+/// [`run`](Self::run), and calls [`replay_ended`](Self::replay_ended) once the dynamic configuration has given back all
+/// that it saved: no rule runs before.
 pub struct Alerts<D: Daemon> {
     daemon: D,
     options: Options,
@@ -82,6 +92,10 @@ pub struct Alerts<D: Daemon> {
     stopping: Cancellation,
     /// Wakes the thread.
     wake: (Mutex<()>, Condvar),
+    /// The dynamic configuration has given back what it saved.
+    is_replayed: AtomicBool,
+    /// Since when the rules wait for that, by the uptime, until the log has said so.
+    waits_since: Mutex<Option<u64>>,
     pub(crate) counters: Counters,
 }
 
@@ -103,6 +117,24 @@ struct State {
     /// The alerts as the last run left them.
     published: Arc<Published>,
     cloud: Cloud,
+    /// The raised alerts after the last run, which each message lists.
+    raised: Vec<Raised>,
+    /// Since when, by the uptime, the database cannot be read. Nothing runs and nothing is stored meanwhile.
+    unread_since: Option<u64>,
+    /// The end of the daemon stopped a run halfway: the engine is not to be stored.
+    is_interrupted: bool,
+    /// Rules that panicked, by name and query. They do not run until the files are loaded again.
+    defective: BTreeSet<(String, String)>,
+}
+
+/// Stops the queries of a run from any thread, without a wait for it. [`OtherAlerts::stop`] still stores.
+#[derive(Clone, Debug)]
+pub struct Stopper(Cancellation);
+
+impl Stopper {
+    pub fn interrupt(&self) {
+        self.0.cancel();
+    }
 }
 
 /// Something in the rules is wrong.
@@ -135,7 +167,11 @@ impl<T: Daemon> post::Daemon for T {
 impl<D: Daemon> Alerts<D> {
     /// Nothing is read yet.
     pub fn new(daemon: D, options: Options) -> Self {
-        let database = database::Alerts::new(&options.cache_directory, options.sqlite.clone());
+        let database = database::Alerts::new(
+            &options.cache_directory,
+            options.sqlite.clone(),
+            options.sqlite_counters.clone(),
+        );
         Self {
             daemon,
             database: Arc::new(database),
@@ -147,6 +183,8 @@ impl<D: Daemon> Alerts<D> {
             trying: Mutex::default(),
             stopping: Cancellation::default(),
             wake: Default::default(),
+            is_replayed: AtomicBool::new(false),
+            waits_since: Mutex::default(),
             counters: Counters::default(),
         }
     }
@@ -157,6 +195,37 @@ impl<D: Daemon> Alerts<D> {
 
     fn is_stopping(&self) -> bool {
         self.stopping.flag().load(Ordering::Acquire)
+    }
+
+    fn uptime(&self) -> u64 {
+        self.daemon.clocks().uptime
+    }
+
+    /// The dynamic configuration has given back all that it saved, with [`configure`](Self::configure). The first run
+    /// waits for this call: without the rules of the user, their raised alerts would be told as ended, and raised again.
+    pub fn replay_ended(&self) {
+        self.is_replayed.store(true, Ordering::Release);
+        self.schedule.run_soon();
+    }
+
+    /// For a daemon that ends, to stop a run before [`OtherAlerts::stop`] waits for it.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.stopping.clone())
+    }
+
+    /// Whether the rules still wait for [`replay_ended`](Self::replay_ended). It says so once when that takes long.
+    fn awaits_replay(&self) -> bool {
+        if self.is_replayed.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut since = lock(&self.waits_since);
+        if since.is_some_and(|since| self.uptime().saturating_sub(since) >= REPLAY_PATIENCE_US) {
+            *since = None;
+            tell_problem(
+                "no rule runs: the dynamic configuration has not ended to give back what it saved",
+            );
+        }
+        true
     }
 
     fn engine_options(&self) -> EngineOptions {
@@ -196,35 +265,28 @@ impl<D: Daemon> Alerts<D> {
             Vec::push(&mut problems.borrow_mut(), text.to_owned());
         };
         let is_done = self.contain(|current| {
-            let options = self.engine_options();
             let (mut state, saved) = match current.take() {
-                Some(state) => {
+                Some(mut state) => {
                     let saved = state.engine.save();
+                    state.defective.clear();
                     (state, saved)
                 }
-                None => self.restore(&tell),
+                None => {
+                    let mut store = Store::new(self.database.clone());
+                    let past = store.load(tell);
+                    let unread_since = past.is_none().then(|| self.uptime());
+                    if unread_since.is_some() {
+                        tell("alerts.db cannot be read. No rule runs until it can, for a minute at most");
+                    }
+                    let (mut state, saved) = self.restore(store, past.unwrap_or_default());
+                    state.unread_since = unread_since;
+                    (state, saved)
+                }
             };
-            state.store.retention_ms =
-                i64::try_from(self.options.log_retention.as_millis()).unwrap_or(i64::MAX);
-            state.store.has_files = false;
-            let stock = self.options.stock_directory.as_deref();
-            for problem in state
-                .files
-                .load(&self.options.user_directory, stock, options)
-            {
-                tell(&problem);
-            }
-            self.list_all(&state.files, options);
-            self.take_changes(&mut state);
-            let taken = self.taken(&state);
-            state.refused.clear();
-            state.start(taken, saved, tell);
-            for problem in state.engine.override_problems() {
-                tell(&problem);
-            }
-            self.publish(&mut state);
+            self.read_files(&mut state, saved, tell);
             *current = Some(state);
         });
+        lock(&self.waits_since).get_or_insert_with(|| self.uptime());
         let mut problems = problems.into_inner();
         if is_done.is_none() {
             problems.push(DEFECT.into());
@@ -233,10 +295,31 @@ impl<D: Daemon> Alerts<D> {
         problems
     }
 
-    /// What an earlier daemon left.
-    fn restore(&self, tell: &impl Fn(&str)) -> (State, Saved) {
-        let mut store = Store::new(self.database.clone());
-        let past = store.load(tell);
+    fn read_files(&self, state: &mut State, saved: Saved, tell: impl Fn(&str)) {
+        let options = self.engine_options();
+        state.store.retention_ms =
+            i64::try_from(self.options.log_retention.as_millis()).unwrap_or(i64::MAX);
+        state.store.has_files = false;
+        let stock = self.options.stock_directory.as_deref();
+        for problem in state
+            .files
+            .load(&self.options.user_directory, stock, options)
+        {
+            tell(&problem);
+        }
+        self.list_all(&state.files, options);
+        self.take_changes(state);
+        let taken = self.taken(state);
+        state.refused.clear();
+        state.start(taken, saved, &tell);
+        for problem in state.engine.override_problems() {
+            tell(&problem);
+        }
+        self.publish(state);
+    }
+
+    /// A state with what an earlier daemon left, before the files are read.
+    fn restore(&self, store: Store, past: Past) -> (State, Saved) {
         let state = State {
             files: Files::restore(past.files, self.engine_options()),
             engine: Engine::new(
@@ -254,11 +337,40 @@ impl<D: Daemon> Alerts<D> {
             changes: Changes::default(),
             published: Arc::default(),
             cloud: Cloud::default(),
+            raised: Vec::new(),
+            unread_since: None,
+            is_interrupted: false,
+            defective: BTreeSet::new(),
         };
         // any of the first half of its numbers
         let (random, _) = Uuid::new_v4().as_u64_pair();
         let new = Saved::starting_at(FIRST_OF_ALERTS_D | (random >> 34) as u32);
         (state, past.saved.unwrap_or(new))
+    }
+
+    /// Tries again to read the database that could not be read at the start. Whether the rules still wait for it.
+    fn awaits_database(&self, state: &mut State) -> bool {
+        let Some(since) = state.unread_since else {
+            return false;
+        };
+        match state.store.load(tell_problem) {
+            Some(past) => {
+                let store = std::mem::replace(&mut state.store, Store::new(self.database.clone()));
+                let (mut read, saved) = self.restore(store, past);
+                self.read_files(&mut read, saved, tell_problem);
+                *state = read;
+                false
+            }
+            None if self.uptime().saturating_sub(since) < DATABASE_WAIT_US => true,
+            None => {
+                tell_problem(
+                    "alerts.db still cannot be read. The rules run without it, and what it has is kept apart",
+                );
+                state.store.give_up();
+                state.unread_since = None;
+                false
+            }
+        }
     }
 
     /// Tells the dynamic configuration of the alerts in the files. It calls back with what the user changed, now and in an
@@ -372,7 +484,7 @@ impl<D: Daemon> Alerts<D> {
 
     /// Runs the rules that are due. [`run`](Self::run) calls it each second.
     pub fn tick(&self) {
-        if self.is_stopping() {
+        if self.is_stopping() || self.awaits_replay() {
             return;
         }
         let now = self.daemon.clocks();
@@ -414,15 +526,73 @@ impl<D: Daemon> Alerts<D> {
                 thread::sleep(NOT_READY);
                 continue;
             }
-            let wait = until_next_look(self.daemon.clocks().time_of_day);
-            let (mutex, wake) = &self.wake;
-            let guard = lock(mutex);
-            if !self.is_stopping() {
-                drop(wake.wait_timeout(guard, wait));
-            }
+            self.wait(until_next_look(self.daemon.clocks().time_of_day));
             self.tick();
         }
         self.end();
+    }
+
+    /// Waits for the next look, and meanwhile starts the next script whenever one ends.
+    fn wait(&self, how_long: Duration) {
+        let until = Instant::now() + how_long;
+        while !self.is_stopping() {
+            let is_sending = self.send_more();
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let pause = if is_sending { left.min(SENDING) } else { left };
+            let (mutex, wake) = &self.wake;
+            let guard = lock(mutex);
+            if !self.is_stopping() {
+                drop(wake.wait_timeout(guard, pause));
+            }
+        }
+    }
+
+    /// Takes note of the scripts that ended, and starts those that waited for one of their places. Whether any is on its
+    /// way. [`run`](Self::run) calls it between the runs.
+    pub fn send_more(&self) -> bool {
+        if self.is_stopping() {
+            return false;
+        }
+        let is_sending = self.contain(|current| {
+            let Some(state) = current else { return false };
+            if !state.mails.is_any_on_way() {
+                return false;
+            }
+            let time_ms = self.now_ms();
+            if self.record_sent(state, time_ms) {
+                self.send(state, time_ms);
+            }
+            state.mails.is_any_on_way()
+        });
+        is_sending.unwrap_or(false)
+    }
+
+    /// Takes note of the scripts that ended, also in the database. Whether there was any.
+    fn record_sent(&self, state: &mut State, time_ms: i64) -> bool {
+        let sent = state.mails.collect();
+        if sent.is_empty() {
+            return false;
+        }
+        self.counters.sent(&sent);
+        let mails = state.mails.all();
+        if state.store.save_sent(time_ms, mails, sent, tell_problem) {
+            state.mails.set_stored();
+        }
+        true
+    }
+
+    fn send(&self, state: &mut State, time_ms: i64) {
+        let script = Script {
+            daemon: &self.daemon,
+            raised: &state.raised,
+            default_recipient: &self.options.default_recipient,
+            is_summary_used: self.options.is_summary_used,
+            time_limit: self.options.script_time_limit,
+        };
+        state.mails.send(time_ms, &script);
     }
 
     fn pause_now(&self) {
@@ -434,13 +604,10 @@ impl<D: Daemon> Alerts<D> {
     fn evaluate_due(&self, time_ms: i64, nodes: &Nodes) -> i64 {
         let next = self.contain(|current| {
             let state = current.as_mut()?;
-            let next = self.run_state(state, time_ms, nodes);
-            // Queries that were stopped look like queries that failed. The daemon ends, and the next one goes on from the
-            // run before.
-            if self.is_stopping() {
-                *current = None;
+            if self.awaits_database(state) {
+                return Some(next_second_ms(time_ms));
             }
-            next
+            self.run_state(state, time_ms, nodes)
         });
         next.flatten().unwrap_or(i64::MAX)
     }
@@ -466,20 +633,22 @@ impl<D: Daemon> Alerts<D> {
             let Some(mut state) = current.take() else {
                 return;
             };
+            // nothing was done, and nothing that was not read may be written over
+            if state.unread_since.is_some() {
+                return;
+            }
             let start = Instant::now();
             while state.mails.is_any_on_way() && start.elapsed() < LAST_MESSAGES {
-                let mut news = News {
-                    sent: state.mails.collect(),
-                    ..News::default()
-                };
-                self.counters.sent(&news.sent);
-                state.save(time_ms, &mut news, false);
+                self.record_sent(&mut state, time_ms);
                 thread::sleep(Duration::from_millis(20));
             }
             self.shelf.clear();
             self.database.end_readers();
+            // Queries that were stopped look like queries that failed: the next daemon goes on from the run before.
             let has_rules = state.engine.next_run_ms(time_ms).is_some();
-            if state.store.is_open() || state.store.has_old_files() || has_rules {
+            if state.is_interrupted {
+                self.record_sent(&mut state, time_ms);
+            } else if state.store.is_open() || state.store.has_old_files() || has_rules {
                 state.save(time_ms, &mut News::default(), true);
             }
             state.mails.stop();
@@ -590,14 +759,8 @@ impl<D: Daemon> Alerts<D> {
         }
         state.tell_problems();
         if state.mails.is_busy() {
-            let script = Script {
-                daemon: &self.daemon,
-                raised: state.raised(),
-                default_recipient: &self.options.default_recipient,
-                is_summary_used: self.options.is_summary_used,
-                time_limit: self.options.script_time_limit,
-            };
-            state.mails.send(time_ms, &script);
+            state.raised = state.raised();
+            self.send(state, time_ms);
         }
         // Messages on their way, and silenced ones, are looked at each second.
         let soon = (state.mails.is_busy() || !is_listed).then_some(next_second_ms(time_ms));
@@ -630,15 +793,40 @@ impl<D: Daemon> Alerts<D> {
     /// Runs the rules that are due. None when the daemon stops.
     fn evaluate(&self, state: &mut State, time_ms: i64, nodes: &Nodes) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
-        let world = World::new(self, &reads, nodes);
-        let mut messages = state.engine.run(time_ms, &world);
+        // for a rule that panics halfway
+        let before = state.engine.save();
+        let (world, mut messages) = loop {
+            let world = World::new(self, &reads, nodes).guard(&state.engine, &state.defective);
+            let run = catch_unwind(AssertUnwindSafe(|| state.engine.run(time_ms, &world)));
+            let panic = match run {
+                Ok(messages) => break (world, messages),
+                Err(panic) => panic,
+            };
+            // Without a rule to leave out, all of them stop.
+            let rule = world.last_rule();
+            let Some(rule) = rule.filter(|rule| !state.defective.contains(rule)) else {
+                resume_unwind(panic);
+            };
+            tell_problem(&format!(
+                "the alert {}: a defect stopped it, until the files are loaded again",
+                rule.0
+            ));
+            state.defective.insert(rule);
+            state.start(state.refused.clone(), before.clone(), tell_problem);
+        };
         if self.is_stopping() {
+            state.is_interrupted = true;
             return None;
         }
         if std::mem::take(&mut state.has_new_rules) {
             state.find_origins(&self.options.default_recipient);
         }
         state.find_places(time_ms, &world, &self.options.default_recipient);
+        // its queries can be stopped too, and then the places are wrong
+        if self.is_stopping() {
+            state.is_interrupted = true;
+            return None;
+        }
         messages.extend(state.beginnings(time_ms, &messages));
         let mut transitions = Vec::new();
         for message in messages {
@@ -828,27 +1016,44 @@ impl State {
                 used.insert((&rule.name, place.node.clone(), place.chart.clone()));
             }
         }
+        let mut numbers = place::Numbers::default();
         for described in self.engine.described_alerts() {
             let Described { rule, alert, .. } = described;
             if self.shown.contains_key(&alert.id) {
                 continue;
             }
-            let selector = rule.query.selector_texts().into_iter().next();
-            let rows = selector.map(|text| world.series(&text, time_ms));
-            let is_used = |node: &str, chart: &str| {
-                used.contains(&(&*rule.name, node.to_owned(), chart.to_owned()))
+            // A panic costs this alert only, which is then not shown and not told.
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                let series = world.selected(&rule.query, time_ms);
+                let is_used = |node: &str, chart: &str| {
+                    used.contains(&(&*rule.name, node.to_owned(), chart.to_owned()))
+                };
+                let place = place::place(
+                    rule,
+                    &alert.labels,
+                    &series,
+                    world.nodes,
+                    is_used,
+                    &mut numbers,
+                );
+                let origin = origin(
+                    &self.files,
+                    &mut self.store,
+                    &self.engine,
+                    &described,
+                    &place,
+                    default_recipient,
+                );
+                (place, origin)
+            }));
+            let Ok((place, origin)) = found else {
+                tell_problem(&format!(
+                    "the alert {}: a defect stopped it from being shown",
+                    rule.name
+                ));
+                continue;
             };
-            let rows = rows.as_deref().map_or(&[][..], Vec::as_slice);
-            let place = place::place(rule, &alert.labels, rows, world.nodes, is_used);
             used.insert((&rule.name, place.node.clone(), place.chart.clone()));
-            let origin = origin(
-                &self.files,
-                &mut self.store,
-                &self.engine,
-                &described,
-                &place,
-                default_recipient,
-            );
             self.shown.insert(alert.id, Shown::new(place, origin));
         }
     }
@@ -992,7 +1197,19 @@ struct World<'a, D: Daemon> {
     end: Option<Instant>,
     /// The answers of queries that ask only for labels, which alerts of one rule share.
     answers: RefCell<HashMap<String, Rc<Vec<Row>>>>,
+    /// The series of the selectors of a query, indexed once: of the first for places, and of all with what is gone.
+    selected: Indexes,
+    watched: Indexes,
+    /// The queries of the engine's rules by their addresses, with the rule of each.
+    rules: HashMap<usize, (String, String)>,
+    /// Those of rules that do not run.
+    blocked: HashSet<usize>,
+    /// The last query of a rule that the engine asked for: that rule is at work.
+    last: Cell<usize>,
 }
+
+/// By the text of the query of a rule.
+type Indexes = RefCell<HashMap<String, Rc<Series>>>;
 
 impl<'a, D: Daemon> World<'a, D> {
     fn new(alerts: &'a Alerts<D>, reads: &'a dyn Fn(&[u8]) -> bool, nodes: &'a Nodes) -> Self {
@@ -1009,7 +1226,70 @@ impl<'a, D: Daemon> World<'a, D> {
             options: alerts.engine_options(),
             end: None,
             answers: RefCell::default(),
+            selected: RefCell::default(),
+            watched: RefCell::default(),
+            rules: HashMap::new(),
+            blocked: HashSet::new(),
+            last: Cell::new(0),
         }
+    }
+
+    /// Notes the rules of the engine, which is about to run, and leaves out the defective ones.
+    fn guard(mut self, engine: &Engine, defective: &BTreeSet<(String, String)>) -> Self {
+        for (rule, ..) in engine.alerts() {
+            let name = (rule.name.clone(), rule.query.text.clone());
+            let is_blocked = defective.contains(&name);
+            for query in [Some(&rule.query), rule.when.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let address = std::ptr::from_ref(query) as usize;
+                if is_blocked {
+                    self.blocked.insert(address);
+                }
+                self.rules.insert(address, name.clone());
+            }
+        }
+        self
+    }
+
+    /// The name and query of the rule that the engine worked on last.
+    fn last_rule(&self) -> Option<(String, String)> {
+        self.rules.get(&self.last.get()).cloned()
+    }
+
+    fn selected(&self, query: &Query, time_ms: i64) -> Rc<Series> {
+        let series = |_: &str| {
+            let first = query.selector_texts().into_iter().next();
+            Series::new(
+                first
+                    .map(|one| self.series(&one, time_ms))
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        Self::indexed(&self.selected, query, series)
+    }
+
+    fn watched(&self, query: &Query, time_ms: i64) -> Rc<Series> {
+        let series = |_: &str| {
+            let selectors = query.selector_texts().into_iter();
+            let parts = selectors
+                .map(|one| self.series(&format!("last_over_time({one}[{LOOK_BACK}])"), time_ms));
+            Series::new(parts.collect())
+        };
+        Self::indexed(&self.watched, query, series)
+    }
+
+    fn indexed(indexes: &Indexes, query: &Query, make: impl FnOnce(&str) -> Series) -> Rc<Series> {
+        if let Some(series) = indexes.borrow().get(&query.text) {
+            return series.clone();
+        }
+        let series = Rc::new(make(&query.text));
+        indexes
+            .borrow_mut()
+            .insert(query.text.clone(), series.clone());
+        series
     }
 
     /// Whom a selector finds. Nobody when that fails: the query of the rule then says why.
@@ -1027,6 +1307,14 @@ impl<'a, D: Daemon> World<'a, D> {
 
 impl<D: Daemon> Data for World<'_, D> {
     fn rows(&self, query: &Query, time_ms: i64) -> Result<Vec<Row>, String> {
+        let address = std::ptr::from_ref(query) as usize;
+        if self.rules.contains_key(&address) {
+            self.last.set(address);
+            // an error leaves the alerts of the rule as they are
+            if self.blocked.contains(&address) {
+                return Err("a defect stopped this rule, until the files are loaded again".into());
+            }
+        }
         let end = Instant::now() + QUERY_TIME;
         let control = Control {
             cancellation: self.alerts.stopping.clone(),
@@ -1046,14 +1334,8 @@ impl<D: Daemon> Data for World<'_, D> {
     }
 
     fn removed(&self, rule: &Rule, labels: &Labels, time_ms: i64) -> bool {
-        let selectors = rule.query.selector_texts().into_iter();
-        let rows: Vec<Row> = selectors
-            .flat_map(|text| {
-                let text = format!("last_over_time({text}[{LOOK_BACK}])");
-                self.series(&text, time_ms).to_vec()
-            })
-            .collect();
-        place::is_removed(rule, labels, &rows, self.nodes, time_ms, |node, chart| {
+        let series = self.watched(&rule.query, time_ms);
+        place::is_removed(rule, labels, &series, self.nodes, time_ms, |node, chart| {
             self.alerts.daemon.chart(node, chart)
         })
     }

@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // From netdata-database/src/alerts.rs at 5e09cda807, with what it used of connection.rs, work.rs, loose.rs and failure.rs.
-// Changed: rusqlite and the `[sqlite]` settings of nd-sqlite, which opens only the files of C.
+// Changed: the connections are those of nd-sqlite, with its `[sqlite]` settings, counters and marker of damage.
 //! `alerts.db`: the alerts of `alerts.d` with their mails, rule files and log of transitions.
 //!
 //! The records are JSON. Here they are texts, and only what a question needs is a column. One thread writes, and any number
 //! of threads read the log meanwhile.
 use nd_sqlite::{
-    Settings,
-    rusqlite::{
-        self, Connection, ErrorCode, OpenFlags, Params, Row, Transaction, TransactionBehavior,
-        params, types::ValueRef,
-    },
+    Config, Conn, Counters, Database, Location, Settings,
+    rusqlite::{self, ErrorCode, Params, Row, params, types::ValueRef},
 };
 use std::{
     fs,
     io::ErrorKind,
-    ops::RangeInclusive,
+    ops::{ControlFlow, RangeInclusive},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -25,12 +22,8 @@ use std::{
 };
 use uuid::Uuid;
 
-/// How long a statement waits for another program that has the file.
-const WAIT: Duration = Duration::from_secs(1);
 /// A full disk would fill the log.
 const LOG_EVERY: Duration = Duration::from_secs(60);
-/// More than the statements of this file.
-const STATEMENTS: usize = 64;
 
 /// Why something with the database did not work. The log has the rest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,8 +53,6 @@ fn text(row: &Row<'_>, column: usize) -> Option<String> {
     }
 }
 
-const VERSION: u32 = 1;
-
 const TABLES: [&str; 7] = [
     "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
@@ -80,9 +71,9 @@ const TABLES: [&str; 7] = [
 /// The file. There is one value for the life of the daemon.
 pub(crate) struct Alerts {
     path: PathBuf,
-    settings: Settings,
-    /// It has its tables, and the daemon does not end yet. A reader that opened it earlier would keep it from getting the
-    /// tables.
+    config: Config,
+    /// It was opened or read, and the daemon does not end yet. A reader that opened it earlier would keep it from getting
+    /// the tables.
     is_readable: AtomicBool,
     /// When the log got a line about a statement that failed.
     told: Mutex<Option<Instant>>,
@@ -125,10 +116,14 @@ pub(crate) struct Transition<'a> {
 
 impl Alerts {
     /// The one in this directory. Nothing is opened yet.
-    pub(crate) fn new(directory: &Path, settings: Settings) -> Self {
+    pub(crate) fn new(directory: &Path, settings: Settings, counters: Arc<Counters>) -> Self {
         Self {
             path: directory.join("alerts.db"),
-            settings,
+            config: Config {
+                location: Location::Directory(directory.into()),
+                settings,
+                counters,
+            },
             is_readable: AtomicBool::new(false),
             told: Mutex::default(),
         }
@@ -152,18 +147,6 @@ impl Alerts {
         }
     }
 
-    fn connect(&self, flags: OpenFlags) -> Result<Connection, Failure> {
-        // a connection is for one thread at a time, so SQLite needs no lock of its own
-        let flags = flags | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let open = || {
-            let connection = Connection::open_with_flags(&self.path, flags)?;
-            connection.busy_timeout(WAIT)?;
-            connection.set_prepared_statement_cache_capacity(STATEMENTS);
-            Ok(connection)
-        };
-        open().map_err(|error| self.failed("opening it", &error))
-    }
-
     /// Opens it to write. What is committed stays also when the computer loses its power: people were told of it.
     pub(crate) fn open(self: &Arc<Self>, mode: Mode) -> Result<Store, Failure> {
         let found = fs::metadata(&self.path);
@@ -171,15 +154,41 @@ impl Alerts {
         if mode == Mode::Existing && is_missing {
             return Err(Failure::Missing);
         }
-        let connection =
-            self.connect(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
-        let store = Store {
-            file: Arc::clone(self),
-            connection,
-        };
-        store.prepare()?;
+        let database = nd_sqlite::open_alerts(&self.config, &TABLES)
+            .map_err(|error| self.failed("opening it", &error))?;
         self.is_readable.store(true, Ordering::Relaxed);
-        Ok(store)
+        Ok(Store {
+            file: Arc::clone(self),
+            database,
+        })
+    }
+
+    /// Opens it to read only, for when it cannot be written. Missing also when it has no tables yet.
+    pub(crate) fn read_only(self: &Arc<Self>) -> Result<Reader, Failure> {
+        let found = fs::metadata(&self.path);
+        if found.is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+            return Err(Failure::Missing);
+        }
+        let reader = Reader {
+            file: Arc::clone(self),
+            conn: self.connect()?,
+        };
+        let tables = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state'";
+        let mut has_tables = false;
+        reader.each(tables, &mut |_| {
+            has_tables = true;
+            true
+        })?;
+        if !has_tables {
+            return Err(Failure::Missing);
+        }
+        self.is_readable.store(true, Ordering::Relaxed);
+        Ok(reader)
+    }
+
+    fn connect(&self) -> Result<Conn, Failure> {
+        nd_sqlite::open_alerts_reader(&self.config)
+            .map_err(|error| self.failed("opening it", &error))
     }
 
     /// From now on nobody reads the log.
@@ -189,20 +198,11 @@ impl Alerts {
 
     /// Gives the file another name, so that the next [`open`](Self::open) makes a new one. `tell` gets what does not work.
     pub(crate) fn set_aside(&self, mut tell: impl FnMut(&str)) {
-        let named = |end: &str| {
-            let mut name = self.path.as_os_str().to_owned();
-            name.push(end);
-            PathBuf::from(name)
+        let Some(directory) = self.path.parent() else {
+            return;
         };
-        for end in ["", "-wal", "-shm"] {
-            let (from, to) = (named(end), named(&format!(".bad{end}")));
-            let _ = fs::remove_file(&to);
-            if let Err(error) = fs::rename(&from, &to)
-                && error.kind() != ErrorKind::NotFound
-            {
-                let (from, to) = (from.display(), to.display());
-                tell(&format!("cannot rename {from} to {to}"));
-            }
+        for (from, error) in nd_sqlite::set_alerts_aside(directory) {
+            tell(&format!("cannot rename {}: {error}", from.display()));
         }
     }
 
@@ -268,86 +268,62 @@ impl Alerts {
         if !self.is_readable.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let connection = self.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        each(&connection, sql, values, visit).map_err(|error| self.failed(sql, &error))
+        let conn = self.connect()?;
+        each(&conn, sql, values, visit).map_err(|error| self.failed(sql, &error))
     }
 }
 
 /// Gives each row to `visit`, until it says false.
 fn each(
-    connection: &Connection,
+    conn: &Conn,
     sql: &str,
     values: impl Params,
     mut visit: impl FnMut(&Row<'_>) -> bool,
 ) -> rusqlite::Result<()> {
-    let mut statement = connection.prepare_cached(sql)?;
-    let mut rows = statement.query(values)?;
-    while let Some(row) = rows.next()? {
-        if !visit(row) {
-            break;
-        }
-    }
-    Ok(())
+    conn.query(sql, values, |row| match visit(row) {
+        true => ControlFlow::Continue(()),
+        false => ControlFlow::Break(()),
+    })
 }
 
 /// `alerts.db`, open to write.
 pub(crate) struct Store {
     file: Arc<Alerts>,
-    connection: Connection,
+    database: Database,
 }
 
-impl Store {
-    fn run(&self, sql: &str, values: impl Params) -> Result<(), Failure> {
-        let run = || {
-            let mut statement = self.connection.prepare_cached(sql)?;
-            let mut rows = statement.query(values)?;
-            while rows.next()?.is_some() {}
-            Ok(())
-        };
-        run().map_err(|error| self.file.failed(sql, &error))
-    }
+/// `alerts.db`, open to read only.
+pub(crate) struct Reader {
+    file: Arc<Alerts>,
+    conn: Conn,
+}
 
-    /// The pragmas in the order of C, and the tables.
-    fn prepare(&self) -> Result<(), Failure> {
-        let settings = &self.file.settings;
-        for (name, value) in [
-            // before the first table, or it has no effect
-            ("auto_vacuum", settings.auto_vacuum.clone()),
-            ("synchronous", "FULL".into()),
-            ("journal_mode", settings.journal_mode.clone()),
-            ("temp_store", settings.temp_store.clone()),
-            (
-                "journal_size_limit",
-                settings.journal_size_limit.to_string(),
-            ),
-            ("cache_size", settings.cache_size.to_string()),
-            ("user_version", VERSION.to_string()),
-            ("optimize", "0x10002".into()),
-        ] {
-            let sql = format!("PRAGMA {name}={value}");
-            let run = self.connection.execute_batch(&sql);
-            run.map_err(|error| self.file.failed(&sql, &error))?;
-        }
-        TABLES.iter().try_for_each(|sql| self.run(sql, []))
-    }
+/// What the state of the rules is read from.
+pub(crate) trait Source {
+    /// Gives each row of the answer to `visit`, until it says false.
+    fn each(
+        &self,
+        sql: &'static str,
+        visit: &mut dyn FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), Failure>;
 
     /// The names and texts of the rule files.
-    pub(crate) fn files(&self) -> Result<Vec<(String, String)>, Failure> {
+    fn files(&self) -> Result<Vec<(String, String)>, Failure> {
         let read = |row: &Row<'_>| text(row, 0).zip(text(row, 1));
-        self.all("SELECT name, text FROM file", read)
+        all(self, "SELECT name, text FROM file", read)
     }
 
     /// The highest id, or 0.
-    pub(crate) fn last_transition(&self) -> Result<i64, Failure> {
+    fn last_transition(&self) -> Result<i64, Failure> {
         let read = |row: &Row<'_>| number(row, 0);
-        let found = self.all("SELECT COALESCE(MAX(id), 0) FROM transition", read)?;
+        let found = all(self, "SELECT COALESCE(MAX(id), 0) FROM transition", read)?;
         Ok(found.first().copied().unwrap_or_default())
     }
 
     /// The rule and the state of each alert.
-    pub(crate) fn alerts(&self) -> Result<Vec<(u64, String)>, Failure> {
+    fn alerts(&self) -> Result<Vec<(u64, String)>, Failure> {
         let read = |row: &Row<'_>| number(row, 0).zip(text(row, 1));
-        let found = self.all("SELECT rule, state FROM alert ORDER BY id", read)?;
+        let found = all(self, "SELECT rule, state FROM alert ORDER BY id", read)?;
         let found = found.into_iter();
         Ok(found
             .map(|(rule, state)| (rule.cast_unsigned(), state))
@@ -355,54 +331,109 @@ impl Store {
     }
 
     /// The alert and the state of each mail.
-    pub(crate) fn mails(&self) -> Result<Vec<(i64, String)>, Failure> {
+    fn mails(&self) -> Result<Vec<(i64, String)>, Failure> {
         let read = |row: &Row<'_>| number(row, 0).zip(text(row, 1));
-        self.all("SELECT alert, state FROM mail", read)
+        all(self, "SELECT alert, state FROM mail", read)
     }
 
     /// What the rules know, apart from their alerts.
-    pub(crate) fn rules(&self) -> Result<Option<String>, Failure> {
+    fn rules(&self) -> Result<Option<String>, Failure> {
         let read = |row: &Row<'_>| text(row, 0);
-        let found = self.all("SELECT value FROM state WHERE name = 'rules'", read)?;
+        let found = all(self, "SELECT value FROM state WHERE name = 'rules'", read)?;
         Ok(found.into_iter().next())
     }
+}
 
-    fn all<T>(
+fn all<T>(
+    source: &(impl Source + ?Sized),
+    sql: &'static str,
+    read: impl Fn(&Row<'_>) -> Option<T>,
+) -> Result<Vec<T>, Failure> {
+    let mut found = Vec::new();
+    source.each(sql, &mut |row| {
+        found.extend(read(row));
+        true
+    })?;
+    Ok(found)
+}
+
+impl Source for Reader {
+    fn each(
         &self,
         sql: &'static str,
-        read: impl Fn(&Row<'_>) -> Option<T>,
-    ) -> Result<Vec<T>, Failure> {
-        let mut found = Vec::new();
-        each(&self.connection, sql, [], |row| {
-            found.extend(read(row));
-            true
-        })
-        .map_err(|error| self.file.failed(sql, &error))?;
-        Ok(found)
+        visit: &mut dyn FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), Failure> {
+        each(&self.conn, sql, [], visit).map_err(|error| self.file.failed(sql, &error))
     }
+}
 
+impl Source for Store {
+    fn each(
+        &self,
+        sql: &'static str,
+        visit: &mut dyn FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), Failure> {
+        let conn = self.database.lock().map_err(|_| Failure::Failed)?;
+        each(&conn, sql, [], visit).map_err(|error| self.file.failed(sql, &error))
+    }
+}
+
+/// Rolls back a transaction that did not end.
+struct Unfinished<'a>(&'a Conn);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if !self.0.raw().is_autocommit() {
+            // a failure is in the log of the first one
+            let _ = self.0.execute("ROLLBACK", []);
+        }
+    }
+}
+
+impl Store {
     /// All that `change` does is stored when this returns `Ok`, and otherwise nothing.
     pub(crate) fn write(
         &mut self,
         change: impl FnOnce(&Change<'_>) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        // `&mut self` keeps a second one out, as the function without a check says.
-        let begun = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate);
-        let transaction = begun.map_err(|error| self.file.failed("BEGIN IMMEDIATE", &error))?;
-        change(&Change(self))?;
-        let done = transaction.commit();
-        done.map_err(|error| self.file.failed("COMMIT", &error))
+        let conn = self.database.lock().map_err(|_| Failure::Failed)?;
+        let change_of = Change {
+            file: &self.file,
+            conn: &conn,
+        };
+        change_of.run("BEGIN IMMEDIATE", [])?;
+        let _unfinished = Unfinished(&conn);
+        change(&change_of)?;
+        change_of.run("COMMIT", [])
     }
 }
 
 /// A transaction.
-pub(crate) struct Change<'a>(&'a Store);
+pub(crate) struct Change<'a> {
+    file: &'a Alerts,
+    conn: &'a Conn,
+}
+
+/// Where the alerts and mails that were never read go, out of the way of those of now.
+const KEEP_UNREAD: [&str; 7] = [
+    "CREATE TABLE IF NOT EXISTS alert_unread AS SELECT * FROM alert WHERE 0",
+    "INSERT INTO alert_unread SELECT * FROM alert",
+    "DELETE FROM alert",
+    "CREATE TABLE IF NOT EXISTS mail_unread AS SELECT * FROM mail WHERE 0",
+    "INSERT INTO mail_unread SELECT * FROM mail",
+    "DELETE FROM mail",
+    "INSERT OR REPLACE INTO state (name, value) SELECT 'rules_unread', value FROM state WHERE name = 'rules'",
+];
 
 impl Change<'_> {
-    /// Deletes all alerts and mails.
-    pub(crate) fn forget_alerts(&self) -> Result<(), Failure> {
-        self.0.run("DELETE FROM alert", [])?;
-        self.0.run("DELETE FROM mail", [])
+    fn run(&self, sql: &str, values: impl Params) -> Result<(), Failure> {
+        let run = self.conn.query(sql, values, |_| ControlFlow::Continue(()));
+        run.map_err(|error| self.file.failed(sql, &error))
+    }
+
+    /// Moves all alerts and mails that are there out of use. Nothing is deleted: a person can look at them.
+    pub(crate) fn keep_unread(&self) -> Result<(), Failure> {
+        KEEP_UNREAD.iter().try_for_each(|sql| self.run(sql, []))
     }
 
     /// `transition`: the last one, or 0.
@@ -414,7 +445,7 @@ impl Change<'_> {
         definition: Uuid,
         state: &str,
     ) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "INSERT OR REPLACE INTO alert (id, rule, transition_id, definition, state) VALUES (?, ?, ?, ?, ?)",
             params![id, rule.cast_signed(), transition, definition.to_string(), state],
         )
@@ -422,12 +453,12 @@ impl Change<'_> {
 
     /// Its transitions stay.
     pub(crate) fn delete_alert(&self, id: u32) -> Result<(), Failure> {
-        self.0.run("DELETE FROM alert WHERE id = ?", [id])
+        self.run("DELETE FROM alert WHERE id = ?", [id])
     }
 
     /// What a rule says. One that is there stays as it is.
     pub(crate) fn put_definition(&self, uuid: Uuid, record: &str) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "INSERT OR IGNORE INTO definition (uuid, record) VALUES (?, ?)",
             (uuid.to_string(), record),
         )
@@ -435,7 +466,7 @@ impl Change<'_> {
 
     /// Replaces the one with the same id: a commit that failed can be in the file all the same, and is repeated.
     pub(crate) fn put_transition(&self, new: &Transition<'_>) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "INSERT OR REPLACE INTO transition (id, uuid, alert, node, definition, record) VALUES (?, ?, ?, ?, ?, ?)",
             params![
                 new.id,
@@ -455,7 +486,7 @@ impl Change<'_> {
         time_ms: i64,
         exit_code: i32,
     ) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "UPDATE transition SET sent_ms = ?, exit_code = ? WHERE id = ?",
             (time_ms, exit_code, transition),
         )
@@ -463,7 +494,7 @@ impl Change<'_> {
 
     /// What people know of an alert, and what waits for them.
     pub(crate) fn put_mail(&self, alert: u32, state: &str) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "INSERT OR REPLACE INTO mail (alert, state) VALUES (?, ?)",
             (alert, state),
         )
@@ -471,7 +502,7 @@ impl Change<'_> {
 
     /// People know all of an alert that ended.
     pub(crate) fn delete_mail(&self, alert: u32) -> Result<(), Failure> {
-        self.0.run("DELETE FROM mail WHERE alert = ?", [alert])
+        self.run("DELETE FROM mail WHERE alert = ?", [alert])
     }
 
     /// The rule files in use, in place of all others.
@@ -479,14 +510,14 @@ impl Change<'_> {
         &self,
         files: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<(), Failure> {
-        self.0.run("DELETE FROM file", [])?;
+        self.run("DELETE FROM file", [])?;
         let sql = "INSERT INTO file (name, text) VALUES (?, ?)";
-        files.into_iter().try_for_each(|file| self.0.run(sql, file))
+        files.into_iter().try_for_each(|file| self.run(sql, file))
     }
 
-    /// See [`Store::rules`].
+    /// See [`Source::rules`].
     pub(crate) fn put_rules(&self, state: &str) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "INSERT OR REPLACE INTO state (name, value) VALUES ('rules', ?)",
             [state],
         )
@@ -495,11 +526,11 @@ impl Change<'_> {
     /// Deletes the transitions before this id, and the definitions that nothing needs any more. The last transition of an alert that is
     /// still there stays.
     pub(crate) fn delete_before(&self, transition: i64) -> Result<(), Failure> {
-        self.0.run(
+        self.run(
             "DELETE FROM transition WHERE id < ? AND id NOT IN (SELECT transition_id FROM alert)",
             [transition],
         )?;
-        self.0.run(
+        self.run(
             "DELETE FROM definition WHERE uuid NOT IN (SELECT definition FROM alert UNION SELECT definition FROM transition)",
             [],
         )

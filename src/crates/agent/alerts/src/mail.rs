@@ -6,7 +6,10 @@
 use crate::transition::Transition;
 use netdata_alert_rules::{engine::value_as_text, settings::Level};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 /// The script can take long, and starts programs of its own.
 const MOST_AT_ONCE: usize = 8;
@@ -161,9 +164,6 @@ impl<P: Post> Mails<P> {
             let Some(transition) = &mail.waiting else {
                 continue;
             };
-            if post.is_silenced(transition) {
-                continue;
-            }
             let message = &transition.message;
             // An end is for all who know of the alert, also when somebody else was told last.
             let before = match mail.told.level {
@@ -175,14 +175,36 @@ impl<P: Post> Mails<P> {
                 to: before.to_vec(),
                 value: message.value,
             };
-            let letter = if message.to == Level::Clear {
-                post.send(transition, &mail.told, &told.to)
-            } else {
-                if !told.to.contains(&message.notify) {
-                    told.to.push(message.notify.clone());
+            // A panic costs this message only.
+            let posted = catch_unwind(AssertUnwindSafe(|| {
+                if post.is_silenced(transition) {
+                    return None;
                 }
-                let to = std::slice::from_ref(&message.notify);
-                post.send(transition, &mail.told, to)
+                Some(if message.to == Level::Clear {
+                    post.send(transition, &mail.told, &told.to)
+                } else {
+                    if !told.to.contains(&message.notify) {
+                        told.to.push(message.notify.clone());
+                    }
+                    let to = std::slice::from_ref(&message.notify);
+                    post.send(transition, &mail.told, to)
+                })
+            }));
+            let letter = match posted {
+                Ok(Some(letter)) => letter,
+                Ok(None) => continue,
+                Err(_) => {
+                    let alert_number = message.alert;
+                    tracing::error!(
+                        source = "health",
+                        "ALERT RULES: a defect stopped a message of the alert {alert_number}"
+                    );
+                    if let Some(mail) = self.all.get_mut(&alert) {
+                        mail.waiting = None;
+                        mail.is_stored = false;
+                    }
+                    continue;
+                }
             };
             // What keeps one script from starting keeps the others too.
             let Some(letter) = letter else {
@@ -224,6 +246,8 @@ mod tests {
         silenced: RefCell<Vec<u32>>,
         /// Scripts cannot be started.
         is_broken: Cell<bool>,
+        /// A message about this alert panics.
+        panics: Cell<Option<u32>>,
     }
 
     impl Post for Notes {
@@ -240,6 +264,7 @@ mod tests {
             to: &[Option<String>],
         ) -> Option<u32> {
             let message = &transition.message;
+            assert_ne!(Some(message.alert), self.panics.get(), "asked for");
             let note = (message.alert, before.level, message.to, to.to_vec());
             self.sent.borrow_mut().push(note);
             (!self.is_broken.get()).then_some(0)
@@ -363,6 +388,16 @@ mod tests {
         let first: Vec<_> = post.sent.borrow().iter().map(|note| note.0).collect();
         assert_eq!(first, (12..20).rev().collect::<Vec<_>>());
         assert_eq!(settle(&mut mails, &post).len(), 20);
+    }
+
+    #[test]
+    fn a_message_that_panics_costs_only_itself() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        post.panics.set(Some(7));
+        mails.add(&change(1, 7, Warning));
+        mails.add(&change(2, 8, Warning));
+        assert_eq!(settle(&mut mails, &post), [(8, Clear, Warning)]);
+        assert!(!mails.is_busy());
     }
 
     #[test]

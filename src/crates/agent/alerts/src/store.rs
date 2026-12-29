@@ -3,8 +3,11 @@
 //! The database of the alert rules, `alerts.db`: their state and the log of transitions. One commit has both, and comes before
 //! anybody is told. So after a crash no end is forgotten, and only a message that was on its way is sent again. While the disk does
 //! not work, messages go out all the same: a crash then can repeat one, or lose the end of an alert that was raised meanwhile.
+//!
+//! A database that cannot be written is still read. One that cannot be read either is waited for a while (see `entry.rs`), and
+//! what it has is then kept apart: nothing that was not read is ever deleted.
 use crate::{
-    database::{self, Failure, Mode},
+    database::{self, Failure, Mode, Source},
     definition::Definition,
     files::Files,
     mail::{Mail, Sent},
@@ -63,7 +66,7 @@ pub(crate) struct Store {
     file: Arc<database::Alerts>,
     /// Without it the database is opened again, or made, at the next commit.
     db: Option<database::Store>,
-    /// The database could not be read at the start. What it has is older than the alerts of now, and MUST NOT mix with them.
+    /// The database was given up on. What it has is older than the alerts of now, and MUST NOT mix with them.
     is_unread: bool,
     /// A number for each alert in the database, that tells whether it changed.
     alerts: HashMap<u32, u64>,
@@ -130,23 +133,57 @@ impl Store {
         !self.has_files && (self.is_open() || self.is_failing)
     }
 
-    /// What is in the database. A damaged one is set aside, and then the alerts start from nothing.
-    pub(crate) fn load(&mut self, tell_problem: impl Fn(&str)) -> Past {
+    /// What is in the database. A damaged one is set aside, and then the alerts start from nothing. None while it cannot
+    /// be read, which is worth another try.
+    pub(crate) fn load(&mut self, tell_problem: impl Fn(&str)) -> Option<Past> {
         match self.read() {
-            Ok(past) => past,
-            Err(Failure::Missing) => Past::default(),
-            Err(failure) => {
-                self.is_unread = true;
-                self.alerts.clear();
-                self.mails.clear();
-                self.trouble(failure, tell_problem);
-                Past::default()
+            Ok(past) => Some(past),
+            Err(Failure::Missing) => Some(Past::default()),
+            Err(Failure::Damaged) => {
+                self.trouble(Failure::Damaged, tell_problem);
+                Some(Past::default())
+            }
+            // it cannot be written, and perhaps it can be read all the same
+            Err(Failure::Failed) => {
+                match self.file.read_only().and_then(|db| self.read_from(&db)) {
+                    Ok(past) => {
+                        self.trouble(Failure::Failed, tell_problem);
+                        Some(past)
+                    }
+                    Err(Failure::Missing) => Some(Past::default()),
+                    Err(Failure::Damaged) => {
+                        self.trouble(Failure::Damaged, tell_problem);
+                        Some(Past::default())
+                    }
+                    Err(Failure::Failed) => None,
+                }
             }
         }
     }
 
+    /// No more tries to read it. Its alerts stay in it, out of use.
+    pub(crate) fn give_up(&mut self) {
+        self.db = None;
+        self.is_unread = true;
+        self.is_failing = true;
+        self.forget_read();
+    }
+
+    fn forget_read(&mut self) {
+        self.alerts.clear();
+        self.mails.clear();
+        self.last_transition = 0;
+    }
+
     fn read(&mut self) -> Result<Past, Failure> {
-        let db = self.db.insert(self.file.open(Mode::Existing)?);
+        let db = self.file.open(Mode::Existing)?;
+        let past = self.read_from(&db)?;
+        self.db = Some(db);
+        Ok(past)
+    }
+
+    fn read_from(&mut self, db: &impl Source) -> Result<Past, Failure> {
+        self.forget_read();
         let mut past = Past {
             files: db.files()?,
             ..Past::default()
@@ -172,6 +209,62 @@ impl Store {
             past.saved = Some(saved);
         }
         Ok(past)
+    }
+
+    /// Stores how scripts ended and what people know, without the state of the rules: between two runs, and at the end of
+    /// a daemon that stopped one halfway. False when that did not work; the next [`save`](Self::save) then has it too.
+    pub(crate) fn save_sent(
+        &mut self,
+        time_ms: i64,
+        mails: &BTreeMap<u32, Mail>,
+        sent: Vec<Sent>,
+        tell_problem: impl Fn(&str),
+    ) -> bool {
+        self.note(time_ms, sent);
+        // Without the state that they belong to they would only confuse.
+        if self.is_failing || self.is_unread {
+            return false;
+        }
+        let Some(mut db) = self.db.take() else {
+            return false;
+        };
+        let new_mails: Vec<_> = mails
+            .iter()
+            .filter(|(alert, mail)| !mail.is_stored || !self.mails.contains(*alert))
+            .collect();
+        let ended = self.mails.iter();
+        let ended: Vec<u32> = ended
+            .filter(|alert| !mails.contains_key(alert))
+            .copied()
+            .collect();
+        let result = db.write(|new| {
+            for (time_ms, sent) in &self.sent {
+                new.note_sent(sent.transition, *time_ms, sent.code)?;
+            }
+            for (alert, mail) in new_mails {
+                new.put_mail(*alert, &json(mail))?;
+            }
+            ended.iter().try_for_each(|alert| new.delete_mail(*alert))
+        });
+        match result {
+            Ok(()) => {
+                self.db = Some(db);
+                self.sent.clear();
+                self.mails = mails.keys().copied().collect();
+                true
+            }
+            Err(failure) => {
+                self.trouble(failure, tell_problem);
+                false
+            }
+        }
+    }
+
+    fn note(&mut self, time_ms: i64, sent: impl IntoIterator<Item = Sent>) {
+        self.sent
+            .extend(sent.into_iter().map(|sent| (time_ms, sent)));
+        let excess = self.sent.len().saturating_sub(MOST_WAITING);
+        self.sent.drain(..excess);
     }
 
     fn trouble(&mut self, failure: Failure, tell_problem: impl Fn(&str)) {
@@ -226,10 +319,7 @@ impl Store {
         let excess = self.waiting.len().saturating_sub(MOST_WAITING);
         self.waiting.drain(..excess);
         self.lost += excess;
-        self.sent
-            .extend(news.sent.drain(..).map(|sent| (time_ms, sent)));
-        let excess = self.sent.len().saturating_sub(MOST_WAITING);
-        self.sent.drain(..excess);
+        self.note(time_ms, news.sent.drain(..));
 
         let is_due = is_last || (time_ms - self.stored_ms).abs() >= LONGEST_MS;
         let rules = state.engine.save_rules();
@@ -265,7 +355,7 @@ impl Store {
         let is_cleaning = (time_ms - self.cleaned_ms).abs() >= CLEAN_MS;
         let write = |new: &database::Change<'_>| {
             if self.is_unread {
-                new.forget_alerts()?;
+                new.keep_unread()?;
             }
             for (rule, alert, shown) in changed {
                 let transition = shown.transition.unwrap_or_default();

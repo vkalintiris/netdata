@@ -4,6 +4,17 @@
 //! The daemon makes one [`Alerts`], gives it all that it needs through [`Daemon`], calls [`Alerts::load`] and has a
 //! thread call [`Alerts::run`]. What a rule means is in the crate `netdata-alert-rules`.
 //!
+//! # The order at the start
+//!
+//! 1. [`Alerts::load`], which tells the dynamic configuration of the alerts in the files.
+//! 2. The dynamic configuration gives back, with [`Alerts::configure`], all that it saved.
+//! 3. The daemon calls [`Alerts::replay_ended`]. **No rule runs before this call**, so a daemon that forgets it has no
+//!    alerts of `alerts.d`; the log says so after a minute. Step 2 MUST be complete at the call: a rule of the user that
+//!    comes later has its raised alerts told as ended, and then raised again.
+//!
+//! [`Alerts::run`] can be started at any time. When `alerts.db` can neither be written nor read, the rules wait for it
+//! for up to a minute. At the end, [`Alerts::stopper`] stops a long run without a wait, and [`OtherAlerts::stop`] stores.
+//!
 //! # What the daemon connects
 //!
 //! - [`Daemon::page`]: the dynamic configuration; what users do there goes to [`Alerts::configure`].
@@ -46,7 +57,7 @@ mod trial;
 
 pub use cloud::{Change, CloudTables, Held};
 pub use daemon::{Daemon, Options, Sender};
-pub use entry::{Alerts, Snapshot};
+pub use entry::{Alerts, Snapshot, Stopper};
 pub use figures::Figures;
 pub use log::{OtherAlerts, Sums, Which};
 pub use nodes::Node;

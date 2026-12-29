@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Where the crate does better than the branch: a disk that does not work, the start and the end of the daemon, many
+//! alerts, and defects.
+
+mod common;
+
+use common::{BEGIN, BY_NODE, LOCAL, Sim, usage};
+use nd_alerts::{Endpoint, OtherAlerts, page};
+use nd_sqlite::rusqlite::Connection;
+use std::{
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
+
+fn raised_disk(text: &str) -> Sim {
+    let mut sim = Sim::new(text);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(sim.messages().len(), 1);
+    sim
+}
+
+fn other_program(sim: &Sim) -> Connection {
+    Connection::open(sim.root.path().join("cache/alerts.db")).unwrap()
+}
+
+fn count(connection: &Connection, table: &str) -> i64 {
+    let sql = format!("SELECT count(*) FROM {table}");
+    connection.query_row(&sql, [], |row| row.get(0)).unwrap()
+}
+
+fn statuses(sim: &Sim) -> Vec<String> {
+    sim.messages()
+        .iter()
+        .map(|message| message["status"].clone())
+        .collect()
+}
+
+#[test]
+fn a_database_that_cannot_be_written_is_still_read() {
+    let second = usage().replace("disk_usage", "second");
+    let both = format!("{}{}", usage(), &second[second.find("  - name").unwrap()..]).replacen(
+        "name: disks",
+        "name: first",
+        1,
+    );
+    let mut sim = Sim::new(&both);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(statuses(&sim), ["CRITICAL", "CRITICAL"]);
+    sim.alerts.stop();
+
+    let other = other_program(&sim);
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // one rule is gone meanwhile
+    sim.file("a.yaml", Some(&usage()));
+    sim.restart(true);
+    sim.run(3, &[(LOCAL, "disk.root", 95.0)]);
+    // nothing again, and the end of the rule that is gone
+    assert_eq!(statuses(&sim), ["CRITICAL", "CRITICAL", "CLEAR"]);
+    other.execute_batch("COMMIT").unwrap();
+
+    sim.run(15, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(count(&other, "alert"), 1);
+    sim.restart(false);
+    sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(statuses(&sim).len(), 3);
+}
+
+/// Nobody else can even read it.
+fn lock_all(sim: &Sim) -> Connection {
+    let other = other_program(sim);
+    other
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT")
+        .unwrap();
+    other
+}
+
+#[test]
+fn a_database_that_cannot_be_read_is_waited_for() {
+    let mut sim = raised_disk(&usage());
+    sim.alerts.stop();
+    let other = lock_all(&sim);
+    sim.restart(true);
+    sim.run(3, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(sim.messages().len(), 1);
+    drop(other);
+
+    sim.run(15, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(sim.messages().len(), 1);
+    sim.run(15, &[(LOCAL, "disk.root", 10.0)]);
+    assert_eq!(statuses(&sim), ["CRITICAL", "CLEAR"]);
+}
+
+#[test]
+fn a_database_that_stays_unreadable_keeps_what_it_has() {
+    let mut sim = raised_disk(&usage());
+    sim.alerts.stop();
+    let other = lock_all(&sim);
+    sim.restart(true);
+    sim.run(2, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(sim.messages().len(), 1);
+    // past the limit
+    sim.state.borrow_mut().uptime += 60;
+    sim.run(2, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(statuses(&sim), ["CRITICAL", "CRITICAL"]);
+    drop(other);
+
+    sim.run(15, &[(LOCAL, "disk.root", 95.0)]);
+    let other = other_program(&sim);
+    assert_eq!(count(&other, "alert_unread"), 1);
+    assert_eq!(count(&other, "mail_unread"), 1);
+    assert_eq!(count(&other, "alert"), 1);
+    // the history of both times is there
+    assert_eq!(
+        sim.log().iter().filter(|one| one.to == "Critical").count(),
+        2
+    );
+}
+
+/// How long the tick after the files are read takes with `alerts` new alerts, and one when all their series are silent.
+fn ticks(alerts: usize) -> [Duration; 2] {
+    let text = usage().replace("interval: 10s", "interval: 1s");
+    let mut sim = Sim::new(&text);
+    sim.many_charts(alerts, 85.0);
+    let start = Instant::now();
+    sim.load();
+    let first = start.elapsed();
+    assert_eq!(
+        sim.log().iter().filter(|one| one.to == "Warning").count(),
+        alerts
+    );
+    // long after the last sample, and long enough after the start of the node
+    let mut state = sim.state.borrow_mut();
+    state.now += 600;
+    state.uptime += 600;
+    drop(state);
+    sim.run(1, &[]);
+    let start = Instant::now();
+    sim.run(1, &[]);
+    [first, start.elapsed()]
+}
+
+#[test]
+fn the_time_of_a_run_grows_with_the_alerts_not_with_their_square() {
+    let (small, large) = (ticks(250), ticks(2000));
+    for (what, (small, large)) in ["new alerts", "silent series"]
+        .into_iter()
+        .zip(small.into_iter().zip(large))
+    {
+        // 8 times as many: about 8 times as long, and 64 times when it grows with the square
+        assert!(large < 24 * small, "{what}: {small:?} -> {large:?}");
+    }
+}
+
+#[test]
+fn no_rule_runs_before_the_dynamic_configuration_gave_back_its_rules() {
+    let mut sim = Sim::new("groups: []");
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    let rule = r#"{"name": "full", "expr": "max by (netdata_host_id) (context_disk)", "warning": {"is": "above", "limit": 80}, "every": "10s"}"#;
+    let answer = sim.ask(page::Command::Add, page::ROOT, "full", rule);
+    assert!(answer.status < 300, "{answer:?}");
+    sim.run(90, &[(LOCAL, "disk.root", 95.0)]);
+    let before = statuses(&sim);
+    assert_eq!(before, ["WARNING"]);
+
+    sim.start_again(false);
+    sim.run(90, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(statuses(&sim), before);
+    sim.give_back(&[(page::Command::Add, page::ROOT, "full", rule)]);
+    sim.alerts.replay_ended();
+    sim.run(90, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(statuses(&sim), before);
+}
+
+#[test]
+fn a_daemon_that_ends_during_a_run_keeps_the_scripts_that_ended() {
+    let mut sim = Sim::new(&usage());
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.state.borrow().are_scripts_held.store(true, Relaxed);
+    sim.load();
+    sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(sim.messages().len(), 1);
+    sim.state.borrow_mut().stop_in_run = Some(sim.alerts.stopper());
+    sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
+    assert!(sim.state.borrow().stop_in_run.is_none());
+    sim.restart(false);
+    sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
+    assert_eq!(sim.messages().len(), 1);
+}
+
+#[test]
+fn the_next_script_starts_when_one_ends() {
+    let mut sim = Sim::new(&usage());
+    sim.many_charts(40, 95.0);
+    sim.load();
+    assert_eq!(sim.messages().len(), 8);
+    // the clock does not move
+    for _ in 0..10 {
+        sim.alerts.send_more();
+    }
+    assert_eq!(sim.messages().len(), 40);
+}
+
+#[test]
+fn the_thread_of_the_rules_starts_them_between_its_runs() {
+    let mut sim = Sim::new(&usage());
+    sim.many_charts(40, 95.0);
+    sim.alerts.load();
+    sim.alerts.replay_ended();
+    let stopper = sim.alerts.stopper();
+    sim.state.borrow_mut().stop_at_scripts = Some((40, stopper.clone()));
+    // without this the test would never end when it fails
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        stopper.interrupt();
+    });
+    let start = Instant::now();
+    sim.alerts.run();
+    assert_eq!(sim.messages().len(), 40);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    drop(watchdog);
+}
+
+#[test]
+fn a_rule_that_panics_costs_only_itself() {
+    let text = format!(
+        r#"
+groups:
+  - name: g
+    interval: 1s
+    rules:
+      - alert: broken
+        expr: max by ({BY_NODE}, mount_point) (context_disk{{mount_point="/data"}})
+        warning: {{above: 80}}
+      - alert: working
+        expr: max by ({BY_NODE}, mount_point) (context_disk{{mount_point="/"}})
+        warning: {{above: 80}}
+"#
+    );
+    let mut sim = Sim::new(&text);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.chart(LOCAL, "disk.data", "/data");
+    sim.load();
+    sim.run(5, &[(LOCAL, "disk.root", 10.0), (LOCAL, "disk.data", 85.0)]);
+    assert_eq!(statuses(&sim), ["WARNING"]);
+    // the data of /data stops, and the question what became of its chart panics
+    sim.state.borrow_mut().panic_at_chart = Some("disk.data".into());
+    sim.run(60, &[(LOCAL, "disk.root", 85.0)]);
+    assert_eq!(statuses(&sim), ["WARNING", "WARNING"]);
+    let (_, rules) = sim.alerts.respond(Endpoint::Rules, None, "");
+    assert!(rules.contains("a defect stopped this rule"), "{rules}");
+
+    sim.state.borrow_mut().panic_at_chart = None;
+    sim.load();
+    sim.run(5, &[(LOCAL, "disk.root", 85.0)]);
+    let (_, rules) = sim.alerts.respond(Endpoint::Rules, None, "");
+    assert!(!rules.contains("a defect"), "{rules}");
+}
+
+#[test]
+fn a_stopped_series_is_answered_for_a_while() {
+    let text =
+        "groups: [{name: g, interval: 1s, rules: [{alert: Full, expr: 'context_disk > 80'}]}]";
+    let mut sim = Sim::new(text);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    sim.run(60, &[(LOCAL, "disk.root", 95.0)]);
+    sim.run(60, &[]);
+    let log = sim.log();
+    let end = log.iter().find(|one| one.to == "Clear").unwrap();
+    // 30 s and two intervals after the last sample, at BEGIN + 60
+    assert!((91..=94).contains(&end.at), "{} {BEGIN}", end.at);
+}

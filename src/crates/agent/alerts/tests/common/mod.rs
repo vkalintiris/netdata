@@ -6,7 +6,7 @@
 
 use nd_alerts::{
     Alerts, Change, Chart, Clocks, CloudTables, Daemon, Held, Node, Options, OtherAlerts, Script,
-    Scripts, Sender, Which, page,
+    Scripts, Sender, Stopper, Which, page,
 };
 use nd_promql::fake::{Fake, FakeAgent};
 use nd_sqlite::{Database, Location};
@@ -16,6 +16,10 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::Duration,
 };
 use tempfile::TempDir;
@@ -63,6 +67,18 @@ pub struct State {
     /// id -> (source, origin, is on)
     pub page: BTreeMap<String, (String, String, bool)>,
     pub queued: Vec<Change>,
+    /// Entries that are to go to Cloud once more: (row, entry).
+    pub resent: Vec<(i64, i64)>,
+    /// Cloud takes nothing now.
+    pub is_cloud_away: bool,
+    /// Scripts go on until this is false.
+    pub are_scripts_held: Arc<AtomicBool>,
+    /// Once: stops the run at its next look at the data, and lets the scripts end then.
+    pub stop_in_run: Option<Stopper>,
+    /// Stops when so many scripts were started.
+    pub stop_at_scripts: Option<(usize, Stopper)>,
+    /// A question for this chart panics.
+    pub panic_at_chart: Option<String>,
 }
 
 /// What the daemon and the test both see.
@@ -74,11 +90,11 @@ pub struct TestDaemon {
     meta: Option<Rc<Database>>,
 }
 
-struct Done(i32);
+struct Done(i32, Arc<AtomicBool>);
 
 impl Script for Done {
     fn result(&mut self) -> Option<i32> {
-        Some(self.0)
+        (!self.1.load(Relaxed)).then_some(self.0)
     }
 }
 
@@ -107,7 +123,15 @@ impl Scripts for TestDaemon {
         let now = state.now;
         let words = words(&String::from_utf8_lossy(&line));
         state.scripts.push((now, words));
-        Some(Box::new(Done(state.exit_code)))
+        if let Some((count, stopper)) = &state.stop_at_scripts
+            && state.scripts.len() >= *count
+        {
+            stopper.interrupt();
+        }
+        Some(Box::new(Done(
+            state.exit_code,
+            state.are_scripts_held.clone(),
+        )))
     }
 }
 
@@ -151,10 +175,12 @@ impl CloudTables for TestDaemon {
         self.state.borrow_mut().queued.push(*change);
     }
 
-    fn send_again(&self, _node: &Uuid, _row: i64, _entry: i64) {}
+    fn send_again(&self, _node: &Uuid, row: i64, entry: i64) {
+        self.state.borrow_mut().resent.push((row, entry));
+    }
 
     fn is_listening(&self, _node: &Uuid) -> bool {
-        true
+        !self.state.borrow().is_cloud_away
     }
 }
 
@@ -167,6 +193,11 @@ impl Daemon for TestDaemon {
     }
 
     fn pages(&self) -> &FakeAgent {
+        let mut state = self.state.borrow_mut();
+        if let Some(stopper) = state.stop_in_run.take() {
+            stopper.interrupt();
+            state.are_scripts_held.store(false, Relaxed);
+        }
         &self.agent
     }
 
@@ -184,6 +215,8 @@ impl Daemon for TestDaemon {
 
     fn chart(&self, node: &str, chart: &str) -> Option<Chart> {
         let state = self.state.borrow();
+        let is_broken = state.panic_at_chart.as_deref() == Some(chart);
+        assert!(!is_broken, "a defect that the test asked for");
         state
             .charts
             .get(&(node.to_owned(), chart.to_owned()))
@@ -300,6 +333,7 @@ fn options(root: &TempDir, pause: i32, is_summary_used: bool) -> Options {
             pin_window_pages: false,
         },
         sqlite: nd_sqlite::Settings::default(),
+        sqlite_counters: Default::default(),
     }
 }
 
@@ -350,6 +384,7 @@ impl Sim {
     /// Reads the files. The thread of the rules looks at once.
     pub fn load(&self) -> Vec<String> {
         let problems = self.alerts.load();
+        self.alerts.replay_ended();
         self.alerts.tick();
         problems
     }
@@ -361,6 +396,14 @@ impl Sim {
 
     /// With what the dynamic configuration stored and gives back: (command, id, added, payload).
     pub fn restart_with(&mut self, is_crash: bool, saved: &[(page::Command, &str, &str, &str)]) {
+        self.start_again(is_crash);
+        self.give_back(saved);
+        self.alerts.replay_ended();
+        self.alerts.tick();
+    }
+
+    /// The next daemon, up to where the dynamic configuration gives back what it saved.
+    pub fn start_again(&mut self, is_crash: bool) {
         if !is_crash {
             self.alerts.stop();
         }
@@ -375,6 +418,9 @@ impl Sim {
         // as the thread of the rules does when it starts
         self.alerts.pause();
         self.alerts.load();
+    }
+
+    pub fn give_back(&self, saved: &[(page::Command, &str, &str, &str)]) {
         for &(command, id, added, payload) in saved {
             let answer = self.alerts.configure(&page::Request {
                 command,
@@ -386,7 +432,6 @@ impl Sim {
             });
             assert!(answer.status < 300, "{answer:?}");
         }
-        self.alerts.tick();
     }
 
     pub fn file(&self, name: &str, text: Option<&str>) {
@@ -421,6 +466,25 @@ impl Sim {
         });
     }
 
+    /// `count` charts with one value, `before` seconds ago. Much faster than [`chart`](Self::chart) for thousands.
+    pub fn many_charts(&mut self, count: usize, value: f64) {
+        let now = self.state.borrow().now;
+        let mut state = self.state.borrow_mut();
+        let context = self.fake.host(LOCAL).context("context.disk");
+        for number in 0..count {
+            let id = format!("disk.{number}");
+            let instance = context.instance(&id);
+            instance.set_labels(&[("mount_point", &format!("/{number}"))]);
+            instance.metric("used").set_samples(&[(now, Some(value))]);
+            let info = Chart {
+                is_obsolete: false,
+                every_ms: 1000,
+                last_ms: now * 1000,
+            };
+            state.charts.insert((LOCAL.to_owned(), id), info);
+        }
+    }
+
     pub fn obsolete(&self, node: &str, id: &str) {
         let chart = (node.to_owned(), id.to_owned());
         if let Some(chart) = self.state.borrow_mut().charts.get_mut(&chart) {
@@ -452,7 +516,26 @@ impl Sim {
                 let chart = state.charts.get_mut(&series.chart).expect("a chart");
                 chart.last_ms = now * 1000;
             }
+            self.settle(now);
             self.alerts.tick();
+        }
+    }
+
+    /// As C settles a chart: while it is collected, two intervals of its samples may still come; 30 s later nothing
+    /// does.
+    fn settle(&self, now: i64) {
+        for series in &self.series {
+            let (node, id) = &series.chart;
+            let is_obsolete = self.state.borrow().charts[&series.chart].is_obsolete;
+            let Some(&(last, _)) = series.samples.last() else {
+                continue;
+            };
+            let settled = match is_obsolete || now - last > 2 + 30 {
+                true => i64::MAX,
+                false => last - 2,
+            };
+            let instance = self.fake.host(node).context("context.disk").instance(id);
+            instance.set_settled(settled);
         }
     }
 

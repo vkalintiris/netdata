@@ -84,4 +84,6 @@ pub struct Options {
     pub pause_after_sleep: i32,
     pub promql: nd_promql::Settings,
     pub sqlite: nd_sqlite::Settings,
+    /// Those of the daemon's databases, in which `alerts.db` counts its statements too.
+    pub sqlite_counters: std::sync::Arc<nd_sqlite::Counters>,
 }

@@ -7,6 +7,7 @@
 //!
 //! - [`init_library`] once per process;
 //! - [`open_meta`], [`open_context`], [`open_ml`], each giving a [`Database`];
+//! - [`open_alerts`] for `alerts.db`, a fourth file that C does not have;
 //! - [`recover_meta`], [`compact_meta`], [`analyze_meta`] for the `-W sqlite-*` command line options.
 //!
 //! What is stored in the tables, and every query on them, belongs to the crates that use this one.
@@ -23,6 +24,7 @@
 //!
 //! At shutdown close the context database before the metadata database ([`Database::close`]).
 
+mod alerts;
 pub mod column;
 mod conn;
 mod database;
@@ -39,6 +41,7 @@ mod settings;
 mod stats;
 mod vacuum;
 
+pub use alerts::{ALERTS_VERSION, open_alerts, open_alerts_reader, set_alerts_aside};
 pub use conn::Conn;
 pub use database::{Database, Guard, ReaderError, Unavailable};
 pub use failure::{InitFailure, Recovery};

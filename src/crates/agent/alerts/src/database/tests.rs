@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // From netdata-database/src/alerts/tests.rs at 5e09cda807, without what counted the statements of the C library.
 use super::*;
+use nd_sqlite::rusqlite::Connection;
 use tempfile::TempDir;
 
 const RULE: Uuid = Uuid::from_u128(7);
 
 fn file() -> (TempDir, Arc<Alerts>) {
     let directory = TempDir::new().unwrap();
-    let alerts = Arc::new(Alerts::new(directory.path(), Settings::default()));
+    let alerts = Arc::new(Alerts::new(
+        directory.path(),
+        Settings::default(),
+        Arc::default(),
+    ));
     (directory, alerts)
 }
 
@@ -71,7 +76,7 @@ fn what_is_written_is_read_after_a_restart() {
 
     store
         .write(|new| {
-            new.forget_alerts()?;
+            new.keep_unread()?;
             new.put_files([("c", "3")])
         })
         .unwrap();
@@ -252,7 +257,7 @@ fn the_file_has_the_settings() {
     let ask = |name: &str| -> i64 {
         let ask =
             |connection: &Connection| connection.pragma_query_value(None, name, |row| row.get(0));
-        ask(&store.connection).unwrap()
+        ask(store.database.lock().unwrap().raw()).unwrap()
     };
     // INCREMENTAL, FULL, MEMORY
     assert_eq!(
@@ -275,7 +280,19 @@ fn a_damaged_file_is_set_aside() {
     let path = directory.path().join("alerts.db");
     fs::write(&path, b"junk".repeat(5000)).unwrap();
     assert_eq!(alerts.open(Mode::Existing).err(), Some(Failure::Damaged));
-    assert_eq!(alerts.open(Mode::Existing).err(), Some(Failure::Damaged));
+    // the marker has the next open set it aside, as after a restart
+    assert!(directory.path().join(".alerts.db.delete").exists());
+    alerts.open(Mode::Existing).unwrap();
+    assert!(directory.path().join("alerts.db.bad").exists());
+    for name in [
+        "alerts.db",
+        "alerts.db-wal",
+        "alerts.db-shm",
+        "alerts.db.bad",
+    ] {
+        let _ = fs::remove_file(directory.path().join(name));
+    }
+    fs::write(&path, b"junk".repeat(5000)).unwrap();
 
     fs::write(
         directory.path().join("alerts.db.bad-wal"),

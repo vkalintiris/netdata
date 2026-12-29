@@ -34,7 +34,7 @@ pub(crate) trait Daemon {
 pub(crate) struct Script<'a> {
     pub(crate) daemon: &'a dyn Daemon,
     /// All raised alerts, which each message lists.
-    pub(crate) raised: Vec<Raised>,
+    pub(crate) raised: &'a [Raised],
     pub(crate) default_recipient: &'a str,
     pub(crate) is_summary_used: bool,
     pub(crate) time_limit: Option<Duration>,

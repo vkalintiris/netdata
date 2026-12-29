@@ -46,7 +46,7 @@ pub enum Location {
 }
 
 impl Location {
-    fn dir(&self) -> Option<&Path> {
+    pub(crate) fn dir(&self) -> Option<&Path> {
         match self {
             Self::Directory(dir) => Some(dir),
             Self::Memory => None,
@@ -71,7 +71,7 @@ impl Config {
         }
     }
 
-    fn path(&self, file: &str) -> Option<PathBuf> {
+    pub(crate) fn path(&self, file: &str) -> Option<PathBuf> {
         self.location.dir().map(|dir| dir.join(file))
     }
 
@@ -114,19 +114,25 @@ impl Config {
         })
     }
 
-    /// `configure_sqlite_database()`: the same pragmas, in the same order, on all three files.
-    fn configure(&self, conn: &Conn, version: u32, stage: &'static str) -> Result<(), InitFailure> {
+    /// Those of `configure_sqlite_database()`, in its order.
+    pub(crate) fn pragmas(&self, version: u32, synchronous: &str) -> [String; 8] {
         let s = &self.settings;
-        for pragma in [
+        [
+            // before the first table, or it has no effect
             format!("auto_vacuum={}", s.auto_vacuum),
-            format!("synchronous={}", s.synchronous),
+            format!("synchronous={synchronous}"),
             format!("journal_mode={}", s.journal_mode),
             format!("temp_store={}", s.temp_store),
             format!("journal_size_limit={}", s.journal_size_limit),
             format!("cache_size={}", s.cache_size),
             format!("user_version={version}"),
             "optimize=0x10002".to_string(),
-        ] {
+        ]
+    }
+
+    /// `configure_sqlite_database()`: the same pragmas, in the same order, on all three files.
+    fn configure(&self, conn: &Conn, version: u32, stage: &'static str) -> Result<(), InitFailure> {
+        for pragma in self.pragmas(version, &self.settings.synchronous) {
             conn.init_batch(&[format!("PRAGMA {pragma}")], stage)?;
         }
         Ok(())

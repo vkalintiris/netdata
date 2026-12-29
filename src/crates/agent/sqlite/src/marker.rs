@@ -16,10 +16,13 @@ use std::{
 pub(crate) const META_RECOVER: &str = ".netdata-meta.db.recover";
 pub(crate) const META_DELETE: &str = ".netdata-meta.db.delete";
 pub(crate) const ML_DELETE: &str = ".ml.db.delete";
+pub(crate) const ALERTS_DELETE: &str = ".alerts.db.delete";
 
 pub(crate) enum Marker {
     Meta(Meta),
     Ml(Ml),
+    /// `alerts.db`: only marked, and set aside by the next open.
+    Alerts(Option<PathBuf>),
 }
 
 pub(crate) struct Meta {
@@ -53,6 +56,10 @@ impl Marker {
             dir,
             unusable: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn alerts(dir: Option<PathBuf>) -> Self {
+        Self::Alerts(dir)
     }
 
     pub(crate) fn is_unusable(&self) -> bool {
@@ -89,6 +96,18 @@ impl Marker {
                 }
             }
             Self::Ml(ml) => ml.mark(code),
+            Self::Alerts(dir) => {
+                let Some(dir) = dir else { return };
+                match create_new(&dir.join(ALERTS_DELETE)) {
+                    Ok(()) => tracing::warn!(
+                        "SQLite reported error {code} on alerts.db; it will be set aside"
+                    ),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    Err(error) => tracing::error!(
+                        "SQLite reported error {code} on alerts.db, but it could not be marked ({error})"
+                    ),
+                }
+            }
         }
     }
 
@@ -96,7 +115,7 @@ impl Marker {
     pub(crate) fn init_failed(&self, code: i32) -> Option<bool> {
         match self {
             Self::Meta(meta) => Some(meta.mark(code)),
-            Self::Ml(_) => None,
+            Self::Ml(_) | Self::Alerts(_) => None,
         }
     }
 
@@ -108,7 +127,7 @@ impl Marker {
                     meta.mark(code);
                 }
             }
-            Self::Ml(_) => self.step_failed(code),
+            Self::Ml(_) | Self::Alerts(_) => self.step_failed(code),
         }
     }
 }
