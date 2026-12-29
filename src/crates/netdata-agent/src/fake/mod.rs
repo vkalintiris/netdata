@@ -61,6 +61,7 @@ mod charts;
 mod contexts;
 mod hosts;
 mod objects;
+mod retention;
 mod storage;
 mod text;
 

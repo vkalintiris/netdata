@@ -63,7 +63,7 @@ struct stmt_pool_s {
 // Same-thread cache only. Rule 3: the JudyL array, not this pointer, decides what exists.
 __thread struct stmt_pool_s *thread_stmt_pool = NULL;
 
-long long def_journal_size_limit = 16777216;
+static long long def_journal_size_limit = 16777216;
 
 static bool sqlite_databases_closed;
 
@@ -591,28 +591,6 @@ int db_execute(sqlite3 *db, const char *cmd, int *sqlite_rc)
 }
 
 // Utils
-int sqlite_get_pragma_value(sqlite3 *database, const char *sql)
-{
-    sqlite3_stmt *res = NULL;
-    int result = -1;
-    if (PREPARE_STATEMENT(database, sql, &res)) {
-        if (likely(sqlite3_step_monitored(res) == SQLITE_ROW))
-            result = sqlite3_column_int(res, 0);
-        SQLITE_FINALIZE(res);
-    }
-    return result;
-}
-
-int get_free_page_count(sqlite3 *database)
-{
-    return sqlite_get_pragma_value(database, "PRAGMA freelist_count");
-}
-
-int get_database_page_count(sqlite3 *database)
-{
-    return sqlite_get_pragma_value(database, "PRAGMA page_count");
-}
-
 /*
  * Close the sqlite database
  */

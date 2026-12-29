@@ -56,6 +56,7 @@ list(APPEND RRD_PLUGIN_FILES
 set(_nd_agent_crate_files
     src/database/rrdhost-rust.c
     src/database/rrdset-rust.c
+    src/database/retention-rust.c
     src/database/contexts/rrdcontext-rust.c
     src/database/contexts/rrdcontext-rust-test.c
     src/database/contexts/rrdcontext-rust-test.h

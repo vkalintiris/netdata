@@ -254,6 +254,13 @@ pub(super) struct Storage {
     ends: Vec<(u32, u32)>,
 }
 
+impl Storage {
+    pub(super) fn has_samples(&self, uuid: &[u8; 16]) -> bool {
+        let stored = self.stored.get(uuid);
+        stored.is_some_and(|stored| stored.tiers.iter().any(|pages| !pages.is_empty()))
+    }
+}
+
 /// The cursors of a group, in the order of their creation.
 #[derive(Default)]
 struct Group {

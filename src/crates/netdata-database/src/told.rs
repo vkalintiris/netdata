@@ -10,7 +10,13 @@ pub(crate) use netdata_agent::statistics::SqlCounts;
 mod agent {
     use netdata_agent::log::{Journal, Priority, line};
 
-    pub(crate) use netdata_agent::{clock::monotonic_us, statistics::count_sql};
+    pub(crate) use netdata_agent::{
+        clock::monotonic_us, retention::are_empty, statistics::count_sql,
+    };
+
+    pub(crate) fn debug(text: &str) {
+        line(Journal::Daemon, Priority::Debug, text.as_bytes());
+    }
 
     /// Seconds since 1970.
     pub(crate) fn time_of_day_s() -> i64 {
@@ -35,13 +41,23 @@ pub(crate) mod listener {
     use super::SqlCounts;
     use std::cell::{Cell, RefCell};
 
+    /// What the storage engine says of these metrics: whether each has no samples.
+    pub(crate) type AreEmpty = Box<dyn FnMut(&[[u8; 16]]) -> Vec<bool>>;
+
     thread_local! {
         pub(crate) static ERRORS: RefCell<Vec<String>> = RefCell::default();
         pub(crate) static WARNINGS: RefCell<Vec<String>> = RefCell::default();
         pub(crate) static COUNTS: RefCell<SqlCounts> = RefCell::default();
         pub(crate) static NOW_US: Cell<u64> = const { Cell::new(1) };
         pub(crate) static TIME_OF_DAY_S: Cell<i64> = const { Cell::new(1_700_000_000) };
+        pub(crate) static ARE_EMPTY: RefCell<Option<AreEmpty>> = const { RefCell::new(None) };
     }
+
+    pub(crate) fn are_empty(metrics: &[[u8; 16]]) -> Vec<bool> {
+        ARE_EMPTY.with_borrow_mut(|answer| answer.as_mut().expect("an answer")(metrics))
+    }
+
+    pub(crate) fn debug(_: &str) {}
 
     pub(crate) fn error(text: &str) {
         ERRORS.with_borrow_mut(|errors| errors.push(text.into()));

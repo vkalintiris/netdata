@@ -4,6 +4,7 @@
 #include "health/health_internals.h"
 #include "netdata-health-engine.h"
 #include "netdata-database.h"
+#include "daemon/rust-bytes.h"
 
 #ifdef ENABLE_PROMQL
 #include "web/api/promql/operations.h"
@@ -16,41 +17,16 @@
 
 #define SHUTDOWN_REQUESTED(config) (__atomic_load_n(&(config)->shutdown_requested, __ATOMIC_RELAXED))
 
-extern long long def_journal_size_limit;
-
 sqlite3 *db_meta = NULL;
 
 // SQL statements
 
-#define SQL_DELETE_ORPHAN_HEALTH_LOG "DELETE FROM health_log WHERE host_id NOT IN (SELECT host_id FROM host)"
-
-#define SQL_DELETE_ORPHAN_HEALTH_LOG_DETAIL                                                                            \
-    "DELETE FROM health_log_detail WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)"
-
-#define SQL_DELETE_ORPHAN_ALERT_VERSION                                                                                \
-    "DELETE FROM alert_version WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)"
-
-#define SQL_DELETE_ORPHAN_ALERT_QUEUE "DELETE FROM alert_queue WHERE host_id NOT IN (SELECT host_id FROM host)"
-
-#define DELETE_DIMENSION_UUID   "DELETE FROM dimension WHERE dim_id = @uuid"
-
-#define SELECT_DIMENSION_LIST "SELECT dim_id, rowid FROM dimension WHERE rowid > @row_id AND rowid <= @max_row_id"
-#define SELECT_CHART_LIST "SELECT chart_id, rowid FROM chart WHERE rowid > @row_id AND rowid <= @max_row_id"
-#define SELECT_CHART_LABEL_LIST "SELECT chart_id, rowid FROM chart_label WHERE rowid > @row_id AND rowid <= @max_row_id"
-
 #define METADATA_MAINTENANCE_FIRST_CHECK (1800)     // Maintenance first run after agent startup in seconds
-#define METADATA_MAINTENANCE_REPEAT (60)            // Repeat if last run for dimensions, charts, labels needs more work
-#define METADATA_MAINTENANCE_CTX_CLEAN_REPEAT (300) // Repeat if last run for dimensions, charts, labels needs more work
+#define METADATA_MAINTENANCE_CTX_CLEAN_REPEAT (300) // Repeat the clean-up of contexts that were deleted
 #define METADATA_HEALTH_LOG_INTERVAL (3600)         // Repeat maintenance for health
-#define METADATA_LABEL_CHECK_INTERVAL (3600)        // Repeat maintenance for labels
-#define METADATA_RUNTIME_THRESHOLD (5)              // Run time threshold for cleanup task
 
 #define METADATA_HOST_CHECK_FIRST_CHECK (5)         // First check for pending metadata
 #define METADATA_HOST_CHECK_INTERVAL (5)            // Repeat check for pending metadata
-
-#define DATABASE_VACUUM_FREQUENCY_SECONDS (60)
-#define DATABASE_FREE_PAGES_THRESHOLD_PC (5)        // Percentage of free pages to trigger vacuum
-#define DATABASE_FREE_PAGES_VACUUM_PC (10)          // Percentage of free pages to vacuum
 
 enum metadata_opcode {
     METADATA_DATABASE_NOOP = 0,
@@ -181,100 +157,6 @@ struct host_ctx_cleanup_s {
     STRING *context;
 };
 
-#define CTX_DELETE_CONTEXT_META_CLEANUP_ITEM "DELETE FROM ctx_metadata_cleanup WHERE host_id = @host_id AND context = @context"
-
-static void ctx_delete_metadata_cleanup_context(sqlite3_stmt **res, nd_uuid_t *host_uuid, const char *context)
-{
-    if (!*res) {
-        if (!PREPARE_STATEMENT(db_meta, CTX_DELETE_CONTEXT_META_CLEANUP_ITEM, res))
-            return;
-    }
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, context, -1, SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(*res);
-    if (rc != SQLITE_DONE)
-        error_report("Failed to delete context check entry, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(*res, param);
-    SQLITE_RESET(*res);
-}
-
-#define CTX_GET_CONTEXT_META_CLEANUP_LIST "SELECT context FROM ctx_metadata_cleanup WHERE host_id = @host_id"
-
-static void ctx_get_context_list_to_cleanup(nd_uuid_t *host_uuid, void (*cleanup_cb)(Pvoid_t JudyL, void *data), void *data)
-{
-    if (unlikely(!host_uuid))
-        return;
-
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, CTX_GET_CONTEXT_META_CLEANUP_LIST, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
-    param = 0;
-
-    const char *context;
-    Pvoid_t CTX_JudyL = NULL;
-    Pvoid_t *Pvalue;
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-        context = (char *) sqlite3_column_text(res, 0);
-        STRING *ctx = string_strdupz(context);
-        Pvalue = JudyLIns(&CTX_JudyL, (Word_t) ctx, PJE0);
-        if (Pvalue == PJERR || *Pvalue)
-            string_freez(ctx);
-        else
-            *Pvalue = (void *)1;
-    }
-
-    if (CTX_JudyL) {
-        cleanup_cb(CTX_JudyL, data);
-
-        bool first = true;
-        Word_t Index = 0;
-        while ((Pvalue = JudyLFirstThenNext(CTX_JudyL, &Index, &first))) {
-            STRING *ctx = (STRING *) Index;
-            string_freez(ctx);
-        }
-    }
-    (void)JudyLFreeArray(&CTX_JudyL, PJE0);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
-#define SQL_SCHEDULE_HOST_CTX_CLEANUP                                                                                  \
-    "INSERT INTO ctx_metadata_cleanup (host_id, context, date_created) "                                               \
-    "VALUES (@host_id, @context, UNIXEPOCH()) ON CONFLICT DO UPDATE SET date_created = excluded.date_created"
-
-// Schedule context cleanup for host
-static void sql_schedule_host_ctx_cleanup(sqlite3_stmt **res, const nd_uuid_t *host_id, const char *context)
-{
-    if (!*res) {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SCHEDULE_HOST_CTX_CLEANUP, res))
-            return;
-    }
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_text(*res, ++param, context, -1, SQLITE_STATIC));
-
-    param = 0;
-    int rc = execute_insert(*res);
-    if (rc != SQLITE_DONE)
-        error_report("Failed to host context check data, rc = %d", rc);
-done:
-    REPORT_BIND_FAIL(*res, param);
-    SQLITE_RESET(*res);
-}
-
 bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *label_value)
 {
     netdata_database_label_t label = {
@@ -312,31 +194,6 @@ void sql_load_node_id(RRDHOST *host)
     nd_uuid_t node_id;
     if (netdata_database_node_id(host->host_id.uuid, node_id))
         set_host_node_id(host, &node_id);
-}
-
-static int64_t sql_get_wal_size(const char *database_file)
-{
-    char filename[FILENAME_MAX + 1];
-    snprintfz(filename, sizeof(filename) - 1, "%s/%s-wal", netdata_configured_cache_dir, database_file);
-
-    uv_fs_t req;
-    int result = uv_fs_stat(NULL, &req, filename, NULL);
-    int64_t file_size = result >= 0 ? (int64_t) req.statbuf.st_size : -1;
-
-    uv_fs_req_cleanup(&req);
-    return file_size;
-}
-
-#define SQLITE_METADATA_WAL_LIMIT_X (10)
-
-bool sql_metadata_wal_size_acceptable()
-{
-    int64_t wal_size = sql_get_wal_size("netdata-meta.db");
-
-    if (wal_size > SQLITE_METADATA_WAL_LIMIT_X * def_journal_size_limit)
-        return false;
-
-    return true;
 }
 
 // Init
@@ -414,53 +271,6 @@ static bool store_claim_id(const uint8_t *host_id, const uint8_t *claim_id)
     return is_stored;
 }
 
-#define SQL_DELETE_DIMENSION_BY_ID   "DELETE FROM dimension WHERE rowid = @dimension_row AND dim_id = @uuid"
-
-static void delete_dimension_by_rowid(sqlite3_stmt **res, int64_t dimension_id, nd_uuid_t *dim_uuid)
-{
-    if (!*res) {
-        if (!PREPARE_STATEMENT(db_meta, SQL_DELETE_DIMENSION_BY_ID, res))
-            return;
-    }
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(*res, ++param, dimension_id));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(*res, ++param, dim_uuid, sizeof(*dim_uuid), SQLITE_STATIC));
-
-    param = 0;
-    int rc = sqlite3_step_monitored(*res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to delete dimension id, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(*res, param);
-    SQLITE_RESET(*res);
-}
-
-static void delete_dimension_uuid(nd_uuid_t *dimension_uuid, sqlite3_stmt **action_res __maybe_unused, bool flag __maybe_unused)
-{
-    if(!dimension_uuid)
-        return;
-
-    sqlite3_stmt *res = NULL;
-    int rc;
-
-    if (!PREPARE_STATEMENT(db_meta, DELETE_DIMENSION_UUID, &res))
-        return;
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, dimension_uuid, sizeof(*dimension_uuid), SQLITE_STATIC));
-
-    param = 0;
-    rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to delete dimension uuid, rc = %d", rc);
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
 //
 // Store host and host system info information in the database
 static bool store_host_metadata(RRDHOST *host)
@@ -527,352 +337,27 @@ static bool store_host_systeminfo(RRDHOST *host)
     return are_all && is_stored;
 }
 
-static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3_stmt **res __maybe_unused, bool flag __maybe_unused)
+static bool clean_up_goes_on(void)
 {
-#ifdef ENABLE_DBENGINE
-    if(dbengine_enabled && dim_uuid) {
-        bool no_retention = true;
-        for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
-            if (!multidb_ctx[tier])
-                continue;
-            time_t first_time_t = 0, last_time_t = 0;
-            if (rrdeng_metric_retention_by_uuid((void *) multidb_ctx[tier], dim_uuid, &first_time_t, &last_time_t)) {
-                if (first_time_t > 0) {
-                    no_retention = false;
-                    break;
-                }
-            }
-        }
-        return no_retention;
-    }
-    else
-        return false;
-#else
-    return false;
-#endif
+    return !SHUTDOWN_REQUESTED(&meta_config);
 }
 
-// Returns true when the scan reached the end of the snapshot (no rows left up to max_row_id)
-static bool run_cleanup_loop(
-    sqlite3_stmt *res,
-    struct meta_config_s *config,
-    bool (*check_cb)(nd_uuid_t *, sqlite3_stmt **, bool),
-    void (*action_cb)(nd_uuid_t *, sqlite3_stmt **, bool),
-    uint32_t *total_checked,
-    uint32_t *total_deleted,
-    uint64_t *row_id,
-    uint64_t max_row_id,
-    sqlite3_stmt **check_stmt,
-    sqlite3_stmt **action_stmt,
-    bool check_flag,
-    bool action_flag)
+static void clean_up_leftovers(void)
 {
-    if (unlikely(SHUTDOWN_REQUESTED(config)))
-        return false;
+    static const size_t events[] = {
+        [NETDATA_DATABASE_LEFTOVER_DIMENSIONS] = UV_EVENT_DIMENSION_CLEANUP,
+        [NETDATA_DATABASE_LEFTOVER_CHARTS] = UV_EVENT_CHART_CLEANUP,
+        [NETDATA_DATABASE_LEFTOVER_CHART_LABELS] = UV_EVENT_CHART_LABEL_CLEANUP,
+    };
 
-    int rc = sqlite3_bind_int64(res, 1, (sqlite3_int64) *row_id);
-    if (likely(rc == SQLITE_OK))
-        rc = sqlite3_bind_int64(res, 2, (sqlite3_int64) max_row_id);
-    if (unlikely(rc != SQLITE_OK))
-        return false;
+    netdata_database_leftover_t what;
+    if (!netdata_database_clean_up_is_due(&what))
+        return;
 
-    time_t start_running = now_monotonic_sec();
-    bool time_expired = false;
-    bool reached_end = false;
-
-    uint32_t l_checked = 0;
-    uint32_t l_deleted = 0;
-    while (!time_expired) {
-        nd_uuid_t uuid = {0};
-
-        if (unlikely(SHUTDOWN_REQUESTED(config)))
-            break;
-
-        rc = sqlite3_step_monitored(res);
-        if (rc != SQLITE_ROW) {
-            reached_end = (rc == SQLITE_DONE);
-            break;
-        }
-
-        *row_id = sqlite3_column_int64(res, 1);
-        if (unlikely(!sqlite3_column_uuid_copy(res, 0, uuid)))
-            continue;
-
-        rc = check_cb(&uuid, check_stmt, check_flag);
-
-        if (rc == true) {
-            action_cb(&uuid, action_stmt, action_flag);
-            l_deleted++;
-        }
-
-        l_checked++;
-        time_expired = ((now_monotonic_sec() - start_running) > METADATA_RUNTIME_THRESHOLD);
-    }
-
-    (*total_checked) += l_checked;
-    (*total_deleted) += l_deleted;
-    return reached_end;
-}
-
-
-#define SQL_CHECK_CHART_EXISTENCE_IN_DIMENSION "SELECT count(1) FROM dimension WHERE chart_id = @chart_id"
-#define SQL_CHECK_CHART_EXISTENCE_IN_CHART "SELECT count(1) FROM chart WHERE chart_id = @chart_id"
-
-static bool chart_can_be_deleted(nd_uuid_t *chart_uuid, sqlite3_stmt **check_res, bool check_in_dimension)
-{
-    int rc, result = 1;
-    sqlite3_stmt *res = check_res ? *check_res : NULL;
-
-    if (!res) {
-        if (!PREPARE_STATEMENT(
-                db_meta,
-                check_in_dimension ? SQL_CHECK_CHART_EXISTENCE_IN_DIMENSION : SQL_CHECK_CHART_EXISTENCE_IN_CHART,
-                &res))
-            return 0;
-
-        if (check_res)
-            *check_res = res;
-    }
-
-    rc = sqlite3_bind_blob(res, 1, chart_uuid, sizeof(*chart_uuid), SQLITE_STATIC);
-    if (unlikely(rc != SQLITE_OK)) {
-        error_report("Failed to bind chart uuid parameter, rc = %d", rc);
-        goto skip;
-    }
-
-    rc = sqlite3_step_monitored(res);
-    if (likely(rc == SQLITE_ROW))
-        result = sqlite3_column_int(res, 0);
-
-skip:
-    if (check_res)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
-
-    return result == 0;
-}
-
-#define SQL_DELETE_CHART_BY_UUID        "DELETE FROM chart WHERE chart_id = @chart_id"
-#define SQL_DELETE_CHART_LABEL_BY_UUID  "DELETE FROM chart_label WHERE chart_id = @chart_id"
-
-static void delete_chart_uuid(nd_uuid_t *chart_uuid, sqlite3_stmt **action_res, bool label_only)
-{
-    int rc;
-    sqlite3_stmt *res = action_res ? *action_res : NULL;
-
-    if (!res) {
-        if (!PREPARE_STATEMENT(db_meta, label_only ? SQL_DELETE_CHART_LABEL_BY_UUID : SQL_DELETE_CHART_BY_UUID, &res))
-            return;
-        if (action_res)
-            *action_res = res;
-    }
-
-    rc = sqlite3_bind_blob(res, 1, chart_uuid, sizeof(*chart_uuid), SQLITE_STATIC);
-    if (unlikely(rc != SQLITE_OK)) {
-        error_report("Failed to bind chart uuid parameter, rc = %d", rc);
-        goto skip;
-    }
-
-    rc = sqlite3_step_monitored(res);
-    if (unlikely(rc != SQLITE_DONE))
-        error_report("Failed to delete a chart uuid from the %s table, rc = %d", label_only ? "labels" : "chart", rc);
-
-skip:
-    if (action_res)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
-}
-
-static uint64_t get_rowid_from_statement(const char *sql)
-{
-    sqlite3_stmt *res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, sql, &res))
-        return 0;
-
-    uint64_t rowid = 0;
-
-    if (sqlite3_step_monitored(res) == SQLITE_ROW) {
-        rowid = sqlite3_column_int64(res, 0);
-    }
-
-    SQLITE_FINALIZE(res);
-    return rowid;
-}
-
-
-// Descriptor + state for one cleanup cycle (dimension / chart / chart_label).
-// Replaces the three former check_*_metadata() functions with one driver:
-//   first call            -> arm timer; snapshot_pending = true so the snapshot
-//                            is taken at the *next* entry past the timer (NOT
-//                            now, which would burn a SELECT for nothing — the
-//                            scan can't run yet)
-//   timer not expired     -> return true (yield)
-//   snapshot_pending true -> snapshot max(rowid) for the upcoming pass and log
-//                            "scheduled to run"; using an explicit boolean
-//                            (instead of max_row_id==0) disambiguates a
-//                            legitimately empty table (MAX returns NULL→0)
-//                            from "snapshot deferred"
-//   past max(rowid)       -> log completion; one-shot cycles (chart, label)
-//                            mark completed and never re-run; cycles with
-//                            complete_repeat_after > 0 (dim) reset last_row_id
-//                            and set snapshot_pending so the next firing takes
-//                            a fresh snapshot
-//   else                  -> run one cleanup_loop slice and re-arm short timer
-struct cleanup_cycle {
-    // descriptor (immutable)
-    const char *select_sql;        // SELECT id, rowid FROM <table> WHERE rowid > ? AND rowid <= ?
-    const char *max_rowid_sql;     // SELECT MAX(rowid) FROM <table>
-    bool (*check_cb)(nd_uuid_t *, sqlite3_stmt **, bool);
-    void (*action_cb)(nd_uuid_t *, sqlite3_stmt **, bool);
-    bool check_flag;
-    bool action_flag;
-    int repeat_after;              // seconds to next slice after a partial pass
-    int complete_repeat_after;     // seconds to next pass after full completion;
-                                   // 0 means one-shot (don't re-run after first done)
-    size_t worker_event;           // worker_is_busy id
-    const char *label_singular;    // "Dimension" / "Chart" / "Chart label"     (INFO logs)
-    const char *label_plural;      // "Dimensions" / "Charts" / "Chart labels"  (DEBUG summary)
-    const char *label_lower;       // "dimensions" / "charts" / "chart labels"  (DEBUG checking)
-
-    // mutable state (per-cycle)
-    time_t next_execution_t;
-    uint64_t last_row_id;
-    uint64_t max_row_id;
-    bool snapshot_pending;         // true => take a fresh max(rowid) snapshot at the next entry past the timer
-    bool completed;                // for one-shot cycles only
-};
-
-static bool run_cleanup_cycle(struct cleanup_cycle *c, struct meta_config_s *wc)
-{
-    if (c->complete_repeat_after == 0 && c->completed)
-        return true;
-
-    time_t now = now_realtime_sec();
-
-    if (!c->next_execution_t) {
-        c->next_execution_t = nd_time_t_add_saturating(now, METADATA_MAINTENANCE_FIRST_CHECK);
-        c->snapshot_pending = true;
-    }
-
-    if (c->next_execution_t > now)
-        return true;
-
-    if (c->snapshot_pending) {
-        c->max_row_id = get_rowid_from_statement(c->max_rowid_sql);
-        c->snapshot_pending = false;
-        nd_log(NDLS_DAEMON, NDLP_INFO,
-               "%s metadata check has been scheduled to run (max id = %" PRIu64 ")",
-               c->label_singular, c->max_row_id);
-    }
-
-    // No `c->max_row_id &&` guard: a legitimately empty table snapshots to 0,
-    // and `0 >= 0` correctly takes the completion branch (one-shot cycles
-    // mark completed; dim re-arms for the next pass).
-    if (c->last_row_id >= c->max_row_id) {
-        nd_log(NDLS_DAEMON, NDLP_INFO, "%s metadata check completed", c->label_singular);
-        if (c->complete_repeat_after) {
-            // Re-arm for another full pass; the snapshot is deferred to the
-            // next entry past the timer so it isn't stale by then.
-            c->next_execution_t = nd_time_t_add_saturating(now, c->complete_repeat_after);
-            c->last_row_id = 0;
-            c->snapshot_pending = true;
-        }
-        else
-            c->completed = true;
-        return true;
-    }
-
-    sqlite3_stmt *res = NULL;
-    if (!PREPARE_STATEMENT(db_meta, c->select_sql, &res))
-        return true;
-
-    uint32_t total_checked = 0;
-    uint32_t total_deleted = 0;
-
-    nd_log(NDLS_DAEMON, NDLP_DEBUG,
-           "Checking %s starting after row %" PRIu64, c->label_lower, c->last_row_id);
-
-    worker_is_busy(c->worker_event);
-
-    sqlite3_stmt *check_res = NULL;
-    sqlite3_stmt *action_res = NULL;
-
-    bool reached_end = run_cleanup_loop(
-        res, wc,
-        c->check_cb, c->action_cb,
-        &total_checked, &total_deleted,
-        &c->last_row_id, c->max_row_id,
-        &check_res, &action_res,
-        c->check_flag, c->action_flag);
-
-    // The rows up to the snapshot are done even when the last ones were deleted
-    // before the scan reached them; without this the pass would never complete.
-    if (reached_end)
-        c->last_row_id = c->max_row_id;
-
-    SQLITE_FINALIZE(check_res);
-    SQLITE_FINALIZE(action_res);
-
-    now = now_realtime_sec();
-    c->next_execution_t = nd_time_t_add_saturating(now, c->repeat_after);
-
-    nd_log_daemon(NDLP_DEBUG,
-                  "%s checked %u, deleted %u. Checks will resume in %d seconds",
-                  c->label_plural, total_checked, total_deleted, c->repeat_after);
-
-    SQLITE_FINALIZE(res);
-
+    worker_is_busy(events[what]);
+    netdata_database_clean_up(what, clean_up_goes_on);
     worker_is_idle();
-    return false;
 }
-
-static struct cleanup_cycle dim_cleanup_cycle = {
-    .select_sql           = SELECT_DIMENSION_LIST,
-    .max_rowid_sql        = "SELECT MAX(rowid) FROM dimension",
-    .check_cb             = dimension_can_be_deleted,
-    .action_cb            = delete_dimension_uuid,
-    .check_flag           = false,
-    .action_flag          = false,
-    .repeat_after         = METADATA_MAINTENANCE_REPEAT,
-    .complete_repeat_after = 604800,                          // re-fire weekly: re-snapshots max(rowid) and rescans dimensions added since the previous pass
-    .worker_event         = UV_EVENT_DIMENSION_CLEANUP,
-    .label_singular       = "Dimension",
-    .label_plural         = "Dimensions",
-    .label_lower          = "dimensions",
-};
-
-static struct cleanup_cycle chart_cleanup_cycle = {
-    .select_sql           = SELECT_CHART_LIST,
-    .max_rowid_sql        = "SELECT MAX(rowid) FROM chart",
-    .check_cb             = chart_can_be_deleted,
-    .action_cb            = delete_chart_uuid,
-    .check_flag           = true,
-    .action_flag          = false,
-    .repeat_after         = METADATA_MAINTENANCE_REPEAT,
-    .complete_repeat_after = 0,                                // one-shot
-    .worker_event         = UV_EVENT_CHART_CLEANUP,
-    .label_singular       = "Chart",
-    .label_plural         = "Charts",
-    .label_lower          = "charts",
-};
-
-static struct cleanup_cycle label_cleanup_cycle = {
-    .select_sql           = SELECT_CHART_LABEL_LIST,
-    .max_rowid_sql        = "SELECT MAX(rowid) FROM chart_label",
-    .check_cb             = chart_can_be_deleted,
-    .action_cb            = delete_chart_uuid,
-    .check_flag           = false,
-    .action_flag          = true,
-    .repeat_after         = METADATA_LABEL_CHECK_INTERVAL,
-    .complete_repeat_after = 0,                                // one-shot
-    .worker_event         = UV_EVENT_CHART_LABEL_CLEANUP,
-    .label_singular       = "Chart label",
-    .label_plural         = "Chart labels",
-    .label_lower          = "chart labels",
-};
 
 static void cleanup_health_log(struct meta_config_s *config)
 {
@@ -911,10 +396,7 @@ static void cleanup_health_log(struct meta_config_s *config)
         return;
     }
 
-    (void) db_execute(db_meta, SQL_DELETE_ORPHAN_HEALTH_LOG, NULL);
-    (void) db_execute(db_meta, SQL_DELETE_ORPHAN_HEALTH_LOG_DETAIL, NULL);
-    (void) db_execute(db_meta, SQL_DELETE_ORPHAN_ALERT_VERSION, NULL);
-    (void) db_execute(db_meta, SQL_DELETE_ORPHAN_ALERT_QUEUE, NULL);
+    netdata_database_clean_health();
     worker_is_idle();
 }
 
@@ -961,178 +443,21 @@ static void timer_cb(uv_timer_t *handle)
         config->store_metadata = true;
 }
 
-static void vacuum_database(sqlite3 *database, const char *db_alias, int threshold, int vacuum_pc, time_t *next_run)
-{
-    time_t now = now_realtime_sec();
-    if (next_run && *next_run > now)
-        return;
-
-    if (next_run)
-        *next_run = nd_time_t_add_saturating(now, DATABASE_VACUUM_FREQUENCY_SECONDS);
-
-    int free_pages = get_free_page_count(database);
-    int total_pages = get_database_page_count(database);
-
-    if (free_pages > (total_pages * threshold / 100)) {
-        int do_free_pages = (int)(free_pages * vacuum_pc / 100);
-        nd_log(NDLS_DAEMON, NDLP_DEBUG, "%s: Freeing %d database pages", db_alias, do_free_pages);
-
-        char sql[128];
-        snprintfz(sql, sizeof(sql) - 1, "PRAGMA incremental_vacuum(%d)", do_free_pages);
-        (void)db_execute(database, sql, NULL);
-    }
-}
-
-#define SQL_SELECT_HOST_CTX_CHART_DIM_LIST                                                                             \
-    "SELECT d.dim_id, d.rowid FROM chart c, dimension d WHERE c.chart_id = d.chart_id AND c.rowid = @rowid"
-
-// The deletions grow the WAL; check its size every this many dimensions, not on every one
-#define METADATA_WAL_CHECK_ROWS (256)
-
-// Returns true when every dimension of the chart was checked
-static bool clean_host_chart_dimensions(sqlite3_stmt **res, int64_t chart_row_id, size_t *checked, size_t *deleted)
-{
-    struct meta_config_s *config = &meta_config;
-
-    bool completed = false;
-
-    if (!*res) {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_HOST_CTX_CHART_DIM_LIST, res))
-            return false;
-    }
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(*res, ++param, chart_row_id));
-    param = 0;
-
-    sqlite3_stmt *dim_del_stmt = NULL;
-
-    int rc;
-    while ((rc = sqlite3_step_monitored(*res)) == SQLITE_ROW) {
-        if (SHUTDOWN_REQUESTED(config))
-            break;
-
-        nd_uuid_t dim_uuid;
-        if (!sqlite3_column_uuid_copy(*res, 0, dim_uuid))
-            continue;
-
-        int64_t dimension_id = sqlite3_column_int64(*res, 1);
-
-        if (dimension_can_be_deleted(&dim_uuid, NULL, false)) {
-            delete_dimension_by_rowid(&dim_del_stmt, dimension_id, &dim_uuid);
-            (*deleted)++;
-        }
-        (*checked)++;
-
-        if ((*checked % METADATA_WAL_CHECK_ROWS) == 0 && !sql_metadata_wal_size_acceptable())
-            break;
-    }
-    completed = (rc == SQLITE_DONE);
-    SQLITE_FINALIZE(dim_del_stmt);
-
-done:
-    REPORT_BIND_FAIL(*res, param);
-    SQLITE_RESET(*res);
-    return completed;
-}
-
-#define SQL_SELECT_HOST_CTX_CHART_LIST "SELECT rowid, context FROM chart WHERE host_id = @host"
-
-static void cleanup_host_context_metadata(Pvoid_t CTX_JudyL, void *data)
-{
-    if (!CTX_JudyL || !data)
-        return;
-
-    struct meta_config_s *config = &meta_config;
-
-    RRDHOST *host = data;
-
-    sqlite3_stmt *res = NULL;
-    sqlite3_stmt *dimension_res = NULL;
-    sqlite3_stmt *context_res = NULL;
-
-    if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_HOST_CTX_CHART_LIST, &res))
-        return;
-
-    Word_t num_of_contexts = JudyLCount(CTX_JudyL, 0, -1, PJE0);
-
-    nd_log_daemon(NDLP_DEBUG, "Verifying the retention of %zu contexts for host %s", (size_t)num_of_contexts, rrdhost_hostname(host));
-
-    int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
-
-    param = 0;
-    Pvoid_t *Pvalue;
-    int64_t chart_row_id;
-
-    size_t deleted = 0;
-    size_t checked = 0;
-
-    int rc;
-    while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
-        if (SHUTDOWN_REQUESTED(config))
-            break;
-
-        chart_row_id = sqlite3_column_int64(res, 0);
-        const char *context = (char *)sqlite3_column_text(res, 1);
-        STRING *ctx = string_strdupz(context);
-        Pvalue = JudyLGet(CTX_JudyL, (Word_t)ctx, PJE0);
-        string_freez(ctx);
-
-        if (Pvalue && !clean_host_chart_dimensions(&dimension_res, chart_row_id, &checked, &deleted))
-            break;
-    }
-    SQLITE_FINALIZE(dimension_res);
-
-    // A context can have more charts further down the walk, so the queued
-    // contexts are removed only after all the charts of the host were checked;
-    // an interrupted walk leaves them queued for the next run. The deletions
-    // stop on shutdown or a full WAL too; the rest stay queued.
-    bool completed = (rc == SQLITE_DONE);
-    if (completed) {
-        bool first = true;
-        Word_t Index = 0;
-        size_t removed = 0;
-        while ((Pvalue = JudyLFirstThenNext(CTX_JudyL, &Index, &first))) {
-            if (SHUTDOWN_REQUESTED(config) ||
-                ((removed % METADATA_WAL_CHECK_ROWS) == 0 && !sql_metadata_wal_size_acceptable())) {
-                completed = false;
-                break;
-            }
-            ctx_delete_metadata_cleanup_context(&context_res, &host->host_id.uuid, string2str((STRING *)Index));
-            removed++;
-        }
-    }
-    SQLITE_FINALIZE(context_res);
-
-    nd_log_daemon(
-        NDLP_DEBUG,
-        "Verified the contexts of host %s (Checked %zu metrics and removed %zu)%s",
-        rrdhost_hostname(host),
-        checked,
-        deleted,
-        completed ? "" : ", interrupted");
-
-done:
-    REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
-}
-
 void run_metadata_cleanup(struct meta_config_s *config)
 {
     static time_t next_context_list_cleanup = 0;
-    static time_t next_vacuum_run = 0;
 
     time_t now = now_realtime_sec();
 
     if (!next_context_list_cleanup)
         next_context_list_cleanup = nd_time_t_add_saturating(now, 5);
 
-    if (next_context_list_cleanup < now && sql_metadata_wal_size_acceptable()) {
+    if (next_context_list_cleanup < now && netdata_database_log_is_short()) {
         RRDHOST *host;
         worker_is_busy(UV_EVENT_CTX_CLEANUP);
         dfe_start_reentrant(rrdhost_root_index, host) {
-            ctx_get_context_list_to_cleanup(&host->host_id.uuid, cleanup_host_context_metadata, host);
-            if (SHUTDOWN_REQUESTED(config) || false == sql_metadata_wal_size_acceptable())
+            netdata_database_clean_contexts(host->host_id.uuid, clean_up_goes_on);
+            if (SHUTDOWN_REQUESTED(config) || !netdata_database_log_is_short())
                 break;
         }
         dfe_done(host);
@@ -1143,16 +468,14 @@ void run_metadata_cleanup(struct meta_config_s *config)
     if (unlikely(SHUTDOWN_REQUESTED(config)))
         return;
 
-    if (run_cleanup_cycle(&dim_cleanup_cycle, config))
-        if (run_cleanup_cycle(&chart_cleanup_cycle, config))
-            run_cleanup_cycle(&label_cleanup_cycle, config);
+    clean_up_leftovers();
 
     cleanup_health_log(config);
 
     if (unlikely(SHUTDOWN_REQUESTED(config)))
         return;
 
-    vacuum_database(db_meta, "METADATA", DATABASE_FREE_PAGES_THRESHOLD_PC, DATABASE_FREE_PAGES_VACUUM_PC, &next_vacuum_run);
+    netdata_database_shrink_meta();
 
     netdata_database_ask_for_checkpoint();
 }
@@ -1506,54 +829,6 @@ void metadata_scan_for_scenario(void)
 }
 #endif
 
-#ifdef ENABLE_DBENGINE
-#define GET_UUID_LIST  "SELECT dim_id FROM dimension"
-size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, Word_t section, nd_uuid_t *uuid))
-{
-    sqlite3_stmt *res = NULL;
-    sqlite3 *local_meta_db = NULL;
-
-    char sqlite_database[FILENAME_MAX + 1];
-    snprintfz(sqlite_database, sizeof(sqlite_database) - 1, "%s/netdata-meta.db", netdata_configured_cache_dir);
-    int rc = sqlite3_open_v2(sqlite_database, &local_meta_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_close_v2(local_meta_db);
-        local_meta_db = NULL;
-    }
-
-    if (local_meta_db)
-        (void)db_execute(local_meta_db, "PRAGMA cache_size=10000", NULL);
-
-    if (!PREPARE_STATEMENT(local_meta_db ? local_meta_db : db_meta, GET_UUID_LIST, &res)) {
-        sqlite3_close_v2(local_meta_db);
-        return 0;
-    }
-
-    size_t count = 0;
-
-    usec_t started_ut = now_monotonic_usec();
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-        nd_uuid_t uuid;
-        if (!sqlite3_column_uuid_copy(res, 0, uuid))
-            continue;
-
-        for (size_t tier = 0; tier < nd_profile.storage_tiers ; tier++) {
-            if (unlikely(!multidb_ctx[tier]))
-                continue;
-
-            populate_cb(mrg, (Word_t)multidb_ctx[tier], &uuid);
-        }
-        count++;
-    }
-
-    SQLITE_FINALIZE(res);
-    sqlite3_close_v2(local_meta_db);
-    COMPUTE_DURATION(report_duration, "us", started_ut, now_monotonic_usec());
-    nd_log_daemon(NDLP_INFO, "MRG: Loaded %zu metrics from database in %s", count, report_duration);
-    return count;
-}
-#endif
-
 // Rows of it are lost, and nobody knows any more of which charts.
 static void charts_store_again(RRDHOST *host)
 {
@@ -1808,7 +1083,7 @@ static void store_host_and_system_info(RRDHOST *host)
     }
 }
 
-static void do_pending_uuid_deletion(struct meta_config_s *config, struct judy_list_t *pending_uuid_deletion)
+static void do_pending_uuid_deletion(struct judy_list_t *pending_uuid_deletion)
 {
     if (!pending_uuid_deletion)
         return;
@@ -1818,29 +1093,28 @@ static void do_pending_uuid_deletion(struct meta_config_s *config, struct judy_l
     usec_t started_ut = now_monotonic_usec(); (void)started_ut;
 
     size_t entries = pending_uuid_deletion->count;
+    nd_uuid_t *uuids = mallocz((entries + 1) * sizeof(*uuids));
+    size_t count = 0;
     Word_t Index = 0;
     bool first = true;
     Pvoid_t *Pvalue;
-    while ((Pvalue = JudyLFirstThenNext(pending_uuid_deletion->JudyL, &Index, &first))) {
-        if (!*Pvalue)
-            continue;
-
-        nd_uuid_t *uuid = *Pvalue;
-        if (likely(!SHUTDOWN_REQUESTED(config))) {
-            // Every queued uuid came from the free path (rrddim_delete_callback)
-            // for a dimension with no persistent retention. When dbengine is
-            // disabled AND there are no dbengine datafiles on disk, this is a
-            // pure in-memory agent (ram/alloc/none) that could never clean up
-            // otherwise, so trust the free-path enqueue. If dbengine datafiles
-            // exist (an agent temporarily
-            // switched dbengine -> ram/alloc), the uuid may still back on-disk
-            // data, so keep the row. dbengine-enabled agents keep the retention
-            // re-check, which also guards the replication/backfill race.
-            if ((!dbengine_enabled && !dbengine_datafiles_present) ||
-                dimension_can_be_deleted(uuid, NULL, false))
-                delete_dimension_uuid(uuid, NULL, false);
-        }
+    while (count < entries && (Pvalue = JudyLFirstThenNext(pending_uuid_deletion->JudyL, &Index, &first))) {
+        if (*Pvalue)
+            uuid_copy(uuids[count++], *(nd_uuid_t *)*Pvalue);
     }
+
+    // Every queued uuid came from the free path (rrddim_delete_callback)
+    // for a dimension with no persistent retention. When dbengine is
+    // disabled AND there are no dbengine datafiles on disk, this is a
+    // pure in-memory agent (ram/alloc/none) that could never clean up
+    // otherwise, so trust the free-path enqueue. If dbengine datafiles
+    // exist (an agent temporarily
+    // switched dbengine -> ram/alloc), the uuid may still back on-disk
+    // data, so keep the row. dbengine-enabled agents keep the retention
+    // re-check, which also guards the replication/backfill race.
+    bool are_gone = !dbengine_enabled && !dbengine_datafiles_present;
+    netdata_database_delete_dimensions(uuids, count, are_gone, clean_up_goes_on);
+    freez(uuids);
     judy_list_free(pending_uuid_deletion, judy_value_freez);
 
     usec_t ended_ut = now_monotonic_usec(); (void)ended_ut;
@@ -1853,7 +1127,7 @@ static void do_pending_uuid_deletion(struct meta_config_s *config, struct judy_l
     worker_is_idle();
 }
 
-static void store_ctx_cleanup_list(struct meta_config_s *config, struct judy_list_t *pending_ctx_cleanup_list)
+static void store_ctx_cleanup_list(struct judy_list_t *pending_ctx_cleanup_list)
 {
     if (!pending_ctx_cleanup_list)
         return;
@@ -1863,25 +1137,23 @@ static void store_ctx_cleanup_list(struct meta_config_s *config, struct judy_lis
     usec_t started_ut = now_monotonic_usec(); (void)started_ut;
 
     size_t entries = pending_ctx_cleanup_list->count;
+    netdata_database_context_of_host_t *contexts = mallocz((entries + 1) * sizeof(*contexts));
+    size_t count = 0;
     Word_t Index = 0;
     bool first = true;
     Pvoid_t *Pvalue;
-    sqlite3_stmt *res = NULL;
-    while ((Pvalue = JudyLFirstThenNext(pending_ctx_cleanup_list->JudyL, &Index, &first))) {
-        if (!*Pvalue)
+    while (count < entries && (Pvalue = JudyLFirstThenNext(pending_ctx_cleanup_list->JudyL, &Index, &first))) {
+        struct host_ctx_cleanup_s *ctx_cleanup = *Pvalue;
+        if (!ctx_cleanup)
             continue;
 
-        struct host_ctx_cleanup_s *ctx_cleanup = *Pvalue;
-
-        if (likely(!SHUTDOWN_REQUESTED(config)))
-            sql_schedule_host_ctx_cleanup(&res, &ctx_cleanup->host_uuid, string2str(ctx_cleanup->context));
-
-        string_freez(ctx_cleanup->context);
-        freez(ctx_cleanup);
+        uuid_copy(contexts[count].host, ctx_cleanup->host_uuid);
+        contexts[count++].context = nd_bytes_of_string(ctx_cleanup->context);
     }
-    (void) JudyLFreeArray(&pending_ctx_cleanup_list->JudyL, PJE0);
-    freez(pending_ctx_cleanup_list);
-    SQLITE_FINALIZE(res);
+
+    netdata_database_schedule_contexts(contexts, count, clean_up_goes_on);
+    freez(contexts);
+    judy_list_free(pending_ctx_cleanup_list, host_ctx_cleanup_free);
 
     usec_t ended_ut = now_monotonic_usec(); (void)ended_ut;
     nd_log_daemon(
@@ -2083,7 +1355,7 @@ static void start_metadata_hosts(uv_work_t *req)
 
     // This helper already skips database scheduling once shutdown starts, but it
     // still has to release the worker-owned Judy list on that path.
-    store_ctx_cleanup_list(config, (struct judy_list_t *)worker->pending_ctx_cleanup_list);
+    store_ctx_cleanup_list((struct judy_list_t *)worker->pending_ctx_cleanup_list);
 
     // Process queued dimension deletions BEFORE storing host metadata. A
     // dimension can be freed (which enqueues its uuid here) and then re-created
@@ -2094,7 +1366,7 @@ static void start_metadata_hosts(uv_work_t *req)
     // metadata.
     // This helper already skips dimension deletion once shutdown starts, but it
     // still has to release the worker-owned Judy list on that path.
-    do_pending_uuid_deletion(config, (struct judy_list_t *)worker->pending_uuid_deletion);
+    do_pending_uuid_deletion((struct judy_list_t *)worker->pending_uuid_deletion);
 
     worker_is_busy(UV_EVENT_METADATA_STORE);
 
@@ -2473,17 +1745,6 @@ void metaqueue_ml_load_models(RRDDIM *rd)
 bool metadata_queue_load_host_context()
 {
     return queue_metadata_cmd(METADATA_LOAD_HOST_CONTEXT, NULL, NULL);
-}
-
-// schedules a context's metadata cleanup on the calling thread
-void metadata_schedule_ctx_cleanup_now(const nd_uuid_t *host_uuid, const char *context)
-{
-    if (unlikely(!db_meta))
-        return;
-
-    sqlite3_stmt *res = NULL;
-    sql_schedule_host_ctx_cleanup(&res, host_uuid, context);
-    SQLITE_FINALIZE(res);
 }
 
 void metadata_queue_ctx_host_cleanup(nd_uuid_t *host_uuid, const char *context)

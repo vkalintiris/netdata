@@ -94,9 +94,6 @@ const char *sqlite_teardown_unsafe_reason(void);
 int execute_insert(sqlite3_stmt *res);
 int db_execute(sqlite3 *database, const char *cmd, int *sqlite_rc);
 
-int sqlite_get_pragma_value(sqlite3 *database, const char *sql);
-int get_free_page_count(sqlite3 *database);
-int get_database_page_count(sqlite3 *database);
 
 // Return a pointer to the UUID blob stored in column iCol when the current row
 // contains a BLOB with exactly sizeof(nd_uuid_t) bytes. The caller must pass a

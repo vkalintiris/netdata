@@ -13,11 +13,13 @@
 use crate::{
     charts,
     checkpoints::Checkpoints,
+    cleanup::{self, CleanUp},
     contexts,
+    database::turn,
     failure::Failure,
     meta::{self, Meta, TURNS},
     models::Models,
-    nodes, scan, settings, told,
+    nodes, registry, scan, settings, told,
     turns::Haste,
 };
 use netdata_agent::Bytes;
@@ -25,7 +27,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_void},
     path::Path,
     ptr, slice,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// How SQLite works with the files: the values of the `PRAGMA` with these names.
@@ -358,22 +360,15 @@ pub unsafe extern "C" fn netdata_database_delete_context(host: *const u8, id: By
     }
 }
 
-/// Writes the contexts that wait. `was_deleted` gets the node and the id of each context that was deleted, also of one that came
-/// back, before its row changes. `is_last`: the Agent ends. Then it takes some seconds at most, and what cannot be written until
-/// then or comes later is lost.
-///
-/// # Safety
-/// The arguments must follow the rules of this file.
+/// Writes the contexts that wait. For each one that was deleted, also if it came back, `netdata-meta.db` first notes that its
+/// dimensions need a look, as [`netdata_database_schedule_contexts`]. `is_last`: the Agent ends. Then it takes some seconds at most,
+/// and what cannot be written until then or comes later is lost.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_database_flush_contexts(
-    is_last: bool,
-    was_deleted: unsafe extern "C" fn(host: *const u8, id: Bytes),
-) {
-    let mut buffer = Vec::new();
+pub extern "C" fn netdata_database_flush_contexts(is_last: bool) {
     let was_deleted = |host: &[u8; 16], id: &[u8]| {
-        let [id] = with_zeros(&mut buffer, [Some(id)]);
-        // SAFETY: both live until C returns.
-        unsafe { was_deleted(host.as_ptr(), id) };
+        if let Ok(meta) = meta::of_agent() {
+            cleanup::schedule_contexts(&meta, &[(*host, id)], &|| true);
+        }
     };
     match CONTEXTS.get() {
         Some(contexts) if is_last => contexts.flush_last(was_deleted),
@@ -1219,6 +1214,165 @@ pub unsafe extern "C" fn netdata_database_let_others_write(scan: *mut Scan) {
 pub unsafe extern "C" fn netdata_database_end_scan(scan: *mut Scan) -> bool {
     // SAFETY: `netdata_database_begin_scan` made it, and the caller does not use it again.
     unsafe { Box::from_raw(scan) }.scan.end()
+}
+
+/// What a pass goes through.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub enum Leftover {
+    /// Those without stored samples. The last one of a chart takes the chart with it, and that its labels.
+    Dimensions,
+    /// Those without a dimension.
+    Charts,
+    /// Those without a chart.
+    ChartLabels,
+}
+
+/// Whether something goes on.
+pub type GoesOn = unsafe extern "C" fn() -> bool;
+
+/// A context of a node.
+#[repr(C)]
+pub struct ContextOfHost {
+    /// The UUID of the node.
+    pub host: [u8; 16],
+    /// As `system.cpu`.
+    pub context: Bytes,
+}
+
+static CLEAN_UP: Mutex<CleanUp> = Mutex::new(CleanUp::new());
+
+/// Whether it is time to look for rows of `netdata-meta.db` that nobody needs, and writes for which ones. The first time is half an
+/// hour after the first call.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_clean_up_is_due(what: *mut Leftover) -> bool {
+    let Ok(meta) = meta::of_agent() else {
+        return false;
+    };
+    let Some(due) = turn(&CLEAN_UP).due(&meta) else {
+        return false;
+    };
+    // SAFETY: the caller follows the rules above.
+    unsafe { what.write(due) };
+    true
+}
+
+/// Goes through the rows that [`netdata_database_clean_up_is_due`] said, and deletes those that nobody needs. It ends after some
+/// seconds, or soon after `goes_on` says no, and goes on from there the next time. What cannot be read, or what the Agent cannot
+/// tell, stays. The caller is the thread that stores charts and dimensions.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `goes_on` MUST NOT use a database.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_clean_up(what: Leftover, goes_on: GoesOn) {
+    if let Ok(meta) = meta::of_agent() {
+        turn(&CLEAN_UP).go_on(&meta, what, &asks(goes_on));
+    }
+}
+
+/// Deletes the dimensions without stored samples in the contexts of this node that wait for it, see
+/// [`netdata_database_schedule_contexts`]. A context goes on waiting until all of its dimensions were looked at: when something
+/// fails, when `goes_on` says no, or when the log of the file gets too long. The caller is the thread that stores charts and
+/// dimensions.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. `host` has the 16 bytes of a UUID, and `goes_on` MUST NOT use a database.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_clean_contexts(host: *const u8, goes_on: GoesOn) {
+    // SAFETY: the caller follows the rules above.
+    let host = unsafe { uuid(host) };
+    if let Ok(meta) = meta::of_agent() {
+        cleanup::clean_contexts(&meta, host, &asks(goes_on));
+    }
+}
+
+/// Whether the log of `netdata-meta.db` is short enough for [`netdata_database_clean_contexts`], which makes it longer.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_log_is_short() -> bool {
+    meta::of_agent().is_ok_and(|meta| cleanup::has_short_log(&meta))
+}
+
+/// Has [`netdata_database_clean_contexts`] look at these contexts. Those are left out that come after `goes_on` says no.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. There are `count` contexts, and `goes_on` MUST NOT use a database.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_schedule_contexts(
+    contexts: *const ContextOfHost,
+    count: usize,
+    goes_on: GoesOn,
+) {
+    // SAFETY: the caller follows the rules above.
+    let contexts = unsafe { slice::from_raw_parts(contexts, count) }.iter();
+    // SAFETY: as above.
+    let contexts = contexts.map(|one| (one.host, unsafe { one.context.get() }));
+    let contexts: Vec<_> = contexts.collect();
+    if let Ok(meta) = meta::of_agent() {
+        cleanup::schedule_contexts(&meta, &contexts, &asks(goes_on));
+    }
+}
+
+/// Deletes these dimensions, and with the last one of a chart that chart and its labels. `are_gone`: the caller knows that none has
+/// stored samples. Otherwise those stay that have some, or of which the Agent cannot tell. Those are left out that come after
+/// `goes_on` says no. The caller is the thread that stores charts and dimensions, and does that afterwards: one of these may be back.
+///
+/// # Safety
+/// The arguments must follow the rules of this file. There are `count` UUIDs, and `goes_on` MUST NOT use a database.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_delete_dimensions(
+    dimensions: *const [u8; 16],
+    count: usize,
+    are_gone: bool,
+    goes_on: GoesOn,
+) {
+    // SAFETY: the caller follows the rules above.
+    let dimensions = unsafe { slice::from_raw_parts(dimensions, count) };
+    if let Ok(meta) = meta::of_agent() {
+        cleanup::delete_freed_dimensions(&meta, dimensions, are_gone, &asks(goes_on));
+    }
+}
+
+/// Deletes what is left of nodes, and of alerts, in the tables of the alerts.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_clean_health() {
+    if let Ok(meta) = meta::of_agent() {
+        cleanup::clean_health(&meta);
+    }
+}
+
+/// Gives free pages of `netdata-meta.db` back to the disk, if there are many, at most once a minute.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_shrink_meta() {
+    if let Ok(meta) = meta::of_agent() {
+        turn(&CLEAN_UP).shrink(&meta);
+    }
+}
+
+/// Gives the UUIDs of all dimensions to `visit`, in blocks and in no order. It may take long, and nobody waits for it. Returns false
+/// when some are missing, because they cannot be read.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_all_dimensions(
+    visit: unsafe extern "C" fn(data: *mut c_void, dimensions: *const [u8; 16], count: usize),
+    data: *mut c_void,
+) -> bool {
+    meta::of_agent().is_ok_and(|meta| {
+        let all = registry::all_dimensions(&meta, |block| {
+            // SAFETY: the block lives until C returns.
+            unsafe { visit(data, block.as_ptr(), block.len()) };
+        });
+        all.is_ok()
+    })
+}
+
+fn asks(goes_on: GoesOn) -> impl Fn() -> bool {
+    // SAFETY: the function has no conditions. The caller of Rust gave it for this call.
+    move || unsafe { goes_on() }
 }
 
 /// # Safety

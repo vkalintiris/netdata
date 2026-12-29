@@ -287,12 +287,8 @@ static void rrdhost_load_rrdcontext_data_failed(RRDHOST *host, const char *what)
            what, rrdhost_hostname(host));
 }
 
-static void schedule_cleanup(const uint8_t *host, nd_agent_bytes_t context) {
-    metadata_schedule_ctx_cleanup_now((const nd_uuid_t *)host, stored_text(context));
-}
-
 void rrdcontext_write_queued(bool is_last) {
-    netdata_database_flush_contexts(is_last, schedule_cleanup);
+    netdata_database_flush_contexts(is_last);
 }
 
 void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {

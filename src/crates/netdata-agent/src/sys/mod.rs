@@ -83,6 +83,7 @@ pub mod page;
 #[cfg(feature = "agent-tests")]
 pub mod play;
 pub mod processes;
+pub mod retention;
 pub mod services;
 pub mod statistics;
 #[cfg(feature = "storage")]

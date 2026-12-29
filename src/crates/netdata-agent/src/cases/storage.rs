@@ -4,7 +4,7 @@
 use super::{BASE, Case, Step, open as open_host, step};
 use crate::{
     Agent, Cursor, CursorError, CursorOptions, CursorUsage, Next, ReadCause, ReadGroup, Resolution,
-    Sample, Series, SeriesRequest, Stop, sys::cases::nd_agent_cases_step,
+    Sample, Series, SeriesRequest, Stop, retention, sys::cases::nd_agent_cases_step,
 };
 use std::{
     iter,
@@ -79,6 +79,7 @@ cases! {
     a_counter_goes_on_after_the_ring_was_emptied,
     a_ring_is_read_beside_pages,
     a_series_without_samples_is_there,
+    a_metric_without_samples_is_empty,
     random_calls_agree_with_one_plain_read_of_a_ring,
 }
 
@@ -1502,6 +1503,24 @@ fn a_series_without_samples_is_there(agent: Agent) {
         }
     }
     assert!(0 < there && there < opened);
+}
+
+fn a_metric_without_samples_is_empty(agent: Agent) {
+    step(Step::AddSamples);
+    let host = open_host(agent);
+    let context = host.context(b"cases.samples").expect("a context");
+    let metrics = context.instances().flat_map(|instance| instance.metrics());
+    let infos = metrics.filter_map(|metric| metric.info());
+    let stored: Vec<_> = infos.map(|info| info.uuid.0).collect();
+    assert!(stored.len() > 1);
+    let mut asked = vec![[0xa5; 16]];
+    asked.extend(&stored);
+    asked.push([0x5a; 16]);
+    let found = retention::are_empty(&asked);
+    let (first, rest) = found.split_first().expect("an answer");
+    let (last, stored) = rest.split_last().expect("an answer");
+    assert!(*first && *last && !stored.contains(&true), "{found:?}");
+    assert!(retention::are_empty(&[]).is_empty());
 }
 
 fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {

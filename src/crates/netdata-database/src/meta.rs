@@ -191,6 +191,12 @@ impl Meta {
         self.noting_damage(result)
     }
 
+    /// Gives a part of the free pages back to the disk, if there are many of them.
+    pub(crate) fn shrink(&self) -> Result<(), Failure> {
+        let result = self.database.write(|writer| writer.shrink());
+        self.noting_damage(result)
+    }
+
     /// Has a thread copy the log into the file from now on. Returns whether one does.
     pub(crate) fn start_checkpoints(&self) -> bool {
         // the log has why
