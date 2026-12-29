@@ -333,6 +333,9 @@ pub enum ResultFormat {
     Json,
     Yaml,
     TextYaml,
+    Html,
+    Xml,
+    TextXml,
     Plain,
 }
 
@@ -342,6 +345,9 @@ impl ResultFormat {
             b"application/json" | b"json" => Self::Json,
             b"application/yaml" => Self::Yaml,
             b"text/yaml" => Self::TextYaml,
+            b"text/html" | b"html" => Self::Html,
+            b"application/xml" | b"xml" => Self::Xml,
+            b"text/xml" => Self::TextXml,
             _ => Self::Plain,
         }
     }
@@ -350,6 +356,9 @@ impl ResultFormat {
             Self::Json => "application/json",
             Self::Yaml => "application/yaml",
             Self::TextYaml => "text/yaml",
+            Self::Html => "text/html",
+            Self::Xml => "application/xml",
+            Self::TextXml => "text/xml",
             Self::Plain => "text/plain",
         }
     }

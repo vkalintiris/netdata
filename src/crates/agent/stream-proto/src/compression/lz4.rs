@@ -9,14 +9,18 @@ use crate::COMPRESSION_MAX_CHUNK;
 /// The farthest a block can refer back.
 const WINDOW: usize = 64 * 1024;
 
+/// How much of the history the encoder uses. The library reads all of it again for each message, which with the whole
+/// window takes far longer than the message itself.
+const ENCODER_HISTORY: usize = 4 * 1024;
+
 /// The end of the plain text so far.
 #[derive(Default)]
 struct History(Vec<u8>);
 
 impl History {
-    fn push(&mut self, data: &[u8]) {
-        let data = &data[data.len().saturating_sub(WINDOW)..];
-        let excess = (self.0.len() + data.len()).saturating_sub(WINDOW);
+    fn push(&mut self, data: &[u8], limit: usize) {
+        let data = &data[data.len().saturating_sub(limit)..];
+        let excess = (self.0.len() + data.len()).saturating_sub(limit);
         self.0.drain(..excess);
         self.0.extend_from_slice(data);
     }
@@ -31,7 +35,7 @@ impl Encoder {
     /// The bytes written to `output`.
     pub(super) fn compress(&mut self, data: &[u8], output: &mut [u8]) -> Option<usize> {
         let written = compress_into_with_dict(data, output, &self.history.0).ok()?;
-        self.history.push(data);
+        self.history.push(data, ENCODER_HISTORY);
         Some(written)
     }
 }
@@ -53,7 +57,7 @@ impl Decoder {
     pub(super) fn decompress(&mut self, data: &[u8]) -> Option<&[u8]> {
         let length = decompress_into_with_dict(data, &mut *self.plain, &self.history.0).ok()?;
         let plain = self.plain.get(..length)?;
-        self.history.push(plain);
+        self.history.push(plain, WINDOW);
         Some(plain)
     }
 }

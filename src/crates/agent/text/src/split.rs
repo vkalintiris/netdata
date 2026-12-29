@@ -136,7 +136,7 @@ static WHITESPACE: [u8; 256] = classes(false);
 /// The words of a protocol line, borrowed from it and produced as they are asked for.
 ///
 /// It finds the same words as [`split`] with [`Delimiters::Whitespace`] or [`Delimiters::Pluginsd`] and
-/// [`PLUGINSD_PLUGINSD_MAX_WORDS`], without editing the line.
+/// [`PLUGINSD_MAX_WORDS`], without editing the line.
 #[derive(Clone)]
 pub struct Words<'a> {
     rest: &'a [u8],

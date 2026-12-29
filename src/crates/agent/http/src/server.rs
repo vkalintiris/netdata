@@ -522,8 +522,9 @@ impl Session {
             let mut resp = new_response();
             let mut action = Action::Respond;
             if verdict == Validation::Ok {
-                // the request keeps its own descriptor, so that a handler never polls a reused one
-                req.cancel = Cancel(stream.fd().try_clone_to_owned().ok().map(Arc::new));
+                // a descriptor of its own, so that a handler never polls a reused one
+                let socket = stream.fd().try_clone_to_owned().ok().map(Arc::new);
+                req.cancel = Cancel(socket.as_ref().map(Arc::downgrade).unwrap_or_default());
                 let handler = shared.handler.clone();
                 let mut owned = std::mem::take(&mut req);
                 let work = tokio::task::spawn_blocking(move || {
@@ -535,7 +536,7 @@ impl Session {
                     return;
                 };
                 (req, resp, action) = done;
-                req.cancel = Cancel(None);
+                drop(socket);
             } else {
                 refusal(verdict, reader.len(), &mut req, &mut resp);
             }

@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::Arc;
+use std::sync::Weak;
 
 use uuid::Uuid;
 
@@ -128,9 +128,10 @@ pub struct Request {
     pub(crate) cancel: Cancel,
 }
 
-/// Tells a running handler that nobody is waiting any more.
+/// Tells a running handler that nobody is waiting any more. The server owns the descriptor: a copy of the request that
+/// outlives the handler must not keep the connection open.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Cancel(pub Option<Arc<OwnedFd>>);
+pub(crate) struct Cancel(pub Weak<OwnedFd>);
 
 impl Request {
     /// The client closed the connection while the request was being served. Meaningful only
@@ -138,7 +139,7 @@ impl Request {
     pub fn cancelled(&self) -> bool {
         self.cancel
             .0
-            .as_deref()
+            .upgrade()
             .is_some_and(|fd| crate::sys::peer_closed(fd.as_fd()))
     }
 

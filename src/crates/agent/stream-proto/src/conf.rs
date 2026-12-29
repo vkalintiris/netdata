@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use nd_base::{DbMode, Seconds};
-use nd_text::number::str2l;
+use nd_text::number::str2ll_encoded;
 use nd_text::{duration, size};
 
 use crate::compression::{CompressionLevels, CompressionOrder};
@@ -98,7 +98,7 @@ fn option<'a>(conf: &'a impl ConfLookup, section: &str, name: &str) -> Option<&'
 }
 
 fn number(value: Option<&str>, default: i64) -> i64 {
-    value.map_or(default, |v| str2l(v.as_bytes()))
+    value.map_or(default, |v| str2ll_encoded(v.as_bytes()))
 }
 
 fn flag(conf: &impl ConfLookup, section: &str, name: &str, default: bool) -> bool {
