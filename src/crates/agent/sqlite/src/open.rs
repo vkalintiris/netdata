@@ -22,7 +22,7 @@ use std::{
 };
 
 /// `DB_METADATA_VERSION`
-pub const META_VERSION: u32 = 19;
+pub const META_VERSION: u32 = 20;
 /// `DB_CONTEXT_METADATA_VERSION`
 pub const CONTEXT_VERSION: u32 = 1;
 /// `ML_METADATA_VERSION`

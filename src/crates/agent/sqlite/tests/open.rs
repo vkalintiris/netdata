@@ -195,7 +195,7 @@ fn a_file_that_is_no_database_is_replaced_by_the_next_start() {
         fs::read(dir.path().join("netdata-meta.bad")).unwrap(),
         garbage
     );
-    assert_eq!(one(&path, "PRAGMA user_version"), "19");
+    assert_eq!(one(&path, "PRAGMA user_version"), "20");
 }
 
 /// Makes a metadata database with many charts and overwrites one leaf page of their table.
@@ -241,7 +241,7 @@ fn a_damaged_page_is_marked_by_the_statement_that_meets_it_and_recovered_at_the_
     close(meta);
     assert!(!dir.path().join(RECOVER).exists());
     assert_eq!(one(&path, "PRAGMA integrity_check"), "ok");
-    assert_eq!(one(&path, "PRAGMA user_version"), "19");
+    assert_eq!(one(&path, "PRAGMA user_version"), "20");
     let charts: u32 = one(&path, "select count(*) from chart").parse().unwrap();
     assert!((2000..=3000).contains(&charts), "{charts}");
 }

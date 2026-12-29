@@ -30,6 +30,7 @@ const META: &[Step] = &[
     // the same as the step before: some agents wrote a wrong alert_hash table
     v16_v17,
     v18_v19,
+    v19_v20,
 ];
 const CONTEXT: &[Step] = &[|_| true];
 const ML: &[Step] = &[|_| true, ml_v1_v2];
@@ -367,6 +368,16 @@ fn v18_v19(conn: &Conn) -> bool {
             conn,
             &["ALTER TABLE alert_hash ADD time_group_options text"],
         )
+}
+
+/// Alerts of a second kind share these tables.
+fn v19_v20(conn: &Conn) -> bool {
+    [
+        ("health_log", "ALTER TABLE health_log ADD kind INT"),
+        ("alert_hash", "ALTER TABLE alert_hash ADD kind INT"),
+    ]
+    .into_iter()
+    .all(|(table, statement)| !lacks(conn, table, "kind") || batch(conn, &[statement]))
 }
 
 fn ml_v1_v2(conn: &Conn) -> bool {

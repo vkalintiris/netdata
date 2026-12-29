@@ -4,8 +4,8 @@
 //! `fixtures/vN.sql` is a metadata database of schema version N: the `CREATE` statements of the last C revision
 //! with that `DB_METADATA_VERSION` (from git history, with the per-host `health_log_<uuid>` and `aclk_alert_<uuid>`
 //! tables of that time) and a few rows. The `expected-*.schema` files are dumps of those files after the C daemon of
-//! revision 6b3acfe8ab started on them; `expected-fresh.schema` of the files it makes in an empty directory. The
-//! expected rows come from the same runs.
+//! revision 5e09cda807 started on them; `expected-fresh.schema` of the files it makes in an empty directory. The
+//! expected rows come from runs of 6b3acfe8ab.
 
 mod common;
 
@@ -240,7 +240,7 @@ fn a_newer_file_runs_no_step_and_gets_the_current_version() {
     );
     // the schema then misses columns, but nothing that the start needs
     migrate(dir.path());
-    assert_eq!(one(&path, "PRAGMA user_version"), "19");
+    assert_eq!(one(&path, "PRAGMA user_version"), "20");
     assert_eq!(
         one(&path, "select count(*) from pragma_table_info('host')"),
         "2"
@@ -270,5 +270,5 @@ fn a_file_without_tables_is_new() {
     let path = dir.path().join(META);
     script(&path, "PRAGMA user_version=0;");
     migrate(dir.path());
-    assert_eq!(one(&path, "PRAGMA user_version"), "19");
+    assert_eq!(one(&path, "PRAGMA user_version"), "20");
 }
