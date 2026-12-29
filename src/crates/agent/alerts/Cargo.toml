@@ -1,0 +1,20 @@
+[package]
+name = "nd-alerts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Alerts of alerts.d: PromQL rules, their schedule, state, notifications and configuration"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-process = { workspace = true }
+nd-promql = { workspace = true }
+nd-sqlite = { workspace = true }
+nd-text = { workspace = true }
+netdata-alert-rules = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
