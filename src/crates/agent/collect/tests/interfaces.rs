@@ -171,7 +171,12 @@ fn a_container_that_is_told_again_keeps_its_charts() {
     assert!(first.traffic().0.is_nan());
     assert!(!again.traffic().0.is_nan());
 
+    // another container has to wait for this one to go
     interfaces(&rig, container("cgroup_b", "three"));
+    rig.after(1).unwrap();
+    assert!(!rig.recorder.chart("cgroup_a.net_eth0").unwrap().obsolete);
+    assert!(rig.recorder.chart("cgroup_b.net_eth0").is_none());
+    rig.setup.shared.interfaces.release([("veth1", &again)]);
     rig.after(1).unwrap();
     assert!(rig.recorder.chart("cgroup_a.net_eth0").unwrap().obsolete);
     assert!(!rig.recorder.chart("cgroup_b.net_eth0").unwrap().obsolete);

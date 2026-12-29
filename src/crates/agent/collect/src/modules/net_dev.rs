@@ -651,7 +651,7 @@ impl Module for Collector {
                 if !interface.enabled {
                     continue;
                 }
-                if let Some(container) = assigned.container_of(name)
+                if let Some(container) = assigned.chart_under(name)
                     && !interface
                         .container
                         .as_ref()

@@ -239,7 +239,7 @@ fn an_interface_moves_into_its_container() {
     assert_eq!(container.traffic(), (7.2, 0.8));
 
     // it stays there without its container, until it is gone
-    rig.setup.shared.interfaces.release("veth1");
+    rig.setup.shared.interfaces.release([("veth1", &container)]);
     rig.after(1).unwrap();
     assert!(!rig.recorder.chart("cgroup_web.net_eth0").unwrap().obsolete);
     write(host.path(), "proc/1/net/dev", &interfaces(&["eth0"]));

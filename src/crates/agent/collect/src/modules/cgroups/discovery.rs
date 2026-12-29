@@ -436,16 +436,6 @@ impl Discovery {
         if gone.is_empty() {
             return;
         }
-        let interfaces = &self.env.setup.shared.interfaces;
-        for (host, interface) in gone.iter().flat_map(|cgroup| &cgroup.interfaces) {
-            // another cgroup may have it by now
-            if interfaces
-                .container_of(host)
-                .is_some_and(|known| Arc::ptr_eq(&known, interface))
-            {
-                interfaces.release(host);
-            }
-        }
         let enabled = self.nodes.values().filter(|node| node.cgroup.is_enabled());
         let mut taken: Taken = enabled.map(|node| key(&node.cgroup)).collect();
         let mut free: HashSet<_> = gone
@@ -472,6 +462,10 @@ impl Discovery {
                 node.cgroup = cgroup;
             }
         }
+        // after the duplicates: the successor of an owner takes its place before others may get it
+        let interfaces = gone.iter().flat_map(|cgroup| &cgroup.interfaces);
+        let claims = interfaces.map(|(host, interface)| (host.as_str(), interface));
+        self.env.setup.shared.interfaces.release(claims);
     }
 }
 
