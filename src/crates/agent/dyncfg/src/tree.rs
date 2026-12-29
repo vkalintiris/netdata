@@ -96,7 +96,7 @@ fn item(json: &mut JsonWriter, id: &str, node: &Node, shown: Status, anonymous: 
 
 impl State {
     /// The configurations under `path`; with an `id`, that one and, for a template, its jobs.
-    pub(crate) fn tree(&mut self, path: &str, id: Option<&str>, user: Access) -> Reply {
+    pub(crate) fn tree(&mut self, path: &str, id: Option<&str>, user: Access) -> JsonWriter {
         let anonymous = user.0 & SENSITIVE_DATA == 0;
         let host = self.host;
         let mut ids: Vec<(String, String)> = self
@@ -158,17 +158,21 @@ impl State {
         json.member_add_uint64("status_incomplete", incomplete);
         json.object_close();
 
-        let now = now_ut() / 1_000_000;
-        let agent = (self.agent)();
-        json.member_add_object("agent");
-        json.member_add_string("mg", &agent.machine_guid);
-        json.member_add_uuid("nd", agent.node_id.as_ref().map(Uuid::as_bytes));
-        json.member_add_string("nm", &agent.name);
-        json.member_add_time_t_formatted("now", now as i64, false);
-        json.object_close();
-
-        let mut reply = Reply::json(status::OK, json.finalize());
-        reply.expires = now as i64;
-        reply
+        json
     }
+}
+
+/// The reply of a tree, closed with who this agent is.
+pub(crate) fn reply(mut json: JsonWriter, agent: &Agent) -> Reply {
+    let now = now_ut() / 1_000_000;
+    json.member_add_object("agent");
+    json.member_add_string("mg", &agent.machine_guid);
+    json.member_add_uuid("nd", agent.node_id.as_ref().map(Uuid::as_bytes));
+    json.member_add_string("nm", &agent.name);
+    json.member_add_time_t_formatted("now", now as i64, false);
+    json.object_close();
+
+    let mut reply = Reply::json(status::OK, json.finalize());
+    reply.expires = now as i64;
+    reply
 }

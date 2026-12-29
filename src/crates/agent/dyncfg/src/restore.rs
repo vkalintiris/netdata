@@ -473,7 +473,7 @@ impl State {
             }
             return false;
         }
-        self.nodes.remove(id);
+        self.discard(id);
         true
     }
 

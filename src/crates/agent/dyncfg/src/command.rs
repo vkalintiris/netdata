@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use nd_functions::{Access, Invocation, Provider, Reply, Responder, status, validate_payload};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
+use nd_text::JsonWriter;
 use nd_text::split::{Delimiters, split};
 use uuid::Uuid;
 
@@ -15,6 +16,7 @@ use crate::node::{
     is_valid_id, now_ut, sanitize_cmds, status_of, template_of,
 };
 use crate::service::{DynCfg, Effect, State, lock};
+use crate::tree;
 
 const SERVICE_UNAVAILABLE: u16 = status::SERVICE_UNAVAILABLE;
 const INTERNAL_ERROR: u16 = 500;
@@ -129,6 +131,8 @@ struct Forward {
 
 enum Step {
     Answer(Reply),
+    /// The tree, which still needs the agent.
+    Tree(Box<JsonWriter>),
     Ask(Box<Forward>),
 }
 
@@ -421,6 +425,12 @@ impl State {
         };
         let r = &node.restore;
         if r.phase == Phase::Legacy {
+            const REPAIR: &str =
+                "repair the saved configuration and restart the Agent before retrying";
+            // nobody is asked to make a job that cannot be saved
+            if action == Action::Add && child.is_some_and(|c| self.files.is_unsafe(c)) {
+                return Err(REPAIR);
+            }
             // the daemon's handlers apply an edit before it is saved: refuse what cannot be saved
             if !self.nodes.get(route).is_some_and(|n| n.sync) {
                 return Ok(false);
@@ -435,7 +445,7 @@ impl State {
             if self.files.is_unsafe(child.unwrap_or(id))
                 || damaged && !node.cmds.contains(Cmds::UPDATE)
             {
-                return Err("repair the saved configuration and restart the Agent before retrying");
+                return Err(REPAIR);
             }
             if damaged {
                 return Err("update the damaged configuration before changing its enabled state");
@@ -623,7 +633,7 @@ impl State {
             if id.is_some_and(|id| !is_valid_id(id)) {
                 return answer(BAD_REQUEST, "invalid id given");
             }
-            return Step::Answer(self.tree(path, id, call.access));
+            return Step::Tree(Box::new(self.tree(path, id, call.access)));
         }
 
         let (id, verb, mut name) = (get(1), get(2), get(3).to_string());
@@ -671,7 +681,7 @@ impl State {
                         );
                     }
                     self.unlist(id);
-                    self.nodes.remove(id);
+                    self.discard(id);
                     return answer(status::OK, "");
                 }
                 Some(action @ (Action::Get | Action::Test | Action::Userconfig)) if !orphan => {
@@ -749,7 +759,7 @@ impl State {
                 if job.restore.published {
                     job.current.status = Status::Incomplete;
                 } else {
-                    self.nodes.remove(child);
+                    self.discard(child);
                 }
                 return reply;
             }
@@ -879,7 +889,7 @@ impl State {
                     if self.files.delete(id) {
                         log(&reply);
                         self.unlist(id);
-                        self.nodes.remove(id);
+                        self.discard(id);
                         return reply;
                     }
                     reply = message(INTERNAL_ERROR, "could not remove saved configuration");
@@ -925,19 +935,17 @@ impl DynCfg {
             ));
             return;
         }
-        let mut effects = Vec::new();
-        let step = {
-            let mut state = self.state();
+        let step = self.locked(|state, effects| {
             if catch_all {
-                state.catch_all(&call, &mut effects)
+                state.catch_all(&call, effects)
             } else {
-                state.intercept(&call, &call.command, &mut effects)
+                state.intercept(&call, &call.command, effects)
             }
-        };
-        self.send(effects);
+        });
 
         let forward = match step {
             Step::Answer(reply) => return responder.respond(reply),
+            Step::Tree(json) => return responder.respond(tree::reply(*json, &self.agent())),
             Step::Ask(forward) => *forward,
         };
         let pending = forward.pending;
@@ -995,10 +1003,7 @@ impl DynCfg {
         if !pending.action.is_mutation() {
             return reply;
         }
-        let mut effects = Vec::new();
-        let reply = self.state().complete(pending, reply, &mut effects);
-        self.send(effects);
-        reply
+        self.locked(|state, effects| state.complete(pending, reply, effects))
     }
 }
 

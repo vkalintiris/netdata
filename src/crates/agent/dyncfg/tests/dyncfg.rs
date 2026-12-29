@@ -4,14 +4,15 @@
 //! under both, with the same requests to `/api/v1/config`.
 
 use std::fs;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::time::{Duration, SystemTime};
 
 use nd_dyncfg::{
     Action, Agent, Cmds, ConfigType, Configurable, Declaration, DynCfg, Request, Settings,
     SourceType, Status, api_command, message,
 };
 use nd_functions::{
-    Access, Functions, HostFunctions, Invocation, Limits, Provider, Reply, Responder,
+    Access, Functions, HostFunctions, HostHooks, Invocation, Limits, Provider, Reply, Responder,
 };
 use nd_plugin_proto as proto;
 use tempfile::TempDir;
@@ -79,8 +80,13 @@ struct Daemon {
 
 /// A daemon over `dir`; a second one over the same directory is a restart.
 fn start(dir: &TempDir) -> Daemon {
+    start_with(dir, (), || {})
+}
+
+/// `asked` runs when dynamic configuration asks who the agent is.
+fn start_with(dir: &TempDir, hooks: impl HostHooks, asked: impl Fn() + Send + 'static) -> Daemon {
     let functions = Arc::new(Functions::new(Limits::default()));
-    let host = functions.host(());
+    let host = functions.host(hooks);
     // the daemon makes its library directory before anything uses it
     fs::create_dir_all(dir.path().join("lib")).unwrap();
     let dyncfg = DynCfg::new(
@@ -92,10 +98,13 @@ fn start(dir: &TempDir) -> Daemon {
         },
         host.clone(),
         tokio::runtime::Handle::current(),
-        || Agent {
-            machine_guid: HOST.to_string(),
-            node_id: None,
-            name: "h".to_string(),
+        move || {
+            asked();
+            Agent {
+                machine_guid: HOST.to_string(),
+                node_id: None,
+                name: "h".to_string(),
+            }
         },
     );
     Daemon {
@@ -468,4 +477,236 @@ async fn a_schema_file_of_the_user_wins() {
     let reply = daemon.user(ADMIN, "schema", "test:single", "", "").await;
     assert_eq!(&*reply.body, br#"{"user":1}"#);
     assert!(plugin.calls().is_empty());
+}
+
+/// A file that tells nothing still claims its name: what the user saved in it is unknown, not absent.
+#[tokio::test]
+async fn an_unusable_file_keeps_the_job_waiting() {
+    // the payload is too big, so only the id can be taken from this one
+    let mut oversized = b"version=1\nid=test:single\nuser_disabled=true\n---\n".to_vec();
+    oversized.resize(oversized.len() + 20 * 1024 * 1024 + 1, b'x');
+    let cases: [(&str, &str, Option<&[u8]>); 6] = [
+        ("empty", "test%3Asingle.dyncfg", Some(b"")),
+        ("under the id itself", "test:single.dyncfg", Some(b"")),
+        ("a directory", "test%3Asingle.dyncfg", None),
+        ("too big a payload", "older.dyncfg", Some(&oversized)),
+        (
+            "a replaced id",
+            "older.dyncfg",
+            Some(b"id=test:single\nid=test:other\nuser_disabled=true\n"),
+        ),
+        // the last: a file larger than any that is read
+        ("too big a file", "test%3Asingle.dyncfg", Some(b"")),
+    ];
+    for (case, name, content) in cases {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("lib/config").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        match content {
+            Some(content) => fs::write(&path, content).unwrap(),
+            None => fs::create_dir(&path).unwrap(),
+        }
+        if case == "too big a file" {
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(21 * 1024 * 1024).unwrap();
+        }
+
+        let daemon = start(&dir);
+        let plugin = Plugin::new();
+        plugin.answer(|_| Some(422));
+        assert!(daemon.line(&plugin, &format!("{SINGLE} restore-v1 g1 request")));
+        let calls = plugin.calls();
+        assert!(
+            matches!(calls.as_slice(), [c] if c.ends_with(" unknown blocked")),
+            "{case}: {calls:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unusable_template_file_blocks_its_jobs() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("lib/config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("test%3Atmpl.dyncfg"), "").unwrap();
+
+    let daemon = start(&dir);
+    let plugin = Plugin::new();
+    plugin.answer(|_| Some(422));
+    assert!(daemon.line(&plugin, &format!("{TEMPLATE} restore-v1 g1 template")));
+    assert!(daemon.line(
+        &plugin,
+        "CONFIG test:tmpl:j1 create accepted job /collectors/test stock 'src' \
+         'schema enable disable' 0x0 0x0 restore-v1 g2 request"
+    ));
+    let calls = plugin.calls();
+    assert!(
+        matches!(calls.as_slice(), [c] if c.ends_with(" unknown blocked")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_job_over_an_unusable_file_is_not_added() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("lib/config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("test%3Atmpl%3Aj1.dyncfg"), "").unwrap();
+
+    let daemon = start(&dir);
+    let plugin = Plugin::new();
+    assert!(daemon.line(&plugin, TEMPLATE));
+    plugin.calls();
+    let reply = daemon.user(ADMIN, "add", "test:tmpl", "j1", "{}").await;
+    assert_eq!(reply.status, 503);
+    assert!(String::from_utf8_lossy(&reply.body).contains("repair the saved configuration"));
+    assert!(plugin.calls().is_empty());
+}
+
+/// The temporary file is made next to the target of a link, which may be on another file system.
+#[tokio::test]
+async fn a_linked_file_is_replaced_from_its_own_directory() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("lib/config");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    let target = elsewhere.join("single");
+    fs::write(&target, "version=1\nid=test:single\nuser_disabled=false\n").unwrap();
+    let link = config.join("test%3Asingle.dyncfg");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let daemon = start(&dir);
+    let plugin = Plugin::new();
+    assert!(daemon.line(&plugin, SINGLE));
+    let untouched = SystemTime::UNIX_EPOCH;
+    fs::File::open(&config)
+        .unwrap()
+        .set_modified(untouched)
+        .unwrap();
+
+    assert_eq!(daemon.admin("disable", "test:single", "", "").await, 200);
+    assert_eq!(
+        fs::metadata(&config).unwrap().modified().unwrap(),
+        untouched
+    );
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(
+        fs::read_to_string(&target)
+            .unwrap()
+            .contains("user_disabled=true")
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+}
+
+/// Fails instead of hanging when `f` never returns.
+fn returns(f: impl FnOnce() + Send + 'static) {
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("deadlock");
+}
+
+/// Hooks of a host that ask dynamic configuration, and once take the configuration away again.
+#[derive(Clone, Default)]
+struct Hooks(Arc<OnceLock<Weak<DynCfg>>>);
+
+impl HostHooks for Hooks {
+    fn changed(&self, _manifest: bool) {
+        if let Some(dyncfg) = self.0.get().and_then(Weak::upgrade)
+            && dyncfg.exists("health:alert:prototype")
+        {
+            dyncfg.remove("health:alert:prototype");
+        }
+    }
+}
+
+/// A handler that asks dynamic configuration when it is dropped.
+struct Dropped(Weak<DynCfg>);
+
+impl Configurable for Dropped {
+    fn handle(&self, _request: &Request<'_>) -> Reply {
+        message(200, "")
+    }
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        if let Some(dyncfg) = self.0.upgrade() {
+            dyncfg.exists("health:alert:prototype");
+        }
+    }
+}
+
+fn prototype(id: &'static str) -> Declaration<'static> {
+    Declaration {
+        id,
+        path: "/health/alerts/prototypes",
+        status: Status::Accepted,
+        config_type: ConfigType::Template,
+        source_type: SourceType::Internal,
+        source: "internal",
+        cmds: Cmds(Cmds::ADD.0 | Cmds::SCHEMA.0),
+        view_access: Access(0),
+        edit_access: Access(0),
+    }
+}
+
+#[tokio::test]
+async fn hooks_may_call_back_and_see_the_changes_in_order() {
+    let dir = TempDir::new().unwrap();
+    let hooks = Hooks::default();
+    let daemon = start_with(&dir, hooks.clone(), || {});
+    hooks.0.set(Arc::downgrade(&daemon.dyncfg)).unwrap();
+    let dyncfg = daemon.dyncfg.clone();
+    returns(move || {
+        let handler = Arc::new(Dropped(Weak::new()));
+        assert!(dyncfg.add(&prototype("health:alert:prototype"), handler));
+    });
+    // registered, then removed by the hook: the other way round would leave the Function
+    assert!(!daemon.dyncfg.exists("health:alert:prototype"));
+    assert!(!daemon.host.available("config health:alert:prototype"));
+}
+
+#[tokio::test]
+async fn a_handler_may_call_back_when_it_is_dropped() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir);
+    let dyncfg = daemon.dyncfg.clone();
+    returns(move || {
+        let handler = || Arc::new(Dropped(Arc::downgrade(&dyncfg)));
+        let id = "health:alert:prototype";
+        // replaced by another, removed, and refused
+        assert!(dyncfg.add(&prototype(id), handler()));
+        assert!(dyncfg.add(&prototype(id), handler()));
+        dyncfg.remove(id);
+        assert!(!dyncfg.add(&prototype("not valid"), handler()));
+    });
+}
+
+#[test]
+fn the_agent_may_call_back() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let status = runtime.block_on(async {
+        let cell = Hooks::default();
+        let seen = cell.clone();
+        let daemon = start_with(&dir, (), move || {
+            if let Some(dyncfg) = seen.0.get().and_then(Weak::upgrade) {
+                dyncfg.exists("test:single");
+            }
+        });
+        cell.0.set(Arc::downgrade(&daemon.dyncfg)).unwrap();
+        daemon.user(ADMIN, "tree", "", "", "").await.status
+    });
+    // a thread that hangs must not hang the test
+    runtime.shutdown_background();
+    assert_eq!(status, 200);
 }

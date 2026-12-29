@@ -67,6 +67,10 @@ struct Record {
     template: Option<String>,
     saved: Saved,
     unsafe_: bool,
+    /// The ids that a later `id=` line replaced.
+    replaced_ids: Vec<String>,
+    /// The id may be known, but the file cannot be used.
+    unreadable: bool,
 }
 
 impl Store {
@@ -120,31 +124,39 @@ impl Store {
         }
     }
 
+    /// Every file claims its names, also one that tells nothing: what users saved in it is unknown, not absent.
     fn load_one(&mut self, name: &str) -> Option<(String, Node)> {
-        let record = read(&self.dir.join(name)).map(|bytes| parse(&bytes));
-        let record = match record {
-            Ok(Some(record)) => record,
-            other => {
-                let reason = other.err().map_or_else(String::new, |e| e.to_string());
-                tracing::error!("DYNCFG: cannot read the saved configuration '{name}' {reason}");
-                None?
+        let mut record = match read(&self.dir.join(name)) {
+            Ok(bytes) => parse(&bytes),
+            Err(e) => {
+                tracing::error!("DYNCFG: cannot read the saved configuration '{name}': {e}");
+                Record::default()
             }
         };
-        let Some((id, record)) = record.and_id() else {
+        for id in &record.replaced_ids {
+            self.claim(file_name(id), "", None, true);
+        }
+        let Some(id) = record.id.take() else {
+            tracing::error!("DYNCFG: the saved configuration '{name}' cannot be used");
             self.claim(name.to_string(), "", None, true);
             // an older agent may have used the id itself as the file name
-            let escaped = file_name(name.trim_end_matches(SUFFIX));
+            let escaped = file_name(name.strip_suffix(SUFFIX).unwrap_or(name));
             if escaped != name {
                 self.claim(escaped, "", None, true);
             }
             return None;
         };
 
+        let unsafe_ = record.unsafe_ || record.unreadable;
         let canonical = file_name(&id);
         let alias = (canonical != name).then(|| name.to_string());
-        self.claim(canonical, &id, alias.clone(), record.unsafe_);
+        self.claim(canonical, &id, alias.clone(), unsafe_);
         if alias.is_some() {
-            self.claim(name.to_string(), &id, None, record.unsafe_);
+            self.claim(name.to_string(), &id, None, unsafe_);
+        }
+        if record.unreadable {
+            tracing::error!("DYNCFG: the saved configuration '{name}' cannot be used");
+            return None;
         }
         if record.unsafe_ || record.saved.invalid_payload {
             tracing::warn!("DYNCFG: invalid saved data in '{name}'");
@@ -233,7 +245,7 @@ impl Store {
         };
         let saves = node.saved.saves.saturating_add(1);
         let data = render(id, node, created_ut, modified_ut, saves);
-        if let Err(e) = write_atomically(&self.dir, &path, &data) {
+        if let Err(e) = write_atomically(&path, &data) {
             tracing::error!("DYNCFG: cannot write '{}': {e}", path.display());
             return false;
         }
@@ -284,10 +296,11 @@ fn render(id: &str, node: &Node, created_ut: u64, modified_ut: u64, saves: u32) 
     data
 }
 
-fn write_atomically(dir: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
+fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
     // a link that somebody made is kept
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let temporary = dir.join(format!(".dyncfg-{}", Uuid::new_v4().simple()));
+    // next to the target: a rename does not cross file systems
+    let temporary = path.with_file_name(format!(".dyncfg-{}", Uuid::new_v4().simple()));
     let written = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -323,8 +336,7 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// `None`: too broken to tell anything.
-fn parse(data: &[u8]) -> Option<Record> {
+fn parse(data: &[u8]) -> Record {
     let mut r = Record::default();
     let (mut seen_disabled, mut seen_source, mut seen_type, mut seen_length) =
         (false, false, false, false);
@@ -354,6 +366,7 @@ fn parse(data: &[u8]) -> Option<Record> {
         match (key.trim(), value) {
             ("id", value) => {
                 r.unsafe_ |= value.is_none() || r.id.is_some();
+                r.replaced_ids.extend(r.id.clone());
                 if let Some(value) = value {
                     r.id = Some(value.to_string());
                 }
@@ -406,7 +419,6 @@ fn parse(data: &[u8]) -> Option<Record> {
             _ => {}
         }
     }
-    r.id.as_ref()?;
     r.unsafe_ |= !seen_disabled;
 
     if let Some(template) = &r.template
@@ -422,22 +434,18 @@ fn parse(data: &[u8]) -> Option<Record> {
         Some(payload) => {
             let actual = payload.len() as u64;
             if actual > PAYLOAD_MAX {
-                return None;
+                r.unreadable = true;
+                return r;
             }
             r.saved.invalid_payload |=
                 !replacement || !seen_type || !seen_length || actual == 0 || length != actual;
             r.saved.payload = Some(payload.into());
         }
     }
-    Some(r)
+    r
 }
 
 impl Record {
-    fn and_id(mut self) -> Option<(String, Self)> {
-        let id = self.id.take()?;
-        Some((id, self))
-    }
-
     /// The node of a configuration that no owner has registered.
     fn into_node(mut self) -> Node {
         self.saved.status = nd_plugin_proto::dyncfg::Status::Orphan;

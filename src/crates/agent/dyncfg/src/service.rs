@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use nd_functions::{
-    Access, Definition, HostFunctions, Invocation, Origin, Provider, Remover, Responder,
-    validate_payload,
+    Access, HostFunctions, Invocation, Origin, Provider, Responder, validate_payload,
 };
 use nd_plugin_proto::command::{Config, ConfigAction, ConfigCreate};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
@@ -23,6 +22,7 @@ use crate::node::{
     Action, Current, Node, Owner, Phase, Restore, Saved, is_job_of, is_success, is_valid_id,
     now_ut, sanitize_cmds, status_of, template_of,
 };
+use crate::outbox::{Change, Outbox, definition};
 use crate::restore::{Claim, Delivery, REPLAY_TIMEOUT};
 use crate::tree::Agent;
 
@@ -36,8 +36,6 @@ const DEFAULT_VIEW: Access = Access(SIGNED_ID | SAME_SPACE | VIEW_AGENT_CONFIG);
 const DEFAULT_EDIT: Access = Access(SIGNED_ID | SAME_SPACE | COMMERCIAL_SPACE | EDIT_AGENT_CONFIG);
 /// What the daemon has when it repeats a command by itself.
 const ALL_ACCESS: Access = Access((1 << 11) - 1);
-/// The time a user command has, as C registers it.
-const TIMEOUT_S: i32 = 120;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -93,10 +91,10 @@ pub(crate) struct Effect {
 pub(crate) struct State {
     pub nodes: BTreeMap<String, Node>,
     pub files: Store,
-    pub functions: Arc<HostFunctions>,
     pub host: Uuid,
     pub schema_dirs: SchemaDirs,
-    pub agent: Box<dyn Fn() -> Agent + Send>,
+    /// What to do once the lock is released.
+    changes: Vec<Change>,
     me: Weak<DynCfg>,
     counter: u64,
 }
@@ -139,7 +137,9 @@ impl State {
                     ..new.current
                 };
                 if node.owner.is_none() || replace_owner {
-                    node.owner = new.owner;
+                    let old = std::mem::replace(&mut node.owner, new.owner);
+                    self.changes
+                        .extend(old.map(|owner| Change::Release { _owner: owner }));
                     node.sync = new.sync;
                 }
             }
@@ -149,7 +149,7 @@ impl State {
         }
     }
 
-    /// Registers the Function `config <id>`.
+    /// Registers the Function `config <id>`, after the lock.
     fn list(&mut self, id: &str) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
@@ -158,27 +158,31 @@ impl State {
             return;
         };
         node.listed = true;
-        let name = format!("config {id}");
-        let definition = Definition {
-            name: name.as_bytes(),
-            help: b"Dynamic configuration",
-            tags: b"config",
-            timeout_s: TIMEOUT_S,
-            priority: 1000,
-            version: 0,
+        self.changes.push(Change::List {
+            name: format!("config {id}"),
             access: Access(node.view_access.0 & node.edit_access.0),
-        };
-        let method = Method::new(self.me.clone(), Some(owner), false);
-        self.functions
-            .register(Origin::Daemon, definition, Arc::new(method));
+            method: Method::new(self.me.clone(), Some(owner), false),
+        });
     }
 
     pub(crate) fn unlist(&mut self, id: &str) {
         if let Some(node) = self.nodes.get_mut(id) {
             node.listed = false;
         }
-        let name = format!("config {id}");
-        self.functions.unregister(name.as_bytes(), Remover::Daemon);
+        self.changes.push(Change::Unlist(format!("config {id}")));
+    }
+
+    /// Keeps the owner until the lock is released: its last reference must not be dropped under it.
+    fn hold(&mut self, owner: &Owner) {
+        let owner = owner.clone();
+        self.changes.push(Change::Release { _owner: owner });
+    }
+
+    /// Forgets a configuration.
+    pub(crate) fn discard(&mut self, id: &str) {
+        if let Some(owner) = self.nodes.remove(id).and_then(|n| n.owner) {
+            self.changes.push(Change::Release { _owner: owner });
+        }
     }
 
     /// A repeat of `action` for a configuration, if its owner can take it.
@@ -307,7 +311,7 @@ impl State {
             // the accepted Remove deletes the node
             node.restore.published = false;
         } else if node.saved.saves == 0 && !present {
-            self.nodes.remove(id);
+            self.discard(id);
         } else if generation.is_some() {
             node.restore = Restore {
                 phase: Phase::Withdrawn,
@@ -369,6 +373,8 @@ impl State {
     /// A registration, and what it brings back from the saved state.
     fn add(&mut self, host: Uuid, spec: Spec<'_>, effects: &mut Vec<Effect>) -> bool {
         let id = spec.id;
+        // a refused registration may hold the only reference
+        self.hold(&spec.owner);
         if !is_valid_id(id) {
             tracing::error!("DYNCFG: id '{id}' is invalid. Ignoring dynamic configuration for it.");
             return false;
@@ -508,11 +514,18 @@ pub struct DynCfg {
     pub(crate) in_flight: Mutex<HashMap<Uuid, Arc<dyn Provider>>>,
     host: Uuid,
     pub(crate) runtime: Handle,
+    functions: Arc<HostFunctions>,
+    outbox: Outbox,
+    /// Not in the state: it is called without that lock.
+    agent: Mutex<Box<dyn Fn() -> Agent + Send>>,
 }
 
 impl DynCfg {
     /// Reads the saved configurations and registers the Function `config` on the local host's `functions`.
     /// Call it before any plugin starts. `agent` describes this agent in the tree.
+    ///
+    /// `agent`, the hooks of `functions` and the drops of the handlers run without the lock of the state, so they may
+    /// call back; `agent` must not ask for the tree.
     pub fn new(
         settings: Settings,
         functions: Arc<HostFunctions>,
@@ -526,19 +539,22 @@ impl DynCfg {
             state: Mutex::new(State {
                 nodes: BTreeMap::new(),
                 files,
-                functions: functions.clone(),
                 host,
                 schema_dirs,
-                agent: Box::new(agent),
+                changes: Vec::new(),
                 me: me.clone(),
                 counter: 0,
             }),
             in_flight: Mutex::default(),
             host,
             runtime,
+            functions: functions.clone(),
+            outbox: Outbox::default(),
+            agent: Mutex::new(Box::new(agent)),
         });
         {
-            let mut state = dyncfg.state();
+            // saved configurations have no owner, so this leaves nothing to deliver
+            let mut state = lock(&dyncfg.state);
             for (id, mut node) in saved {
                 // C leaves them open to anybody until the owner comes back
                 node.view_access = DEFAULT_VIEW;
@@ -552,30 +568,39 @@ impl DynCfg {
                 }
             }
         }
-        let definition = Definition {
-            name: b"config",
-            help: b"Dynamic configuration",
-            tags: b"config",
-            timeout_s: TIMEOUT_S,
-            priority: 1000,
-            version: 0,
-            access: Access(ANONYMOUS_DATA),
-        };
+        let definition = definition(b"config", Access(ANONYMOUS_DATA));
         let method = Method::new(Arc::downgrade(&dyncfg), None, true);
         functions.register(Origin::Daemon, definition, Arc::new(method));
         dyncfg
     }
 
-    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
-        lock(&self.state)
+    /// Runs `f` under the lock, then does outside it what `f` changed.
+    pub(crate) fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let (result, ticket) = {
+            let mut state = lock(&self.state);
+            let result = f(&mut state);
+            let changes = std::mem::take(&mut state.changes);
+            (result, self.outbox.push(changes))
+        };
+        if let Some(ticket) = ticket {
+            self.outbox.deliver(ticket, &self.functions);
+        }
+        result
     }
 
-    /// Runs `f` under the lock, then sends what it asked to send.
-    fn locked<T>(self: &Arc<Self>, f: impl FnOnce(&mut State, &mut Vec<Effect>) -> T) -> T {
+    /// [`Self::update`], then sends what `f` asked to send.
+    pub(crate) fn locked<T>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&mut State, &mut Vec<Effect>) -> T,
+    ) -> T {
         let mut effects = Vec::new();
-        let result = f(&mut self.state(), &mut effects);
+        let result = self.update(|state| f(state, &mut effects));
         self.send(effects);
         result
+    }
+
+    pub(crate) fn agent(&self) -> Agent {
+        (lock(&self.agent))()
     }
 
     /// A `CONFIG` line of a local plugin; `connection` is the provider of its Functions. `false` for a line that
@@ -607,8 +632,7 @@ impl DynCfg {
                 generation: g,
             } => {
                 let g = generation(g);
-                self.state()
-                    .report(id, status, Some(connection), g.as_deref());
+                self.update(|state| state.report(id, status, Some(connection), g.as_deref()));
                 true
             }
             ConfigAction::Resume {
@@ -696,23 +720,20 @@ impl DynCfg {
 
     /// The daemon no longer offers this configuration. Its saved file stays.
     pub fn remove(&self, id: &str) {
-        self.state().delete(id, None, None);
+        self.update(|state| state.delete(id, None, None));
     }
 
     /// Reports the state of a configuration of the daemon.
     pub fn status(&self, id: &str, status: Status) {
-        self.state().report(id, status, None, None);
+        self.update(|state| state.report(id, status, None, None));
     }
 
     pub fn is_user_disabled(&self, id: &str) -> bool {
-        self.state()
-            .nodes
-            .get(id)
-            .is_some_and(|n| n.saved.user_disabled)
+        self.update(|state| state.nodes.get(id).is_some_and(|n| n.saved.user_disabled))
     }
 
     pub fn exists(&self, id: &str) -> bool {
-        self.state().nodes.contains_key(id)
+        self.update(|state| state.nodes.contains_key(id))
     }
 
     /// Whether a configuration with this id could be saved: ids become file names.
@@ -790,10 +811,9 @@ impl DynCfg {
     }
 
     fn answered(&self, reply_to: ReplyTo, code: u16) {
-        let mut state = self.state();
-        match reply_to {
+        self.update(|state| match reply_to {
             ReplyTo::Replay { id, serial, action } => state.replayed(&id, serial, action, code),
             ReplyTo::Restore(delivery) => state.delivered(&delivery, code),
-        }
+        });
     }
 }

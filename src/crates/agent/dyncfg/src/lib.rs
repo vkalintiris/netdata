@@ -15,6 +15,7 @@ mod command;
 mod daemon;
 mod files;
 mod node;
+mod outbox;
 mod restore;
 mod service;
 mod tree;
