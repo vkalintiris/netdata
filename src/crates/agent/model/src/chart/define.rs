@@ -205,10 +205,6 @@ impl Host {
         now: Seconds,
         hosts: &Hosts,
     ) -> Arc<Chart> {
-        let uuid = hosts
-            .hooks
-            .known_chart(self, id)
-            .unwrap_or_else(Uuid::new_v4);
         let info = ChartInfo {
             name: Text::default(),
             family: describe_or(spec.family, spec.type_id),
@@ -220,6 +216,10 @@ impl Host {
             priority: spec.priority,
             chart_type: spec.chart_type,
         };
+        let uuid = hosts
+            .hooks
+            .known_chart(self, id, &info.context)
+            .unwrap_or_else(Uuid::new_v4);
         let mut labels = Labels::default();
         set_origin_labels(&mut labels, &info);
 

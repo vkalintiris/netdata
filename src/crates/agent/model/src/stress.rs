@@ -42,7 +42,7 @@ struct Subsystem {
 }
 
 impl Hooks for Subsystem {
-    fn known_chart(&self, host: &Host, id: &str) -> Option<Uuid> {
+    fn known_chart(&self, host: &Host, id: &str, _: &str) -> Option<Uuid> {
         Some(identity(&[&host.machine_guid_text, id]))
     }
     fn known_dimension(&self, chart: &Chart, id: &str) -> Option<Uuid> {

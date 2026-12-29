@@ -23,7 +23,7 @@ impl Variables {
             .or_insert(f64::NAN);
     }
     /// True when the value changed, so parents must learn of it. NaN always counts as a change, as in C.
-    pub(crate) fn set(&self, name: &str, value: f64) -> bool {
+    pub fn set(&self, name: &str, value: f64) -> bool {
         let mut all = self.0.write();
         let known = all.entry(Self::fixed_name(name)).or_insert(f64::NAN);
         let changed = *known != value;

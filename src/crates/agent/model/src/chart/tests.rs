@@ -358,7 +358,7 @@ impl Journal {
     }
 }
 impl Hooks for Journal {
-    fn known_chart(&self, _: &Host, _: &str) -> Option<Uuid> {
+    fn known_chart(&self, _: &Host, _: &str, _: &str) -> Option<Uuid> {
         self.chart
     }
     fn known_dimension(&self, _: &Chart, _: &str) -> Option<Uuid> {

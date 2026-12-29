@@ -18,8 +18,8 @@ use crate::{Chart, ChartCollection, Dimension, DimensionCollection, Host, HostDa
 /// it under its own lock, and there looks for the flag `REMOVED` first: it is set before the removal is told.
 #[expect(unused_variables, reason = "the names document the arguments")]
 pub trait Hooks: Send + Sync {
-    /// The identity a chart had before, so that its history goes on.
-    fn known_chart(&self, host: &Host, id: &str) -> Option<Uuid> {
+    /// The identity a chart had before in the same context, so that its history goes on.
+    fn known_chart(&self, host: &Host, id: &str, context: &str) -> Option<Uuid> {
         None
     }
     /// The identity a dimension had before, so that its history goes on.
