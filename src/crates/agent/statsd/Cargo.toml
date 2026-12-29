@@ -10,5 +10,17 @@ description = "StatsD: receiving, parsing and aggregating metrics that applicati
 workspace = true
 
 [dependencies]
+indexmap = { workspace = true }
 nd-base = { workspace = true }
+nd-http = { workspace = true }
 nd-text = { workspace = true }
+nix = { workspace = true, features = ["net", "resource"] }
+parking_lot = "0.12"
+socket2 = { workspace = true, features = ["all"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "time"] }
