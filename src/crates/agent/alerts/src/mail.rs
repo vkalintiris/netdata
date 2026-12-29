@@ -2,17 +2,22 @@
 // From netdata-alerts/src/mail.rs at 5e09cda807. Changed: who sends can borrow from the run, see `Mails::send`.
 //! What people were told, and what they still have to be told. A message goes out when the level of an alert is another one than in
 //! the last message, and nobody silenced it. So a silence that ends while the alert is raised sends it then, and an alert that
-//! went up and down meanwhile sends nothing.
+//! went up and down meanwhile sends nothing. Waiting messages go by urgency: critical, warning, clear; then in the order in
+//! which their alerts began to wait.
 use crate::transition::Transition;
 use netdata_alert_rules::{engine::value_as_text, settings::Level};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap},
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
 /// The script can take long, and starts programs of its own.
 const MOST_AT_ONCE: usize = 8;
+/// While more than [`MANY`] messages wait: more of them then end between two looks, and share one commit.
+const MOST_WHILE_MANY: usize = 32;
+const MANY: usize = 64;
 /// After a script that could not be started: the first pause, and the longest.
 const PAUSE_MS: i64 = 1000;
 const LONGEST_PAUSE_MS: i64 = 64_000;
@@ -32,10 +37,13 @@ pub(crate) struct Mail {
     pub(crate) told: Told,
     /// The last change of level, until people know it. Those before it do not matter any more.
     pub(crate) waiting: Option<Transition>,
-    /// The database has it as it is.
-    #[serde(skip)]
-    pub(crate) is_stored: bool,
+    /// The number of the change since which the alert waits: its place in the line.
+    #[serde(default)]
+    place: i64,
 }
+
+/// Where a waiting message is in the line.
+type Place = (Reverse<Level>, i64, u32);
 
 /// How a script ended, for the log.
 #[derive(Debug, PartialEq)]
@@ -69,6 +77,12 @@ pub(crate) trait Post {
 pub(crate) struct Mails<P: Post> {
     /// By the number of the alert.
     all: BTreeMap<u32, Mail>,
+    /// The alerts that wait for a script.
+    line: BTreeSet<Place>,
+    /// The places of alerts that had nothing to say for a while, until the line is empty.
+    left: HashMap<u32, i64>,
+    /// The alerts whose mail the database does not have as it is.
+    changed: BTreeSet<u32>,
     /// What people know when the message arrived, and of which transition it is.
     on_way: BTreeMap<u32, (Told, i64, P::Letter)>,
     /// No script starts before this time, because the last one could not be started.
@@ -78,27 +92,37 @@ pub(crate) struct Mails<P: Post> {
 
 impl<P: Post> Mails<P> {
     pub(crate) fn new(all: BTreeMap<u32, Mail>) -> Self {
-        Self {
+        let alerts: Vec<u32> = all.keys().copied().collect();
+        let mut mails = Self {
             all,
+            line: BTreeSet::new(),
+            left: HashMap::new(),
+            changed: BTreeSet::new(),
             on_way: BTreeMap::new(),
             paused_until_ms: 0,
             pause_ms: 0,
+        };
+        for alert in alerts {
+            mails.settle(alert);
         }
+        mails
     }
 
     pub(crate) fn all(&self) -> &BTreeMap<u32, Mail> {
         &self.all
     }
 
+    pub(crate) fn changed(&self) -> &BTreeSet<u32> {
+        &self.changed
+    }
+
     /// The database has all of them as they are.
     pub(crate) fn set_stored(&mut self) {
-        for mail in self.all.values_mut() {
-            mail.is_stored = true;
-        }
+        self.changed.clear();
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        !self.on_way.is_empty() || self.all.values().any(|mail| mail.waiting.is_some())
+        !self.on_way.is_empty() || !self.line.is_empty()
     }
 
     pub(crate) fn is_any_on_way(&self) -> bool {
@@ -106,14 +130,50 @@ impl<P: Post> Mails<P> {
     }
 
     pub(crate) fn add(&mut self, transition: &Transition) {
-        let mail = self.all.entry(transition.message.alert).or_default();
+        let alert = transition.message.alert;
+        let sent = self.on_way.get(&alert).map(|(_, id, _)| *id);
+        let mail = self.all.entry(alert).or_default();
+        match &mail.waiting {
+            // It keeps its place, also when it changes all the time.
+            Some(old) if Some(old.id) != sent => {
+                self.line
+                    .remove(&(Reverse(old.message.to), mail.place, alert));
+            }
+            _ => mail.place = self.left.remove(&alert).unwrap_or(transition.id),
+        }
         mail.waiting = Some(transition.clone());
-        mail.is_stored = false;
+        self.changed.insert(alert);
+        self.settle(alert);
+    }
+
+    /// Puts an alert that has no script into the line, or drops what is no news.
+    fn settle(&mut self, alert: u32) {
+        if self.on_way.contains_key(&alert) {
+            return;
+        }
+        let Some(mail) = self.all.get_mut(&alert) else {
+            return;
+        };
+        if let Some(transition) = &mail.waiting {
+            let message = &transition.message;
+            if message.to != mail.told.level && message.is_sent {
+                self.line.insert((Reverse(message.to), mail.place, alert));
+                return;
+            }
+            mail.told.level = message.to;
+            mail.waiting = None;
+            self.left.insert(alert, mail.place);
+            self.changed.insert(alert);
+        }
+        if mail.told.level == Level::Clear {
+            self.all.remove(&alert);
+            self.changed.insert(alert);
+        }
     }
 
     /// Takes note of the messages that arrived. One that failed is not sent again: some of the recipients may have it.
     pub(crate) fn collect(&mut self) -> Vec<Sent> {
-        let (mut sent, mut ended) = (Vec::new(), Vec::new());
+        let (mut sent, mut ended, mut alerts) = (Vec::new(), Vec::new(), Vec::new());
         for (alert, (told, transition, mut letter)) in std::mem::take(&mut self.on_way) {
             let Some(code) = P::result(&mut letter) else {
                 self.on_way.insert(alert, (told, transition, letter));
@@ -123,48 +183,42 @@ impl<P: Post> Mails<P> {
             let mail = self.all.entry(alert).or_default();
             mail.told = told;
             mail.waiting = mail.waiting.take().filter(|new| new.id != transition);
-            mail.is_stored = false;
+            self.changed.insert(alert);
+            alerts.push(alert);
             sent.push(Sent { transition, code });
         }
         P::end(ended);
-        self.forget_ended();
+        for alert in alerts {
+            self.settle(alert);
+        }
         sent
     }
 
-    /// Sends what can go now, the oldest first. The state is stored before, unless the disk does not work.
+    /// Sends what can go now. The state is stored before, unless the disk does not work.
     pub(crate) fn send<Q: Post<Letter = P::Letter>>(&mut self, time_ms: i64, post: &Q) {
-        let mut waiting = Vec::new();
-        for (&alert, mail) in &mut self.all {
-            let Some(transition) = &mail.waiting else {
-                continue;
-            };
-            if self.on_way.contains_key(&alert) {
-                continue;
-            }
-            let message = &transition.message;
-            if message.to == mail.told.level || !message.is_sent {
-                mail.told.level = message.to;
-                mail.waiting = None;
-                mail.is_stored = false;
-            } else {
-                waiting.push((transition.id, alert));
-            }
-        }
-        self.forget_ended();
         // The clock can go back.
         if (0..=LONGEST_PAUSE_MS).contains(&(self.paused_until_ms - time_ms - 1)) {
             return;
         }
-        waiting.sort_unstable();
-        for (id, alert) in waiting {
-            if self.on_way.len() >= MOST_AT_ONCE {
+        let at_once = if self.line.len() > MANY {
+            MOST_WHILE_MANY
+        } else {
+            MOST_AT_ONCE
+        };
+        let mut kept = Vec::new();
+        while self.on_way.len() < at_once {
+            let Some(place) = self.line.pop_first() else {
                 break;
-            }
-            let mail = &self.all[&alert];
+            };
+            let alert = place.2;
+            let Some(mail) = self.all.get(&alert) else {
+                continue;
+            };
             let Some(transition) = &mail.waiting else {
                 continue;
             };
             let message = &transition.message;
+            let id = transition.id;
             // An end is for all who know of the alert, also when somebody else was told last.
             let before = match mail.told.level {
                 Level::Clear => &[][..],
@@ -192,7 +246,10 @@ impl<P: Post> Mails<P> {
             }));
             let letter = match posted {
                 Ok(Some(letter)) => letter,
-                Ok(None) => continue,
+                Ok(None) => {
+                    kept.push(place);
+                    continue;
+                }
                 Err(_) => {
                     let alert_number = message.alert;
                     tracing::error!(
@@ -201,8 +258,9 @@ impl<P: Post> Mails<P> {
                     );
                     if let Some(mail) = self.all.get_mut(&alert) {
                         mail.waiting = None;
-                        mail.is_stored = false;
+                        self.changed.insert(alert);
                     }
+                    self.settle(alert);
                     continue;
                 }
             };
@@ -210,10 +268,15 @@ impl<P: Post> Mails<P> {
             let Some(letter) = letter else {
                 self.pause_ms = (self.pause_ms * 2).clamp(PAUSE_MS, LONGEST_PAUSE_MS);
                 self.paused_until_ms = time_ms + self.pause_ms;
-                return;
+                kept.push(place);
+                break;
             };
             self.pause_ms = 0;
             self.on_way.insert(alert, (told, id, letter));
+        }
+        self.line.extend(kept);
+        if !self.is_busy() {
+            self.left.clear();
         }
     }
 
@@ -221,13 +284,6 @@ impl<P: Post> Mails<P> {
     pub(crate) fn stop(&mut self) {
         let on_way = std::mem::take(&mut self.on_way);
         P::end(on_way.into_values().map(|(_, _, letter)| letter).collect());
-    }
-
-    fn forget_ended(&mut self) {
-        let on_way = &self.on_way;
-        self.all.retain(|alert, mail| {
-            mail.told.level > Level::Clear || mail.waiting.is_some() || on_way.contains_key(alert)
-        });
     }
 }
 
@@ -440,5 +496,64 @@ mod tests {
             settle(&mut mails, &post),
             [(7, Clear, Warning), (7, Clear, Warning)]
         );
+    }
+
+    fn alerts_sent(post: &Notes) -> Vec<u32> {
+        post.sent.take().into_iter().map(|note| note.0).collect()
+    }
+
+    #[test]
+    fn an_alert_that_changes_keeps_its_place() {
+        let post = Notes::default();
+        let mut mails: Mails<Notes> = Mails::new(BTreeMap::new());
+        for number in 0..11 {
+            mails.add(&change(1 + i64::from(number), number, Warning));
+        }
+        mails.send(0, &post);
+        assert_eq!(alerts_sent(&post), (0..8).collect::<Vec<_>>());
+        // Both change while they wait, the second one also to where there is nothing to say.
+        mails.add(&change(100, 8, Clear));
+        mails.add(&change(101, 9, Critical));
+        mails.add(&change(102, 9, Warning));
+        mails.add(&change(103, 11, Warning));
+        mails.add(&change(104, 8, Warning));
+        for _ in 0..3 {
+            mails.send(0, &post);
+            mails.collect();
+        }
+        assert_eq!(alerts_sent(&post), [8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn the_urgent_ones_go_first() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        for number in 0..8 {
+            mails.add(&change(1 + i64::from(number), number, Warning));
+        }
+        settle(&mut mails, &post);
+        // An end, then warnings, then a critical one, in the order of their coming.
+        mails.add(&change(20, 0, Clear));
+        for number in 10..18 {
+            mails.add(&change(20 + i64::from(number), number, Warning));
+        }
+        mails.add(&change(50, 20, Critical));
+        mails.send(0, &post);
+        assert_eq!(alerts_sent(&post), [20, 10, 11, 12, 13, 14, 15, 16]);
+        // a letter arrives when it is asked for the second time
+        mails.collect();
+        mails.collect();
+        mails.send(0, &post);
+        assert_eq!(alerts_sent(&post), [17, 0]);
+    }
+
+    #[test]
+    fn more_at_once_while_many_wait() {
+        let (post, mut mails) = (Notes::default(), Mails::new(BTreeMap::new()));
+        for number in 0..100 {
+            mails.add(&change(1 + i64::from(number), number, Warning));
+        }
+        mails.send(0, &post);
+        assert_eq!(alerts_sent(&post).len(), 32);
+        assert_eq!(settle(&mut mails, &post).len(), 68);
     }
 }

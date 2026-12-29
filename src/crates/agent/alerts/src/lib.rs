@@ -15,6 +15,9 @@
 //! [`Alerts::run`] can be started at any time. When `alerts.db` can neither be written nor read, the rules wait for it
 //! for up to a minute. At the end, [`Alerts::stopper`] stops a long run without a wait, and [`OtherAlerts::stop`] stores.
 //!
+//! After that minute the rules run without the database, and what it has is kept apart. Alerts that were told as raised
+//! and ended meanwhile are never cleared at the receiver.
+//!
 //! # What the daemon connects
 //!
 //! - [`Daemon::page`]: the dynamic configuration; what users do there goes to [`Alerts::configure`].

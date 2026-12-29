@@ -275,3 +275,140 @@ fn a_stopped_series_is_answered_for_a_while() {
     // 30 s and two intervals after the last sample, at BEGIN + 60
     assert!((91..=94).contains(&end.at), "{} {BEGIN}", end.at);
 }
+
+const FULL: &str = r#"{"name": "full", "expr": "max by (netdata_host_id) (context_disk)", "warning": {"is": "above", "limit": 80}, "every": "10s", "for": "FOR"}"#;
+
+/// A daemon without rules in files, and one rule of the dashboard that has to be so for `hold`.
+fn with_a_rule_of_the_dashboard(hold: &str) -> (Sim, String) {
+    let mut sim = Sim::new("groups: []");
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    let rule = FULL.replace("FOR", hold);
+    let answer = sim.ask(page::Command::Add, page::ROOT, "full", &rule);
+    assert!(answer.status < 300, "{answer:?}");
+    (sim, rule)
+}
+
+fn replayed(rule: &str) -> [(page::Command, &str, &str, &str); 1] {
+    [(page::Command::Add, page::ROOT, "full", rule)]
+}
+
+#[test]
+fn a_rule_of_the_dashboard_keeps_its_state_over_a_restart() {
+    let (mut sim, rule) = with_a_rule_of_the_dashboard("15m");
+    let full = [(LOCAL, "disk.root", 95.0)];
+    sim.run(800, &full);
+    assert_eq!(statuses(&sim), [""; 0]);
+    // a daemon that ends before the rules are back has nothing to store
+    sim.start_again(false);
+    sim.start_again(false);
+    sim.give_back(&replayed(&rule));
+    sim.alerts.replay_ended();
+    sim.run(400, &full);
+    assert_eq!(statuses(&sim), ["WARNING"]);
+
+    let log = sim.log();
+    sim.restart_with(false, &replayed(&rule));
+    sim.run(60, &full);
+    assert_eq!(sim.log().len(), log.len(), "{:?}", sim.changes());
+    assert_eq!(statuses(&sim), ["WARNING"]);
+}
+
+#[test]
+fn a_rule_of_the_dashboard_is_told_of_the_time_off() {
+    let (mut sim, rule) = with_a_rule_of_the_dashboard("10m");
+    let full = [(LOCAL, "disk.root", 95.0)];
+    sim.run(300, &full);
+    sim.alerts.stop();
+    {
+        let mut state = sim.state.borrow_mut();
+        state.now += 2 * 3600;
+        state.uptime += 2 * 3600;
+    }
+    sim.pause = 60;
+    sim.restart_with(true, &replayed(&rule));
+    // without the note of the time off it would have been so for hours, and be raised now
+    sim.run(120, &full);
+    assert_eq!(statuses(&sim), [""; 0]);
+    sim.run(600, &full);
+    assert_eq!(statuses(&sim), ["WARNING"]);
+}
+
+/// Two alerts of which one panics when the series of `/data` is asked for.
+fn a_broken_rule() -> (Sim, impl Fn(&Sim) -> bool) {
+    let text = format!(
+        r#"
+groups:
+  - name: g
+    interval: 1s
+    rules:
+      - alert: broken
+        expr: max by ({BY_NODE}, mount_point) (context_disk{{mount_point="/data"}})
+        warning: {{above: 80}}
+      - alert: working
+        expr: max by ({BY_NODE}, mount_point) (context_disk{{mount_point="/"}})
+        warning: {{above: 80}}
+"#
+    );
+    let mut sim = Sim::new(&text);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.chart(LOCAL, "disk.data", "/data");
+    sim.load();
+    sim.run(5, &[(LOCAL, "disk.root", 10.0), (LOCAL, "disk.data", 85.0)]);
+    sim.state.borrow_mut().panic_at_chart = Some("disk.data".into());
+    let is_stopped = |sim: &Sim| {
+        let (_, rules) = sim.alerts.respond(Endpoint::Rules, None, "");
+        rules.contains("a defect stopped this rule")
+    };
+    (sim, is_stopped)
+}
+
+#[test]
+fn a_rule_that_panicked_is_tried_again() {
+    let (mut sim, is_stopped) = a_broken_rule();
+    let root = [(LOCAL, "disk.root", 85.0)];
+    // the first panic, then one more at the first try, a minute later
+    let first = (1..200).find(|_| {
+        sim.run(1, &root);
+        is_stopped(&sim)
+    });
+    assert!(first.is_some());
+    sim.run(65, &root);
+    assert!(is_stopped(&sim));
+    sim.state.borrow_mut().panic_at_chart = None;
+    // the next try is five minutes after the second panic
+    sim.run(200, &root);
+    assert!(is_stopped(&sim));
+    sim.run(200, &root);
+    assert!(!is_stopped(&sim));
+}
+
+#[test]
+fn a_rule_that_panics_each_time_stays_stopped() {
+    let (mut sim, is_stopped) = a_broken_rule();
+    let root = [(LOCAL, "disk.root", 85.0)];
+    // after 1, 5 and 25 minutes
+    sim.run(40 * 60, &root);
+    sim.state.borrow_mut().panic_at_chart = None;
+    sim.run(3 * 3600, &root);
+    assert!(is_stopped(&sim));
+    sim.load();
+    sim.run(5, &root);
+    assert!(!is_stopped(&sim));
+}
+
+#[test]
+fn what_arrived_is_not_sent_again_after_a_crash() {
+    let mut sim = Sim::new(&usage());
+    sim.many_charts(200, 95.0);
+    sim.load();
+    // more at once while many wait
+    assert_eq!(sim.messages().len(), 32);
+    for _ in 0..50 {
+        sim.alerts.send_more();
+    }
+    assert_eq!(sim.messages().len(), 200);
+    sim.restart(true);
+    sim.run(30, &[]);
+    assert_eq!(sim.messages().len(), 200);
+}

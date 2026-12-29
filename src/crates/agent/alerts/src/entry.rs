@@ -41,7 +41,7 @@ use netdata_promql_engine::{
 use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
     rc::Rc,
@@ -66,6 +66,9 @@ const SAVE_AGAIN_MS: i64 = 10_000;
 const DATABASE_WAIT_US: u64 = 60_000_000;
 /// How often the thread looks for a script that ended, while some are on their way.
 const SENDING: Duration = Duration::from_millis(10);
+/// A rule that panicked is tried again after a pause, five times longer at each panic, so often.
+const RETRIES: u32 = 3;
+const FIRST_RETRY_US: u64 = 60_000_000;
 /// After so long the log says that nobody called [`Alerts::replay_ended`].
 const REPLAY_PATIENCE_US: u64 = 60_000_000;
 /// How long the thread waits while the daemon is not ready.
@@ -118,13 +121,20 @@ struct State {
     published: Arc<Published>,
     cloud: Cloud,
     /// The raised alerts after the last run, which each message lists.
-    raised: Vec<Raised>,
+    raised: Raised,
     /// Since when, by the uptime, the database cannot be read. Nothing runs and nothing is stored meanwhile.
     unread_since: Option<u64>,
     /// The end of the daemon stopped a run halfway: the engine is not to be stored.
     is_interrupted: bool,
-    /// Rules that panicked, by name and query. They do not run until the files are loaded again.
+    /// Rules that panicked, by name and query, and do not run now.
     defective: BTreeSet<(String, String)>,
+    /// How often each panicked since the files were loaded, and from which uptime it is tried again.
+    panics: BTreeMap<(String, String), (u32, u64)>,
+    /// What the database had, while the dynamic configuration still gives back its rules: the first run starts from it,
+    /// and nothing is stored before.
+    loaded: Option<Saved>,
+    /// The time off is still to be noted, when the database can be read.
+    was_away: bool,
 }
 
 /// Stops the queries of a run from any thread, without a wait for it. [`OtherAlerts::stop`] still stores.
@@ -267,8 +277,10 @@ impl<D: Daemon> Alerts<D> {
         let is_done = self.contain(|current| {
             let (mut state, saved) = match current.take() {
                 Some(mut state) => {
-                    let saved = state.engine.save();
+                    let loaded = state.loaded.take();
+                    let saved = loaded.unwrap_or_else(|| state.engine.save());
                     state.defective.clear();
+                    state.panics.clear();
                     (state, saved)
                 }
                 None => {
@@ -308,9 +320,12 @@ impl<D: Daemon> Alerts<D> {
             tell(&problem);
         }
         self.list_all(&state.files, options);
+        // Before the changes are taken: they have all rules of the dashboard only after this.
+        let is_replayed = self.is_replayed.load(Ordering::Acquire);
         self.take_changes(state);
         let taken = self.taken(state);
         state.refused.clear();
+        state.loaded = (!is_replayed).then(|| saved.clone());
         state.start(taken, saved, &tell);
         for problem in state.engine.override_problems() {
             tell(&problem);
@@ -337,10 +352,13 @@ impl<D: Daemon> Alerts<D> {
             changes: Changes::default(),
             published: Arc::default(),
             cloud: Cloud::default(),
-            raised: Vec::new(),
+            raised: Raised::default(),
             unread_since: None,
             is_interrupted: false,
             defective: BTreeSet::new(),
+            panics: BTreeMap::new(),
+            loaded: None,
+            was_away: false,
         };
         // any of the first half of its numbers
         let (random, _) = Uuid::new_v4().as_u64_pair();
@@ -358,6 +376,9 @@ impl<D: Daemon> Alerts<D> {
                 let store = std::mem::replace(&mut state.store, Store::new(self.database.clone()));
                 let (mut read, saved) = self.restore(store, past);
                 self.read_files(&mut read, saved, tell_problem);
+                if state.was_away {
+                    read.engine.after_outage(self.now_ms());
+                }
                 *state = read;
                 false
             }
@@ -577,8 +598,11 @@ impl<D: Daemon> Alerts<D> {
             return false;
         }
         self.counters.sent(&sent);
-        let mails = state.mails.all();
-        if state.store.save_sent(time_ms, mails, sent, tell_problem) {
+        let (mails, changed) = (state.mails.all(), state.mails.changed());
+        if state
+            .store
+            .save_sent(time_ms, mails, changed, sent, tell_problem)
+        {
             state.mails.set_stored();
         }
         true
@@ -613,10 +637,15 @@ impl<D: Daemon> Alerts<D> {
     }
 
     fn after_outage(&self, time_ms: i64) {
-        self.contain(|state| {
-            if let Some(state) = state {
-                state.engine.after_outage(time_ms);
+        self.contain(|current| {
+            let Some(state) = current else { return };
+            if state.unread_since.is_some() {
+                state.was_away = true;
+                return;
             }
+            // Also the rules of the dashboard are to be told.
+            self.take_in(state);
+            state.engine.after_outage(time_ms);
         });
     }
 
@@ -634,7 +663,7 @@ impl<D: Daemon> Alerts<D> {
                 return;
             };
             // nothing was done, and nothing that was not read may be written over
-            if state.unread_since.is_some() {
+            if state.unread_since.is_some() || state.loaded.is_some() {
                 return;
             }
             let start = Instant::now();
@@ -705,16 +734,7 @@ impl<D: Daemon> Alerts<D> {
 
     fn run_state(&self, state: &mut State, time_ms: i64, nodes: &Nodes) -> Option<i64> {
         let is_listed = self.list_again();
-        let is_changed = lock(&self.config).version() != state.changes.version;
-        if is_changed {
-            self.take_changes(state);
-        }
-        let taken = self.taken(state);
-        if is_changed || taken != state.refused {
-            let saved = state.engine.save();
-            state.start(taken, saved, tell_problem);
-            self.publish(state);
-        }
+        self.take_in(state);
         let mut news = News {
             sent: state.mails.collect(),
             ..News::default()
@@ -790,11 +810,32 @@ impl<D: Daemon> Alerts<D> {
         );
     }
 
+    /// Takes into use what changed since the last run, and at the first one what the dashboard gave back.
+    fn take_in(&self, state: &mut State) {
+        let is_changed = lock(&self.config).version() != state.changes.version;
+        if is_changed {
+            self.take_changes(state);
+        }
+        let taken = self.taken(state);
+        if is_changed || state.loaded.is_some() || taken != state.refused {
+            let loaded = state.loaded.take();
+            let saved = loaded.unwrap_or_else(|| state.engine.save());
+            state.start(taken, saved, tell_problem);
+            self.publish(state);
+        }
+    }
+
     /// Runs the rules that are due. None when the daemon stops.
     fn evaluate(&self, state: &mut State, time_ms: i64, nodes: &Nodes) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
         // for a rule that panics halfway
         let before = state.engine.save();
+        let uptime = self.uptime();
+        for (rule, &(times, again)) in &state.panics {
+            if times <= RETRIES && uptime >= again {
+                state.defective.remove(rule);
+            }
+        }
         let (world, mut messages) = loop {
             let world = World::new(self, &reads, nodes).guard(&state.engine, &state.defective);
             let run = catch_unwind(AssertUnwindSafe(|| state.engine.run(time_ms, &world)));
@@ -807,8 +848,17 @@ impl<D: Daemon> Alerts<D> {
             let Some(rule) = rule.filter(|rule| !state.defective.contains(rule)) else {
                 resume_unwind(panic);
             };
+            let (times, again) = state.panics.entry(rule.clone()).or_default();
+            *times += 1;
+            let pause = FIRST_RETRY_US * 5u64.pow((*times - 1).min(RETRIES));
+            *again = uptime.saturating_add(pause);
+            let next = if *times <= RETRIES {
+                format!("is tried again in {} minutes", pause / FIRST_RETRY_US)
+            } else {
+                "does not run until the files are loaded again".into()
+            };
             tell_problem(&format!(
-                "the alert {}: a defect stopped it, until the files are loaded again",
+                "the alert {}: a defect stopped it, and it {next}",
                 rule.0
             ));
             state.defective.insert(rule);
@@ -980,6 +1030,7 @@ impl State {
             engine: &self.engine,
             shown: &self.shown,
             mails: self.mails.all(),
+            changed: self.mails.changed(),
             files: &self.files,
         };
         if self
@@ -1059,19 +1110,18 @@ impl State {
     }
 
     /// The raised alerts, the newest first.
-    fn raised(&self) -> Vec<Raised> {
+    fn raised(&self) -> Raised {
         let raised = alerts(&self.engine).filter_map(|(rule, alert)| {
             let shown = self.shown.get(&alert.id)?;
-            (alert.told > Level::Clear).then(|| Raised {
-                alert: alert.id,
-                name: rule.name.clone(),
-                node: shown.place.node.clone(),
-                level: alert.told,
-                since_ms: shown.changed_ms.unwrap_or_default(),
-            })
+            let since_ms = shown.changed_ms.unwrap_or_default();
+            (alert.told > Level::Clear).then_some((Reverse(since_ms), alert.id, rule, alert, shown))
         });
-        let mut raised: Vec<_> = raised.collect();
-        raised.sort_by_key(|one| (Reverse(one.since_ms), one.alert));
+        let mut newest: Vec<_> = raised.collect();
+        newest.sort_unstable_by_key(|one| (one.0, one.1));
+        let mut raised = Raised::default();
+        for (Reverse(since_ms), id, rule, alert, shown) in newest {
+            raised.add(&shown.place.node, alert.told, id, &rule.name, since_ms);
+        }
         raised
     }
 
@@ -1312,7 +1362,7 @@ impl<D: Daemon> Data for World<'_, D> {
             self.last.set(address);
             // an error leaves the alerts of the rule as they are
             if self.blocked.contains(&address) {
-                return Err("a defect stopped this rule, until the files are loaded again".into());
+                return Err("a defect stopped this rule, see the log".into());
             }
         }
         let end = Instant::now() + QUERY_TIME;

@@ -11,16 +11,58 @@ use crate::{
     transition::Transition,
 };
 use netdata_alert_rules::{engine::Reason, settings::Level};
-use netdata_health_engine::message::{Command, edit_line, fitted};
-use std::time::{Duration, Instant};
+use netdata_health_engine::message::{ARGUMENT_SIZE, Command, edit_line, fitted};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
-pub(crate) struct Raised {
-    pub(crate) alert: u32,
-    pub(crate) name: String,
-    pub(crate) node: String,
-    pub(crate) level: Level,
-    pub(crate) since_ms: i64,
+/// The raised alerts of one level on one node, as a message lists them.
+#[derive(Default)]
+struct Group {
+    all: HashSet<u32>,
+    /// The first of them, so many that the text is full without any one of them.
+    first: Vec<(u32, String)>,
+    length: usize,
+    longest: usize,
+}
+
+/// The raised alerts by node, warnings and critical ones.
+#[derive(Default)]
+pub(crate) struct Raised(HashMap<String, [Group; 2]>);
+
+impl Raised {
+    /// The newest first.
+    pub(crate) fn add(&mut self, node: &str, level: Level, alert: u32, name: &str, since_ms: i64) {
+        let [warnings, criticals] = self.0.entry(node.to_owned()).or_default();
+        let group = match level {
+            Level::Critical => criticals,
+            _ => warnings,
+        };
+        group.all.insert(alert);
+        if group.length.saturating_sub(group.longest) <= ARGUMENT_SIZE {
+            let text = format!("{name}={}", since_ms / 1000);
+            group.length += text.len() + 1;
+            group.longest = group.longest.max(text.len() + 1);
+            group.first.push((alert, text));
+        }
+    }
+
+    /// How many others of this level the node has, and the text that lists the first of them.
+    fn others(&self, node: &str, level: Level, own: u32) -> (u32, String) {
+        let Some([warnings, criticals]) = self.0.get(node) else {
+            return (0, String::new());
+        };
+        let group = match level {
+            Level::Critical => criticals,
+            _ => warnings,
+        };
+        let count = group.all.len() - usize::from(group.all.contains(&own));
+        let texts = group.first.iter().filter(|one| one.0 != own);
+        let texts: Vec<_> = texts.map(|one| one.1.as_str()).collect();
+        (count as u32, texts.join(","))
+    }
 }
 
 /// Who the messages need of the daemon.
@@ -34,7 +76,7 @@ pub(crate) trait Daemon {
 pub(crate) struct Script<'a> {
     pub(crate) daemon: &'a dyn Daemon,
     /// All raised alerts, which each message lists.
-    pub(crate) raised: &'a [Raised],
+    pub(crate) raised: &'a Raised,
     pub(crate) default_recipient: &'a str,
     pub(crate) is_summary_used: bool,
     pub(crate) time_limit: Option<Duration>,
@@ -118,14 +160,9 @@ impl Post for Script<'_> {
         let sender = self.daemon.sender(&place.node);
         let fit = |text: &str| fitted(text.as_bytes());
 
-        let others = |level: Level| {
-            let others = self.raised.iter().filter(move |one| {
-                one.level == level && one.node == place.node && one.alert != message.alert
-            });
-            let texts = others.map(|one| format!("{}={}", one.name, one.since_ms / 1000));
-            texts.collect::<Vec<_>>()
-        };
-        let (warnings, criticals) = (others(Level::Warning), others(Level::Critical));
+        let others = |level| self.raised.others(&place.node, level, message.alert);
+        let (warning_count, warnings) = others(Level::Warning);
+        let (critical_count, criticals) = others(Level::Critical);
 
         let labels = message.labels.iter().filter(|label| label.0 != "alertname");
         let labels: Vec<_> = labels
@@ -200,10 +237,10 @@ impl Post for Script<'_> {
             old_value_text: &words(old_value, &unit),
             expression: &fit(&origin.expr),
             details: &fit(&labels.join(", ")),
-            warning_count: warnings.len() as u32,
-            critical_count: criticals.len() as u32,
-            warnings: &fit(&warnings.join(",")),
-            criticals: &fit(&criticals.join(",")),
+            warning_count,
+            critical_count,
+            warnings: &fit(&warnings),
+            criticals: &fit(&criticals),
             class: &fit(class),
             edit: &edit,
             machine_guid: sender.machine_guid.as_bytes(),
@@ -255,5 +292,46 @@ impl Post for Script<'_> {
     /// Dropping a script stops it, and does not wait.
     fn end(letters: Vec<Letter>) {
         drop(letters);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_of_the_others_is_as_if_all_were_written() {
+        let mut raised = Raised::default();
+        let mut all = Vec::new();
+        for number in 0..2000u32 {
+            let name = format!(
+                "a_rule_with_a_long_name_{}",
+                "x".repeat(number as usize % 7)
+            );
+            raised.add("node", Level::Warning, number, &name, 5000);
+            all.push((number, format!("{name}=5")));
+        }
+        raised.add("node", Level::Critical, 5000, "full", 9000);
+        for own in [0, 7, 1999, 5000] {
+            let (count, text) = raised.others("node", Level::Warning, own);
+            let others = all.iter().filter(|one| one.0 != own);
+            let others: Vec<_> = others.map(|one| one.1.as_str()).collect();
+            assert_eq!(count as usize, others.len());
+            let whole = others.join(",");
+            assert!(text.len() < ARGUMENT_SIZE + 100);
+            assert_eq!(fitted(text.as_bytes()), fitted(whole.as_bytes()));
+        }
+        assert_eq!(
+            raised.others("node", Level::Critical, 5000),
+            (0, String::new())
+        );
+        assert_eq!(
+            raised.others("node", Level::Critical, 1),
+            (1, "full=9".into())
+        );
+        assert_eq!(
+            raised.others("elsewhere", Level::Critical, 1),
+            (0, String::new())
+        );
     }
 }

@@ -19,7 +19,7 @@ use netdata_alert_rules::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 use uuid::Uuid;
@@ -52,6 +52,8 @@ pub(crate) struct State<'a> {
     pub(crate) engine: &'a Engine,
     pub(crate) shown: &'a HashMap<u32, Shown>,
     pub(crate) mails: &'a BTreeMap<u32, Mail>,
+    /// The alerts whose mail changed since it was stored.
+    pub(crate) changed: &'a BTreeSet<u32>,
     pub(crate) files: &'a Files,
 }
 
@@ -217,6 +219,7 @@ impl Store {
         &mut self,
         time_ms: i64,
         mails: &BTreeMap<u32, Mail>,
+        changed: &BTreeSet<u32>,
         sent: Vec<Sent>,
         tell_problem: impl Fn(&str),
     ) -> bool {
@@ -228,21 +231,22 @@ impl Store {
         let Some(mut db) = self.db.take() else {
             return false;
         };
-        let new_mails: Vec<_> = mails
+        // Only those that changed: this is called whenever a script ends.
+        let new_mails: Vec<_> = changed
             .iter()
-            .filter(|(alert, mail)| !mail.is_stored || !self.mails.contains(*alert))
+            .filter_map(|alert| mails.get_key_value(alert))
             .collect();
-        let ended = self.mails.iter();
-        let ended: Vec<u32> = ended
-            .filter(|alert| !mails.contains_key(alert))
+        let ended: Vec<u32> = changed
+            .iter()
+            .filter(|alert| self.mails.contains(*alert) && !mails.contains_key(alert))
             .copied()
             .collect();
         let result = db.write(|new| {
             for (time_ms, sent) in &self.sent {
                 new.note_sent(sent.transition, *time_ms, sent.code)?;
             }
-            for (alert, mail) in new_mails {
-                new.put_mail(*alert, &json(mail))?;
+            for (alert, mail) in &new_mails {
+                new.put_mail(**alert, &json(mail))?;
             }
             ended.iter().try_for_each(|alert| new.delete_mail(*alert))
         });
@@ -250,7 +254,11 @@ impl Store {
             Ok(()) => {
                 self.db = Some(db);
                 self.sent.clear();
-                self.mails = mails.keys().copied().collect();
+                self.mails
+                    .extend(new_mails.iter().map(|(alert, _)| **alert));
+                for alert in &ended {
+                    self.mails.remove(alert);
+                }
                 true
             }
             Err(failure) => {
@@ -341,7 +349,7 @@ impl Store {
         let gone: Vec<u32> = gone.copied().collect();
         let mails = state.mails.iter();
         let mails: Vec<_> = mails
-            .filter(|(alert, mail)| !mail.is_stored || !self.mails.contains(*alert))
+            .filter(|(alert, _)| state.changed.contains(*alert) || !self.mails.contains(*alert))
             .collect();
         let ended = self.mails.iter();
         let ended = ended.filter(|alert| !state.mails.contains_key(alert));
