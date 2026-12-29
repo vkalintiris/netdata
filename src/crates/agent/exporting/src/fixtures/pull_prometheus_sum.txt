@@ -1,0 +1,15 @@
+netdata_info{instance="test box",application="netdata",version="v2.13.0-2773-g5e09cda807",_is_ephemeral="false",uni="café:x",place="lab 1: a_b"} 1
+# HELP netdata_test_gauges_sum A 'gauge' / title
+# TYPE netdata_test_gauges_sum gauge
+netdata_test_gauges_sum{chart="test.gauge",dimension="d1",family="fam one",room_no="a b:c:d",unicode="café 1"} 10.0000000
+netdata_test_gauges_sum{chart="test.gauge",dimension="d-2",family="fam one",room_no="a b:c:d",unicode="café 1"} -7.0000000
+# HELP netdata_test_rates_sum A rate
+# TYPE netdata_test_rates_sum gauge
+netdata_test_rates_sum{chart="test.rate",dimension="r1",family="rates"} 99.6290100
+netdata_test_rates_sum{chart="test.rate",dimension="r2",family="rates"} 7.9703210
+# HELP netdata_test_hetero_context_sum Mixed
+# TYPE netdata_test_hetero_context_sum gauge
+netdata_test_hetero_context_sum{chart="test.hetero",dimension="abs",family="mix"} 5.0000000
+netdata_test_hetero_context_sum{chart="test.hetero",dimension="inc",family="mix"} 3.9853205
+netdata_test_hetero_context_sum{chart="test.hetero",dimension="scaled",family="mix"} 13.5000000
+netdata_test_hetero_context_sum{chart="test.hetero",dimension="flt",family="mix"} 0.2500000

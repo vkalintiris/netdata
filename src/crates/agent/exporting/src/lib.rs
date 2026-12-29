@@ -1,2 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exporting: metrics to other databases, pushed or scraped.
+//!
+//! - [`Config`] is built from the sections of `exporting.conf`.
+//! - The data model is read through [`Source`], [`Host`], [`Chart`] and [`Dimension`].
+//! - [`run`] pushes to every configured instance until its future is dropped.
+//! - [`AllMetrics`] answers `/api/v1/allmetrics`.
+//! - [`Report`] carries the statistics of the self-monitoring charts described by [`CHARTS`].
+
+mod config;
+mod encode;
+mod engine;
+#[cfg(feature = "mongodb")]
+mod mongo;
+mod pull;
+mod remote_write;
+mod sanitize;
+mod send;
+mod source;
+mod stats;
+mod value;
+
+pub use config::{
+    Config, Connector, DataSource, Instance, LabelOptions, PullConfig, Section, Transport,
+};
+pub use encode::{Batch, format_batch};
+pub use engine::{Environment, run};
+pub use pull::{AllMetrics, ContentType, PullRequest, Response};
+pub use send::tls_without_verification;
+pub use source::{
+    Alert, Chart, ChartInfo, Collected, Dimension, DimensionInfo, Host, HostInfo, Label, Latest,
+    Source,
+};
+pub use stats::{CHARTS, ChartSpec, Report, Stats};
+pub use value::Window;
+
+#[cfg(test)]
+mod tests;

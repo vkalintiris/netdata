@@ -1,0 +1,8 @@
+put netdata.test.my_gauge.dim_one 1798570782 10.0000000 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.my_gauge.d.two 1798570782 -7.0000000 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.rate.r1 1798570782 99.7300000 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.rate.r2 1798570782 7.9784005 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.hetero.abs 1798570782 5.0000000 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.hetero.in_c 1798570782 3.9893635 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.hetero.scaled 1798570782 13.5000000 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b
+put netdata.test.hetero.flt 1798570782 0.2500000 host=test_box _is_ephemeral=false uni=café_x place=lab_1__a_b

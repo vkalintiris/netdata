@@ -1,0 +1,10 @@
+[
+{"metric":"netdata.test.my_gauge.dim_one","timestamp":1798570780,"value":20.0000000,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.my_gauge.d.two","timestamp":1798570780,"value":-14.0000000,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.rate.r1","timestamp":1798570780,"value":199.0855500,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.rate.r2","timestamp":1798570780,"value":15.9268440,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.hetero.abs","timestamp":1798570780,"value":10.0000000,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.hetero.in_c","timestamp":1798570780,"value":7.9634460,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.hetero.scaled","timestamp":1798570780,"value":27.0000000,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}},
+{"metric":"netdata.test.hetero.flt","timestamp":1798570780,"value":0.5000000,"tags":{"host":"test box","_is_ephemeral":"false","uni":"café_x","place":"lab_1__a_b"}}
+]

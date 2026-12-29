@@ -1,0 +1,15 @@
+netdata_info{instance="test box",application="netdata",version="v2.13.0-2773-g5e09cda807",_is_ephemeral="false",uni="café:x",place="lab 1: a_b"} 1 1798570784977
+# HELP netdata_test_gauges A 'gauge' / title
+# TYPE netdata_test_gauges gauge
+netdata_test_gauges{chart="test.my_gauge",dimension="dim one",family="fam one",room_no="a b:c:d",unicode="café 1"} 10 1798570784019
+netdata_test_gauges{chart="test.my_gauge",dimension="d.two",family="fam one",room_no="a b:c:d",unicode="café 1"} -7 1798570784019
+# HELP netdata_test_rates_total A rate
+# TYPE netdata_test_rates_total counter
+netdata_test_rates_r1_total{chart="test.rate",family="rates"} 1500 1798570784019
+netdata_test_rates_r2_total{chart="test.rate",family="rates"} 15000 1798570784019
+# HELP netdata_test_hetero_context Mixed
+# TYPE netdata_test_hetero_context gauge
+netdata_test_hetero_context_abs{chart="test.hetero",family="mix"} 5 1798570784019
+netdata_test_hetero_context_in_c_total{chart="test.hetero",family="mix"} 60 1798570784019
+netdata_test_hetero_context_scaled{chart="test.hetero",family="mix"} 9 1798570784019
+netdata_test_hetero_context_flt{chart="test.hetero",family="mix"} 0.25 1798570784019

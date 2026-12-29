@@ -1,0 +1,15 @@
+netdata_info{instance="test box",application="netdata",version="v2.13.0-2773-g5e09cda807",_is_ephemeral="false",uni="café:x",place="lab 1: a_b"} 1 1798570785005
+# HELP pp_test_gauges_percent_average A 'gauge' / title
+# TYPE pp_test_gauges_percent_average gauge
+pp_test_gauges_percent_average{chart="test.my_gauge",dimension="dim one",family="fam one",room_no="a b:c:d",unicode="café 1"} 10.0000000 1798570782000
+pp_test_gauges_percent_average{chart="test.my_gauge",dimension="d.two",family="fam one",room_no="a b:c:d",unicode="café 1"} -7.0000000 1798570782000
+# HELP pp_test_rates_kilobytes_persec_average A rate
+# TYPE pp_test_rates_kilobytes_persec_average gauge
+pp_test_rates_kilobytes_persec_average{chart="test.rate",dimension="r1",family="rates"} 99.7300000 1798570782000
+pp_test_rates_kilobytes_persec_average{chart="test.rate",dimension="r2",family="rates"} 7.9784005 1798570782000
+# HELP pp_test_hetero_context_things_average Mixed
+# TYPE pp_test_hetero_context_things_average gauge
+pp_test_hetero_context_things_average{chart="test.hetero",dimension="abs",family="mix"} 5.0000000 1798570782000
+pp_test_hetero_context_things_average{chart="test.hetero",dimension="in c",family="mix"} 3.9893635 1798570782000
+pp_test_hetero_context_things_average{chart="test.hetero",dimension="scaled",family="mix"} 13.5000000 1798570782000
+pp_test_hetero_context_things_average{chart="test.hetero",dimension="flt",family="mix"} 0.2500000 1798570782000

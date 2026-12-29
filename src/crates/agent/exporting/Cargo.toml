@@ -9,6 +9,24 @@ description = "Exporting: metrics to other databases, pushed or scraped"
 [lints]
 workspace = true
 
+[features]
+mongodb = ["dep:mongodb", "dep:serde_json"]
+
 [dependencies]
+base64 = { workspace = true }
+mongodb = { version = "3", optional = true }
 nd-base = { workspace = true }
+nd-storage = { workspace = true }
 nd-text = { workspace = true }
+prost = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+serde_json = { workspace = true, optional = true }
+snap = "1.1"
+tokio = { workspace = true }
+tokio-rustls = { workspace = true, default-features = false, features = ["ring", "tls12"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

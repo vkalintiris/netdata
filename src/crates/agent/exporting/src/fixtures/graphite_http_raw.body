@@ -1,0 +1,8 @@
+netdata.test_box.test.my_gauge.dim_one;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 10 1798570783
+netdata.test_box.test.my_gauge.d.two;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b -7 1798570783
+netdata.test_box.test.rate.r1;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 1400 1798570783
+netdata.test_box.test.rate.r2;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 14000 1798570783
+netdata.test_box.test.hetero.abs;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 5 1798570783
+netdata.test_box.test.hetero.in_c;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 56 1798570783
+netdata.test_box.test.hetero.scaled;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 9 1798570783
+netdata.test_box.test.hetero.flt;_is_ephemeral=false;uni=café:x;place=lab_1:_a_b 2.5000000 1798570783

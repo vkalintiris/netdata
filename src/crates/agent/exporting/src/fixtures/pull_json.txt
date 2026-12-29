@@ -1,0 +1,61 @@
+{
+	"test.gauge": {
+		"name":"test.my_gauge",
+		"family":"fam one",
+		"context":"test.gauges",
+		"units":"percentage",
+		"last_updated": 1798570785,
+		"dimensions": {
+			"d1": {
+				"name": "dim one",
+				"value": 10.0000000
+			},
+			"d-2": {
+				"name": "d.two",
+				"value": -7.0000000
+			}
+		}
+	},
+	"test.rate": {
+		"name":"test.rate",
+		"family":"rates",
+		"context":"test.rates",
+		"units":"KiB/s",
+		"last_updated": 1798570785,
+		"dimensions": {
+			"r1": {
+				"name": "r1",
+				"value": 99.8047807
+			},
+			"r2": {
+				"name": "r2",
+				"value": 7.9843825
+			}
+		}
+	},
+	"test.hetero": {
+		"name":"test.hetero",
+		"family":"mix",
+		"context":"test.hetero-context",
+		"units":"things",
+		"last_updated": 1798570785,
+		"dimensions": {
+			"abs": {
+				"name": "abs",
+				"value": 5.0000000
+			},
+			"inc": {
+				"name": "in c",
+				"value": 3.9922030
+			},
+			"scaled": {
+				"name": "scaled",
+				"value": 13.5000000
+			},
+			"flt": {
+				"name": "flt",
+				"value": 0.2500000
+			}
+		}
+	}
+}

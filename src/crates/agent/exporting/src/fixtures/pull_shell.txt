@@ -1,0 +1,19 @@
+
+# chart: test.gauge (name: test.my_gauge)
+NETDATA_TEST_MY_GAUGE_DIM_ONE="10"      # percentage
+NETDATA_TEST_MY_GAUGE_D_TWO="-7"      # percentage
+NETDATA_TEST_MY_GAUGE_VISIBLETOTAL="3"      # percentage
+
+# chart: test.rate (name: test.rate)
+NETDATA_TEST_RATE_R1="100"      # KiB/s
+NETDATA_TEST_RATE_R2="8"      # KiB/s
+NETDATA_TEST_RATE_VISIBLETOTAL="108"      # KiB/s
+
+# chart: test.hetero (name: test.hetero)
+NETDATA_TEST_HETERO_ABS="5"      # things
+NETDATA_TEST_HETERO_IN_C="4"      # things
+NETDATA_TEST_HETERO_SCALED="14"      # things
+NETDATA_TEST_HETERO_FLT="0"      # things
+NETDATA_TEST_HETERO_VISIBLETOTAL="23"      # things
+
+# NETDATA ALARMS RUNNING
