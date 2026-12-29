@@ -58,6 +58,7 @@ members = [
     "agent/api",
     "agent/base",
     "agent/cloud",
+    "agent/cloud-nodes",
     "agent/cloud-proto",
     "agent/config",
     "agent/collect",
@@ -157,6 +158,7 @@ nd-alerts = { path = "agent/alerts" }
 nd-api = { path = "agent/api" }
 nd-base = { path = "agent/base" }
 nd-cloud = { path = "agent/cloud" }
+nd-cloud-nodes = { path = "agent/cloud-nodes" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
 nd-config = { path = "agent/config" }
 nd-collect = { path = "agent/collect" }

@@ -2828,6 +2828,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-cloud-nodes"
+version = "0.1.3"
+dependencies = [
+ "nd-base",
+]
+
+[[package]]
 name = "nd-cloud-proto"
 version = "0.1.3"
 dependencies = [
