@@ -255,8 +255,10 @@ impl<O: Outward> Session<O> {
                 .is_ok()
         {
             for dim in &mut state.dims {
-                // after a clock that was ahead, what is stored is of the future and does not count
-                let is_new = window.end_time > dim.stored_until || dim.stored_until > today;
+                // After a clock that was ahead and is right now, what is stored is of the future and does not count. The
+                // clock of the child decides: one that is still ahead sends again what we have.
+                let is_new = window.end_time > dim.stored_until
+                    || dim.stored_until > child_now.unwrap_or(today);
                 if let Some(p) = dim.point.take()
                     && is_new
                 {

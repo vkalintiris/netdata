@@ -256,3 +256,40 @@ fn a_dimension_of_a_new_chart_may_have_lost_everything() {
     );
     session.close();
 }
+
+/// The clock of the child is a minute ahead, so what it asks for includes what the parent takes for the future.
+#[test]
+fn a_child_that_is_ahead_gets_nothing_stored_twice() {
+    const CHILD: i64 = NOW + 60;
+    for (stored_until, clock, last) in [
+        // still ahead
+        (CHILD - 10, CHILD, CHILD),
+        // it was ahead, and is right now: what is stored is of the future
+        (NOW + 3600, NOW, NOW),
+    ] {
+        let disks = [Disk::new(), Disk::new()];
+        disks[0].store("a", NOW - 500, NOW - 100);
+        disks[0].store("a", stored_until - 5, stored_until);
+        let before = disks[0].counts.lock().unwrap().len();
+        let (daemon, host) = after_a_kill(&disks);
+        let mut session = daemon.child(host, false);
+        let define = format!(
+            "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\nCHART_DEFINITION_END {} {last} {clock}\n",
+            NOW - 5000
+        );
+        assert!(feed(&mut session, &define).starts_with("REPLAY_CHART"));
+        let from = NOW - 20;
+        let mut answer = String::from("RBEGIN t.c\n");
+        for time in from + 1..=last {
+            answer += &format!("RBEGIN '' {} {time} {clock}\nRSET a 2 A\n", time - 1);
+        }
+        answer += &format!("REND 1 {} {last} true {from} {last} {clock}\n", NOW - 5000);
+        feed(&mut session, &answer);
+        session.close();
+
+        let counts = disks[0].counts.lock().unwrap();
+        let new: Vec<i64> = counts[before..].iter().map(|c| c.1).collect();
+        let first = if clock == CHILD { stored_until } else { from } + 1;
+        assert_eq!(new, (first..=last).collect::<Vec<_>>(), "clock {clock}");
+    }
+}
