@@ -2820,6 +2820,10 @@ version = "0.1.3"
 dependencies = [
  "indexmap",
  "nd-base",
+ "nd-memdb",
+ "nd-model",
+ "nd-storage",
+ "nd-system-info",
  "nd-text",
  "nix",
  "serde_json",
