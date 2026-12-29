@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Functions, and dynamic configuration, which is one of them.
+//!
+//! - Needs: the schemas of the configuration directories, and `config/` in the lib directory for what users saved.
+//! - Gives: [`Functions`], which runs the calls of the API, of Cloud and of parents; the [`HostFunctions`] of the local
+//!   host, for plugins and collectors; [`DynCfg`], for plugins, collectors and health.
+//! - Start: before everything that registers a function. Stop: [`Step::RefuseWork`], which ends the running calls; so
+//!   nobody waits for a plugin that is stopped later.
+//! - To join: the model asks for one [`HostFunctions`] for each host, with hooks that send changes to the parent and to
+//!   Cloud. Then [`agent`](dyncfg) has to give the node id of the claimed agent.
+
+use std::sync::Arc;
+
+use nd_dyncfg::{Agent, DynCfg};
+use nd_functions::{Access, Functions, HostFunctions, Limits, Request, status};
+
+use crate::commands::{Command, Commands};
+use crate::frame::Parts;
+use crate::protocol::Answer;
+use crate::settings::Settings;
+use crate::shutdown::Step;
+use crate::status::Guid;
+
+pub struct Joined {
+    pub calls: Arc<Functions>,
+    pub localhost: Arc<HostFunctions>,
+}
+
+pub fn start(parts: &mut Parts) -> Joined {
+    let calls = Arc::new(Functions::new(Limits::default()));
+    let localhost = calls.host(());
+    let stopped = calls.clone();
+    parts.on_stop(Step::RefuseWork, "functions", move || async move {
+        stopped.shutdown();
+    });
+    Joined { calls, localhost }
+}
+
+/// The user of the command socket is one of the group of the daemon, which C treats as a signed-in member of the space
+/// without the right to see sensitive data.
+fn member() -> Access {
+    ["signed-in", "same-space", "anonymous-data"]
+        .into_iter()
+        .map(nd_functions::access_from_name)
+        .fold(Access::default(), |all, one| Access(all.0 | one.0))
+}
+
+pub fn dyncfg(
+    settings: &Settings,
+    functions: &Joined,
+    guid: &Guid,
+    commands: &Commands,
+) -> Arc<DynCfg> {
+    let dirs = &settings.directories;
+    let runtime = tokio::runtime::Handle::current();
+    let agent = Agent {
+        machine_guid: guid.text.clone(),
+        node_id: None,
+        name: settings.host.hostname.clone(),
+    };
+    let dyncfg = DynCfg::new(
+        nd_dyncfg::Settings {
+            varlib_dir: dirs.lib.clone(),
+            user_config_dir: dirs.config.clone(),
+            stock_config_dir: dirs.stock_config.clone(),
+            host: guid.uuid,
+        },
+        functions.localhost.clone(),
+        runtime.clone(),
+        move || agent.clone(),
+    );
+
+    let calls = functions.calls.clone();
+    let localhost = functions.localhost.clone();
+    commands.on(Command::DyncfgTree, move |_| {
+        let request = Request {
+            command: b"config tree '/' ''",
+            source: b"netdatacli",
+            access: member(),
+            timeout_s: 60,
+            ..Request::default()
+        };
+        let reply = runtime.block_on(calls.call(&localhost, request, &()));
+        let text = String::from_utf8_lossy(&reply.body);
+        if reply.status == status::OK {
+            Answer::ok(text)
+        } else {
+            Answer::failed(text)
+        }
+    });
+    dyncfg
+}

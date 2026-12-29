@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The daemon once it has threads: the order in which the parts start, and what it does until it stops.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use nd_log::{Logger, fatal};
+use nd_process::{Command as Program, Spawner, Stderr, StderrLimits, TracingLog};
+use nd_status_file::ExitReason;
+use nd_system_info::{SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::sync::mpsc;
+
+use crate::commands::{Command, Commands, Socket};
+use crate::environment::{self, Found, Variables};
+use crate::frame::Parts;
+use crate::parts::{functions, metadata, registry, statsd, web};
+use crate::protocol::Answer;
+use crate::settings::Settings;
+use crate::shutdown::{Step, Timeline};
+use crate::start::Ground;
+use crate::status::StatusFile;
+
+fn listen(kind: SignalKind) -> Signal {
+    match signal(kind) {
+        Ok(signal) => signal,
+        Err(e) => fatal!("Cannot wait for signals: {e}"),
+    }
+}
+
+struct Signals {
+    interrupt: Signal,
+    quit: Signal,
+    terminate: Signal,
+    hangup: Signal,
+    user2: Signal,
+}
+
+enum Event {
+    Exit(ExitReason, &'static str),
+    ReopenLogs,
+    ReloadHealth,
+}
+
+impl Signals {
+    fn new() -> Self {
+        Self {
+            interrupt: listen(SignalKind::interrupt()),
+            quit: listen(SignalKind::quit()),
+            terminate: listen(SignalKind::terminate()),
+            hangup: listen(SignalKind::hangup()),
+            user2: listen(SignalKind::user_defined2()),
+        }
+    }
+
+    async fn next(&mut self) -> Event {
+        tokio::select! {
+            _ = self.interrupt.recv() => Event::Exit(ExitReason::SIGINT, "SIGINT"),
+            _ = self.quit.recv() => Event::Exit(ExitReason::SIGQUIT, "SIGQUIT"),
+            _ = self.terminate.recv() => Event::Exit(ExitReason::SIGTERM, "SIGTERM"),
+            _ = self.hangup.recv() => Event::ReopenLogs,
+            _ = self.user2.recv() => Event::ReloadHealth,
+        }
+    }
+}
+
+/// The commands of the daemon itself. Those of the parts are given by them.
+fn own_commands(
+    commands: &Commands,
+    settings: &Arc<Settings>,
+    logger: &Logger,
+    exit: mpsc::UnboundedSender<ExitReason>,
+) {
+    commands.on(Command::ReopenLogs, {
+        let logger = logger.clone();
+        move |_| {
+            reopen(&logger);
+            Answer::silent()
+        }
+    });
+    commands.on(Command::ShutdownAgent, move |_| {
+        tracing::info!("COMMAND: Cleaning up to exit.");
+        // when nobody listens it is exiting already
+        let _ = exit.send(ExitReason::CMD_EXIT);
+        Answer::leaving()
+    });
+    commands.on(Command::FatalAgent, |_| {
+        fatal!("COMMAND: netdata now exits.")
+    });
+    commands.on(Command::DumpConfig, {
+        let settings = settings.clone();
+        move |_| Answer::ok(settings.generated())
+    });
+    commands.on(Command::ReadConfig, {
+        let settings = settings.clone();
+        move |arguments| read_config(&settings, arguments)
+    });
+    commands.on(Command::WriteConfig, {
+        let settings = settings.clone();
+        move |arguments| write_config(&settings, arguments)
+    });
+}
+
+/// `file|section|name`
+fn read_config(settings: &Settings, arguments: &str) -> Answer {
+    let mut words = arguments.splitn(3, '|');
+    let (Some(file), Some(section), Some(name)) = (words.next(), words.next(), words.next()) else {
+        return Answer::refused();
+    };
+    match settings.file(file).lookup(section, name) {
+        Some(value) => Answer::ok(value),
+        None => {
+            tracing::error!(
+                "Cannot execute read-config conf_file={file} section={section} / key={name} because no value set"
+            );
+            Answer::refused()
+        }
+    }
+}
+
+/// `file|section|name|value`. It changes what the daemon has in memory, not the file.
+fn write_config(settings: &Settings, arguments: &str) -> Answer {
+    let mut words = arguments.splitn(4, '|');
+    let (Some(file), Some(section), Some(name), Some(value)) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return Answer::refused();
+    };
+    settings.file(file).set(section, name, value);
+    tracing::info!("write-config conf_file={file} section={section} key={name} value={value}");
+    Answer::silent()
+}
+
+fn reopen(logger: &Logger) {
+    logger.set_flood_protection_enabled(false);
+    logger.reopen();
+    logger.set_flood_protection_enabled(true);
+}
+
+/// Runs `system-info.sh`, which finds what the machine is. Without it the agent works, and knows less.
+async fn system_info(
+    spawner: &Spawner,
+    script: std::path::PathBuf,
+    variables: &Variables,
+) -> (SystemInfo, Vec<(String, String)>) {
+    let mut info = SystemInfo::default();
+    let mut command = Program::new(&script);
+    command
+        .arg("--bounded")
+        .envs(variables.iter().cloned())
+        .stderr(Stderr::Log("system-info.sh".into()));
+    let limits = nd_process::Limits {
+        timeout: SCRIPT_TIMEOUT,
+        max_output: SCRIPT_OUTPUT_MAX,
+    };
+    let answer = match spawner.run(command, limits).await {
+        Ok(output) => info.apply_startup(&output.stdout),
+        Err(e) => {
+            tracing::error!("SYSTEM INFO: cannot run '{}': {e:?}", script.display());
+            Default::default()
+        }
+    };
+    if answer.discarded > 0 {
+        tracing::warn!(
+            "SYSTEM INFO: {} of its lines were not understood",
+            answer.discarded
+        );
+    }
+    (info, answer.applied)
+}
+
+/// Saves the status file every 15 minutes, and when memory becomes short: that may be the last chance to tell.
+struct Watch {
+    status: Arc<StatusFile>,
+    /// The levels of free memory, in percent, and whether it is below them.
+    levels: [(f64, bool); 3],
+    rounds: u32,
+}
+
+impl Watch {
+    const EVERY: Duration = Duration::from_secs(13);
+    const SAVE_EVERY: Duration = Duration::from_secs(15 * 60);
+
+    fn new(status: Arc<StatusFile>) -> Self {
+        Self {
+            status,
+            levels: [(10.0, false), (5.0, false), (1.0, false)],
+            rounds: 0,
+        }
+    }
+
+    /// Whether free memory fell below a level. It must rise one percent above it before that counts again.
+    fn fell(&mut self, free: f64) -> bool {
+        let mut fell = false;
+        for (level, below) in &mut self.levels {
+            if free < *level {
+                fell |= !std::mem::replace(below, true);
+            } else if free >= *level + 1.0 {
+                *below = false;
+            }
+        }
+        fell
+    }
+
+    fn look(&mut self) {
+        self.rounds += 1;
+        let fell = self
+            .status
+            .free_memory()
+            .is_some_and(|free| self.fell(free));
+        if fell || Self::EVERY * self.rounds >= Self::SAVE_EVERY {
+            self.rounds = 0;
+            self.status.save(None);
+        }
+    }
+}
+
+/// Runs the daemon to its end. `false` when a part had to be given up and may still run.
+pub async fn run(ground: Ground) -> bool {
+    let Ground {
+        settings,
+        logger,
+        status,
+        guid,
+        run_dir,
+        home,
+        tz,
+        timezone: _timezone,
+        socket,
+        web: bound,
+        leftovers,
+        mut steps,
+        lock: _lock,
+    } = ground;
+    // the signals that arrive during the start wait for its end
+    let mut signals = Signals::new();
+    let settings = Arc::new(settings);
+    let mut parts = Parts::default();
+
+    steps.next("commands liveness support");
+    let commands = Arc::new(Commands::default());
+    let (exit, mut exits) = mpsc::unbounded_channel();
+    own_commands(&commands, &settings, &logger, exit);
+    match Socket::bind(&socket) {
+        Ok(listening) => {
+            leftovers.add(&socket);
+            let commands = commands.clone();
+            parts.task(Step::RefuseWork, "commands", |stopping| {
+                listening.serve(commands, stopping)
+            });
+        }
+        Err(e) => tracing::error!(
+            "Cannot listen on the command socket '{}': {e}. netdatacli will not work.",
+            socket.display()
+        ),
+    }
+
+    steps.next("plugins spawn server");
+    let raw = logger.clone();
+    let log = TracingLog::new(move |line| {
+        if let Ok(stderr) = raw.child_stderr() {
+            // a log that takes no line cannot tell so
+            let _ = std::io::Write::write_all(&mut std::fs::File::from(stderr), line);
+        }
+    });
+    let spawner = match Spawner::new(Arc::new(log), StderrLimits::default()) {
+        Ok(spawner) => spawner,
+        Err(e) => fatal!("Cannot start child processes: {e}"),
+    };
+
+    steps.next("system info");
+    let (mut env, more) = environment::of_children(
+        &settings,
+        Found {
+            guid: &guid.text,
+            run_dir: &run_dir,
+            home,
+            tz,
+            socket: &socket,
+            log: logger.child_env(),
+        },
+    );
+    let script = env.directories.plugins.join("system-info.sh");
+    let (mut info, found) =
+        system_info(&spawner, script, &environment::variables(&env, &more)).await;
+    env.system_info = found;
+    let variables = environment::variables(&env, &more);
+    status.describe_hardware(&mut info);
+    let info = Arc::new(info);
+    status.tell(|now| now.system_info = Some(info.clone()));
+
+    steps.next("sqlite");
+    let metadata = metadata::start(&mut parts, &settings, &status, guid.uuid).await;
+
+    steps.next("inflight functions");
+    let functions = functions::start(&mut parts);
+
+    steps.next("dyncfg");
+    // the function `config` ends when nobody holds it
+    let _dyncfg = functions::dyncfg(&settings, &functions, &guid, &commands);
+
+    steps.next("registry");
+    let registry = registry::start(&settings).await;
+
+    steps.next("web server api");
+    if let Some(bound) = bound {
+        let needs = web::Needs {
+            settings: settings.clone(),
+            guid: guid.uuid,
+            status: status.clone(),
+            functions: functions.calls.clone(),
+            registry,
+        };
+        web::start(&mut parts, bound, needs).await;
+    }
+
+    steps.next("static threads");
+    statsd::start(&mut parts, &settings).await;
+    let mut watch = Watch::new(status.clone());
+    parts.every_blocking(Step::Maintenance, "status file", Watch::EVERY, move || {
+        watch.look();
+    });
+    logger.set_flood_protection_enabled(true);
+
+    steps.next("agent start timings");
+    let took = steps.started.elapsed();
+    let median = metadata.start_time_median(took).await;
+    tracing::info!(
+        "NETDATA STARTUP: version '{}', sqlite '{}', completed in {} ms (median start up time is {} ms). Netdata, \
+         full-stack observability: the AI SRE that learns your stack!",
+        crate::built::VERSION,
+        nd_sqlite::rusqlite::version(),
+        took.as_millis(),
+        median.unwrap_or(took).as_millis(),
+    );
+    steps.next("done");
+    status.running();
+    // after the status file: who sees it ready may end it at once, and that is no failed start
+    commands.set_ready();
+    // what collects data starts its children with these
+    drop(variables);
+
+    let reason = loop {
+        let event = tokio::select! {
+            event = signals.next() => event,
+            Some(reason) = exits.recv() => break reason,
+        };
+        match event {
+            Event::Exit(reason, name) => {
+                tracing::info!("SIGNAL: Received {name}. Cleaning up to exit...");
+                break reason;
+            }
+            Event::ReopenLogs => {
+                tracing::info!("SIGNAL: Received SIGHUP. Reopening all log files...");
+                reopen(&logger);
+            }
+            Event::ReloadHealth => {
+                tracing::info!("SIGNAL: Received SIGUSR2. Reloading HEALTH configuration...");
+                let commands = commands.clone();
+                tokio::task::spawn_blocking(move || commands.run(Command::ReloadHealth, ""));
+            }
+        }
+    };
+
+    status.exit.add(reason);
+    logger.set_flood_protection_enabled(false);
+    tracing::info!(
+        "NETDATA SHUTDOWN: initializing shutdown with code due to: {}",
+        status.exit.get().names().collect::<Vec<_>>().join(", ")
+    );
+    parts.on_stop_blocking(Step::PidFile, "pid file", move || leftovers.remove());
+    let timeline = Timeline::begin(status);
+    let complete = parts.stop(&timeline).await;
+    drop(spawner);
+    timeline.end();
+    complete
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::tests::status_in;
+
+    #[test]
+    fn a_level_of_memory_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = Watch::new(status_in(dir.path()));
+        for (free, fell) in [
+            (50.0, false),
+            (9.0, true),
+            (9.0, false),
+            (10.5, false),
+            (9.9, false),
+            (11.0, false),
+            (9.0, true),
+            (0.5, true),
+            (0.5, false),
+        ] {
+            assert_eq!(watch.fell(free), fell, "{free}");
+        }
+    }
+}

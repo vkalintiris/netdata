@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The system calls that have no safe wrapper. Everything unsafe of the daemon is here.
+
+use std::ffi::{CStr, OsStr, c_int, c_void};
+use std::io;
+use std::sync::OnceLock;
+
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+use nix::unistd::ForkResult;
+
+/// What a handler learns about a deadly signal.
+pub struct Deadly<'a> {
+    pub signal: c_int,
+    pub code: c_int,
+    /// Zero for signals without one.
+    pub address: u64,
+    pub thread_id: u64,
+    pub thread_name: &'a str,
+}
+
+type OnDeadly = Box<dyn Fn(&Deadly<'_>) + Send + Sync>;
+
+/// Signal handlers get no argument of ours, so this one value has to be global.
+static ON_DEADLY: OnceLock<OnDeadly> = OnceLock::new();
+
+pub const DEADLY: [Signal; 8] = [
+    Signal::SIGBUS,
+    Signal::SIGSEGV,
+    Signal::SIGFPE,
+    Signal::SIGILL,
+    Signal::SIGABRT,
+    Signal::SIGSYS,
+    Signal::SIGXCPU,
+    Signal::SIGXFSZ,
+];
+
+/// Starts a copy of the process.
+///
+/// `None` when other threads run: the copy would have only the calling one, and every lock that another one holds
+/// would stay locked.
+pub fn fork() -> Option<nix::Result<ForkResult>> {
+    if !is_single_threaded() {
+        return None;
+    }
+    // SAFETY: the process has one thread, so the child has all of the parent and may do anything the parent may.
+    Some(unsafe { nix::unistd::fork() })
+}
+
+fn is_single_threaded() -> bool {
+    std::fs::read_dir("/proc/self/task").is_ok_and(|threads| threads.count() == 1)
+}
+
+/// Changes the environment of the daemon. `false`, and no change, when other threads run, which may be reading it.
+pub fn set_environment(name: &str, value: &OsStr) -> bool {
+    if !is_single_threaded() {
+        return false;
+    }
+    // SAFETY: the process has one thread, so nobody reads the environment meanwhile.
+    unsafe { std::env::set_var(name, value) };
+    true
+}
+
+/// Ends the process at once, without the exit handlers of C libraries: they could wait for threads that still run.
+pub fn exit_now(code: i32) -> ! {
+    // SAFETY: always safe to call.
+    unsafe { libc::_exit(code) }
+}
+
+/// Closes what the parent of the daemon left open, above stderr.
+pub fn close_inherited_files() {
+    let first = libc::STDERR_FILENO as libc::c_uint + 1;
+    // SAFETY: called first in main(), when nothing in this process owns a descriptor above stderr.
+    let closed = unsafe { libc::syscall(libc::SYS_close_range, first, libc::c_uint::MAX, 0) };
+    if closed == 0 {
+        return;
+    }
+    // before Linux 5.9
+    let open: Vec<c_int> = std::fs::read_dir("/proc/self/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > libc::STDERR_FILENO)
+        .collect();
+    for fd in open {
+        // SAFETY: as above; the descriptor of the listing itself is closed already, which gives EBADF.
+        unsafe { libc::close(fd) };
+    }
+}
+
+/// Limits the arenas of glibc and when it gives memory back. Zero keeps its default.
+pub fn tune_malloc(arenas: usize, trim_threshold: usize) {
+    #[cfg(target_env = "gnu")]
+    for (option, value) in [
+        (libc::M_ARENA_MAX, arenas),
+        (libc::M_TRIM_THRESHOLD, trim_threshold),
+    ] {
+        if let Ok(value) = c_int::try_from(value)
+            && value > 0
+        {
+            // SAFETY: always safe to call.
+            unsafe { libc::mallopt(option, value) };
+        }
+    }
+    #[cfg(not(target_env = "gnu"))]
+    let _ = (arenas, trim_threshold);
+}
+
+fn check(result: c_int) -> io::Result<c_int> {
+    if result == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(result)
+    }
+}
+
+/// The policy of the process and its priority.
+pub fn scheduler() -> io::Result<(c_int, c_int)> {
+    let mut param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: `param` is valid for the call to write.
+    let policy = unsafe {
+        check(libc::sched_getparam(0, &mut param))?;
+        check(libc::sched_getscheduler(0))?
+    };
+    Ok((policy, param.sched_priority))
+}
+
+/// The lowest and highest priority of a policy.
+pub fn priorities(policy: c_int) -> (c_int, c_int) {
+    // SAFETY: always safe to call.
+    unsafe {
+        (
+            libc::sched_get_priority_min(policy),
+            libc::sched_get_priority_max(policy),
+        )
+    }
+}
+
+pub fn set_scheduler(policy: c_int, priority: c_int) -> io::Result<()> {
+    let param = libc::sched_param {
+        sched_priority: priority,
+    };
+    // SAFETY: `param` is valid for the call to read.
+    check(unsafe { libc::sched_setscheduler(0, policy, &param) }).map(drop)
+}
+
+pub fn nice_level() -> c_int {
+    // SAFETY: always safe to call.
+    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }
+}
+
+/// Adds to the nice level of the process.
+pub fn nice(by: c_int) -> io::Result<()> {
+    let wanted = nice_level().saturating_add(by).clamp(-20, 19);
+    // SAFETY: always safe to call.
+    check(unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, wanted) }).map(drop)
+}
+
+/// The id of the calling thread.
+pub fn thread_id() -> u64 {
+    nix::unistd::gettid().as_raw().unsigned_abs().into()
+}
+
+extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
+    let mut name = [0u8; 17];
+    // SAFETY: PR_GET_NAME writes at most 16 bytes, with the NUL. prctl() only makes a system call.
+    unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+    let thread_name = CStr::from_bytes_until_nul(&name)
+        .ok()
+        .and_then(|n| n.to_str().ok())
+        .unwrap_or("");
+    let has_address = matches!(
+        signal,
+        libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE
+    );
+    // SAFETY: with SA_SIGINFO the kernel gives a valid siginfo, and `si_addr` is set for these signals.
+    let (code, address) = unsafe {
+        (
+            (*info).si_code,
+            if has_address {
+                (*info).si_addr() as usize as u64
+            } else {
+                0
+            },
+        )
+    };
+    if let Some(on_deadly) = ON_DEADLY.get() {
+        on_deadly(&Deadly {
+            signal,
+            code,
+            address,
+            thread_id: thread_id(),
+            thread_name,
+        });
+    }
+    die_of(signal);
+}
+
+/// Restores the default action and raises the signal again, so that the parent sees what happened and the kernel can
+/// write a core file. The signal is blocked while its handler runs: it arrives when that returns.
+fn die_of(signal: c_int) {
+    if let Ok(signal) = Signal::try_from(signal) {
+        let action = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        // SAFETY: the default action runs no code of ours.
+        let _ = unsafe { sigaction(signal, &action) };
+        let _ = nix::sys::signal::raise(signal);
+    }
+}
+
+/// Calls `on_deadly` on every deadly signal, then lets it kill the process. `on_deadly` runs in a signal handler, on
+/// the small stack that Rust gives each thread for it: it must not allocate, lock, or log.
+pub fn install_crash_handlers(
+    on_deadly: impl Fn(&Deadly<'_>) + Send + Sync + 'static,
+) -> nix::Result<()> {
+    // a second call would keep the first closure, which is what tests of a process want
+    let _ = ON_DEADLY.set(Box::new(on_deadly));
+    let action = SigAction::new(
+        SigHandler::SigAction(on_deadly_signal),
+        SaFlags::SA_SIGINFO | SaFlags::SA_ONSTACK,
+        SigSet::empty(),
+    );
+    for signal in DEADLY {
+        // SAFETY: the handler makes only system calls, and `on_deadly` keeps to the rules above.
+        unsafe { sigaction(signal, &action) }?;
+    }
+    Ok(())
+}
+
+/// Dies of SIGABRT, without a visit to the crash handler: the caller recorded why.
+pub fn abort() -> ! {
+    die_of(libc::SIGABRT);
+    exit_now(1)
+}
+
+pub fn ignore(signal: Signal) -> nix::Result<()> {
+    let action = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    // SAFETY: ignoring a signal runs no code of ours.
+    unsafe { sigaction(signal, &action) }.map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_threads_nothing_is_done_that_needs_one() {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || stopped.recv());
+        assert!(fork().is_none());
+        assert!(!set_environment("NETDATA_TEST_ONLY", "1".as_ref()));
+        assert!(std::env::var_os("NETDATA_TEST_ONLY").is_none());
+        drop(stop);
+        assert!(other.join().unwrap().is_err());
+    }
+}

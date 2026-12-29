@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The options of the command line, taken one after the other as C's `getopt()` loop does: `-c` loads the file at once,
+//! and the options after it change what it said.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use nd_config::sections::global;
+use nd_config::{Config, Facts, NetdataConf, Startup};
+
+use crate::{built, help, tools};
+
+/// How the daemon is to run.
+pub struct Launch {
+    pub config: Arc<Config>,
+    pub facts: Facts,
+    pub startup: Startup,
+    /// `-D`.
+    pub foreground: bool,
+    /// `-P`.
+    pub pid_file: Option<PathBuf>,
+}
+
+pub enum Outcome {
+    Run(Box<Launch>),
+    /// The command line asked for something else, which is done.
+    Exit(u8),
+}
+
+/// What the options gave so far.
+pub struct CommandLine {
+    pub config: Arc<Config>,
+    pub facts: Facts,
+    pub startup: Option<Startup>,
+}
+
+impl CommandLine {
+    fn new() -> Self {
+        Self {
+            config: Arc::new(Config::new()),
+            facts: nd_config::linux::gather(built::paths()),
+            startup: None,
+        }
+    }
+
+    /// Loads the default files when no `-c` was given.
+    pub fn loaded(mut self) -> (Arc<Config>, Facts, Startup) {
+        let startup = self
+            .startup
+            .take()
+            .unwrap_or_else(|| NetdataConf::load(&self.config, &self.facts, None, false));
+        (self.config, self.facts, startup)
+    }
+}
+
+fn usage(problem: &str) -> Outcome {
+    let file = built::paths().config.join("netdata.conf");
+    eprintln!("{problem}");
+    eprint!("{}", help::help(&file.display().to_string()));
+    Outcome::Exit(1)
+}
+
+/// The arguments as `getopt()` walks them: letters may be joined, the value of an option is the rest of its word or the
+/// next one, and words that belong to no option are skipped.
+struct Words {
+    words: std::vec::IntoIter<String>,
+    letters: String,
+}
+
+impl Words {
+    fn letter(&mut self) -> Option<char> {
+        while self.letters.is_empty() {
+            let word = self.words.next()?;
+            if word == "--" {
+                return None;
+            }
+            if let Some(letters) = word.strip_prefix('-') {
+                letters.clone_into(&mut self.letters);
+            }
+        }
+        Some(self.letters.remove(0))
+    }
+
+    fn value(&mut self) -> Option<String> {
+        if self.letters.is_empty() {
+            self.words.next()
+        } else {
+            Some(std::mem::take(&mut self.letters))
+        }
+    }
+
+    fn values<const N: usize>(&mut self) -> Option<[String; N]> {
+        let values: Vec<String> = self.words.by_ref().take(N).collect();
+        values.try_into().ok()
+    }
+}
+
+/// `arguments` are without the name of the program.
+pub fn parse(arguments: Vec<String>) -> Outcome {
+    let mut words = Words {
+        words: arguments.into_iter(),
+        letters: String::new(),
+    };
+    let mut line = CommandLine::new();
+    let mut foreground = false;
+    let mut pid_file = None;
+
+    while let Some(letter) = words.letter() {
+        match letter {
+            'D' => foreground = true,
+            'd' => foreground = false,
+            'h' => {
+                let file = built::paths().config.join("netdata.conf");
+                print!("{}", help::help(&file.display().to_string()));
+                return Outcome::Exit(0);
+            }
+            'v' | 'V' => {
+                println!("netdata {}", built::VERSION);
+                return Outcome::Exit(0);
+            }
+            'c' | 'P' | 'i' | 'p' | 's' | 't' | 'u' | 'W' => {
+                let Some(value) = words.value() else {
+                    return usage(&format!("The option -{letter} needs an argument"));
+                };
+                let set = |section, name| line.config.set(section, name, &value);
+                match letter {
+                    'c' => {
+                        let file = PathBuf::from(&value);
+                        let startup =
+                            NetdataConf::load(&line.config, &line.facts, Some(&file), true);
+                        if !startup.loaded {
+                            tracing::error!("Cannot load configuration file {value}.");
+                            return Outcome::Exit(1);
+                        }
+                        line.startup = Some(startup);
+                    }
+                    // the daemon changes its directory before it writes the file
+                    'P' => {
+                        pid_file = Some(std::path::absolute(&value).unwrap_or(value.into()));
+                    }
+                    'i' => set("web", "bind to"),
+                    'p' => set("web", "default port"),
+                    's' => set("global", "host access prefix"),
+                    't' => set("db", "update every"),
+                    'u' => set("global", "run as user"),
+                    _ => match advanced(&value, &mut words, line) {
+                        Ok(kept) => line = kept,
+                        Err(outcome) => return outcome,
+                    },
+                }
+            }
+            other => return usage(&format!("Unknown parameter '{other}'")),
+        }
+    }
+
+    let (config, facts, mut startup) = line.loaded();
+    // an option after -c changes what the file said
+    startup.run_as_user = global::run_as_user(&config, &facts);
+    Outcome::Run(Box::new(Launch {
+        config,
+        facts,
+        startup,
+        foreground,
+        pid_file,
+    }))
+}
+
+/// The `-W` options. Those that do not end the program give the command line back.
+fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandLine, Outcome> {
+    let code = match name {
+        "set" => {
+            let Some([section, key, value]) = words.values() else {
+                eprint!("{}", help::SET);
+                return Err(Outcome::Exit(1));
+            };
+            line.config.set_default(&section, &key, &value);
+            return Ok(line);
+        }
+        "get" => {
+            let Some([section, key, default]) = words.values() else {
+                eprint!("{}", help::GET);
+                return Err(Outcome::Exit(1));
+            };
+            if line.startup.is_none() {
+                eprintln!(
+                    "warning: no configuration file has been loaded. Use -c CONFIG_FILE, before -W get. Using \
+                     default config."
+                );
+            }
+            println!("{}", tools::get(line, &section, &key, &default));
+            0
+        }
+        "simple-pattern" => {
+            let Some([pattern, text]) = words.values() else {
+                eprint!("{}", help::SIMPLE_PATTERN);
+                return Err(Outcome::Exit(1));
+            };
+            tools::simple_pattern(&pattern, &text)
+        }
+        "buildinfo" => tools::build_info(line, false),
+        "buildinfojson" => tools::build_info(line, true),
+        "sqlite-meta-recover" => tools::sqlite(line, tools::Sqlite::Recover),
+        "sqlite-compact" => tools::sqlite(line, tools::Sqlite::Compact),
+        "sqlite-analyze" => tools::sqlite(line, tools::Sqlite::Analyze),
+        // service files in use give it; the size of the stacks is `[global] pthread stack size`
+        _ if name.starts_with("stacksize=") => {
+            if let Some(size) = name.strip_prefix("stacksize=") {
+                line.config.set("global", "pthread stack size", size);
+            }
+            return Ok(line);
+        }
+        _ => return Err(usage(&format!("Unknown -W parameter '{name}'"))),
+    };
+    Err(Outcome::Exit(code))
+}

@@ -9,20 +9,45 @@ description = "The Netdata daemon: it starts, joins and stops the parts of the a
 [lints]
 workspace = true
 
+[lib]
+name = "netdatad"
+
 [[bin]]
 name = "netdata"
 path = "src/main.rs"
 
+[[bin]]
+name = "netdatacli"
+path = "src/bin/netdatacli.rs"
+
 [dependencies]
+nd-api = { workspace = true }
 nd-base = { workspace = true }
 nd-config = { workspace = true }
+nd-dyncfg = { workspace = true }
+nd-functions = { workspace = true }
+nd-http = { workspace = true }
 nd-log = { workspace = true }
+nd-metadata = { workspace = true }
 nd-process = { workspace = true }
+nd-registry = { workspace = true }
 nd-sqlite = { workspace = true }
+nd-statsd = { workspace = true }
 nd-status-file = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true }
+libc = { workspace = true }
+nix = { workspace = true, features = ["fs", "process", "resource", "signal", "user"] }
+parking_lot = "0.12"
+# The report of the last exit needs what libcurl gives C: proxies from the environment and the certificates of the
+# system.
+reqwest = { workspace = true, features = ["rustls", "socks"] }
 tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
