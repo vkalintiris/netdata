@@ -12,12 +12,23 @@ use tokio::runtime::Handle;
 use crate::board::{Farewell, SETTLE, SOON, What};
 use crate::{Nodes, describe, wall_clock};
 
-/// Cloud hears that a node is online when its replication is over.
-const LOOK_WHILE_REPLICATING: Duration = Duration::from_secs(5);
+/// Cloud hears that a node is online when it has data and its replication is over.
+const LOOK_WHILE_NOT_READY: Duration = Duration::from_secs(5);
 const STATE_AFTER_INFO: Duration = Duration::from_secs(10);
+/// Cloud asks for the nodes itself when it is well. If it does not, they are introduced.
+const INTRODUCE_UNASKED: Duration = Duration::from_secs(10);
 const AFTER_PING_TIMEOUT: Duration = Duration::from_millis(10);
 /// So long after a child left, the labels that it changed last still go out.
 const LABELS_AFTER_LEAVING: Seconds = 300;
+
+/// How long to wait for the id of a node before it is asked for again.
+pub(crate) fn pause_after(times_asked: u32) -> Duration {
+    const MOST: u64 = 3600;
+    Duration::from_secs(match times_asked {
+        0 | 1 => 10,
+        more => (60 << (more - 2).min(6)).min(MOST),
+    })
+}
 
 enum Wakeup {
     Command(Inbound),
@@ -165,24 +176,34 @@ impl Nodes {
         let sent = match host.node_id.load_full() {
             None => self.introduce(host, status.hops.into()),
             Some(node_id) => {
+                let is_waiting = status.ingest == IngestStatus::Initializing;
                 let is_replicating = status.ingest == IngestStatus::Replicating;
-                if is_replicating {
+                let has_heard = {
+                    let mut board = self.board.lock();
+                    board.node(guid).is_told_to_wait
+                };
+                if is_waiting || is_replicating {
+                    // nothing else tells us when its data is there
                     self.mark(|board, now| {
                         board
                             .node(guid)
-                            .arm(What::State, now + LOOK_WHILE_REPLICATING);
+                            .arm(What::State, now + LOOK_WHILE_NOT_READY);
                     });
                 }
-                if is_replicating && !is_asked {
+                if !is_asked && (is_replicating || is_waiting && has_heard) {
                     return Ok(());
                 }
-                self.send(Outbound::NodeConnection {
+                let sent = self.send(Outbound::NodeConnection {
                     node_id: *node_id,
                     live: status.is_live,
                     queryable: true,
                     hops: status.hops.into(),
                     capabilities: self.capabilities_of(host),
-                })
+                });
+                if sent.is_ok() {
+                    self.board.lock().node(guid).is_told_to_wait = is_waiting;
+                }
+                sent
             }
         };
         if sent == Err(SendError::Busy) {
@@ -205,7 +226,15 @@ impl Nodes {
             machine_guid: &host.machine_guid_text,
             hostname: &host.info().hostname,
             hops,
-        })
+        })?;
+        // the message, or the answer, can get lost
+        self.mark(|board, now| {
+            let node = board.node(host.machine_guid);
+            node.times_asked = node.times_asked.saturating_add(1);
+            let again = now + pause_after(node.times_asked);
+            node.arm(What::State, again);
+        });
+        Ok(())
     }
 
     pub(crate) fn send_farewell(&self, farewell: &Farewell) -> Result<(), SendError> {
@@ -242,7 +271,15 @@ impl Nodes {
         let is_loading = host.flags().contains(HostFlags::PENDING_CONTEXT_LOAD);
         let is_replicating = !is_offline && self.status(host).ingest == IngestStatus::Replicating;
         if host.node_id.load().is_none() || is_loading || is_replicating {
-            self.mark(|board, now| board.node(host.machine_guid).arm(What::Info, now + SOON));
+            let has_no_id = host.node_id.load().is_none();
+            self.mark(|board, now| {
+                let node = board.node(host.machine_guid);
+                node.arm(What::Info, now + SOON);
+                // once it was asked for, the repetition goes on by itself
+                if has_no_id && node.times_asked == 0 && !node.is_unregistered {
+                    node.arm(What::State, now + INTRODUCE_UNASKED);
+                }
+            });
             return Ok(());
         }
         self.send_info(host)

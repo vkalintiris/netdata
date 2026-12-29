@@ -131,6 +131,8 @@ impl Nodes {
         }
         self.mark(|board, now| {
             let node = board.node(guid);
+            node.times_asked = 0;
+            node.is_told_to_wait = false;
             node.set(What::State, now + STATE_AFTER_ID);
             node.arm(What::Manifest, now + SETTLE);
         });

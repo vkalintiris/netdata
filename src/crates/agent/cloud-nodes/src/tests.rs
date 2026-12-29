@@ -213,6 +213,8 @@ impl Alerts for FakeAlerts {
 struct Subsystems {
     nodes: OnceLock<Arc<Nodes>>,
     replicating: Mutex<HashSet<Uuid>>,
+    /// Those that have no data yet.
+    empty: Mutex<HashSet<Uuid>>,
 }
 
 impl Hooks for Subsystems {
@@ -228,6 +230,9 @@ impl Hooks for Subsystems {
         self.nodes.get().unwrap().host_removed(host, replaced);
     }
     fn host_data(&self, host: &Host) -> HostData {
+        if self.empty.lock().contains(&host.machine_guid) {
+            return HostData::default();
+        }
         HostData {
             retention: Some(nd_storage::Retention { first: 1, last: 2 }),
             metrics: 1,
@@ -476,13 +481,13 @@ fn the_first_claim_introduces_this_agent() {
     );
 
     world.connect();
-    world.pass_time(20_000);
-    assert_eq!(world.take(), [], "Cloud asks first");
+    world.pass_time(5000);
+    assert_eq!(world.take(), [], "Cloud may ask first");
 
     world.nodes.obey(Inbound::SendNodeInstances);
     world.pass_time(1000);
     assert_eq!(world.take(), [Sent::Create(LOCAL)]);
-    world.pass_time(60_000);
+    world.pass_time(8000);
     assert_eq!(world.take(), [], "nothing is told of a node without an id");
 
     world.registered(LOCAL, id(1));
@@ -525,6 +530,71 @@ fn the_first_claim_introduces_this_agent() {
     world.registered(LOCAL, id(1));
     assert_eq!(world.daemon.writes.lock().len(), writes);
     assert_eq!(*world.daemon.told.lock(), Vec::<Uuid>::new());
+}
+
+#[test]
+fn nodes_are_introduced_although_cloud_never_asks() {
+    let world = World::known(claim(1));
+    let child = world.known_child(2);
+    world.claim(claim(2));
+    world.connect();
+    world.pass_time(9000);
+    assert_eq!(world.take(), []);
+    world.pass_time(3000);
+    let sent = world.take();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for guid in [LOCAL, child.machine_guid] {
+        assert!(sent.contains(&Sent::Create(guid)));
+    }
+}
+
+#[test]
+fn an_id_that_does_not_come_is_asked_for_again_ever_more_slowly() {
+    let world = World::new(Some(claim(1)), false);
+    world.connect();
+    world.nodes.obey(Inbound::SendNodeInstances);
+    let mut times = Vec::new();
+    for second in 0..1000 {
+        for sent in world.take() {
+            assert_eq!(sent, Sent::Create(LOCAL));
+            times.push(second);
+        }
+        world.pass_time(1000);
+    }
+    let pauses: Vec<_> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(pauses.len(), 5, "{times:?}");
+    for (pause, wanted) in pauses.iter().zip([10, 60, 120, 240, 480]) {
+        assert!((wanted..wanted + 3).contains(pause), "{pauses:?}");
+    }
+    assert_eq!(crate::pass::pause_after(u32::MAX).as_secs(), 3600);
+
+    // a new connection begins again
+    world.disconnect();
+    world.connect();
+    world.pass_time(12_000);
+    assert!(!world.take().is_empty());
+    world.registered(LOCAL, id(1));
+    world.pass_time(7_200_000);
+    assert!(!world.take().contains(&Sent::Create(LOCAL)));
+}
+
+#[test]
+fn a_node_whose_data_comes_late_gets_online() {
+    let world = World::known(claim(1));
+    let guid = Uuid::from_u128(2);
+    world.hooks.empty.lock().insert(guid);
+    let child = world.child(2);
+    child.node_id.store(Some(Arc::new(id(2))));
+    world.pass_time(60_000);
+    assert_eq!(world.states(), [state(id(2), false)], "said once");
+    world.nodes.obey(Inbound::SendNodeInstances);
+    world.pass_time(2000);
+    assert!(world.states().contains(&state(id(2), false)));
+    world.hooks.empty.lock().remove(&guid);
+    world.pass_time(6000);
+    assert_eq!(world.states(), [state(id(2), true)]);
+    world.pass_time(60_000);
+    assert_eq!(world.states(), []);
 }
 
 #[test]

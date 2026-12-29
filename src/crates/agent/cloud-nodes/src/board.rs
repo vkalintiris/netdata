@@ -49,6 +49,10 @@ pub(crate) struct Node {
     pub(crate) contexts_there: Option<u64>,
     /// The claim under which an id was asked for.
     pub(crate) asked_under: Option<Uuid>,
+    /// How often an id was asked for on this connection, without an answer.
+    pub(crate) times_asked: u32,
+    /// Cloud heard on this connection that the node is not live, because it has no data yet.
+    pub(crate) is_told_to_wait: bool,
     /// Removed from Cloud. It stays away until a child connects.
     pub(crate) is_unregistered: bool,
 }
@@ -126,6 +130,8 @@ impl Board {
         for node in self.nodes.values_mut() {
             node.clear(What::Check);
             node.state_is_asked = false;
+            node.times_asked = 0;
+            node.is_told_to_wait = false;
         }
     }
 

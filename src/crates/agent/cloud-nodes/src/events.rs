@@ -58,6 +58,7 @@ impl Nodes {
         self.mark(|board, now| {
             let node = board.node(host.machine_guid);
             node.is_unregistered = false;
+            node.is_told_to_wait = false;
             node.set(What::State, now + AFTER_CONNECT);
             node.arm(What::Info, now + SOON);
         });

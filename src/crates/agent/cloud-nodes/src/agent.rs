@@ -106,6 +106,7 @@ impl Agent for Nodes {
             board.farewells.clear();
             for node in board.nodes() {
                 node.asked_under = None;
+                node.times_asked = 0;
                 node.labels_sent = None;
                 node.manifest_sent = None;
                 node.is_unregistered = false;
