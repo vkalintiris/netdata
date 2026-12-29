@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The `tracing` layer: it gathers the fields of an event and of its spans and writes them to their source.
+
+use std::cell::Cell;
+use std::io;
+use std::os::fd::{AsFd as _, OwnedFd};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use nd_text::uuid::{Uuid, unparse_lower_compact};
+use tracing::field::{Field as TracingField, Visit};
+use tracing::span::{Attributes, Id, Record as SpanRecord};
+use tracing::subscriber::Interest;
+use tracing::{Event, Metadata, Subscriber};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt as _};
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::config::{Config, Output, Settings};
+use crate::fatal::{self, Fatal};
+use crate::field::{Collect, Field, Record, Value};
+use crate::flood::Window;
+use crate::sink::{self, Datagrams, LogFile, StreamState, find_journal};
+use crate::types::{Format, Priority, Source, msgid};
+use crate::{format, sys};
+
+type Hook = Box<dyn Fn(&Fatal) + Send + Sync>;
+
+enum Sink {
+    Off,
+    Stderr,
+    Stdout,
+    File(Arc<LogFile>),
+    Journal(Arc<Datagrams>),
+    /// Without a syslog socket, lines go to stderr.
+    Syslog(Option<Arc<Datagrams>>),
+}
+
+/// The configuration and what it opened.
+struct State {
+    config: Config,
+    sinks: [Sink; 5],
+}
+
+impl State {
+    fn sink(&self, source: Source) -> &Sink {
+        let [access, aclk, collector, daemon, health] = &self.sinks;
+        match source {
+            Source::Access => access,
+            Source::Aclk => aclk,
+            Source::Collector => collector,
+            Source::Daemon => daemon,
+            Source::Health => health,
+        }
+    }
+
+    /// Opens the outputs. A file that cannot be opened is replaced by stderr, and reported.
+    fn open(config: Config) -> (Self, Vec<String>) {
+        let mut errors = Vec::new();
+        let mut journal: Option<Option<Arc<Datagrams>>> = None;
+        let mut syslog: Option<Option<Arc<Datagrams>>> = None;
+        let sinks = Source::ALL.map(|source| match &config.source(source).output {
+            Output::Off => Sink::Off,
+            Output::Stderr => Sink::Stderr,
+            Output::Stdout => Sink::Stdout,
+            Output::File(path) => match LogFile::open(path) {
+                Ok(file) => Sink::File(Arc::new(file)),
+                Err(_) => {
+                    errors.push(format!(
+                        "Cannot open log file '{}'. Falling back to stderr.",
+                        path.display()
+                    ));
+                    Sink::Stderr
+                }
+            },
+            Output::Journal => journal
+                .get_or_insert_with(|| {
+                    find_journal(&config.host_prefix, config.journal_socket.as_deref())
+                        .map(Arc::new)
+                })
+                .clone()
+                .map_or(Sink::Stderr, Sink::Journal),
+            Output::Syslog => Sink::Syslog(
+                syslog
+                    .get_or_insert_with(|| {
+                        Datagrams::connect(&config.syslog_socket).ok().map(Arc::new)
+                    })
+                    .clone(),
+            ),
+        });
+        let state = Self { config, sinks };
+        if state.config.redirect_stderr
+            && let Sink::File(file) = state.sink(Source::Collector)
+            && let Err(e) = sys::redirect_stderr(file.file().as_fd())
+        {
+            errors.push(format!("Cannot redirect stderr to the collector log: {e}"));
+        }
+        (state, errors)
+    }
+}
+
+struct Inner {
+    program: String,
+    invocation_id: String,
+    state: RwLock<Arc<State>>,
+    windows: [Mutex<Window>; 5],
+    unlimited: AtomicBool,
+    /// The highest priority number that any source writes, to skip the rest cheaply.
+    most_verbose: AtomicU8,
+    stderr: Mutex<StreamState>,
+    stdout: Mutex<StreamState>,
+    hook: OnceLock<Hook>,
+}
+
+/// The logger of a process. Clones share it.
+#[derive(Clone)]
+pub struct Logger(Arc<Inner>);
+
+thread_local! {
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Refuses to log while the thread is already logging, which formatting a field could try.
+struct Busy;
+
+impl Busy {
+    fn enter() -> Option<Self> {
+        (!BUSY.replace(true)).then_some(Self)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.set(false);
+    }
+}
+
+/// Reads what decides whether an event is logged, before anything is formatted.
+#[derive(Default)]
+struct Route {
+    source: Option<Source>,
+    priority: Option<Priority>,
+    fatal: bool,
+}
+
+impl Visit for Route {
+    fn record_str(&mut self, field: &TracingField, value: &str) {
+        match field.name() {
+            "source" => self.source = Source::from_name(value),
+            "priority" => self.priority = Some(Priority::from_name(value)),
+            _ => {}
+        }
+    }
+
+    fn record_bool(&mut self, field: &TracingField, value: bool) {
+        if field.name() == fatal::MARK {
+            self.fatal = value;
+        }
+    }
+
+    fn record_debug(&mut self, field: &TracingField, value: &dyn std::fmt::Debug) {
+        if matches!(field.name(), "source" | "priority") {
+            self.record_str(field, &format!("{value:?}"));
+        }
+    }
+}
+
+/// What a span gives to the events under it.
+struct SpanContext {
+    record: Record,
+    source: Option<Source>,
+}
+
+fn now_usec() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+}
+
+impl Logger {
+    /// A logger that writes everything to stderr until [`Logger::configure`] is called.
+    ///
+    /// `program` is the `comm` field; [`crate::invocation_id`] gives the second argument.
+    pub fn new(program: &str, invocation_id: Uuid) -> Self {
+        let (state, _) = State::open(Config::early());
+        Self(Arc::new(Inner {
+            program: program.to_owned(),
+            invocation_id: unparse_lower_compact(&invocation_id),
+            state: RwLock::new(Arc::new(state)),
+            windows: Default::default(),
+            unlimited: AtomicBool::new(false),
+            most_verbose: AtomicU8::new(Priority::Debug.number()),
+            stderr: Mutex::default(),
+            stdout: Mutex::default(),
+            hook: OnceLock::new(),
+        }))
+    }
+
+    /// Makes this the `tracing` subscriber of the process. To be called once.
+    pub fn install(&self) -> Result<(), tracing::subscriber::SetGlobalDefaultError> {
+        tracing::subscriber::set_global_default(self.subscriber())
+    }
+
+    /// The subscriber that [`Logger::install`] installs, for use in a scope.
+    pub fn subscriber(&self) -> impl Subscriber + Send + Sync + use<> {
+        tracing_subscriber::registry().with(self.clone())
+    }
+
+    /// Called with every fatal error, after it is logged. Only the first hook is kept.
+    pub fn set_fatal_hook(&self, hook: impl Fn(&Fatal) + Send + Sync + 'static) {
+        // a second hook is ignored, as the documentation says
+        let _ = self.0.hook.set(Box::new(hook));
+    }
+
+    /// Applies the `[logs]` settings and reports what is wrong with them in the new logs.
+    pub fn configure(&self, settings: &Settings) {
+        let (config, mut errors) = Config::parse(settings);
+        errors.extend(self.open(config));
+        self.report(errors);
+    }
+
+    /// Opens every output again, for log rotation (`SIGHUP`). The flood protection does not apply meanwhile.
+    pub fn reopen(&self) {
+        self.set_flood_protection_enabled(false);
+        self.announce("Reopening all log files.");
+        let config = self.state().config.clone();
+        let errors = self.open(config);
+        self.report(errors);
+        self.announce("Log files re-opened.");
+        self.set_flood_protection_enabled(true);
+    }
+
+    /// Off for periods of expected bursts, as at startup and shutdown. The counts start over either way.
+    pub fn set_flood_protection_enabled(&self, enabled: bool) {
+        self.0.unlimited.store(!enabled, Ordering::Relaxed);
+        for window in &self.0.windows {
+            *window.lock().unwrap_or_else(PoisonError::into_inner) = Window::default();
+        }
+    }
+
+    /// The variables that make plugins and scripts log where the daemon logs.
+    pub fn child_env(&self) -> Vec<(&'static str, String)> {
+        let state = self.state();
+        let collector = state.config.source(Source::Collector);
+        let (method, format) = match collector.output.plugin_method() {
+            Some(method) => (method, collector.format),
+            None => ("stderr", Format::Logfmt),
+        };
+        let mut env = vec![
+            ("NETDATA_INVOCATION_ID", self.0.invocation_id.clone()),
+            ("NETDATA_LOG_METHOD", method.to_owned()),
+            ("NETDATA_LOG_FORMAT", format.name().to_owned()),
+            ("NETDATA_LOG_LEVEL", collector.level.name().to_owned()),
+            (
+                "NETDATA_SYSLOG_FACILITY",
+                state.config.facility.name().to_owned(),
+            ),
+            (
+                "NETDATA_ERRORS_THROTTLE_PERIOD",
+                state.config.flood.period.to_string(),
+            ),
+            (
+                "NETDATA_ERRORS_PER_PERIOD",
+                state.config.flood.logs.to_string(),
+            ),
+        ];
+        if let Sink::Journal(journal) = state.sink(Source::Collector) {
+            env.push((
+                "NETDATA_SYSTEMD_JOURNAL_PATH",
+                journal.path().display().to_string(),
+            ));
+        }
+        env
+    }
+
+    /// What a child process gets as its stderr: the collector log when it is a file, else the stderr of the daemon.
+    pub fn child_stderr(&self) -> io::Result<OwnedFd> {
+        match self.state().sink(Source::Collector) {
+            Sink::File(file) => Ok(file.file().try_clone()?.into()),
+            _ => io::stderr().as_fd().try_clone_to_owned(),
+        }
+    }
+
+    /// Gives the log files to the user the daemon is about to become.
+    pub fn chown(&self, uid: u32, gid: u32) {
+        let state = self.state();
+        for source in Source::ALL {
+            let Sink::File(file) = state.sink(source) else {
+                continue;
+            };
+            let regular = file.file().metadata().is_ok_and(|m| m.is_file());
+            if regular && let Err(e) = std::os::unix::fs::fchown(file.file(), Some(uid), Some(gid))
+            {
+                self.report(vec![format!(
+                    "Cannot change the owner of the {} log: {e}",
+                    source.name()
+                )]);
+            }
+        }
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.0
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn open(&self, config: Config) -> Vec<String> {
+        let (state, errors) = State::open(config);
+        let most_verbose = Source::ALL
+            .iter()
+            .map(|s| state.config.source(*s).level.number())
+            .max()
+            .unwrap_or(Priority::Debug.number());
+        self.0.most_verbose.store(most_verbose, Ordering::Relaxed);
+        *self.0.state.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(state);
+        errors
+    }
+
+    /// The logger's own messages, which do not depend on it being the subscriber.
+    fn own(&self, priority: Priority, message: String) {
+        let state = self.state();
+        if priority > state.config.source(Source::Daemon).level {
+            return;
+        }
+        let mut record = self.head(Source::Daemon);
+        record.number(Field::Level, priority.number().into());
+        self.origin(&mut record);
+        record.text(Field::Msg, message);
+        self.write(&state, Source::Daemon, priority, &record);
+    }
+
+    fn report(&self, errors: Vec<String>) {
+        for error in errors {
+            self.own(Priority::Error, error);
+        }
+    }
+
+    fn announce(&self, message: &str) {
+        self.own(Priority::Info, message.to_owned());
+    }
+
+    /// The fields every line starts with.
+    fn head(&self, source: Source) -> Record {
+        let mut record = Record::default();
+        record.number(Field::Time, now_usec());
+        record.text(Field::Comm, self.0.program.as_str());
+        record.text(Field::Source, source.name());
+        record
+    }
+
+    /// Who is logging.
+    fn origin(&self, record: &mut Record) {
+        record.text(Field::InvocationId, self.0.invocation_id.as_str());
+        record.number(Field::Tid, sys::thread_id());
+        if let Some(name) = std::thread::current().name() {
+            record.text(Field::Thread, name);
+        }
+    }
+
+    fn write(&self, state: &State, source: Source, priority: Priority, record: &Record) {
+        let line = |format: Format| {
+            let mut line = match format {
+                Format::Json => format::json(record),
+                Format::Logfmt | Format::Journal => format::logfmt(record),
+            };
+            line.push(b'\n');
+            line
+        };
+        let format = state.config.source(source).format;
+        match state.sink(source) {
+            Sink::Off => {}
+            Sink::Stderr => sink::write_stderr(&self.0.stderr, &line(format)),
+            Sink::Stdout => sink::write_stdout(&self.0.stdout, &line(format)),
+            Sink::File(file) => file.write(&line(format)),
+            Sink::Journal(journal) => {
+                if !journal.send(&format::journal(record), true) {
+                    sink::write_stderr(&self.0.stderr, &line(format));
+                }
+            }
+            Sink::Syslog(socket) => {
+                let now = now_usec();
+                let mut message = format!(
+                    "<{}>{} {}[{}]: ",
+                    u32::from(state.config.facility.code()) * 8 + u32::from(priority.number()),
+                    format::syslog_date(now),
+                    self.0.program,
+                    std::process::id()
+                )
+                .into_bytes();
+                message.extend(format::logfmt(record));
+                if !socket.as_ref().is_some_and(|s| s.send(&message, false)) {
+                    sink::write_stderr(&self.0.stderr, &line(format));
+                }
+            }
+        }
+    }
+
+    fn flood_verdict(&self, state: &State, source: Source) -> crate::flood::Verdict {
+        let limit = state.config.source(source).flood;
+        match (limit, self.0.windows.get(source as usize)) {
+            (Some(limit), Some(window)) if !self.0.unlimited.load(Ordering::Relaxed) => window
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .check(limit, &self.0.program, Instant::now()),
+            _ => crate::flood::Verdict {
+                drop: false,
+                notice: None,
+            },
+        }
+    }
+
+    /// Writes one event. Returns what the fatal hook needs, when it was one.
+    fn log<S>(&self, event: &Event<'_>, ctx: &Context<'_, S>) -> Option<Fatal>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        let meta = event.metadata();
+        let mut route = Route::default();
+        event.record(&mut route);
+
+        let mut spans = Record::default();
+        let mut span_source = None;
+        for span in ctx
+            .event_scope(event)
+            .into_iter()
+            .flat_map(|s| s.from_root())
+        {
+            if let Some(context) = span.extensions().get::<SpanContext>() {
+                spans.merge(&context.record);
+                span_source = context.source.or(span_source);
+            }
+        }
+
+        // a fatal error is always logged, to the daemon log
+        let source = if route.fatal {
+            Source::Daemon
+        } else {
+            route.source.or(span_source).unwrap_or(Source::Daemon)
+        };
+        let priority = if route.fatal {
+            Priority::Alert
+        } else {
+            route
+                .priority
+                .unwrap_or_else(|| Priority::from_level(meta.level()))
+        };
+
+        let state = self.state();
+        let config = state.config.source(source);
+        if !route.fatal && (priority > config.level || matches!(state.sink(source), Sink::Off)) {
+            return None;
+        }
+        let verdict = if route.fatal {
+            crate::flood::Verdict {
+                drop: false,
+                notice: None,
+            }
+        } else {
+            self.flood_verdict(&state, source)
+        };
+
+        let mut fatal_error = None;
+        if !verdict.drop {
+            let mut fields = Collect::default();
+            event.record(&mut fields);
+
+            let mut record = self.head(source);
+            record.number(Field::Level, priority.number().into());
+            self.origin(&mut record);
+            if let Some(line) = meta.line() {
+                record.number(Field::CodeLine, line.into());
+            }
+            record.text(Field::CodeFile, meta.file().unwrap_or_default());
+            record.text(Field::CodeFunc, meta.module_path().unwrap_or_default());
+            record.merge(&spans);
+            record.merge(&fields.record);
+
+            let mut message = fields.message;
+            if !fields.extra.is_empty() {
+                if !message.is_empty() {
+                    message.push(' ');
+                }
+                message.push_str(&fields.extra);
+            }
+            if route.fatal {
+                record.text(Field::MsgId, msgid::FATAL);
+                let errno = match record.get(Field::Errno) {
+                    Some(Value::Signed(n)) => format::errno_field(*n),
+                    Some(Value::Unsigned(n)) => {
+                        i64::try_from(*n).ok().and_then(format::errno_field)
+                    }
+                    _ => None,
+                };
+                fatal_error = Some(Fatal {
+                    file: meta.file().unwrap_or_default(),
+                    line: meta.line().unwrap_or_default(),
+                    function: meta.module_path().unwrap_or_default(),
+                    message: message.clone(),
+                    errno,
+                    thread: std::thread::current().name().unwrap_or_default().to_owned(),
+                });
+                fatal::logged();
+            }
+            record.text(Field::Msg, message);
+            self.write(&state, source, priority, &record);
+        }
+
+        if let Some(notice) = verdict.notice {
+            // no level and no thread: it is about the source, not about who was logging
+            let mut record = self.head(source);
+            record.text(Field::InvocationId, self.0.invocation_id.as_str());
+            record.text(Field::MsgId, msgid::FLOOD_PROTECTION);
+            record.text(Field::Msg, notice);
+            self.write(&state, source, priority, &record);
+        }
+        fatal_error
+    }
+}
+
+impl<S> Layer<S> for Logger
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn register_callsite(&self, meta: &'static Metadata<'static>) -> Interest {
+        // spans carry context whatever their level is; events are asked about every time, so that a new
+        // configuration needs no rebuild of what `tracing` has cached
+        if meta.is_span() {
+            Interest::always()
+        } else {
+            Interest::sometimes()
+        }
+    }
+
+    fn enabled(&self, meta: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
+        let fields = meta.fields();
+        meta.is_span()
+            || *meta.level() == tracing::Level::ERROR
+            || fields.field("priority").is_some()
+            || fields.field(fatal::MARK).is_some()
+            || Priority::from_level(meta.level()).number()
+                <= self.0.most_verbose.load(Ordering::Relaxed)
+    }
+
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else { return };
+        let mut route = Route::default();
+        let mut fields = Collect::default();
+        {
+            let Some(_busy) = Busy::enter() else { return };
+            attrs.record(&mut route);
+            attrs.record(&mut fields);
+        }
+        span.extensions_mut().insert(SpanContext {
+            record: fields.record,
+            source: route.source,
+        });
+    }
+
+    fn on_record(&self, id: &Id, values: &SpanRecord<'_>, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else { return };
+        let mut route = Route::default();
+        let mut fields = Collect::default();
+        {
+            let Some(_busy) = Busy::enter() else { return };
+            values.record(&mut route);
+            values.record(&mut fields);
+        }
+        if let Some(context) = span.extensions_mut().get_mut::<SpanContext>() {
+            context.record.merge(&fields.record);
+            context.source = route.source.or(context.source);
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        let fatal_error = {
+            let Some(_busy) = Busy::enter() else { return };
+            self.log(event, &ctx)
+        };
+        // outside the guard, so that the hook can log
+        if let Some(fatal_error) = fatal_error
+            && let Some(hook) = self.0.hook.get()
+        {
+            hook(&fatal_error);
+        }
+    }
+}

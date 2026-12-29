@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The operating system calls of the logs, and the only `unsafe` of the crate.
+
+use std::io::{self, IoSlice};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::net::UnixDatagram;
+use std::time::{Duration, Instant};
+
+use nix::fcntl::{FcntlArg, SealFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::memfd::{MFdFlags, memfd_create};
+use nix::sys::socket::{ControlMessage, MsgFlags, send, sendmsg};
+
+/// Ends the process at once: no exit handlers, which could wait for what a dying process holds.
+pub(crate) fn exit_now(code: i32) -> ! {
+    // SAFETY: _exit() has no preconditions, it does not return and touches no memory of the process.
+    unsafe { libc::_exit(code) }
+}
+
+pub(crate) fn thread_id() -> u64 {
+    nix::unistd::gettid().as_raw().unsigned_abs().into()
+}
+
+pub(crate) fn redirect_stderr(to: BorrowedFd<'_>) -> io::Result<()> {
+    nix::unistd::dup2_stderr(to).map_err(io::Error::from)
+}
+
+/// Whether `fd` is the stream that the `JOURNAL_STREAM` variable of systemd names, as `device:inode`.
+pub(crate) fn is_stream(fd: BorrowedFd<'_>, journal_stream: &str) -> bool {
+    let Some((device, inode)) = journal_stream.split_once(':') else {
+        return false;
+    };
+    let Ok(stat) = nix::sys::stat::fstat(fd) else {
+        return false;
+    };
+    device.parse() == Ok(stat.st_dev) && inode.parse() == Ok(stat.st_ino)
+}
+
+/// Writes to a pipe, socket or terminal, waiting for room at most until `deadline`. Returns the bytes written.
+///
+/// A pipe or socket that reports room takes `PIPE_BUF` bytes without blocking.
+pub(crate) fn write_before(fd: BorrowedFd<'_>, buf: &[u8], deadline: Instant) -> usize {
+    let mut written = 0;
+    while let Some(rest) = buf.get(written..).filter(|r| !r.is_empty()) {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
+        let mut fds = [PollFd::new(fd, PollFlags::POLLOUT)];
+        match poll(&mut fds, timeout) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(_) => break,
+        }
+        let chunk = rest.get(..libc::PIPE_BUF).unwrap_or(rest);
+        match nix::unistd::write(fd, chunk) {
+            Ok(0) => break,
+            Ok(n) => written += n,
+            // another writer of the same pipe took the room
+            Err(nix::errno::Errno::EINTR | nix::errno::Errno::EAGAIN) if !wait.is_zero() => {}
+            Err(_) => break,
+        }
+    }
+    written
+}
+
+/// Sends one datagram. With `wait` false, a full socket fails at once.
+pub(crate) fn send_datagram(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::Result<()> {
+    let mut flags = MsgFlags::MSG_NOSIGNAL;
+    if !wait {
+        flags |= MsgFlags::MSG_DONTWAIT;
+    }
+    send(socket.as_raw_fd(), data, flags)?;
+    Ok(())
+}
+
+/// Passes `data` to the journal in a sealed memory file, for what does not fit in a datagram.
+pub(crate) fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::Result<()> {
+    let memfd = memfd_create(c"journald", MFdFlags::MFD_ALLOW_SEALING)?;
+    let mut rest = data;
+    while !rest.is_empty() {
+        let n = nix::unistd::write(memfd.as_fd(), rest)?;
+        rest = rest.get(n..).unwrap_or_default();
+    }
+    let seals = SealFlag::F_SEAL_SHRINK | SealFlag::F_SEAL_GROW | SealFlag::F_SEAL_WRITE;
+    fcntl(memfd.as_fd(), FcntlArg::F_ADD_SEALS(seals))?;
+
+    let fds = [memfd.as_raw_fd()];
+    let mut flags = MsgFlags::MSG_NOSIGNAL;
+    if !wait {
+        flags |= MsgFlags::MSG_DONTWAIT;
+    }
+    let empty: [IoSlice<'_>; 0] = [];
+    sendmsg::<()>(
+        socket.as_raw_fd(),
+        &empty,
+        &[ControlMessage::ScmRights(&fds)],
+        flags,
+        None,
+    )?;
+    Ok(())
+}
+
+/// How long a log call may wait for an output that does not take data.
+pub(crate) const STALL: Duration = Duration::from_secs(1);

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the tests of the logger share.
+
+// each test binary uses its own part
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+
+use nd_log::{Logger, Settings, invocation_id};
+
+pub const INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+
+pub fn logger() -> Logger {
+    Logger::new("netdata", invocation_id(Some(INVOCATION), None))
+}
+
+/// Every source to `<dir>/<source>.log`, with `options` before the '@'.
+pub fn settings(dir: &Path, options: &str) -> Settings {
+    let dir = dir.display().to_string();
+    let mut s = Settings::defaults(&dir, false, None);
+    for (setting, name) in [
+        (&mut s.daemon, "daemon"),
+        (&mut s.collector, "collector"),
+        (&mut s.access, "access"),
+        (&mut s.health, "health"),
+        (&mut s.aclk, "aclk"),
+    ] {
+        *setting = format!("{options}@{dir}/{name}.log");
+    }
+    // the level of the section would hide the debug lines of these three
+    s.level = "info".to_owned();
+    s
+}
+
+/// The lines of a log file, without what changes from run to run.
+pub fn lines(path: PathBuf) -> Vec<String> {
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.lines().map(without_volatile).collect()
+}
+
+/// Drops `time`, `tid` and `thread` from a logfmt or JSON line.
+pub fn without_volatile(line: &str) -> String {
+    if line.starts_with('{') {
+        let mut object: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(line).unwrap();
+        for key in ["time", "tid", "thread"] {
+            object.remove(key);
+        }
+        return serde_json::Value::Object(object).to_string();
+    }
+    let mut line = line.to_owned();
+    for key in ["time=", "tid=", "thread="] {
+        if let Some(start) = line.find(key) {
+            let end = line[start..]
+                .find(' ')
+                .map_or(line.len(), |n| start + n + 1);
+            line.replace_range(start..end, "");
+        }
+    }
+    line.trim_end().to_owned()
+}
