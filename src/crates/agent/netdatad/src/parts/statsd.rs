@@ -4,21 +4,21 @@
 //! - Needs: `[statsd]`, the files of `statsd.d`, and the data model for the charts.
 //! - Gives: nothing.
 //! - Start: after the model. Stop: [`Step::CollectorsStreaming`].
-//! - To join: [`Flush`](nd_statsd::Flush) has to go to the charts of the local host. Until then what is received is
-//!   counted, and forgotten at the end of each interval.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use nd_statsd::{Apps, Server, Statsd};
+use nd_model::Host;
+use nd_model::collect::Now;
+use nd_statsd::{Apps, HostCharts, Server, Statsd};
 use parking_lot::Mutex;
 
 use crate::frame::Parts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
-use crate::status::now_ut;
+use crate::status::now_s;
 
-pub async fn start(parts: &mut Parts, settings: &Settings) {
+pub async fn start(parts: &mut Parts, settings: &Settings, localhost: &Arc<Host>) {
     let Some(options) = settings.statsd() else {
         return;
     };
@@ -50,15 +50,15 @@ pub async fn start(parts: &mut Parts, settings: &Settings) {
             }
         }
     });
+    let mut charts = HostCharts::new(localhost.clone());
     parts.every_blocking(
         Step::CollectorsStreaming,
         "statsd charts",
         every,
         move || {
-            let now_s = i64::try_from(now_ut() / 1_000_000).unwrap_or(0);
-            let flushed = statsd.lock().flush(now_s);
-            // free it without the lock
-            drop(flushed);
+            // collected without the lock: the server must not wait for the charts
+            let flushed = statsd.lock().flush(now_s());
+            charts.apply(&flushed, Now::read());
         },
     );
 }

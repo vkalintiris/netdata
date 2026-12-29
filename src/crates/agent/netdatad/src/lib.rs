@@ -27,6 +27,7 @@ pub mod parts;
 pub mod privileges;
 pub mod protocol;
 pub mod report;
+pub mod scripts;
 pub mod settings;
 pub mod shutdown;
 pub mod start;

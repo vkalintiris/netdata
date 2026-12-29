@@ -2,6 +2,7 @@
 //! Runs the two binaries, each daemon with directories of its own. None listens on a port, sends a report anywhere but
 //! to the test, or needs root.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -327,6 +328,49 @@ fn the_next_start_knows_how_the_last_run_ended() {
     assert!(told.stdout.is_empty() && told.stderr.is_empty());
     assert_eq!(running.wait().code(), Some(0));
     assert!(agent.reasons().contains("cmd-exit"));
+}
+
+/// The times and values of one dimension that a plugin of the test collects.
+fn samples(agent: &Agent) -> BTreeMap<i64, f64> {
+    let (_, body) = agent.get("/api/v1/data?chart=test.chart&after=-600&format=json");
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let rows = answer["data"].as_array().cloned().unwrap_or_default();
+    rows.iter()
+        .filter_map(|row| Some((row[0].as_i64()?, row[1].as_f64()?)))
+        .collect()
+}
+
+#[test]
+fn what_a_plugin_collects_is_answered_and_survives_a_restart() {
+    let agent = Agent::new();
+    let plugin = agent.at("plugins/test.plugin");
+    let script = "#!/bin/sh\n\
+        echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
+        echo \"DIMENSION one '' absolute 1 10\"\n\
+        echo \"CLABEL colour blue 1\"\necho CLABEL_COMMIT\n\
+        while echo BEGIN test.chart && echo SET one = 425 && echo END; do sleep 1; done\n";
+    fs::write(&plugin, script).unwrap();
+    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let running = agent.start();
+    let before = wait_for("samples", || Some(samples(&agent)).filter(|s| s.len() > 2));
+    assert!(before.values().all(|v| *v == 42.5), "{before:?}");
+    let (_, contexts) = agent.get("/api/v1/context?context=test.context&options=full");
+    assert!(contexts.contains("\"colour\":\"blue\""), "{contexts}");
+    assert!(running.stop(Signal::SIGTERM).success());
+
+    // now nothing collects the chart: what is known of it is what was stored
+    fs::remove_file(&plugin).unwrap();
+    let running = agent.start();
+    let after = wait_for("the stored samples", || {
+        Some(samples(&agent)).filter(|s| !s.is_empty())
+    });
+    for (time, value) in &before {
+        assert_eq!(after.get(time), Some(value), "{time} of {after:?}");
+    }
+    let (_, contexts) = agent.get("/api/v1/context?context=test.context&options=full");
+    assert!(contexts.contains("\"colour\":\"blue\""), "{contexts}");
+    assert!(running.stop(Signal::SIGTERM).success());
 }
 
 #[test]

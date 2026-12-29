@@ -14,12 +14,20 @@ use tokio::sync::mpsc;
 use crate::commands::{Command, Commands, Socket};
 use crate::environment::{self, Found, Variables};
 use crate::frame::Parts;
-use crate::parts::{functions, metadata, registry, statsd, web};
+use crate::parts::model::local::{self, About, Local};
+use crate::parts::{
+    collectors, contexts, functions, metadata, model, registry, statsd, storage, web,
+};
 use crate::protocol::Answer;
+use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::shutdown::{Step, Timeline};
 use crate::start::Ground;
-use crate::status::StatusFile;
+use crate::status::{StatusFile, now_s};
+use crate::tools;
+
+/// The version of the metric correlations, which Cloud and parents get to know (`metric_correlations_version`).
+const METRIC_CORRELATIONS: i32 = 1;
 
 fn listen(kind: SignalKind) -> Signal {
     match signal(kind) {
@@ -225,7 +233,7 @@ pub async fn run(ground: Ground) -> bool {
         run_dir,
         home,
         tz,
-        timezone: _timezone,
+        timezone,
         socket,
         web: bound,
         leftovers,
@@ -235,6 +243,7 @@ pub async fn run(ground: Ground) -> bool {
     // the signals that arrive during the start wait for its end
     let mut signals = Signals::new();
     let settings = Arc::new(settings);
+    let started = now_s();
     let mut parts = Parts::default();
 
     steps.next("commands liveness support");
@@ -275,47 +284,117 @@ pub async fn run(ground: Ground) -> bool {
             guid: &guid.text,
             run_dir: &run_dir,
             home,
-            tz,
+            tz: tz.clone(),
             socket: &socket,
             log: logger.child_env(),
         },
     );
-    let script = env.directories.plugins.join("system-info.sh");
+    let directory = env.directories.plugins.clone();
+    let script = directory.join("system-info.sh");
     let (mut info, found) =
         system_info(&spawner, script, &environment::variables(&env, &more)).await;
     env.system_info = found;
     let variables = environment::variables(&env, &more);
     status.describe_hardware(&mut info);
+    info.mc_version = METRIC_CORRELATIONS;
     let info = Arc::new(info);
     status.tell(|now| now.system_info = Some(info.clone()));
+    let scripts = Scripts {
+        spawner: spawner.clone(),
+        directory,
+        variables: variables.clone(),
+    };
+
+    steps.next("dbengine");
+    let storage = Arc::new(storage::start(&mut parts, &settings, &status).await);
 
     steps.next("sqlite");
-    let metadata = metadata::start(&mut parts, &settings, &status, guid.uuid).await;
+    let retained = storage.retained(&settings.directories.cache);
+    let metadata = metadata::start(&mut parts, &settings, &status, guid.uuid, retained).await;
 
     steps.next("inflight functions");
     let functions = functions::start(&mut parts);
 
     steps.next("dyncfg");
-    // the function `config` ends when nobody holds it
-    let _dyncfg = functions::dyncfg(&settings, &functions, &guid, &commands);
+    let dyncfg = functions::dyncfg(&settings, &functions, &guid, &commands);
 
     steps.next("registry");
     let registry = registry::start(&settings).await;
 
+    steps.next("RRD structures");
+    let late = contexts::Late::default();
+    let contexts = contexts::open(&settings.config, &storage, &metadata, &late);
+    let needs = model::Needs {
+        settings: settings.clone(),
+        storage: storage.clone(),
+        metadata: metadata.clone(),
+        contexts: contexts.clone(),
+        functions: functions.calls.clone(),
+        local_functions: functions.localhost.clone(),
+        late,
+        about: About {
+            guid: guid.text.clone(),
+            timezone,
+            system: info,
+        },
+    };
+    let Ok(model) = tokio::task::spawn_blocking(move || model::open(&needs)).await else {
+        fatal!("the start of the model panicked");
+    };
+    model::start(&mut parts, &model, &status);
+    contexts::start(&mut parts, &contexts);
+
+    steps.next("localhost labels");
+    let local = Local {
+        host: model.localhost.clone(),
+        settings: settings.clone(),
+        scripts: scripts.clone(),
+        tz,
+    };
+    local::start(&mut parts, local, &commands).await;
+    metadata::pending::start(&mut parts, &metadata, &model.hosts);
+
     steps.next("web server api");
     if let Some(bound) = bound {
+        let notification_methods = Arc::default();
+        web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
+        let (start_time_ms, shutdown_time_ms) = metadata.restart_times();
+        let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
+        let disk_quota_mib = storage.disk_quota;
         let needs = web::Needs {
             settings: settings.clone(),
             guid: guid.uuid,
             status: status.clone(),
             functions: functions.calls.clone(),
             registry,
+            hosts: model.hosts.clone(),
+            contexts,
+            storage,
+            build: Arc::new(build),
+            known: web::Known {
+                nodes: web::nodes(&model.hosts),
+                nodes_version: model.nodes_version,
+                notification_methods,
+                disk_quota_mib,
+                started,
+                start_time_ms,
+                shutdown_time_ms,
+            },
         };
         web::start(&mut parts, bound, needs).await;
     }
 
     steps.next("static threads");
-    statsd::start(&mut parts, &settings).await;
+    statsd::start(&mut parts, &settings, &model.localhost).await;
+    let needs = collectors::Needs {
+        settings: &settings,
+        hosts: &model.hosts,
+        localhost: &model.localhost,
+        dyncfg: &dyncfg,
+        spawner: &spawner,
+        variables: &variables,
+    };
+    collectors::start(&mut parts, &needs);
     let mut watch = Watch::new(status.clone());
     parts.every_blocking(Step::Maintenance, "status file", Watch::EVERY, move || {
         watch.look();
@@ -337,8 +416,6 @@ pub async fn run(ground: Ground) -> bool {
     status.running();
     // after the status file: who sees it ready may end it at once, and that is no failed start
     commands.set_ready();
-    // what collects data starts its children with these
-    drop(variables);
 
     let reason = loop {
         let event = tokio::select! {

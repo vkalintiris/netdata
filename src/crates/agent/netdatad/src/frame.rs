@@ -123,6 +123,35 @@ impl Parts {
         });
     }
 
+    /// Calls `work` on a thread that may block as long as it says that there is more, and again every `period`, until
+    /// `step`. So the stop waits for one piece of the work only.
+    pub fn while_blocking(
+        &mut self,
+        step: Step,
+        part: &'static str,
+        period: Duration,
+        mut work: impl FnMut() -> bool + Send + 'static,
+    ) {
+        self.task(step, part, move |stopping| async move {
+            while !stopping.is_cancelled() {
+                let done = tokio::task::spawn_blocking(move || {
+                    let more = work();
+                    (work, more)
+                });
+                let Some((again, more)) = unless_panicked(part, done).await else {
+                    return;
+                };
+                work = again;
+                if !more {
+                    tokio::select! {
+                        () = stopping.cancelled() => {}
+                        () = tokio::time::sleep(period) => {}
+                    }
+                }
+            }
+        });
+    }
+
     /// Runs every step. `true` when nothing had to be given up.
     pub async fn stop(self, timeline: &Timeline) -> bool {
         let mut complete = true;

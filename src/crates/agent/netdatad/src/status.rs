@@ -29,6 +29,11 @@ pub fn now_ut() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
+/// The clock of the wall, in seconds.
+pub fn now_s() -> nd_base::Seconds {
+    i64::try_from(now_ut() / 1_000_000).unwrap_or(0)
+}
+
 /// The seconds of a line such as `/proc/uptime`.
 fn boottime() -> i64 {
     nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME).map_or(0, |t| t.tv_sec())

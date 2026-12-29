@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The databases of the metadata, `netdata-meta.db` and `context-meta.db`, and the thread that writes them.
 //!
-//! - Needs: the cache directory, `[sqlite]`, and an answer to "has this metric samples?" ([`DimensionData`]).
-//! - Gives: [`Store`], from which the model and the contexts load archived hosts and charts at the start; [`Writer`], to
-//!   which the hooks of the model, contexts, health and streaming submit changes; the database for health, which has
-//!   tables of its own in it.
+//! - Needs: the cache directory, `[sqlite]`, and the answer of storage to "has this metric samples?" ([`DimensionData`]).
+//! - Gives: [`Metadata`], from which the model and the contexts load archived hosts and charts, and to which they submit
+//!   changes. [`pending`] stores what the model marked as changed.
 //! - Start: before the model. Stop: the writer in [`Step::Metadata`], after everything that submits; the databases in
 //!   [`Step::Databases`], contexts first, as that connection has the other file attached.
-//! - To join: `AnyRetention` has to ask dbengine. Until then it says that everything has samples, so that the clean-up
-//!   removes nothing.
+//! - To join: health has tables of its own in the first database.
+
+pub mod pending;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 use nd_base::DbMode;
 use nd_log::fatal;
 use nd_metadata::{
-    AgentEvent, DimensionData, DimensionRetention, Limits, Maintenance, Store, Write, Writer,
+    AgentEvent, DimensionData, Error, Limits, Maintenance, Reader, Store, Write, Writer,
     WriterOptions,
 };
 use nd_sqlite::{Config, Database, Location, open_context, open_meta};
+use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::built;
@@ -32,17 +33,13 @@ use crate::status::StatusFile;
 const PATIENCE: Duration = Duration::from_secs(60);
 const CLOSE_PATIENCE: Duration = Duration::from_secs(5);
 
-struct AnyRetention;
-
-impl DimensionData for AnyRetention {
-    fn retention(&self, _: Uuid) -> DimensionRetention {
-        DimensionRetention::Stored
-    }
-}
-
-pub struct Joined {
-    pub store: Arc<Store>,
-    pub writer: Arc<Writer>,
+pub struct Metadata {
+    store: Arc<Store>,
+    writer: Arc<Writer>,
+    /// Connections that nobody uses now.
+    readers: Mutex<Vec<Reader>>,
+    /// The databases are files. Those in memory know nothing of an earlier run.
+    has_files: bool,
 }
 
 fn open(config: &Config, needed: bool) -> Option<(Arc<Database>, Arc<Database>)> {
@@ -76,7 +73,8 @@ pub async fn start(
     settings: &Settings,
     status: &StatusFile,
     guid: Uuid,
-) -> Joined {
+    data: Arc<dyn DimensionData>,
+) -> Arc<Metadata> {
     let sqlite = settings::sqlite(&settings.config);
     let journal_size_limit = sqlite.journal_size_limit;
     let config = Config::new(
@@ -85,12 +83,13 @@ pub async fn start(
     );
     let needed = settings.db.mode == DbMode::DbEngine;
     let opened = tokio::task::spawn_blocking(move || {
-        open(&config, needed).or_else(|| {
+        match open(&config, needed) {
+            Some(files) => Some((files, true)),
             // everything else needs databases, so it gets some that nobody will miss
-            open(&Config::new(Location::Memory, sqlite), true)
-        })
+            None => Some((open(&Config::new(Location::Memory, sqlite), true)?, false)),
+        }
     });
-    let Ok(Some((meta, context))) = opened.await else {
+    let Ok(Some(((meta, context), has_files))) = opened.await else {
         fatal!("Cannot open the databases of the metadata");
     };
 
@@ -103,7 +102,7 @@ pub async fn start(
         store.clone(),
         WriterOptions {
             capacity: WriterOptions::CAPACITY,
-            data: Arc::new(AnyRetention),
+            data,
             maintenance: Some(Maintenance::new(limits, Instant::now())),
         },
     );
@@ -111,13 +110,20 @@ pub async fn start(
         Ok(writer) => Arc::new(writer),
         Err(e) => fatal!("Cannot start the thread that writes the metadata: {e}"),
     };
-    let joined = Joined { store, writer };
-    joined.submit(vec![Write::MachineGuidChanged(guid)]);
+    let joined = Arc::new(Metadata {
+        store,
+        writer,
+        readers: Mutex::default(),
+        has_files,
+    });
+    joined.submit_or_log(vec![Write::MachineGuidChanged(guid)]);
     if let Some(value) = status.last_shutdown_ut() {
-        joined.submit(vec![event(AgentEvent::ShutdownTime, value)]);
+        joined.submit_or_log(vec![event(AgentEvent::ShutdownTime, value)]);
     }
 
+    let readers = joined.clone();
     parts.on_stop_blocking(Step::Databases, "databases", move || {
+        readers.readers.lock().clear();
         for database in [context, meta] {
             // what stays open is replayed from its log at the next start, and is logged
             let _ = database.close(CLOSE_PATIENCE);
@@ -141,33 +147,75 @@ fn event(kind: AgentEvent, value: i64) -> Write {
     }
 }
 
-impl Joined {
-    fn submit(&self, batch: Vec<Write>) {
-        let result = self.writer.submit(batch, |stored| {
-            if let Err(failed) = stored {
-                tracing::error!(
-                    "METADATA: cannot store what the start changed: {}",
-                    failed.error
-                );
+impl Metadata {
+    /// Queues changes that can be made again: `failed` is told on the writing thread, or at once, when they are not stored.
+    /// It must not wait.
+    pub fn submit(&self, batch: Vec<Write>, failed: impl Fn(&Error) + Send + Sync + 'static) {
+        let failed = Arc::new(failed);
+        let later = failed.clone();
+        let result = self.writer.submit(batch, move |stored| {
+            if let Err(lost) = stored {
+                later(&lost.error);
             }
         });
-        if let Err(e) = result {
-            tracing::error!("METADATA: cannot store what the start changed: {e}");
+        if let Err(rejected) = result {
+            tracing::debug!("METADATA: the queue takes no more: {rejected}");
+            failed(&Error::Shutdown);
         }
     }
 
+    /// Queues changes that nobody makes again when they are lost.
+    pub fn submit_or_log(&self, batch: Vec<Write>) {
+        self.submit(batch, |e| {
+            tracing::error!("METADATA: cannot store a change: {e}");
+        });
+    }
+
+    /// Reads the databases with a connection of its own. `None` when they are in memory: they have nothing to load.
+    pub fn read<T>(
+        &self,
+        work: impl FnOnce(&Reader) -> Result<T, Error>,
+    ) -> Option<Result<T, Error>> {
+        if !self.has_files {
+            return None;
+        }
+        let idle = self.readers.lock().pop();
+        let reader = match idle.map_or_else(|| self.store.reader(), Ok) {
+            Ok(reader) => reader,
+            Err(e) => return Some(Err(e)),
+        };
+        let result = work(&reader);
+        if result.is_ok() {
+            self.readers.lock().push(reader);
+        }
+        Some(result)
+    }
+
     /// Stores how long this start took, and tells the median of the last ones, if there are any.
-    pub async fn start_time_median(&self, took: Duration) -> Option<Duration> {
+    pub async fn start_time_median(self: &Arc<Self>, took: Duration) -> Option<Duration> {
         let took = i64::try_from(took.as_micros()).unwrap_or(i64::MAX);
-        self.submit(vec![
+        self.submit_or_log(vec![
             event(AgentEvent::StartTime, took),
             Write::PruneAgentEvents,
         ]);
-        let store = self.store.clone();
+        let this = self.clone();
         let read = tokio::task::spawn_blocking(move || {
-            store.reader()?.agent_event_median(AgentEvent::StartTime)
+            this.read(|reader| reader.agent_event_median(AgentEvent::StartTime))
         });
-        let median = read.await.ok()?.ok()??;
+        let median = read.await.ok()??.ok()??;
         u64::try_from(median).ok().map(Duration::from_micros)
+    }
+
+    /// The medians of how long starts and stops took, in milliseconds.
+    pub fn restart_times(&self) -> (u32, u32) {
+        let median = |kind| {
+            let read = self.read(|reader| reader.agent_event_median(kind));
+            let us = read.and_then(Result::ok).flatten().unwrap_or(0);
+            u32::try_from(us / 1000).unwrap_or(0)
+        };
+        (
+            median(AgentEvent::StartTime),
+            median(AgentEvent::ShutdownTime),
+        )
     }
 }

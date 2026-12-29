@@ -38,19 +38,31 @@ pub struct Settings {
     pub db: Db,
     pub plugins: Plugins,
     pub extended_pulse: bool,
+    /// The file has a size limit of old versions for the database.
+    pub legacy_disk_space: bool,
+    pub stream: Config,
     pub cloud: Arc<Config>,
     pub cloud_url: String,
 }
 
-/// stream.conf tells whether this agent is a parent or a child, which decides the default profile.
-pub fn with_stream_role(mut facts: Facts, directories: &Directories) -> Facts {
+/// stream.conf, that of the user or else the stock one.
+fn stream(directories: &Directories) -> Config {
     let stream = Config::new();
     if !stream.load(&directories.config.join("stream.conf"), false) {
         stream.load(&directories.stock_config.join("stream.conf"), false);
     }
+    stream
+}
+
+fn with_role(mut facts: Facts, stream: &Config) -> Facts {
     facts.stream_parent = stream.stream_has_api_enabled();
     facts.stream_child = stream.get_bool("stream", "enabled", false);
     facts
+}
+
+/// stream.conf tells whether this agent is a parent or a child, which decides the default profile.
+pub fn with_stream_role(facts: Facts, directories: &Directories) -> Facts {
+    with_role(facts, &stream(directories))
 }
 
 /// `[sqlite]`. C shows these options only when the file has them.
@@ -94,7 +106,8 @@ fn quarter_of_open_files() -> i64 {
 impl Settings {
     pub fn load(config: Arc<Config>, facts: Facts, startup: Startup) -> Self {
         let directories = startup.directories;
-        let facts = with_stream_role(facts, &directories);
+        let stream = stream(&directories);
+        let facts = with_role(facts, &stream);
         let logs = logs::load(&config, &facts, &directories.log);
         let profile = profile::detect(&config, &facts);
         let defaults = profile.defaults();
@@ -120,6 +133,8 @@ impl Settings {
             db,
             plugins,
             extended_pulse,
+            legacy_disk_space: startup.legacy_disk_space,
+            stream,
             cloud,
             cloud_url,
         }

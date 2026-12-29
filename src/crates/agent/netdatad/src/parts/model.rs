@@ -2,16 +2,14 @@
 //! The hosts, charts and dimensions of `nd-model`, and the hooks that connect all engines.
 //!
 //! - Needs: tiers from [`storage`](super::storage), the archived hosts of [`metadata`](super::metadata), the system
-//!   information for the labels of the local host, one `HostFunctions` for each host.
-//! - Gives: `Arc<nd_model::Hosts>`, to nearly every part. In [`web`](super::web) it replaces `Localhost`.
-//! - Runs: no thread. A task calls the clean-up of obsolete charts and of hosts that are gone each second, on a blocking
-//!   thread (C: the service thread), until `Step::Maintenance`.
-//! - Stop: `Step::HostCollection` calls `Hosts::end_collection`, which closes the metrics of all hosts in the engine, before
-//!   `Step::Storage` closes that. It waits for charts that are locked, so it goes through `Parts::on_stop_blocking`: the
-//!   limit of the step then holds, and a chart that never unlocks is given up.
-//! - Commands: `reload-labels`, `remove-stale-node`, `mark-stale-nodes-ephemeral`. Also here: the detection of what changes
-//!   while the machine runs (`system-info.sh --runtime`), and the timezone, which C looks at every half hour; both change the
-//!   labels and the system information of the local host.
+//!   information for the labels of the local host, [`contexts`](super::contexts), and [`functions`](super::functions).
+//! - Gives: `Arc<nd_model::Hosts>`, to nearly every part.
+//! - Runs: a task that removes obsolete charts and hosts that are gone (C: the service thread), until
+//!   [`Step::Maintenance`]; [`local`] looks at what changes on this machine.
+//! - Stop: [`Step::HostCollection`] closes the metrics of all hosts in the engine, before [`Step::Storage`] closes that. It
+//!   waits for charts that are locked, up to the limit of the step.
+//! - To join: `remove-stale-node` and `mark-stale-nodes-ephemeral` with streaming, and the parts that the table names and
+//!   that are not joined yet.
 //!
 //! # Who gets a hook, in this order
 //!
@@ -31,12 +29,350 @@
 //! | `dimension_removed` | contexts, ML, metadata if not `has_retention` |
 //! | `update_stream` | streaming |
 //! | `collect_point_begin`, `collect_is_anomalous`, `collect_received_anomaly`, `collect_point_end` | ML |
-//! | `chart_collected` | contexts |
+//! | `collect_is_anomalous`, `collect_received_anomaly` | contexts too: they are told of each sample |
 //!
 //! The order matters where one looks at what the other did. The receiver of a child must be gone before anything of the host
 //! is taken apart, as it still collects. The sender goes after health and ML, which send through it. Functions go before
 //! Cloud tells which functions the host has. Metadata comes last at a removal: the others may ask it until then.
 //!
 //! `collect_*`, `chart_removed` and `dimension_removed` run with the chart locked: whoever gets them must not wait and must
-//! not lock a chart. Metadata and contexts only queue there. `chart_collected` is called for each chart in each second: it
-//! must cost next to nothing.
+//! not lock a chart. Metadata and contexts only queue there. The hooks of samples are called for each of them: they must
+//! cost next to nothing.
+//!
+//! Metadata gets most of its changes without a hook: the model marks what changed, and
+//! [`pending`](super::metadata::pending) looks for the marks.
+
+pub mod local;
+
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use nd_base::{DbMode, Seconds};
+use nd_config::sections::db::{Backfill, Db};
+use nd_contexts::Identity;
+use nd_functions::{Functions, HostFunctions};
+use nd_log::fatal;
+use nd_metadata::{ArchivedHost, LoadPolicy, Write};
+use nd_model::{
+    Chart, Counts, Dimension, Hooks, Host, HostData, HostFlags, HostSpec, Hosts, Settings, SlotId,
+};
+use nd_status_file::{Metrics, NodeCounts, Pair};
+use nd_system_info::SystemInfo;
+use uuid::Uuid;
+
+use super::contexts::{Contexts, Late};
+use super::metadata::{Metadata, pending};
+use super::storage;
+use crate::built;
+use crate::frame::Parts;
+use crate::settings::Settings as Options;
+use crate::shutdown::Step;
+use crate::status::{StatusFile, now_s};
+
+/// C looks as often (`SERVICE_HEARTBEAT`).
+const CLEAN_UP_EVERY: Duration = Duration::from_secs(10);
+
+/// The functions of a host, if it has some.
+pub fn functions_of(host: &Host) -> Option<Arc<HostFunctions>> {
+    host.slots.get(SlotId::Functions)
+}
+
+/// The one implementation of the hooks. See the table above.
+struct Engines {
+    contexts: Contexts,
+    metadata: Arc<Metadata>,
+    functions: Arc<Functions>,
+    /// Those of the local host exist before it.
+    local_functions: Arc<HostFunctions>,
+    /// Changes when a host comes or goes.
+    nodes_version: Arc<AtomicU64>,
+}
+
+fn identity(host: &Host) -> Identity {
+    Identity {
+        hostname: host.info().hostname.clone(),
+        node_id: host.node_id.load().as_deref().copied(),
+    }
+}
+
+/// Whether the catalogue has to look for samples of an earlier run. Those of a memory engine went with it.
+fn is_stored(host: &Host) -> bool {
+    host.mode == DbMode::DbEngine
+}
+
+impl Engines {
+    /// The host is in the catalogue, with its present name.
+    fn catalogue(&self, host: &Arc<Host>) {
+        if host.flags().contains(HostFlags::REMOVED) {
+            return;
+        }
+        let contexts = self
+            .contexts
+            .add_host(host.machine_guid, identity(host), is_stored(host));
+        if nd_contexts::model::host(host).is_none() {
+            nd_contexts::model::attach_host(host, contexts);
+            self.nodes_version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn offer_functions(&self, host: &Host) {
+        if functions_of(host).is_none() {
+            let functions = if host.is_localhost {
+                self.local_functions.clone()
+            } else {
+                self.functions.host(())
+            };
+            host.slots.set(SlotId::Functions, functions);
+        }
+    }
+}
+
+impl Hooks for Engines {
+    fn known_chart(&self, host: &Host, id: &str, context: &str) -> Option<Uuid> {
+        nd_contexts::model::known_chart(host, context, id)
+    }
+    fn known_dimension(&self, chart: &Chart, id: &str) -> Option<Uuid> {
+        nd_contexts::model::known_dimension(chart, id)
+    }
+
+    fn host_changed(&self, host: &Arc<Host>) {
+        self.catalogue(host);
+        if !host.flags().contains(HostFlags::ARCHIVED) {
+            self.offer_functions(host);
+        }
+    }
+    fn host_archiving(&self, host: &Arc<Host>) {
+        if let Some(functions) = functions_of(host) {
+            functions.close();
+            host.slots.clear(SlotId::Functions);
+        }
+    }
+    fn host_revived(&self, host: &Arc<Host>) {
+        self.offer_functions(host);
+        self.catalogue(host);
+    }
+    fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
+        self.contexts.remove_host(&host.machine_guid);
+        self.nodes_version.fetch_add(1, Ordering::Relaxed);
+        if replaced {
+            // its successor finds what is stored of it
+            self.contexts
+                .add_host(host.machine_guid, identity(host), is_stored(host));
+        }
+    }
+    fn host_data(&self, host: &Host) -> HostData {
+        nd_contexts::model::host_data(host)
+    }
+
+    fn chart_changed(&self, chart: &Arc<Chart>) {
+        nd_contexts::model::chart_changed(chart);
+    }
+    fn chart_removed(&self, chart: &Arc<Chart>) {
+        nd_contexts::model::chart_removed(chart);
+    }
+    fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
+        nd_contexts::model::dimension_changed(chart, dimension);
+    }
+    fn dimension_removed(
+        &self,
+        chart: &Arc<Chart>,
+        dimension: &Arc<Dimension>,
+        has_retention: bool,
+    ) {
+        nd_contexts::model::dimension_removed(chart, dimension);
+        // the ring of a memory engine goes with the dimension
+        if !has_retention || chart.mode != DbMode::DbEngine {
+            self.metadata
+                .submit_or_log(vec![Write::DeleteDimension(dimension.uuid)]);
+        }
+    }
+
+    fn collect_is_anomalous(&self, dimension: &Dimension, _: Seconds, _: f64, _: bool) -> bool {
+        nd_contexts::model::collect_sample(dimension);
+        false
+    }
+    fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
+        nd_contexts::model::collect_sample(dimension);
+    }
+}
+
+fn settings(db: &Db, backfill: Backfill) -> Settings {
+    Settings {
+        gap_when_lost: u32::try_from(db.gap_when_lost_iterations_above).unwrap_or(u32::MAX),
+        backfill: match backfill {
+            Backfill::New => nd_model::Backfill::New,
+            Backfill::Full => nd_model::Backfill::Full,
+            Backfill::None => nd_model::Backfill::None,
+        },
+        cleanup_obsolete_charts_after: db.cleanup_obsolete_charts_seconds,
+        cleanup_orphan_hosts_after: db.cleanup_orphan_hosts_seconds,
+        cleanup_ephemeral_hosts_after: db.cleanup_ephemeral_hosts_seconds,
+    }
+}
+
+/// What the model is made of.
+pub struct Needs {
+    pub settings: Arc<Options>,
+    pub storage: Arc<storage::Joined>,
+    pub metadata: Arc<Metadata>,
+    pub contexts: Contexts,
+    pub functions: Arc<Functions>,
+    pub local_functions: Arc<HostFunctions>,
+    /// Filled here.
+    pub late: Late,
+    pub about: local::About,
+}
+
+pub struct Joined {
+    pub hosts: Arc<Hosts>,
+    pub localhost: Arc<Host>,
+    pub nodes_version: Arc<AtomicU64>,
+}
+
+/// A host that the last run knew. It is there for queries, and waits for somebody to collect it.
+fn restore(hosts: &Arc<Hosts>, storage: &storage::Joined, stored: ArchivedHost, now: Seconds) {
+    let row = &stored.host;
+    let mut system = SystemInfo::default();
+    system.hops = i16::try_from(row.hops).unwrap_or(1);
+    for (name, value) in &stored.system_info {
+        system.set_by_name(name, value);
+    }
+    let guid = row.id.to_string();
+    let spec = HostSpec {
+        machine_guid: &guid,
+        hostname: &row.hostname,
+        registry_hostname: &row.registry_hostname,
+        os: &row.os,
+        timezone: &row.timezone,
+        abbreviated_timezone: &row.abbrev_timezone,
+        utc_offset: row.utc_offset,
+        program_name: &row.program_name,
+        program_version: &row.program_version,
+        update_every: u32::try_from(row.update_every).unwrap_or(1),
+        ephemeral: stored.ephemeral,
+        system: Arc::new(system),
+        mode: storage.mode,
+        history: storage.history,
+        tiers: storage.tiers.clone(),
+    };
+    let labels = pending::labels(stored.labels);
+    match hosts.define_archived_host(&spec, labels, row.last_connected, now) {
+        Ok(host) => {
+            if let Some(id) = stored.node_id {
+                host.node_id.store(Some(Arc::new(id)));
+            }
+            hosts.hooks.host_changed(&host);
+        }
+        Err(e) => tracing::error!("METADATA: cannot restore the host '{}': {e}", row.hostname),
+    }
+}
+
+fn restore_all(hosts: &Arc<Hosts>, needs: &Needs) {
+    let now = now_s();
+    let policy = LoadPolicy {
+        now,
+        cleanup_ephemeral_after: needs.settings.db.cleanup_ephemeral_hosts_seconds,
+    };
+    let loaded = needs.metadata.read(|reader| {
+        reader.for_each_archived_host(policy, |stored| {
+            restore(hosts, &needs.storage, stored, now);
+            ControlFlow::Continue(())
+        })
+    });
+    match loaded {
+        None | Some(Ok(_)) => {}
+        Some(Err(e)) => tracing::error!("METADATA: cannot read the stored hosts: {e}"),
+    }
+}
+
+/// Makes the local host and the archived ones. It reads the databases.
+pub fn open(needs: &Needs) -> Joined {
+    let Needs {
+        settings: options,
+        storage,
+        about,
+        ..
+    } = needs;
+    let nodes_version = Arc::new(AtomicU64::new(0));
+    let engines = Engines {
+        contexts: needs.contexts.clone(),
+        metadata: needs.metadata.clone(),
+        functions: needs.functions.clone(),
+        local_functions: needs.local_functions.clone(),
+        nodes_version: nodes_version.clone(),
+    };
+    let hosts = Hosts::new(settings(&options.db, storage.backfill), Arc::new(engines));
+    // there is one model
+    let _ = needs.late.set(hosts.clone());
+
+    let registry_hostname = options.registry_hostname();
+    let spec = HostSpec {
+        machine_guid: &about.guid,
+        hostname: &options.host.hostname,
+        registry_hostname: &registry_hostname,
+        os: std::env::consts::OS,
+        timezone: &about.timezone.name,
+        abbreviated_timezone: &about.timezone.abbreviation,
+        utc_offset: about.timezone.offset,
+        program_name: "netdata",
+        program_version: built::VERSION,
+        update_every: u32::try_from(options.db.update_every).unwrap_or(1),
+        ephemeral: options
+            .config
+            .get_bool("global", "is ephemeral node", false),
+        system: about.system.clone(),
+        mode: storage.mode,
+        history: storage.history,
+        tiers: storage.tiers.clone(),
+    };
+    let localhost = match hosts.define_localhost(&spec, now_s()) {
+        Ok(host) => host,
+        Err(e) => fatal!("Cannot create the local host: {e}"),
+    };
+    restore_all(&hosts, needs);
+    Joined {
+        hosts,
+        localhost,
+        nodes_version,
+    }
+}
+
+/// What the status file tells of the hosts.
+fn metrics(counts: &Counts) -> Metrics {
+    let pair = |collected, available| Pair {
+        collected,
+        available,
+    };
+    Metrics {
+        nodes: NodeCounts {
+            total: counts.hosts as u64,
+            receiving: counts.receiving as u64,
+            sending: counts.sending as u64,
+            archived: counts.archived as u64,
+        },
+        metrics: pair(counts.collected_metrics, counts.metrics),
+        instances: pair(counts.collected_instances, counts.instances),
+        contexts: pair(counts.collected_contexts, counts.contexts),
+    }
+}
+
+/// Starts what the model needs regularly, and tells how it ends.
+pub fn start(parts: &mut Parts, joined: &Joined, status: &Arc<StatusFile>) {
+    let ending = joined.hosts.clone();
+    parts.on_stop_blocking(Step::HostCollection, "collection of the hosts", move || {
+        ending.end_collection();
+    });
+    let (hosts, status) = (joined.hosts.clone(), status.clone());
+    parts.every_blocking(
+        Step::Maintenance,
+        "obsolete charts",
+        CLEAN_UP_EVERY,
+        move || {
+            hosts.clean_up(now_s());
+            let now = metrics(&hosts.counts());
+            status.tell(|moment| moment.metrics = now);
+        },
+    );
+}

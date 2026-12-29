@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nd_log::{Logger, fatal};
 use nd_status_file::ExitReason;
@@ -329,5 +329,7 @@ fn run(ground: Ground) -> ExitCode {
         // something hangs, and the runtime would wait for it
         sys::exit_now(0);
     }
+    // a request that still reads from a disk that does not answer must not keep the daemon
+    runtime.shutdown_timeout(Duration::from_secs(1));
     ExitCode::SUCCESS
 }

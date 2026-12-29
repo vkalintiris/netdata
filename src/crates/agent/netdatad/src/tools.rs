@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use nd_config::linux::LinuxHost;
+use nd_config::sections::directories::Directories as Dirs;
 use nd_config::sections::{db, global, logs, profile};
-use nd_config::{Config, Facts, Startup};
+use nd_config::{Config, Facts};
 use nd_sqlite::Location;
 use nd_system_info::{
     BuildInfo, BuildInputs, Directories, InstallType, Runtime, SystemInfo, SystemMemory,
@@ -43,8 +44,7 @@ pub fn simple_pattern(pattern: &str, text: &str) -> u8 {
 }
 
 /// The build of this binary with the directories in use.
-pub fn describe_build(config: &Config, facts: &Facts, startup: &Startup) -> BuildInfo {
-    let dirs = &startup.directories;
+pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo {
     let text = |path: &Path| path.display().to_string();
     let lib = Path::new(built::LIB_DIR);
     let mut info = BuildInfo::new(BuildInputs {
@@ -80,7 +80,7 @@ pub fn describe_build(config: &Config, facts: &Facts, startup: &Startup) -> Buil
 pub fn build_info(line: CommandLine, json: bool) -> u8 {
     let (config, facts, startup) = line.loaded();
     let facts = settings::with_stream_role(facts, &startup.directories);
-    let info = describe_build(&config, &facts, &startup);
+    let info = describe_build(&config, &facts, &startup.directories);
 
     let mut system = SystemInfo::default();
     let script = startup
