@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the scenarios of [`player`](crate::player) do not reach.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -20,8 +20,9 @@ use uuid::Uuid;
 
 use crate::health::lock;
 use crate::log::MOST_REFUSED;
+use crate::messages::{MOST_AT_ONCE as AT_ONCE, for_critical};
 use crate::page::{self, Command, Item, ROOT, Request, id_of};
-use crate::player::{Setup, Stage};
+use crate::player::{Setup, Stage, TestClock};
 use crate::sql::{each, number};
 use crate::{
     Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Processes, Rounds,
@@ -38,7 +39,6 @@ const CLAIM: Uuid = Uuid::from_u128(0x22);
 struct Daemon {
     stage: Stage,
     rounds: Rounds,
-    next: i64,
     chart: Arc<Chart>,
 }
 
@@ -62,7 +62,6 @@ impl Daemon {
         Self {
             stage,
             rounds: Rounds::default(),
-            next: 0,
             chart,
         }
     }
@@ -82,8 +81,8 @@ impl Daemon {
 
     fn round(&mut self) {
         let health = &self.stage.health;
-        if health.clock() >= self.next {
-            self.next = health.round(&mut self.rounds);
+        if health.is_next_due(&self.rounds) {
+            health.round(&mut self.rounds);
         }
         health.idle();
         health.tell_cloud();
@@ -399,32 +398,354 @@ fn silencers_are_kept_in_their_file() {
     assert_eq!(daemon.told().len(), 1);
 }
 
+/// Charts that get values of their own each second.
+impl Daemon {
+    fn charts(&self, count: usize) -> Vec<Arc<Chart>> {
+        let of = |number| chart(&format!("test.chart{number}"));
+        let make = |number| self.stage.chart(&self.stage.local, &of(number));
+        (0..count).map(make).collect()
+    }
+
+    fn run_charts(&mut self, seconds: u32, charts: &[Arc<Chart>], value: i64) {
+        for _ in 0..seconds {
+            self.stage.clock.pass(1);
+            for chart in charts {
+                self.stage.collect(chart, &[("value", value)]);
+            }
+            self.round();
+        }
+    }
+
+    /// The chart, the new and the old status of each script that was started since the last call.
+    fn started(&self) -> Vec<[String; 3]> {
+        let lines = self.stage.scripts.take().into_iter();
+        let of = |line: Vec<String>| [8, 9, 10].map(|at: usize| line[at].clone());
+        lines.map(of).collect()
+    }
+
+    /// The daemon ends, as after a signal or as after `kill -9`, and another one starts three seconds later.
+    fn restart(self, directory: &Path, is_killed: bool) -> Self {
+        if !is_killed {
+            self.stage.health.stop();
+            self.stage.health.run();
+        }
+        let (clock, database) = (self.stage.clock.clone(), self.stage.database.clone());
+        drop(self);
+        clock.pass(3);
+        Self::new(Setup {
+            clock,
+            database,
+            ..Setup::new(directory)
+        })
+    }
+}
+
+const FOR_CRITICAL: usize = for_critical(AT_ONCE);
+
+fn hang(daemon: &Daemon, hangs: bool) {
+    daemon.stage.scripts.hangs.store(hangs, Ordering::Relaxed);
+}
+
 #[test]
-fn messages_wait_for_a_free_place_and_a_script_that_hangs_is_stopped() {
+fn a_critical_message_does_not_wait_for_others_that_hang() {
     let directory = directory(RAISED);
     let mut daemon = Daemon::of(directory.path());
-    let charts: Vec<_> = (0..100)
-        .map(|number| {
-            let chart = chart(&format!("test.chart{number}"));
-            daemon.stage.chart(&daemon.stage.local, &chart)
-        })
-        .collect();
-    let scripts = daemon.stage.scripts.clone();
-    scripts.hangs.store(true, Ordering::Relaxed);
-    for value in [1, 1, 1, 15, 15] {
-        daemon.stage.clock.pass(1);
-        for chart in &charts {
-            daemon.stage.collect(chart, &[("value", value)]);
-        }
-        daemon.round();
-    }
-    assert_eq!(scripts.take().len(), 64);
-    daemon.run(20, 1);
-    assert_eq!(scripts.take().len(), 0);
-    daemon.run(15, 1);
-    assert_eq!(scripts.take().len(), 36);
+    let charts = daemon.charts(AT_ONCE);
+    let (first, second) = charts.split_at(AT_ONCE - FOR_CRITICAL + 10);
+    hang(&daemon, true);
+    daemon.run_charts(3, &charts, 1);
+    daemon.run_charts(1, first, 15);
+    // the last places are not for warnings
+    assert_eq!(daemon.started().len(), AT_ONCE - FOR_CRITICAL);
+    daemon.run_charts(1, second, 25);
+    let started = daemon.started();
+    assert_eq!(started.len(), second.len());
+    assert!(started.iter().all(|[_, status, _]| status == "CRITICAL"));
+    // the time limit of the scripts is 30 seconds
+    daemon.run(30, 1);
+    assert_eq!(daemon.started().len(), 10);
+    daemon.run(35, 1);
     let stopped = format!("SELECT COUNT(*) FROM health_log_detail WHERE exec_code = {STOPPED}");
-    assert_eq!(daemon.count(&stopped), 64);
+    assert_eq!(daemon.count(&stopped), charts.len() as i64);
+}
+
+#[test]
+fn messages_are_sent_by_urgency_and_those_of_an_alert_in_their_order() {
+    let rules = RAISED.replace("to: ", "repeat: warning 5s\nto: ");
+    let directory = directory(&rules);
+    let mut daemon = Daemon::of(directory.path());
+    let charts = daemon.charts(AT_ONCE - FOR_CRITICAL + 4);
+    daemon.run_charts(3, &charts, 1);
+    let (full, few) = charts.split_at(AT_ONCE - FOR_CRITICAL);
+    // people know that these are raised
+    daemon.run_charts(1, &few[..2], 15);
+    assert_eq!(daemon.started().len(), 2);
+    daemon.round();
+    hang(&daemon, true);
+    daemon.run_charts(1, full, 15);
+    assert_eq!(daemon.started().len(), full.len());
+    // all places but those for critical ones are taken: a repetition, a clear, a warning, and one that gets critical
+    daemon.run_charts(7, &few[..1], 15);
+    daemon.run_charts(1, &few[1..2], 1);
+    daemon.run_charts(1, &few[2..], 15);
+    assert_eq!(daemon.started(), [] as [[String; 3]; 0]);
+    daemon.run_charts(1, &few[3..], 25);
+    // it goes before the others, but not before its own warning
+    let of = |chart: &Arc<Chart>, new: &str, old: &str| {
+        [chart.id.to_string(), new.to_owned(), old.to_owned()]
+    };
+    assert_eq!(daemon.started(), [of(&few[3], "WARNING", "CLEAR")]);
+    hang(&daemon, false);
+    daemon.run(35, 1);
+    let started = daemon.started();
+    let place = |wanted: &[String; 3]| started.iter().position(|one| one == wanted);
+    // behind its own warning, which was the last one to start
+    assert!(place(&of(&few[3], "CRITICAL", "WARNING")).is_some());
+    let places = [
+        of(&few[2], "WARNING", "CLEAR"),
+        of(&few[1], "CLEAR", "WARNING"),
+        of(&few[0], "WARNING", "CLEAR"),
+    ]
+    .map(|wanted| place(&wanted).unwrap_or_else(|| panic!("{wanted:?} is not in {started:?}")));
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+#[test]
+fn a_newer_message_replaces_a_repetition_that_waits() {
+    let rules = RAISED.replace("to: ", "repeat: warning 5s\nto: ");
+    let directory = directory(&rules);
+    let mut daemon = Daemon::of(directory.path());
+    let charts = daemon.charts(AT_ONCE - FOR_CRITICAL + 1);
+    daemon.run_charts(3, &charts, 1);
+    let (full, one) = charts.split_at(AT_ONCE - FOR_CRITICAL);
+    daemon.run_charts(2, one, 15);
+    hang(&daemon, true);
+    daemon.run_charts(1, full, 15);
+    daemon.started();
+    daemon.run_charts(8, one, 15);
+    daemon.run_charts(1, one, 1);
+    hang(&daemon, false);
+    daemon.run_charts(35, one, 1);
+    let started = daemon.started();
+    let of_one: Vec<_> = started
+        .iter()
+        .filter(|line| *line[0] == *one[0].id)
+        .collect();
+    assert_eq!(of_one.len(), 1, "{of_one:?}");
+    assert_eq!(of_one[0][1], "CLEAR");
+}
+
+/// The status when the scripts start to hang, and then: what is told after a restart.
+#[test]
+fn what_was_not_told_is_told_after_a_restart() {
+    let told = |status: &str| Some(status.to_owned());
+    for is_killed in [false, true] {
+        for (values, now, expected) in [
+            // the scripts work for the first value; the second message waits behind one that hangs
+            ([15, 1, 1], 1, None),
+            ([15, 25, 1], 1, told("CLEAR")),
+            // the script of the critical one had started
+            ([15, 25, 1], 25, None),
+            ([1, 15, 25], 25, told("CRITICAL")),
+            ([1, 15, 25], 1, told("CLEAR")),
+            ([1, 1, 1], 1, None),
+            ([1, 1, 1], 15, told("WARNING")),
+            // over while the daemon was away
+            ([15, 15, 15], 1, told("CLEAR")),
+            // decision 18
+            ([15, 15, 15], 15, told("WARNING")),
+        ] {
+            let directory = directory(RAISED);
+            let mut daemon = Daemon::of(directory.path());
+            daemon.run(3, 1);
+            daemon.run(2, values[0]);
+            daemon.told();
+            hang(&daemon, true);
+            daemon.run(2, values[1]);
+            daemon.run(2, values[2]);
+            let mut daemon = daemon.restart(directory.path(), is_killed);
+            daemon.run(4, now);
+            let statuses: Vec<_> = daemon
+                .told()
+                .into_iter()
+                .map(|(status, _)| status)
+                .collect();
+            let expected: Vec<_> = expected.into_iter().collect();
+            assert_eq!(
+                statuses, expected,
+                "{values:?}, then {now}, killed: {is_killed}"
+            );
+            // once
+            let mut daemon = daemon.restart(directory.path(), is_killed);
+            daemon.run(4, 1);
+            let again = usize::from(now > 10);
+            assert_eq!(daemon.told().len(), again, "{values:?}, then {now}, again");
+        }
+    }
+}
+
+#[test]
+fn a_resolved_alert_is_told_once_whatever_starts_after_it() {
+    for repeat in ["", "repeat: warning 60s\n"] {
+        let directory = directory(&RAISED.replace("to: ", &format!("{repeat}to: ")));
+        let mut daemon = Daemon::of(directory.path());
+        daemon.run(3, 1);
+        daemon.run(3, 15);
+        daemon.run(3, 1);
+        assert_eq!(daemon.told().len(), 2);
+        for _ in 0..3 {
+            daemon = daemon.restart(directory.path(), false);
+            daemon.run(5, 1);
+            assert_eq!(daemon.status(), Some(Status::Clear));
+            assert_eq!(daemon.told(), []);
+            daemon.stage.health.reload();
+            daemon.run(5, 1);
+            assert_eq!(daemon.told(), []);
+        }
+    }
+}
+
+#[test]
+fn many_messages_wait_at_the_end_and_are_told_after_the_start() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    let places = AT_ONCE - FOR_CRITICAL;
+    let charts = daemon.charts(places + 136);
+    daemon.run_charts(3, &charts, 1);
+    hang(&daemon, true);
+    daemon.run_charts(2, &charts, 15);
+    assert_eq!(daemon.started().len(), places);
+    let sent = "SELECT COUNT(*) FROM health_log_detail WHERE new_status = 3 AND flags & 4";
+    assert_eq!(daemon.count(sent), places as i64);
+    let mut daemon = daemon.restart(directory.path(), false);
+    let charts = daemon.charts(places + 136);
+    daemon.run_charts(4, &charts, 1);
+    // of the raised ones only these were told, so only they are over
+    let started = daemon.started();
+    assert_eq!(started.len(), places);
+    assert!(started.iter().all(|[_, status, _]| status == "CLEAR"));
+}
+
+#[test]
+fn a_script_that_does_not_start_is_tried_again() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    let fails = |daemon: &Daemon, fails| daemon.stage.scripts.fails.store(fails, Ordering::Relaxed);
+    let sent = "SELECT COUNT(*) FROM health_log_detail WHERE flags & 4";
+    daemon.run(3, 1);
+    fails(&daemon, true);
+    daemon.run(5, 15);
+    assert_eq!(daemon.count(sent), 0);
+    fails(&daemon, false);
+    daemon.run(3, 15);
+    assert_eq!(daemon.told().len(), 1);
+    assert_eq!(daemon.count(sent), 1);
+    // but not for ever
+    fails(&daemon, true);
+    daemon.run(70, 1);
+    fails(&daemon, false);
+    daemon.run(3, 1);
+    assert_eq!(daemon.told(), []);
+    assert_eq!(daemon.count(sent), 1);
+}
+
+/// It may have sent the message before it failed.
+#[test]
+fn a_script_that_has_failed_is_not_started_again() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 1);
+    daemon.stage.scripts.code.store(1, Ordering::Relaxed);
+    daemon.run(20, 15);
+    assert_eq!(daemon.told().len(), 1);
+    let failed = "SELECT COUNT(*) FROM health_log_detail WHERE exec_code = 1";
+    assert_eq!(daemon.count(failed), 1);
+    let mut daemon = daemon.restart(directory.path(), true);
+    daemon.run(5, 1);
+    // people may have been told
+    assert_eq!(daemon.told().len(), 1);
+}
+
+/// The database does not say whether people were told that the alert was raised.
+#[test]
+fn a_clear_waits_until_the_database_can_be_read() {
+    let gone = |daemon: &Daemon, is_gone: bool| {
+        let (from, to) = if is_gone { ("", "_x") } else { ("_x", "") };
+        let sql = format!("ALTER TABLE health_log_detail{from} RENAME TO health_log_detail{to}");
+        daemon
+            .stage
+            .database
+            .lock()
+            .unwrap()
+            .execute_batch(&sql)
+            .unwrap();
+    };
+    for (before, after, expected) in [
+        (15, 1, &["CLEAR"][..]),
+        // nobody was told of anything
+        (1, 1, &[]),
+        // raised again: the CLEAR is not needed any more
+        (15, 15, &["WARNING"]),
+    ] {
+        let directory = directory(RAISED);
+        let mut daemon = Daemon::of(directory.path());
+        daemon.run(3, 1);
+        daemon.run(3, before);
+        daemon.told();
+        let mut daemon = daemon.restart(directory.path(), false);
+        // the log is loaded
+        daemon.round();
+        gone(&daemon, true);
+        daemon.run(3, 1);
+        assert_eq!(daemon.started(), [] as [[String; 3]; 0]);
+        daemon.run(3, after);
+        gone(&daemon, false);
+        daemon.run(5, after);
+        let statuses: Vec<_> = daemon
+            .told()
+            .into_iter()
+            .map(|(status, _)| status)
+            .collect();
+        assert_eq!(statuses, expected, "{before}, then {after}");
+    }
+}
+
+#[test]
+fn others_write_while_a_log_is_read() {
+    let directory = directory(RAISED);
+    let database = crate::player::database(nd_sqlite::Location::Directory(directory.path().into()));
+    let mut daemon = Daemon::new(Setup {
+        database: database.clone(),
+        ..Setup::new(directory.path())
+    });
+    daemon.run(3, 1);
+    let clock = daemon.stage.clock.clone();
+    drop(daemon);
+    let mut daemon = Daemon::new(Setup {
+        clock,
+        database: database.clone(),
+        ..Setup::new(directory.path())
+    });
+    let is_free = Arc::new(Mutex::new(None));
+    let answer = is_free.clone();
+    let look = move |_: &Health| {
+        let (tell, told) = std::sync::mpsc::channel();
+        let database = database.clone();
+        std::thread::spawn(move || tell.send(database.lock().is_ok()));
+        let is_free = told.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
+        *lock(&answer) = Some(is_free);
+    };
+    assert!(
+        daemon
+            .stage
+            .health
+            .probe
+            .loading
+            .set(Box::new(look))
+            .is_ok()
+    );
+    daemon.run(1, 1);
+    assert_eq!(*lock(&is_free), Some(true));
 }
 
 #[test]
@@ -448,7 +769,7 @@ fn processes_end_with_a_code() {
         // what stays in the background is not waited for
         ("sleep 5 & exit 0", 0),
     ] {
-        let mut script = processes.start(line.into()).unwrap();
+        let mut script = processes.start(line.as_bytes()).unwrap();
         let result = (0..400).find_map(|_| {
             std::thread::sleep(Duration::from_millis(10));
             script.result()
@@ -972,7 +1293,6 @@ fn the_clock_steps_back() {
         .clock
         .realtime
         .fetch_sub(30_000_000, Ordering::Relaxed);
-    daemon.next -= 30;
     daemon.run(20, 1);
     // nothing new was stored: the alert stays as it was
     assert_eq!(daemon.status(), Some(Status::Warning));
@@ -981,11 +1301,291 @@ fn the_clock_steps_back() {
     assert_eq!(daemon.told().len(), 1);
 }
 
+/// The samples of ten seconds ago are not looked at again.
+#[test]
+fn a_lookup_waits_until_the_clock_is_there_again() {
+    let directory = directory(
+        "template: high\non: test.load\nlookup: average -3s of value\nevery: 1s\nwarn: $this > 10\n",
+    );
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(10, 1);
+    daemon.run(6, 15);
+    assert_eq!(daemon.status(), Some(Status::Warning));
+    let clock = daemon.stage.clock.clone();
+    clock.realtime.fetch_sub(12_000_000, Ordering::Relaxed);
+    let events = daemon.count("SELECT COUNT(*) FROM health_log_detail");
+    daemon.run(20, 15);
+    assert_eq!(daemon.status(), Some(Status::Warning));
+    assert_eq!(
+        daemon.count("SELECT COUNT(*) FROM health_log_detail"),
+        events
+    );
+}
+
+#[test]
+fn messages_have_the_time_of_day() {
+    let time = crate::clock::EngineTime::default();
+    let list = |time| crate::messages::in_time_of_day(b"one=1000,two=2000", time).into_owned();
+    assert_eq!(list(&time), b"one=1000,two=2000");
+    time.follow(-30);
+    assert_eq!(list(&time), b"one=970,two=1970");
+    time.follow(20);
+    assert_eq!(list(&time), b"one=990,two=1990");
+    time.follow(60);
+    assert_eq!(list(&time), b"one=1000,two=2000");
+    assert_eq!(crate::messages::in_time_of_day(b"", &time), &b""[..]);
+}
+
+/// The clock of this computer was an hour ahead, and that of the child is right.
+#[test]
+fn alerts_of_a_child_go_on_when_the_clock_is_set_back() {
+    let directory = directory(RAISED);
+    let mut daemon = short_lived(directory.path());
+    let health = daemon.stage.health.clone();
+    let clock = daemon.stage.clock.clone();
+    let spec = crate::player::host_spec(CHILD, "child", 3600);
+    let child = daemon
+        .stage
+        .hosts
+        .define_host(&spec, health.clock())
+        .unwrap();
+    child.attach(health.clock()).unwrap();
+    let on = Child {
+        is_on: true,
+        delay: 0,
+        log_retention: 86_400,
+    };
+    health.child_connected(&child, &on);
+    let chart = daemon.stage.chart(&child, &chart("test.child"));
+    let ahead = std::cell::Cell::new(3600);
+    let mut run = |seconds: u32, value: i64| {
+        for _ in 0..seconds {
+            clock.pass(1);
+            daemon
+                .stage
+                .collect_at(&chart, health.clock() - ahead.get(), &[("value", value)]);
+            daemon.round();
+        }
+    };
+    run(5, 15);
+    let status = || health.alerts_of_chart(&chart)[0].status;
+    assert_eq!(status(), Status::Warning);
+    health.child_connected(&child, &Child { delay: 20, ..on });
+    clock.realtime.fetch_sub(3_600_000_000, Ordering::Relaxed);
+    ahead.set(0);
+    run(15, 1);
+    assert_eq!(status(), Status::Warning);
+    // the delay is not an hour longer, and the alert is not off for an hour
+    run(10, 1);
+    assert_eq!(status(), Status::Clear);
+    // what people see has the time of day
+    let shown = written(|sink| health.alarms(&child, true, false, sink));
+    let alert = shown["alarms"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let after = |name: &str| alert[name].as_i64().unwrap() - health.clock();
+    assert!((-10..=0).contains(&after("last_status_change")), "{shown}");
+    assert!((-10..=0).contains(&after("last_updated")), "{shown}");
+    assert!((0..=10).contains(&after("next_update")), "{shown}");
+    // somebody sets it ahead again
+    clock.realtime.fetch_add(3_600_000_000, Ordering::Relaxed);
+    ahead.set(3600);
+    run(80, 15);
+    assert_eq!(status(), Status::Warning);
+    // The clock has made no events: raised, clear, raised. This computer has an alert as well, which is raised all the time.
+    let conn = daemon.stage.database.lock().unwrap();
+    let count = |sql: &str| number(&conn, sql, &[]).unwrap().unwrap_or_default();
+    assert_eq!(
+        count("SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2"),
+        0
+    );
+    let changes = |status: Status| {
+        count(&format!(
+            "SELECT COUNT(*) FROM health_log_detail WHERE new_status = {}",
+            status as i32
+        ))
+    };
+    assert_eq!([Status::Warning, Status::Clear].map(changes), [3, 1]);
+}
+
 fn resident_kib() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
     line.and_then(|line| line.split_whitespace().next()?.parse().ok())
         .unwrap_or_default()
+}
+
+/// Each method and each option, over samples that a daemon in C collected as well.
+#[test]
+fn lookups_have_the_values_of_c() {
+    let recorded: Value = serde_json::from_str(include_str!("testdata/lookups.json")).unwrap();
+    let list = |of: &Value, key: &str| of[key].as_array().unwrap().clone();
+    let lookups = list(&recorded, "lookups");
+    let rules: String = lookups
+        .iter()
+        .enumerate()
+        .map(|(number, of)| {
+            let text = |key: &str| of[key].as_str().unwrap();
+            let (on, lookup) = (text("on"), text("lookup"));
+            format!(
+                "template: look{number}\non: {on}\nlookup: {lookup}\nevery: 1s\nwarn: $this > 0\n\n"
+            )
+        })
+        .collect();
+    let directory = directory(&rules);
+    let clock = TestClock::at(0);
+    let start = recorded["start_us"].as_u64().unwrap();
+    let set = |second: u64, offset: i64| {
+        let passed = (second * 1_000_000).saturating_add_signed(offset);
+        clock.set(start + passed, 86_400_000_000 + passed);
+    };
+    set(0, 0);
+    let stage = Stage::new(Setup {
+        clock: clock.clone(),
+        ..Setup::new(directory.path())
+    });
+    let mut charts: Vec<_> = list(&recorded, "charts")
+        .iter()
+        .map(|of| {
+            let samples = list(of, "samples").into_iter().peekable();
+            (stage.chart(&stage.local, of), samples)
+        })
+        .collect();
+    let mut collect = |until: u64| {
+        for (chart, samples) in &mut charts {
+            let second = |sample: &Value| sample[0].as_u64().unwrap();
+            while let Some(sample) = samples.next_if(|sample| second(sample) <= until) {
+                set(second(&sample), 0);
+                let dimensions = chart.dimensions();
+                let ids = dimensions.iter().map(|dimension| &*dimension.id);
+                let values: Vec<_> = ids
+                    .zip(&sample.as_array().unwrap()[1..])
+                    .filter_map(|(id, value)| Some((id, value.as_i64()?)))
+                    .collect();
+                let at = start + second(&sample) * 1_000_000;
+                stage.collect_at_us(chart, at, &values);
+            }
+        }
+    };
+    let (mut rounds, mut compared) = (Rounds::default(), 0);
+    for (place, round) in list(&recorded, "rounds").iter().enumerate() {
+        let (second, is_after) = (round[0].as_u64().unwrap(), round[1].as_bool().unwrap());
+        collect(second - u64::from(!is_after));
+        set(second, if is_after { 1000 } else { -1000 });
+        stage.health.round(&mut rounds);
+        let values: HashMap<String, f64> = stage
+            .local
+            .charts()
+            .iter()
+            .flat_map(|chart| stage.health.alerts_of_chart(chart))
+            .map(|alert| (alert.name, alert.value))
+            .collect();
+        for (number, of) in lookups.iter().enumerate() {
+            let expected = &of["values"][place];
+            if expected == "none" {
+                continue;
+            }
+            let expected = expected.as_f64().unwrap_or(f64::NAN);
+            let value = values[&format!("look{number}")];
+            // The samples were some microseconds apart from their seconds, which a rate shows.
+            let error = if of["on"] == "t.rates" { 1e-2 } else { 1e-9 };
+            let is_near = (value - expected).abs() <= error * expected.abs();
+            assert!(
+                is_near || value.is_nan() && expected.is_nan(),
+                "{of} at {second}: {value} instead of {expected}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 2000, "{compared}");
+}
+
+/// The host has alerts from before, but nobody has told of the retention of its log since the start.
+#[test]
+fn old_entries_of_a_child_that_is_away_are_deleted() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(5, 1);
+    daemon.run(5, 15);
+    daemon.run(5, 1);
+    let away = Uuid::from_u128(77);
+    let guid = away.to_string();
+    let spec = crate::player::host_spec(&guid, "child", 60);
+    let stage = &daemon.stage;
+    stage
+        .hosts
+        .define_host(&spec, stage.health.clock())
+        .unwrap();
+    let id = away.into_bytes();
+    crate::sql::run(
+        &stage.database.lock().unwrap(),
+        "UPDATE health_log SET host_id = @host_id",
+        &[crate::sql::Value::Id(&id)],
+    )
+    .unwrap();
+    let count = "SELECT COUNT(*) FROM health_log_detail";
+    stage.health.clean_logs();
+    assert_eq!(daemon.count(count), 4);
+    daemon.stage.clock.pass(10 * 86_400);
+    daemon.stage.health.clean_logs();
+    assert_eq!(daemon.count(count), 1);
+}
+
+#[test]
+fn numbers_of_a_damaged_log_do_no_harm() {
+    let columns = [
+        "unique_id",
+        "alarm_event_id",
+        "updates_id",
+        "when_key",
+        "duration",
+        "non_clear_duration",
+        "delay_up_to_timestamp",
+        "delay",
+        "exec_run_timestamp",
+        "last_repeat",
+        "global_id",
+    ];
+    let numbers = [
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775806",
+        "4294967295",
+        "4294967294",
+        "4294967293",
+        "4294967290",
+        "1e308",
+        "-1",
+    ];
+    for number in numbers {
+        for column in columns.iter().copied().chain(["all"]) {
+            let directory = directory(RAISED);
+            let mut daemon = Daemon::of(directory.path());
+            daemon.run(5, 1);
+            daemon.run(5, 15);
+            let columns = if column == "all" {
+                &columns[..]
+            } else {
+                &[column]
+            };
+            for column in columns {
+                let sql = format!("UPDATE OR REPLACE health_log_detail SET {column} = {number}");
+                crate::sql::run(&daemon.stage.database.lock().unwrap(), &sql, &[]).unwrap();
+            }
+            for value in [15, 1] {
+                daemon = daemon.restart(directory.path(), false);
+                daemon.run(5, value);
+                daemon.run(5, 15);
+                daemon.run(5, 1);
+                let status = daemon.stage.health.alerts_of_host(&daemon.stage.local);
+                assert_eq!(status.len(), 1, "{column} = {number}");
+                daemon.stage.health.clean_logs();
+            }
+        }
+    }
 }
 
 /// Prints how long a round takes with 1,000 hosts of 100 alerts each. Half of them have a lookup.

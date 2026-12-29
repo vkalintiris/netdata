@@ -257,7 +257,8 @@ impl<'a> Pinned<'a> {
         self.with_engine(|engine| {
             for entry in undecided {
                 let event = &entry.event;
-                engine.restore(event.alert, event.number, event.due);
+                let due = self.health.engine_time.of_stored(event.due);
+                engine.restore(event.alert, event.number, due);
             }
         });
     }
@@ -368,7 +369,7 @@ impl<'a> Pinned<'a> {
         agent.save();
 
         let pass = evaluated?;
-        if !pass.notify(&mut Letters { agent: &agent }) {
+        if !pass.notify(&mut Letters::new(&agent)) {
             self.with_engine(|engine| engine.keep(&pass));
         }
         pass.next

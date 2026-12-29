@@ -7,7 +7,7 @@ use nd_base::DbMode;
 use nd_model::{Chart, Host, HostFlags, Hosts};
 use nd_sqlite::{Conn, Database};
 
-use crate::clock::Clock;
+use crate::clock::{Clock, EngineTime};
 use crate::cloud::{self, Cloud};
 use crate::configuration::State;
 use crate::definitions::Definitions;
@@ -67,6 +67,7 @@ pub struct Health {
     /// Events from outside a pass that have to be saved, of all nodes.
     pub(crate) waiting: Mutex<Vec<Waiting>>,
     pub(crate) for_cloud: cloud::Shared,
+    pub(crate) engine_time: EngineTime,
     /// The number of the next chart.
     pub(crate) next_chart: AtomicU64,
     /// The number of the last round over all hosts.
@@ -104,6 +105,7 @@ impl Health {
             messages: Messages::default(),
             waiting: Mutex::default(),
             for_cloud: cloud::Shared::default(),
+            engine_time: EngineTime::default(),
             next_chart: AtomicU64::new(1),
             round: AtomicU64::new(0),
             #[cfg(test)]
@@ -142,6 +144,11 @@ impl Health {
 
     pub(crate) fn clock(&self) -> i64 {
         (self.clock_us() / 1_000_000) as i64
+    }
+
+    /// The clock of the engine: see [`EngineTime`].
+    pub(crate) fn engine_clock(&self) -> i64 {
+        self.engine_time.of_stored(self.clock())
     }
 
     /// With the writing connection, which `work` must not ask for again.
@@ -280,7 +287,8 @@ impl Health {
         let of = self.of_host(host);
         of.life.see(self.round.load(Ordering::Relaxed));
         if child.is_on && child.delay > 0 {
-            of.life.postpone(self.clock().saturating_add(child.delay));
+            of.life
+                .postpone(self.engine_clock().saturating_add(child.delay));
         }
         of.life.set_log_retention(child.log_retention);
         self.switch(host, child.is_on);
@@ -312,11 +320,12 @@ impl Health {
 
     /// No alert of the host is evaluated before this time. 0 if there is no delay.
     pub fn postponed_until(&self, host: &Host) -> i64 {
-        self.of_host(host).life.postponed_until()
+        let until = self.of_host(host).life.postponed_until();
+        self.engine_time.time_of_day(until)
     }
 
-    /// Deletes the entries of the logs that are older than their retention. The daemon does it each hour. Not those of a host
-    /// whose retention is not known yet: `stream.conf` may keep those of a child for longer than `netdata.conf` says.
+    /// Deletes the entries of the logs that are older than their retention. The daemon does it each hour. A child that did not
+    /// connect since the start has the retention of `netdata.conf`: only then `stream.conf` says another one.
     pub fn clean_logs(&self) {
         for host in self.hosts().map(|hosts| hosts.all()).unwrap_or_default() {
             if !self.is_running() {
@@ -324,7 +333,11 @@ impl Health {
             }
             if let Some(host) = host.pin() {
                 let of = self.of_host(&host);
-                of.log.clean(self, of.life.log_retention());
+                let retention = match of.life.log_retention() {
+                    0 => self.settings.log_retention,
+                    own => own,
+                };
+                of.log.clean(self, retention);
             }
         }
     }

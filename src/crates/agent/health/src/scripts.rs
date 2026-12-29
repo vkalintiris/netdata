@@ -20,7 +20,7 @@ const TERM_GRACE: Duration = Duration::from_secs(2);
 /// Starts the scripts. Tests have one that only writes down the lines.
 pub trait Scripts: Send + Sync {
     /// Has the shell run a line. `None` if that did not work, which is in the log then.
-    fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>>;
+    fn start(&self, line: &[u8]) -> Option<Box<dyn Script>>;
 }
 
 /// A script that was started. Dropping it stops the script, and does not wait for that.
@@ -86,8 +86,8 @@ impl Script for Running {
 }
 
 impl Scripts for Processes {
-    fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>> {
-        let mut command = Command::shell(OsString::from_vec(line));
+    fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
+        let mut command = Command::shell(OsString::from_vec(line.to_vec()));
         command
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
             .stdout(Stdout::Null)

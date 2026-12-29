@@ -63,6 +63,9 @@ pub(crate) struct Agent<'a> {
     kept: HashMap<u32, Arc<Entry>>,
 }
 
+/// So many seconds the clock of a child can be ahead.
+const CLOCKS_DIFFER: i64 = 5;
+
 impl<'a> Agent<'a> {
     pub(crate) fn new(node: Pinned<'a>) -> Self {
         Self {
@@ -130,6 +133,7 @@ impl<'a> Agent<'a> {
         let flags = flag(event.no_clear, flags::NO_CLEAR_NOTIFICATION)
             | flag(event.silenced, flags::SILENCED)
             | flag(event.repeating, flags::IS_REPEATING);
+        let when = self.node.health.engine_time.time_of_day(event.time);
         let entry = log::Event {
             number: 0,
             alert: event.alert,
@@ -139,7 +143,7 @@ impl<'a> Agent<'a> {
             name: event.rule.name.as_slice().into(),
             chart: event.shown.chart.id.clone(),
             hash: event.source.hash,
-            when: event.time,
+            when,
             old_status: event.old_status,
             status: event.status,
             old_value: event.old_value,
@@ -147,8 +151,8 @@ impl<'a> Agent<'a> {
             duration: event.duration.max(0),
             raised_for: 0,
             delay: event.delay,
-            due: event.time.saturating_add(event.delay.into()),
-            last_repeat: if event.repetition { event.time } else { 0 },
+            due: when.saturating_add(event.delay.into()),
+            last_repeat: if event.repetition { when } else { 0 },
             replaces: 0,
         };
         let state = State {
@@ -179,6 +183,28 @@ impl<'a> Agent<'a> {
                 String::from_utf8_lossy(&in_words(event.value, units)),
                 event.status.name(),
             );
+        }
+    }
+
+    /// Whether a sample is from the time before the clock was set back, and later than now.
+    fn is_ahead(&self, sample: i64) -> bool {
+        let health = self.node.health;
+        let host = self.node.host;
+        let differ = if host.is_localhost || host.is_virtual() {
+            0
+        } else {
+            CLOCKS_DIFFER
+        };
+        health.engine_time.ahead() != 0 && sample > health.clock().saturating_add(differ)
+    }
+
+    fn engine_time_of_sample(&self, sample: i64) -> i64 {
+        let health = self.node.health;
+        if self.is_ahead(sample) {
+            // nobody knows better: it was the last one before the step
+            health.engine_clock()
+        } else {
+            health.engine_time.of_stored(sample)
         }
     }
 
@@ -228,7 +254,7 @@ impl Node for Agent<'_> {
     type Shown = Arc<Picture>;
 
     fn clock(&mut self) -> i64 {
-        self.node.health.clock()
+        self.node.health.engine_clock()
     }
 
     fn goes_on(&self) -> bool {
@@ -282,10 +308,13 @@ impl Node for Agent<'_> {
             let collection = chart.lock_collection();
             (collection.last_collected, collection.counter_done)
         };
+        let last = (last / 1_000_000) as i64;
+        // The clock was set back, and the chart gets no samples until it is there again: its alerts stay as they are.
+        let is_ahead = self.is_ahead(last);
         Collection {
             every: i32::try_from(chart.update_every()).unwrap_or(i32::MAX),
-            last: (last / 1_000_000) as i64,
-            samples: samples.into(),
+            last: self.engine_time_of_sample(last),
+            samples: if is_ahead { 0 } else { samples.into() },
             obsolete: chart.flags().contains(ChartFlags::OBSOLETE),
             // another number is enough
             labels_version: chart.labels().version() as u32,
@@ -293,12 +322,14 @@ impl Node for Agent<'_> {
     }
 
     fn stored(&self, chart: ChartId) -> (i64, i64) {
+        let time = &self.node.health.engine_time;
         // not what a query of the chart can cover, which ends with its last update
         let dimensions = self.chart_of(chart).map(|chart| chart.dimensions());
         let stored = dimensions.iter().flatten().filter_map(|of| of.retention());
         stored
             .map(|retention| (retention.first, retention.last))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .map(|(first, last)| (time.of_stored(first), time.of_stored(last)))
             .unwrap_or_default()
     }
 
@@ -316,7 +347,9 @@ impl Node for Agent<'_> {
                 Collected::Integer(value) => value as f64,
                 Collected::Float(value) => value,
             },
-            Reading::CollectedAt => (latest.collected_time() / 1_000_000) as f64,
+            Reading::CollectedAt => {
+                self.engine_time_of_sample((latest.collected_time() / 1_000_000) as i64) as f64
+            }
         })
     }
 
@@ -355,7 +388,8 @@ impl Node for Agent<'_> {
             after: 0,
             before: 0,
         };
-        let now = self.node.health.clock();
+        let health = self.node.health;
+        let now = health.clock();
         let Some(chart) = self.chart_of(chart) else {
             return NOTHING;
         };
@@ -403,8 +437,8 @@ impl Node for Agent<'_> {
             Ok(answer) => Answer {
                 value: Some(answer.value),
                 empty: answer.empty,
-                after: answer.after,
-                before: answer.before,
+                after: health.engine_time.of_stored(answer.after),
+                before: health.engine_time.of_stored(answer.before),
             },
             Err(_) => NOTHING,
         }
@@ -446,12 +480,16 @@ impl Node for Agent<'_> {
     fn appear(&mut self, alert: &Alert<Arc<Picture>>) {
         let event = self.recorded.take();
         let alerts = &self.node.of.alerts;
-        alerts.add(&alert.shown, shown::State::of(alert), event);
+        alerts.add(
+            &alert.shown,
+            shown::State::of(alert, &self.node.health.engine_time),
+            event,
+        );
     }
 
     fn publish(&mut self, alert: &Alert<Arc<Picture>>) {
         let event = self.recorded.take();
-        let state = shown::State::of(alert);
+        let state = shown::State::of(alert, &self.node.health.engine_time);
         let before = Alerts::change(&alert.shown, state, event);
         if before.flags != state.flags {
             self.log_change_of_silence(&alert.rule().name, before.flags, state.flags);
@@ -518,7 +556,18 @@ pub(crate) fn who<'a>(rule: &'a Shared, chart: &'a [u8]) -> Who<'a> {
 
 /// Where the messages of a pass go.
 pub(crate) struct Letters<'a> {
-    pub(crate) agent: &'a Agent<'a>,
+    agent: &'a Agent<'a>,
+    /// The CLEAR of which it is not known whether people were told of what it ends.
+    unsure: Option<u32>,
+}
+
+impl<'a> Letters<'a> {
+    pub(crate) fn new(agent: &'a Agent<'a>) -> Self {
+        Self {
+            agent,
+            unsure: None,
+        }
+    }
 }
 
 impl Letters<'_> {
@@ -551,11 +600,25 @@ impl Outbox for Letters<'_> {
 
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
         let node = self.agent.node;
+        let (health, log) = (node.health, &node.of.log);
         let entry = self.agent.kept.get(&entry)?;
-        node.of
-            .log
-            .last_sent(node.health, entry)
-            .unwrap_or_default()
+        let is_clear = entry.event.status == Status::Clear;
+        let last = match health.last_waiting(log, entry.event.alert) {
+            Some(last) => Ok(Some(last)),
+            None => log.last_sent(health, entry),
+        };
+        match last {
+            // The engine tells an alert with a `repeat` whatever was told before. Nobody has to hear twice that it is over.
+            Ok(Some(Status::Clear)) if is_clear => None,
+            Ok(last) => last,
+            // it is asked again before the script starts
+            Err(_) if is_clear => {
+                self.unsure = Some(entry.event.number);
+                Some(Status::Removed)
+            }
+            // better twice than never
+            Err(_) => None,
+        }
     }
 
     fn not_sent(&mut self, entry: u32, why: Unsent) {
@@ -566,7 +629,7 @@ impl Outbox for Letters<'_> {
             Unsent::InternalStatus => "internal status",
             Unsent::NoClearNotification => "no-clear-notification",
             Unsent::SameAsLastSent => "same as the last one sent",
-            Unsent::NothingToClear => "clear, and nothing sent before",
+            Unsent::NothingToClear => "clear, and nothing raised was sent before",
             Unsent::Silenced => "silenced",
         };
         entry.set(flags::PROCESSED);
@@ -586,9 +649,11 @@ impl Outbox for Letters<'_> {
             self.save(entry);
         }
         let node = self.agent.node;
-        if node.health.send_letter(node, entry, &state, message) == Sent::Yes {
-            node.of.log.note_sent(&entry.event);
-        } else {
+        let is_unsure = self.unsure == Some(message.entry);
+        let sent = node
+            .health
+            .send_letter(node, entry, &state, message, is_unsure);
+        if sent != Sent::Yes {
             entry.set(flags::PROCESSED);
         }
     }

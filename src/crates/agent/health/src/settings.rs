@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nd_config::Config;
+use nd_config::linux::memory;
 use netdata_health_engine::rule::Repeat;
+
+use crate::messages::scripts_at_once;
 
 const SECTION: &str = "health";
 const DIRECTORIES: &str = "directories";
@@ -37,6 +40,8 @@ pub struct Settings {
     pub is_summary_used: bool,
     /// In seconds; 0 for no limit.
     pub script_time_limit: u32,
+    /// The messages of more alerts wait. It depends on the memory of the computer.
+    pub scripts_at_once: usize,
     pub round_every: u32,
     pub pause_after_sleep: u32,
     pub log_retention: u32,
@@ -127,6 +132,7 @@ impl Settings {
             repeat_critical,
             is_summary_used,
             script_time_limit,
+            scripts_at_once: scripts_at_once(memory().map(|memory| memory.total)),
             round_every,
             pause_after_sleep,
             log_retention,
@@ -168,6 +174,16 @@ mod tests {
     }
 
     #[test]
+    fn scripts_have_a_quarter_of_the_memory() {
+        let of = |gib: u64| scripts_at_once(Some(gib << 30));
+        assert_eq!(
+            [0, 1, 2, 4, 16, 32, 1000].map(of),
+            [64, 64, 64, 128, 512, 1024, 1024]
+        );
+        assert_eq!(scripts_at_once(None), 64);
+    }
+
+    #[test]
     fn defaults() {
         let (settings, _) = load("[global]\n");
         let expected = Settings {
@@ -183,6 +199,7 @@ mod tests {
             repeat_critical: 0,
             is_summary_used: true,
             script_time_limit: 120,
+            scripts_at_once: settings.scripts_at_once,
             round_every: 10,
             pause_after_sleep: 60,
             log_retention: 5 * DAY,

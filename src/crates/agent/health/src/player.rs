@@ -19,12 +19,13 @@ use nd_model::{
 use nd_sqlite::{Database, Location};
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::{ChartId, Node as _, Reading, Status};
-use netdata_health_engine::log::{Event, State};
+use netdata_health_engine::log::{Event, State, flags};
 use serde_json::{Map, Value, json};
 
 use crate::health::lock;
 use crate::host::Pinned;
 use crate::life::Changes;
+use crate::messages::MOST_AT_ONCE;
 use crate::node::{Agent, in_words};
 use crate::sql::each;
 use crate::{Clock, Health, Parts, Paths, Rounds, Script, Scripts, Settings};
@@ -33,6 +34,8 @@ const SECOND_US: u64 = 1_000_000;
 const FIRST_ID: u32 = 1_000_000_000;
 const NUMBERS_PER_NODE: u32 = 1_000_000;
 
+type Loading = Box<dyn Fn(&Health) + Send + Sync>;
+
 /// What the tests see of the inside.
 #[derive(Default)]
 pub(crate) struct Probe {
@@ -40,6 +43,8 @@ pub(crate) struct Probe {
     first: AtomicU32,
     began: Mutex<Vec<Value>>,
     entries: Mutex<Vec<(Event, State)>>,
+    /// Called for each row of a log that is read.
+    pub(crate) loading: OnceLock<Loading>,
 }
 
 impl Probe {
@@ -66,6 +71,12 @@ impl Probe {
                 "last_repeat": event.last_repeat,
                 "flags": state.flags,
             }));
+        }
+    }
+
+    pub(crate) fn load(&self, health: &Health) {
+        if let Some(loading) = self.loading.get() {
+            loading(health);
         }
     }
 
@@ -112,11 +123,15 @@ impl Clock for TestClock {
     }
 }
 
-/// Writes down the lines. The scripts end at once, with this code.
+/// Writes down the lines. The scripts end at once.
 #[derive(Default)]
 pub(crate) struct Written {
     pub(crate) lines: Mutex<Vec<Vec<u8>>>,
     pub(crate) hangs: std::sync::atomic::AtomicBool,
+    /// None can be started.
+    pub(crate) fails: std::sync::atomic::AtomicBool,
+    /// What they end with.
+    pub(crate) code: std::sync::atomic::AtomicI32,
 }
 
 struct Ended(Option<i32>);
@@ -132,10 +147,15 @@ impl Script for Ended {
 }
 
 impl Scripts for Written {
-    fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>> {
-        lock(&self.lines).push(line);
+    fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
+        if self.fails.load(Ordering::Relaxed) {
+            return None;
+        }
+        lock(&self.lines).push(line.to_vec());
         let hangs = self.hangs.load(Ordering::Relaxed);
-        Some(Box::new(Ended((!hangs).then_some(0))))
+        Some(Box::new(Ended(
+            (!hangs).then(|| self.code.load(Ordering::Relaxed)),
+        )))
     }
 }
 
@@ -302,7 +322,7 @@ impl Stage {
         if !config.exists("health", "script to execute on alarm") {
             config.set("health", "script to execute on alarm", "/bin/true");
         }
-        let settings = Settings::load(
+        let mut settings = Settings::load(
             &config,
             &Paths {
                 user_config: directory,
@@ -311,6 +331,7 @@ impl Stage {
                 lib: directory,
             },
         );
+        settings.scripts_at_once = MOST_AT_ONCE;
         let scripts = Arc::new(Written::default());
         let health = Health::new(Parts {
             settings,
@@ -414,6 +435,15 @@ impl Stage {
     }
 
     pub(crate) fn collect(&self, chart: &Arc<Chart>, values: &[(&str, i64)]) {
+        self.collect_at(chart, self.health.clock(), values);
+    }
+
+    /// With the time of the samples, which can be from another computer.
+    pub(crate) fn collect_at(&self, chart: &Arc<Chart>, at: i64, values: &[(&str, i64)]) {
+        self.collect_at_us(chart, at as u64 * SECOND_US, values);
+    }
+
+    pub(crate) fn collect_at_us(&self, chart: &Arc<Chart>, at: u64, values: &[(&str, i64)]) {
         let wall = self.health.clock() as u64 * SECOND_US;
         let now = Now {
             wall,
@@ -424,7 +454,7 @@ impl Stage {
             let dimension = chart.find_dimension(id).expect("a known dimension");
             update.set(&dimension, *value).expect("a known dimension");
         }
-        update.finish(Timing::At(wall));
+        update.finish(Timing::At(at));
     }
 }
 
@@ -514,6 +544,16 @@ struct Player {
     states: BTreeMap<u32, Map<String, Value>>,
     names: HashMap<usize, String>,
     counts: Option<Value>,
+    /// By so many seconds the clock was set since the last round.
+    set: i64,
+    /// What the last message of each alert said.
+    told: HashMap<u64, String>,
+}
+
+/// What is left of one run for the next one.
+struct Before {
+    database: Arc<Database>,
+    told: HashMap<u64, String>,
 }
 
 impl Player {
@@ -553,13 +593,19 @@ impl Player {
             states: BTreeMap::new(),
             names: HashMap::new(),
             counts: None,
+            set: 0,
+            told: HashMap::new(),
         }
     }
 
-    fn play(mut self) -> (Vec<Value>, Arc<Database>) {
+    fn play(mut self) -> (Vec<Value>, Before) {
         let health = self.stage.health.clone();
         let mut rounds = Rounds::default();
         loop {
+            // In C, and so in the traces, alerts are off then until the clock is there again. `tests` has what we do.
+            if std::mem::take(&mut self.set) < 0 {
+                rounds.watch = Default::default();
+            }
             let next = health.round(&mut rounds);
             health.finish_messages();
             if !self.play_until(next) {
@@ -571,7 +617,11 @@ impl Player {
         health.save_waiting();
         self.write_told();
         self.write_saved();
-        (self.trace, self.stage.database.clone())
+        let before = Before {
+            database: self.stage.database.clone(),
+            told: self.told,
+        };
+        (self.trace, before)
     }
 
     fn agent<T>(&self, work: impl FnOnce(&mut Agent<'_>) -> T) -> T {
@@ -738,6 +788,7 @@ impl Player {
             "suspend" => {
                 let seconds = step.get("seconds").map_or(0, integer);
                 self.set_back += u64::from(seconds < 0);
+                self.set += seconds;
                 let now = self.now.wrapping_add_signed(seconds * SECOND_US as i64);
                 let monotonic = self.stage.clock.monotonic_us();
                 self.set_clocks(now, monotonic);
@@ -787,6 +838,8 @@ impl Player {
         }
         for of in self.stage.scripts.take() {
             let number: i64 = of[3].parse().expect("a number");
+            let alert: u64 = of[4].parse().expect("a number");
+            self.told.insert(alert - u64::from(FIRST_ID), of[9].clone());
             self.trace.push(json!({
                 "r": "message",
                 "e": number - i64::from(FIRST_ID),
@@ -1066,8 +1119,41 @@ fn as_arguments(record: &mut Value) {
     }
 }
 
+/// C tells people again that an alert is over: after each restart, and when it has a `repeat` whenever it was raised, also if nobody
+/// heard of that. We do not. Takes these messages out of a trace, and returns how many there were.
+fn drop_repeated_clear(trace: &mut Vec<Value>, mut told: HashMap<u64, String>) -> usize {
+    let entry_of = |record: &Value| record["e"].as_u64().expect("an entry");
+    let of_kind = |kind: &'static str| {
+        let of_kind = trace.iter().filter(move |record| record["r"] == kind);
+        of_kind.cloned().collect::<Vec<_>>()
+    };
+    let entries: HashMap<u64, Value> = of_kind("entry")
+        .into_iter()
+        .map(|record| (entry_of(&record), record))
+        .collect();
+    let mut dropped = HashSet::new();
+    for message in of_kind("message") {
+        let entry = &entries[&entry_of(&message)];
+        let status = entry["to"].as_str().expect("a status").to_owned();
+        let alert = entry["a"].as_u64().expect("an alert");
+        let before = told.insert(alert, status.clone());
+        if status == "CLEAR" && before.is_some_and(|before| before == "CLEAR") {
+            dropped.insert(entry_of(&message));
+        }
+    }
+    trace.retain(|record| record["r"] != "message" || !dropped.contains(&entry_of(record)));
+    for record in trace {
+        if record["r"] == "saved" && dropped.contains(&entry_of(record)) {
+            let flags = record["flags"].as_u64().expect("flags");
+            record["flags"] = json!(flags & !u64::from(flags::EXEC_RUN));
+            record["sent"] = json!(0);
+        }
+    }
+    dropped.len()
+}
+
 /// Returns how many records were the same.
-fn play_scenario(name: &str) -> usize {
+fn play_scenario(name: &str, repeated_clear: usize) -> usize {
     let scenarios = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../../tests/health-engine/scenarios"
@@ -1080,13 +1166,17 @@ fn play_scenario(name: &str) -> usize {
     // most scenarios have none
     let _ = std::fs::copy(from.join("netdata.conf"), to.join("netdata.conf"));
 
-    let mut database = database(Location::Memory);
+    let mut before = Before {
+        database: database(Location::Memory),
+        told: HashMap::new(),
+    };
     if let Some(steps) = read_lines(&from.join("before.jsonl")) {
-        database = Player::new(to, steps, database).play().1;
+        before = Player::new(to, steps, before.database).play().1;
     }
     let steps = read_lines(&from.join("scenario.jsonl")).expect("a scenario");
-    let (played, _) = Player::new(to, steps, database).play();
-    let expected = read_lines(&from.join("trace.jsonl")).expect("a trace");
+    let (played, _) = Player::new(to, steps, before.database).play();
+    let mut expected = read_lines(&from.join("trace.jsonl")).expect("a trace");
+    let dropped = drop_repeated_clear(&mut expected, before.told);
 
     let (mut count, mut differences) = (0, String::new());
     for kind in COMPARED {
@@ -1132,38 +1222,40 @@ fn play_scenario(name: &str) -> usize {
         count += expected.len();
     }
     assert!(differences.is_empty(), "{name}: {differences}");
+    assert_eq!(dropped, repeated_clear, "{name}");
     count
 }
 
 macro_rules! scenarios {
-    ($($test:ident $name:literal;)*) => {
+    ($($test:ident $name:literal $repeated_clear:literal;)*) => {
         $(
             #[test]
             fn $test() {
-                assert!(play_scenario($name) > 0);
+                assert!(play_scenario($name, $repeated_clear) > 0);
             }
         )*
     };
 }
 
+// With the number of messages of the trace that say again that an alert is over.
 scenarios! {
-    alert_variables "alert-variables";
-    attaching "attaching";
-    boundaries "boundaries";
-    changes "changes";
-    chart_lifecycle "chart-lifecycle";
-    clock "clock";
-    defaults "defaults";
-    expressions "expressions";
-    green_and_red "green-and-red";
-    idle_passes "idle-passes";
-    labels_of_rules "labels";
-    language "language";
-    line_ends "line-ends";
-    names "names";
-    repeat_and_silence "repeat-and-silence";
-    restart "restart";
-    silencers "silencers";
-    timing "timing";
-    two_thresholds "two-thresholds";
+    alert_variables "alert-variables" 0;
+    attaching "attaching" 0;
+    boundaries "boundaries" 0;
+    changes "changes" 0;
+    chart_lifecycle "chart-lifecycle" 0;
+    clock "clock" 0;
+    defaults "defaults" 1;
+    expressions "expressions" 0;
+    green_and_red "green-and-red" 0;
+    idle_passes "idle-passes" 0;
+    labels_of_rules "labels" 0;
+    language "language" 0;
+    line_ends "line-ends" 0;
+    names "names" 0;
+    repeat_and_silence "repeat-and-silence" 0;
+    restart "restart" 4;
+    silencers "silencers" 0;
+    timing "timing" 0;
+    two_thresholds "two-thresholds" 0;
 }

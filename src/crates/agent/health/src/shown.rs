@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use nd_model::Text;
 use netdata_health_engine::engine::{Alert, Engine, Status};
 
+use crate::clock::EngineTime;
 use crate::health::lock;
 use crate::rules::Config;
 use crate::sql::Id;
@@ -169,20 +170,20 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn of<S>(alert: &Alert<S>) -> Self {
+    pub(crate) fn of<S>(alert: &Alert<S>, time: &EngineTime) -> Self {
         Self {
             status: alert.status,
             flags: alert.flags.0,
             value: alert.value,
-            changed: alert.changed,
+            changed: time.time_of_day(alert.changed),
             changed_value: alert.changed_value,
-            updated: alert.updated,
-            next: alert.next,
-            after: alert.after,
-            before: alert.before,
-            delay_until: alert.delay_until,
+            updated: time.time_of_day(alert.updated),
+            next: time.time_of_day(alert.next),
+            after: time.time_of_day(alert.after),
+            before: time.time_of_day(alert.before),
+            delay_until: time.time_of_day(alert.delay_until),
             last_delay: alert.last_delay,
-            last_repeat: alert.last_repeat,
+            last_repeat: time.time_of_day(alert.last_repeat),
             repeats: alert.repeats,
         }
     }

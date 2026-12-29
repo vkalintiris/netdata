@@ -17,12 +17,15 @@ use crate::life::Changes;
 #[derive(Default)]
 pub struct Rounds {
     evaluator: Evaluator,
-    watch: Watch,
+    pub(crate) watch: Watch,
     is_silence_logged: bool,
+    /// When the next one is: the time of day, and the same by the clock that does not step, in microseconds.
+    next: (i64, u64),
 }
 
 struct Round<'a> {
     health: &'a Health,
+    /// By the clock of the engine, as `next`.
     now: i64,
     /// When the next one is.
     next: i64,
@@ -36,13 +39,19 @@ impl Health {
     pub fn run(&self) {
         let mut rounds = Rounds::default();
         while self.is_running() {
-            let next = self.round(&mut rounds);
-            while self.is_running() && self.clock() < next {
+            self.round(&mut rounds);
+            while self.is_running() && !self.is_next_due(&rounds) {
                 self.sleep(self.idle());
             }
         }
         self.stop_messages();
         self.save_waiting();
+    }
+
+    /// Whether it is time for the next round. A clock that was set back does not put it off.
+    pub fn is_next_due(&self, rounds: &Rounds) -> bool {
+        let (next, deadline) = rounds.next;
+        self.clock() >= next || self.clock.monotonic_us() >= deadline
     }
 
     /// Looks after the scripts, and saves what others did to the alerts. Returns when to come again.
@@ -54,12 +63,22 @@ impl Health {
 
     /// Goes over all hosts once. Returns when the next round is due. One thread at a time calls it.
     pub fn round(&self, rounds: &mut Rounds) -> i64 {
-        let now = self.clock();
+        let start = self.clock.monotonic_us();
+        let jump = rounds.watch.look(&*self.clock);
+        if jump.step < 0 {
+            tracing::info!(
+                priority = "notice",
+                "The clock was set back by {} seconds. The alerts go on as if it was not.",
+                -jump.step
+            );
+        }
+        self.engine_time.follow(jump.step);
+        let now = self.engine_clock();
         let mut round = Round {
             health: self,
             now,
             next: now.saturating_add(self.settings.round_every.into()),
-            has_slept: rounds.watch.has_slept(&*self.clock),
+            has_slept: jump.has_slept,
         };
         if round.has_slept {
             if let Some(others) = self.others() {
@@ -86,7 +105,11 @@ impl Health {
             }
             self.tend();
         }
-        round.next
+        let pause = round.next.saturating_sub(now).max(0) as u64;
+        let deadline = start.saturating_add(pause.saturating_mul(1_000_000));
+        let next = self.engine_time.time_of_day(round.next);
+        rounds.next = (next, deadline);
+        next
     }
 
     fn after_sleep(&self) {

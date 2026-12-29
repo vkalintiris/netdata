@@ -56,7 +56,8 @@ const SET_LATEST: &str = "UPDATE health_log SET last_transition_id = @transition
      AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld \
      WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id";
 
-const LAST_SENT: &str = "SELECT hld.new_status FROM health_log hl, health_log_detail hld \
+/// An event that a start wrote for an alert of before has the flags of the event that it ended, and that one's status as the old one.
+const LAST_SENT: &str = "SELECT hld.new_status, hld.old_status FROM health_log hl, health_log_detail hld \
      WHERE hl.host_id = @host_id AND hl.alarm_id = @alarm_id AND hld.unique_id != @unique_id AND hld.flags & @flags \
      AND hl.health_log_id = hld.health_log_id ORDER BY hld.unique_id DESC LIMIT 1";
 
@@ -142,6 +143,17 @@ pub(crate) struct NodeLog {
 
 /// So many entries that the database refused are kept for a node. When there are more, the oldest never get a row.
 pub(crate) const MOST_REFUSED: usize = 10_000;
+
+/// So many alerts of before are ended in one transaction.
+const AT_ONCE: usize = 500;
+
+/// The last event that the database has of an alert.
+struct Before {
+    entry: i64,
+    alert: i64,
+    event: i64,
+    transition: Id,
+}
 
 /// What the log knew about an alert when it was asked.
 #[derive(Clone, Copy)]
@@ -229,23 +241,30 @@ impl NodeLog {
         let read = health.with_database(|conn| {
             // only an event with its definition is read
             health.definitions.save(conn, health.clock());
-            conn.transaction(|conn| self.end_alerts(conn, node, &name))?;
-            each_while(conn, LOAD, &[Value::Id(&self.node)], |row| {
-                match loaded(row) {
-                    Ok(entry) => entries.push(entry),
-                    Err(what) => {
-                        errors += 1;
-                        problem(&name, what);
+            Ok(())
+        });
+        let read = read.and_then(|()| self.end_alerts(node, &name));
+        let read = read.and_then(|()| {
+            health.with_reader(|conn| {
+                each_while(conn, LOAD, &[Value::Id(&self.node)], |row| {
+                    match loaded(row) {
+                        Ok(entry) => entries.push(entry),
+                        Err(what) => {
+                            errors += 1;
+                            problem(&name, what);
+                        }
                     }
-                }
-                health.is_running()
-            })?;
-            let values = [Value::Id(&self.node), Value::number(FIRST_OF_ALERTS_D)];
-            each(conn, LAST_NUMBERS, &values, |row| {
-                last = Last {
-                    alert: row.number(0) as u32,
-                    entry: row.number(1) as u32,
-                }
+                    #[cfg(test)]
+                    health.probe.load(health);
+                    health.is_running()
+                })?;
+                let values = [Value::Id(&self.node), Value::number(FIRST_OF_ALERTS_D)];
+                each(conn, LAST_NUMBERS, &values, |row| {
+                    last = Last {
+                        alert: row.number(0) as u32,
+                        entry: row.number(1) as u32,
+                    }
+                })
             })
         });
         let count = entries.len();
@@ -263,81 +282,96 @@ impl NodeLog {
         undecided
     }
 
-    fn end_alerts(&self, conn: &Conn, node: Pinned<'_>, name: &str) -> Result<(), Refused> {
-        struct Last {
-            entry: i64,
-            alert: i64,
-            event: i64,
-            transition: Id,
-        }
+    /// Gives each alert that the database does not have as removed such an event. Those of a part are written at once, and others
+    /// get the writing connection between two parts.
+    fn end_alerts(&self, node: Pinned<'_>, name: &str) -> Result<(), Refused> {
+        let health = node.health;
         let mut alerts = Vec::new();
-        each(conn, LAST_STATUSES, &[Value::Id(&self.node)], |row| {
-            let Some(transition) = row.id(4) else {
-                return problem(name, "invalid transition id while checking removed alerts");
-            };
-            if row.number(0) != Status::Removed as i64 {
-                alerts.push(Last {
-                    entry: row.number(1),
-                    alert: row.number(2),
-                    event: row.number(3),
-                    transition,
-                });
-            }
+        health.with_reader(|conn| {
+            each(conn, LAST_STATUSES, &[Value::Id(&self.node)], |row| {
+                let Some(transition) = row.id(4) else {
+                    return problem(name, "invalid transition id while checking removed alerts");
+                };
+                if row.number(0) != Status::Removed as i64 {
+                    alerts.push(Before {
+                        entry: row.number(1),
+                        alert: row.number(2),
+                        event: row.number(3),
+                        transition,
+                    });
+                }
+            })
         })?;
-        if alerts.is_empty() {
+        for part in alerts.chunks(AT_ONCE) {
+            health.with_database(|conn| {
+                conn.transaction(|conn| {
+                    let mut entry =
+                        number(conn, LAST_NUMBER, &[Value::Id(&self.node)])?.unwrap_or(0);
+                    for last in part {
+                        entry = entry.saturating_add(1);
+                        self.end_alert(conn, node, last, entry)?;
+                    }
+                    Ok::<(), Refused>(())
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    fn end_alert(
+        &self,
+        conn: &Conn,
+        node: Pinned<'_>,
+        last: &Before,
+        entry: i64,
+    ) -> Result<(), Refused> {
+        if last.alert == 0 || last.event == 0 || last.entry == 0 {
             return Ok(());
         }
-        let mut entry = number(conn, LAST_NUMBER, &[Value::Id(&self.node)])?.unwrap_or(0);
-        for last in alerts {
-            entry += 1;
-            if last.alert == 0 || last.event == 0 || last.entry == 0 {
-                continue;
-            }
-            let transition = Uuid::new_v4().into_bytes();
-            let now_us = node.health.clock_us();
-            let now = (now_us / 1_000_000) as i64;
-            let values = [
-                Value::number(entry),
-                Value::number(last.alert),
-                Value::number(last.event + 1),
-                Value::number(last.entry),
-                Value::number(now),
-                Value::Id(&transition),
-                Value::number(now_us as i64),
-                Value::Id(&last.transition),
-            ];
-            let mut removed = None;
-            each(conn, REMOVE, &values, |row| {
-                removed = Some((row.number(0), row.number(1) as i32));
-            })?;
-            let Some((row, old_status)) = removed else {
-                continue;
-            };
-            let values = [
-                Value::number(flags::UPDATED),
-                Value::number(entry),
-                Value::number(last.entry),
-                Value::Id(&last.transition),
-            ];
-            run(conn, REPLACE_REMOVED, &values)?;
-            let values = [
-                Value::Id(&transition),
-                Value::number(last.alert),
-                Value::Id(&last.transition),
-                Value::Id(&self.node),
-            ];
-            run(conn, SET_REMOVED, &values)?;
-            let queued = cloud::Event {
-                row,
-                entry,
-                alert: last.alert as u32,
-                transition,
-                old_status,
-                status: Status::Removed as i32,
-                when: now,
-            };
-            queues::queue(conn, node, &queued);
-        }
+        let transition = Uuid::new_v4().into_bytes();
+        let now_us = node.health.clock_us();
+        let now = (now_us / 1_000_000) as i64;
+        let values = [
+            Value::number(entry),
+            Value::number(last.alert),
+            Value::number(last.event.saturating_add(1)),
+            Value::number(last.entry),
+            Value::number(now),
+            Value::Id(&transition),
+            Value::number(now_us as i64),
+            Value::Id(&last.transition),
+        ];
+        let mut removed = None;
+        each(conn, REMOVE, &values, |row| {
+            removed = Some((row.number(0), row.number(1) as i32));
+        })?;
+        let Some((row, old_status)) = removed else {
+            return Ok(());
+        };
+        let values = [
+            Value::number(flags::UPDATED),
+            Value::number(entry),
+            Value::number(last.entry),
+            Value::Id(&last.transition),
+        ];
+        run(conn, REPLACE_REMOVED, &values)?;
+        let values = [
+            Value::Id(&transition),
+            Value::number(last.alert),
+            Value::Id(&last.transition),
+            Value::Id(&self.node),
+        ];
+        run(conn, SET_REMOVED, &values)?;
+        let queued = cloud::Event {
+            row,
+            entry,
+            alert: last.alert as u32,
+            transition,
+            old_status,
+            status: Status::Removed as i32,
+            when: now,
+        };
+        queues::queue(conn, node, &queued);
         Ok(())
     }
 
@@ -364,7 +398,7 @@ impl NodeLog {
             }
             Ok(())
         });
-        let (mut alert, mut next_event) = (alert as u32, next_event as u32);
+        let (mut alert, mut next_event) = (alert as u32, event_number(next_event));
         // the database does not have those that wait yet: two events would get one number
         if self.waiting.load(Ordering::Acquire) != 0 {
             let log = lock(&self.log);
@@ -413,6 +447,9 @@ impl NodeLog {
     }
 
     /// The status in the last message that was sent before the entry. `Err` if the database did not say.
+    ///
+    /// An alert that was raised at the last stop, and is raised now, is told again: then this is `REMOVED`. But people do not
+    /// have to hear again that an alert is over.
     pub(crate) fn last_sent(
         &self,
         health: &Health,
@@ -429,8 +466,19 @@ impl NodeLog {
             Value::number(entry.event.number),
             Value::number(flags::EXEC_RUN),
         ];
-        let status = health.with_database(|conn| number(conn, LAST_SENT, &values))?;
-        Ok(status.map(status_of))
+        let mut last = None;
+        health.with_database(|conn| {
+            each(conn, LAST_SENT, &values, |row| {
+                last = Some((status_of(row.number(0)), status_of(row.number(1))));
+            })
+        })?;
+        Ok(last.map(|(status, before)| {
+            if status == Status::Removed && entry.event.status == Status::Clear {
+                before
+            } else {
+                status
+            }
+        }))
     }
 
     /// Saves an entry, or what has changed of it. If the database refuses it, `save_refused` does it later. `node` has the log. Once
@@ -545,11 +593,8 @@ impl NodeLog {
         lock(&health.waiting).push(Waiting { log, added });
     }
 
-    /// Deletes the entries that are older than the history that the user wants, or none when that is 0, not known yet.
+    /// Deletes the entries that are older than the history that the user wants.
     pub(crate) fn clean(&self, health: &Health, retention: u32) {
-        if retention == 0 {
-            return;
-        }
         let now = health.clock();
         let oldest = now - i64::from(retention);
         let values = [Value::Id(&self.node), Value::number(oldest)];
@@ -605,6 +650,11 @@ fn insert_detail(conn: &Conn, row: i64, event: &Event, state: &State) -> Result<
     run(conn, INSERT_DETAIL, &values)
 }
 
+/// The engine counts on from the number of an event. A row of a damaged table must not bring it near the end of `u32`.
+fn event_number(number: i64) -> u32 {
+    number.clamp(0, i32::MAX.into()) as u32
+}
+
 /// An entry from a row of `LOAD`, or what is wrong with it.
 fn loaded(row: Row<'_>) -> Result<Entry, &'static str> {
     let id = |column: usize, what: &'static str| match row.id(column) {
@@ -627,7 +677,7 @@ fn loaded(row: Row<'_>) -> Result<Entry, &'static str> {
     let event = Event {
         number: row.number(0) as u32,
         alert: row.number(1) as u32,
-        event: row.number(2) as u32,
+        event: event_number(row.number(2)),
         hash: id(3, "invalid config hash id")?,
         replaces: row.number(5) as u32,
         when: row.number(6),

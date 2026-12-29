@@ -17,7 +17,7 @@ pub(crate) struct Life {
     has_begun: AtomicBool,
     /// What changed since the health thread took the changes.
     changes: AtomicU8,
-    /// No evaluation before this time; 0 if nobody asked for that.
+    /// No evaluation before this time of the engine; 0 if nobody asked for that.
     postponed_until: AtomicI64,
     /// In seconds, 0 until it is known.
     log_retention: AtomicU32,
