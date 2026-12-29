@@ -548,7 +548,7 @@ impl Cursor {
             if point.flags.contains(SnFlags::COUNTER_INVALID) {
                 *counter = None;
             } else if let Some(value) = counter {
-                if !point.advance_counter(value, *duration) {
+                if !point.advance_counter(value, *duration, true) {
                     // unknown until a reset
                     *value = f64::NAN;
                     point.flags = point.flags.with(SnFlags::COUNTER_INVALID);

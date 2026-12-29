@@ -39,7 +39,10 @@ impl StoragePoint {
 
     /// Advances `counter` over this point, a rate held for `duration` (C: `storage_counter_fold`). False when the
     /// counter cannot be followed; it is then left as it was, or at zero after a reset.
-    pub fn advance_counter(&self, counter: &mut f64, duration: Seconds) -> bool {
+    ///
+    /// Counter pages keep magnitudes, so they are read with `positive`. A counter made from the rates of an ordinary page
+    /// keeps their sign unless absolute values were asked for.
+    pub fn advance_counter(&self, counter: &mut f64, duration: Seconds, positive: bool) -> bool {
         if self.flags.contains(SnFlags::RESET) {
             *counter = 0.0;
         }
@@ -54,7 +57,8 @@ impl StoragePoint {
         {
             return false;
         }
-        let result = *counter + self.sum.abs() / f64::from(self.count) * duration as f64;
+        let sum = if positive { self.sum.abs() } else { self.sum };
+        let result = *counter + sum / f64::from(self.count) * duration as f64;
         // an infinite sum, mean or product ends up here too
         if !result.is_finite() {
             return false;
