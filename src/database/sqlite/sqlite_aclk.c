@@ -1442,8 +1442,7 @@ void aclk_synchronization_shutdown(void)
     // that its thread is gone. Here we fall through to nd_thread_join() regardless, and a
     // successful join is proof the thread finished. Latching on the enqueue failure as well
     // would leave the one-way latch set on a shutdown where no ACLK worker remains, leaking the
-    // metadata and context handles and skipping sqlite3_shutdown() for nothing. The failed-join
-    // branch below is the one that matters.
+    // metadata and context handles for nothing. The failed-join branch below is the one that matters.
     if (queue_aclk_sync_cmd(ACLK_SYNC_SHUTDOWN, NULL, NULL))
         completion_wait_for(&aclk_sync_config.start_stop_complete);
 

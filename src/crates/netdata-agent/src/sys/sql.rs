@@ -79,6 +79,13 @@ unsafe extern "C" {
     /// there is none, or none any more.
     pub fn nd_agent_sql_of_agent() -> *mut sqlite3;
 
+    /// A new connection to the Agent's database that only reads: it sees what is committed, and who writes does not wait for it. Null when
+    /// the database is in memory, or has a journal with which readers and writers wait for each other, and after a failure, which is in
+    /// the Agent's log.
+    ///
+    /// One thread at a time uses the connection. The caller owns it and closes it with `sqlite3_close_v2`.
+    pub fn nd_agent_sql_reader_of_agent() -> *mut sqlite3;
+
     /// Of SQLite. Closes a connection, when its last statement is freed. Takes back what is not committed. Returns 0.
     pub fn sqlite3_close_v2(connection: *mut sqlite3) -> std::ffi::c_int;
 
@@ -91,7 +98,7 @@ unsafe extern "C" {
     /// - `values`: one for each parameter, in the order in which the text names them. Any other number is a failure.
     /// - `is_of_thread`: `finalize_self_prepared_sql_statements` frees the one that is left at `place`, and not the caller.
     /// - `poll`: null, or asked from time to time, also while there is no row to give. When it says that the work must end the
-    ///   statement ends, which is no failure. It works on the connection to the Agent's database only.
+    ///   statement ends, which is no failure. It works on the connections to the Agent's database only.
     ///
     /// May wait for the disk and for other users of the database.
     pub fn nd_agent_sql_run(

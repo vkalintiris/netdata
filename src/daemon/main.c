@@ -340,7 +340,6 @@ static int unittest_libs_init(void) {
 
 static void unittest_libs_shutdown(void) {
     sqlite_close_databases();
-    sqlite_library_shutdown();
     rrdlabels_aral_destroy(false);
 }
 
@@ -681,8 +680,8 @@ int netdata_main(int argc, char **argv) {
                             if (cached_sid_username_unittest()) return 1;
                             if (netdata_registry_unittest()) return 1;
 #endif
-                            // MUST stay last: it runs the real sqlite_close_databases() and
-                            // sqlite_library_shutdown(), after which no SQLite work is admitted
+                            // MUST stay last: it runs the real sqlite_close_databases(), after which no
+                            // SQLite work is admitted
                             if (sqlite_lease_teardown_unittest()) return 1;
                             rrdlabels_aral_destroy(false);
                             fprintf(stderr, "\n\nALL TESTS PASSED\n\n");

@@ -1268,7 +1268,6 @@ int ctx_unittest(void)
     uuid_generate(host_uuid);
 
     sqlite3 *saved_db_context_meta = db_context_meta;
-    bool owns_sqlite_lifecycle = !saved_db_context_meta;
 
     if (sqlite_library_init())
         return 1;
@@ -1278,8 +1277,6 @@ int ctx_unittest(void)
     if (rc != SQLITE_OK) {
         sql_close_database(db_context_meta, "CONTEXT");
         db_context_meta = saved_db_context_meta;
-        if (owns_sqlite_lifecycle)
-            sqlite_library_shutdown();
         return 1;
     }
 
@@ -1358,8 +1355,6 @@ int ctx_unittest(void)
 
     sql_close_database(db_context_meta, "CONTEXT");
     db_context_meta = saved_db_context_meta;
-    if (owns_sqlite_lifecycle)
-        sqlite_library_shutdown();
 
     return queue_errors + label_errors + uuid_errors;
 }

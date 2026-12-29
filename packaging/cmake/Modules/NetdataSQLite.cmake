@@ -90,7 +90,6 @@ function(netdata_bundle_sqlite3)
         add_library(sqlite3 STATIC ${SQLITE_SOURCES})
 
         target_compile_definitions(sqlite3 PRIVATE
-                SQLITE_ENABLE_MEMORY_MANAGEMENT
                 SQLITE_OMIT_LOAD_EXTENSION
                 SQLITE_ENABLE_DBSTAT_VTAB
                 SQLITE_ENABLE_DBPAGE_VTAB

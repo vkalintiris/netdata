@@ -149,38 +149,33 @@ impl Statement {
         values: &[Value<'_>],
         mut visit: impl FnMut(&Row<'_>) -> bool,
     ) -> Result<(), SqlError> {
-        self.run_asked(values, &mut visit, None)
-    }
-
-    /// As [`run`](Self::run), until `is_over`, which is also asked while there is no row to give. It MUST NOT use a database.
-    pub fn run_until(
-        &self,
-        values: &[Value<'_>],
-        is_over: &dyn Fn() -> bool,
-        mut visit: impl FnMut(&Row<'_>),
-    ) -> Result<(), SqlError> {
-        let mut visit = |row: &Row<'_>| {
-            visit(row);
-            true
-        };
-        self.run_asked(values, &mut visit, Some(is_over))
+        let kept = self.is_often.then(|| KeptStatements::place(self.text));
+        let kept = kept.flatten();
+        let place = kept.as_deref().map(|place| (place, Owner::Thread));
+        run(Target::Agent, self.text, place, values, &mut visit, None)
     }
 
     /// For a statement that has no answer.
     pub fn run_only(&self, values: &[Value<'_>]) -> Result<(), SqlError> {
         self.run(values, |_| {})
     }
+}
 
-    fn run_asked(
-        &self,
-        values: &[Value<'_>],
-        visit: &mut dyn FnMut(&Row<'_>) -> bool,
-        is_over: Option<&dyn Fn() -> bool>,
-    ) -> Result<(), SqlError> {
-        let kept = self.is_often.then(|| KeptStatements::place(self.text));
-        let kept = kept.flatten();
-        let place = kept.as_deref().map(|place| (place, Owner::Thread));
-        run(Target::Agent, self.text, place, values, visit, is_over)
+/// A view of the Agent's database for questions that can take long. Who writes there does not wait for them, if the database allows it,
+/// and they see only what is committed.
+pub struct Reader(Option<Connection>);
+
+impl Reader {
+    /// Without a connection of its own, the one that all threads share answers.
+    pub fn of_agent() -> Self {
+        // SAFETY: it has no conditions, and the caller owns what it gives.
+        Self(NonNull::new(unsafe { sys::nd_agent_sql_reader_of_agent() }).map(Connection))
+    }
+
+    /// A statement that MUST NOT write.
+    pub fn prepare(&self, statement: &Statement) -> Prepared<'_> {
+        let target = self.0.as_ref().map_or(Target::Agent, Target::Own);
+        Prepared::on(target, statement.text)
     }
 }
 
@@ -229,6 +224,29 @@ impl<'a> Prepared<'a> {
     ) -> Result<(), SqlError> {
         let place = Some((&self.place, Owner::Caller));
         run(self.target, self.text, place, values, &mut visit, None)
+    }
+
+    /// As [`run`](Self::run), until `is_over`, which is also asked while there is no row to give, if the database is that of the Agent.
+    /// It MUST NOT use a database.
+    pub fn run_until(
+        &self,
+        values: &[Value<'_>],
+        is_over: &dyn Fn() -> bool,
+        mut visit: impl FnMut(&Row<'_>),
+    ) -> Result<(), SqlError> {
+        let place = Some((&self.place, Owner::Caller));
+        let mut visit = |row: &Row<'_>| {
+            visit(row);
+            true
+        };
+        run(
+            self.target,
+            self.text,
+            place,
+            values,
+            &mut visit,
+            Some(is_over),
+        )
     }
 
     /// For a statement that has no answer.

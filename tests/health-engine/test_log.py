@@ -471,7 +471,8 @@ def test_log(pytestconfig, tmp_path, case):
         root = tmp_path / name
         root.mkdir()
         runs, rules, expect, *conf = case(root)
-        found = without_time_of_definitions(left(program, root, engine, runs, rules, KINDS, *conf))
+        # in memory: some cases change the copy of the database that the next run begins with
+        found = without_time_of_definitions(left(program, root, engine, runs, rules, KINDS, *conf, begin={}))
         seen = Seen(root, len(runs))
         assert_whole(seen.rows, seen.alerts)
         expect(seen)

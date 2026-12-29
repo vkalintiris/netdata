@@ -35,6 +35,10 @@ sqlite3 *nd_agent_sql_of_agent(void) {
     return REQUIRE_HEALTH_DB_OPEN() ? db_meta : NULL;
 }
 
+sqlite3 *nd_agent_sql_reader_of_agent(void) {
+    return REQUIRE_HEALTH_DB_OPEN() ? sql_metadata_open_reader() : NULL;
+}
+
 nd_agent_sql_end_t nd_agent_sql_open(const char *filename, bool is_reader, sqlite3 **connection) {
     sqlite3 *db = NULL;
     int rc;

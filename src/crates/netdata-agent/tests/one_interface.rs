@@ -169,6 +169,7 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "nd_agent_sql_free",
             "nd_agent_sql_of_agent",
             "nd_agent_sql_open",
+            "nd_agent_sql_reader_of_agent",
             "nd_agent_sql_run",
             "sqlite3_close_v2",
         ],

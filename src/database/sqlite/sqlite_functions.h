@@ -96,11 +96,9 @@ void finalize_all_prepared_sql_statements();
 
 // The SQLite teardown latch. Set it from any shutdown path that stops waiting for a SQLite
 // user instead of proving it finished; every teardown entry point (ml_fini(),
-// sqlite_close_databases(), sqlite_library_shutdown()) then skips its destruction and leaks
-// deliberately. One-way within a library lifetime: nothing clears it during a shutdown, and
-// only sqlite_library_init() re-arms it (which in practice means the -W unittest drivers, the
-// sole place the library is re-initialized in one process). See the contract at the top of
-// sqlite_functions.c.
+// sqlite_close_databases()) then skips its destruction and leaks deliberately. One-way: nothing
+// clears it during a shutdown, and only sqlite_library_init() re-arms it (which in practice means
+// the -W unittest drivers). See the contract at the top of sqlite_functions.c.
 void sqlite_mark_teardown_unsafe(const char *reason);
 bool sqlite_teardown_is_unsafe(void);
 const char *sqlite_teardown_unsafe_reason(void);
@@ -136,6 +134,7 @@ void sqlite_now_usec(sqlite3_context *context, int argc, sqlite3_value **argv);
 
 uint64_t sqlite_get_db_space(sqlite3 *db);
 
+int sqlite_get_pragma_value(sqlite3 *database, const char *sql);
 int get_free_page_count(sqlite3 *database);
 int get_database_page_count(sqlite3 *database);
 
@@ -181,16 +180,14 @@ static inline bool sqlite3_column_uuid_unparse_lower(sqlite3_stmt *res, int iCol
 }
 
 int sqlite_library_init(void);
-void sqlite_library_shutdown(void);
 
 void sql_close_database(sqlite3 *database, const char *database_name);
 void sql_close_thread_db_safe(sqlite3 **database);
 void sqlite_close_databases(void);
 sqlite3 *sqlite_unittest_open_without_dqs(const char *test_name, const char *fixture_sql);
 int sqlite_lease_unittest(void);
-// Runs the real sqlite_close_databases() and sqlite_library_shutdown(): it MUST be the last SQLite work of its
-// process (the end of -W unittest, or -W sqlite-lease-test).
+// Runs the real sqlite_close_databases(): it MUST be the last SQLite work of its process (the end of -W unittest, or
+// -W sqlite-lease-test).
 int sqlite_lease_teardown_unittest(void);
 uint64_t get_total_database_space(void);
-int sqlite_release_memory(int bytes);
 #endif //NETDATA_SQLITE_FUNCTIONS_H

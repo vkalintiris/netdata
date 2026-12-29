@@ -51,6 +51,12 @@ void invalidate_node_instances(nd_uuid_t *host_id, nd_uuid_t *claim_id);
 RRDLABELS *sql_load_host_labels(nd_uuid_t *host_id);
 bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *label_value);
 
+// Other connections can read the database while somebody writes: it is a file with a write-ahead log.
+bool sql_metadata_has_readers(void);
+// A connection that only reads, for one thread at a time, so that a long question does not make those wait who use db_meta. The caller
+// closes it. NULL without readers or when it cannot be opened: then db_meta has to answer.
+sqlite3 *sql_metadata_open_reader(void);
+
 uint64_t sqlite_get_meta_space(void);
 int sql_init_meta_database(db_check_action_type_t rebuild, int memory);
 // *os_errno gets the OS errno for CANTOPEN/IOERR failures and 0 otherwise; on Windows it is always 0 because SQLite

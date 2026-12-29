@@ -67,54 +67,18 @@ __thread struct stmt_pool_s *thread_stmt_pool = NULL;
 
 long long def_journal_size_limit = 16777216;
 
-bool sqlite_library_initialized;
 bool sqlite_databases_closed;
 
 // One-way latch: "someone may still be using SQLite, so tearing it down would be a
 // use-after-free". Set on every shutdown path that gives up waiting for a SQLite user
 // instead of proving it finished, and checked by every teardown entry point -
-// ml_fini(), sqlite_close_databases() and sqlite_library_shutdown().
+// ml_fini() and sqlite_close_databases().
 //
-// When it is set we deliberately leak: the METADATA, CONTEXT and ML handles stay open,
-// statements stay unfinalized and the library stays initialized until the process exits and the
-// OS reclaims everything. (Thread-local handles are the exception: sql_close_thread_db_safe()
-// still closes those while the library is up, which is safe because they are private to a single
-// thread. Once sqlite_library_shutdown() has started, it leaks them instead and latches this flag.)
-// That is strictly safer than crashing inside pcache1 - the same reasoning that already
-// governs sql_close_thread_db_safe() below. sqlite_databases_closed is still set in that
-// case, so no NEW work is admitted; only the destruction is skipped.
+// When it is set we deliberately leak: the METADATA, CONTEXT and ML handles stay open and
+// statements stay unfinalized until the process exits and the OS reclaims everything.
+// sqlite_databases_closed is still set in that case, so no NEW work is admitted; only the
+// destruction is skipped.
 static bool sqlite_teardown_unsafe = false;
-
-// A SEPARATE, narrower signal: a connection was closed with statements still attached, so it
-// became a zombie. That makes sqlite3_shutdown() unsafe - it would dismantle pcache1 while the
-// zombie still references pages - but it says nothing about whether anyone is still USING
-// db_meta, so it must not suppress the database closes.
-//
-// Keeping the two apart matters because this one is reachable at STARTUP:
-// sql_close_thread_db_safe() runs on the context-load path during boot. Folding it into the
-// liveness latch would let one leaked statement there suppress every teardown for the entire
-// life of the process, with a single warning to show for it.
-static bool sqlite_zombie_connection_created = false;
-
-// When, and for which database, the first zombie was noted. Recorded ONLY so the eventual
-// "skipping sqlite3_shutdown()" line can say whether the suppression came from this shutdown or
-// from something that happened hours earlier at startup.
-//
-// Both are ATOMIC, and the ORDER matters: they are written BEFORE the flag is published, and
-// read AFTER it is observed. sqlite_note_zombie_connection() runs with no lock held, and the
-// reader in sqlite_library_shutdown() formats this message outside any lock - so a thread-local
-// close noting the first zombie can run concurrently with that formatting. Publishing the flag
-// first would let the reader see "a zombie exists" and then read an unwritten name and timestamp.
-//
-// KNOWN LIMITATION, deliberate: this latch is sticky for the life of the process even if the
-// deferred close later completes (the owning thread finalizes its statements and the connection
-// really does go away). It cannot be cleared safely - once sqlite3_close_v2() has been called,
-// touching that handle to re-test it is undefined - and the trade is one-sided: skipping
-// sqlite3_shutdown() costs a teardown the exiting process does not need, while clearing it
-// wrongly reinstates the pcache1 crash it exists to prevent. The log line below is how you tell
-// a stale suppression from a live one.
-static usec_t sqlite_zombie_noted_ut = 0;
-static const char *sqlite_zombie_noted_db = NULL;
 
 // The first reason, kept for the status file (agent-events). Callers pass string literals.
 static const char *sqlite_teardown_unsafe_first_reason = NULL;
@@ -137,8 +101,8 @@ void sqlite_mark_teardown_unsafe(const char *reason)
 
     nd_log_daemon(
         NDLP_WARNING,
-        "SQL: %s SQLite teardown: %s. Databases, statements and library state are leaked "
-        "deliberately; the process is exiting.",
+        "SQL: %s SQLite teardown: %s. Databases and statements are leaked deliberately; "
+        "the process is exiting.",
         was_set ? "also suppressing" : "suppressing",
         reason ? reason : "a SQLite user may still be running");
 }
@@ -156,25 +120,25 @@ const char *sqlite_teardown_unsafe_reason(void)
 // --------------------------------------------------------------------------------------------------------------------
 // SQLITE LIFETIME
 //
-// No global lock is held across a SQLite call. SQLite is serialized (see sqlite_note_zombie_connection), so
-// every prepare, finalize and close waits for its connection's mutex; holding a process-wide lock across such
+// No global lock is held across a SQLite call. The shared connections are serialized, so every prepare,
+// finalize and close waits for its connection's mutex; holding a process-wide lock across such
 // a call let one slow statement on METADATA stall every SQLite user in the agent - including exiting ML
 // threads, which turned into shutdown watchdog aborts, and 3600s spinlock deadlock fatals during normal
-// running. Instead, each operation that uses a shared handle or the library takes a LEASE:
+// running. Instead, each operation that uses a shared handle takes a LEASE:
 //
 //  - prepare_statement() / simple_prepare_statement(): a DATABASE lease, refused once the databases are
 //    closed or a teardown has started. A pooled statement is registered before the lease is released.
 //  - finalize_self_prepared_sql_statements(): a CLEANUP lease, refused once a teardown has started. A refused
 //    owner leaves its pool registered, and the teardown walk that runs after the gate reports it and
 //    suppresses the teardown.
-//  - sql_close_thread_db_safe(): a LIBRARY lease, refused once the library is shut down or shutting down. A
-//    refused close of a live handle latches sqlite_teardown_unsafe, so the library is not shut down under it.
 //
-// sqlite_close_databases() and sqlite_library_shutdown() set their gate, then drain the leases with a deadline.
-// On timeout they latch sqlite_teardown_unsafe and leak (the existing policy) instead of destroying anything
-// under an operation that is still inside SQLite. sqlite_lifetime_mutex guards only the flags and the counter
-// and is never held across a SQLite call, except sqlite3_initialize() and sqlite3_shutdown(), which take no
-// connection mutex. Lock order: sqlite_lifetime_mutex before JudyL_thread_stmt_lock.
+// sqlite_close_databases() sets the gate, then drains the leases with a deadline. On timeout it latches
+// sqlite_teardown_unsafe and leaks (the existing policy) instead of destroying anything under an operation that
+// is still inside SQLite. sqlite_lifetime_mutex guards only the flags and the counter and is never held across a
+// SQLite call, except sqlite3_initialize(), which takes no connection mutex.
+//
+// sqlite3_shutdown() is never called: the process ends anyway, and it would crash a thread that still has a
+// connection of its own.
 //
 // Scope: a slow statement still delays the other users of ITS connection, which share that connection's
 // mutex; it no longer delays anyone else.
@@ -185,7 +149,6 @@ static netdata_mutex_t sqlite_lifetime_mutex;
 static netdata_cond_t sqlite_lifetime_cond;
 static size_t sqlite_leases = 0;
 static bool sqlite_teardown_gate = false;       // sqlite_close_databases() has started draining
-static bool sqlite_library_gate = false;        // sqlite_library_shutdown() has started draining
 
 static void __attribute__((constructor)) sqlite_lifetime_init(void) {
     netdata_mutex_init(&sqlite_lifetime_mutex);
@@ -199,8 +162,7 @@ static void (*sqlite_lease_acquired_test_hook)(void) = NULL;
 static bool sqlite_lease_acquire_database(void)
 {
     netdata_mutex_lock(&sqlite_lifetime_mutex);
-    bool ok = !__atomic_load_n(&sqlite_databases_closed, __ATOMIC_ACQUIRE) &&
-              !sqlite_teardown_gate && !sqlite_library_gate;
+    bool ok = !__atomic_load_n(&sqlite_databases_closed, __ATOMIC_ACQUIRE) && !sqlite_teardown_gate;
     if (ok)
         sqlite_leases++;
     netdata_mutex_unlock(&sqlite_lifetime_mutex);
@@ -215,34 +177,10 @@ static bool sqlite_lease_acquire_database(void)
 static bool sqlite_lease_acquire_cleanup(void)
 {
     netdata_mutex_lock(&sqlite_lifetime_mutex);
-    bool ok = !sqlite_teardown_gate && !sqlite_library_gate;
+    bool ok = !sqlite_teardown_gate;
     if (ok)
         sqlite_leases++;
     netdata_mutex_unlock(&sqlite_lifetime_mutex);
-    return ok;
-}
-
-// Returns false when the caller must leak its handle instead of closing it.
-static bool sqlite_lease_acquire_library(void)
-{
-    netdata_mutex_lock(&sqlite_lifetime_mutex);
-    bool ok = sqlite_library_initialized && !sqlite_library_gate;
-    bool refused_live = sqlite_library_initialized && sqlite_library_gate;
-    if (ok)
-        sqlite_leases++;
-    else if (refused_live) {
-        // Latch under the mutex: sqlite_library_shutdown() re-checks the latch under it after its drain,
-        // so it cannot miss a handle we are about to leave open.
-        sqlite_teardown_unsafe_note_reason(
-            "a thread-local SQLite handle could not be closed while the library was shutting down");
-        __atomic_store_n(&sqlite_teardown_unsafe, true, __ATOMIC_RELEASE);
-    }
-    netdata_mutex_unlock(&sqlite_lifetime_mutex);
-
-    if (refused_live)
-        nd_log_daemon(NDLP_WARNING,
-                      "SQL: a thread-local database was left open because the SQLite library is shutting down; "
-                      "suppressing sqlite3_shutdown()");
     return ok;
 }
 
@@ -254,7 +192,7 @@ static void sqlite_lease_release(void)
     netdata_mutex_unlock(&sqlite_lifetime_mutex);
 }
 
-// Must be called with sqlite_lifetime_mutex held, after a gate is set. Returns true when no lease is active.
+// Must be called with sqlite_lifetime_mutex held, after the gate is set. Returns true when no lease is active.
 static bool sqlite_leases_drain_locked(usec_t timeout_ut)
 {
     usec_t deadline = now_monotonic_usec() + timeout_ut;
@@ -281,6 +219,14 @@ SQLITE_API int sqlite3_exec_monitored(
     return rc;
 }
 
+// Also a connection that only reads it.
+static bool is_metadata(sqlite3 *database)
+{
+    const char *name = "netdata-meta.db", *filename = sqlite3_db_filename(database, "main");
+    size_t length = filename ? strlen(filename) : 0;
+    return database == db_meta || (length > strlen(name) && strcmp(&filename[length - strlen(name)], name) == 0);
+}
+
 static bool mark_database_to_recover(sqlite3_stmt *res, sqlite3 *database, int rc)
 {
 
@@ -290,7 +236,7 @@ static bool mark_database_to_recover(sqlite3_stmt *res, sqlite3 *database, int r
     if (!database)
         database = sqlite3_db_handle(res);
 
-    if (db_meta == database) {
+    if (is_metadata(database)) {
         char recover_file[FILENAME_MAX + 1];
         snprintfz(recover_file, FILENAME_MAX, "%s/.netdata-meta.db.%s", netdata_configured_cache_dir, SQLITE_CORRUPT == rc ? "recover" : "delete" );
         int fd = open(recover_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -315,7 +261,7 @@ static void mark_database_to_recover_once(sqlite3_stmt *stmt, int rc)
     static bool failure_logged = false;
 
     sqlite3 *database = sqlite3_db_handle(stmt);
-    if (database != db_meta)
+    if (!is_metadata(database))
         return;
 
     // an in-memory metadata database has no file to recover
@@ -831,7 +777,7 @@ void sql_drop_table(const char *table)
     }
 }
 
-static int get_pragma_value(sqlite3 *database, const char *sql)
+int sqlite_get_pragma_value(sqlite3 *database, const char *sql)
 {
     sqlite3_stmt *res = NULL;
     int result = -1;
@@ -845,12 +791,12 @@ static int get_pragma_value(sqlite3 *database, const char *sql)
 
 int get_free_page_count(sqlite3 *database)
 {
-    return get_pragma_value(database, "PRAGMA freelist_count");
+    return sqlite_get_pragma_value(database, "PRAGMA freelist_count");
 }
 
 int get_database_page_count(sqlite3 *database)
 {
-    return get_pragma_value(database, "PRAGMA page_count");
+    return sqlite_get_pragma_value(database, "PRAGMA page_count");
 }
 
 uint64_t sqlite_get_db_space(sqlite3 *db)
@@ -858,8 +804,8 @@ uint64_t sqlite_get_db_space(sqlite3 *db)
     if (!db)
         return 0;
 
-    uint64_t page_size = (uint64_t) get_pragma_value(db, "PRAGMA page_size");
-    uint64_t page_count = (uint64_t) get_pragma_value(db, "PRAGMA page_count");
+    uint64_t page_size = (uint64_t) sqlite_get_pragma_value(db, "PRAGMA page_size");
+    uint64_t page_count = (uint64_t) sqlite_get_pragma_value(db, "PRAGMA page_count");
 
     return page_size * page_count;
 }
@@ -868,81 +814,12 @@ uint64_t sqlite_get_db_space(sqlite3 *db)
  * Close the sqlite database
  */
 
-// Called immediately before every sqlite3_close_v2() in this file.
-//
-// sqlite3_close_v2() does not fail when statements are still attached: it marks the
-// connection a ZOMBIE and defers the real close until whatever later finalize or close makes
-// it non-busy. If sqlite3_shutdown() runs in between it dismantles pcache1 while the zombie
-// still references pages, and the deferred close then faults inside pcache1RemoveFromHash -
-// after main() has returned, which is why these crashes have no netdata frames.
-//
-// sqlite3_next_stmt() measures the condition directly rather than inferring it from whether
-// some thread failed to clean up: it sees untracked statements (PREPARE_STATEMENT /
-// simple_prepare_statement) as well as the pooled ones, and untracked statements are the ones
-// most likely to still be attached here.
-//
-// NOTE, because this reads like a contradiction otherwise: we detect the zombie and then close
-// ANYWAY. That is deliberate, and it is safe for reasons that are worth spelling out, because
-// the obvious justification is WRONG. It is NOT true that everyone is provably finished by the
-// time we get here: the pooled-statement owners are (that is what the liveness latch
-// establishes), but UNTRACKED users - the PREPARE_STATEMENT / simple_prepare_statement callers
-// on web and API threads - are only bounded by service_wait_exit(~0, 20s), which proceeds
-// whether or not they finished, and they set no latch.
-//
-// Closing over such a user is nevertheless safe, and this is the actual argument:
-//  - sqlite3_close_v2() on a BUSY connection frees nothing. It marks the connection a zombie
-//    and defers the real close until the last statement is finalized, so a thread mid-step
-//    keeps operating on live memory.
-//  - The handles reaching this function from sqlite_close_databases() and ml_fini() come from
-//    plain sqlite3_open(), and nothing in this tree overrides SQLITE_THREADSAFE or calls
-//    sqlite3_config(), so they are fully serialized - the deferred close cannot race a step.
-//  - Nobody can START new work afterwards: prepare_statement() and simple_prepare_statement()
-//    take a database lease, which is refused once the databases are closed or the teardown gate
-//    is set, and return SQLITE_MISUSE. sqlite_close_databases() drains the admitted ones first.
-//  - The caller NULLs db_meta / db_context_meta after this returns, so a late user gets
-//    SQLITE_MISUSE from a NULL handle rather than a dangling one.
-//  - What genuinely is unsafe afterwards is sqlite3_shutdown(), which would dismantle pcache1
-//    while that deferred connection still references pages. That single thing is what this flag
-//    suppresses.
-// Known gap, pre-existing and not introduced here: db_execute() / sqlite3_exec_monitored() do
-// not check the closed flag, so they are not covered by the third bullet.
-//
-// Runs with no lifetime lock held: from sqlite_close_databases() via sql_close_database() after
-// the lease drain, from sql_close_thread_db_safe() inside a library lease, and from ml_fini().
-//
-// Thread-safety of sqlite3_next_stmt() here rests on the same assumption the sqlite3_close_v2()
-// one line later already makes: the caller is the sole owner of this handle at this point. That
-// matters because the handles passed from sql_close_thread_db_safe() are opened
-// SQLITE_OPEN_NOMUTEX, so the call is not internally serialized for them.
-static void sqlite_note_zombie_connection(sqlite3 *database, const char *database_name)
-{
-    if (unlikely(!database))
-        return;
-
-    if (sqlite3_next_stmt(database, NULL)) {
-        // Only sqlite3_shutdown() is unsafe from here - see sqlite_zombie_connection_created.
-        // Do NOT set the liveness latch: this runs at startup too.
-        // Record WHICH database and WHEN, because this flag can be set at startup (the
-        // context-load path closes thread-local handles) and is then reported hours later at
-        // exit. Without provenance the exit message looks like a shutdown problem.
-        // Populate BEFORE publishing, and publish with RELEASE - see the note at the
-        // declarations. Two threads racing to record the first zombie may overwrite each
-        // other's values, which is harmless for a diagnostic; what must not happen is the flag
-        // becoming visible ahead of the data.
-        if (!__atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&sqlite_zombie_noted_db, database_name, __ATOMIC_RELAXED);
-            __atomic_store_n(&sqlite_zombie_noted_ut, now_monotonic_usec(), __ATOMIC_RELAXED);
-        }
-        __atomic_store_n(&sqlite_zombie_connection_created, true, __ATOMIC_RELEASE);
-        nd_log_daemon(
-            NDLP_WARNING,
-            "SQL: the %s database still has prepared statements attached; closing it leaves a zombie "
-            "connection, so sqlite3_shutdown() will be skipped at exit (recorded %s)",
-            database_name ? database_name : "sqlite",
-            __atomic_load_n(&sqlite_databases_closed, __ATOMIC_ACQUIRE) ? "during shutdown" : "before shutdown began");
-    }
-}
-
+// Statements can still be attached, and web threads can still step them: they are only bounded by
+// service_wait_exit(). That is safe:
+//  - sqlite3_close_v2() on a busy connection frees nothing. The real close comes with its last statement.
+//  - The shared handles are serialized, so the deferred close cannot race a step.
+//  - Nobody can start new work afterwards: the leases are refused, and the caller NULLs its global.
+// Known gap: db_execute() / sqlite3_exec_monitored() take no lease.
 void sql_close_database(sqlite3 *database, const char *database_name)
 {
     int rc;
@@ -966,8 +843,6 @@ void sql_close_database(sqlite3 *database, const char *database_name)
     (void) sqlite3_db_release_memory(database);
 #endif
 
-    sqlite_note_zombie_connection(database, database_name);
-
     rc = sqlite3_close_v2(database);
     if (unlikely(rc != SQLITE_OK))
         error_report("%s: Error while closing the sqlite database: rc %d, error \"%s\"", database_name, rc, sqlite3_errstr(rc));
@@ -979,20 +854,9 @@ void sql_close_database(sqlite3 *database, const char *database_name)
 
 extern sqlite3 *db_context_meta;
 
-// Close a thread-local sqlite3 handle while serializing against sqlite_library_shutdown().
-// If the SQLite library is no longer initialized, the handle is leaked deliberately; the OS
-// will reclaim it at process exit, which is strictly safer than crashing inside pcache1.
 void sql_close_thread_db_safe(sqlite3 **database)
 {
-    if (unlikely(!database || !*database))
-        return;
-
-    if (sqlite_lease_acquire_library()) {
-        sqlite_note_zombie_connection(*database, "thread-local");
-        (void) sqlite3_close_v2(*database);
-        sqlite_lease_release();
-    }
-
+    (void) sqlite3_close_v2(*database);
     *database = NULL;
 }
 
@@ -1101,130 +965,14 @@ int sqlite_library_init(void)
 
     netdata_mutex_lock(&sqlite_lifetime_mutex);
     __atomic_store_n(&sqlite_databases_closed, false, __ATOMIC_RELEASE);
-    // Re-arm the LIVENESS latch only. It is about threads that were still running during a
-    // previous shutdown, and those are gone by the time we re-initialize, so carrying it forward
-    // would silently turn every later sqlite_library_shutdown() into a no-op (only the -W
-    // unittest drivers re-initialize the library in one process).
+    // Re-arm the latch. It is about threads that were still running during a previous shutdown,
+    // and those are gone by the time we re-initialize (only the -W unittest drivers do that).
     __atomic_store_n(&sqlite_teardown_unsafe, false, __ATOMIC_RELEASE);
     __atomic_store_n(&sqlite_teardown_unsafe_first_reason, NULL, __ATOMIC_RELEASE);
-
-    // The ZOMBIE flag is deliberately NOT cleared. It records that a connection was closed with
-    // statements still attached, so its real close is deferred - that is a property of the
-    // process, not of a library lifetime. The connection survives re-initialization, and calling
-    // sqlite3_shutdown() with it outstanding is exactly the pcache1 teardown crash this flag
-    // exists to prevent.
     sqlite_teardown_gate = false;
-    sqlite_library_gate = false;
-    sqlite_library_initialized = true;
     netdata_mutex_unlock(&sqlite_lifetime_mutex);
 
     return (SQLITE_OK != rc);
-}
-
-int sqlite_release_memory(int bytes)
-{
-    return sqlite3_release_memory(bytes);
-}
-
-void sqlite_library_shutdown(void)
-{
-    // The check lives here rather than at the call sites so that every caller is covered by
-    // construction, and it comes BEFORE the release-memory drain below - that drain mutates
-    // the same global allocator state sqlite3_shutdown() tears down.
-    //
-    // Suppressing the handle close without suppressing this would not fix anything: it would
-    // move the fault out of a Vdbe and into pcache1 one line later in the shutdown sequence.
-
-    // Say WHERE the zombie came from. A suppression traced to a close that happened long before
-    // shutdown is a different problem from one caused by this teardown, and without this the two
-    // are indistinguishable in the log.
-    char zombie_note[160];
-    if (__atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE)) {
-        // The ACQUIRE above pairs with the RELEASE publish in sqlite_note_zombie_connection(),
-        // so these two are guaranteed written by the time we get here.
-        const char *noted_db = __atomic_load_n(&sqlite_zombie_noted_db, __ATOMIC_RELAXED);
-        usec_t noted_ut = __atomic_load_n(&sqlite_zombie_noted_ut, __ATOMIC_RELAXED);
-        snprintfz(
-            zombie_note, sizeof(zombie_note),
-            "a zombie %s connection was noted %llu s ago and cannot be proven closed",
-            noted_db ? noted_db : "sqlite",
-            noted_ut ? (unsigned long long)((now_monotonic_usec() - noted_ut) / USEC_PER_SEC) : 0ULL);
-    }
-    else
-        zombie_note[0] = '\0';
-
-    if (sqlite_teardown_is_unsafe() || __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE)) {
-        // Fast path only - the authoritative re-check happens under sqlite_lifetime_mutex below,
-        // after the lease drain, because a thread can close a handle (creating a zombie) after this point.
-        nd_log_daemon(
-            NDLP_WARNING,
-            "SQL: skipping sqlite3_shutdown() (%s%s%s). The library stays initialized until the "
-            "process exits.",
-            sqlite_teardown_is_unsafe() ? "a SQLite user may still be running" : "",
-            (sqlite_teardown_is_unsafe() && __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE))
-                ? " and " : "",
-            __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE) ? zombie_note : "");
-        return;
-    }
-
-#ifdef NETDATA_INTERNAL_CHECKS
-    int bytes;
-    do {
-        bytes = sqlite_release_memory(1024 * 1024);
-        netdata_log_info("SQLITE: Released %d bytes of memory", bytes);
-    } while (bytes);
-#endif
-    netdata_mutex_lock(&sqlite_lifetime_mutex);
-    if (!sqlite_library_initialized) {
-        netdata_mutex_unlock(&sqlite_lifetime_mutex);
-        return;
-    }
-
-    // Stop admitting leases of any kind and wait for the admitted ones to leave SQLite. From here no leased
-    // prepare, statement cleanup or thread-local close can be inside the library when we shut it down; direct
-    // sqlite3_prepare_v2() callers, including health, migrations, and ML model load, take no lease and rely on
-    // shutdown ordering, as before.
-    sqlite_library_gate = true;
-    bool drained = sqlite_leases_drain_locked(SQLITE_LEASE_DRAIN_TIMEOUT_UT);
-
-    // A registered pool belongs to an owner that did not clean up and, with the gate set, never will:
-    // its statements are still attached to their connections. (sqlite_close_databases() latches this
-    // too, but the -W unittest drivers shut the library down without it.)
-    bool pools_registered;
-    spinlock_lock(&JudyL_thread_stmt_lock);
-    pools_registered = JudyL_thread_stmt_pool != NULL;
-    spinlock_unlock(&JudyL_thread_stmt_lock);
-
-    if (!drained || pools_registered) {
-        sqlite_teardown_unsafe_note_reason(!drained ?
-            "a SQLite operation was still running at library shutdown" :
-            "a thread still had prepared SQLite statements at library shutdown");
-        __atomic_store_n(&sqlite_teardown_unsafe, true, __ATOMIC_RELEASE);
-    }
-
-    // Re-check under the lock, after the drain, and immediately before sqlite3_shutdown(). A thread-local
-    // close refused by the gate latches under this same mutex, so it cannot slip past this check.
-    //
-    // SCOPE, so this is not read as a stronger guarantee than it is: this is authoritative against every
-    // lease holder. It is NOT authoritative against ml_fini(), whose close takes no lease (see
-    // sqlite_note_zombie_connection). That is sufficient only because ml_fini() and this function are
-    // strictly ordered on the one shutdown thread.
-    if (sqlite_teardown_is_unsafe() || __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE)) {
-        // The library stays initialized, so re-admit thread-local closes instead of leaking every handle.
-        sqlite_library_gate = false;
-        netdata_mutex_unlock(&sqlite_lifetime_mutex);
-        nd_log_daemon(
-            NDLP_WARNING,
-            "SQL: skipping sqlite3_shutdown() - %s. The library stays initialized until the process exits.",
-            !drained ? "a SQLite operation was still running after the drain deadline" :
-            pools_registered ? "a thread left cached SQL statements registered" :
-                               "a SQLite user or a zombie connection appeared while we were tearing down");
-        return;
-    }
-
-    sqlite_library_initialized = false;
-    (void) sqlite3_shutdown();
-    netdata_mutex_unlock(&sqlite_lifetime_mutex);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -1477,9 +1225,8 @@ int sqlite_lease_unittest(void)
 }
 
 // --------------------------------------------------------------------------------------------------------------------
-// Teardown gates: sqlite_close_databases() and sqlite_library_shutdown() must refuse new leases, wait for the
-// admitted ones, and suppress the teardown when a live handle was refused. This runs the real teardown, so it
-// MUST be the last SQLite work of its process: the end of -W unittest, or -W sqlite-lease-test.
+// Teardown gate: sqlite_close_databases() must refuse new leases and wait for the admitted ones. This runs the real
+// teardown, so it MUST be the last SQLite work of its process: the end of -W unittest, or -W sqlite-lease-test.
 
 struct sqlite_teardown_test {
     bool holding;
@@ -1488,20 +1235,20 @@ struct sqlite_teardown_test {
     usec_t released_ut;    // when the holder let go of its lease
 };
 
-static bool sqlite_teardown_test_gate_is_set(bool *gate)
+static bool sqlite_teardown_test_gate_is_set(void)
 {
     netdata_mutex_lock(&sqlite_lifetime_mutex);
-    bool set = *gate;
+    bool set = sqlite_teardown_gate;
     netdata_mutex_unlock(&sqlite_lifetime_mutex);
     return set;
 }
 
-// Waits until *gate is set by the teardown running on the main thread. Returns false when the teardown returned
+// Waits until the gate is set by the teardown running on the main thread. Returns false when the teardown returned
 // without setting it, or on the hang guard.
-static bool sqlite_teardown_test_wait_gate(struct sqlite_teardown_test *t, bool *gate)
+static bool sqlite_teardown_test_wait_gate(struct sqlite_teardown_test *t)
 {
     usec_t started = now_monotonic_usec();
-    while (!sqlite_teardown_test_gate_is_set(gate)) {
+    while (!sqlite_teardown_test_gate_is_set()) {
         if (__atomic_load_n(&t->done, __ATOMIC_ACQUIRE) ||
             now_monotonic_usec() - started >= SQLITE_LEASE_TEST_MAX_HOLD_UT)
             return false;
@@ -1526,7 +1273,7 @@ static void sqlite_teardown_test_database_holder(void *arg)
         return;
     __atomic_store_n(&t->holding, true, __ATOMIC_RELEASE);
 
-    bool gate = sqlite_teardown_test_wait_gate(t, &sqlite_teardown_gate);
+    bool gate = sqlite_teardown_test_wait_gate(t);
     bool database = sqlite_lease_acquire_database();
     if (database)
         sqlite_lease_release();
@@ -1534,24 +1281,6 @@ static void sqlite_teardown_test_database_holder(void *arg)
     if (cleanup)
         sqlite_lease_release();
     __atomic_store_n(&t->refused, gate && !database && !cleanup, __ATOMIC_RELEASE);
-
-    sqlite_teardown_test_release(t);
-}
-
-// Holds a library lease across the start of sqlite_library_shutdown(), then tries to close a thread-local
-// handle while it drains: that close is refused and must suppress the shutdown.
-static void sqlite_teardown_test_library_holder(void *arg)
-{
-    struct sqlite_teardown_test *t = arg;
-    if (!sqlite_lease_acquire_library())
-        return;
-    __atomic_store_n(&t->holding, true, __ATOMIC_RELEASE);
-
-    bool gate = sqlite_teardown_test_wait_gate(t, &sqlite_library_gate);
-    bool library = sqlite_lease_acquire_library();
-    if (library)
-        sqlite_lease_release();
-    __atomic_store_n(&t->refused, gate && !library, __ATOMIC_RELEASE);
 
     sqlite_teardown_test_release(t);
 }
@@ -1580,30 +1309,9 @@ int sqlite_lease_teardown_unittest(void)
     fprintf(stderr, "%s() running...\n", __FUNCTION__);
     int errors = 0;
 
-    // 1. sqlite_close_databases() refuses new leases and waits for the admitted one, then tears down.
+    // 1. The drain gives up at its deadline while a lease is still held.
     {
-        struct sqlite_teardown_test t = { 0 };
-        ND_THREAD *holder = sqlite_teardown_test_start("SQLTEST_GATE", sqlite_teardown_test_database_holder, &t);
-        sqlite_close_databases();
-        usec_t returned_ut = now_monotonic_usec();
-        __atomic_store_n(&t.done, true, __ATOMIC_RELEASE);
-        if (holder)
-            nd_thread_join(holder);
-
-        bool waited = holder && returned_ut >= __atomic_load_n(&t.released_ut, __ATOMIC_ACQUIRE);
-        bool ok = holder && t.refused && waited && !sqlite_teardown_is_unsafe() && sqlite_lease_test_leases() == 0;
-        fprintf(stderr, "SQLITE TEARDOWN TEST: closing the databases while a lease is held: %s%s%s%s%s\n",
-                ok ? "OK" : "FAILED",
-                holder ? "" : " - no lease taken",
-                holder && !t.refused ? " - new leases admitted after the gate" : "",
-                holder && !waited ? " - did not wait for the lease" : "",
-                sqlite_teardown_is_unsafe() ? " - teardown suppressed" : "");
-        errors += !ok;
-    }
-
-    // 2. The drain gives up at its deadline while a lease is still held.
-    {
-        bool leased = sqlite_lease_acquire_library();
+        bool leased = sqlite_lease_acquire_cleanup();
         usec_t started = now_monotonic_usec();
         netdata_mutex_lock(&sqlite_lifetime_mutex);
         bool drained_held = sqlite_leases_drain_locked(50 * USEC_PER_MS);
@@ -1624,44 +1332,24 @@ int sqlite_lease_teardown_unittest(void)
         errors += !ok;
     }
 
-    // 3. sqlite_library_shutdown() waits for the admitted lease; a close refused by its gate suppresses it.
-    // When the teardown is already suppressed (-W unittest closes METADATA with statements still attached, which
-    // leaves a zombie connection), the shutdown returns before its gate: then only check that it stayed up.
-    if (sqlite_teardown_is_unsafe() || __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE)) {
-        sqlite_library_shutdown();
-
-        netdata_mutex_lock(&sqlite_lifetime_mutex);
-        bool still_initialized = sqlite_library_initialized;
-        netdata_mutex_unlock(&sqlite_lifetime_mutex);
-
-        fprintf(stderr, "SQLITE TEARDOWN TEST: library shutdown with the teardown already suppressed: %s%s\n",
-                still_initialized ? "OK" : "FAILED", still_initialized ? "" : " - library shut down anyway");
-        errors += !still_initialized;
-    }
-    else {
+    // 2. sqlite_close_databases() refuses new leases and waits for the admitted one, then tears down.
+    {
         struct sqlite_teardown_test t = { 0 };
-        ND_THREAD *holder = sqlite_teardown_test_start("SQLTEST_LIB", sqlite_teardown_test_library_holder, &t);
-        sqlite_library_shutdown();
+        ND_THREAD *holder = sqlite_teardown_test_start("SQLTEST_GATE", sqlite_teardown_test_database_holder, &t);
+        sqlite_close_databases();
         usec_t returned_ut = now_monotonic_usec();
         __atomic_store_n(&t.done, true, __ATOMIC_RELEASE);
         if (holder)
             nd_thread_join(holder);
 
-        netdata_mutex_lock(&sqlite_lifetime_mutex);
-        bool still_initialized = sqlite_library_initialized;
-        bool gate_reopened = !sqlite_library_gate;
-        netdata_mutex_unlock(&sqlite_lifetime_mutex);
-
         bool waited = holder && returned_ut >= __atomic_load_n(&t.released_ut, __ATOMIC_ACQUIRE);
-        bool ok = holder && t.refused && waited && sqlite_teardown_is_unsafe() && still_initialized &&
-                  gate_reopened && sqlite_lease_test_leases() == 0;
-        fprintf(stderr, "SQLITE TEARDOWN TEST: library shutdown with a refused thread-local close: %s%s%s%s%s%s\n",
+        bool ok = holder && t.refused && waited && !sqlite_teardown_is_unsafe() && sqlite_lease_test_leases() == 0;
+        fprintf(stderr, "SQLITE TEARDOWN TEST: closing the databases while a lease is held: %s%s%s%s%s\n",
                 ok ? "OK" : "FAILED",
                 holder ? "" : " - no lease taken",
-                holder && !t.refused ? " - a lease was admitted after the gate" : "",
+                holder && !t.refused ? " - new leases admitted after the gate" : "",
                 holder && !waited ? " - did not wait for the lease" : "",
-                !sqlite_teardown_is_unsafe() ? " - refusal did not latch" : "",
-                !still_initialized ? " - library shut down anyway" : "");
+                sqlite_teardown_is_unsafe() ? " - teardown suppressed" : "");
         errors += !ok;
     }
 

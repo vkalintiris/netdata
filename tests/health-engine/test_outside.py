@@ -222,14 +222,18 @@ def machine(root):
     return [steps], [alert("one", "calc: $value", *LEVELS), alert("two", "calc: $value", *LEVELS, on="test.net", kind="template")]
 
 
-def left(program, root, engine, runs, rules, kinds=OUTSIDE, conf="", seen=None):
+# as in a real Agent: the history has a connection of its own only to a file
+FILE = {"file": 1}
+
+
+def left(program, root, engine, runs, rules, kinds=OUTSIDE, conf="", seen=None, begin=FILE):
     """What the runs of a scenario leave, one after the other. A step may be a function that makes steps when its run begins.
-    A run may begin with a step `start`, which has only what it wants otherwise. seen: a model of Netdata Cloud, which gets the messages of each run."""
+    A run may begin with a step `start`, which has only what it wants otherwise; begin: what all want. seen: a model of Netdata Cloud, which gets the messages of each run."""
     found = []
     for number, steps in enumerate(runs):
         asked = [one for step in steps for one in (step(root) if callable(step) else [step])]
         more = asked.pop(0) if asked and asked[0]["do"] == "start" else {}
-        start = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"}, **({"restart": True} if number else {}), **more}
+        start = {"do": "start", "at": START + 100_000 * number, "labels": {"role": "parent"}, **begin, **({"restart": True} if number else {}), **more}
         trace = outside.play(Path(program).resolve(), root, [start, *asked], {"a.conf": "".join(rules)} if rules else {}, conf, engine=engine)
         found += outside.everything(trace, root, kinds)
         if seen:

@@ -421,10 +421,6 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // metadata_scan_host() -> ml_dimension_load_models() - ml_db. None of the latch setters in
     // those functions can have fired, because neither function was called.
     //
-    // Zombie detection alone does not cover this: it samples sqlite3_next_stmt() at one instant,
-    // so a worker that is between statements, about to call sqlite3_prepare_v2(), leaves nothing
-    // attached and the teardown would proceed underneath it.
-    //
     // This is also the path where tearing SQLite down does the most damage: a second crash
     // inside the teardown masks the fatal that caused the abnormal exit in the first place,
     // which is exactly the evidence we need to diagnose it.
@@ -433,7 +429,6 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
             "the shutdown is abnormal, so the metadata and ML subsystems were never stopped");
 
     sqlite_close_databases();
-    sqlite_library_shutdown();
     watcher_step_complete(WATCHER_STEP_ID_CLOSE_SQL_DATABASES);
 
     // unlink the pid

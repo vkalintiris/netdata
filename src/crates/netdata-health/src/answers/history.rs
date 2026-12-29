@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use netdata_agent::sql::{Prepared, Row, Statement, Value};
+use netdata_agent::sql::{Reader, Row, Statement, Value};
 use netdata_health_engine::answers::definition::{self, Definition, Lookup};
 use netdata_health_engine::answers::history::{Cursor, Filters, History, Node, Transition};
 use netdata_health_engine::answers::{Form, Place, Sink};
@@ -106,6 +106,7 @@ pub(crate) fn history<'a>(
         *after = cursor.after;
     }
     let mut history = History::new(filters, script, recipient, anchor, cursor, most);
+    let reader = Reader::of_agent();
     // without a node there is none, and the time asked for can be long
     let is_empty = |which: &Which| matches!(which, Which::Of { nodes, .. } if nodes.is_empty());
     if let Some(which) = which.as_ref().filter(|which| !is_empty(which)) {
@@ -124,7 +125,8 @@ pub(crate) fn history<'a>(
             rows.get() % ROWS != 0 || !is_over()
         };
         let context = contexts.iter().find_map(Pattern::only_name);
-        every_transition(which, alerts.only_name(), context, &is_over, |transition| {
+        let name = alerts.only_name();
+        every_transition(&reader, which, name, context, &is_over, |transition| {
             if is_wanted(transition) {
                 history.add(transition);
             }
@@ -143,7 +145,7 @@ pub(crate) fn history<'a>(
         }
     }
     let definitions = if form.has_definitions {
-        definitions(&history.definitions())
+        definitions(&reader, &history.definitions())
     } else {
         Vec::new()
     };
@@ -156,6 +158,7 @@ pub(crate) fn history<'a>(
 }
 
 fn every_transition(
+    reader: &Reader,
     which: &Which,
     name: Option<&[u8]>,
     context: Option<&[u8]>,
@@ -191,9 +194,14 @@ fn every_transition(
             let nodes = Value::text(nodes.as_bytes());
             let [name, context] = [name, context].map(|text| Value::text(text.unwrap_or_default()));
             let values = [id(after), id(before), nodes, name, context];
-            OF_A_TIME.run_until(&values, is_over, visit)
+            reader
+                .prepare(&OF_A_TIME)
+                .run_until(&values, is_over, visit)
         }
-        Which::One(id) => ONE.run_until(&[Value::uuid(id)], is_over, visit),
+        Which::One(id) => {
+            let one = reader.prepare(&ONE);
+            one.run_until(&[Value::uuid(id)], is_over, visit)
+        }
     };
     if nodes + transitions > 0 {
         let text = format!(
@@ -245,8 +253,8 @@ fn transition_of<'a>(row: &'a Row<'_>, node: [u8; 16], uuid: [u8; 16]) -> Transi
 }
 
 /// Those of `health.d`, then those of `alerts.d`.
-fn definitions(ids: &[[u8; 16]]) -> Vec<Definition> {
-    let statement = Prepared::new(&DEFINITION);
+fn definitions(reader: &Reader, ids: &[[u8; 16]]) -> Vec<Definition> {
+    let statement = reader.prepare(&DEFINITION);
     let mut found = Vec::new();
     for id in ids {
         let _ = statement.run(&[Value::uuid(id)], |row| {

@@ -97,7 +97,6 @@ int health_cloud_unittest(void) {
 
     sql_close_database(db_meta, "METADATA");
     db_meta = NULL;
-    sqlite_library_shutdown();
 
     netdata_log_info("ALERT QUEUE TEST: %d failure(s)", failures);
     return failures ? 1 : 0;

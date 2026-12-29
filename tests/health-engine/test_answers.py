@@ -1144,3 +1144,14 @@ def test_random_history(pytestconfig, agents, tmp_path, part):  # noqa: F811
         assert not difference, f"{number}: {difference}"
         shown += sum('"gi":' in line for line in found[0])
     assert shown > 50, "most of the questions found nothing"
+
+
+@pytest.mark.parametrize("journal, seen", [("WAL", 1), ("DELETE", 2)])
+def test_history_has_a_reader(pytestconfig, tmp_path, journal, seen):
+    """The history is read on a connection of its own, which sees only what is committed. With a journal where a reader keeps writers out, the
+    connection of all answers."""
+    begin = [chart(), values(8, a=100), SAVE, made_definition(0xc0), *made(1, 0)]
+    trace = outside.play(agent_of(pytestconfig), tmp_path, [{**STEPS, "file": 1}, *begin, sql("BEGIN"), *made(2, 1), history(OF_MADE), sql("COMMIT"), history(OF_MADE)],
+                         {"a.conf": ONE}, f"{OFTEN}{SETTINGS}\n[sqlite]\n    journal mode = {journal}\n")
+    assert [json.loads(record["answer"])["items"]["evaluated"] for record in scenario.records(trace, "get")] == [seen, 2]
+    assert "SQL: " not in (tmp_path / "agent.log").read_text(errors="replace")
