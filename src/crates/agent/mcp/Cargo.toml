@@ -1,0 +1,13 @@
+[package]
+name = "nd-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Serves the metrics, logs, functions and alerts of this agent to AI clients over MCP"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }

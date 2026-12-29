@@ -1,0 +1,13 @@
+[package]
+name = "nd-pulse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Charts of the daemon about itself"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
