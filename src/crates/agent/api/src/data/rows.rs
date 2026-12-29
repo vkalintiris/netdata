@@ -7,7 +7,7 @@ use nd_text::datetime;
 use nd_text::json::escape_into;
 use nd_text::number::{print_f64, print_i64};
 
-use super::result::{Options, Table, ValueFlags};
+use super::result::{AnswerOptions as _, Options, Table, ValueFlags};
 
 /// Which numbers of the cells go into the rows.
 #[derive(Clone, Copy, PartialEq, Eq)]

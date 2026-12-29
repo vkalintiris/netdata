@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `/api/v1/data`, `/api/v2/data` and `/api/v3/data`: selection, the engine, and the writers of [`crate::data`].
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use nd_base::Seconds;
+use nd_http::route::ApiVersion;
+use nd_query::{Control as EngineControl, Request, Role, Table, Timeframe, execute};
+use nd_text::json::RELATIVE_TIME_MAX;
+
+use crate::data::{Answer, AnswerOptions as _, DataRequest, Options, Timings, write};
+use crate::limits::{query_error, watched};
+use crate::selection::{Picked, QueryData, Selector};
+use crate::{ApiError, Call, Caller, Operation, Reply};
+
+pub struct Data(pub Arc<QueryData>);
+
+/// The request as the engine takes it.
+fn engine_request(data: &QueryData, caller: &Caller<'_>, request: &DataRequest) -> Request {
+    let window = request.window;
+    let mut engine = Request::new(window.after, window.before, window.points, caller.now);
+    engine.grouping = request.time_group;
+    engine.grouping_options = request.time_group_options.clone();
+    engine.smoothing = data.smoothing;
+    engine.resampling = request.resampling;
+    engine.tier = request.tier;
+    engine.options = request.options;
+    engine.group_by = request.group_by.clone();
+    engine.cardinality_limit = request.cardinality_limit;
+    engine
+}
+
+/// The answers also say whether the window was aligned to the samples, which the engine decides but does not report.
+/// C: `rrdr_relative_window_to_absolute_query()`.
+fn echoed(request: &Request, options: Options) -> Options {
+    let relative = |t: Seconds| t.unsigned_abs() <= RELATIVE_TIME_MAX.unsigned_abs();
+    let natural = !options.contains(Options::VIRTUAL_POINTS)
+        && (options.contains(Options::NATURAL_POINTS)
+            || request.points == 0
+            || relative(request.after)
+            || relative(request.before));
+    if natural {
+        options | Options::NATURAL_POINTS
+    } else {
+        options.difference(Options::NATURAL_POINTS) | Options::VIRTUAL_POINTS
+    }
+}
+
+/// The chart that a v1 request is for, when it names one without a context.
+struct V1Chart {
+    context: String,
+    id: String,
+    name: String,
+}
+
+impl Data {
+    fn chart(&self, caller: &Caller<'_>, request: &DataRequest) -> Option<V1Chart> {
+        if request.version != ApiVersion::V1 || request.select.contexts.is_some() {
+            return None;
+        }
+        let asked = request.select.instances.as_deref()?;
+        let host = self.0.hosts.by_guid(&caller.host.machine_guid)?;
+        let chart = host.find_chart(asked, caller.now)?;
+        let info = chart.info();
+        Some(V1Chart {
+            context: info.context.to_string(),
+            id: chart.id.to_string(),
+            name: info.name.to_string(),
+        })
+    }
+
+    /// Runs the query of a request. What it returns is all that [`write`] needs, so MCP can write its own answers.
+    fn query(
+        &self,
+        caller: &Caller<'_>,
+        request: &DataRequest,
+        engine: &Request,
+        chart: Option<&V1Chart>,
+    ) -> Result<(Picked, Table, Instant), ApiError> {
+        let v1 = request.version == ApiVersion::V1;
+        let control = caller.control.with_timeout_ms(request.timeout_ms);
+        let picked = self.0.select(
+            &Selector {
+                scope: &request.scope,
+                select: &request.select,
+                alerts: request.alerts.as_deref(),
+                label_key: request.chart_label_key.as_deref(),
+                window: Timeframe::new(engine.after, engine.before, engine.now),
+                match_ids: request.options.contains(Options::MATCH_IDS),
+                match_names: request.options.contains(Options::MATCH_NAMES),
+                all_dimensions: engine.needs_all_dimensions(),
+                host: v1.then_some(caller.host.machine_guid),
+                chart: chart.map(|c| (c.context.as_str(), c.id.as_str())),
+                covers: None,
+            },
+            &control,
+        )?;
+        let prepared = Instant::now();
+        let failed = if v1 {
+            "Cannot generate output with these parameters on this chart."
+        } else {
+            "Failed to prepare the query."
+        };
+        let table = watched(&control, None, |cancelled| {
+            execute(
+                engine,
+                &picked.metrics,
+                &EngineControl {
+                    deadline: control.deadline,
+                    cancelled: Some(cancelled),
+                    max_cells: self.0.max_cells,
+                    threads: self.0.threads,
+                },
+            )
+        })
+        .map_err(|error| query_error(error, failed))?;
+        Ok((picked, table, prepared))
+    }
+}
+
+impl Operation for Data {
+    type Request = DataRequest;
+
+    fn parse(&self, call: &Call<'_>) -> Result<DataRequest, ApiError> {
+        DataRequest::parse(call.caller.version, &call.params, self.0.tier_count())
+    }
+
+    fn run(&self, caller: &Caller<'_>, request: &DataRequest) -> Result<Reply, ApiError> {
+        let received = Instant::now();
+        let v1 = request.version == ApiVersion::V1;
+        let engine = engine_request(&self.0, caller, request);
+        let chart = self.chart(caller, request);
+        let (picked, mut table, prepared) = self.query(caller, request, &engine, chart.as_ref())?;
+        // an empty answer still has a row for every tier
+        table.db.tier_count = table.db.tier_count.max(self.0.tier_count());
+        table.options = echoed(&engine, table.options);
+        if v1 && table.metrics.iter().all(|m| m.role == Role::Excluded) {
+            return Err(ApiError::not_found("No metrics where matched to query."));
+        }
+        let agent = self.0.agents.localhost();
+        Ok(write(&Answer {
+            request,
+            table: &table,
+            metrics: &picked.infos,
+            host: &caller.host,
+            agent: &agent,
+            chart: chart.as_ref().map(|c| c.name.as_str()),
+            chart_type: picked.chart_type,
+            versions: self.0.versions(v1.then_some(caller.host.machine_guid)),
+            now: caller.now,
+            timings: Timings {
+                received,
+                prepared,
+                executed: Instant::now(),
+            },
+        }))
+    }
+}

@@ -35,7 +35,7 @@ pub use request::{
     Upgrade, Validation,
 };
 pub use response::{Gzip, GzipStrategy, HeaderSettings, Response};
-pub use server::{CloudReply, Config, Server, ServerError, execute_cloud};
+pub use server::{CloudReply, CloudScope, Config, Server, ServerError, execute_cloud};
 pub use tls::TlsConfig;
 pub use websocket::{
     Clients, MAX_DECOMPRESSED_SIZE, Message, Protocol, Sender, Session, close_code,

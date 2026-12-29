@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What surrounds a v2 or v3 answer. C: `jsonwrap-v2.c`, `jsonwrap-objects-tree.c`.
 
+use nd_base::Seconds;
 use nd_text::json_keys::{JsonKeys, LONG, SHORT};
 use nd_text::{JsonOptions, JsonWriter};
 
-use super::answer::{Answer, MetricInfo};
-use super::result::{Column, DimFlags, Options, Stats, Table};
+use super::answer::{Answer, MetricInfo, Timings, Versions};
+use super::result::{AnswerOptions as _, Column, DimFlags, Options, Stats, Table};
 use super::summary::{self, Parts};
+use crate::host::Host;
 use crate::names::options_names;
 
 const INFO_DB: &str = "The database section provides metadata about the underlying data storage, \
@@ -25,7 +27,7 @@ pub(super) fn keys(options: Options) -> &'static JsonKeys {
     }
 }
 
-pub(super) fn writer(options: Options) -> JsonWriter {
+pub(crate) fn writer(options: Options) -> JsonWriter {
     let (key, value) = if options.contains(Options::GOOGLE_JSON) {
         ("", "'")
     } else {
@@ -38,7 +40,7 @@ pub(super) fn writer(options: Options) -> JsonWriter {
     JsonWriter::with(Vec::new(), key, value, 0, true, format)
 }
 
-pub(super) fn options_member(json: &mut JsonWriter, options: Options) {
+pub(crate) fn options_member(json: &mut JsonWriter, options: Options) {
     json.member_add_array("options");
     for name in options_names(options) {
         json.add_array_item_string(name);
@@ -146,19 +148,7 @@ pub(super) fn begin(json: &mut JsonWriter, answer: &Answer<'_>) {
     }
     let minimal = options.contains(Options::MINIMAL_STATS);
     if !minimal {
-        let v = &answer.versions;
-        json.member_add_object("versions");
-        for (key, version) in [
-            ("routing_hard_hash", 1),
-            ("nodes_hard_hash", v.nodes_hard_hash),
-            ("contexts_hard_hash", v.contexts_hard_hash),
-            ("contexts_soft_hash", v.contexts_soft_hash),
-            ("alerts_hard_hash", v.alerts_hard_hash),
-            ("alerts_soft_hash", v.alerts_soft_hash),
-        ] {
-            json.member_add_uint64(key, version);
-        }
-        json.object_close();
+        versions_member(json, &answer.versions);
     }
     summary::write(json, table, answer.request.cardinality_limit);
     if options.contains(Options::DETAILS) {
@@ -168,6 +158,42 @@ pub(super) fn begin(json: &mut JsonWriter, answer: &Answer<'_>) {
         // charts have no functions of their own any more
         strings(json, "functions", std::iter::empty::<&str>());
     }
+}
+
+/// `versions` of the data that dashboards and Cloud keep.
+pub(crate) fn versions_member(json: &mut JsonWriter, v: &Versions) {
+    json.member_add_object("versions");
+    for (key, version) in [
+        ("routing_hard_hash", 1),
+        ("nodes_hard_hash", v.nodes_hard_hash),
+        ("contexts_hard_hash", v.contexts_hard_hash),
+        ("contexts_soft_hash", v.contexts_soft_hash),
+        ("alerts_hard_hash", v.alerts_hard_hash),
+        ("alerts_soft_hash", v.alerts_soft_hash),
+    ] {
+        json.member_add_uint64(key, version);
+    }
+    json.object_close();
+}
+
+/// `agents`: who answered, and how long it took.
+pub(crate) fn agents_member(
+    json: &mut JsonWriter,
+    agent: &Host,
+    now: Seconds,
+    rfc3339: bool,
+    timings: &Timings,
+) {
+    json.member_add_array("agents");
+    json.add_array_item_object();
+    json.member_add_string("mg", agent.machine_guid.to_string());
+    json.member_add_uuid("nd", agent.node_id.as_ref().map(|id| id.as_bytes()));
+    json.member_add_string("nm", &agent.hostname);
+    json.member_add_time_t_formatted("now", now, rfc3339);
+    json.member_add_uint64("ai", 0);
+    super::wrap1::timings(json, timings);
+    json.object_close();
+    json.array_close();
 }
 
 /// The request as it was understood.
@@ -310,9 +336,10 @@ fn detailed(json: &mut JsonWriter, answer: &Answer<'_>) {
             metric.last
         };
         json.member_add_time_t_formatted(keys.last_entry, last, rfc3339);
+        // a dimension that is only part of a total is shown as nothing
         let column = report
             .column
-            .filter(|_| report.flags.contains(DimFlags::GROUPED));
+            .filter(|_| !report.flags.contains(DimFlags::HIDDEN));
         if let Some(column) = column.and_then(|c| table.columns.get(c)) {
             json.member_add_string("as", &column.name);
         }
@@ -368,8 +395,11 @@ pub(super) fn end(json: &mut JsonWriter, answer: &Answer<'_>, min: f64, max: f64
     units(json, of_contexts());
     json.member_add_object("dimensions");
     ids(json, "ids", table);
-    strings(json, "units", columns(table).map(|c| &c.source_units));
-    column_stats(json, table, |c| &c.stored, |c| c.stored.anomaly_rate());
+    // a query that found nothing has names of dimensions, none, and no figures of them
+    if !table.columns.is_empty() {
+        strings(json, "units", columns(table).map(|c| &c.source_units));
+        column_stats(json, table, |c| &c.stored, |c| c.stored.anomaly_rate());
+    }
     json.object_close();
     json.member_add_array("per_tier");
     for (i, tier) in db.tiers.iter().take(db.tier_count).enumerate() {
@@ -393,16 +423,7 @@ pub(super) fn end(json: &mut JsonWriter, answer: &Answer<'_>, min: f64, max: f64
 
     if !options.contains(Options::MINIMAL_STATS) {
         let total_ms = answer.timings.received.elapsed().as_secs_f64() * 1000.0;
-        json.member_add_array("agents");
-        json.add_array_item_object();
-        json.member_add_string("mg", answer.agent.machine_guid.to_string());
-        json.member_add_uuid("nd", answer.agent.node_id.as_ref().map(|id| id.as_bytes()));
-        json.member_add_string("nm", &answer.agent.hostname);
-        json.member_add_time_t_formatted("now", answer.now, rfc3339);
-        json.member_add_uint64("ai", 0);
-        super::wrap1::timings(json, &answer.timings);
-        json.object_close();
-        json.array_close();
+        agents_member(json, answer.agent, answer.now, rfc3339, &answer.timings);
 
         json.member_add_object("timings");
         json.member_add_double("routing_ms", 0.0);
@@ -467,19 +488,21 @@ fn view(json: &mut JsonWriter, answer: &Answer<'_>) {
     strings(json, "grouped_by", grouped_by(table).into_iter());
     ids(json, "ids", table);
     names(json, "names", table);
-    strings(json, "units", columns(table).map(|c| &c.units));
-    integers(
-        json,
-        "priorities",
-        columns(table).map(|c| c.priority.into()),
-    );
-    integers(
-        json,
-        "aggregated",
-        columns(table).map(|c| c.contributors.into()),
-    );
-    column_stats(json, table, |c| &c.view, Column::view_anomaly_rate);
-    if options.contains(Options::GROUP_BY_LABELS) {
+    if !table.columns.is_empty() {
+        strings(json, "units", columns(table).map(|c| &c.units));
+        integers(
+            json,
+            "priorities",
+            columns(table).map(|c| c.priority.into()),
+        );
+        integers(
+            json,
+            "aggregated",
+            columns(table).map(|c| c.contributors.into()),
+        );
+        column_stats(json, table, |c| &c.view, Column::view_anomaly_rate);
+    }
+    if options.contains(Options::GROUP_BY_LABELS) && !table.columns.is_empty() {
         json.member_add_object("labels");
         for key in &table.label_keys {
             json.member_add_array(key);

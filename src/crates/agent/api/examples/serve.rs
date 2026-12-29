@@ -47,12 +47,6 @@ impl Cloud for Nothing {
     fn is_claim_id_of_any(&self, _: Uuid) -> bool {
         false
     }
-    fn can_be_claimed(&self) -> bool {
-        true
-    }
-    fn claim(&self, _: &Claim<'_>) -> Result<(), String> {
-        Err("this program cannot claim".into())
-    }
     fn write_status(&self, json: &mut JsonWriter, now: i64) {
         json.member_add_object("cloud");
         json.member_add_uint64("id", 0);
@@ -172,10 +166,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let router = Router::new()
         .on(Endpoint::Me, Me)
         .on(Endpoint::Settings, Settings::new(varlib))
-        .on(
-            Endpoint::Claim,
-            ClaimEndpoint::new(varlib, agent.clone(), nothing.clone(), false),
-        )
         .on(
             Endpoint::StreamInfo,
             StreamInfo {

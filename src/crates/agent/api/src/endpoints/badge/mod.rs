@@ -9,7 +9,7 @@ use nd_base::Seconds;
 use nd_http::ContentType;
 use nd_timegroup::TimeGrouping;
 
-use crate::data::Options;
+use crate::data::{AnswerOptions as _, Options};
 use crate::names::{options, time_grouping};
 use crate::{ApiError, Call, Caller, Operation, Params, Reply};
 

@@ -3,7 +3,7 @@
 
 use nd_text::JsonWriter;
 
-use super::result::{Aggregation, GroupBy, Options, Pass, Table, ValueFlags};
+use super::result::{Aggregation, AnswerOptions as _, GroupBy, Options, Pass, Table, ValueFlags};
 use super::rows::row_order;
 use super::wrap2::keys;
 

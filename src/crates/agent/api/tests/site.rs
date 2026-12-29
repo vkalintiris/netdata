@@ -24,9 +24,7 @@ const CHILD: Uuid = Uuid::from_u128(0xc2);
 
 struct World {
     hosts: Vec<Arc<Host>>,
-    claimable: AtomicBool,
     accepting: AtomicBool,
-    claims: Mutex<Vec<(String, String, String)>>,
 }
 
 impl World {
@@ -44,9 +42,7 @@ impl World {
                 host(AGENT, NODE, "agent", true),
                 host(CHILD, Uuid::from_u128(0xa2), "child", false),
             ],
-            claimable: AtomicBool::new(true),
             accepting: AtomicBool::new(true),
-            claims: Mutex::default(),
         })
     }
 
@@ -79,17 +75,6 @@ impl Cloud for World {
     }
     fn is_claim_id_of_any(&self, id: Uuid) -> bool {
         id == CLAIM
-    }
-    fn can_be_claimed(&self) -> bool {
-        self.claimable.load(Ordering::Relaxed)
-    }
-    fn claim(&self, claim: &Claim<'_>) -> Result<(), String> {
-        if claim.token == "refused" {
-            return Err("Cloud said no".into());
-        }
-        let claim = (claim.url.into(), claim.token.into(), claim.rooms.into());
-        self.claims.lock().unwrap().push(claim);
-        Ok(())
     }
     fn write_status(&self, json: &mut JsonWriter, _: i64) {
         json.member_add_object("cloud");
@@ -161,10 +146,6 @@ impl Fixture {
         let router = Router::new()
             .on(Endpoint::Me, Me)
             .on(Endpoint::Settings, Settings::new(dir.path()))
-            .on(
-                Endpoint::Claim,
-                ClaimEndpoint::new(dir.path(), agent.clone(), world.clone(), false),
-            )
             .on(
                 Endpoint::StreamInfo,
                 StreamInfo {
@@ -240,11 +221,6 @@ impl Fixture {
         req.method = Method::Put;
         req.body = body.into();
         self.send(&req)
-    }
-
-    fn key(&self) -> String {
-        let text = fs::read_to_string(self.dir.path().join("netdata_random_session_id")).unwrap();
-        text.trim_end().to_string()
     }
 }
 
@@ -384,63 +360,6 @@ fn a_busy_parent_makes_children_wait() {
         (200, &json!("initializing"), &json!(2))
     );
     assert_eq!(site.json("/api/v3/stream_info").0, 404);
-}
-
-#[test]
-fn claiming_needs_the_key_and_each_key_works_once() {
-    let site = Fixture::new();
-    let key = site.key();
-    let mode = fs::metadata(site.dir.path().join("netdata_random_session_id"))
-        .unwrap()
-        .mode();
-    assert_eq!(mode & 0o777 & !0o640, 0);
-
-    let (code, json) = site.json("/api/v3/claim");
-    assert_eq!((code, &json["can_be_claimed"]), (200, &json!(true)));
-    assert_eq!(json["agent"]["nm"], "agent");
-    assert!(json.get("success").is_none());
-
-    let rest = "&token=T&url=https://app.netdata.cloud&rooms=a,b";
-    let wrong = Uuid::new_v4();
-    assert_eq!(
-        site.get(&format!("/api/v2/claim?key={wrong}{rest}")),
-        (400, "invalid key".into())
-    );
-    assert_eq!(
-        site.json(&format!("/api/v3/claim?key={wrong}{rest}")).1["success"],
-        false
-    );
-    assert_eq!(site.key(), key, "a wrong key must not lock out the owner");
-
-    let bad = format!("/api/v2/claim?key={key}&token=T&url=http://a/%0a[global]");
-    assert_eq!(
-        site.get(&bad.replace("%0a", "\n")),
-        (400, "invalid parameters".into())
-    );
-    let second = site.key();
-    assert_ne!(second, key);
-    assert_eq!(site.get(&format!("/api/v2/claim?key={key}{rest}")).0, 400);
-    assert!(site.world.claims.lock().unwrap().is_empty());
-
-    let (code, json) = site.json(&format!("/api/v3/claim?key={second}&token=refused&url=u"));
-    assert_eq!(
-        (code, &json["success"], &json["message"]),
-        (200, &json!(false), &json!("Cloud said no"))
-    );
-    let (code, json) = site.json(&format!("/api/v3/claim?key={}{rest}", site.key()));
-    assert_eq!((code, &json["success"]), (200, &json!(true)));
-    assert!(json.get("key_filename").is_none());
-    let claim = ("https://app.netdata.cloud".into(), "T".into(), "a,b".into());
-    assert_eq!(*site.world.claims.lock().unwrap(), [claim]);
-
-    // a claimed agent ignores even the right key
-    site.world.claimable.store(false, Ordering::Relaxed);
-    let (code, json) = site.json(&format!("/api/v3/claim?key={}{rest}", site.key()));
-    assert_eq!(
-        (code, json.get("success"), &json["can_be_claimed"]),
-        (200, None, &json!(false))
-    );
-    assert_eq!(site.world.claims.lock().unwrap().len(), 1);
 }
 
 #[test]

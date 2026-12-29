@@ -14,17 +14,32 @@ bitflags = { workspace = true }
 chrono = { workspace = true, default-features = false, features = ["clock"] }
 libc = { workspace = true }
 nd-base = { workspace = true }
+nd-cloud = { workspace = true }
+nd-contexts = { workspace = true }
+nd-dyncfg = { workspace = true }
+nd-exporting = { workspace = true }
+nd-functions = { workspace = true }
 nd-http = { workspace = true }
+nd-model = { workspace = true }
+nd-promql = { workspace = true }
+nd-query = { workspace = true }
 nd-registry = { workspace = true }
+nd-storage = { workspace = true }
+nd-stream-proto = { workspace = true }
+nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 nd-timegroup = { workspace = true }
+nd-weights = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
 twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
+nd-memdb = { workspace = true }
+nd-promql = { workspace = true, features = ["fake"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }

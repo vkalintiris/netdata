@@ -6,7 +6,7 @@ use nd_http::route::ApiVersion;
 use nd_text::split::{Delimiters, split};
 use nd_timegroup::TimeGrouping;
 
-use super::result::{Aggregation, GroupBy, Options, Pass};
+use super::result::{Aggregation, AnswerOptions as _, GroupBy, Options, Pass};
 use crate::error::ApiError;
 use crate::names::{Format, options, options_names, time_grouping};
 use crate::params::{Params, TimeWindow};
@@ -212,7 +212,8 @@ impl DataRequest {
             nodes: None,
             contexts: params.string("context"),
             instances: params.string("chart"),
-            dimensions: (!dimensions.is_empty()).then(|| dimensions.join("|")),
+            // C puts `|` before each, so a `*` here names every dimension, the hidden ones too
+            dimensions: (!dimensions.is_empty()).then(|| format!("|{}", dimensions.join("|"))),
             labels: params.string("chart_labels_filter"),
         };
         self.chart_label_key = params.string("chart_label_key");
@@ -389,7 +390,7 @@ mod tests {
             V1,
             "chart=system.cpu&dim=user&dimensions=system&points=5&group=max&gtime=60",
         );
-        assert_eq!(r.select.dimensions.as_deref(), Some("user|system"));
+        assert_eq!(r.select.dimensions.as_deref(), Some("|user|system"));
         assert_eq!(
             (r.format, r.time_group, r.resampling),
             (Format::Json, TimeGrouping::Max, 60)

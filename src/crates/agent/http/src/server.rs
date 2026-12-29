@@ -663,22 +663,43 @@ pub struct CloudReply {
     pub data: Vec<u8>,
 }
 
+/// What requests from Cloud may reach, `[cloud] scope`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudScope {
+    #[default]
+    Full,
+    /// Only what tells which nodes there are.
+    LicenseManager,
+}
+
+impl CloudScope {
+    fn acl(self) -> Acl {
+        Acl::ACLK
+            | match self {
+                Self::Full => Acl::ALL_FEATURES,
+                Self::LicenseManager => Acl::NODES,
+            }
+    }
+}
+
 /// Runs a raw HTTP request that came over the cloud link and reports it to
 /// [`Handler::completed`], as `http_api_v2()` does: the cloud's
-/// member identity unless its headers say otherwise, every feature, one gzip body. Blocking.
+/// member identity unless its headers say otherwise, the features of `scope`, one gzip body.
+/// Blocking.
 pub fn execute_cloud(
     raw: &[u8],
     handler: &dyn Handler,
     headers: &HeaderSettings,
     gzip: Option<Gzip>,
+    scope: CloudScope,
 ) -> CloudReply {
     let mut req = Request {
         client: Client {
             transport: Transport::Cloud,
             ..Client::default()
         },
-        port_acl: Acl::ACLK | Acl::ALL_FEATURES,
-        acl: Acl::ACLK | Acl::ALL_FEATURES,
+        port_acl: scope.acl(),
+        acl: scope.acl(),
         auth: Auth {
             method: AuthMethod::Cloud,
             role: Role::Member,

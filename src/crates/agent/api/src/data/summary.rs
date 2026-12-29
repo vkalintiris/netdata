@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use nd_text::JsonWriter;
 use nd_text::json_keys::JsonKeys;
 
-use super::result::{AlertCounts, AlertStatus, Counts, Options, Stats, Table};
+use super::result::{AlertCounts, AlertStatus, AnswerOptions as _, Counts, Options, Stats, Table};
 use super::wrap2::keys;
 
 const INFO: &str = "The summary section breaks down the different sources that contribute \

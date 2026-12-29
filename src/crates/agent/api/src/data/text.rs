@@ -5,7 +5,7 @@ use nd_text::json::escape_into;
 use nd_text::number::{print_f64, print_i64};
 use nd_text::sanitize::html_escape_into;
 
-use super::result::{Options, Table};
+use super::result::{AnswerOptions as _, Options, Table};
 use super::rows::{local_date, push_value, row_order};
 use crate::names::Format;
 

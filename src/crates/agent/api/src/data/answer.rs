@@ -9,7 +9,7 @@ use nd_http::ContentType;
 use nd_text::JsonWriter;
 
 use super::request::DataRequest;
-use super::result::{Instance, Options, Table};
+use super::result::{AnswerOptions as _, Instance, Options, Table};
 use super::rows::What;
 use super::{json2, rows, text, wrap1, wrap2};
 use crate::host::Host;

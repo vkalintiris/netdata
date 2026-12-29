@@ -7,7 +7,7 @@ use std::time::Instant;
 use nd_text::JsonWriter;
 
 use super::answer::{Answer, MetricInfo, Timings};
-use super::result::{Options, ValueFlags};
+use super::result::{AnswerOptions as _, Options, ValueFlags};
 use super::wrap2::{ids, names, options_member};
 use crate::names::words;
 

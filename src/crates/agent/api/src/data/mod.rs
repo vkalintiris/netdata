@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Data queries: the typed request, and the answer in every format from the result of the engine.
 //!
-//! [`result`] is the input of the writers. It has the names and fields of `nd-query`, so that it can become
-//! `pub use nd_query::{..}` when that crate is ready.
+//! [`result`] is the input of the writers: the types of `nd-query`.
 
 pub(crate) mod answer;
 mod json2;
@@ -16,6 +15,7 @@ mod text;
 mod wrap1;
 mod wrap2;
 
-pub use answer::{Answer, MetricInfo, Timings, Versions, write};
+pub use answer::{AlertInfo, Answer, MetricInfo, Timings, Versions, write};
 pub use request::{DataRequest, JsonP, Scope};
-pub use result::Options;
+pub use result::{AnswerOptions, Options};
+pub(crate) use wrap2::{agents_member, options_member, versions_member, writer};

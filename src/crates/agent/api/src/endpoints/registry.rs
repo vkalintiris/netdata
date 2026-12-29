@@ -9,7 +9,7 @@ use nd_registry::{Hello, Node, Registry, Request};
 
 use crate::bearer::BearerTokens;
 use crate::host::{Host, Hosts};
-use crate::{ApiError, Call, Handler, Reply};
+use crate::{ApiError, Call, Handler, Reply, params};
 
 /// What `hello` tells the dashboard besides the nodes.
 pub trait RegistryFacts: Send + Sync + 'static {
@@ -61,8 +61,11 @@ impl Handler for RegistryEndpoint {
         let request = Request {
             query: &req.query,
             cookie: &req.registry_cookie,
-            // the web server does not say which token authenticated the request
-            bearer: None,
+            bearer: req
+                .verified_bearer
+                .as_deref()
+                .and_then(params::uuid)
+                .map(uuid::Uuid::into_bytes),
             do_not_track: req.do_not_track,
             can_access_dashboard: req.acl.contains(Acl::DASHBOARD),
             can_access_registry: req.acl.contains(Acl::REGISTRY),

@@ -2,7 +2,7 @@
 //! The `options` of data and weights. C: `rrdr_options.c`.
 
 use super::{bits, contexts};
-use crate::data::Options;
+use crate::data::{AnswerOptions as _, Options};
 
 /// In the order the answers echo them.
 const NAMES: [(&str, u8); 48] = [

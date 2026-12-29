@@ -2,27 +2,59 @@
 //! The endpoints, one file each. Each is a struct that holds what it needs and implements [`crate::Operation`], or
 //! [`crate::Handler`] when it needs the HTTP request itself.
 
+mod aclk;
+mod allmetrics;
+mod api_calls;
 mod badge;
+mod badge_source;
 mod bearer;
+mod charts;
 mod claim;
+mod config;
+mod context_v1;
+mod data;
+mod describe;
+mod function;
+mod functions;
+mod info_v1;
 mod manage;
 mod me;
 mod ml_info;
 mod progress;
+mod promql;
 mod registry;
 mod settings;
 mod stream_info;
+mod stream_path;
+mod weights;
 
+pub use aclk::Aclk;
+pub use allmetrics::AllMetricsEndpoint;
+pub use api_calls::register_api_calls;
 pub use badge::{Badge, BadgeRequest, BadgeSource, BadgeValue, Look, Refresh, render};
 pub use bearer::{BearerGetToken, BearerProtection, ChildTokens, TokenRequest};
+pub use charts::{ChartV1, ChartsV1};
 pub use claim::{ClaimEndpoint, ClaimRequest};
+pub use config::{ConfigEndpoint, ConfigRequest};
+pub use context_v1::{ContextRequest, ContextV1};
+pub use data::Data;
+pub use describe::{
+    AgentFacts, AgentView, AlertCounts, AlertFacts, DaemonFacts, Describe, DescribeRequest,
+    HealthState, Link, MlFacts, MlMetrics, MlState, Sender, StreamFacts, What,
+};
+pub use function::{FunctionCalls, FunctionEndpoint, FunctionRequest, FunctionsV1, NodeFunctions};
+pub use functions::FunctionsEndpoint;
+pub use info_v1::InfoV1;
 pub use manage::{HealthCommands, Manage, ManagementKey};
 pub use me::Me;
 pub use ml_info::{Detection, Detections, MlInfo};
 pub use progress::ProgressEndpoint;
+pub use promql::Promql;
 pub use registry::{RegistryEndpoint, RegistryFacts};
 pub use settings::{Settings, SettingsAction};
 pub use stream_info::{ChildStatus, StreamInfo, StreamState};
+pub use stream_path::write_streaming_path;
+pub use weights::{MetricWeights, WeightsRequest, WeightsShape};
 
 use nd_base::Seconds;
 use nd_text::{JsonOptions, JsonWriter};

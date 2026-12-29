@@ -99,6 +99,8 @@ pub struct Request {
     pub query: String,
     pub body: Vec<u8>,
     pub body_type: ContentType,
+    /// The `Content-Type` of a body as sent, empty without one. [`Request::body_type`] knows only some types.
+    pub content_type: Vec<u8>,
     pub origin: Option<Vec<u8>>,
     pub host: Option<Vec<u8>>,
     /// Kept for STREAM only.
@@ -107,6 +109,9 @@ pub struct Request {
     /// The first `X-Forwarded-For` address, when it is one.
     pub forwarded_for: String,
     pub auth_token: Option<String>,
+    /// The bearer token that [`Request::auth`] comes from. The handler accepted it, so it is
+    /// known and not expired; a token it refused is never here.
+    pub verified_bearer: Option<String>,
     /// The first registry cookie.
     pub registry_cookie: String,
     pub mcp_session_id: Uuid,
@@ -383,6 +388,10 @@ impl RequestReader {
                 ContentType::from_name(&String::from_utf8_lossy(media))
             },
         );
+        req.content_type = header_values(&text[..end], "Content-Type")
+            .next()
+            .unwrap_or_default()
+            .to_vec();
         req.body = self.buf[end + 4..].to_vec();
         true
     }
@@ -721,6 +730,7 @@ fn bearer(req: &mut Request, rules: &ParseRules, v: &[u8]) {
         Bearer::Identity(mut auth) => {
             auth.method = AuthMethod::Bearer;
             req.auth = auth;
+            req.verified_bearer = Some(token.to_string());
         }
     }
 }

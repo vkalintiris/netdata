@@ -47,6 +47,8 @@
 //! - A [`Reply`] is not cacheable unless you say so. Use [`Reply::untrusted`] for a body that others made.
 //! - Text answers are for errors ([`ApiError::bad_request`]); keep the words of C, scripts look for them.
 //! - The rows and wrappers of data queries are in [`data`]: make a [`data::Answer`] and call [`data::write`].
+//! - What a request asks about is found through [`selection::QueryData::select`]: data, weights and badges use it, and
+//!   so does whatever else queries metrics, so that all of them select the same way.
 //!
 //! # Tests
 //!
@@ -62,16 +64,22 @@ pub mod endpoints;
 mod error;
 mod files;
 mod host;
+mod limits;
+#[cfg(test)]
+mod metric_tests;
 pub mod names;
 mod params;
 mod reply;
 mod router;
+pub mod selection;
 mod table;
+#[cfg(test)]
+mod testing;
 mod transactions;
 
 pub use bearer::{BearerTokens, Issued};
 pub use call::{Call, Caller, Control, Handler, Operation};
-pub use cloud::{Claim, Cloud};
+pub use cloud::Cloud;
 pub use error::ApiError;
 pub use host::{Host, Hosts};
 pub use params::{Params, TimeWindow};
