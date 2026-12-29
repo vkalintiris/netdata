@@ -27,6 +27,7 @@ impl HostPin {
         }
         let id = self.connection.activate().ok_or(HostError::Online)?;
         self.connections.fetch_add(1, Relaxed);
+        self.shortest_interval.store(u32::MAX, Relaxed);
         self.came_online(now);
         Ok(id)
     }

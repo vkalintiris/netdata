@@ -6,15 +6,21 @@ use std::sync::{Arc, atomic::Ordering};
 use nd_base::{DbMode, Microseconds, Seconds, StoragePoint};
 use nd_storage::{MetricGroup, Sample};
 
-use crate::{Chart, ChartCollection, DimensionCollection, HostTier, TierCollection};
+use crate::{Chart, ChartCollection, ChartFlags, DimensionCollection, HostTier, TierCollection};
 
-pub(super) const MAX_UPDATE_EVERY: u32 = i32::MAX.cast_unsigned();
+/// The longest interval of a chart, and of a tier.
+pub(crate) const MAX_UPDATE_EVERY: u32 = i32::MAX.cast_unsigned();
 
 /// None when it is longer than the engines can keep: such a tier gets nothing.
-fn tier_update_every(update_every: u32, grouping: u32) -> Option<u32> {
+pub(crate) fn tier_update_every(update_every: u32, grouping: u32) -> Option<u32> {
     update_every
         .checked_mul(grouping)
         .filter(|every| (1..=MAX_UPDATE_EVERY).contains(every))
+}
+
+/// A tier that cannot keep the chart has a collector too, as if the chart were collected every second.
+pub(super) fn collector_update_every(update_every: u32, grouping: u32) -> u32 {
+    tier_update_every(update_every, grouping).unwrap_or(grouping)
 }
 
 impl TierCollection {
@@ -32,11 +38,11 @@ impl TierCollection {
             flush_modulo: (modulo % every).saturating_add(1),
         }
     }
-    /// The point that is complete but waits for its turn.
-    fn store_completed(&mut self) {
+    /// The point that is complete but waits for its turn. True when there was one.
+    pub(crate) fn store_completed(&mut self) -> bool {
         let point = std::mem::replace(&mut self.completed, StoragePoint::UNSET);
         if point.end_time == 0 {
-            return;
+            return false;
         }
         if let Some(collector) = &mut self.collector {
             collector.store(Sample {
@@ -49,10 +55,12 @@ impl TierCollection {
                 flags: point.flags,
             });
         }
+        true
     }
 }
 
-fn microseconds(time: Seconds) -> Microseconds {
+/// Zero for times before the epoch.
+pub(crate) fn microseconds(time: Seconds) -> Microseconds {
     Microseconds::try_from(time)
         .unwrap_or(0)
         .saturating_mul(1_000_000)
@@ -65,14 +73,13 @@ impl DimensionCollection {
         let metrics = &self.dimension.metrics;
         for ((tier, metric), group) in self.tiers.iter_mut().zip(metrics).zip(groups) {
             tier.collector.get_or_insert_with(|| {
-                // a tier that cannot keep the chart has one too, as if the chart were collected every second
-                let every = tier_update_every(update_every, tier.grouping).unwrap_or(tier.grouping);
-                metric.collect(every, group)
+                metric.collect(collector_update_every(update_every, tier.grouping), group)
             });
         }
     }
-    /// True when a database on disk still has samples, so the identity must be kept.
-    pub(super) fn finish_collectors(&mut self, mode: DbMode) -> bool {
+    /// True when a database on disk still has samples, so the identity must be kept. Points of higher tiers that are not
+    /// complete are not stored: backfilling makes them again.
+    pub(crate) fn finish_collectors(&mut self, mode: DbMode) -> bool {
         let mut has_retention = false;
         for (index, (tier, metric)) in self
             .tiers
@@ -93,7 +100,7 @@ impl DimensionCollection {
 
 impl ChartCollection {
     /// True when it changed. Intervals that no engine can keep are ignored.
-    pub(super) fn follow_update_every(&mut self, chart: &Chart, update_every: u32) -> bool {
+    pub(crate) fn follow_update_every(&mut self, chart: &Chart, update_every: u32) -> bool {
         if !(1..=MAX_UPDATE_EVERY).contains(&update_every)
             || chart.update_every.swap(update_every, Ordering::Relaxed) == update_every
         {
@@ -108,5 +115,18 @@ impl ChartCollection {
             }
         }
         true
+    }
+}
+
+impl Chart {
+    /// Tells the host how often this chart is collected. See [`crate::Host::shortest_interval`].
+    pub(crate) fn show_interval(&self) {
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        if !self.flags().contains(ChartFlags::OBSOLETE) {
+            host.shortest_interval
+                .fetch_min(self.update_every(), Ordering::Relaxed);
+        }
     }
 }

@@ -4,7 +4,7 @@
 //! - Objects are shared as `Arc`. Removing one from its index ends its life for new readers; those who hold it finish.
 //! - Descriptions are immutable snapshots that are swapped, and the latest values are published in [`Latest`], so readers
 //!   never wait for a collector.
-//! - All state that collection changes is in [`ChartCollection`], behind one lock per chart.
+//! - All state that collection changes is in [`ChartCollection`], behind one lock per chart. Samples go in by [`collect`].
 //! - Subsystems above this crate keep their own data in the [`Slots`] of an object and learn of changes by [`Hooks`].
 //!
 //! Locks are taken in this order: index of hosts, collection of a chart, index of charts, dimensions of a chart. The
@@ -17,8 +17,8 @@
 //! 2. Whoever removes sets the flag `REMOVED`, ends the collectors, tells the subsystems and takes the object out of the
 //!    index, all without giving the lock back. So whoever gets the lock and finds the flag knows that the index does not
 //!    have the object any more: looking it up again, or defining it again, finds or makes another one. No sample goes to
-//!    an object that is in no index, provided that collectors look at [`ChartFlags::REMOVED`] after locking, and for
-//!    dimensions that were kept from before use [`ChartCollection::dimension_mut`].
+//!    an object that is in no index: the updates of [`collect`] look at the flag after locking, and find the dimensions that
+//!    their callers kept from before by [`ChartCollection::dimension_mut`].
 //! 3. An identity (UUID) belongs to a place in the index. A new chart enters the index only when no other has its id, and
 //!    then the collectors of the one before have ended. Dimensions are made under the lock of their chart. So a metric
 //!    never has two collectors.
@@ -33,6 +33,7 @@
 //!    means to them.
 
 mod chart;
+pub mod collect;
 mod dimension;
 mod flags;
 mod hooks;
@@ -40,6 +41,7 @@ mod host;
 mod hosts;
 mod labels;
 mod lifetime;
+mod points;
 mod slots;
 #[cfg(test)]
 mod stress;

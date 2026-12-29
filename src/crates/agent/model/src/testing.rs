@@ -17,7 +17,10 @@ use nd_system_info::SystemInfo;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use crate::*;
+use crate::{
+    collect::{Anomalies, Now},
+    *,
+};
 
 #[derive(Default)]
 pub struct Engine {
@@ -198,32 +201,19 @@ pub fn daemon(hooks: Arc<dyn Hooks>) -> (Arc<Hosts>, Arc<Host>, Arc<Engine>) {
     (hosts, local, engine)
 }
 
-/// Stores one sample in all dimensions, as collection does. False when the chart was removed.
+/// Stores a point in all dimensions. False when the chart was removed.
 pub fn collect(chart: &Arc<Chart>, now: Seconds) -> bool {
-    let mut collection = chart.lock_collection();
-    if chart.flags().contains(ChartFlags::REMOVED) {
+    let clock = Now {
+        wall: now as u64 * 1_000_000,
+        since_boot: now,
+    };
+    let Ok(mut points) = chart.begin_points(clock, 0, now, now, Anomalies::Here) else {
         return false;
+    };
+    for dimension in chart.dimensions() {
+        let stored = points.store(&dimension, 1.into(), 1.0, nd_base::SnFlags::NONE);
+        stored.expect("a dimension of a live chart is collected");
     }
-    let time = now as u64 * 1_000_000;
-    collection.last_collected = time;
-    collection.last_updated = time;
-    chart.last_updated.store(now, SeqCst);
-    for state in collection.dimensions_mut() {
-        state.last_collected_time = time;
-        for tier in &mut state.tiers {
-            tier.collector
-                .as_mut()
-                .expect("a dimension of a live chart has its collectors")
-                .store(Sample {
-                    end_time: time,
-                    sum: 1.0,
-                    min: 1.0,
-                    max: 1.0,
-                    count: 1,
-                    anomaly_count: 0,
-                    flags: nd_base::SnFlags::NONE,
-                });
-        }
-    }
+    points.finish();
     true
 }

@@ -13,11 +13,15 @@ use nd_text::sanitize;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use super::{Told, collectors::MAX_UPDATE_EVERY, name};
+use super::{
+    Told,
+    collectors::{MAX_UPDATE_EVERY, collector_update_every},
+    name,
+};
 use crate::{
     Chart, ChartCollection, ChartFlags, ChartInfo, Dimension, DimensionCollection, DimensionFlags,
-    DimensionInfo, Hooks, Host, HostFlags, LabelSource, Labels, Lane, Slots, Text, TierCollection,
-    Variables,
+    DimensionInfo, Hooks, Host, HostFlags, Hosts, LabelSource, Labels, Lane, Slots, Text,
+    TierCollection, Variables,
 };
 
 /// Samples in the round robin of dbengine, which keeps its own pages.
@@ -160,7 +164,7 @@ impl Host {
                 // It was removed while we waited, and left the index before we got the lock.
                 continue;
             }
-            let chart = self.new_chart(&id, spec, now, &*hosts.hooks);
+            let chart = self.new_chart(&id, spec, now, &hosts);
             {
                 let mut charts = self.charts.write();
                 if charts.closed {
@@ -183,6 +187,7 @@ impl Host {
                 }
                 charts.by_id.insert(id, chart.clone());
             }
+            chart.show_interval();
             if spec.obsolete {
                 self.set_flags(HostFlags::PENDING_OBSOLETE_CHARTS);
             }
@@ -198,9 +203,12 @@ impl Host {
         id: &Text,
         spec: &ChartSpec<'_>,
         now: Seconds,
-        hooks: &dyn Hooks,
+        hosts: &Hosts,
     ) -> Arc<Chart> {
-        let uuid = hooks.known_chart(self, id).unwrap_or_else(Uuid::new_v4);
+        let uuid = hosts
+            .hooks
+            .known_chart(self, id)
+            .unwrap_or_else(Uuid::new_v4);
         let info = ChartInfo {
             name: Text::default(),
             family: describe_or(spec.family, spec.type_id),
@@ -218,7 +226,8 @@ impl Host {
         let update_every = if (1..=MAX_UPDATE_EVERY).contains(&spec.update_every) {
             spec.update_every
         } else {
-            self.info().update_every
+            // anybody can change the description of a host
+            self.info().update_every.clamp(1, MAX_UPDATE_EVERY)
         };
         let mut flags = ChartFlags::SYNC_CLOCK
             | ChartFlags::RECEIVER_REPLICATION_FINISHED
@@ -267,6 +276,7 @@ impl Host {
             info: ArcSwap::from_pointee(info),
             labels: ArcSwap::from_pointee(labels),
             dimensions: Default::default(),
+            shared: hosts.shared.clone(),
             collection: Arc::new(Mutex::new(collection)),
             flags: AtomicU32::new(flags.bits()),
             // Zero is what a parent knows when it knows nothing.
@@ -345,6 +355,7 @@ impl Chart {
             } else {
                 self.make_active(now, &mut told);
             }
+            self.show_interval();
         }
         told.tell(self, hooks);
         true
@@ -478,7 +489,7 @@ impl Chart {
             .tiers
             .iter()
             .map(|tier| {
-                let every = update_every.saturating_mul(tier.grouping);
+                let every = collector_update_every(update_every, tier.grouping);
                 tier.engine
                     .metric_or_create(&uuid, every, collection.entries)
             })
@@ -574,7 +585,14 @@ impl Chart {
         if info.float != before.float
             && let Some(state) = collection.dimension_mut(dimension)
         {
-            state.lane = Lane::zero(info.float);
+            state.lane.change_type(info.float);
+        }
+        if info.algorithm != before.algorithm
+            && let Some(state) = collection.dimension_mut(dimension)
+        {
+            // what it carries means something else now, so the next sample is a first one
+            state.counter = 0;
+            state.last_calculated = 0.0;
         }
         let calculates_alike = info.algorithm == before.algorithm
             && info.multiplier == before.multiplier

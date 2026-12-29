@@ -104,6 +104,8 @@ pub struct Host {
     pub last_disconnected: AtomicI64,
     /// How often a child connected since the daemon started.
     pub connections: AtomicU32,
+    /// See [`Host::shortest_interval`]; `u32::MAX` when no chart showed its interval.
+    pub(crate) shortest_interval: AtomicU32,
     pub node_id: ArcSwapOption<Uuid>,
     pub slots: Slots,
     pub(crate) info: ArcSwap<HostInfo>,
@@ -215,6 +217,11 @@ impl Host {
         self.is_localhost
             || flags.contains(HostFlags::VIRTUAL)
             || (flags.contains(HostFlags::COLLECTOR_ONLINE) && !flags.contains(HostFlags::ORPHAN))
+    }
+    /// The seconds between points of the chart that is collected most often, since the child connected. None until a chart is
+    /// defined or collected. A receiver derives from it how long a child may be silent. It only gets shorter.
+    pub fn shortest_interval(&self) -> Option<u32> {
+        Some(self.shortest_interval.load(Ordering::Relaxed)).filter(|every| *every != u32::MAX)
     }
     pub fn last_connected(&self) -> Seconds {
         self.last_connected.load(Ordering::Relaxed)

@@ -12,11 +12,14 @@ use std::{
 };
 
 use nd_base::Seconds;
-use nd_storage::Sample;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use crate::{testing::*, *};
+use crate::{
+    collect::{Anomalies, Now, Timing},
+    testing::*,
+    *,
+};
 
 const THREADS: u64 = 8;
 const ROUNDS: usize = 30_000;
@@ -63,6 +66,10 @@ impl Hooks for Subsystem {
         std::thread::sleep(Duration::from_micros(20));
         HostData::default()
     }
+    fn chart_collected(&self, chart: &Arc<Chart>) {
+        // Told without the lock, so this would wait for ever.
+        drop(chart.lock_collection());
+    }
     fn host_archiving(&self, host: &Arc<Host>) {
         assert!(!host.is_online(), "a host that is collected is archived");
         self.archived.fetch_add(1, SeqCst);
@@ -74,10 +81,12 @@ impl Hooks for Subsystem {
 
 struct World {
     hosts: Arc<Hosts>,
-    engine: Arc<Engine>,
+    engines: [Arc<Engine>; 2],
     hooks: Arc<Subsystem>,
     clock: AtomicI64,
-    stored: AtomicUsize,
+    raw: AtomicUsize,
+    points: AtomicUsize,
+    replicated: AtomicUsize,
 }
 
 struct Random(u64);
@@ -105,39 +114,68 @@ impl World {
         self.clock.fetch_add(1, SeqCst)
     }
 
-    /// Stands in for collection. All checks run under the lock, where nothing can change.
-    fn collect(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
-        let mut collection = chart.lock_collection_owned();
-        if chart.flags().contains(ChartFlags::REMOVED) {
-            return;
-        }
+    /// Call it while an update holds the lock of the chart: nothing can change.
+    fn check_locked(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) -> bool {
+        assert!(chart.collection.is_locked());
+        assert!(!chart.flags().contains(ChartFlags::REMOVED));
         let host = chart.host.upgrade().expect("a chart that lives has a host");
         let found = host.chart_by_id(&chart.id).expect("it is in the index");
         assert!(Arc::ptr_eq(&found, chart), "two charts with one id");
-        let time = self.now() as u64 * 1_000_000;
-        let Some(state) = collection.dimension_mut(dimension) else {
-            assert!(dimension.flags().contains(DimensionFlags::REMOVED));
-            return;
-        };
-        assert!(!dimension.flags().contains(DimensionFlags::REMOVED));
+        if dimension.flags().contains(DimensionFlags::REMOVED) {
+            return false;
+        }
         let found = chart.dimension(&dimension.id).expect("it is in the index");
         assert!(Arc::ptr_eq(&found, dimension), "two dimensions with one id");
-        state.last_collected_time = time;
-        for tier in &mut state.tiers {
-            let collector = tier.collector.as_mut().expect("it can be collected");
-            collector.store(Sample {
-                end_time: time,
-                sum: 1.0,
-                min: 1.0,
-                max: 1.0,
-                count: 1,
-                anomaly_count: 0,
-                flags: nd_base::SnFlags::NONE,
-            });
+        true
+    }
+
+    fn collect(&self, random: &mut Random, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
+        let second = self.now();
+        let now = Now {
+            wall: second as u64 * 1_000_000,
+            since_boot: second,
+        };
+        let flags = nd_base::SnFlags::DEFAULT;
+        match random.below(3) {
+            0 => {
+                let Ok(mut update) = chart.begin_update(now) else {
+                    return;
+                };
+                let is_known = self.check_locked(chart, dimension);
+                assert_eq!(update.set(dimension, second).is_ok(), is_known);
+                // Some give up.
+                if random.below(10) != 0 && update.finish(Timing::Now) && is_known {
+                    self.raw.fetch_add(1, SeqCst);
+                }
+            }
+            1 => {
+                let every = random.pick(&[1, 1, 1, 2]);
+                let who = random.pick(&[Anomalies::Child, Anomalies::Here]);
+                let Ok(mut points) = chart.begin_points(now, every, second, second, who) else {
+                    return;
+                };
+                let is_known = self.check_locked(chart, dimension);
+                let stored = points.store(dimension, second.into(), 1.0, flags);
+                assert_eq!(stored.is_ok(), is_known);
+                assert!(!chart.flags().contains(ChartFlags::OBSOLETE));
+                assert!(!is_known || !dimension.flags().contains(DimensionFlags::OBSOLETE));
+                points.finish();
+                self.points.fetch_add(usize::from(is_known), SeqCst);
+            }
+            _ => {
+                let Ok(mut replication) = chart.begin_replication(now) else {
+                    return;
+                };
+                let is_known = self.check_locked(chart, dimension);
+                for end in second - 3..second {
+                    replication.point(end - 1, end, Some(second)).unwrap();
+                    let stored = replication.store(dimension, 1.0, flags);
+                    assert_eq!(stored.is_ok(), is_known);
+                }
+                replication.finish_and_go_live(1, 1);
+                self.replicated.fetch_add(usize::from(is_known), SeqCst);
+            }
         }
-        collection.last_collected = time;
-        collection.last_updated = time;
-        self.stored.fetch_add(1, SeqCst);
     }
 
     fn step(
@@ -151,7 +189,7 @@ impl World {
         let host = self.hosts.by_guid(&machine_guid(guid).unwrap());
         match random.below(100) {
             0..4 => {
-                let spec = host_spec(guid, guid, std::slice::from_ref(&self.engine));
+                let spec = host_spec(guid, guid, &self.engines);
                 if let Ok(pin) = self.hosts.define_host(&spec, now)
                     && connection.is_none()
                     && let Ok(id) = pin.attach(now)
@@ -189,7 +227,7 @@ impl World {
             }
             30..70 => {
                 if let (Some(chart), Some(dimension)) = (&kept.chart, &kept.dimension) {
-                    self.collect(chart, dimension);
+                    self.collect(random, chart, dimension);
                 }
             }
             70..74 => {
@@ -270,7 +308,7 @@ impl World {
 
 fn run() {
     let hooks = Arc::new(Subsystem::default());
-    let engine = Arc::new(Engine::default());
+    let engines = [(); 2].map(|()| Arc::new(Engine::default()));
     let quick = Settings {
         cleanup_obsolete_charts_after: 40,
         cleanup_orphan_hosts_after: 400,
@@ -278,14 +316,16 @@ fn run() {
         ..settings()
     };
     let hosts = Hosts::new(quick, hooks.clone());
-    let local = host_spec(LOCAL, "here", std::slice::from_ref(&engine));
+    let local = host_spec(LOCAL, "here", &engines);
     hosts.define_localhost(&local, 1000).unwrap();
     let world = World {
         hosts,
-        engine: engine.clone(),
+        engines: engines.clone(),
         hooks: hooks.clone(),
         clock: AtomicI64::new(1000),
-        stored: AtomicUsize::new(0),
+        raw: AtomicUsize::new(0),
+        points: AtomicUsize::new(0),
+        replicated: AtomicUsize::new(0),
     };
     std::thread::scope(|scope| {
         for seed in 1..=THREADS {
@@ -303,13 +343,17 @@ fn run() {
     world.check_indexes();
 
     let counted = [
-        &world.stored,
+        &world.raw,
+        &world.points,
+        &world.replicated,
         &hooks.removed,
         &hooks.archived,
         &hooks.deleted,
     ]
     .map(|counter| counter.load(SeqCst));
-    println!("samples, charts removed, hosts archived, hosts deleted: {counted:?}");
+    println!(
+        "samples, points, replications, charts removed, hosts archived, hosts deleted: {counted:?}"
+    );
     assert!(
         counted.iter().all(|count| *count > 20),
         "{counted:?} exercise too little"
@@ -321,7 +365,9 @@ fn run() {
         last.iter().all(|host| host.upgrade().is_none()),
         "a host leaks"
     );
-    assert_eq!(engine.alive.load(SeqCst), 0, "metrics or collectors leak");
+    for engine in engines {
+        assert_eq!(engine.alive.load(SeqCst), 0, "metrics or collectors leak");
+    }
 }
 
 #[test]

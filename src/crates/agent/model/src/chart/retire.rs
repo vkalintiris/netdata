@@ -8,6 +8,7 @@ use nd_base::Seconds;
 
 use crate::{
     Chart, ChartCollection, ChartFlags, Dimension, DimensionFlags, Hooks, Host, HostFlags, Labels,
+    collect::seconds,
 };
 
 /// What changed under the lock of a chart, to tell others after it.
@@ -232,11 +233,6 @@ impl Chart {
         }
         done
     }
-}
-
-fn seconds(time: nd_base::Microseconds) -> Seconds {
-    // cannot fail: 2^64 microseconds are fewer seconds than that
-    Seconds::try_from(time / 1_000_000).unwrap_or(Seconds::MAX)
 }
 
 /// These lock the chart: do not call them with it locked.

@@ -15,7 +15,12 @@ use parking_lot::RwLock;
 use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
-use crate::{Hooks, Host};
+use nd_base::STORAGE_TIERS;
+
+use crate::{
+    Hooks, Host,
+    points::{Shared, StoredPoints},
+};
 
 /// What higher tiers get from lower ones when a dimension starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +47,7 @@ pub struct Settings {
 pub struct Hosts {
     pub settings: Settings,
     pub hooks: Arc<dyn Hooks>,
+    pub(crate) shared: Arc<Shared>,
     pub(crate) localhost: OnceLock<Arc<Host>>,
     pub(crate) index: RwLock<IndexMap<Uuid, Arc<Host>, FxBuildHasher>>,
 }
@@ -49,11 +55,22 @@ pub struct Hosts {
 impl Hosts {
     pub fn new(settings: Settings, hooks: Arc<dyn Hooks>) -> Arc<Self> {
         Arc::new(Self {
+            shared: Arc::new(Shared {
+                hooks: hooks.clone(),
+                gap_when_lost: settings.gap_when_lost,
+                backfill: settings.backfill,
+                stored: StoredPoints::default(),
+            }),
             settings,
             hooks,
             localhost: OnceLock::new(),
             index: RwLock::default(),
         })
+    }
+    /// How many points collection stored in each tier since the start, in all hosts. Not counted are the last points of
+    /// higher tiers, stored when a dimension ends.
+    pub fn stored_points(&self) -> [u64; STORAGE_TIERS] {
+        self.shared.stored.total()
     }
     /// The host this daemon runs on. None until it is created at startup.
     pub fn localhost(&self) -> Option<Arc<Host>> {

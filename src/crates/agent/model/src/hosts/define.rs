@@ -134,6 +134,7 @@ impl HostSpec<'_> {
             last_connected: AtomicI64::new(0),
             last_disconnected: AtomicI64::new(0),
             connections: AtomicU32::new(0),
+            shortest_interval: AtomicU32::new(u32::MAX),
             node_id: ArcSwapOption::empty(),
             slots: Slots::default(),
             info: ArcSwap::from_pointee(self.info()),

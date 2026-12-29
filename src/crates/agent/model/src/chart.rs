@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-mod collectors;
+pub(crate) mod collectors;
 mod define;
 mod name;
 mod retention;
@@ -8,8 +8,7 @@ mod retire;
 mod tests;
 
 pub use define::{ChartSpec, DefineError, DimensionSpec};
-use retire::Told;
-pub(crate) use retire::change_labels;
+pub(crate) use retire::{Told, change_labels};
 
 use std::sync::{
     Arc, Weak,
@@ -26,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     Dimension, DimensionCollection, DimensionFlags, Host, Labels, Slots, Text, Variables,
-    flags::atomic_flags,
+    flags::atomic_flags, points::Shared,
 };
 
 bitflags::bitflags! {
@@ -95,6 +94,7 @@ pub struct Chart {
     pub(crate) labels: ArcSwap<Labels>,
     /// In the order of creation: it is visible in protocols and answers.
     pub(crate) dimensions: RwLock<DimensionIndex>,
+    pub(crate) shared: Arc<Shared>,
     pub(crate) collection: Arc<Mutex<ChartCollection>>,
     pub(crate) flags: AtomicU32,
     /// Changes when the definition must be sent to the parent again.
