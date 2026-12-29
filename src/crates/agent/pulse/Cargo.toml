@@ -11,3 +11,21 @@ workspace = true
 
 [dependencies]
 nd-base = { workspace = true }
+nd-collect = { workspace = true }
+nd-dbengine = { workspace = true }
+nd-exporting = { workspace = true }
+nd-ml = { workspace = true }
+nd-model = { workspace = true }
+nd-mqtt = { workspace = true }
+nd-registry = { workspace = true }
+nd-sqlite = { workspace = true }
+nd-storage = { workspace = true }
+nd-stream-proto = { workspace = true }
+nix = { workspace = true, features = ["feature", "resource", "time"] }
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+nd-memdb = { workspace = true }
+nd-system-info = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

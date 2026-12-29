@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    sync::{Arc, atomic::Ordering::Relaxed},
+    time::Duration,
+};
+
+use nd_base::{Algorithm, ChartType, DbMode};
+use nd_collect::{Cx, Instance, Recorded, Recorder, Tick};
+use nd_memdb::{MemTier, MemoryMode};
+use nd_model::{Backfill, Host, HostSpec, HostTier, Hosts, Replicating, Settings};
+use nd_stream_proto::handshake::HandshakeReason;
+use nd_system_info::SystemInfo;
+
+use super::*;
+
+const T0: i64 = 1_700_000_000;
+const LOCAL: &str = "11111111-1111-1111-1111-111111111111";
+const CHILD: &str = "22222222-2222-2222-2222-222222222222";
+const ARCHIVED: &str = "33333333-3333-3333-3333-333333333333";
+
+/// What a C daemon answered in `/api/v1/charts`, a parent and a child of it, with `[pulse] extended = yes`, of the charts
+/// that are made here. `netdata.streaming_info_failed_outbound` is not: streaming does not count those requests.
+const C_CHARTS: &str = include_str!("testdata/charts-c.tsv");
+
+fn spec<'a>(guid: &'a str, hostname: &'a str) -> HostSpec<'a> {
+    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
+    HostSpec {
+        machine_guid: guid,
+        hostname,
+        registry_hostname: "",
+        os: "linux",
+        timezone: "UTC",
+        abbreviated_timezone: "UTC",
+        utc_offset: 0,
+        program_name: "netdata",
+        program_version: "v2",
+        update_every: 1,
+        ephemeral: false,
+        system: Arc::new(SystemInfo::default()),
+        mode: DbMode::Alloc,
+        history: 3600,
+        tiers: Box::new([HostTier {
+            engine,
+            grouping: 1,
+        }]),
+    }
+}
+
+/// Localhost, a child that is connected and one that is only in the database.
+fn hosts() -> (Arc<Hosts>, Arc<Host>, Arc<Host>) {
+    let hosts = Hosts::new(
+        Settings {
+            gap_when_lost: 3,
+            backfill: Backfill::New,
+            cleanup_obsolete_charts_after: 100,
+            cleanup_orphan_hosts_after: 200,
+            cleanup_ephemeral_hosts_after: 0,
+        },
+        Arc::new(()),
+    );
+    let local = hosts.define_localhost(&spec(LOCAL, "here"), T0).unwrap();
+    let child = hosts
+        .define_host(&spec(CHILD, "there"), T0)
+        .unwrap()
+        .clone();
+    hosts
+        .define_archived_host(&spec(ARCHIVED, "gone"), Default::default(), T0, T0)
+        .unwrap();
+    (hosts, local, child)
+}
+
+struct Fake {
+    session: Option<ChildSession>,
+    bytes: u64,
+}
+
+impl Streaming for Fake {
+    fn is_parent(&self) -> bool {
+        true
+    }
+    fn is_child(&self) -> bool {
+        true
+    }
+    fn child(&self, host: &Host) -> Option<Child> {
+        (&*host.machine_guid_text.to_string() == CHILD).then_some(Child {
+            bytes_in: self.bytes,
+            bytes_out: self.bytes / 10,
+            session: self.session,
+        })
+    }
+    fn parent(&self, host: &Host) -> Option<ParentLink> {
+        host.is_localhost.then_some(ParentLink {
+            state: Some(Outbound::Running),
+            connections: 2,
+            bytes_sent: 500,
+        })
+    }
+    fn inbound_endings(&self) -> (u64, Vec<(HandshakeReason, u64)>) {
+        (7, vec![(HandshakeReason(-4), 2), (HandshakeReason(-13), 3)])
+    }
+    fn outbound_endings(&self) -> Vec<(HandshakeReason, u64)> {
+        vec![(HandshakeReason(-99), 1)]
+    }
+}
+
+/// A child begins to stream. Gives the id of the connection.
+fn attach(hosts: &Arc<Hosts>) -> u32 {
+    let pin = hosts.define_host(&spec(CHILD, "there"), T0).unwrap();
+    pin.attach(T0).unwrap()
+}
+
+fn running() -> Fake {
+    Fake {
+        session: Some(ChildSession {
+            replicates: true,
+            replicating: Replicating { now: 0, started: 1 },
+        }),
+        bytes: 1000,
+    }
+}
+
+fn cx(recorder: &Recorder, second: u64) -> Cx<'_> {
+    Cx {
+        sink: recorder,
+        tick: Tick {
+            now: (T0 as u64 + second) * 1_000_000,
+            uptime: Duration::from_secs(100 + second),
+            elapsed: Duration::from_secs(1),
+            update_every: 1,
+        },
+    }
+}
+
+/// A `/proc/self` with the named threads, each with these ticks of user and system time.
+fn proc_self(root: &Path, threads: &[(u32, &str, u64, u64)]) {
+    let status = "Name:\tnetdata\nVmRSS:\t  1000 kB\nRssAnon:\t 600 kB\nRssFile:\t 400 kB\n\
+                  RssShmem:\t 0 kB\nVmSwap:\t 0 kB\nThreads:\t3\n";
+    fs::write(root.join("status"), status).unwrap();
+    fs::create_dir_all(root.join("fd")).unwrap();
+    fs::write(root.join("fd/0"), "").unwrap();
+    fs::write(root.join("fd/1"), "").unwrap();
+    let _ = fs::remove_dir_all(root.join("task"));
+    for (id, name, user, system) in threads {
+        let task = root.join("task").join(id.to_string());
+        fs::create_dir_all(&task).unwrap();
+        let stat = format!("{id} ({name}) S 1 1 1 0 -1 0 0 0 0 0 {user} {system} 0 0 20 0\n");
+        fs::write(task.join("stat"), stat).unwrap();
+    }
+}
+
+fn figures() -> Figures {
+    Figures {
+        health_queries: 5,
+        statsd_bytes: Some((10, 0)),
+        cloud: Some(Cloud::default()),
+        memory: Memory {
+            rrd: Some(1000),
+            ..Memory::default()
+        },
+        memory_available: Some(1 << 30),
+        dbengine: Some(Dbengine {
+            fs_errors: Some(0),
+            ..Dbengine::default()
+        }),
+        sqlite: Some(nd_sqlite::CountersSnapshot {
+            queries: 3,
+            ok: 2,
+            failed: 1,
+            rows: 4,
+            ..Default::default()
+        }),
+        registry: Some(nd_registry::Statistics::default()),
+        ml: Some(Ml {
+            counters: Arc::default(),
+            bytes: 7,
+        }),
+        runtimes: vec![Runtime {
+            name: "main",
+            workers: 4,
+            alive_tasks: 10,
+            queued_tasks: 1,
+            busy_us: 2_000_000,
+        }],
+        queues: vec![Queue {
+            name: "ml",
+            depth: Some(3),
+            dropped: None,
+        }],
+        failures: Failures {
+            panics: 1,
+            restarts: 2,
+        },
+    }
+}
+
+struct Daemon {
+    pulse: Pulse,
+    recorder: Arc<Recorder>,
+    proc_self: tempfile::TempDir,
+    hosts: Arc<Hosts>,
+    child: Arc<Host>,
+}
+
+fn daemon(extended: bool) -> Daemon {
+    let (hosts, _, child) = hosts();
+    let dir = tempfile::tempdir().unwrap();
+    proc_self(
+        dir.path(),
+        &[(1, "netdata", 100, 50), (2, "P[proc]", 10, 0)],
+    );
+    Daemon {
+        pulse: Pulse::with_proc(hosts.clone(), extended, dir.path().into()),
+        recorder: Recorder::new(),
+        proc_self: dir,
+        hosts,
+        child,
+    }
+}
+
+impl Daemon {
+    fn collect(&mut self, second: u64, figures: &Figures, streaming: Option<&dyn Streaming>) {
+        self.pulse
+            .collect(&cx(&self.recorder, second), figures, streaming);
+    }
+    fn chart(&self, id: &str) -> Recorded {
+        self.recorder
+            .chart(id)
+            .unwrap_or_else(|| panic!("no chart {id}"))
+    }
+    fn value(&self, id: &str, dimension: &str) -> i64 {
+        self.chart(id).value(dimension).unwrap()
+    }
+}
+
+fn kind(chart: &Recorded) -> &'static str {
+    match chart.kind {
+        ChartType::Line => "line",
+        ChartType::Area => "area",
+        ChartType::Stacked => "stacked",
+        _ => "other",
+    }
+}
+
+#[test]
+fn charts_are_those_of_c() {
+    let mut daemon = daemon(true);
+    attach(&daemon.hosts);
+    let counters = daemon.pulse.counters().clone();
+    counters.web_bytes(10, 10);
+    counters.request_completed(Duration::from_millis(2), 100, 40);
+    counters.queries(QuerySource::Data, 1, 10, 5);
+    daemon.collect(0, &figures(), Some(&running()));
+
+    let tables = table::Tables::new();
+    let sample = storage::Retention { space: 1, time: 2 };
+    let retention = tables.stats(&storage::RETENTION);
+    for tier in ["0", "1", "2"] {
+        let instance = Instance::new(tier).label("tier", tier);
+        retention.charts(instance).update(
+            &Cx {
+                tick: Tick {
+                    update_every: 1,
+                    ..cx(&daemon.recorder, 0).tick
+                },
+                sink: &*daemon.recorder,
+            },
+            &sample,
+        );
+    }
+
+    let mine: HashMap<String, Recorded> = daemon
+        .recorder
+        .charts()
+        .into_iter()
+        .map(|(id, chart)| (id.replace(CHILD, "GUID"), chart))
+        .collect();
+    let mut compared = 0;
+    for line in C_CHARTS.lines() {
+        let c: Vec<&str> = line.split('\t').collect();
+        let [
+            id,
+            context,
+            family,
+            title,
+            units,
+            priority,
+            chart_type,
+            plugin,
+            module,
+            every,
+            dims,
+            labels,
+        ] = c[..]
+        else {
+            panic!("bad line {line}");
+        };
+        let chart = mine.get(id).unwrap_or_else(|| panic!("no chart {id}"));
+        let described = (
+            chart.context.as_str(),
+            chart.family.as_str(),
+            chart.title.as_str(),
+            chart.units.as_str(),
+            chart.priority.to_string(),
+            kind(chart),
+            chart.plugin.as_str(),
+            chart.module.as_str(),
+            chart.update_every.to_string(),
+        );
+        let expected = (
+            context,
+            family,
+            title,
+            units,
+            priority.to_owned(),
+            chart_type,
+            plugin,
+            module,
+            every.to_owned(),
+        );
+        assert_eq!(described, expected, "{id}");
+        let ids: Vec<&str> = chart.dimensions.iter().map(|d| d.id.as_str()).collect();
+        match id {
+            // C splits memory by its allocators
+            "netdata.memory" => assert!(ids.contains(&"dbengine") && ids.contains(&"other")),
+            // the recorder has only the tier of localhost
+            "netdata.db_samples_collected" => assert_eq!(ids, ["tier0"]),
+            _ => assert_eq!(ids.join(";"), dims, "{id}"),
+        }
+        for label in labels.split(';').filter(|l| !l.is_empty()) {
+            let (name, value) = label.split_once('=').unwrap();
+            assert_eq!(chart.label(name), Some(value), "{id}");
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, C_CHARTS.lines().count());
+}
+
+#[test]
+fn only_extended_charts_are_left_out_without_it() {
+    let mut daemon = daemon(false);
+    daemon.collect(0, &figures(), Some(&running()));
+    let live = daemon.recorder.live();
+    for id in [
+        "netdata.compression_ratio",
+        "netdata.sqlite3_queries",
+        "netdata.heartbeat",
+        "netdata.ml_memory_used",
+        "netdata.dbengine_memory",
+        "netdata.network_aclk_messages",
+        "netdata.streaming_rejections_inbound",
+    ] {
+        assert!(!live.iter().any(|l| l == id), "{id}");
+    }
+    for id in [
+        "netdata.server_cpu",
+        "netdata.dbengine_global_errors",
+        "netdata.aclk_mqtt_inflight",
+        "netdata.aclk_puback_latency_stats",
+        "netdata.netdata.streaming_inbound_permanent",
+        "netdata.thread_cpu_main",
+        "netdata.task_failures",
+    ] {
+        assert!(live.iter().any(|l| l == id), "{id} in {live:?}");
+    }
+}
+
+#[test]
+fn web_figures_stay_between_requests() {
+    let mut daemon = daemon(true);
+    let counters = daemon.pulse.counters().clone();
+    daemon.collect(0, &figures(), None);
+    assert_eq!(daemon.value("netdata.response_time", "average"), 0);
+    // nothing was compressed yet
+    assert_eq!(daemon.recorder.chart("netdata.compression_ratio"), None);
+
+    counters.client_connected();
+    counters.client_connected();
+    counters.client_disconnected();
+    counters.request_completed(Duration::from_micros(1000), 100, 25);
+    counters.request_completed(Duration::from_micros(3000), 100, 25);
+    daemon.collect(1, &figures(), None);
+    assert_eq!(daemon.value("netdata.clients", "clients"), 1);
+    assert_eq!(daemon.value("netdata.requests", "requests"), 2);
+    assert_eq!(daemon.value("netdata.response_time", "average"), 2000);
+    assert_eq!(daemon.value("netdata.response_time", "max"), 3000);
+    assert_eq!(daemon.value("netdata.compression_ratio", "savings"), 75_000);
+
+    daemon.collect(2, &figures(), None);
+    assert_eq!(daemon.value("netdata.response_time", "average"), 2000);
+    assert_eq!(daemon.value("netdata.response_time", "max"), 2000);
+}
+
+#[test]
+fn queries_and_network() {
+    let mut daemon = daemon(false);
+    let counters = daemon.pulse.counters().clone();
+    daemon.collect(0, &Figures::default(), None);
+    assert_eq!(daemon.recorder.chart("netdata.db_points_results"), None);
+    assert_eq!(daemon.recorder.chart("netdata.network_api"), None);
+    assert_eq!(daemon.recorder.chart("netdata.aclk_mqtt_inflight"), None);
+
+    counters.queries(QuerySource::Data, 2, 100, 20);
+    counters.queries(QuerySource::Health, 1, 0, 0);
+    counters.web_bytes(3, 4);
+    daemon.collect(1, &figures(), None);
+    assert_eq!(daemon.value("netdata.queries", "/api/vX/data"), 2);
+    assert_eq!(daemon.value("netdata.queries", "health"), 6);
+    assert_eq!(daemon.value("netdata.db_samples_read", "/api/vX/data"), 100);
+    assert_eq!(
+        daemon.value("netdata.db_points_results", "/api/vX/data"),
+        20
+    );
+    let api = daemon.chart("netdata.network_api");
+    assert_eq!((api.value("in"), api.value("out")), (Some(3), Some(4)));
+    assert_eq!(daemon.value("netdata.network_statsd", "in"), 10);
+}
+
+#[test]
+fn processor_by_kind_of_thread() {
+    let mut daemon = daemon(false);
+    daemon.collect(0, &Figures::default(), None);
+    let tick = daemon.value("netdata.thread_cpu_collectors", "user") / 10;
+    assert!(tick > 0);
+    assert_eq!(daemon.value("netdata.thread_cpu_main", "system"), 50 * tick);
+    let label = daemon.chart("netdata.thread_cpu_main");
+    assert_eq!(label.label("subsystem"), Some("main"));
+    assert_eq!(
+        label.dimension("user").unwrap().algorithm,
+        Algorithm::Incremental
+    );
+
+    // the collector ended, and another thread of its kind started with its number
+    proc_self(
+        daemon.proc_self.path(),
+        &[(1, "netdata", 101, 50), (2, "P[tc]", 3, 0)],
+    );
+    daemon.collect(1, &Figures::default(), None);
+    assert_eq!(
+        daemon.value("netdata.thread_cpu_collectors", "user"),
+        13 * tick
+    );
+    assert_eq!(daemon.value("netdata.thread_cpu_main", "user"), 101 * tick);
+}
+
+#[test]
+fn names_of_threads() {
+    let expected = [
+        ("DBENGINE", "storage"),
+        ("METASYNC", "metadata"),
+        ("TRAIN[0]", "ml"),
+        ("STREAM[1]", "streaming"),
+        ("P[proc netdev]", "collectors"),
+        ("WORKER", "runtime"),
+        ("tokio-rt-worker", "runtime"),
+        ("netdata", "main"),
+        ("strange", "other"),
+    ];
+    for (name, subsystem) in expected {
+        assert_eq!(subsystem_of(name), subsystem, "{name}");
+    }
+    assert!(SUBSYSTEMS.contains(&"other"));
+}
+
+#[test]
+fn memory_and_process() {
+    let mut daemon = daemon(false);
+    let mut figures = figures();
+    figures.dbengine.as_mut().unwrap().engine.hot_bytes = 24_000;
+    daemon.collect(0, &figures, None);
+    let memory = daemon.chart("netdata.memory");
+    assert_eq!(memory.value("dbengine"), Some(24_000));
+    assert_eq!(memory.value("other"), Some(1000 * 1024 - 25_000));
+    assert_eq!(memory.value("sqlite3"), None);
+    assert_eq!(
+        daemon.value("netdata.process_memory", "anonymous"),
+        600 * 1024
+    );
+    assert_eq!(daemon.value("netdata.process_threads", "threads"), 3);
+    assert_eq!(daemon.value("netdata.process_file_descriptors", "open"), 1);
+    assert_eq!(daemon.value("netdata.queue_depth_ml", "items"), 3);
+    assert_eq!(daemon.recorder.chart("netdata.queue_drops_ml"), None);
+    let busy = daemon.chart("netdata.runtime_busy_main");
+    assert_eq!(busy.dimension("busy").unwrap().divisor, 40_000);
+    assert_eq!(busy.label("runtime"), Some("main"));
+}
+
+#[test]
+fn states_of_nodes() {
+    let mut daemon = daemon(true);
+    let permanent = "netdata.netdata.streaming_inbound_permanent";
+    let state = format!("netdata.streaming.in.state.{CHILD}");
+    let age = format!("netdata.streaming.in.age.{CHILD}");
+    let connection = attach(&daemon.hosts);
+    let session = |now, started| Fake {
+        session: Some(ChildSession {
+            replicates: true,
+            replicating: Replicating { now, started },
+        }),
+        bytes: 1000,
+    };
+
+    daemon.collect(0, &Figures::default(), Some(&session(0, 0)));
+    assert_eq!(daemon.value(permanent, "local"), 1);
+    // the contexts of the archived host are not loaded yet
+    assert_eq!(daemon.value(permanent, "loading"), 1);
+    assert_eq!(daemon.value(permanent, "waiting replication"), 1);
+    assert_eq!(daemon.value(&state, "waiting replication"), 1);
+
+    daemon.collect(1, &Figures::default(), Some(&session(2, 2)));
+    assert_eq!(daemon.value(permanent, "replicating"), 1);
+
+    daemon.collect(2, &Figures::default(), Some(&session(0, 2)));
+    // charts that replicate later do not take it back
+    daemon.collect(5, &Figures::default(), Some(&session(1, 3)));
+    assert_eq!(daemon.value(permanent, "running"), 1);
+    assert_eq!(daemon.value(&state, "running"), 1);
+    assert_eq!(daemon.value(&age, "age"), 3);
+    assert_eq!(daemon.value("netdata.streaming_outbound", "running"), 1);
+
+    daemon.child.detach(connection, T0 + 6);
+    let gone = Fake {
+        session: None,
+        bytes: 1500,
+    };
+    daemon.collect(6, &Figures::default(), Some(&gone));
+    assert_eq!(daemon.value(permanent, "stale disconnected"), 1);
+    assert_eq!(daemon.value(&state, "offline"), 1);
+    assert_eq!(daemon.value(&age, "age"), 0);
+    // received from the child, and sent to it and to the parent
+    let traffic = daemon.chart("netdata.network_streaming");
+    assert_eq!(traffic.value("in"), Some(1500));
+    assert_eq!(traffic.value("out"), Some(650));
+}
+
+#[test]
+fn a_child_that_is_removed_loses_its_charts() {
+    let mut daemon = daemon(false);
+    let traffic = format!("netdata.streaming.in.traffic.{CHILD}");
+    daemon.collect(0, &Figures::default(), Some(&running()));
+    let chart = daemon.chart(&traffic);
+    assert_eq!(chart.label("machine_guid"), Some(CHILD));
+    assert_eq!(chart.label("hostname"), Some("there"));
+    assert_eq!(chart.context, "netdata.streaming.in.traffic");
+    daemon.hosts.remove_host(&daemon.child).unwrap();
+    daemon.collect(1, &Figures::default(), Some(&running()));
+    assert!(daemon.chart(&traffic).obsolete);
+}
+
+#[test]
+fn events_by_reason() {
+    let mut daemon = daemon(true);
+    attach(&daemon.hosts);
+    daemon.collect(0, &Figures::default(), Some(&running()));
+    let reason = |code: i32| HandshakeReason(code).name().to_ascii_lowercase();
+    let rejected = "netdata.streaming_rejections_inbound";
+    let left = "netdata.streaming_disconnects_inbound";
+    assert_eq!(daemon.value(rejected, "connect"), 7);
+    assert_eq!(daemon.value(rejected, &reason(-4)), 2);
+    assert_eq!(daemon.value(left, &reason(-13)), 3);
+    assert_eq!(daemon.value(left, "connected"), 1);
+    let parents = "netdata.streaming_rejections_outbound";
+    assert_eq!(daemon.value(parents, "other"), 1);
+    assert_eq!(daemon.value(parents, "connect"), 2);
+}
+
+#[test]
+fn retention_is_a_share_of_the_limits() {
+    let tier = nd_storage::TierStatistics {
+        disk_used: 25,
+        disk_free: 75,
+        first_time: Some(900),
+        max_retention: Some(50),
+        ..Default::default()
+    };
+    let kept = storage::Retention::of(&tier, 1000);
+    assert_eq!((kept.space, kept.time), (25, 100));
+    let limited = storage::Retention::of(
+        &nd_storage::TierStatistics {
+            disk_max: 50,
+            max_retention: None,
+            ..tier
+        },
+        1000,
+    );
+    assert_eq!((limited.space, limited.time), (50, 0));
+}
+
+#[test]
+fn exporting_charts() {
+    let recorder = Recorder::new();
+    let mut charts = ExportingCharts::default();
+    let mut report = nd_exporting::Report {
+        instance: "graphite:main".to_owned(),
+        update_every: 10,
+        stats: nd_exporting::Stats {
+            buffered_metrics: 4,
+            buffered_bytes: 100,
+            sent_bytes: 90,
+            ..Default::default()
+        },
+    };
+    charts.update(&*recorder, &report);
+    report.stats.buffered_bytes = 200;
+    charts.update(&*recorder, &report);
+    let all = recorder.charts();
+    assert_eq!(all.len(), nd_exporting::CHARTS.len());
+    for (def, chart) in nd_exporting::CHARTS.iter().zip(all.values()) {
+        assert_eq!(chart.context, def.context);
+        assert_eq!(chart.plugin, "exporting");
+        assert_eq!(chart.update_every, 10);
+    }
+    let size = all
+        .values()
+        .find(|c| c.context == "netdata.exporting_data_size")
+        .unwrap();
+    assert_eq!(size.value("buffered"), Some(200));
+    assert_eq!(size.value("sent"), Some(90));
+}
+
+#[test]
+fn machine_learning_charts_of_a_host() {
+    let (hosts, local, child) = hosts();
+    attach(&hosts);
+    let mut charts = MlCharts::default();
+    let detection = nd_ml::Detection {
+        running: true,
+        counts: Default::default(),
+        anomaly_rate: 250,
+        contexts: vec![("system.cpu".to_owned(), 100)],
+        events: Some((false, false)),
+    };
+    charts.host(&child, &local, &detection, 1, false);
+    let rate = format!("anomaly_detection.anomaly_rate_on_{LOCAL}");
+    let chart = child.chart_by_id(&rate).expect("the chart of the host");
+    assert!(
+        chart
+            .flags()
+            .contains(nd_model::ChartFlags::ANOMALY_DETECTION)
+    );
+    let by_context = format!("anomaly_detection.context_anomaly_rate_on_{LOCAL}");
+    let by_context = child.chart_by_id(&by_context).unwrap();
+    assert!(by_context.find_dimension("system.cpu").is_some());
+    assert!(local.charts().is_empty());
+}
+
+#[test]
+fn durations_between_two_looks() {
+    let counters = Counters::default();
+    for ms in [3, 1, 2] {
+        counters.cloud_acknowledged(Duration::from_millis(ms));
+    }
+    let taken = counters.acks.take();
+    assert_eq!((taken.min, taken.average, taken.max), (1000, 2000, 3000));
+    assert_eq!(counters.acks.take(), Default::default());
+    assert_eq!(counters.clients.load(Relaxed), 0);
+}
+
+#[test]
+fn a_runtime_tells_its_figures() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let figures = Runtime::of("test", runtime.handle());
+    assert_eq!((figures.name, figures.workers), ("test", 2));
+}
