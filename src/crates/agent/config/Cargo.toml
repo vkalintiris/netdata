@@ -1,0 +1,14 @@
+[package]
+name = "nd-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Configuration files of the daemon: the ini engine, netdata.conf and its generated form"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }

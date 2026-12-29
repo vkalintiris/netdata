@@ -1,0 +1,14 @@
+[package]
+name = "nd-system-info"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What the machine and the build are: system information, hardware identity, build information, machine GUID"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }

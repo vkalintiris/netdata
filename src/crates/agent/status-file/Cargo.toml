@@ -1,0 +1,14 @@
+[package]
+name = "nd-status-file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The status file: how the last run of the daemon ended, and reports of crashes"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }
