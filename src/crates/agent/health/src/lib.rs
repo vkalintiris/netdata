@@ -1,2 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Alerts of health.d: evaluation, history, notifications, silencing and configuration.
+//! The alerts of `health.d`: evaluation, history, notifications, silencing and configuration.
+//!
+//! [`Health`] has all of it. The engine (`netdata_health_engine`) decides what an alert does; this crate gives it the charts of
+//! `nd-model`, the queries of `nd-query` and the time, and carries out what it decides: it stores the events in
+//! `netdata-meta.db`, runs the notification script, queues the events for Netdata Cloud and answers the API. The alerts of
+//! `alerts.d` are in `nd-alerts`, see [`OtherAlerts`].
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
+)]
+
+mod answers;
+mod clock;
+mod cloud;
+mod configuration;
+mod definitions;
+mod health;
+mod host;
+mod life;
+mod log;
+mod messages;
+mod node;
+mod others;
+pub mod page;
+#[cfg(test)]
+mod player;
+mod round;
+mod rules;
+mod scripts;
+mod settings;
+mod shown;
+mod silencers;
+mod sql;
+#[cfg(test)]
+mod tests;
+mod told;
+
+pub use answers::{
+    AlertOfTransition, Counted, HistoryQuestion, List, NoAnswer, NodeCounts, ShownAlert,
+};
+pub use clock::{Clock, SystemClock};
+pub use cloud::{Change, Cloud, Delivery, Shown as CloudState, ToCloud};
+pub use health::{Child, Health, Parts};
+pub use log::end_deleted_charts;
+pub use others::{OtherAlerts, Sums, Which};
+pub use page::Page;
+pub use round::Rounds;
+pub use scripts::{Processes, STOPPED, Script, Scripts};
+pub use settings::{Paths, Settings};
+pub use shown::{ChartCounts, Counts, Versions};

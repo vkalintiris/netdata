@@ -10,16 +10,22 @@ description = "Alerts of health.d: evaluation, history, notifications, silencing
 workspace = true
 
 [dependencies]
+indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-config = { workspace = true }
-nd-metadata = { workspace = true }
 nd-model = { workspace = true }
 nd-process = { workspace = true }
 nd-query = { workspace = true }
 nd-sqlite = { workspace = true }
-nd-storage = { workspace = true }
 nd-text = { workspace = true }
-nd-timegroup = { workspace = true }
 netdata-health-engine = { workspace = true }
+prost = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+netdata-health-engine = { workspace = true, features = ["fixtures"] }
+nd-memdb = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tempfile = { workspace = true }
