@@ -51,8 +51,6 @@ pub struct Memory {
 pub struct Dbengine {
     /// `nd_dbengine::Engine::statistics`.
     pub engine: EngineStatistics,
-    /// Failures to create or open files, apart from the failed writes.
-    pub fs_errors: Option<u64>,
 }
 
 #[derive(Clone)]

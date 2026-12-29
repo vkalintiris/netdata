@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use nd_base::{DbMode, Seconds};
-use nd_collect::{ChartDef, Cx, Every, Instance, Table, Value, dim};
+use nd_collect::{ChartDef, Cx, Every, Instance, Table, dim};
 use nd_model::Hosts;
 use nd_storage::TierStatistics;
 
@@ -73,9 +73,11 @@ static ERRORS: [ChartDef<Dbengine>; 1] = [netdata(ChartDef {
     priority: 135404,
     dims: &[
         counter("io_errors", |d: &Dbengine| {
-            total(d, |t| t.write_errors).into()
+            total(d, |t| t.write_errors + t.read_errors).into()
         }),
-        counter("fs_errors", |d: &Dbengine| Value::or_absent(d.fs_errors)),
+        counter("fs_errors", |d: &Dbengine| {
+            total(d, |t| t.open_errors).into()
+        }),
     ],
     ..ChartDef::LINE
 })];

@@ -125,6 +125,54 @@ fn of_tier(engine: &Engine) -> IoStatistics {
     engine.statistics().tiers[0]
 }
 
+// ---- the counters of failures
+
+#[test]
+fn files_that_cannot_be_created_opened_or_read_are_counted() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = now_s() - 10_000;
+    let errors = |engine: &Engine| {
+        let tier = of_tier(engine);
+        (tier.open_errors, tier.read_errors)
+    };
+    let dir = {
+        let (engine, tier, dir) = open(temp.path());
+        // the first file fails, and a directory in the way of the second stops also the root user
+        let next = dir.join(FileKind::Datafile.file_name(2));
+        fs::create_dir(&next).unwrap();
+        faults::set(&dir, Some(Fault::Write(libc::EIO)));
+        a_batch(&tier, start, 1.0);
+        engine.flush();
+        faults::set(&dir, None);
+        assert!(errors(&engine).0 > 0 && errors(&engine).1 == 0);
+        fs::remove_dir(&next).unwrap();
+        wait_until("the pages are written", || {
+            engine.flush();
+            of_tier(&engine).dirty_bytes == 0
+        });
+        dir
+    };
+    let (engine, tier, _) = open(temp.path());
+    assert_eq!(errors(&engine), (0, 0));
+    let datafile = dir.join(FileKind::Datafile.file_name(2));
+    let kept = temp.path().join("kept");
+    fs::rename(&datafile, &kept).unwrap();
+    assert!(points(&tier, 1).is_empty());
+    let (opened, read) = errors(&engine);
+    assert!(opened > 0 && read == 0);
+    fs::rename(&kept, &datafile).unwrap();
+
+    faults::set(&dir, Some(Fault::Read(libc::EIO)));
+    assert!(points(&tier, 1).is_empty());
+    faults::set(&dir, None);
+    let (_, read) = errors(&engine);
+    assert!(read > 0);
+    assert_eq!(of_tier(&engine).extents_read, 0);
+    assert_eq!(points(&tier, 1).len(), 10);
+    assert_eq!(errors(&engine), (opened, read));
+    assert_eq!(of_tier(&engine).extents_read, 1);
+}
+
 // ---- a small cache
 
 #[test]

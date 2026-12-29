@@ -14,6 +14,7 @@ use super::cache::{Cache, Key, Value};
 use super::error::{ReadCause, ReadError};
 use super::live::PageData;
 use super::sync::{lock, read, write};
+use super::tier::Counters;
 use crate::Uuid;
 use crate::format::extent::{DecodedExtent, ExtentError};
 use crate::format::index::{IndexBuilder, IndexPage};
@@ -110,6 +111,8 @@ pub struct DataFile {
     pub fileno: u32,
     tier: usize,
     dir: TierDir,
+    /// Those of the tier.
+    counters: Arc<Counters>,
     data: Mutex<Option<Arc<Datafile>>>,
     index_file: Mutex<Option<Arc<IndexFile>>>,
     pages: RwLock<Pages>,
@@ -139,7 +142,7 @@ pub struct FileParts {
 }
 
 impl DataFile {
-    pub fn new(dir: &TierDir, tier: usize, parts: FileParts) -> Self {
+    pub fn new(dir: &TierDir, tier: usize, counters: &Arc<Counters>, parts: FileParts) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let (index, (index_bytes, first, last)) = match parts.sealed {
             Some(sealed) => (Index::Sealed, sealed),
@@ -150,6 +153,7 @@ impl DataFile {
             fileno: parts.fileno,
             tier,
             dir: dir.clone(),
+            counters: Arc::clone(counters),
             data: Mutex::default(),
             index_file: Mutex::default(),
             pages: RwLock::new(Pages {
@@ -282,7 +286,7 @@ impl DataFile {
         index
             .file
             .read_exact_at(&mut list, header.metric_offset.into())
-            .map_err(|e| self.io(&e))?;
+            .map_err(|e| self.not_read(&e))?;
         let base = index.first_time();
         Ok(list
             .as_chunks::<{ v2::METRIC_BYTES }>()
@@ -449,7 +453,7 @@ impl DataFile {
                 _ => {
                     let mut block = vec![0; BLOCK_SIZE];
                     let length = read_up_to(&index.file, &mut block, (at - at % BLOCK_SIZE) as u64)
-                        .map_err(|e| self.io(&e))?;
+                        .map_err(|e| self.not_read(&e))?;
                     block.truncate(length);
                     let block: Arc<[u8]> = block.into();
                     cache.insert(key, Value::Index(Arc::clone(&block)));
@@ -475,8 +479,9 @@ impl DataFile {
         if let Some(index) = &*place {
             return Ok(Arc::clone(index));
         }
-        let open = || -> io::Result<Option<IndexFile>> {
-            let file = File::open(self.dir.file(FileKind::JournalV2, self.fileno))?;
+        let file = File::open(self.dir.file(FileKind::JournalV2, self.fileno))
+            .map_err(|e| self.not_opened(&e))?;
+        let check = || -> io::Result<Option<IndexFile>> {
             let mut header = [0; v2::HEADER_BYTES];
             file.read_exact_at(&mut header, 0)?;
             let size = file.metadata()?.len();
@@ -493,8 +498,8 @@ impl DataFile {
                 })
                 .map(|header| IndexFile { file, header }))
         };
-        let index = open()
-            .map_err(|e| self.io(&e))?
+        let index = check()
+            .map_err(|e| self.not_read(&e))?
             .map(Arc::new)
             .ok_or_else(|| self.error(ReadCause::Descriptor))?;
         *place = Some(Arc::clone(&index));
@@ -506,7 +511,7 @@ impl DataFile {
         if let Some(data) = &*place {
             return Ok(Arc::clone(data));
         }
-        let data = Datafile::open(&self.dir, self.fileno, 0).map_err(|e| self.io(&e))?;
+        let data = Datafile::open(&self.dir, self.fileno, 0).map_err(|e| self.not_opened(&e))?;
         let data = Arc::new(data);
         *place = Some(Arc::clone(&data));
         Ok(data)
@@ -518,7 +523,6 @@ impl DataFile {
         cache: &Cache,
         offset: u64,
         size: u32,
-        read_bytes: &AtomicU64,
     ) -> Result<Arc<DecodedExtent<'static>>, ReadError> {
         let key = Key::Extent {
             file: self.id,
@@ -529,11 +533,18 @@ impl DataFile {
             let bytes = self
                 .data()?
                 .read_extent(offset, size)
-                .map_err(|e| self.io(&e).at(self.fileno, Some(offset)))?;
-            read_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                .map_err(|e| self.not_read(&e).at(self.fileno, Some(offset)))?;
+            let counters = &self.counters;
+            counters.extents_read.fetch_add(1, Ordering::Relaxed);
+            counters
+                .bytes_read
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
             let extent = DecodedExtent::decode(&bytes).map_err(|e| {
                 wrong(match e {
-                    ExtentError::Checksum => ReadCause::Checksum,
+                    ExtentError::Checksum => {
+                        self.count(&counters.read_errors);
+                        ReadCause::Checksum
+                    }
                     ExtentError::Size(_) | ExtentError::Header => ReadCause::Extent,
                 })
             })?;
@@ -552,6 +563,23 @@ impl DataFile {
             cause
         };
         ReadError::new(cause, self.tier).at(self.fileno, None)
+    }
+
+    /// That the files of a rotated pair are gone is no failure.
+    fn count(&self, failures: &AtomicU64) {
+        if !self.is_retired() {
+            failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn not_opened(&self, error: &io::Error) -> ReadError {
+        self.count(&self.counters.open_errors);
+        self.io(error)
+    }
+
+    fn not_read(&self, error: &io::Error) -> ReadError {
+        self.count(&self.counters.read_errors);
+        self.io(error)
     }
 
     fn io(&self, error: &io::Error) -> ReadError {

@@ -185,6 +185,11 @@ pub struct IoStatistics {
     pub bytes_before_compression: u64,
     pub bytes_after_compression: u64,
     pub write_errors: u64,
+    /// Files that could not be opened or created: too many are open, wrong permissions, a full disk.
+    pub open_errors: u64,
+    /// Reads from the files that failed, and extents with a wrong checksum.
+    pub read_errors: u64,
+    pub extents_read: u64,
     /// Pages that were lost because no file took them.
     pub pages_lost: u64,
     /// The samples of these pages, and those that a clock which was ahead had put into the future.
@@ -415,6 +420,9 @@ impl Engine {
                         bytes_before_compression: c.bytes_before_compression.load(Relaxed),
                         bytes_after_compression: c.bytes_after_compression.load(Relaxed),
                         write_errors: c.write_errors.load(Relaxed),
+                        open_errors: c.open_errors.load(Relaxed),
+                        read_errors: c.read_errors.load(Relaxed),
+                        extents_read: c.extents_read.load(Relaxed),
                         pages_lost: c.pages_lost.load(Relaxed),
                         samples_lost: c.samples_lost.load(Relaxed),
                         writer: lock(&tier.queue).state(),

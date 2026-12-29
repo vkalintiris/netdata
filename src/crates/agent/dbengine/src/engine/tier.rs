@@ -35,6 +35,9 @@ pub struct Counters {
     pub bytes_before_compression: AtomicU64,
     pub bytes_after_compression: AtomicU64,
     pub write_errors: AtomicU64,
+    pub open_errors: AtomicU64,
+    pub read_errors: AtomicU64,
+    pub extents_read: AtomicU64,
     /// Pages that could not be written anywhere, and their samples.
     pub pages_lost: AtomicU64,
     pub samples_lost: AtomicU64,
@@ -91,7 +94,7 @@ pub struct TierState {
     pub closing: AtomicBool,
     pub collected: AtomicU64,
     pub opened_at: Seconds,
-    pub counters: Counters,
+    pub counters: Arc<Counters>,
     /// The disk was slow to tell where a counter stands.
     pub slow_counters: AtomicBool,
     pub logs: Logs,
@@ -108,6 +111,7 @@ impl TierState {
         shared: Arc<Shared>,
         registry: Registry,
         files: Vec<Arc<DataFile>>,
+        counters: Arc<Counters>,
     ) -> Self {
         Self {
             number,
@@ -125,7 +129,7 @@ impl TierState {
             closing: AtomicBool::new(false),
             collected: AtomicU64::new(0),
             opened_at: now_s(),
-            counters: Counters::default(),
+            counters,
             slow_counters: AtomicBool::new(false),
             logs: Logs::default(),
         }
@@ -212,7 +216,7 @@ impl TierState {
         offset: u64,
         size: u32,
     ) -> Result<SharedExtent, ReadError> {
-        file.extent(&self.shared.cache, offset, size, &self.counters.bytes_read)
+        file.extent(&self.shared.cache, offset, size)
     }
 
     pub fn page_of_extent(

@@ -3,6 +3,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use nd_base::Seconds;
@@ -10,7 +11,7 @@ use tracing::{info, warn};
 
 use super::file::{DataFile, FileParts};
 use super::live::Registry;
-use super::tier::TierState;
+use super::tier::{Counters, TierState};
 use super::writer::{Active, Writer};
 use super::{EngineConfig, Shared, now_s};
 use crate::Uuid;
@@ -85,7 +86,11 @@ pub fn open_tier(
         now_s: now_s(),
     };
     let recovered = recover(&dir, options, &mut Recovering(&registry))?;
+    let counters = Arc::new(Counters::default());
     for event in &recovered.events {
+        if matches!(event, Event::PairLeftOut(..)) {
+            counters.open_errors.fetch_add(1, Relaxed);
+        }
         log_event(number, event);
     }
 
@@ -115,7 +120,7 @@ pub fn open_tier(
                 open_pages: file.open_pages,
                 samples: file.samples,
             };
-            Arc::new(DataFile::new(&dir, number, parts))
+            Arc::new(DataFile::new(&dir, number, &counters, parts))
         })
         .collect();
     let active = files.last().zip(last).and_then(|(file, (data, journal))| {
@@ -128,6 +133,7 @@ pub fn open_tier(
                 journal,
             }),
             Err(e) => {
+                counters.open_errors.fetch_add(1, Relaxed);
                 warn!(
                     tier = number,
                     "DBENGINE: datafile {} takes no more samples: {e}", file.fileno
@@ -158,6 +164,7 @@ pub fn open_tier(
         Arc::clone(shared),
         registry,
         files,
+        counters,
     );
     Ok(Writer {
         tier: Arc::new(tier),

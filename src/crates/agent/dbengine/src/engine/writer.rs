@@ -263,12 +263,16 @@ impl Writer {
             .last_fileno
             .checked_add(1)
             .ok_or_else(|| io::Error::other("out of file numbers"))?;
-        let (data, journal) = create_pair(&self.tier.dir, fileno)?;
+        let counters = &self.tier.counters;
+        let (data, journal) = create_pair(&self.tier.dir, fileno).inspect_err(|_| {
+            counters.open_errors.fetch_add(1, Relaxed);
+        })?;
         self.last_fileno = fileno;
-        self.tier.counters.files_created.fetch_add(1, Relaxed);
+        counters.files_created.fetch_add(1, Relaxed);
         let file = Arc::new(DataFile::new(
             &self.tier.dir,
             self.tier.number,
+            counters,
             FileParts {
                 fileno,
                 data_bytes: data.position(),
@@ -315,7 +319,11 @@ impl Writer {
             let written = fs::metadata(journal)
                 .and_then(|journal| index.encode(journal.len()).map_err(io::Error::other))
                 .and_then(|encoded| {
-                    write_journal_v2(&self.tier.dir, file.fileno, &encoded.bytes)?;
+                    write_journal_v2(&self.tier.dir, file.fileno, &encoded.bytes).inspect_err(
+                        |_| {
+                            self.tier.counters.open_errors.fetch_add(1, Relaxed);
+                        },
+                    )?;
                     Ok(encoded)
                 });
             self.tier.progress();

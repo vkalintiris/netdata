@@ -110,6 +110,14 @@ fn collection_queries_flushing_and_rotation_at_the_same_time() {
         ),
         (0, 0)
     );
+    // that rotation deletes files which queries want to read is no failure
+    assert_eq!(
+        (
+            statistics.tiers[0].open_errors,
+            statistics.tiers[0].read_errors
+        ),
+        (0, 0)
+    );
     // The size follows the pages being collected, which are about as much as the configured size here.
     let allowed = page_cache_bytes * 2;
     assert!(largest_cache.load(Relaxed) <= allowed, "{largest_cache:?}");

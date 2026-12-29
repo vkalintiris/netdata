@@ -163,7 +163,6 @@ fn figures() -> Figures {
         },
         memory_available: Some(1 << 30),
         dbengine: Some(Dbengine {
-            fs_errors: Some(0),
             ..Dbengine::default()
         }),
         sqlite: Some(nd_sqlite::CountersSnapshot {
