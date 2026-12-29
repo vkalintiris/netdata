@@ -462,6 +462,13 @@ fn settings_keep_the_version_and_stay_in_their_file() {
     assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
     assert_eq!(site.json(url).1, json!({"version": 3}));
 
+    let directory = fs::metadata(site.dir.path().join("settings")).unwrap();
+    assert_eq!(directory.mode() & 0o022, 0);
+    // a C daemon would take a deeper file as damaged
+    let nested = |n| format!(r#"{{"version":3,"x":{}{}}}"#, "[".repeat(n), "]".repeat(n));
+    assert_eq!(site.put(url, &nested(40)).0, 400);
+    assert_eq!(site.put(url, &nested(30)).0, 200);
+
     fs::write(site.dir.path().join("settings/default"), "broken").unwrap();
     assert_eq!(site.json(url).1, json!({"version": 1}));
 }

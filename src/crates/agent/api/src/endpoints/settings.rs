@@ -13,6 +13,16 @@ use crate::error::status_message;
 use crate::{ApiError, Call, Caller, Operation, Reply, files};
 
 const MAX_SIZE: usize = 20 * 1024 * 1024;
+/// What the JSON parser of C daemons reads. They would take a file that is deeper as damaged and start a new one.
+const MAX_LEVELS: usize = 32;
+
+fn levels(value: &Value) -> usize {
+    1 + match value {
+        Value::Array(items) => items.iter().map(levels).max().unwrap_or(0),
+        Value::Object(items) => items.values().map(levels).max().unwrap_or(0),
+        _ => 0,
+    }
+}
 const FILE: &str = "default";
 const INITIAL: &[u8] = b"{\"version\":1}";
 
@@ -136,6 +146,9 @@ impl Operation for Settings {
             )),
             Method::Put => match serde_json::from_slice(body) {
                 Ok(Value::Null) | Err(_) => Err(bad("Payload cannot be parsed as a JSON object")),
+                Ok(object) if levels(&object) > MAX_LEVELS => {
+                    Err(bad("Payload cannot be parsed as a JSON object"))
+                }
                 Ok(object) => Ok(SettingsAction::Put(object)),
             },
             _ => Err(bad(

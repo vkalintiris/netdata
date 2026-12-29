@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The small private files of the API. Others can write in some of their directories, so links are never followed.
+//! The small private files of the API. Some of them give rights to who can write them, such as
+//! the tokens, so their directories are not writable for the group.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -10,7 +11,7 @@ pub(crate) fn ensure_dir(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
-    DirBuilder::new().recursive(true).mode(0o770).create(path)
+    DirBuilder::new().recursive(true).mode(0o750).create(path)
 }
 
 /// Reads a regular file of at most `max` bytes.

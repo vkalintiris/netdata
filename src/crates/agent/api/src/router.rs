@@ -95,6 +95,8 @@ impl Router {
             )));
         }
         authorize(&route.rule, req.acl, &req.auth)?;
+        // it may have waited too long already, and what it changes nobody would learn
+        control.check()?;
         let now = (now() / 1_000_000) as Seconds;
         handler.handle(&Call {
             caller: Caller::new(version, host.clone(), req, control, now),
