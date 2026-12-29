@@ -458,3 +458,18 @@ fn labels_write_themselves_as_members() {
     set(&[("b", "2"), ("a", "1")]).write_json(&mut writer);
     assert_eq!(writer.finalize(), br#"{"a":"1","b":"2"}"#);
 }
+
+#[test]
+fn a_label_that_must_stay_does_so_after_a_new_value() {
+    let mut labels = Labels::default();
+    labels.add(
+        "_collect_plugin",
+        "p",
+        LabelSource::AUTO | LabelSource::DONT_DELETE,
+    );
+    let mut streamed = Labels::default();
+    streamed.add("_collect_plugin", "q", LabelSource::AUTO);
+    assert!(labels.commit(&streamed));
+    assert!(!labels.commit(&Labels::default()));
+    assert_eq!(labels.get("_collect_plugin").map(|v| &**v), Some("q"));
+}

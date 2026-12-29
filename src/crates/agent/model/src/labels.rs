@@ -54,11 +54,20 @@ pub struct Label {
 ///
 /// The version grows when the content changes, and only then. Change a copy of the current labels, never start a new set
 /// for the same object: readers compare versions to see whether something changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Two sets are equal when their labels are, whatever their versions.
+#[derive(Clone, Debug, Default)]
 pub struct Labels {
     pub(crate) entries: Vec<Label>,
     pub(crate) version: u64,
 }
+
+impl PartialEq for Labels {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for Labels {}
 
 impl Labels {
     pub fn version(&self) -> u64 {
@@ -239,7 +248,13 @@ impl Labels {
                         label.source |= before.source & LabelSource::DONT_DELETE;
                     }
                 }
-                _ => changed = true,
+                Some(before) => {
+                    changed = true;
+                    if !keep_sources {
+                        label.source |= before.source & LabelSource::DONT_DELETE;
+                    }
+                }
+                None => changed = true,
             }
             result.push(label);
         }
