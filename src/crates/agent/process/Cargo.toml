@@ -10,5 +10,11 @@ description = "Child processes: plugins, scripts and helpers of the daemon"
 workspace = true
 
 [dependencies]
+libc = { workspace = true }
+nd-plugin-proto = { workspace = true }
+nix = { workspace = true, features = ["fs", "process", "signal"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
