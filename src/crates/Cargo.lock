@@ -3168,7 +3168,11 @@ dependencies = [
  "nd-model",
  "nd-promql",
  "nd-storage",
+ "nd-system-info",
+ "netdata-promql-engine",
  "nix",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

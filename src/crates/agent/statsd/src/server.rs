@@ -92,8 +92,29 @@ fn open_unix(path: &str, backlog: i32) -> io::Result<Listener> {
     Ok(Listener::Unix(socket.into()))
 }
 
-fn addresses(binding: &Binding) -> io::Result<Vec<SocketAddr>> {
-    let port: u16 = binding.port.parse().map_err(io::Error::other)?;
+/// The port of `name` in the text of a services database: `name port/protocol [alias...] [# comment]`.
+fn service_port(services: &str, name: &str, udp: bool) -> Option<u16> {
+    let protocol = if udp { "udp" } else { "tcp" };
+    services.lines().find_map(|line| {
+        let mut words = line.split('#').next()?.split_ascii_whitespace();
+        let official = words.next()?;
+        let (port, of) = words.next()?.split_once('/')?;
+        if of != protocol || !(official == name || words.any(|alias| alias == name)) {
+            return None;
+        }
+        port.parse().ok()
+    })
+}
+
+/// The addresses of an internet entry. `services` is the services database, read when the port is a name.
+fn addresses(binding: &Binding, services: impl Fn() -> String) -> io::Result<Vec<SocketAddr>> {
+    let udp = binding.kind == BindKind::Udp;
+    let port = binding
+        .port
+        .parse()
+        .ok()
+        .or_else(|| service_port(&services(), &binding.port, udp))
+        .ok_or_else(|| io::Error::other("unknown port or service"))?;
     let mut all: Vec<SocketAddr> = match &binding.host {
         None => vec![
             SocketAddr::from(([0u8; 4], port)),
@@ -130,7 +151,8 @@ impl Server {
                 }
                 continue;
             }
-            let addresses = match addresses(&binding) {
+            let services = || std::fs::read_to_string("/etc/services").unwrap_or_default();
+            let addresses = match addresses(&binding, services) {
                 Ok(addresses) => addresses,
                 Err(e) => {
                     tracing::error!(
@@ -329,4 +351,25 @@ async fn lines(mut stream: impl AsyncRead + Unpin, statsd: &Mutex<Statsd>, idle:
     }
     statsd.network.tcp_disconnects += 1;
     statsd.network.tcp_connected -= 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_names_as_ports() {
+        let services = || "# comment\nstatsd 8125/udp metrics # both\nother 9/tcp\n".to_string();
+        let ports = |entry| {
+            let binding = Binding::parse(entry, 1);
+            addresses(&binding, services)
+                .map(|all| all.iter().map(SocketAddr::port).collect::<Vec<_>>())
+                .ok()
+        };
+        assert_eq!(ports("udp:127.0.0.1:statsd"), Some(vec![8125]));
+        assert_eq!(ports("udp:127.0.0.1:metrics"), Some(vec![8125]));
+        assert_eq!(ports("tcp:127.0.0.1:other"), Some(vec![9]));
+        assert_eq!(ports("tcp:127.0.0.1:statsd"), None);
+        assert_eq!(ports("tcp:127.0.0.1:77"), Some(vec![77]));
+    }
 }

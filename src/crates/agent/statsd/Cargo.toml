@@ -13,6 +13,7 @@ workspace = true
 indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-http = { workspace = true }
+nd-model = { workspace = true }
 nd-text = { workspace = true }
 nix = { workspace = true, features = ["net", "resource"] }
 parking_lot = "0.12"
@@ -21,6 +22,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 tracing = { workspace = true }
 
 [dev-dependencies]
+nd-memdb = { workspace = true }
+nd-storage = { workspace = true }
+nd-system-info = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "time"] }

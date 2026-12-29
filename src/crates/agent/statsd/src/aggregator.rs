@@ -49,8 +49,38 @@ struct AppChart {
     key: String,
     lines: ChartLines,
     dimensions: Vec<AppDimension>,
+    /// Which of `dimensions` are patterns.
+    patterns: Vec<usize>,
+    /// Which of `dimensions` name a metric, in their order. Both indexes keep a chart with a dimension for each of
+    /// very many metrics from being searched once for each of them.
+    by_metric: HashMap<Vec<u8>, Vec<usize>>,
     linked: bool,
     created: bool,
+}
+
+impl AppChart {
+    fn push(&mut self, line: DimensionLine) {
+        let at = self.dimensions.len();
+        if line.pattern.is_some() {
+            self.patterns.push(at);
+        }
+        self.by_metric
+            .entry(line.metric.clone())
+            .or_default()
+            .push(at);
+        self.dimensions.push(AppDimension {
+            line,
+            algorithm: Algorithm::Absolute,
+            source: None,
+            place: None,
+        });
+    }
+}
+
+/// The definition of an application chart, and where each of its dimension ids is.
+struct AppDef {
+    def: Arc<ChartDef>,
+    ids: HashMap<String, usize>,
 }
 
 struct Application {
@@ -63,7 +93,7 @@ pub struct Statsd {
     private_matching: SimplePattern,
     /// In the order C walks them: the last one read comes first, for applications and for their charts.
     apps: Vec<Application>,
-    app_charts: HashMap<String, Arc<ChartDef>>,
+    app_charts: HashMap<String, AppDef>,
     metrics: Vec<Option<Metric>>,
     free: Vec<usize>,
     indexes: [Index; TYPES],
@@ -97,20 +127,21 @@ impl Statsd {
                 let charts = std::mem::take(&mut app.charts)
                     .into_iter()
                     .rev()
-                    .map(|mut lines| AppChart {
-                        key: format!("{}.{}", app.name, lines.id),
-                        dimensions: std::mem::take(&mut lines.dimensions)
-                            .into_iter()
-                            .map(|line| AppDimension {
-                                line,
-                                algorithm: Algorithm::Absolute,
-                                source: None,
-                                place: None,
-                            })
-                            .collect(),
-                        lines,
-                        linked: false,
-                        created: false,
+                    .map(|mut lines| {
+                        let dimensions = std::mem::take(&mut lines.dimensions);
+                        let mut chart = AppChart {
+                            key: format!("{}.{}", app.name, lines.id),
+                            lines,
+                            dimensions: Vec::new(),
+                            patterns: Vec::new(),
+                            by_metric: HashMap::new(),
+                            linked: false,
+                            created: false,
+                        };
+                        for line in dimensions {
+                            chart.push(line);
+                        }
+                        chart
                     })
                     .collect();
                 Application { app, charts }
@@ -265,38 +296,46 @@ impl Statsd {
             decided = true;
 
             for chart in &mut application.charts {
-                let mut i = 0;
-                // a match of a pattern appends a dimension, which is then linked in this same loop
-                while let Some(dimension) = chart.dimensions.get_mut(i) {
-                    i += 1;
-                    if let Some(pattern) = &dimension.line.pattern {
-                        let mut wildcarded = Vec::new();
-                        if pattern.check_extract(
-                            &metric.name,
-                            &mut wildcarded,
-                            metric.name.len() + 1,
-                        ) != PatternMatch::Positive
-                        {
-                            continue;
-                        }
-                        let line = concrete(&dimension.line, &metric.name, &wildcarded, app);
-                        chart.dimensions.push(AppDimension {
-                            line,
-                            algorithm: Algorithm::Absolute,
-                            source: None,
-                            place: None,
-                        });
-                    } else if dimension.source.is_none() && *dimension.line.metric == *metric.name {
-                        link(dimension, metric, slot, self.options.decimal_detail);
-                        chart.linked = true;
-                        if let (Some(place), Some(def)) =
-                            (dimension.place, self.app_charts.get_mut(&chart.key))
-                            && let Some(d) = Arc::make_mut(def).dimensions.get_mut(place)
-                        {
-                            d.algorithm = dimension.algorithm;
-                            d.multiplier = dimension.line.multiplier;
-                            d.divisor = dimension.line.divisor;
-                        }
+                // a match of a pattern appends a dimension for this metric, which is then linked below
+                for i in 0..chart.patterns.len() {
+                    let Some(line) = chart
+                        .patterns
+                        .get(i)
+                        .and_then(|&at| chart.dimensions.get(at))
+                        .map(|d| &d.line)
+                    else {
+                        continue;
+                    };
+                    let mut wildcarded = Vec::new();
+                    if !line.pattern.as_ref().is_some_and(|pattern| {
+                        pattern.check_extract(&metric.name, &mut wildcarded, metric.name.len() + 1)
+                            == PatternMatch::Positive
+                    }) {
+                        continue;
+                    }
+                    let line = concrete(line, &metric.name, &wildcarded, app);
+                    chart.push(line);
+                }
+
+                let Some(named) = chart.by_metric.get(&*metric.name) else {
+                    continue;
+                };
+                for &at in named {
+                    let Some(dimension) = chart.dimensions.get_mut(at) else {
+                        continue;
+                    };
+                    if dimension.line.pattern.is_some() || dimension.source.is_some() {
+                        continue;
+                    }
+                    link(dimension, metric, slot, self.options.decimal_detail);
+                    chart.linked = true;
+                    if let (Some(place), Some(chart_def)) =
+                        (dimension.place, self.app_charts.get_mut(&chart.key))
+                        && let Some(d) = Arc::make_mut(&mut chart_def.def).dimensions.get_mut(place)
+                    {
+                        d.algorithm = dimension.algorithm;
+                        d.multiplier = dimension.line.multiplier;
+                        d.divisor = dimension.line.divisor;
                     }
                 }
             }
@@ -365,9 +404,18 @@ impl Statsd {
         for application in &mut self.apps {
             for chart in application.charts.iter_mut().filter(|c| c.linked) {
                 let app = &application.app;
-                let def = self.app_charts.entry(chart.key.clone()).or_insert_with(|| {
-                    Arc::new(app_chart(app, chart, self.options.update_every, Vec::new()))
-                });
+                let AppDef { def, ids } =
+                    self.app_charts
+                        .entry(chart.key.clone())
+                        .or_insert_with(|| AppDef {
+                            def: Arc::new(app_chart(
+                                app,
+                                chart,
+                                self.options.update_every,
+                                Vec::new(),
+                            )),
+                            ids: HashMap::new(),
+                        });
                 if !chart.created {
                     chart.created = true;
                     // a later section with the same id redefines the chart
@@ -383,7 +431,13 @@ impl Statsd {
                         .get(i)
                         .is_some_and(|d| d.line.pattern.is_none() && d.place.is_none());
                     if needs_place {
-                        place(&mut chart.dimensions, i, Arc::make_mut(def));
+                        place(
+                            &mut chart.dimensions,
+                            &chart.by_metric,
+                            i,
+                            Arc::make_mut(def),
+                            ids,
+                        );
                     }
                 }
 
@@ -402,7 +456,7 @@ impl Statsd {
         }
 
         for (key, mut values) in values {
-            if let Some(chart) = self.app_charts.get(key) {
+            if let Some(AppDef { def: chart, .. }) = self.app_charts.get(key) {
                 values.resize(chart.dimensions.len(), None);
                 let update = ChartUpdate {
                     chart: chart.clone(),
@@ -496,16 +550,23 @@ fn selected(metric: &Metric, select: Select) -> i64 {
 /// Gives dimension `i` its id in the chart (`statsd_add_dim_to_app_chart()`): the metric name, with the value type
 /// and a number when the chart uses the metric more than once. The last dimension of the list is not counted, which
 /// gives ids that databases already hold.
-fn place(dimensions: &mut [AppDimension], i: usize, chart: &mut ChartDef) {
+fn place(
+    dimensions: &mut [AppDimension],
+    by_metric: &HashMap<Vec<u8>, Vec<usize>>,
+    i: usize,
+    chart: &mut ChartDef,
+    ids: &mut HashMap<String, usize>,
+) {
     let Some(this) = dimensions.get(i) else {
         return;
     };
     let (mut same_metric, mut same_type, mut position) = (0, 0, 0);
     let counted = dimensions.len().saturating_sub(1);
-    for (at, other) in dimensions.iter().take(counted).enumerate() {
-        if other.line.metric != this.line.metric {
+    let named = by_metric.get(&this.line.metric).into_iter().flatten();
+    for &at in named.take_while(|&&at| at < counted) {
+        let Some(other) = dimensions.get(at) else {
             continue;
-        }
+        };
         same_metric += 1;
         if other.line.select == this.line.select {
             same_type += 1;
@@ -533,8 +594,7 @@ fn place(dimensions: &mut [AppDimension], i: usize, chart: &mut ChartDef) {
     def.hidden = this.line.hidden;
     def.ignore_resets = this.line.ignore_resets;
     // the same id twice is one dimension
-    let found = chart.dimensions.iter().position(|d| d.id == id);
-    let at = found.unwrap_or(chart.dimensions.len());
+    let at = *ids.entry(id).or_insert(chart.dimensions.len());
     match chart.dimensions.get_mut(at) {
         Some(known) => {
             def.hidden |= known.hidden;
