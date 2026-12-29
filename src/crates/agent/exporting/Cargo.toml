@@ -1,0 +1,14 @@
+[package]
+name = "nd-exporting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Exporting: metrics to other databases, pushed or scraped"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }

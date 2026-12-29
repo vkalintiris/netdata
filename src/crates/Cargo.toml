@@ -61,6 +61,7 @@ members = [
     "agent/collect",
     "agent/contexts",
     "agent/dbengine",
+    "agent/exporting",
     "agent/functions",
     "agent/http",
     "agent/log",
@@ -70,6 +71,7 @@ members = [
     "agent/model",
     "agent/mqtt",
     "agent/plugin-proto",
+    "agent/process",
     "agent/promql",
     "agent/query",
     "agent/registry",
@@ -145,6 +147,7 @@ nd-config = { path = "agent/config" }
 nd-collect = { path = "agent/collect" }
 nd-contexts = { path = "agent/contexts" }
 nd-dbengine = { path = "agent/dbengine" }
+nd-exporting = { path = "agent/exporting" }
 nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
 nd-log = { path = "agent/log" }
@@ -154,6 +157,7 @@ nd-ml-core = { path = "agent/ml-core" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
+nd-process = { path = "agent/process" }
 nd-promql = { path = "agent/promql" }
 nd-query = { path = "agent/query" }
 nd-registry = { path = "agent/registry" }
