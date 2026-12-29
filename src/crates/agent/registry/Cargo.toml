@@ -10,5 +10,13 @@ description = "The registry: which browsers know which agents, for the menu of t
 workspace = true
 
 [dependencies]
-nd-base = { workspace = true }
+indexmap = { workspace = true }
+libc = { workspace = true }
 nd-text = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
