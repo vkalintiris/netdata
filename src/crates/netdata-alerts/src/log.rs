@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reads the log of transitions for the API, with a connection of its own: a run of the rules goes on meanwhile.
+//! Reads the log of transitions for the API. A run of the rules goes on meanwhile.
 use crate::{
-    db::{Db, Mode, Trouble, text},
     definition::{Definition, text_of},
     entry, readers,
-    store::is_readable,
+    store::database,
     transition::Transition,
 };
-use netdata_agent::sql::{Row, Value};
 use netdata_alert_rules::settings::Level;
+use netdata_database::alerts::Logged;
 use netdata_health::others::{OtherAlerts, Sums, Which};
 use netdata_health_engine::{
     answers::{definition, history, list},
@@ -36,39 +35,30 @@ impl OtherAlerts for Log {
                 before,
             } => {
                 let us = |seconds: i64| seconds.wrapping_mul(1000).saturating_mul(1000);
-                let ids = [*after, *before].map(|seconds| Value::number(us(seconds)));
-                let sql = "SELECT record, sent_ms, exit_code FROM transition WHERE id BETWEEN ? AND ? ORDER BY id DESC";
-                read(sql, &ids, goes_on, |transition, node, sent| {
-                    if !transition.is_beginning() && nodes.contains(node) {
-                        visit(shown(transition, *node, sent));
-                    }
+                // The Agent's log has what went wrong, here and below.
+                let _ = database().transitions(us(*after)..=us(*before), |logged| {
+                    read(&logged, |transition, node, sent| {
+                        if !transition.is_beginning() && nodes.contains(node) {
+                            visit(shown(transition, *node, sent));
+                        }
+                    });
+                    goes_on()
                 });
             }
             Which::One(id) => {
-                let sql = "SELECT record, sent_ms, exit_code FROM transition WHERE uuid = ?";
-                let id = Uuid::from_bytes(*id).to_string();
-                read(sql, &[text(&id)], goes_on, |transition, node, sent| {
-                    visit(shown(transition, *node, sent));
+                let _ = database().transition(Uuid::from_bytes(*id), |logged| {
+                    read(&logged, |transition, node, sent| {
+                        visit(shown(transition, *node, sent));
+                    });
                 });
             }
         }
     }
 
     fn definition(&self, id: [u8; 16]) -> Option<definition::Definition> {
-        let mut found = None;
-        let visit = |row: &Row<'_>| {
-            if let Some(record) = row.whole_text(0)
-                && let Ok(definition) = serde_json::from_str::<Definition>(&record)
-            {
-                found = Some(shown_definition(&definition, id));
-            }
-        };
-        let _: Result<(), Trouble> = open()?.each(
-            "SELECT record FROM definition WHERE uuid = ?",
-            &[text(&Uuid::from_bytes(id).to_string())],
-            visit,
-        );
-        found
+        let record = database().definition(Uuid::from_bytes(id)).ok()??;
+        let definition: Definition = serde_json::from_str(&record).ok()?;
+        Some(shown_definition(&definition, id))
     }
 
     fn alerts(&self, node: &[u8; 16], visit: &mut dyn FnMut(&list::Alert<'_>)) {
@@ -94,43 +84,19 @@ impl OtherAlerts for Log {
     }
 }
 
-/// None when there is no database yet, and so no alert.
-fn open() -> Option<Db> {
-    // C has logged what is wrong.
-    is_readable().then(|| Db::open(Mode::Read).ok()).flatten()
-}
-
 /// When the script that sent the message ended, or 0, and its exit code.
 type Sent = (i64, i32);
 
-/// Gives each transition with its node to `visit`, while `goes_on` says so.
-fn read(
-    sql: &'static str,
-    values: &[Value<'_>],
-    goes_on: &dyn Fn() -> bool,
-    mut visit: impl FnMut(&Transition, &[u8; 16], Sent),
-) {
-    let mut visit = |row: &Row<'_>| {
-        let (Some(record), Some(sent_ms), Some(exit_code)) =
-            (row.whole_text(0), row.only_number(1), row.only_number(2))
-        else {
-            return;
-        };
-        let Ok(transition) = serde_json::from_str::<Transition>(&record) else {
-            return;
-        };
-        let Ok(node) = Uuid::parse_str(&transition.place.node) else {
-            return;
-        };
-        let sent = (sent_ms, exit_code.try_into().unwrap_or(i32::MAX));
-        visit(&transition, node.as_bytes(), sent);
+/// Gives the transition with its node to `visit`, unless it cannot be read.
+fn read(logged: &Logged, visit: impl FnOnce(&Transition, &[u8; 16], Sent)) {
+    let Ok(transition) = serde_json::from_str::<Transition>(&logged.record) else {
+        return;
     };
-    let _: Option<Result<(), Trouble>> = open().map(|db| {
-        db.each_while(sql, values, |row| {
-            visit(row);
-            goes_on()
-        })
-    });
+    let Ok(node) = Uuid::parse_str(&transition.place.node) else {
+        return;
+    };
+    let exit_code = logged.exit_code.try_into().unwrap_or(i32::MAX);
+    visit(&transition, node.as_bytes(), (logged.sent_ms, exit_code));
 }
 
 fn name_of(transition: &Transition) -> &str {

@@ -17,6 +17,7 @@ promql = ["dep:netdata-alerts", "dep:netdata-promql", "netdata-health/promql"]
 
 [dependencies]
 netdata-alerts = { workspace = true, optional = true }
+netdata-database = { workspace = true }
 netdata-health = { workspace = true }
 netdata-promql = { workspace = true, optional = true }
 

@@ -29,7 +29,7 @@ The following additional dependencies are also needed, but will be prepared auto
 - JSON-C
 
 By default SQLite is built from its own sources as part of the Netdata build. To link the SQLite library of
-the system instead (version 3.38.0 or newer), pass `-DENABLE_BUNDLED_SQLITE=Off` to `cmake`. Such a build
+the system instead (version 3.44.0 or newer), pass `-DENABLE_BUNDLED_SQLITE=Off` to `cmake`. Such a build
 cannot recover a damaged metadata database (`netdata -W sqlite-meta-recover`), because the SQLite recover
 extension is not part of the library.
 

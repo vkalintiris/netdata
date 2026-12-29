@@ -8,8 +8,9 @@ data. How to use it is in the documentation of [src/lib.rs](src/lib.rs). This fi
 
 ## What belongs here
 
-- Every function of C that Rust in the daemon calls MUST be declared in `src/sys`, also one of a library such as SQLite.
-  No other crate of the daemon has an `extern "C"` block with declarations. The test `tests/one_interface.rs` checks it.
+- Every function of C that Rust in the daemon calls MUST be declared in `src/sys`, also one of a library. No other crate of
+  the daemon has an `extern "C"` block with declarations. The one exception is SQLite, which only
+  [netdata-database](../netdata-database) calls, through `rusqlite`. The test `tests/one_interface.rs` checks both.
 - A module MUST follow an area of the Agent's C source, such as the hosts, and not the wish of one user. The crate knows
   nothing of the language or the protocol of its users: no PromQL.
 - A function MUST come together with its first user in product code. There is no code for later. Only the area `play` is for

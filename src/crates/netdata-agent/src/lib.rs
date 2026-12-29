@@ -12,7 +12,7 @@
 //! [`ChartRef::lookup`] makes one value from its stored samples.
 //!
 //! [`services`] is for the threads that work in the Agent, and [`clock`] has its clocks. [`sql`] reads and writes the Agent's
-//! database and other files of SQLite.
+//! database.
 //!
 //! This prints all charts of all hosts with their labels:
 //! ```no_run
@@ -144,6 +144,7 @@ pub mod play;
 pub mod processes;
 pub mod services;
 pub mod sql;
+pub mod statistics;
 mod stop;
 #[cfg(feature = "storage")]
 mod storage;

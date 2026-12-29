@@ -21,9 +21,9 @@ set(SQLITE_VERSION_YEAR "2026")
 set(SQLITE_TARBALL_SHA256 "387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b")
 set(SQLITE_GIT_SHA "57520227c95396ce39ba6ecaac8d475b78dd3964") # tag is: version-${SQLITE_VERSION}
 
-# Oldest system SQLite that is accepted. The queries use UNIXEPOCH(), which
-# needs 3.38.0, so anything older cannot work.
-set(SQLITE_SYSTEM_MIN_VERSION "3.38.0")
+# Oldest system SQLite that is accepted. The Rust crate rusqlite calls functions
+# that came with 3.44.0, so the Agent does not link with an older one.
+set(SQLITE_SYSTEM_MIN_VERSION "3.44.0")
 
 function(netdata_bundle_sqlite3)
         message(STATUS "Preparing SQLite ${SQLITE_VERSION}")

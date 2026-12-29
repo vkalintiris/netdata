@@ -39,33 +39,6 @@ sqlite3 *nd_agent_sql_reader_of_agent(void) {
     return REQUIRE_HEALTH_DB_OPEN() ? sql_metadata_open_reader() : NULL;
 }
 
-nd_agent_sql_end_t nd_agent_sql_open(const char *filename, bool is_reader, sqlite3 **connection) {
-    sqlite3 *db = NULL;
-    int rc;
-    if(is_reader) {
-        rc = sqlite3_open_v2(filename, &db, SQLITE_OPEN_READONLY, NULL);
-        if(rc == SQLITE_OK)
-            rc = sqlite3_busy_timeout(db, SQLITE_BUSY_DELAY_MS);
-    }
-    else {
-        rc = sqlite3_open(filename, &db);
-        if(rc == SQLITE_OK && configure_sqlite_database(db, 1, "alerts_config") != 0)
-            rc = sqlite3_errcode(db) == SQLITE_OK ? SQLITE_ERROR : sqlite3_errcode(db);
-        // a power cut must not take back what was told
-        if(rc == SQLITE_OK)
-            rc = sqlite3_exec(db, "PRAGMA synchronous=FULL", NULL, NULL, NULL);
-    }
-
-    *connection = NULL;
-    if(rc != SQLITE_OK) {
-        nd_agent_sql_end_t end = sql_failed(name_of(filename), db, rc, "opening it");
-        sqlite3_close_v2(db);
-        return end;
-    }
-    *connection = db;
-    return ND_AGENT_SQL_END_DONE;
-}
-
 // ----------------------------------------------------------------------------
 // statements
 

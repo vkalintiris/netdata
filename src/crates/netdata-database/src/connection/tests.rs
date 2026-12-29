@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::told::listener::ERRORS;
+use rusqlite::StatementStatus;
+use tempfile::TempDir;
+
+/// Gives a file with this table to `test`.
+fn with(table: &'static str, test: impl FnOnce(&File, Writer<'_>)) {
+    settings::set_usual();
+    let directory = TempDir::new().unwrap();
+    let file = File::new(directory.path().join("some.db"));
+    let writer = file.write(1, None).unwrap();
+    writer.work().run(table, []).unwrap();
+    test(&file, writer);
+}
+
+fn numbers(work: &Work<'_>) -> Vec<i64> {
+    let mut found = Vec::new();
+    let sql = "SELECT a FROM t ORDER BY rowid";
+    work.each(sql, [], |row| {
+        found.extend(row.get::<_, i64>(0));
+        true
+    })
+    .unwrap();
+    found
+}
+
+#[test]
+fn a_failure_at_the_end_is_one() {
+    let table =
+        "CREATE TABLE t (a INTEGER PRIMARY KEY, b REFERENCES t (a) DEFERRABLE INITIALLY DEFERRED)";
+    with(table, |file, mut writer| {
+        writer.work().run("PRAGMA foreign_keys=ON", []).unwrap();
+        // only COMMIT sees that there is no 7
+        let bad = writer.write(|work| work.run("INSERT INTO t VALUES (1, 7)", []));
+        assert_eq!(bad, Err(Failure::Failed));
+        assert!(ERRORS.take()[0].ends_with("error 787, in: COMMIT"));
+        let good = writer.write(|work| work.run("INSERT INTO t VALUES (2, 2)", []));
+        assert_eq!(good, Ok(()));
+        assert_eq!(numbers(&file.read().unwrap().work()), [2]);
+    });
+}
+
+#[test]
+fn a_failure_in_the_middle_is_one() {
+    with("CREATE TABLE t (a)", |file, writer| {
+        let work = writer.work();
+        work.run("INSERT INTO t VALUES (1), (-9223372036854775808), (3)", [])
+            .unwrap();
+        let mut seen = 0;
+        let reader = file.read().unwrap();
+        // the second has no positive number
+        let result = reader.work().each("SELECT abs(a) FROM t", [], |_| {
+            seen += 1;
+            true
+        });
+        assert_eq!((result, seen), (Err(Failure::Failed), 1));
+        assert!(ERRORS.take()[0].contains("integer overflow"));
+    });
+}
+
+#[test]
+fn a_reader_cannot_write() {
+    with("CREATE TABLE t (a)", |file, writer| {
+        let reader = file.read().unwrap();
+        let insert = "INSERT INTO t VALUES (1)";
+        assert_eq!(reader.work().run(insert, []), Err(Failure::Failed));
+        assert_eq!(numbers(&writer.work()), []);
+    });
+}
+
+/// SQLite compiles one with `LIKE` again for each value, if it may look at them.
+#[test]
+fn a_kept_statement_is_compiled_once() {
+    with(
+        "CREATE TABLE t (a TEXT COLLATE NOCASE UNIQUE)",
+        |_, writer| {
+            let sql = "SELECT a FROM t WHERE a LIKE ?";
+            for text in ["a%", "b%", "%c"] {
+                writer.work().run(sql, [text]).unwrap();
+            }
+            let kept = writer.connection().prepare_cached(sql).unwrap();
+            assert_eq!(kept.get_status(StatementStatus::Run), 3);
+            assert_eq!(kept.get_status(StatementStatus::RePrepare), 0);
+        },
+    );
+}

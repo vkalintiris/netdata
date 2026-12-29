@@ -1,0 +1,27 @@
+[package]
+name = "netdata-database"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# SQLite itself, for the tests of this crate and of the crates that use it. The Agent has its own copy, and two of them in one
+# process damage the files.
+bundled = ["rusqlite/bundled"]
+
+[dependencies]
+netdata-agent = { workspace = true }
+rusqlite = { workspace = true, features = ["cache"] }
+uuid = { workspace = true }
+
+[build-dependencies]
+c-header.workspace = true
+
+[dev-dependencies]
+netdata-database = { path = ".", features = ["bundled"] }
+tempfile = { workspace = true }

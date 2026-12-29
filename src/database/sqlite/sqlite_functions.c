@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sqlite_functions.h"
+#include "daemon/rust-bytes.h"
+#include "netdata-database.h"
 
 #define MAX_PREPARED_THREAD_STATEMENTS (32)
 
@@ -352,77 +354,61 @@ int execute_insert(sqlite3_stmt *res) {
     return sqlite3_step_monitored(res);
 }
 
+// inicfg_get() would add an option that the user does not have
+static nd_agent_bytes_t text_setting(const char *name, const char *usual) {
+    bool is_set = inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, name);
+    return nd_bytes_of_text(is_set ? inicfg_get(&netdata_config, CONFIG_SECTION_SQLITE, name, usual) : usual);
+}
+
+static long long number_setting(const char *name, long long usual) {
+    bool is_set = inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, name);
+    return is_set ? inicfg_get_number(&netdata_config, CONFIG_SECTION_SQLITE, name, usual) : usual;
+}
+
+// The section [sqlite] of netdata.conf. https://www.sqlite.org/pragma.html has the values of each.
+static netdata_database_settings_t sqlite_settings(void) {
+    def_journal_size_limit = number_setting("journal size limit", def_journal_size_limit);
+    return (netdata_database_settings_t){
+        // 0 | NONE | 1 | FULL | 2 | INCREMENTAL
+        .auto_vacuum = text_setting("auto vacuum", "INCREMENTAL"),
+        // 0 | OFF | 1 | NORMAL | 2 | FULL | 3 | EXTRA
+        .synchronous = text_setting("synchronous", "NORMAL"),
+        // DELETE | TRUNCATE | PERSIST | MEMORY | WAL | OFF
+        .journal_mode = text_setting("journal mode", "WAL"),
+        // 0 | DEFAULT | 1 | FILE | 2 | MEMORY
+        .temp_store = text_setting("temp store", "MEMORY"),
+        .journal_size_limit = def_journal_size_limit,
+        // pages, or -kibibytes
+        .cache_size = number_setting("cache size", -2000),
+    };
+}
+
+static int set_pragma(sqlite3 *database, const char *description, const char *format, ...) PRINTFLIKE(3, 4);
+
+static int set_pragma(sqlite3 *database, const char *description, const char *format, ...) {
+    char buf[1024 + 1];
+    va_list args;
+    va_start(args, format);
+    vsnprintfz(buf, sizeof(buf) - 1, format, args);
+    va_end(args);
+
+    const char *list[2] = { buf, NULL };
+    return init_database_batch(database, list, description);
+}
+
 int configure_sqlite_database(sqlite3 *database, int target_version, const char *description)
 {
-    char buf[1024 + 1] = "";
-    const char *list[2] = { buf, NULL };
-
-    const char *def_auto_vacuum = "INCREMENTAL";
-    const char *def_synchronous = "NORMAL";
-    const char *def_journal_mode = "WAL";
-    const char *def_temp_store = "MEMORY";
-    long long def_cache_size = -2000;
-
-    // https://www.sqlite.org/pragma.html#pragma_auto_vacuum
-    // PRAGMA schema.auto_vacuum = 0 | NONE | 1 | FULL | 2 | INCREMENTAL;
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA auto_vacuum=%s", def_auto_vacuum);
-    if (inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, "auto vacuum"))
-        snprintfz(buf, sizeof(buf) - 1, "PRAGMA auto_vacuum=%s",inicfg_get(&netdata_config, CONFIG_SECTION_SQLITE, "auto vacuum", def_auto_vacuum));
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    // https://www.sqlite.org/pragma.html#pragma_synchronous
-    // PRAGMA schema.synchronous = 0 | OFF | 1 | NORMAL | 2 | FULL | 3 | EXTRA;
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA synchronous=%s", def_synchronous);
-    if (inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, "synchronous"))
-        snprintfz(buf, sizeof(buf) - 1, "PRAGMA synchronous=%s", inicfg_get(&netdata_config, CONFIG_SECTION_SQLITE, "synchronous", def_synchronous));
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    // https://www.sqlite.org/pragma.html#pragma_journal_mode
-    // PRAGMA schema.journal_mode = DELETE | TRUNCATE | PERSIST | MEMORY | WAL | OFF
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA journal_mode=%s", def_journal_mode);
-    if (inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, "journal mode"))
-        snprintfz(buf, sizeof(buf) - 1, "PRAGMA journal_mode=%s", inicfg_get(&netdata_config, CONFIG_SECTION_SQLITE, "journal mode", def_journal_mode));
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    // https://www.sqlite.org/pragma.html#pragma_temp_store
-    // PRAGMA temp_store = 0 | DEFAULT | 1 | FILE | 2 | MEMORY;
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA temp_store=%s", def_temp_store);
-    if (inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, "temp store"))
-        snprintfz(buf, sizeof(buf) - 1, "PRAGMA temp_store=%s", inicfg_get(&netdata_config, CONFIG_SECTION_SQLITE, "temp store", def_temp_store));
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    // https://www.sqlite.org/pragma.html#pragma_journal_size_limit
-    // PRAGMA schema.journal_size_limit = N ;
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA journal_size_limit=%lld", def_journal_size_limit);
-    if (inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, "journal size limit")) {
-        def_journal_size_limit = inicfg_get_number(&netdata_config, CONFIG_SECTION_SQLITE, "journal size limit", def_journal_size_limit);
-        snprintfz(buf, sizeof(buf) - 1, "PRAGMA journal_size_limit=%lld", def_journal_size_limit);
-    }
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    // https://www.sqlite.org/pragma.html#pragma_cache_size
-    // PRAGMA schema.cache_size = pages;
-    // PRAGMA schema.cache_size = -kibibytes;
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA cache_size=%lld", def_cache_size);
-    if (inicfg_exists(&netdata_config, CONFIG_SECTION_SQLITE, "cache size"))
-        snprintfz(buf, sizeof(buf) - 1, "PRAGMA cache_size=%lld", inicfg_get_number(&netdata_config, CONFIG_SECTION_SQLITE, "cache size", def_cache_size));
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA user_version=%d", target_version);
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    snprintfz(buf, sizeof(buf) - 1, "PRAGMA optimize=0x10002");
-    if (init_database_batch(database, list, description))
-        return 1;
-
-    return 0;
+    netdata_database_settings_t s = sqlite_settings();
+#define BYTES_ARG(text) (int)(text).len, (const char *)(text).data
+    return set_pragma(database, description, "PRAGMA auto_vacuum=%.*s", BYTES_ARG(s.auto_vacuum)) ||
+           set_pragma(database, description, "PRAGMA synchronous=%.*s", BYTES_ARG(s.synchronous)) ||
+           set_pragma(database, description, "PRAGMA journal_mode=%.*s", BYTES_ARG(s.journal_mode)) ||
+           set_pragma(database, description, "PRAGMA temp_store=%.*s", BYTES_ARG(s.temp_store)) ||
+           set_pragma(database, description, "PRAGMA journal_size_limit=%lld", (long long)s.journal_size_limit) ||
+           set_pragma(database, description, "PRAGMA cache_size=%lld", (long long)s.cache_size) ||
+           set_pragma(database, description, "PRAGMA user_version=%d", target_version) ||
+           set_pragma(database, description, "PRAGMA optimize=0x10002");
+#undef BYTES_ARG
 }
 
 static void finalize_and_free_stmt_list(struct stmt_pool_s *stmt_list)
@@ -962,6 +948,9 @@ int sqlite_library_init(void)
         nd_log_daemon(
             NDLP_INFO, "SQLITE: heap memory hard limit %s, soft limit %s", sqlite_hard_limit_mb, sqlite_soft_limit_mb);
     }
+
+    netdata_database_settings_t settings = sqlite_settings();
+    netdata_database_set(&settings);
 
     netdata_mutex_lock(&sqlite_lifetime_mutex);
     __atomic_store_n(&sqlite_databases_closed, false, __ATOMIC_RELEASE);

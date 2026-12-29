@@ -65,16 +65,6 @@ agent_types! {
 }
 
 unsafe extern "C" {
-    /// Opens the database file `filename`, which ends with a NUL. A writer makes the file when there is none, and what it has
-    /// committed stays when the computer loses its power. A failure is in the Agent's log, and then the connection is null.
-    ///
-    /// One thread at a time uses the connection. The caller owns it and closes it with `sqlite3_close_v2`.
-    pub fn nd_agent_sql_open(
-        filename: *const c_char,
-        is_reader: bool,
-        connection: *mut *mut sqlite3,
-    ) -> MaybeUninit<SqlEnd>;
-
     /// The connection to the Agent's database, which all threads share and nobody closes. So no caller begins a transaction. Null when
     /// there is none, or none any more.
     pub fn nd_agent_sql_of_agent() -> *mut sqlite3;

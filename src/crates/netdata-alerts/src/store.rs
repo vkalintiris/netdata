@@ -3,23 +3,38 @@
 //! anybody is told. So after a crash no end is forgotten, and only a message that was on its way is sent again. While the disk does
 //! not work, messages go out all the same: a crash then can repeat one, or lose the end of an alert that was raised meanwhile.
 use crate::{
-    db::{self, Db, Mode, Trouble, text},
     definition::Definition,
     files::Files,
     mail::{Mail, Sent},
     transition::{Shown, Transition},
 };
-use netdata_agent::sql::Value;
 use netdata_alert_rules::{
     engine::{Alert, Engine, Saved},
     settings::Level,
 };
+use netdata_database::{
+    Failure,
+    alerts::{self as database, Alerts, Mode},
+};
+use netdata_health::told::error_of_rules;
+use netdata_health_engine::files::as_path;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::OnceLock,
 };
 use uuid::Uuid;
+
+static DATABASE: OnceLock<Alerts> = OnceLock::new();
+
+/// Says in which directory it is. Only the first call counts, and comes before all others.
+pub(crate) fn set_directory(directory: &[u8]) {
+    DATABASE.get_or_init(|| Alerts::new(&as_path(directory)));
+}
+
+pub(crate) fn database() -> &'static Alerts {
+    DATABASE.get().expect("the directory is known")
+}
 
 #[derive(Deserialize)]
 struct StoredAlert {
@@ -62,7 +77,7 @@ pub(crate) struct News {
 #[derive(Default)]
 pub(crate) struct Store {
     /// Without it the database is opened again, or made, at the next commit.
-    db: Option<Db>,
+    db: Option<database::Store<'static>>,
     /// The database could not be read at the start. What it has is older than the alerts of now, and MUST NOT mix with them.
     is_unread: bool,
     /// A number for each alert in the database, that tells whether it changed.
@@ -95,33 +110,6 @@ const CLEAN_MS: i64 = 60 * 60_000;
 /// How many transitions wait for a disk that does not work.
 const MOST_WAITING: usize = 100_000;
 
-/// The database has its tables, and the Agent does not end yet. A reader that opened it earlier would keep it from getting the
-/// tables.
-static IS_READABLE: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn is_readable() -> bool {
-    IS_READABLE.load(Ordering::Relaxed)
-}
-
-pub(crate) fn end_readers() {
-    IS_READABLE.store(false, Ordering::Relaxed);
-}
-
-const TABLES: [&str; 7] = [
-    "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
-    // `rule`: see `Engine::keyed_alerts`.
-    "CREATE TABLE IF NOT EXISTS alert (id INTEGER PRIMARY KEY, rule INTEGER NOT NULL, transition_id INTEGER NOT NULL, \
-     definition TEXT NOT NULL, state TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS transition (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, alert INTEGER NOT NULL, node TEXT NOT NULL, \
-     definition TEXT NOT NULL, record TEXT NOT NULL, sent_ms INTEGER, exit_code INTEGER)",
-    "CREATE INDEX IF NOT EXISTS transition_uuid ON transition (uuid)",
-    // `uuid`: see `definition.rs`. The two tables above refer to it.
-    "CREATE TABLE IF NOT EXISTS definition (uuid TEXT PRIMARY KEY, record TEXT NOT NULL) WITHOUT ROWID",
-    // See `mail.rs`; `alert` is not always in the table of this name, because the end of one can wait too.
-    "CREATE TABLE IF NOT EXISTS mail (alert INTEGER PRIMARY KEY, state TEXT NOT NULL)",
-];
-
 fn json(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("the state is JSON")
 }
@@ -136,77 +124,56 @@ impl Store {
         !self.has_files && (self.is_open() || self.is_failing)
     }
 
-    fn open(&mut self, mode: Mode) -> Result<(), Trouble> {
-        let db = self.db.insert(Db::open(mode)?);
-        TABLES.iter().try_for_each(|sql| db.run(sql, &[]))?;
-        IS_READABLE.store(true, Ordering::Relaxed);
-        Ok(())
-    }
-
     /// What is in the database. A damaged one is set aside, and then the alerts start from nothing.
     pub(crate) fn load(&mut self, tell_problem: impl Fn(&str)) -> Past {
-        match self.open(Mode::Write).and_then(|()| self.read()) {
+        match self.read() {
             Ok(past) => past,
-            Err(Trouble::Missing) => Past::default(),
-            Err(trouble) => {
+            Err(Failure::Missing) => Past::default(),
+            Err(failure) => {
                 self.is_unread = true;
                 self.alerts.clear();
                 self.mails.clear();
-                self.trouble(trouble, tell_problem);
+                self.trouble(failure, tell_problem);
                 Past::default()
             }
         }
     }
 
-    fn read(&mut self) -> Result<Past, Trouble> {
-        let db = self.db.as_ref().ok_or(Trouble::Failed)?;
-        let mut past = Past::default();
-        db.each("SELECT name, text FROM file", &[], |row| {
-            past.files.extend(row.whole_text(0).zip(row.whole_text(1)));
-        })?;
-        db.each("SELECT COALESCE(MAX(id), 0) FROM transition", &[], |row| {
-            self.last_transition = row.number(0);
-        })?;
-        let mut stored = Vec::new();
-        db.each("SELECT rule, state FROM alert ORDER BY id", &[], |row| {
-            stored.extend(row.only_number(0).zip(row.whole_text(1)));
-        })?;
+    fn read(&mut self) -> Result<Past, Failure> {
+        let db = self.db.insert(database().open(Mode::Existing)?);
+        let mut past = Past {
+            files: db.files()?,
+            ..Past::default()
+        };
+        self.last_transition = db.last_transition()?;
         let mut alerts = Vec::new();
-        for (rule, state) in stored.drain(..) {
+        for (rule, state) in db.alerts()? {
             let StoredAlert { alert, shown } =
-                serde_json::from_str(&state).map_err(|_| Trouble::Damaged)?;
-            let rule = rule.cast_unsigned();
+                serde_json::from_str(&state).map_err(|_| Failure::Damaged)?;
             self.alerts.insert(alert.id, changes(rule, &alert, &shown));
             past.shown.insert(alert.id, shown);
             alerts.push((rule, alert));
         }
-        db.each("SELECT alert, state FROM mail", &[], |row| {
-            stored.extend(row.only_number(0).zip(row.whole_text(1)));
-        })?;
-        for (alert, state) in stored {
-            let mail = serde_json::from_str(&state).map_err(|_| Trouble::Damaged)?;
-            let alert = u32::try_from(alert).map_err(|_| Trouble::Damaged)?;
+        for (alert, state) in db.mails()? {
+            let mail = serde_json::from_str(&state).map_err(|_| Failure::Damaged)?;
+            let alert = u32::try_from(alert).map_err(|_| Failure::Damaged)?;
             past.mails.insert(alert, mail);
             self.mails.insert(alert);
         }
-        let mut rules = None;
-        db.each("SELECT value FROM state WHERE name = 'rules'", &[], |row| {
-            rules = row.whole_text(0);
-        })?;
-        if let Some(rules) = rules {
-            let mut saved: Saved = serde_json::from_str(&rules).map_err(|_| Trouble::Damaged)?;
+        if let Some(rules) = db.rules()? {
+            let mut saved: Saved = serde_json::from_str(&rules).map_err(|_| Failure::Damaged)?;
             saved.add_alerts(alerts);
             past.saved = Some(saved);
         }
         Ok(past)
     }
 
-    fn trouble(&mut self, trouble: Trouble, tell_problem: impl Fn(&str)) {
-        let is_damaged = trouble == Trouble::Damaged;
+    fn trouble(&mut self, failure: Failure, tell_problem: impl Fn(&str)) {
+        let is_damaged = failure == Failure::Damaged;
         self.db = None;
         if is_damaged {
-            end_readers();
-            db::set_aside();
+            database().end_readers();
+            database().set_aside(error_of_rules);
             self.alerts.clear();
             self.mails.clear();
             self.stored_definitions.clear();
@@ -289,96 +256,59 @@ impl Store {
         }
 
         let is_cleaning = (time_ms - self.cleaned_ms).abs() >= CLEAN_MS;
-        let result = (|| {
-            if self.db.is_none() {
-                self.open(Mode::Create)?;
-            }
-            let db = self.db.as_ref().ok_or(Trouble::Failed)?;
-            db.run("BEGIN IMMEDIATE", &[])?;
+        let write = |new: &database::Change<'_>| {
             if self.is_unread {
-                db.run("DELETE FROM alert", &[])?;
-                db.run("DELETE FROM mail", &[])?;
+                new.forget_alerts()?;
             }
-            let put = db.prepare(
-                "INSERT OR REPLACE INTO alert (id, rule, transition_id, definition, state) VALUES (?, ?, ?, ?, ?)",
-            );
             for (rule, alert, shown) in changed {
-                put.run_only(&[
-                    Value::number(alert.id),
-                    Value::number(rule.cast_signed()),
-                    Value::number(shown.transition.unwrap_or_default()),
-                    text(&shown.origin.definition.to_string()),
-                    text(&json(&AlertToStore { alert, shown })),
-                ])?;
+                let transition = shown.transition.unwrap_or_default();
+                let state = json(&AlertToStore { alert, shown });
+                new.put_alert(alert.id, rule, transition, shown.origin.definition, &state)?;
             }
-            let delete = db.prepare("DELETE FROM alert WHERE id = ?");
-            for id in gone {
-                delete.run_only(&[Value::number(id)])?;
-            }
-            let put = db.prepare("INSERT OR IGNORE INTO definition (uuid, record) VALUES (?, ?)");
+            gone.iter().try_for_each(|id| new.delete_alert(*id))?;
             for (uuid, record) in &self.definitions {
                 if !self.stored_definitions.contains(uuid) {
-                    put.run_only(&[text(&uuid.to_string()), text(record)])?;
+                    new.put_definition(*uuid, record)?;
                 }
             }
-            // A commit that failed can be in the file all the same, and is repeated.
-            let put = db.prepare(
-                "INSERT OR REPLACE INTO transition (id, uuid, alert, node, definition, record) VALUES (?, ?, ?, ?, ?, ?)",
-            );
             for transition in &self.waiting {
-                put.run_only(&[
-                    Value::number(transition.id),
-                    text(&transition.uuid.to_string()),
-                    Value::number(transition.message.alert),
-                    text(&transition.place.node),
-                    text(&transition.origin.definition.to_string()),
-                    text(&json(transition)),
-                ])?;
+                new.put_transition(&database::Transition {
+                    id: transition.id,
+                    uuid: transition.uuid,
+                    alert: transition.message.alert,
+                    node: &transition.place.node,
+                    definition: transition.origin.definition,
+                    record: &json(transition),
+                })?;
             }
-            let note = db.prepare("UPDATE transition SET sent_ms = ?, exit_code = ? WHERE id = ?");
             for (time_ms, sent) in &self.sent {
-                note.run_only(&[
-                    Value::number(*time_ms),
-                    Value::number(sent.code),
-                    Value::number(sent.transition),
-                ])?;
+                new.note_sent(sent.transition, *time_ms, sent.code)?;
             }
-            let put = db.prepare("INSERT OR REPLACE INTO mail (alert, state) VALUES (?, ?)");
             for (alert, mail) in mails {
-                put.run_only(&[Value::number(*alert), text(&json(mail))])?;
+                new.put_mail(*alert, &json(mail))?;
             }
-            let delete = db.prepare("DELETE FROM mail WHERE alert = ?");
-            for alert in ended {
-                delete.run_only(&[Value::number(alert)])?;
-            }
+            ended.iter().try_for_each(|alert| new.delete_mail(*alert))?;
             if !self.has_files {
-                db.run("DELETE FROM file", &[])?;
-                let put = db.prepare("INSERT INTO file (name, text) VALUES (?, ?)");
-                for (name, content) in state.files.texts() {
-                    put.run_only(&[text(name), text(content)])?;
-                }
+                new.put_files(state.files.texts())?;
             }
-            db.run(
-                "INSERT OR REPLACE INTO state (name, value) VALUES ('rules', ?)",
-                &[text(&json(&rules))],
-            )?;
+            new.put_rules(&json(&rules))?;
             if is_cleaning {
-                // The last one of an alert that is still there stays.
-                let oldest = Value::number((time_ms - self.retention_ms).saturating_mul(1000));
-                db.run(
-                    "DELETE FROM transition WHERE id < ? AND id NOT IN (SELECT transition_id FROM alert)",
-                    &[oldest],
-                )?;
-                db.run(
-                    "DELETE FROM definition WHERE uuid NOT IN (SELECT definition FROM alert UNION SELECT definition FROM transition)",
-                    &[],
-                )?;
+                new.delete_before((time_ms - self.retention_ms).saturating_mul(1000))?;
             }
-            db.run("COMMIT", &[])
-        })();
+            Ok(())
+        };
+        let db = self
+            .db
+            .take()
+            .map_or_else(|| database().open(Mode::Create), Ok);
+        let result = db.and_then(|mut db| {
+            db.write(write)?;
+            Ok(db)
+        });
         let is_stored = result.is_ok();
         match result {
-            Ok(()) => {
+            Ok(db) => {
+                self.db = Some(db);
                 self.alerts = now;
                 self.waiting.clear();
                 self.sent.clear();
@@ -400,7 +330,7 @@ impl Store {
                     });
                 }
             }
-            Err(trouble) => self.trouble(trouble, tell_problem),
+            Err(failure) => self.trouble(failure, tell_problem),
         }
         is_stored
     }

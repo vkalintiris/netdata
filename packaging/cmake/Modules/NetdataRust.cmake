@@ -95,6 +95,8 @@ corrosion_add_target_rustflags(netdata_rust "-C" "panic=unwind")
 # together with Cargo's record of the runs, so the next build writes them again.
 set(NETDATA_RUST_HEADER_DIR "${CMAKE_BINARY_DIR}/cargo/headers")
 corrosion_set_env_vars(netdata_rust "NETDATA_RUST_HEADER_DIR=${NETDATA_RUST_HEADER_DIR}")
+# The crate that calls SQLite must not look for one of its own: CMake links the one that the C code has, too.
+corrosion_set_env_vars(netdata_rust "SQLITE3_LIB_DIR=${CMAKE_BINARY_DIR}" "SQLITE3_NO_PKG_CONFIG=1")
 if(STATIC_BUILD)
     corrosion_add_target_rustflags(netdata_rust "-C" "target-feature=+crt-static")
 endif()

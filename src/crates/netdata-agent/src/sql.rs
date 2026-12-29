@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SQL through the SQLite of the Agent: on the Agent's database, or on another file.
+//! SQL on the Agent's database, `netdata-meta.db`, through the C code that has it. Other files are for the crate `netdata-database`.
 //!
 //! ```no_run
 //! use netdata_agent::sql::{Statement, Value};
@@ -20,7 +20,7 @@ use crate::sys::{Bytes, Poll, sql as sys};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::{CStr, c_void},
+    ffi::c_void,
     marker::PhantomData,
     mem::MaybeUninit,
     ptr::{self, NonNull},
@@ -45,44 +45,10 @@ fn result_of(end: Option<sys::SqlEnd>) -> Result<(), SqlError> {
     }
 }
 
-/// A connection to a database, for one thread at a time.
+/// A connection to the Agent's database, for one thread at a time.
 ///
 /// Invariant: it owns an open connection.
-pub struct Connection(NonNull<sys::sqlite3>);
-
-// SAFETY: SQLite does not care which thread uses it, and one at a time does, since the type is not `Sync`.
-unsafe impl Send for Connection {}
-
-impl Connection {
-    /// Opens a file only to read, while another connection may write.
-    pub fn read(filename: &CStr) -> Result<Self, SqlError> {
-        Self::open(filename, true)
-    }
-
-    /// Opens a file to write, and makes it when there is none. What is committed stays also when the computer loses its power.
-    pub fn write(filename: &CStr) -> Result<Self, SqlError> {
-        Self::open(filename, false)
-    }
-
-    fn open(filename: &CStr, is_reader: bool) -> Result<Self, SqlError> {
-        let mut raw = ptr::null_mut();
-        // SAFETY: the name is valid for the call, and `raw` is a place to write to. C has written the result.
-        let end = unsafe {
-            sys::SqlEnd::known(sys::nd_agent_sql_open(
-                filename.as_ptr(),
-                is_reader,
-                &mut raw,
-            ))
-        };
-        result_of(end)?;
-        NonNull::new(raw).map(Self).ok_or(SqlError::Failed)
-    }
-
-    /// A statement of this connection, which is prepared when it runs for the first time.
-    pub fn prepare(&self, text: &'static str) -> Prepared<'_> {
-        Prepared::on(Target::Own(self), text)
-    }
-}
+struct Connection(NonNull<sys::sqlite3>);
 
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -479,15 +445,6 @@ impl Row<'_> {
             sys::CellKind::Real => cell.real as i64,
             _ => cell.number,
         }
-    }
-
-    /// As `number`, but `None` for a text.
-    pub fn only_number(&self, column: usize) -> Option<i64> {
-        let is_text = matches!(
-            self.kind(column),
-            sys::CellKind::Text | sys::CellKind::Bytes
-        );
-        (!is_text).then(|| self.number(column))
     }
 
     /// Any number, also the one at the start of a text.

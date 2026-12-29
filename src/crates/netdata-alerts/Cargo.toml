@@ -18,6 +18,7 @@ form_urlencoded = { workspace = true }
 go-std = { workspace = true }
 netdata-agent = { workspace = true, features = ["operations"] }
 netdata-alert-rules = { workspace = true }
+netdata-database = { workspace = true }
 netdata-health = { workspace = true }
 netdata-health-engine = { workspace = true }
 netdata-promql = { workspace = true }
@@ -30,3 +31,6 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 
 [build-dependencies]
 c-header.workspace = true
+
+[dev-dependencies]
+netdata-database = { workspace = true, features = ["bundled"] }

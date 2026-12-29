@@ -26,8 +26,6 @@
 #[cfg(not(test))]
 mod cloud;
 mod config;
-#[cfg(not(test))]
-mod db;
 mod definition;
 #[cfg(not(test))]
 mod entry;

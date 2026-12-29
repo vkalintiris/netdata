@@ -54,6 +54,7 @@ set(_nd_agent_crate_files
     src/health/health-fields-rust.c
     src/daemon/daemon-service-rust.c
     src/daemon/play-rust-test.c
+    src/daemon/pulse/pulse-rust.c
     src/web/api/queries/query-rust.c
     src/database/sqlite/sqlite-rust.c
     src/aclk/aclk-rust.c
@@ -284,7 +285,7 @@ netdata_add_protobuf(netdata)
 # keep their time when the content is the same, so that only a changed interface compiles C files again. The target
 # always runs, as Cargo's does, so no list of Rust files is needed here.
 set(_nd_rust_include "${CMAKE_BINARY_DIR}/rust-headers")
-set(_nd_rust_headers netdata-agent.h netdata-health-engine.h)
+set(_nd_rust_headers netdata-agent.h netdata-database.h netdata-health-engine.h)
 if(ENABLE_PROMQL)
     list(APPEND _nd_rust_headers netdata-alerts.h netdata-promql.h)
 endif()
@@ -309,7 +310,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND ENABLE_UNITTESTS)
 endif()
 
 # Rust calls functions of libnetdata by name. GNU ld reads the libraries once and in order, so libnetdata must also
-# come after the archive; mold does not need it, and hides a mistake here.
+# come after the archive; mold does not need it, and hides a mistake here. SQLite, which Rust calls too, comes with it.
 corrosion_link_libraries(netdata_rust libnetdata)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION

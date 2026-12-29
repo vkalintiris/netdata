@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the Agent hears of this crate. The tests have a listener of their own in its place.
+#[cfg(not(test))]
+pub(crate) use agent::*;
+#[cfg(test)]
+pub(crate) use listener::*;
+pub(crate) use netdata_agent::statistics::SqlCounts;
+
+#[cfg(not(test))]
+mod agent {
+    use netdata_agent::log::{Journal, Priority, line};
+
+    pub(crate) use netdata_agent::{clock::monotonic_us, statistics::count_sql};
+
+    pub(crate) fn error(text: &str) {
+        line(Journal::Daemon, Priority::Error, text.as_bytes());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod listener {
+    use super::SqlCounts;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        pub(crate) static ERRORS: RefCell<Vec<String>> = RefCell::default();
+        pub(crate) static COUNTS: RefCell<SqlCounts> = RefCell::default();
+        pub(crate) static NOW_US: Cell<u64> = const { Cell::new(1) };
+    }
+
+    pub(crate) fn error(text: &str) {
+        ERRORS.with_borrow_mut(|errors| errors.push(text.into()));
+    }
+
+    pub(crate) fn count_sql(counts: &SqlCounts) {
+        COUNTS.with_borrow_mut(|all| {
+            all.ok += counts.ok;
+            all.failed += counts.failed;
+            all.busy += counts.busy;
+            all.locked += counts.locked;
+            all.rows += counts.rows;
+        });
+    }
+
+    pub(crate) fn monotonic_us() -> u64 {
+        NOW_US.get()
+    }
+}

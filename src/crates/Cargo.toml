@@ -53,6 +53,7 @@ members = [
     # The alert engine, compared with the C one in src/health.
     "health-engine",
     "netdata-alerts",
+    "netdata-database",
     "netdata-health",
 
     # The new alerts: Prometheus rules with levels. An experiment, not in the Agent.
@@ -114,6 +115,7 @@ c-header = { path = "c-header" }
 netdata-agent = { path = "netdata-agent", default-features = false }
 netdata-alert-rules = { path = "alert-rules" }
 netdata-alerts = { path = "netdata-alerts" }
+netdata-database = { path = "netdata-database" }
 netdata-health = { path = "netdata-health" }
 netdata-promql = { path = "netdata-promql" }
 
@@ -155,6 +157,7 @@ prost = "0.14"
 regex = "1.10"
 reqwest = { version = "0.13.2", default-features = false }
 roaring = { git = "https://github.com/netdata/roaring-rs.git", branch="allocative" }
+rusqlite = { version = "=0.44.0", default-features = false }
 rustc-hash = "2.1"
 saphyr-parser = { version = "0.4", default-features = false }
 serde = { version = "1.0" }

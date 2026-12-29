@@ -5,7 +5,6 @@ use crate::trace;
 use crate::{
     cloud::Cloud,
     config::{self, Answer, Changes, Command, DEFAULT_INTERVAL_MS, Listed},
-    db::set_directory,
     definition::{Definition, text_of},
     files::Files,
     interface as c,
@@ -17,7 +16,7 @@ use crate::{
     published::{Published, refusal},
     readers,
     schedule::{Clocks, Look, Schedule, next_second_ms, until_next_look},
-    store::{News, State, Store, end_readers},
+    store::{News, State, Store, database, set_directory},
     transition::{Origin, Shown, Transition},
 };
 use netdata_agent::{
@@ -519,7 +518,7 @@ pub(crate) fn stop() {
             thread::sleep(Duration::from_millis(20));
         }
         readers::clear();
-        end_readers();
+        database().end_readers();
         let has_rules = alerts.engine.next_run_ms(time_ms).is_some();
         if alerts.store.is_open() || alerts.store.has_old_files() || has_rules {
             alerts.save(time_ms, &mut News::default(), true);

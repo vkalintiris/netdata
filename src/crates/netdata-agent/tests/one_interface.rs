@@ -168,12 +168,13 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
             "finalize_self_prepared_sql_statements",
             "nd_agent_sql_free",
             "nd_agent_sql_of_agent",
-            "nd_agent_sql_open",
             "nd_agent_sql_reader_of_agent",
             "nd_agent_sql_run",
             "sqlite3_close_v2",
         ],
     ),
+    // tests/health-engine, test_alert_rules.py
+    ("statistics.rs", &["nd_agent_count_sql"]),
     // tests/health-engine, the values in messages and the answer of /api/v3/alerts
     (
         "text.rs",
@@ -303,6 +304,28 @@ fn only_this_crate_declares_functions_of_c() {
     assert!(
         found.is_empty(),
         "declare functions of C in src/sys of netdata-agent, see its AGENTS.md: {found:?}"
+    );
+}
+
+#[test]
+fn only_one_crate_calls_sqlite() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates = own.parent().expect("the workspace");
+    let of_sqlite = |name: &str| ["rusqlite", "libsqlite3-sys"].contains(&name);
+    let calls = |directory: &PathBuf| {
+        let manifest = fs::read_to_string(directory.join("Cargo.toml")).expect("a manifest");
+        let mut names = dependencies(&manifest).into_iter().map(|(name, _)| name);
+        names.any(of_sqlite)
+    };
+    let linked = linked(&crates.canonicalize().expect("the workspace"));
+    let found = linked.iter().filter(|directory| calls(directory));
+    let found: Vec<_> = found
+        .filter_map(|directory| directory.file_name())
+        .collect();
+    assert_eq!(
+        found,
+        ["netdata-database"],
+        "SQL belongs to netdata-database, see its AGENTS.md"
     );
 }
 

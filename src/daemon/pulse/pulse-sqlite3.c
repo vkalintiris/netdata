@@ -47,6 +47,17 @@ void pulse_sqlite3_row_completed(void) {
     __atomic_fetch_add(&sqlite3_statistics.sqlite3_rows, 1, __ATOMIC_RELAXED);
 }
 
+void pulse_sqlite3_add(uint64_t ok, uint64_t failed, uint64_t busy, uint64_t locked, uint64_t rows) {
+    if(!sqlite3_statistics.enabled) return;
+
+    __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_made, ok + failed, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_ok, ok, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_failed, failed, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_failed_busy, busy, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_failed_locked, locked, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sqlite3_statistics.sqlite3_rows, rows, __ATOMIC_RELAXED);
+}
+
 static inline void sqlite3_statistics_copy(struct sqlite3_statistics *gs) {
     static usec_t last_run = 0;
 

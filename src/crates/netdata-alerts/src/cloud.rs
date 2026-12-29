@@ -8,7 +8,6 @@
 //! For Cloud, an alert is a name and a chart on a node. A row stands for that, and not for one alert: a new alert with the same
 //! ones goes on in the row, or the end of the old one would end the new one too.
 use crate::{
-    db::{Db, Trouble, text},
     definition::text_of,
     log::no_tag,
     nodes::Nodes,
@@ -18,7 +17,7 @@ use crate::{
     store::Store,
     transition::{Origin, Transition},
 };
-use netdata_agent::sql::Value;
+use netdata_agent::sql::{self, SqlError, Statement, Value};
 use netdata_alert_rules::{query::Labels, settings::Level};
 use netdata_health::cloud as health;
 use netdata_health_engine::log::FIRST_OF_ALERTS_D;
@@ -221,7 +220,7 @@ impl Cloud {
         }
         // a snapshot for Cloud has all of the change or nothing
         let _held = health::hold();
-        let result = self.compare(&Db::OfAgent, time_ms, published, transitions, store);
+        let result = self.compare(time_ms, published, transitions, store);
         // C has told what is wrong.
         if result.is_err() {
             self.rows = None;
@@ -231,14 +230,13 @@ impl Cloud {
 
     fn compare(
         &mut self,
-        db: &Db,
         time_ms: i64,
         published: &Published,
         transitions: Option<&[Transition]>,
         store: &Store,
-    ) -> Result<(), Trouble> {
+    ) -> Result<(), SqlError> {
         if self.rows.is_none() {
-            self.rows = Some(read(db, &self.nodes)?);
+            self.rows = Some(read(&self.nodes)?);
         }
         let rows = self.rows.get_or_insert_default();
         let made = transitions.unwrap_or_default().iter();
@@ -261,25 +259,25 @@ impl Cloud {
                 Some(row) if is_same => {
                     let now = (one.shown.origin.definition, no_data_s(one));
                     if status.is_raised() && (row.definition, row.no_data_s) != now {
-                        define(db, &one.shown.origin, store)?;
-                        repeat(db, &key, row, one)?;
+                        define(&one.shown.origin, store)?;
+                        repeat(&key, row, one)?;
                     }
                 }
                 last => {
                     let made = made.get(&one.alert.id).copied();
                     let made = made.filter(|made| made.uuid == one.shown.transition_uuid);
                     let entry = entry_of_alert(one, made);
-                    define(db, &one.shown.origin, store)?;
+                    define(&one.shown.origin, store)?;
                     let row = match last {
                         Some(row) => {
                             row.definition = one.shown.origin.definition;
                             row.notifies_clear = one.notifies_clear;
                             row
                         }
-                        None => rows.entry(key.clone()).or_insert(create(db, &key, one)?),
+                        None => rows.entry(key.clone()).or_insert(create(&key, one)?),
                     };
-                    describe(db, row, one)?;
-                    add(db, &key, row, &entry)?;
+                    describe(row, one)?;
+                    add(&key, row, &entry)?;
                 }
             }
             alive.insert(key);
@@ -296,7 +294,7 @@ impl Cloud {
             .map(|one| (Key::of(&one.place, &one.message.labels), one))
             .collect();
         let mut waiting = HashSet::new();
-        db.each(
+        each(
             "SELECT health_log_id FROM alert_queue UNION SELECT health_log_id FROM aclk_queue",
             &[],
             |row| waiting.extend([row.number(0)]),
@@ -305,9 +303,9 @@ impl Cloud {
             let Some(row) = rows.get_mut(&key) else {
                 continue;
             };
-            match heir(db, &key)? {
+            match heir(&key)? {
                 Some(Heir::Ready { id, number }) => {
-                    delete(db, row.id)?;
+                    delete(row.id)?;
                     rows.remove(&key);
                     // Cloud has the status of ours, and the Agent leaves out what is as the last one that this row sent.
                     send_row(&key, id, number);
@@ -330,17 +328,17 @@ impl Cloud {
                     false => Status::Removed,
                 };
                 match made.get(&key) {
-                    Some(made) => add(db, &key, row, &entry_of(made, status))?,
-                    None => end(db, &key, row, status, seconds(time_ms))?,
+                    Some(made) => add(&key, row, &entry_of(made, status))?,
+                    None => end(&key, row, status, seconds(time_ms))?,
                 }
             } else if !waiting.contains(&row.id) && is_listening(&key) {
                 // Cloud tells nobody of an alert that is removed, so the end of it goes first.
                 if row.status == Status::Removed {
-                    delete(db, row.id)?;
+                    delete(row.id)?;
                     rows.remove(&key);
                     continue;
                 }
-                end(db, &key, row, Status::Removed, seconds(time_ms))?;
+                end(&key, row, Status::Removed, seconds(time_ms))?;
             }
             self.is_busy = true;
         }
@@ -348,16 +346,34 @@ impl Cloud {
     }
 }
 
-fn read(db: &Db, nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, Trouble> {
+/// All threads share the database of the Agent, so there MUST NOT be a transaction.
+fn run(sql: &'static str, values: &[Value<'_>]) -> Result<(), SqlError> {
+    Statement::new(sql).run_only(values)
+}
+
+/// Gives each row of the answer to `visit`.
+fn each(
+    sql: &'static str,
+    values: &[Value<'_>],
+    visit: impl FnMut(&sql::Row<'_>),
+) -> Result<(), SqlError> {
+    Statement::new(sql).run(values, visit)
+}
+
+fn text(text: &str) -> Value<'_> {
+    Value::empty_or_text(text.as_bytes())
+}
+
+fn read(nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, SqlError> {
     // The Agent ended before the first entry was written.
-    db.run(
+    run(
         "DELETE FROM health_log WHERE kind = 1 AND NOT EXISTS (SELECT 1 FROM health_log_detail d \
          WHERE d.health_log_id = health_log.health_log_id AND d.transition_id = health_log.last_transition_id)",
         &[],
     )?;
     let mut rows = HashMap::new();
     let mut unsent = Vec::new();
-    db.each(
+    each(
         "SELECT l.host_id, l.name, l.chart, l.health_log_id, l.alarm_id, d.unique_id, d.transition_id, d.new_status, d.when_key, \
          l.config_hash_id, d.updates_id, h.options IS NULL, v.status FROM health_log l \
          JOIN health_log_detail d ON d.health_log_id = l.health_log_id AND d.transition_id = l.last_transition_id \
@@ -397,7 +413,7 @@ fn read(db: &Db, nodes: &HashSet<Uuid>) -> Result<HashMap<Key, Row>, Trouble> {
 }
 
 /// Stores what the rule says, which Cloud asks for by the UUID.
-fn define(db: &Db, origin: &Origin, store: &Store) -> Result<(), Trouble> {
+fn define(origin: &Origin, store: &Store) -> Result<(), SqlError> {
     let Some(definition) = store.definition(origin.definition) else {
         return Ok(());
     };
@@ -436,7 +452,7 @@ fn define(db: &Db, origin: &Origin, store: &Store) -> Result<(), Trouble> {
         },
         text(&source),
     ];
-    db.run(
+    run(
         "INSERT INTO alert_hash (hash_id, template, on_key, class, component, type, every, p_update_every, units, calc, warn, crit, \
          to_key, summary, info, options, source, date_updated, kind) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch(), 1) \
@@ -446,10 +462,10 @@ fn define(db: &Db, origin: &Origin, store: &Store) -> Result<(), Trouble> {
 }
 
 /// A row without an entry.
-fn create(db: &Db, key: &Key, one: &One) -> Result<Row, Trouble> {
+fn create(key: &Key, one: &One) -> Result<Row, SqlError> {
     let (mut id, mut alarm) = (0, 0);
     // An older Agent took these alerts for its own and gave the next numbers to alerts of `health.d`.
-    db.each(
+    each(
         "INSERT INTO health_log (host_id, alarm_id, name, chart, kind) \
          SELECT ?1, 1 + max(?2, ifnull(max(alarm_id), 0)), ?3, ?4, 1 FROM health_log WHERE host_id = ?1 \
          RETURNING health_log_id, alarm_id",
@@ -475,10 +491,10 @@ fn create(db: &Db, key: &Key, one: &One) -> Result<Row, Trouble> {
 }
 
 /// Stores what does not depend on the entry.
-fn describe(db: &Db, row: &Row, one: &One) -> Result<(), Trouble> {
+fn describe(row: &Row, one: &One) -> Result<(), SqlError> {
     let place = &one.shown.place;
     let context: String = place.context.chars().take(LONGEST_CONTEXT).collect();
-    db.run(
+    run(
         "UPDATE health_log SET config_hash_id = ?, recipient = ?, units = ?, chart_context = ?, chart_name = ? \
          WHERE health_log_id = ?",
         &[
@@ -493,7 +509,7 @@ fn describe(db: &Db, row: &Row, one: &One) -> Result<(), Trouble> {
 }
 
 /// Writes the entry and sends it.
-fn add(db: &Db, key: &Key, row: &mut Row, entry: &Entry) -> Result<(), Trouble> {
+fn add(key: &Key, row: &mut Row, entry: &Entry) -> Result<(), SqlError> {
     let from = row.status;
     let old = match (from, entry.status.is_raised()) {
         (Status::Removed, true) => Status::Clear,
@@ -528,22 +544,22 @@ fn add(db: &Db, key: &Key, row: &mut Row, entry: &Entry) -> Result<(), Trouble> 
         text(&entry.info),
     ]);
     // What an Agent wrote that ended before it was the last one.
-    db.run(
+    run(
         "DELETE FROM health_log_detail WHERE health_log_id = ? AND unique_id >= ?",
         &[Value::number(row.id), Value::number(row.number)],
     )?;
-    db.run(
+    run(
         "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, when_key, duration, non_clear_duration, \
          delay_up_to_timestamp, new_status, old_status, updates_id, new_value, old_value, transition_id, summary, info, \
          updated_by_id, flags, exec_run_timestamp, exec_code, delay, last_repeat, global_id) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0)",
         &values,
     )?;
-    finish(db, key, row, old)
+    finish(key, row, old)
 }
 
 /// Ends an alert of which only the row is known. The entry has the texts of the last one.
-fn end(db: &Db, key: &Key, row: &mut Row, status: Status, time_s: i64) -> Result<(), Trouble> {
+fn end(key: &Key, row: &mut Row, status: Status, time_s: i64) -> Result<(), SqlError> {
     let (from, last) = (row.status, row.number);
     // The reason was lost with the Agent that knew it. An entry that follows CLEAR says nothing new.
     let why = match from.is_raised() {
@@ -555,7 +571,7 @@ fn end(db: &Db, key: &Key, row: &mut Row, status: Status, time_s: i64) -> Result
     row.uuid = Uuid::new_v4();
     row.status = status;
     row.no_data_s = 0;
-    db.run(
+    run(
         "INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, when_key, duration, non_clear_duration, \
          delay_up_to_timestamp, new_status, old_status, updates_id, new_value, old_value, transition_id, summary, info, \
          updated_by_id, flags, exec_run_timestamp, exec_code, delay, last_repeat, global_id) \
@@ -571,18 +587,18 @@ fn end(db: &Db, key: &Key, row: &mut Row, status: Status, time_s: i64) -> Result
             Value::number(last),
         ],
     )?;
-    finish(db, key, row, from)
+    finish(key, row, from)
 }
 
 /// Makes the new entry the last one, and sends it.
-fn finish(db: &Db, key: &Key, row: &Row, from: Status) -> Result<(), Trouble> {
-    db.run(
+fn finish(key: &Key, row: &Row, from: Status) -> Result<(), SqlError> {
+    run(
         "UPDATE health_log SET last_transition_id = ? WHERE health_log_id = ?",
         &[blob(&row.uuid), Value::number(row.id)],
     )?;
     send(key, row, from);
     // One that Cloud did not get yet stays until then, or people would not hear of an alert that was short.
-    db.run(
+    run(
         "DELETE FROM health_log_detail WHERE health_log_id = ?1 AND unique_id < ?2 \
          AND unique_id NOT IN (SELECT unique_id FROM aclk_queue WHERE health_log_id = ?1)",
         &[Value::number(row.id), Value::number(row.number)],
@@ -591,14 +607,14 @@ fn finish(db: &Db, key: &Key, row: &Row, from: Status) -> Result<(), Trouble> {
 
 /// Sends the last entry again with the texts of now. Cloud takes one with the same time and tells nobody. It gets another number,
 /// so that one that is just being sent does not take it off the queue.
-fn repeat(db: &Db, key: &Key, row: &mut Row, one: &One) -> Result<(), Trouble> {
+fn repeat(key: &Key, row: &mut Row, one: &One) -> Result<(), SqlError> {
     let last = row.number;
     row.number += 1;
     row.definition = one.shown.origin.definition;
     row.no_data_s = no_data_s(one);
     row.notifies_clear = one.notifies_clear;
-    describe(db, row, one)?;
-    db.run(
+    describe(row, one)?;
+    run(
         "UPDATE health_log_detail SET unique_id = ?, updates_id = ?, summary = ?, info = ? WHERE health_log_id = ? AND unique_id = ?",
         &[
             Value::number(row.number),
@@ -609,7 +625,7 @@ fn repeat(db: &Db, key: &Key, row: &mut Row, one: &One) -> Result<(), Trouble> {
             Value::number(last),
         ],
     )?;
-    db.run(
+    run(
         "UPDATE alert_queue SET unique_id = ? WHERE health_log_id = ?",
         &[Value::number(row.number), Value::number(row.id)],
     )?;
@@ -617,7 +633,7 @@ fn repeat(db: &Db, key: &Key, row: &mut Row, one: &One) -> Result<(), Trouble> {
     Ok(())
 }
 
-fn delete(db: &Db, id: i64) -> Result<(), Trouble> {
+fn delete(id: i64) -> Result<(), SqlError> {
     [
         "DELETE FROM health_log WHERE health_log_id = ?",
         "DELETE FROM health_log_detail WHERE health_log_id = ?",
@@ -626,7 +642,7 @@ fn delete(db: &Db, id: i64) -> Result<(), Trouble> {
         "DELETE FROM aclk_queue WHERE health_log_id = ?",
     ]
     .into_iter()
-    .try_for_each(|sql| db.run(sql, &[Value::number(id)]))
+    .try_for_each(|sql| run(sql, &[Value::number(id)]))
 }
 
 /// An alert of `health.d` with the name and the chart of one of ours that is gone. Cloud takes both for one, so the end of ours
@@ -642,9 +658,9 @@ enum Heir {
     },
 }
 
-fn heir(db: &Db, key: &Key) -> Result<Option<Heir>, Trouble> {
+fn heir(key: &Key) -> Result<Option<Heir>, SqlError> {
     let mut found = None;
-    db.each(
+    each(
         "SELECT l.health_log_id, d.unique_id, d.new_status, d.when_key FROM health_log l \
          JOIN health_log_detail d ON d.health_log_id = l.health_log_id AND d.transition_id = l.last_transition_id \
          WHERE l.host_id = ? AND l.name = ? AND l.chart = ? AND l.kind IS NOT 1 ORDER BY d.unique_id",
