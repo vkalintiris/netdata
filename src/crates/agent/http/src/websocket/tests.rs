@@ -358,7 +358,7 @@ fn served(timers: Timers) -> (tokio::io::DuplexStream, Log, watch::Sender<bool>)
         stopped,
         timers,
         Callbacks::Runtime,
-        crate::memory::Memory::new(1 << 30).share(),
+        crate::memory::Memory::new(1 << 30).share(&"a".into()),
     );
     tokio::spawn(served);
     (client, log, stop)
@@ -450,7 +450,7 @@ async fn a_full_session_gets_nothing_until_it_wakes() {
         sender: sender.clone(),
     };
     let (_stop, stopped) = watch::channel(false);
-    let share = crate::memory::Memory::new(1 << 30).share();
+    let share = crate::memory::Memory::new(1 << 30).share(&"a".into());
     let served = serve(
         server,
         accepted,
@@ -501,4 +501,44 @@ fn only_what_calls_the_session_needs_a_thread() {
     engine.process();
     engine.push(&close_frame(1000, ""));
     assert!(engine.needs_thread());
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_read_gives_way() {
+    const WINDOW: Duration = Duration::from_millis(100);
+    let (client, server) = tokio::io::duplex(1024);
+    let limits = Limits {
+        max_outbound_frame: 1 << 20,
+        max_inbound_message: 4096,
+    };
+    let session = Box::new(Recorder(Log::default()));
+    let (engine, sender) = Engine::new(None, limits, Some(session));
+    let accepted = Accepted {
+        response: Vec::new(),
+        engine,
+        sender: sender.clone(),
+    };
+    let (_stop, stopped) = watch::channel(false);
+    let memory = crate::memory::Memory::with(200_000, WINDOW);
+    let share = memory.share(&"a".into());
+    let served = tokio::spawn(serve(
+        server,
+        accepted,
+        Clients::default(),
+        stopped,
+        Timers::default(),
+        Callbacks::Runtime,
+        share,
+    ));
+    assert!(sender.send(Message::Binary(vec![7; 150_000])));
+    while memory.used() < 140_000 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    tokio::time::sleep(2 * WINDOW).await;
+    // as long as nobody needs the memory it stays
+    assert!(memory.used() > 140_000 && !served.is_finished());
+    assert!(memory.share(&"b".into()).grow(100_000));
+    served.await.unwrap();
+    assert_eq!(memory.used(), 0);
+    drop(client);
 }

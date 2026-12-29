@@ -2,7 +2,7 @@
 //! `static-threaded.c` and `web_client_process_request_from_web_server()`.
 
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,15 +31,12 @@ use crate::workers::{Key, NotRun, Workers};
 
 const READ_SIZE: usize = 16 * 1024;
 /// Threads for light requests, and for looking up the names of clients.
-const LIGHT_THREADS: usize = 8;
+const LIGHT_THREADS: usize = 4;
 const NAME_THREADS: usize = 8;
 /// A body up to this size is compressed on an async thread, when no other is at hand.
 const SMALL_BODY: usize = 64 * 1024;
 /// How often a client that waits for a [`Later`] is looked at.
 const LOOK: Duration = Duration::from_millis(100);
-/// The memory that a [`Later`] needs before it starts. Its answer is taken whatever its size, so this is what limits how
-/// many there can be.
-const ROOM_OF_LATER: usize = 1024 * 1024;
 /// Bytes that the kernel takes of an answer beyond what is on its way. With more, a slow client would seem to take
 /// nothing for long, and the memory of one that never reads would not be counted.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -343,6 +340,7 @@ impl Acceptor {
             shared: self.shared.clone(),
             stopped: self.stopped.clone(),
             port_acl: self.port_acl,
+            buf: vec![0; READ_SIZE],
         };
         let mut set = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         while set.try_join_next().is_some() {}
@@ -454,6 +452,10 @@ fn refusal(verdict: Validation, received: usize, req: &mut Request, resp: &mut R
             resp.text(414, "Request URI is too long.\r\n");
             return;
         }
+        Validation::LengthRequired => {
+            resp.text(411, "The request has a body without a Content-Length.\r\n");
+            return;
+        }
         Validation::MalformedUrl => "Malformed URL...\r\n".into(),
         Validation::MalformedHeader => "Malformed request header...\r\n".into(),
         Validation::TooManyReadRetries => "Too many retries to read request.\r\n".into(),
@@ -501,15 +503,28 @@ fn process(req: &mut Request, resp: &mut Response, handler: &dyn Handler) -> Act
     Action::Respond
 }
 
-/// The key that a client shares the threads by. Whoever has an IPv6 address has a /64 of them.
-fn key(client: &Client) -> Key {
-    match client.peer {
-        Some(SocketAddr::V6(peer)) if peer.ip().to_ipv4_mapped().is_none() => {
-            let network = peer.ip().segments();
+/// The key that a client shares threads and memory by. Whoever has an IPv6 address has a /64 of them.
+fn key(address: IpAddr) -> Key {
+    match address.to_canonical() {
+        IpAddr::V6(ip) => {
+            let network = ip.segments();
             Key::from(format!("{:x?}", network.get(..4).unwrap_or_default()))
         }
-        _ => Key::from(client.ip.as_str()),
+        ip => Key::from(ip.to_string()),
     }
+}
+
+fn connection_key(client: &Client) -> Key {
+    let peer = client.peer.as_ref().map(SocketAddr::ip);
+    peer.map_or_else(|| Key::from(client.ip.as_str()), key)
+}
+
+/// The user behind a proxy of this machine, which says for whom it asks. Only for the fair share: anybody here can
+/// write such a header.
+fn user_key(req: &Request) -> Option<Key> {
+    let peer = req.client.peer.as_ref().map(SocketAddr::ip);
+    let local = peer.is_none_or(|ip| ip.to_canonical().is_loopback());
+    req.nearest.filter(|_| local).map(key)
 }
 
 /// Makes the bytes of an answer. It is not refused any more: the request may have changed something.
@@ -577,9 +592,11 @@ struct Session {
     shared: Arc<Shared>,
     stopped: watch::Receiver<bool>,
     port_acl: Acl,
+    /// What was just read.
+    buf: Vec<u8>,
 }
 
-/// Writes everything, giving up when nothing moves for `idle`. `share` is told of each step.
+/// Writes everything, giving up when nothing moves for `idle`. `share` is told how much the client took.
 async fn send(
     stream: &mut Stream,
     mut bytes: &[u8],
@@ -591,7 +608,7 @@ async fn send(
         if n == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
         }
-        share.progress();
+        share.progress(n);
         bytes = &bytes[n..];
     }
     within(idle, stream.flush()).await
@@ -656,7 +673,7 @@ impl Session {
         let shared = self.shared.clone();
         let port_acl = self.port_acl;
         let slow = shared.config.access.need_name(&client.ip);
-        let key = key(&client);
+        let key = connection_key(&client);
         let judge = move || {
             let lists = &shared.config.access;
             if !lists
@@ -728,6 +745,7 @@ impl Session {
             _ => Lane::Light,
         };
         let link = req.link.clone();
+        let stopping = link.clone();
         // the request comes back when it has to be refused
         let shelf = Arc::new(Mutex::new(Some(req)));
         let take = |shelf: &Mutex<Option<Request>>| {
@@ -736,6 +754,9 @@ impl Session {
         };
         let (shared, inside, share) = (self.shared.clone(), shelf.clone(), share.clone());
         let work = move || {
+            if stopping.stopping() {
+                return None;
+            }
             let mut req = take(&inside)?;
             let mut resp = new_response();
             let served = AssertUnwindSafe(|| process(&mut req, &mut resp, shared.handler.as_ref()));
@@ -767,9 +788,13 @@ impl Session {
         };
         let wait = Some(self.shared.limits.queue_wait);
         let workers = self.shared.workers(lane);
-        let resp = match workers.run(key, wait, || link.gone(), work).await {
-            Ok(done) => return done,
+        let out = || link.stopping() || link.gone();
+        let resp = match workers.run(key, wait, out, work).await {
+            Ok(Some(done)) => return Some(done),
             Err(NotRun::Failed) => return None,
+            // it waited when the server stopped, and nothing was done
+            _ if link.stopping() => self.shared.load.refuse(),
+            Ok(None) => return None,
             Err(NotRun::Busy) => self.shared.load.refuse(),
             Err(NotRun::Gone) => left(),
         };
@@ -783,7 +808,7 @@ impl Session {
 
     /// Waits for an answer without a thread, as long as the client does.
     async fn wait(&self, mut later: Later, req: &Request, share: &Share) -> Response {
-        if !share.grow(ROOM_OF_LATER) {
+        if req.link.stopping() || !share.reserve() {
             return self.shared.load.refuse();
         }
         let answer = std::future::poll_fn(|context| {
@@ -830,11 +855,11 @@ impl Session {
         heavy.run(key, None, || req.link.gone(), work).await.ok()
     }
 
-    /// Sends an answer, and gives up when the client takes nothing for long: for the idle timeout, or for less when
-    /// others need the memory.
+    /// Sends an answer, and gives up when the client takes nothing for the idle timeout, or is slow and others need the
+    /// memory.
     async fn send(&self, stream: &mut Stream, encoded: &Encoded, share: &Share) -> bool {
         let idle = self.shared.config.idle_timeout;
-        share.progress();
+        share.progress(0);
         let whole = async {
             send(stream, &encoded.header, idle, share).await?;
             send(stream, &encoded.body, idle, share).await
@@ -868,18 +893,23 @@ impl Session {
     ) -> Option<Received> {
         let shared = self.shared.clone();
         let config = &shared.config;
-        let mut buf = vec![0u8; READ_SIZE];
         loop {
             // as in C, the idle timeout counts as soon as anything has arrived
             let received = served || !reader.is_empty() || matches!(stream, Stream::Tls(_));
             let idle = (received && !config.idle_timeout.is_zero())
                 .then(|| tokio::time::Instant::now() + config.idle_timeout);
             let read = tokio::select! {
-                r = until(idle.into_iter().chain(deadline).min(), stream.read(&mut buf)) => r,
+                r = until(idle.into_iter().chain(deadline).min(), stream.read(&mut self.buf)) => r,
                 () = websocket::stopped(&mut self.stopped) => return None,
+                () = share.evicted() => return Some(Received {
+                    verdict: None,
+                    bytes: reader.len(),
+                    at: Instant::now(),
+                }),
             };
             let Some(Ok(n @ 1..)) = read else { return None };
-            reader.push(&buf[..n]);
+            reader.push(&self.buf[..n]);
+            share.progress(n);
             let all = config.first_request_timeout;
             if deadline.is_none() && !all.is_zero() {
                 deadline = Some(tokio::time::Instant::now() + all);
@@ -897,8 +927,15 @@ impl Session {
                 reader.validate(req, &rules)
             });
             if verdict == Some(Validation::Incomplete) && bytes <= MAX_REQUEST_SIZE {
+                if reader.asks_to_continue() {
+                    const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+                    send(stream, CONTINUE, config.idle_timeout, share)
+                        .await
+                        .ok()?;
+                }
                 continue;
             }
+            let verdict = verdict.filter(|_| share.complete());
             return Some(Received { verdict, bytes, at });
         }
     }
@@ -916,10 +953,11 @@ impl Session {
         let mut reader = RequestReader::default();
         let mut deadline = first_deadline;
         let mut served = false;
-        let key = key(&client);
+        let connection_key = connection_key(&client);
 
         loop {
-            let share = shared.load.memory.share();
+            let mut key = connection_key.clone();
+            let share = shared.load.memory.share(&key);
             let mut req = self.request(&client, acl);
             let received = self
                 .receive(
@@ -950,6 +988,10 @@ impl Session {
             // a descriptor of its own, so that a handler never polls a reused one
             let mut socket = None;
             if verdict == Some(Validation::Ok) {
+                if let Some(user) = user_key(&req) {
+                    share.belongs_to(&user);
+                    key = user;
+                }
                 socket = stream.fd().try_clone_to_owned().ok().map(Arc::new);
                 req.link = Link {
                     socket: socket.as_ref().map(Arc::downgrade),
@@ -1046,7 +1088,7 @@ impl Session {
             self.completed(&req, encoded.code, received, bytes, started, ready);
             if wire == 0 || !encoded.keep_alive {
                 let _ = within(Duration::from_secs(1), stream.shutdown()).await;
-                if verdict.is_none() {
+                if verdict != Some(Validation::Ok) {
                     // a client that still sends would lose the answer to a reset
                     let rest = async {
                         let mut buf = [0; 1024];
@@ -1219,15 +1261,31 @@ mod tests {
     fn an_ipv6_client_is_its_network() {
         let of = |peer: &str| {
             let peer: SocketAddr = peer.parse().unwrap();
-            key(&Client {
-                ip: peer.ip().to_canonical().to_string(),
-                peer: Some(peer),
-                ..Client::default()
-            })
+            key(peer.ip())
         };
         assert_eq!(of("[2001:db8:1:2::3]:1"), of("[2001:db8:1:2:ffff::9]:2"));
         assert_ne!(of("[2001:db8:1:2::3]:1"), of("[2001:db8:1:3::3]:1"));
         assert_ne!(of("192.0.2.1:1"), of("192.0.2.2:1"));
         assert_eq!(of("192.0.2.1:1"), of("[::ffff:192.0.2.1]:1"));
+    }
+
+    #[test]
+    fn behind_a_local_proxy_everybody_is_somebody() {
+        let of = |peer: &str, nearest: Option<&str>| {
+            user_key(&Request {
+                client: Client {
+                    peer: Some(peer.parse().unwrap()),
+                    ..Client::default()
+                },
+                nearest: nearest.map(|ip| ip.parse().unwrap()),
+                ..Request::default()
+            })
+        };
+        for proxy in ["127.0.0.1:1", "[::1]:1", "[::ffff:127.0.0.1]:1"] {
+            assert_eq!(of(proxy, Some("192.0.2.1")), Some(Key::from("192.0.2.1")));
+            assert_eq!(of(proxy, None), None);
+        }
+        // others could write what they like
+        assert_eq!(of("192.0.2.9:1", Some("192.0.2.1")), None);
     }
 }

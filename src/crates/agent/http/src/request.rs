@@ -133,6 +133,8 @@ pub struct Request {
     /// The path is `/mcp` or `/sse`, or below them.
     pub path_is_mcp: bool,
     pub upgrade: Upgrade,
+    /// The last address of `X-Forwarded-For`: whom the nearest proxy speaks for.
+    pub(crate) nearest: Option<IpAddr>,
     pub(crate) link: Link,
 }
 
@@ -205,6 +207,8 @@ pub enum Validation {
     MalformedUrl,
     UriTooLong,
     MalformedHeader,
+    /// A body without a length, or in chunks.
+    LengthRequired,
     TooManyReadRetries,
     /// A plain request on a port that wants TLS.
     Redirect,
@@ -340,8 +344,10 @@ pub struct RequestReader {
     tries: usize,
     /// Length at the previous attempt.
     last_len: usize,
-    /// Total length of a POST or PUT: 0 unknown, `usize::MAX` never complete.
+    /// Total length of a POST or PUT: 0 unknown yet, `usize::MAX` when it does not say.
     expected: usize,
+    /// The client waits for a word before it sends the body.
+    asks: bool,
     /// More came with the last request than belongs to it.
     surplus: bool,
 }
@@ -366,6 +372,11 @@ impl RequestReader {
 
     pub(crate) fn surplus(&self) -> bool {
         self.surplus
+    }
+
+    /// Whether the client waits for `100 Continue`. True once for a request.
+    pub(crate) fn asks_to_continue(&mut self) -> bool {
+        std::mem::take(&mut self.asks)
     }
 
     /// Ready for the next request of a kept-alive connection.
@@ -414,6 +425,10 @@ impl RequestReader {
                 return false;
             }
             self.expected = framing().map_or(usize::MAX, |(_, total)| total);
+            if let Some(end) = find(text, 0, b"\r\n\r\n") {
+                let expects = header_values(&text[..end], "Expect").next();
+                self.asks = expects.is_some_and(|v| v.eq_ignore_ascii_case(b"100-continue"));
+            }
         }
         if len < self.expected {
             return false;
@@ -461,6 +476,8 @@ impl RequestReader {
         self.last_len = len;
         self.tries += 1;
 
+        // C waits for ever for the end of a body in chunks or without a length
+        let without_length = |r: &Self| r.expected == usize::MAX;
         // a POST or PUT waits for its body; check its headers as soon as they are all there
         let headers_malformed = |r: &Self| {
             expected_before == 0 && r.expected != 0 && !header_section_is_valid(c_text(&r.buf))
@@ -472,6 +489,10 @@ impl RequestReader {
             if !self.complete(from, req) {
                 if headers_malformed(self) {
                     return self.malformed_header(req);
+                }
+                if without_length(self) {
+                    self.reset_progress();
+                    return Validation::LengthRequired;
                 }
                 if self.tries > MAX_FETCH_TRIES {
                     tracing::info!("disabling slow client after {} reads", self.tries);
@@ -517,6 +538,10 @@ impl RequestReader {
         if !complete {
             if headers_malformed(self) {
                 return self.malformed_header(req);
+            }
+            if without_length(self) {
+                self.reset_progress();
+                return Validation::LengthRequired;
             }
             return Validation::Incomplete;
         }
@@ -646,9 +671,12 @@ fn apply_header(req: &mut Request, rules: &ParseRules, name: &[u8], v: &[u8]) {
         "accept-encoding" => req.gzip |= rules.gzip && contains_ignore_case(v, "gzip"),
         "x-forwarded-host" => req.forwarded_host = Some(lossy(v, MAX_HOST_LEN)),
         "x-forwarded-for" => {
-            if let Some(address) = forwarded_for(v) {
+            let mut entries = v.split(|&c| c == b',');
+            if let Some(address) = entries.next().and_then(forwarded_for) {
                 req.forwarded_for = address;
             }
+            let last = v.rsplit(|&c| c == b',').next().and_then(forwarded_for);
+            req.nearest = last.and_then(|address| address.parse().ok());
         }
         "x-transaction-id" => {
             if let Some(id) = uuid_parse_flexi(truncated(v, 72)).filter(|id| !id.is_nil()) {
@@ -736,10 +764,9 @@ fn valid_port(s: &str) -> bool {
         && s.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p))
 }
 
-/// The first entry, without a port, only when it is an address: it ends up in protocol lines.
-fn forwarded_for(v: &[u8]) -> Option<String> {
-    let first = v.split(|&c| c == b',').next()?;
-    let first = std::str::from_utf8(first).ok()?;
+/// An entry without its port, only when it is an address: it ends up in protocol lines.
+fn forwarded_for(entry: &[u8]) -> Option<String> {
+    let first = std::str::from_utf8(entry).ok()?;
     let first = first.trim_matches(|c: char| c.is_ascii() && is_space(c as u8));
     let (address, valid): (&str, fn(&str) -> bool) = if let Some(rest) = first.strip_prefix('[') {
         let (address, after) = rest.split_once(']')?;

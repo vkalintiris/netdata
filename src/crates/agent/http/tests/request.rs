@@ -185,7 +185,7 @@ fn post_framing() {
                 assert_eq!(req.body, b"test");
                 assert_eq!(req.body_type, content_type, "{headers:?}");
             }
-            None => assert_eq!(verdict, Validation::Incomplete, "{headers:?}"),
+            None => assert_eq!(verdict, Validation::LengthRequired, "{headers:?}"),
         }
     }
 }

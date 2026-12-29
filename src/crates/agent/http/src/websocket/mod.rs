@@ -405,9 +405,10 @@ pub(crate) async fn serve<S>(
                 let Ok(n @ 1..) = read else { break };
                 activity = Instant::now();
                 engine.push(&buf[..n]);
+                share.progress(n);
             }
             // Writing never stops the reading, and has no deadline: a slow client is dropped
-            // only when its backlog overflows or it goes quiet.
+            // only when its backlog overflows, it goes quiet, or others need the memory.
             written = async {
                 if pending {
                     writer.write(&engine.out[engine.sent..]).await
@@ -418,6 +419,7 @@ pub(crate) async fn serve<S>(
                 match written {
                     Ok(n @ 1..) if pending => {
                         engine.advance(n);
+                        share.progress(n);
                         unflushed = true;
                     }
                     Ok(_) if !pending => unflushed = false,
@@ -437,6 +439,7 @@ pub(crate) async fn serve<S>(
                     break;
                 }
             }
+            () = share.evicted() => break,
             () = stopped(&mut shutdown) => {
                 engine.close_and_wait(close_code::GOING_AWAY, "Server shutting down");
                 break;
@@ -454,6 +457,12 @@ pub(crate) async fn serve<S>(
         }
         if !share.hold(engine.held()) {
             tracing::warn!("websocket: no memory for the messages of a client, dropping it");
+            break;
+        }
+        // the client is watched while something of it waits here
+        if engine.held() > 0 {
+            share.progress(0);
+        } else if !share.complete() {
             break;
         }
     }
