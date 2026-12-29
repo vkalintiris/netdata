@@ -58,6 +58,7 @@ members = [
     "agent/cloud",
     "agent/cloud-proto",
     "agent/config",
+    "agent/collect",
     "agent/contexts",
     "agent/dbengine",
     "agent/functions",
@@ -141,6 +142,7 @@ nd-base = { path = "agent/base" }
 nd-cloud = { path = "agent/cloud" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
 nd-config = { path = "agent/config" }
+nd-collect = { path = "agent/collect" }
 nd-contexts = { path = "agent/contexts" }
 nd-dbengine = { path = "agent/dbengine" }
 nd-functions = { path = "agent/functions" }

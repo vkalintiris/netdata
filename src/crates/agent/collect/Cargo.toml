@@ -1,0 +1,14 @@
+[package]
+name = "nd-collect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The shared layer of the built-in collectors: charts as tables, devices that come and go, files and options"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-text = { workspace = true }
