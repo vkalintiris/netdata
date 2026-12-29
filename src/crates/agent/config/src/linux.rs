@@ -63,7 +63,7 @@ fn cgroup(limit: &str, usage: &str, stat: &str, inactive_key: &str) -> Option<Me
 }
 
 /// A cgroup counts only when it has less memory than the whole system.
-fn memory() -> Option<Memory> {
+pub fn memory() -> Option<Memory> {
     let system = meminfo()?;
     let v2 = cgroup(
         "/sys/fs/cgroup/memory.max",

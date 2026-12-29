@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -81,7 +82,7 @@ impl Store {
             names: BTreeMap::new(),
             incomplete: true,
         };
-        if let Err(e) = fs::create_dir(&store.dir)
+        if let Err(e) = fs::DirBuilder::new().mode(0o755).create(&store.dir)
             && e.kind() != io::ErrorKind::AlreadyExists
         {
             tracing::error!(dir = %store.dir.display(), "DYNCFG: cannot create the directory: {e}");
