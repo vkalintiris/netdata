@@ -1,0 +1,311 @@
+//! Training, loading, children's models, the workers and the detection step.
+
+mod common;
+
+use std::{sync::Arc, time::Duration};
+
+use common::{Daemon, MemoryStore, config, wave};
+use nd_ml::{
+    Lookup, MlChart, MlHost, Model, Trainer, Worker, Workers,
+    wire::{MessageIds, encode_payload},
+};
+
+const GUID: &str = "11111111-2222-3333-4444-555555555555";
+
+fn model(after: u32, before: u32) -> Model {
+    Model {
+        centers: [[0.0; 6], [1.0; 6]],
+        min_dist: 0.5,
+        max_dist: 1.5,
+        after,
+        before,
+    }
+}
+
+fn payload(m: &Model) -> Vec<u8> {
+    encode_payload(
+        MessageIds {
+            machine_guid: GUID,
+            chart: "c",
+            dimension: "d",
+        },
+        m,
+    )
+    .into_bytes()
+}
+
+/// Feeds a chart of one dimension and says whether the last value was anomalous.
+fn feed(
+    trainer: &Trainer<Daemon>,
+    chart: &MlChart,
+    handle: &common::Handle,
+    values: &[f64],
+) -> bool {
+    let mut last = false;
+    for &value in values {
+        chart.begin();
+        last = chart.is_anomalous(
+            trainer.config(),
+            &handle.host,
+            &handle.metric.state,
+            1,
+            Some(value),
+        );
+        chart.end(trainer.counters());
+    }
+    last
+}
+
+#[test]
+fn a_queued_dimension_is_trained_and_judges() {
+    let daemon = Daemon::default();
+    let store = Arc::new(MemoryStore::default());
+    let config = config(&[("flush models batch size", "8")]);
+    let trainer = Trainer::new(config, daemon.clone(), Some(store.clone()));
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    trainer.enqueue(0, &handle.metric.state);
+    assert_eq!(trainer.queue().size, 1);
+
+    // constant until a value changes: nothing to train
+    let chart = MlChart::default();
+    let mut worker = Worker::new(0);
+    trainer.step(&mut worker).unwrap();
+    assert!(handle.metric.state.models().is_empty());
+    assert_eq!(chart.counts().normal, 0);
+
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    assert_eq!((chart.counts().variable, chart.counts().untrained), (1, 1));
+    trainer.step(&mut worker).unwrap();
+    let models = handle.metric.state.models();
+    assert_eq!(models.len(), 1);
+    assert_eq!((models[0].after, models[0].before), (1000, 2999));
+    assert_eq!(*handle.metric.sent.lock().unwrap(), models);
+    assert_eq!(trainer.queue().size, 1, "it stays for the next training");
+
+    assert!(!feed(&trainer, &chart, &handle, &wave(30, 1)));
+    let spike: Vec<f64> = (0..12).map(|i| f64::from(i % 2) * 1e6).collect();
+    assert!(feed(&trainer, &chart, &handle, &spike));
+    let counts = chart.counts();
+    assert_eq!(
+        (counts.anomalous, counts.trained, counts.with_model),
+        (1, 1, 1)
+    );
+
+    assert_eq!(trainer.flush(), 1);
+    let batches = store.batches.lock().unwrap();
+    assert_eq!(batches[0].models[0].dimension, handle.metric.uuid);
+    assert_eq!(
+        batches[0].models[0].delete_before,
+        2999 - 18 * 10800,
+        "older than all models could be"
+    );
+    assert_eq!(batches[0].prune.unwrap().limit, 0);
+}
+
+#[test]
+fn too_few_samples_give_no_model() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let mut gappy = wave(900, 3);
+    gappy[10] = f64::NAN;
+    let handle = daemon.add(0, &host, gappy);
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    feed(&trainer, &MlChart::default(), &handle, &wave(20, 3));
+    let mut worker = Worker::new(0);
+    trainer.step(&mut worker).unwrap();
+    assert!(handle.metric.state.models().is_empty());
+    assert_eq!(trainer.worker_stats()[0].not_enough_values, 1);
+}
+
+#[test]
+fn an_anomaly_that_lasts_is_silenced() {
+    let daemon = Daemon::default();
+    let config = config(&[("dimension anomaly rate suppression window", "20")]);
+    let trainer = Trainer::new(config, daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    let chart = MlChart::default();
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    trainer.step(&mut Worker::new(0)).unwrap();
+
+    let spikes: Vec<f64> = (0..60).map(|i| f64::from(i % 2) * 1e6).collect();
+    let bits = spikes
+        .iter()
+        .filter(|&&v| feed(&trainer, &chart, &handle, &[v]))
+        .count();
+    assert!((10..=20).contains(&bits), "{bits}");
+    assert_eq!(chart.counts().silenced, 1);
+}
+
+#[test]
+fn stopping_a_host_forgets_and_starting_it_queues_once() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    let chart = MlChart::default();
+    let enqueue = || trainer.enqueue(0, &handle.metric.state);
+    assert!(!feed(&trainer, &chart, &handle, &wave(20, 1)));
+    host.start(enqueue);
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    trainer.step(&mut Worker::new(0)).unwrap();
+    assert_eq!(handle.metric.state.models().len(), 1);
+
+    host.stop(|| {
+        handle.metric.state.reset();
+        chart.reset();
+    });
+    assert!(handle.metric.state.models().is_empty());
+    assert!(
+        host.detect(trainer.config(), 0, 1, [("c", &chart)])
+            .is_none()
+    );
+    host.start(enqueue);
+    assert_eq!(trainer.queue().size, 1);
+}
+
+#[test]
+fn a_childs_models_are_installed_forwarded_and_end_local_training() {
+    let daemon = Daemon::default();
+    let store = Arc::new(MemoryStore::default());
+    let trainer = Trainer::new(config(&[]), daemon.clone(), Some(store));
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    let receive = |m: &Model| {
+        trainer.model_received(GUID, &payload(m), |chart, dimension| {
+            assert_eq!((chart, dimension), ("c", "d"));
+            Lookup::Found(handle.clone())
+        })
+    };
+
+    assert!(receive(&model(100, 200)));
+    assert!(receive(&model(100, 200)), "a duplicate is only ignored");
+    assert!(receive(&model(50, 150)), "so is an older one");
+    assert!(receive(&model(200, 300)));
+    assert_eq!(handle.metric.state.models().len(), 2);
+    assert_eq!(handle.metric.sent.lock().unwrap().len(), 2);
+    assert!(!trainer.model_received("other", &payload(&model(1, 2)), |_, _| Lookup::NoMl));
+    assert!(trainer.model_received(GUID, &payload(&model(1, 2)), |_, _| Lookup::NoMl));
+    assert!(!trainer.model_received(GUID, b"{", |_, _| Lookup::NoMl));
+
+    // the queued dimension is dropped, and never queued again
+    trainer.step(&mut Worker::new(0)).unwrap();
+    assert_eq!(trainer.queue().size, 0);
+    trainer.enqueue(0, &handle.metric.state);
+    assert_eq!(trainer.queue().size, 0);
+    assert_eq!(trainer.flush(), 2);
+
+    // the child's bit counts, although no value was seen here
+    let chart = MlChart::default();
+    chart.begin();
+    chart.received(&host, &handle.metric.state, true);
+    chart.end(trainer.counters());
+    assert_eq!((chart.counts().anomalous, chart.counts().variable), (1, 1));
+}
+
+#[test]
+fn stored_models_are_loaded_into_an_empty_dimension() {
+    let daemon = Daemon::default();
+    let store = Arc::new(MemoryStore::default());
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as u32;
+    let mut bad = (&model(now - 100, now - 50)).into();
+    let good: nd_ml::storage::ModelRow = bad;
+    bad.before = -1;
+    *store.rows.lock().unwrap() = vec![bad, good];
+    let trainer = Trainer::new(config(&[]), daemon.clone(), Some(store));
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, Vec::new());
+    assert!(trainer.load_models(&handle));
+    assert_eq!(handle.metric.state.models(), [model(now - 100, now - 50)]);
+}
+
+#[test]
+fn rates_contexts_and_events() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let handles: Vec<_> = (0..4).map(|i| daemon.add(i, &host, Vec::new())).collect();
+    let charts = [MlChart::default(), MlChart::default()];
+    let collect = |anomalous: bool| {
+        for (chart, pair) in charts.iter().zip(handles.chunks(2)) {
+            chart.begin();
+            chart.received(&host, &pair[0].metric.state, anomalous);
+            chart.received(&host, &pair[1].metric.state, false);
+            chart.end(trainer.counters());
+        }
+    };
+    let detect = |now| {
+        host.detect(
+            trainer.config(),
+            now,
+            1,
+            [("a", &charts[0]), ("b", &charts[1])],
+        )
+        .unwrap()
+    };
+
+    collect(false);
+    assert_eq!(detect(10).events, None, "there is no rate yet");
+    assert_eq!(detect(11).events, Some((false, false)));
+    collect(true);
+    let d = detect(12);
+    assert_eq!(d.anomaly_rate, 5000);
+    assert_eq!(d.contexts, [("a".into(), 5000), ("b".into(), 5000)]);
+    assert_eq!(
+        d.events,
+        Some((false, false)),
+        "the window ends a step back"
+    );
+    assert_eq!(detect(13).events, Some((true, true)));
+    assert_eq!(detect(14).events, Some((true, false)));
+    assert_eq!(host.counts().anomalous, 2);
+
+    let values = nd_ml::charts::host_values(&detect(17));
+    for (spec, values) in &values {
+        assert_eq!(spec.dimensions.len(), values.len(), "{}", spec.id);
+    }
+}
+
+#[test]
+fn workers_train_in_parallel_and_stop_writes_what_is_pending() {
+    let daemon = Daemon::default();
+    let store = Arc::new(MemoryStore::default());
+    let config = config(&[("train every", "1h")]);
+    let trainer = Arc::new(Trainer::new(config, daemon.clone(), Some(store.clone())));
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let handles: Vec<_> = (0..4)
+        .map(|i| daemon.add(i, &host, wave(2000, i as u64)))
+        .collect();
+    let chart = MlChart::default();
+    for (i, handle) in handles.iter().enumerate() {
+        feed(&trainer, &chart, handle, &wave(20, i as u64));
+        trainer.enqueue(i, &handle.metric.state);
+    }
+    let workers = Workers::start(trainer.clone()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while handles.iter().any(|h| h.metric.state.models().is_empty()) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stopping = std::time::Instant::now();
+    workers.stop();
+    assert!(
+        stopping.elapsed() < Duration::from_secs(1),
+        "pacing sleeps are interrupted"
+    );
+    let written: usize = store
+        .batches
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| b.models.len())
+        .sum();
+    assert_eq!(written, 4);
+}

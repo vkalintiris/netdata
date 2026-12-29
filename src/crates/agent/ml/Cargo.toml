@@ -10,4 +10,13 @@ description = "Machine learning: models of each metric, and which samples are an
 workspace = true
 
 [dependencies]
+indexmap = { workspace = true }
 nd-base = { workspace = true }
+nd-config = { workspace = true }
+nd-ml-core = { workspace = true }
+nd-storage = { workspace = true }
+nd-text = { workspace = true }
+nd-timegroup = { workspace = true }
+parking_lot = "0.12"
+tracing = { workspace = true }
+uuid = { workspace = true }
