@@ -1,0 +1,14 @@
+21 AlarmLogEntry ["a0", "test.a", 1, 4] 2d7befa7f7cb
+21 AlarmLogEntry ["a1", "test.a", 1, 4] 53672f911ee4
+21 AlarmLogEntry ["a2", "test.a", 1, 4] 24166b4cff9e
+21 AlarmLogEntry ["a3", "test.a", 1, 4] 012a6d0edb31
+21 AlarmLogEntry ["a4", "test.a", 1, 4] a839a998d317
+32 AlarmLogEntry ["a0", "test.a", 4, 6] 38a4b064ea4e
+{"r":"cloud_refused","now":1700000032,"name":"AlarmLogEntry","error":-6}
+{"r":"cloud_refused","now":1700000032,"name":"AlarmLogEntry","error":-6}
+32 AlarmLogEntry ["a3", "test.a", 4, 6] d8738f2f6bea
+32 AlarmLogEntry ["a4", "test.a", 4, 6] 3643563d160f
+{"answer": [["unittest", {"alert-count": 10, "alert-snapshot-count": 0, "alert-version": 8500000155, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+37 AlarmSnapshot [1, 1] e3808e81daca
+{"r":"cloud_version","now":1700000040,"id":"id5","version":8500000155}
+rest 942385436c4aeb38788a3842940ba99b3ab5b56334673553dc68fb838cc019d7

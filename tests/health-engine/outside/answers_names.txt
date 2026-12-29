@@ -1,0 +1,2996 @@
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000027,
+    "status":true,
+    "now":1700000004,
+    "alarms":{
+        "test.a.n0":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"n0",
+            "chart":"test.a",
+            "class":"a b c",
+            "component":"a b c",
+            "type":"a b c",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"a b c",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.n2":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"n2",
+            "chart":"test.a",
+            "class":"tab and,comma|bar",
+            "component":"tab and,comma|bar",
+            "type":"tab and,comma|bar",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"tab and,comma|bar",
+            "source":"line=23,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.twice":{
+            "id":1000000002,
+            "config_hash_id":"id2",
+            "name":"twice",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=171,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.silent_one":{
+            "id":1000000003,
+            "config_hash_id":"id3",
+            "name":"silent_one",
+            "chart":"test.a",
+            "class":"silent",
+            "component":"silent",
+            "type":"silent",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"silent",
+            "source":"line=187,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.ends":{
+            "id":1000000004,
+            "config_hash_id":"id4",
+            "name":"ends",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/ends.conf",
+            "units":"units",
+            "summary":"it ends",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.b.n1":{
+            "id":1000000005,
+            "config_hash_id":"id5",
+            "name":"n1",
+            "chart":"test.b",
+            "class":"a b c",
+            "component":"a b c",
+            "type":"a b c",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"a b c",
+            "source":"line=12,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"1 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        },
+        "test.b.n3":{
+            "id":1000000006,
+            "config_hash_id":"id6",
+            "name":"n3",
+            "chart":"test.b",
+            "class":"tab and,comma|bar",
+            "component":"tab and,comma|bar",
+            "type":"tab and,comma|bar",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"tab and,comma|bar",
+            "source":"line=34,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"1 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        }
+    }
+}
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000027,
+    "status":true,
+    "now":1700000004,
+    "alarms":{
+        "test.a.n0":{
+            "id":1000000000,
+            "config_hash_id":"id0",
+            "name":"n0",
+            "chart":"test.a",
+            "class":"a b c",
+            "component":"a b c",
+            "type":"a b c",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"a b c",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.n2":{
+            "id":1000000001,
+            "config_hash_id":"id1",
+            "name":"n2",
+            "chart":"test.a",
+            "class":"tab and,comma|bar",
+            "component":"tab and,comma|bar",
+            "type":"tab and,comma|bar",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"tab and,comma|bar",
+            "source":"line=23,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.twice":{
+            "id":1000000002,
+            "config_hash_id":"id2",
+            "name":"twice",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=171,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.silent_one":{
+            "id":1000000003,
+            "config_hash_id":"id3",
+            "name":"silent_one",
+            "chart":"test.a",
+            "class":"silent",
+            "component":"silent",
+            "type":"silent",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"silent",
+            "source":"line=187,file=ROOT/health.d/a.conf",
+            "units":"units",
+            "summary":"",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        },
+        "test.a.ends":{
+            "id":1000000004,
+            "config_hash_id":"id4",
+            "name":"ends",
+            "chart":"test.a",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=1,file=ROOT/health.d/ends.conf",
+            "units":"units",
+            "summary":"it ends",
+            "info":"",
+            "status":"WARNING",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"10 units",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":10
+        }
+    }
+}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.n0":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.n2":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.twice":{
+            "id":1000000002,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.silent_one":{
+            "id":1000000003,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.ends":{
+            "id":1000000004,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.b.n1":{
+            "id":1000000005,
+            "value":1,
+            "last_updated":1700000004,
+            "status":"CLEAR"
+        },
+        "test.b.n3":{
+            "id":1000000006,
+            "value":1,
+            "last_updated":1700000004,
+            "status":"CLEAR"
+        }
+    }
+}
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.n0":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.n2":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.twice":{
+            "id":1000000002,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.silent_one":{
+            "id":1000000003,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.ends":{
+            "id":1000000004,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# chart: test.b (name: test.b)
+NETDATA_TEST_B_VALUE="1"      # units
+NETDATA_TEST_B_LIMIT="100"      # units
+NETDATA_TEST_B_VISIBLETOTAL="101"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_A_N0_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_N0_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_N2_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_N2_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_TWICE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_TWICE_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_SILENT_ONE_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_SILENT_ONE_STATUS="WARNING"
+NETDATA_ALARM_TEST_A_ENDS_VALUE="10"      # units
+NETDATA_ALARM_TEST_A_ENDS_STATUS="WARNING"
+NETDATA_ALARM_TEST_B_N1_VALUE="1"      # units
+NETDATA_ALARM_TEST_B_N1_STATUS="CLEAR"
+NETDATA_ALARM_TEST_B_N3_VALUE="1"      # units
+NETDATA_ALARM_TEST_B_N3_STATUS="CLEAR"
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id7",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id7",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id8",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":2,
+        "warning":5,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[5]
+== 0 /api/v3/alerts?options=summary,values,instances 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id7",
+            "nm":"unittest",
+            "ni":0
+        },{
+            "mg":"id8",
+            "nm":"child",
+            "ni":1
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0,1],
+            "nm":"n0",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":["a_b_c"],
+            "cp":["a_b_c"],
+            "ty":["a_b_c"],
+            "to":["a_b_c"]
+        },{
+            "ati":1,
+            "ni":[0,1],
+            "nm":"n2",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":["tab_and.comma_bar"],
+            "cp":["tab_and.comma_bar"],
+            "ty":["tab_and.comma_bar"],
+            "to":["tab_and.comma_bar"]
+        },{
+            "ati":2,
+            "ni":[0,1],
+            "nm":"twice",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":3,
+            "ni":[0,1],
+            "nm":"silent_one",
+            "sum":"",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":["silent"],
+            "cp":["silent"],
+            "ty":["silent"],
+            "to":["silent"]
+        },{
+            "ati":4,
+            "ni":[0,1],
+            "nm":"ends",
+            "sum":"it ends",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "in":2,
+            "nd":2,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        },{
+            "ati":5,
+            "ni":[0],
+            "nm":"n1",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.other"],
+            "cls":["a_b_c"],
+            "cp":["a_b_c"],
+            "ty":["a_b_c"],
+            "to":["a_b_c"]
+        },{
+            "ati":6,
+            "ni":[0],
+            "nm":"n3",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.other"],
+            "cls":["tab_and.comma_bar"],
+            "cp":["tab_and.comma_bar"],
+            "ty":["tab_and.comma_bar"],
+            "to":["tab_and.comma_bar"]
+        }],
+    "alerts_by_type":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":1,
+            "cl":2,
+            "er":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":2,
+            "cl":2,
+            "er":0,
+            "running":4,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":1,
+            "cl":1,
+            "er":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_module":[{
+            "name":"m o_d",
+            "cr":0,
+            "wr":5,
+            "cl":0,
+            "er":0,
+            "running":5,
+            "running_silent":1
+        },{
+            "name":"other",
+            "cr":0,
+            "wr":0,
+            "cl":2,
+            "er":0,
+            "running":2,
+            "running_silent":0
+        },{
+            "name":"[none]",
+            "cr":0,
+            "wr":0,
+            "cl":5,
+            "er":0,
+            "running":5,
+            "running_silent":1
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"n0",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id9",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id0",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"a b c",
+            "tp":"a b c",
+            "cm":"a b c",
+            "cl":"a b c",
+            "v":10,
+            "t":1700000004
+        },{
+            "ati":1,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"n2",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id10",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id1",
+            "src":"line=23,file=ROOT/health.d/a.conf",
+            "to":"tab and,comma|bar",
+            "tp":"tab and,comma|bar",
+            "cm":"tab and,comma|bar",
+            "cl":"tab and,comma|bar",
+            "v":10,
+            "t":1700000004
+        },{
+            "ati":2,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id11",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id2",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000004
+        },{
+            "ati":3,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"silent_one",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id12",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=187,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"silent",
+            "cm":"silent",
+            "cl":"silent",
+            "v":10,
+            "t":1700000004
+        },{
+            "ati":4,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"ends",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"WARNING",
+            "fami":"family",
+            "info":"",
+            "sum":"it ends",
+            "units":"units",
+            "tr_i":"id13",
+            "tr_v":10,
+            "tr_t":1700000002,
+            "cfg":"id4",
+            "src":"line=1,file=ROOT/health.d/ends.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":10,
+            "t":1700000004
+        },{
+            "ati":5,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"n1",
+            "ctx":"test.other",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id14",
+            "tr_v":1,
+            "tr_t":1700000002,
+            "cfg":"id5",
+            "src":"line=12,file=ROOT/health.d/a.conf",
+            "to":"a b c",
+            "tp":"a b c",
+            "cm":"a b c",
+            "cl":"a b c",
+            "v":1,
+            "t":1700000004
+        },{
+            "ati":6,
+            "ni":0,
+            "gi":1700000002,
+            "nm":"n3",
+            "ctx":"test.other",
+            "ch":"test.b",
+            "ch_n":"test.b",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id15",
+            "tr_v":1,
+            "tr_t":1700000002,
+            "cfg":"id6",
+            "src":"line=34,file=ROOT/health.d/a.conf",
+            "to":"tab and,comma|bar",
+            "tp":"tab and,comma|bar",
+            "cm":"tab and,comma|bar",
+            "cl":"tab and,comma|bar",
+            "v":1,
+            "t":1700000004
+        },{
+            "ati":0,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"n0",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id16",
+            "tr_v":0.3,
+            "tr_t":1700000002,
+            "cfg":"id0",
+            "src":"line=1,file=ROOT/health.d/a.conf",
+            "to":"a b c",
+            "tp":"a b c",
+            "cm":"a b c",
+            "cl":"a b c",
+            "v":0.3,
+            "t":1700000004
+        },{
+            "ati":1,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"n2",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id17",
+            "tr_v":0.3,
+            "tr_t":1700000002,
+            "cfg":"id1",
+            "src":"line=23,file=ROOT/health.d/a.conf",
+            "to":"tab and,comma|bar",
+            "tp":"tab and,comma|bar",
+            "cm":"tab and,comma|bar",
+            "cl":"tab and,comma|bar",
+            "v":0.3,
+            "t":1700000004
+        },{
+            "ati":2,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id18",
+            "tr_v":0.3,
+            "tr_t":1700000002,
+            "cfg":"id2",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":0.3,
+            "t":1700000004
+        },{
+            "ati":3,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"silent_one",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id19",
+            "tr_v":0.3,
+            "tr_t":1700000002,
+            "cfg":"id3",
+            "src":"line=187,file=ROOT/health.d/a.conf",
+            "to":"silent",
+            "tp":"silent",
+            "cm":"silent",
+            "cl":"silent",
+            "v":0.3,
+            "t":1700000004
+        },{
+            "ati":4,
+            "ni":1,
+            "gi":1700000002,
+            "nm":"ends",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"it ends",
+            "units":"units",
+            "tr_i":"id20",
+            "tr_v":0.3,
+            "tr_t":1700000002,
+            "cfg":"id4",
+            "src":"line=1,file=ROOT/health.d/ends.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":0.3,
+            "t":1700000004
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=summary,values,instances,mcp 200 application/json no_cache=1
+{
+    "nodes":[{
+            "machine_guid":"id7",
+            "hostname":"unittest",
+            "relationship":"localhost",
+            "connected":true
+        },{
+            "machine_guid":"id8",
+            "hostname":"child",
+            "relationship":"child",
+            "connected":true
+        }],
+    "all_alerts_header":["Alert Name","Alert Summary","Metrics Contexts","Alert Classifications","Alert Components","Alert Types","Notification Recipients","# of Critical Instances","# of Warning Instances","# of Clear Instances","# of Error Instances","# of Instances Watched","# of Nodes Watched","# of Alert Configurations"],
+    "all_alerts":[
+        ["n0","","test.context","a_b_c","a_b_c","a_b_c","a_b_c",0,1,1,0,2,2,1],
+        ["n2","","test.context","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar",0,1,1,0,2,2,1],
+        ["twice","","test.context",null,null,null,"sysadmin",0,1,1,0,2,2,1],
+        ["silent_one","","test.context","silent","silent","silent","silent",0,1,1,0,2,2,1],
+        ["ends","it ends","test.context",null,null,null,"sysadmin",0,1,1,0,2,2,1],
+        ["n1","","test.other","a_b_c","a_b_c","a_b_c","a_b_c",0,0,1,0,1,1,1],
+        ["n3","","test.other","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar",0,0,1,0,1,1,1]],
+    "alert_instances_header":["Alert Name","Hostname","Context","Instance Name","Status","Family","Info","Summary","Units","Last Transition ID","Last Transition Value","Last Transition Timestamp","Configuration Hash","Source","Recipients","Type","Component","Classification","Last Updated Value","Last Updated Timestamp"],
+    "alert_instances":[
+        ["n0","unittest","test.context","test.a","WARNING","family","","","units","id9",10,1700000002,"id0","line=1,file=ROOT/health.d/a.conf","a b c","a b c","a b c","a b c",10,1700000004],
+        ["n2","unittest","test.context","test.a","WARNING","family","","","units","id10",10,1700000002,"id1","line=23,file=ROOT/health.d/a.conf","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar",10,1700000004],
+        ["twice","unittest","test.context","test.a","WARNING","family","","","units","id11",10,1700000002,"id2","line=171,file=ROOT/health.d/a.conf","sysadmin","","","",10,1700000004],
+        ["silent_one","unittest","test.context","test.a","WARNING","family","","","units","id12",10,1700000002,"id3","line=187,file=ROOT/health.d/a.conf","silent","silent","silent","silent",10,1700000004],
+        ["ends","unittest","test.context","test.a","WARNING","family","","it ends","units","id13",10,1700000002,"id4","line=1,file=ROOT/health.d/ends.conf","sysadmin","","","",10,1700000004],
+        ["n1","unittest","test.other","test.b","CLEAR","family","","","units","id14",1,1700000002,"id5","line=12,file=ROOT/health.d/a.conf","a b c","a b c","a b c","a b c",1,1700000004],
+        ["n3","unittest","test.other","test.b","CLEAR","family","","","units","id15",1,1700000002,"id6","line=34,file=ROOT/health.d/a.conf","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar",1,1700000004],
+        ["n0","child","test.context","test.a","CLEAR","family","","","units","id16",0.3,1700000002,"id0","line=1,file=ROOT/health.d/a.conf","a b c","a b c","a b c","a b c",0.3,1700000004],
+        ["n2","child","test.context","test.a","CLEAR","family","","","units","id17",0.3,1700000002,"id1","line=23,file=ROOT/health.d/a.conf","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar",0.3,1700000004],
+        ["twice","child","test.context","test.a","CLEAR","family","","","units","id18",0.3,1700000002,"id2","line=171,file=ROOT/health.d/a.conf","sysadmin","","","",0.3,1700000004],
+        ["silent_one","child","test.context","test.a","CLEAR","family","","","units","id19",0.3,1700000002,"id3","line=187,file=ROOT/health.d/a.conf","silent","silent","silent","silent",0.3,1700000004],
+        ["ends","child","test.context","test.a","CLEAR","family","","it ends","units","id20",0.3,1700000002,"id4","line=1,file=ROOT/health.d/ends.conf","sysadmin","","","",0.3,1700000004]]
+}
+== 0 /api/v3/alerts?options=minify, 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,summary 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"n0","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["a_b_c"],"cp":["a_b_c"],"ty":["a_b_c"],"to":["a_b_c"]},{"ati":1,"ni":[0,1],"nm":"n2","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["tab_and.comma_bar"],"cp":["tab_and.comma_bar"],"ty":["tab_and.comma_bar"],"to":["tab_and.comma_bar"]},{"ati":2,"ni":[0,1],"nm":"twice","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]},{"ati":3,"ni":[0,1],"nm":"silent_one","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["silent"],"cp":["silent"],"ty":["silent"],"to":["silent"]},{"ati":4,"ni":[0,1],"nm":"ends","sum":"it ends","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]},{"ati":5,"ni":[0],"nm":"n1","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.other"],"cls":["a_b_c"],"cp":["a_b_c"],"ty":["a_b_c"],"to":["a_b_c"]},{"ati":6,"ni":[0],"nm":"n3","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.other"],"cls":["tab_and.comma_bar"],"cp":["tab_and.comma_bar"],"ty":["tab_and.comma_bar"],"to":["tab_and.comma_bar"]}],"alerts_by_type":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_recipient":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"sysadmin","cr":0,"wr":2,"cl":2,"er":0,"running":4,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_module":[{"name":"m o_d","cr":0,"wr":5,"cl":0,"er":0,"running":5,"running_silent":1},{"name":"other","cr":0,"wr":0,"cl":2,"er":0,"running":2,"running_silent":0},{"name":"[none]","cr":0,"wr":0,"cl":5,"er":0,"running":5,"running_silent":1}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,instances 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"n0","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id9","tr_v":10,"tr_t":1700000002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"a b c","tp":"a b c","cm":"a b c","cl":"a b c"},{"ni":0,"gi":1700000002,"nm":"n2","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id10","tr_v":10,"tr_t":1700000002,"cfg":"id1","src":"line=23,file=ROOT/health.d/a.conf","to":"tab and,comma|bar","tp":"tab and,comma|bar","cm":"tab and,comma|bar","cl":"tab and,comma|bar"},{"ni":0,"gi":1700000002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id11","tr_v":10,"tr_t":1700000002,"cfg":"id2","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"silent_one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id12","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=187,file=ROOT/health.d/a.conf","to":"silent","tp":"silent","cm":"silent","cl":"silent"},{"ni":0,"gi":1700000002,"nm":"ends","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"it ends","units":"units","tr_i":"id13","tr_v":10,"tr_t":1700000002,"cfg":"id4","src":"line=1,file=ROOT/health.d/ends.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":0,"gi":1700000002,"nm":"n1","ctx":"test.other","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id14","tr_v":1,"tr_t":1700000002,"cfg":"id5","src":"line=12,file=ROOT/health.d/a.conf","to":"a b c","tp":"a b c","cm":"a b c","cl":"a b c"},{"ni":0,"gi":1700000002,"nm":"n3","ctx":"test.other","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id15","tr_v":1,"tr_t":1700000002,"cfg":"id6","src":"line=34,file=ROOT/health.d/a.conf","to":"tab and,comma|bar","tp":"tab and,comma|bar","cm":"tab and,comma|bar","cl":"tab and,comma|bar"},{"ni":1,"gi":1700000002,"nm":"n0","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id16","tr_v":0.3,"tr_t":1700000002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"a b c","tp":"a b c","cm":"a b c","cl":"a b c"},{"ni":1,"gi":1700000002,"nm":"n2","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id17","tr_v":0.3,"tr_t":1700000002,"cfg":"id1","src":"line=23,file=ROOT/health.d/a.conf","to":"tab and,comma|bar","tp":"tab and,comma|bar","cm":"tab and,comma|bar","cl":"tab and,comma|bar"},{"ni":1,"gi":1700000002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id18","tr_v":0.3,"tr_t":1700000002,"cfg":"id2","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""},{"ni":1,"gi":1700000002,"nm":"silent_one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id19","tr_v":0.3,"tr_t":1700000002,"cfg":"id3","src":"line=187,file=ROOT/health.d/a.conf","to":"silent","tp":"silent","cm":"silent","cl":"silent"},{"ni":1,"gi":1700000002,"nm":"ends","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"it ends","units":"units","tr_i":"id20","tr_v":0.3,"tr_t":1700000002,"cfg":"id4","src":"line=1,file=ROOT/health.d/ends.conf","to":"sysadmin","tp":"","cm":"","cl":""}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,values 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"alert_instances":[{"ni":0,"nm":"n0","ch":"test.a","ch_n":"test.a","v":10,"t":1700000004},{"ni":0,"nm":"n2","ch":"test.a","ch_n":"test.a","v":10,"t":1700000004},{"ni":0,"nm":"twice","ch":"test.a","ch_n":"test.a","v":10,"t":1700000004},{"ni":0,"nm":"silent_one","ch":"test.a","ch_n":"test.a","v":10,"t":1700000004},{"ni":0,"nm":"ends","ch":"test.a","ch_n":"test.a","v":10,"t":1700000004},{"ni":0,"nm":"n1","ch":"test.b","ch_n":"test.b","v":1,"t":1700000004},{"ni":0,"nm":"n3","ch":"test.b","ch_n":"test.b","v":1,"t":1700000004},{"ni":1,"nm":"n0","ch":"test.a","ch_n":"test.a","v":0.3,"t":1700000004},{"ni":1,"nm":"n2","ch":"test.a","ch_n":"test.a","v":0.3,"t":1700000004},{"ni":1,"nm":"twice","ch":"test.a","ch_n":"test.a","v":0.3,"t":1700000004},{"ni":1,"nm":"silent_one","ch":"test.a","ch_n":"test.a","v":0.3,"t":1700000004},{"ni":1,"nm":"ends","ch":"test.a","ch_n":"test.a","v":0.3,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,summary,instances,values 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"alerts":[{"ati":0,"ni":[0,1],"nm":"n0","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["a_b_c"],"cp":["a_b_c"],"ty":["a_b_c"],"to":["a_b_c"]},{"ati":1,"ni":[0,1],"nm":"n2","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["tab_and.comma_bar"],"cp":["tab_and.comma_bar"],"ty":["tab_and.comma_bar"],"to":["tab_and.comma_bar"]},{"ati":2,"ni":[0,1],"nm":"twice","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]},{"ati":3,"ni":[0,1],"nm":"silent_one","sum":"","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":["silent"],"cp":["silent"],"ty":["silent"],"to":["silent"]},{"ati":4,"ni":[0,1],"nm":"ends","sum":"it ends","cr":0,"wr":1,"cl":1,"er":0,"in":2,"nd":2,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]},{"ati":5,"ni":[0],"nm":"n1","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.other"],"cls":["a_b_c"],"cp":["a_b_c"],"ty":["a_b_c"],"to":["a_b_c"]},{"ati":6,"ni":[0],"nm":"n3","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.other"],"cls":["tab_and.comma_bar"],"cp":["tab_and.comma_bar"],"ty":["tab_and.comma_bar"],"to":["tab_and.comma_bar"]}],"alerts_by_type":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_recipient":[{"name":"a b c","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":1,"cl":2,"er":0,"running":3,"running_silent":0,"available":2},{"name":"sysadmin","cr":0,"wr":2,"cl":2,"er":0,"running":4,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":1,"cl":1,"er":0,"running":2,"running_silent":2,"available":1}],"alerts_by_module":[{"name":"m o_d","cr":0,"wr":5,"cl":0,"er":0,"running":5,"running_silent":1},{"name":"other","cr":0,"wr":0,"cl":2,"er":0,"running":2,"running_silent":0},{"name":"[none]","cr":0,"wr":0,"cl":5,"er":0,"running":5,"running_silent":1}],"alert_instances":[{"ati":0,"ni":0,"gi":1700000002,"nm":"n0","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id9","tr_v":10,"tr_t":1700000002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"a b c","tp":"a b c","cm":"a b c","cl":"a b c","v":10,"t":1700000004},{"ati":1,"ni":0,"gi":1700000002,"nm":"n2","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id10","tr_v":10,"tr_t":1700000002,"cfg":"id1","src":"line=23,file=ROOT/health.d/a.conf","to":"tab and,comma|bar","tp":"tab and,comma|bar","cm":"tab and,comma|bar","cl":"tab and,comma|bar","v":10,"t":1700000004},{"ati":2,"ni":0,"gi":1700000002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id11","tr_v":10,"tr_t":1700000002,"cfg":"id2","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004},{"ati":3,"ni":0,"gi":1700000002,"nm":"silent_one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id12","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=187,file=ROOT/health.d/a.conf","to":"silent","tp":"silent","cm":"silent","cl":"silent","v":10,"t":1700000004},{"ati":4,"ni":0,"gi":1700000002,"nm":"ends","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"it ends","units":"units","tr_i":"id13","tr_v":10,"tr_t":1700000002,"cfg":"id4","src":"line=1,file=ROOT/health.d/ends.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004},{"ati":5,"ni":0,"gi":1700000002,"nm":"n1","ctx":"test.other","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id14","tr_v":1,"tr_t":1700000002,"cfg":"id5","src":"line=12,file=ROOT/health.d/a.conf","to":"a b c","tp":"a b c","cm":"a b c","cl":"a b c","v":1,"t":1700000004},{"ati":6,"ni":0,"gi":1700000002,"nm":"n3","ctx":"test.other","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id15","tr_v":1,"tr_t":1700000002,"cfg":"id6","src":"line=34,file=ROOT/health.d/a.conf","to":"tab and,comma|bar","tp":"tab and,comma|bar","cm":"tab and,comma|bar","cl":"tab and,comma|bar","v":1,"t":1700000004},{"ati":0,"ni":1,"gi":1700000002,"nm":"n0","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id16","tr_v":0.3,"tr_t":1700000002,"cfg":"id0","src":"line=1,file=ROOT/health.d/a.conf","to":"a b c","tp":"a b c","cm":"a b c","cl":"a b c","v":0.3,"t":1700000004},{"ati":1,"ni":1,"gi":1700000002,"nm":"n2","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id17","tr_v":0.3,"tr_t":1700000002,"cfg":"id1","src":"line=23,file=ROOT/health.d/a.conf","to":"tab and,comma|bar","tp":"tab and,comma|bar","cm":"tab and,comma|bar","cl":"tab and,comma|bar","v":0.3,"t":1700000004},{"ati":2,"ni":1,"gi":1700000002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id18","tr_v":0.3,"tr_t":1700000002,"cfg":"id2","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":0.3,"t":1700000004},{"ati":3,"ni":1,"gi":1700000002,"nm":"silent_one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id19","tr_v":0.3,"tr_t":1700000002,"cfg":"id3","src":"line=187,file=ROOT/health.d/a.conf","to":"silent","tp":"silent","cm":"silent","cl":"silent","v":0.3,"t":1700000004},{"ati":4,"ni":1,"gi":1700000002,"nm":"ends","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"it ends","units":"units","tr_i":"id20","tr_v":0.3,"tr_t":1700000002,"cfg":"id4","src":"line=1,file=ROOT/health.d/ends.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":0.3,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,mcp 200 application/json no_cache=1
+{"nodes":[{"machine_guid":"id7","hostname":"unittest","relationship":"localhost","connected":true},{"machine_guid":"id8","hostname":"child","relationship":"child","connected":true}]}
+== 0 /api/v3/alerts?options=minify,mcp,summary 200 application/json no_cache=1
+{"nodes":[{"machine_guid":"id7","hostname":"unittest","relationship":"localhost","connected":true},{"machine_guid":"id8","hostname":"child","relationship":"child","connected":true}],"all_alerts_header":["Alert Name","Alert Summary","Metrics Contexts","Alert Classifications","Alert Components","Alert Types","Notification Recipients","# of Critical Instances","# of Warning Instances","# of Clear Instances","# of Error Instances","# of Instances Watched","# of Nodes Watched","# of Alert Configurations"],"all_alerts":[["n0","","test.context","a_b_c","a_b_c","a_b_c","a_b_c",0,1,1,0,2,2,1],["n2","","test.context","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar",0,1,1,0,2,2,1],["twice","","test.context",null,null,null,"sysadmin",0,1,1,0,2,2,1],["silent_one","","test.context","silent","silent","silent","silent",0,1,1,0,2,2,1],["ends","it ends","test.context",null,null,null,"sysadmin",0,1,1,0,2,2,1],["n1","","test.other","a_b_c","a_b_c","a_b_c","a_b_c",0,0,1,0,1,1,1],["n3","","test.other","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar","tab_and.comma_bar",0,0,1,0,1,1,1]]}
+== 0 /api/v3/alerts?options=minify,mcp,instances 200 application/json no_cache=1
+{"nodes":[{"machine_guid":"id7","hostname":"unittest","relationship":"localhost","connected":true},{"machine_guid":"id8","hostname":"child","relationship":"child","connected":true}],"alert_instances_header":["Alert Name","Hostname","Context","Instance Name","Status","Family","Info","Summary","Units","Last Transition ID","Last Transition Value","Last Transition Timestamp","Configuration Hash","Source","Recipients","Type","Component","Classification"],"alert_instances":[["n0","unittest","test.context","test.a","WARNING","family","","","units","id9",10,1700000002,"id0","line=1,file=ROOT/health.d/a.conf","a b c","a b c","a b c","a b c"],["n2","unittest","test.context","test.a","WARNING","family","","","units","id10",10,1700000002,"id1","line=23,file=ROOT/health.d/a.conf","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar"],["twice","unittest","test.context","test.a","WARNING","family","","","units","id11",10,1700000002,"id2","line=171,file=ROOT/health.d/a.conf","sysadmin","","",""],["silent_one","unittest","test.context","test.a","WARNING","family","","","units","id12",10,1700000002,"id3","line=187,file=ROOT/health.d/a.conf","silent","silent","silent","silent"],["ends","unittest","test.context","test.a","WARNING","family","","it ends","units","id13",10,1700000002,"id4","line=1,file=ROOT/health.d/ends.conf","sysadmin","","",""],["n1","unittest","test.other","test.b","CLEAR","family","","","units","id14",1,1700000002,"id5","line=12,file=ROOT/health.d/a.conf","a b c","a b c","a b c","a b c"],["n3","unittest","test.other","test.b","CLEAR","family","","","units","id15",1,1700000002,"id6","line=34,file=ROOT/health.d/a.conf","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar"],["n0","child","test.context","test.a","CLEAR","family","","","units","id16",0.3,1700000002,"id0","line=1,file=ROOT/health.d/a.conf","a b c","a b c","a b c","a b c"],["n2","child","test.context","test.a","CLEAR","family","","","units","id17",0.3,1700000002,"id1","line=23,file=ROOT/health.d/a.conf","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar","tab and,comma|bar"],["twice","child","test.context","test.a","CLEAR","family","","","units","id18",0.3,1700000002,"id2","line=171,file=ROOT/health.d/a.conf","sysadmin","","",""],["silent_one","child","test.context","test.a","CLEAR","family","","","units","id19",0.3,1700000002,"id3","line=187,file=ROOT/health.d/a.conf","silent","silent","silent","silent"],["ends","child","test.context","test.a","CLEAR","family","","it ends","units","id20",0.3,1700000002,"id4","line=1,file=ROOT/health.d/ends.conf","sysadmin","","",""]]}
+== 0 /api/v3/alerts?options=minify,mcp,values 200 application/json no_cache=1
+{"nodes":[{"machine_guid":"id7","hostname":"unittest","relationship":"localhost","connected":true},{"machine_guid":"id8","hostname":"child","relationship":"child","connected":true}],"alert_instances_header":["Alert Name","Hostname","Instance Name","Last Updated Value","Last Updated Timestamp"],"alert_instances":[["n0","unittest","test.a",10,1700000004],["n2","unittest","test.a",10,1700000004],["twice","unittest","test.a",10,1700000004],["silent_one","unittest","test.a",10,1700000004],["ends","unittest","test.a",10,1700000004],["n1","unittest","test.b",1,1700000004],["n3","unittest","test.b",1,1700000004],["n0","child","test.a",0.3,1700000004],["n2","child","test.a",0.3,1700000004],["twice","child","test.a",0.3,1700000004],["silent_one","child","test.a",0.3,1700000004],["ends","child","test.a",0.3,1700000004]]}
+== 0 /api/v3/alerts?options=minify,long-keys 200 application/json no_cache=1
+{"api":2,"nodes":[{"machine_guid":"id7","hostname":"unittest","nodes_array_index":0},{"machine_guid":"id8","hostname":"child","nodes_array_index":1}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,rfc3339 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,debug 200 application/json no_cache=1
+{
+    "api":2,
+    "request":{
+        "mode":["nodes","alerts"],
+        "options":["minify","debug"],
+        "scope":{
+            "scope_nodes":null,
+            "scope_contexts":null
+        },
+        "selectors":{
+            "nodes":null,
+            "contexts":null,
+            "alerts":{
+                "status":[],
+                "alert":null,
+                "transition":null
+            }
+        },
+        "filters":{
+            "after":0,
+            "before":0
+        }
+    },
+    "nodes":[{
+            "mg":"id7",
+            "nm":"unittest",
+            "ni":0
+        },{
+            "mg":"id8",
+            "nm":"child",
+            "ni":1
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=minify,config 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id7","nm":"unittest","ni":0},{"mg":"id8","nm":"child","ni":1}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=minify,summary,instances,values,debug,rfc3339,long-keys 200 application/json no_cache=1
+{
+    "api":2,
+    "request":{
+        "mode":["nodes","alerts"],
+        "options":["minify","debug","instances","values","summary","rfc3339","long-json-keys"],
+        "scope":{
+            "scope_nodes":null,
+            "scope_contexts":null
+        },
+        "selectors":{
+            "nodes":null,
+            "contexts":null,
+            "alerts":{
+                "status":[],
+                "alert":null,
+                "transition":null
+            }
+        },
+        "filters":{
+            "after":null,
+            "before":null
+        }
+    },
+    "nodes":[{
+            "machine_guid":"id7",
+            "hostname":"unittest",
+            "nodes_array_index":0
+        },{
+            "machine_guid":"id8",
+            "hostname":"child",
+            "nodes_array_index":1
+        }],
+    "alerts":[{
+            "alerts_array_index_id":0,
+            "nodes_array_index":[0,1],
+            "alert":"n0",
+            "summary":"",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "instances_count":2,
+            "nodes_count":2,
+            "configurations_count":1,
+            "contexts":["test.context"],
+            "classifications":["a_b_c"],
+            "components":["a_b_c"],
+            "types":["a_b_c"],
+            "recipients":["a_b_c"]
+        },{
+            "alerts_array_index_id":1,
+            "nodes_array_index":[0,1],
+            "alert":"n2",
+            "summary":"",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "instances_count":2,
+            "nodes_count":2,
+            "configurations_count":1,
+            "contexts":["test.context"],
+            "classifications":["tab_and.comma_bar"],
+            "components":["tab_and.comma_bar"],
+            "types":["tab_and.comma_bar"],
+            "recipients":["tab_and.comma_bar"]
+        },{
+            "alerts_array_index_id":2,
+            "nodes_array_index":[0,1],
+            "alert":"twice",
+            "summary":"",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "instances_count":2,
+            "nodes_count":2,
+            "configurations_count":1,
+            "contexts":["test.context"],
+            "classifications":[],
+            "components":[],
+            "types":[],
+            "recipients":["sysadmin"]
+        },{
+            "alerts_array_index_id":3,
+            "nodes_array_index":[0,1],
+            "alert":"silent_one",
+            "summary":"",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "instances_count":2,
+            "nodes_count":2,
+            "configurations_count":1,
+            "contexts":["test.context"],
+            "classifications":["silent"],
+            "components":["silent"],
+            "types":["silent"],
+            "recipients":["silent"]
+        },{
+            "alerts_array_index_id":4,
+            "nodes_array_index":[0,1],
+            "alert":"ends",
+            "summary":"it ends",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "instances_count":2,
+            "nodes_count":2,
+            "configurations_count":1,
+            "contexts":["test.context"],
+            "classifications":[],
+            "components":[],
+            "types":[],
+            "recipients":["sysadmin"]
+        },{
+            "alerts_array_index_id":5,
+            "nodes_array_index":[0],
+            "alert":"n1",
+            "summary":"",
+            "critical":0,
+            "warning":0,
+            "clear":1,
+            "error":0,
+            "instances_count":1,
+            "nodes_count":1,
+            "configurations_count":1,
+            "contexts":["test.other"],
+            "classifications":["a_b_c"],
+            "components":["a_b_c"],
+            "types":["a_b_c"],
+            "recipients":["a_b_c"]
+        },{
+            "alerts_array_index_id":6,
+            "nodes_array_index":[0],
+            "alert":"n3",
+            "summary":"",
+            "critical":0,
+            "warning":0,
+            "clear":1,
+            "error":0,
+            "instances_count":1,
+            "nodes_count":1,
+            "configurations_count":1,
+            "contexts":["test.other"],
+            "classifications":["tab_and.comma_bar"],
+            "components":["tab_and.comma_bar"],
+            "types":["tab_and.comma_bar"],
+            "recipients":["tab_and.comma_bar"]
+        }],
+    "alerts_by_type":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":1,
+            "clear":2,
+            "error":0,
+            "running":3,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"sysadmin",
+            "critical":0,
+            "warning":2,
+            "clear":2,
+            "error":0,
+            "running":4,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":1,
+            "clear":1,
+            "error":0,
+            "running":2,
+            "running_silent":2,
+            "available":1
+        }],
+    "alerts_by_module":[{
+            "name":"m o_d",
+            "critical":0,
+            "warning":5,
+            "clear":0,
+            "error":0,
+            "running":5,
+            "running_silent":1
+        },{
+            "name":"other",
+            "critical":0,
+            "warning":0,
+            "clear":2,
+            "error":0,
+            "running":2,
+            "running_silent":0
+        },{
+            "name":"[none]",
+            "critical":0,
+            "warning":0,
+            "clear":5,
+            "error":0,
+            "running":5,
+            "running_silent":1
+        }],
+    "alert_instances":[{
+            "alerts_array_index_id":0,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"n0",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"WARNING",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id9",
+            "last_transition_value":10,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id0",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "recipients":"a b c",
+            "type":"a b c",
+            "component":"a b c",
+            "classification":"a b c",
+            "last_updated_value":10,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":1,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"n2",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"WARNING",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id10",
+            "last_transition_value":10,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id1",
+            "source":"line=23,file=ROOT/health.d/a.conf",
+            "recipients":"tab and,comma|bar",
+            "type":"tab and,comma|bar",
+            "component":"tab and,comma|bar",
+            "classification":"tab and,comma|bar",
+            "last_updated_value":10,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":2,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"twice",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"WARNING",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id11",
+            "last_transition_value":10,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id2",
+            "source":"line=171,file=ROOT/health.d/a.conf",
+            "recipients":"sysadmin",
+            "type":"",
+            "component":"",
+            "classification":"",
+            "last_updated_value":10,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":3,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"silent_one",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"WARNING",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id12",
+            "last_transition_value":10,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id3",
+            "source":"line=187,file=ROOT/health.d/a.conf",
+            "recipients":"silent",
+            "type":"silent",
+            "component":"silent",
+            "classification":"silent",
+            "last_updated_value":10,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":4,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"ends",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"WARNING",
+            "family":"family",
+            "info":"",
+            "summary":"it ends",
+            "units":"units",
+            "last_transition_id":"id13",
+            "last_transition_value":10,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id4",
+            "source":"line=1,file=ROOT/health.d/ends.conf",
+            "recipients":"sysadmin",
+            "type":"",
+            "component":"",
+            "classification":"",
+            "last_updated_value":10,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":5,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"n1",
+            "context":"test.other",
+            "instance_id":"test.b",
+            "instance":"test.b",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id14",
+            "last_transition_value":1,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id5",
+            "source":"line=12,file=ROOT/health.d/a.conf",
+            "recipients":"a b c",
+            "type":"a b c",
+            "component":"a b c",
+            "classification":"a b c",
+            "last_updated_value":1,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":6,
+            "nodes_array_index":0,
+            "global_id":1700000002,
+            "alert":"n3",
+            "context":"test.other",
+            "instance_id":"test.b",
+            "instance":"test.b",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id15",
+            "last_transition_value":1,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id6",
+            "source":"line=34,file=ROOT/health.d/a.conf",
+            "recipients":"tab and,comma|bar",
+            "type":"tab and,comma|bar",
+            "component":"tab and,comma|bar",
+            "classification":"tab and,comma|bar",
+            "last_updated_value":1,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":0,
+            "nodes_array_index":1,
+            "global_id":1700000002,
+            "alert":"n0",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id16",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id0",
+            "source":"line=1,file=ROOT/health.d/a.conf",
+            "recipients":"a b c",
+            "type":"a b c",
+            "component":"a b c",
+            "classification":"a b c",
+            "last_updated_value":0.3,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":1,
+            "nodes_array_index":1,
+            "global_id":1700000002,
+            "alert":"n2",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id17",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id1",
+            "source":"line=23,file=ROOT/health.d/a.conf",
+            "recipients":"tab and,comma|bar",
+            "type":"tab and,comma|bar",
+            "component":"tab and,comma|bar",
+            "classification":"tab and,comma|bar",
+            "last_updated_value":0.3,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":2,
+            "nodes_array_index":1,
+            "global_id":1700000002,
+            "alert":"twice",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id18",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id2",
+            "source":"line=171,file=ROOT/health.d/a.conf",
+            "recipients":"sysadmin",
+            "type":"",
+            "component":"",
+            "classification":"",
+            "last_updated_value":0.3,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":3,
+            "nodes_array_index":1,
+            "global_id":1700000002,
+            "alert":"silent_one",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id19",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id3",
+            "source":"line=187,file=ROOT/health.d/a.conf",
+            "recipients":"silent",
+            "type":"silent",
+            "component":"silent",
+            "classification":"silent",
+            "last_updated_value":0.3,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        },{
+            "alerts_array_index_id":4,
+            "nodes_array_index":1,
+            "global_id":1700000002,
+            "alert":"ends",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"it ends",
+            "units":"units",
+            "last_transition_id":"id20",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":"2023-11-14T22:13:22Z",
+            "config_hash_id":"id4",
+            "source":"line=1,file=ROOT/health.d/ends.conf",
+            "recipients":"sysadmin",
+            "type":"",
+            "component":"",
+            "classification":"",
+            "last_updated_value":0.3,
+            "last_updated_timestamp":"2023-11-14T22:13:24Z"
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alert_instances":[{
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=summary&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0],
+            "nm":"twice",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        }],
+    "alerts_by_type":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "running":1,
+            "running_silent":0,
+            "available":1
+        },{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "running":1,
+            "running_silent":0
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=instances&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alert_instances":[{
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=values&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alert_instances":[{
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":0.3,
+            "t":1700100004
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=summary,instances,values&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alerts":[{
+            "ati":0,
+            "ni":[0],
+            "nm":"twice",
+            "sum":"",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "in":1,
+            "nd":1,
+            "cfg":1,
+            "ctx":["test.context"],
+            "cls":[],
+            "cp":[],
+            "ty":[],
+            "to":["sysadmin"]
+        }],
+    "alerts_by_type":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "running":1,
+            "running_silent":0,
+            "available":1
+        },{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "cr":0,
+            "wr":0,
+            "cl":1,
+            "er":0,
+            "running":1,
+            "running_silent":0
+        }],
+    "alert_instances":[{
+            "ati":0,
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":"",
+            "v":0.3,
+            "t":1700100004
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=mcp&transition=id0 200 application/json no_cache=1
+{
+    "nodes":[{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "relationship":"child",
+            "connected":true
+        }],
+    "alert_instances_header":["Alert Name","Hostname","Context","Instance Name","Status","Family","Info","Summary","Units","Last Transition ID","Last Transition Value","Last Transition Timestamp","Configuration Hash","Source","Recipients","Type","Component","Classification"],
+    "alert_instances":[
+        ["twice","child","test.context","test.a","CLEAR","family","","","units","id2",0.3,1700100002,"id3","line=171,file=ROOT/health.d/a.conf","sysadmin","","",""]]
+}
+== 0 /api/v3/alerts?options=mcp,summary&transition=id0 200 application/json no_cache=1
+{
+    "nodes":[{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "relationship":"child",
+            "connected":true
+        }],
+    "all_alerts_header":["Alert Name","Alert Summary","Metrics Contexts","Alert Classifications","Alert Components","Alert Types","Notification Recipients","# of Critical Instances","# of Warning Instances","# of Clear Instances","# of Error Instances","# of Instances Watched","# of Nodes Watched","# of Alert Configurations"],
+    "all_alerts":[
+        ["twice","","test.context",null,null,null,"sysadmin",0,0,1,0,1,1,1]],
+    "alert_instances_header":["Alert Name","Hostname","Context","Instance Name","Status","Family","Info","Summary","Units","Last Transition ID","Last Transition Value","Last Transition Timestamp","Configuration Hash","Source","Recipients","Type","Component","Classification"],
+    "alert_instances":[
+        ["twice","child","test.context","test.a","CLEAR","family","","","units","id2",0.3,1700100002,"id3","line=171,file=ROOT/health.d/a.conf","sysadmin","","",""]]
+}
+== 0 /api/v3/alerts?options=mcp,instances&transition=id0 200 application/json no_cache=1
+{
+    "nodes":[{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "relationship":"child",
+            "connected":true
+        }],
+    "alert_instances_header":["Alert Name","Hostname","Context","Instance Name","Status","Family","Info","Summary","Units","Last Transition ID","Last Transition Value","Last Transition Timestamp","Configuration Hash","Source","Recipients","Type","Component","Classification"],
+    "alert_instances":[
+        ["twice","child","test.context","test.a","CLEAR","family","","","units","id2",0.3,1700100002,"id3","line=171,file=ROOT/health.d/a.conf","sysadmin","","",""]]
+}
+== 0 /api/v3/alerts?options=mcp,values&transition=id0 200 application/json no_cache=1
+{
+    "nodes":[{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "relationship":"child",
+            "connected":true
+        }],
+    "alert_instances_header":["Alert Name","Hostname","Context","Instance Name","Status","Family","Info","Summary","Units","Last Transition ID","Last Transition Value","Last Transition Timestamp","Configuration Hash","Source","Recipients","Type","Component","Classification","Last Updated Value","Last Updated Timestamp"],
+    "alert_instances":[
+        ["twice","child","test.context","test.a","CLEAR","family","","","units","id2",0.3,1700100002,"id3","line=171,file=ROOT/health.d/a.conf","sysadmin","","","",0.3,1700100004]]
+}
+== 0 /api/v3/alerts?options=long-keys&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "nodes_array_index":0
+        }],
+    "alert_instances":[{
+            "nodes_array_index":0,
+            "global_id":1700100002,
+            "alert":"twice",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id2",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":1700100002,
+            "config_hash_id":"id3",
+            "source":"line=171,file=ROOT/health.d/a.conf",
+            "recipients":"sysadmin",
+            "type":"",
+            "component":"",
+            "classification":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=minify&transition=id0 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"child","ni":0}],"alert_instances":[{"ni":0,"gi":1700100002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":0.3,"tr_t":1700100002,"cfg":"id3","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":""}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=rfc3339&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alert_instances":[{
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":"2023-11-16T02:00:02Z",
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=debug&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "request":{
+        "mode":["nodes","alerts"],
+        "options":["debug","instances"],
+        "scope":{
+            "scope_nodes":null,
+            "scope_contexts":null
+        },
+        "selectors":{
+            "nodes":null,
+            "contexts":null,
+            "alerts":{
+                "status":[],
+                "alert":null,
+                "transition":"id0"
+            }
+        },
+        "filters":{
+            "after":0,
+            "before":0
+        }
+    },
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alert_instances":[{
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=config&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[{
+            "mg":"id1",
+            "nm":"child",
+            "ni":0
+        }],
+    "alert_instances":[{
+            "ni":0,
+            "gi":1700100002,
+            "nm":"twice",
+            "ctx":"test.context",
+            "ch":"test.a",
+            "ch_n":"test.a",
+            "st":"CLEAR",
+            "fami":"family",
+            "info":"",
+            "sum":"",
+            "units":"units",
+            "tr_i":"id2",
+            "tr_v":0.3,
+            "tr_t":1700100002,
+            "cfg":"id3",
+            "src":"line=171,file=ROOT/health.d/a.conf",
+            "to":"sysadmin",
+            "tp":"",
+            "cm":"",
+            "cl":""
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=summary,instances,values,debug,rfc3339,long-keys&transition=id0 200 application/json no_cache=1
+{
+    "api":2,
+    "request":{
+        "mode":["nodes","alerts"],
+        "options":["debug","instances","values","summary","rfc3339","long-json-keys"],
+        "scope":{
+            "scope_nodes":null,
+            "scope_contexts":null
+        },
+        "selectors":{
+            "nodes":null,
+            "contexts":null,
+            "alerts":{
+                "status":[],
+                "alert":null,
+                "transition":"id0"
+            }
+        },
+        "filters":{
+            "after":null,
+            "before":null
+        }
+    },
+    "nodes":[{
+            "machine_guid":"id1",
+            "hostname":"child",
+            "nodes_array_index":0
+        }],
+    "alerts":[{
+            "alerts_array_index_id":0,
+            "nodes_array_index":[0],
+            "alert":"twice",
+            "summary":"",
+            "critical":0,
+            "warning":0,
+            "clear":1,
+            "error":0,
+            "instances_count":1,
+            "nodes_count":1,
+            "configurations_count":1,
+            "contexts":["test.context"],
+            "classifications":[],
+            "components":[],
+            "types":[],
+            "recipients":["sysadmin"]
+        }],
+    "alerts_by_type":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"a b c",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"sysadmin",
+            "critical":0,
+            "warning":0,
+            "clear":1,
+            "error":0,
+            "running":1,
+            "running_silent":0,
+            "available":1
+        },{
+            "name":"a b c",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "critical":0,
+            "warning":0,
+            "clear":0,
+            "error":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_module":[{
+            "name":"[none]",
+            "critical":0,
+            "warning":0,
+            "clear":1,
+            "error":0,
+            "running":1,
+            "running_silent":0
+        }],
+    "alert_instances":[{
+            "alerts_array_index_id":0,
+            "nodes_array_index":0,
+            "global_id":1700100002,
+            "alert":"twice",
+            "context":"test.context",
+            "instance_id":"test.a",
+            "instance":"test.a",
+            "status":"CLEAR",
+            "family":"family",
+            "info":"",
+            "summary":"",
+            "units":"units",
+            "last_transition_id":"id2",
+            "last_transition_value":0.3,
+            "last_transition_timestamp":"2023-11-16T02:00:02Z",
+            "config_hash_id":"id3",
+            "source":"line=171,file=ROOT/health.d/a.conf",
+            "recipients":"sysadmin",
+            "type":"",
+            "component":"",
+            "classification":"",
+            "last_updated_value":0.3,
+            "last_updated_timestamp":"2023-11-16T02:00:04Z"
+        }],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=summary,values,instances&transition=id4 200 application/json no_cache=1
+{
+    "api":2,
+    "nodes":[],
+    "alerts":[],
+    "alerts_by_type":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_component":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_classification":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_recipient":[{
+            "name":"a b c",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"tab and,comma|bar",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":2
+        },{
+            "name":"sysadmin",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        },{
+            "name":"silent",
+            "cr":0,
+            "wr":0,
+            "cl":0,
+            "er":0,
+            "running":0,
+            "running_silent":0,
+            "available":1
+        }],
+    "alerts_by_module":[],
+    "alert_instances":[],
+    "timings":{
+        "routing_ms":T,
+        "node_max_ms":T,
+        "total_ms":T
+    }
+}
+== 0 /api/v3/alerts?options=summary,values,instances,minify&transition=id0&nodes=none 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"child","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"twice","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]}],"alerts_by_type":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0,"available":1},{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":0.3,"tr_t":1700100002,"cfg":"id3","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":0.3,"t":1700100004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,values,instances,minify&transition=id0&alert=none 200 application/json no_cache=1
+{"api":2,"nodes":[],"alerts":[],"alerts_by_type":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"sysadmin","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_module":[],"alert_instances":[],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,values,instances,minify&transition=id0&alert=twice 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"child","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"twice","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]}],"alerts_by_type":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0,"available":1},{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":0.3,"tr_t":1700100002,"cfg":"id3","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":0.3,"t":1700100004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,values,instances,minify&transition=id0&status=clear 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"child","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"twice","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]}],"alerts_by_type":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0,"available":1},{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":0.3,"tr_t":1700100002,"cfg":"id3","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":0.3,"t":1700100004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,values,instances,minify&transition=id0&status=raised 200 application/json no_cache=1
+{"api":2,"nodes":[],"alerts":[],"alerts_by_type":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"sysadmin","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_module":[],"alert_instances":[],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,values,instances,minify&transition=id0&scope_contexts=none 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id1","nm":"child","ni":0}],"alerts":[{"ati":0,"ni":[0],"nm":"twice","sum":"","cr":0,"wr":0,"cl":1,"er":0,"in":1,"nd":1,"cfg":1,"ctx":["test.context"],"cls":[],"cp":[],"ty":[],"to":["sysadmin"]}],"alerts_by_type":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_component":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_classification":[{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_recipient":[{"name":"sysadmin","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0,"available":1},{"name":"a b c","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"tab and,comma|bar","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":2},{"name":"silent","cr":0,"wr":0,"cl":0,"er":0,"running":0,"running_silent":0,"available":1}],"alerts_by_module":[{"name":"[none]","cr":0,"wr":0,"cl":1,"er":0,"running":1,"running_silent":0}],"alert_instances":[{"ati":0,"ni":0,"gi":1700100002,"nm":"twice","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CLEAR","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":0.3,"tr_t":1700100002,"cfg":"id3","src":"line=171,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":0.3,"t":1700100004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/alerts?options=summary,minify&transition=none 404 text/plain no_cache=1
+== 0 /api/v3/alerts?options=summary,minify&transition=id5 404 text/plain no_cache=1

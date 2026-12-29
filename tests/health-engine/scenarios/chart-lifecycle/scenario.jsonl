@@ -1,0 +1,18 @@
+{"do":"start","labels":{"_os":"linux"}}
+{"do":"chart","id":"test.sda","context":"test.disk","labels":{"device":"sda","kind":"physical"},"dims":[{"id":"used"}]}
+{"do":"chart","id":"test.loop0","context":"test.disk","labels":{"device":"loop0","kind":"virtual"},"dims":[{"id":"used"}]}
+{"do":"run","n":15,"set":{"test.sda":{"used":90},"test.loop0":{"used":90}}}
+# a change of labels detaches and attaches the alerts: the status starts again
+{"do":"chart","id":"test.sda","context":"test.disk","labels":{"device":"sda","kind":"ssd"}}
+{"do":"chart","id":"test.loop0","context":"test.disk","labels":{"device":"loop0","kind":"physical"}}
+{"do":"run","n":15,"set":{"test.sda":{"used":60},"test.loop0":{"used":90}}}
+{"do":"reload"}
+{"do":"run","n":15,"set":{"test.sda":{"used":90},"test.loop0":{"used":90}}}
+# obsolete: REMOVED one minute after the last sample
+{"do":"obsolete","chart":"test.sda"}
+{"do":"run","n":80,"set":{"test.loop0":{"used":90}}}
+# it is collected again
+{"do":"run","n":15,"set":{"test.sda":{"used":90},"test.loop0":{"used":90}}}
+# after a suspend, health waits
+{"do":"suspend","seconds":600}
+{"do":"run","n":90,"set":{"test.sda":{"used":10},"test.loop0":{"used":10}}}

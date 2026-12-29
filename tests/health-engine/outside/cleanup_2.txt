@@ -1,0 +1,16 @@
+info msg="Alert cleanup running ..."
+info msg="Checking host ONE (unittest)"
+error msg="Alert cleanup: skipping host with invalid host_id"
+error msg="Alert cleanup: skipping host with invalid host_id"
+info msg="Checking host 00000000-0000-0000-0000-000000000002 (second)"
+info msg="Checking host 00000000-0000-0000-0000-000000000004 (oddÿ)"
+info msg="Checking host 00000000-0000-0000-0000-000000000006 (unknown)"
+info msg="Alert cleanup done"
+ONE stays
+ONE stays without a chart
+00000000000000000000000000000002 stays
+00000000000000000000000000000003 goes
+00000000000000000000000000000003 of kind 2
+00000000000000000000000000000004 stays, since one chart has no name
+00000000000000000000000000000005 stays, its node is not known
+01 stays, no id of a node

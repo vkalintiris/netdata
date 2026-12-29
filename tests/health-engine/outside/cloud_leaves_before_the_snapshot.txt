@@ -1,0 +1,19 @@
+11 AlarmLogEntry ["one", "test.a", 1, 6] 2276f0fe92a4
+21 AlarmLogEntry ["one", "test.a", 1, 4] f92d06ccdb39
+32 AlarmSnapshot [1, 1] c74ed4b8ebf4
+{"r":"cloud_version","now":1700000051,"id":"id4","version":1700000010}
+{"r":"cloud_version","now":1700000051,"id":"id1","version":1700000010}
+{"answer": [["unittest", {"alert-count": 1, "alert-snapshot-count": 1, "alert-version": 1700000010, "checkpoint-count": 2, "updates": 1}], ["child", {"alert-count": 1, "alert-snapshot-count": 0, "alert-version": 1700000010, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+53 AlarmSnapshot [1, 1] 710110ca4538
+{"r":"cloud_version","now":1700000081,"id":"id4","version":1700000010}
+{"r":"cloud_version","now":1700000081,"id":"id1","version":1700000052}
+{"answer": [["unittest", {"alert-count": 1, "alert-snapshot-count": 1, "alert-version": 1700000010, "checkpoint-count": 2, "updates": 1}], ["child", {"alert-count": 1, "alert-snapshot-count": 1, "alert-version": 1700000052, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+105 AlarmSnapshot [1, 1] 687cd34ce72f
+{"r":"cloud_version","now":1700000124,"id":"id4","version":1700000010}
+{"r":"cloud_version","now":1700000124,"id":"id1","version":1700000052}
+{"answer": [["unittest", {"alert-count": 1, "alert-snapshot-count": 2, "alert-version": 1700000010, "checkpoint-count": 3, "updates": 1}], ["child", {"alert-count": 1, "alert-snapshot-count": 1, "alert-version": 1700000052, "checkpoint-count": 3, "updates": 1}]], "r": "cloud_state"}
+126 AlarmSnapshot [1, 1] 793f658d7955
+{"r":"cloud_version","now":1700000154,"id":"id4","version":1700000010}
+{"r":"cloud_version","now":1700000154,"id":"id1","version":1700000125}
+{"answer": [["unittest", {"alert-count": 1, "alert-snapshot-count": 2, "alert-version": 1700000010, "checkpoint-count": 3, "updates": 1}], ["child", {"alert-count": 1, "alert-snapshot-count": 2, "alert-version": 1700000125, "checkpoint-count": 3, "updates": 1}]], "r": "cloud_state"}
+rest 6c7db81650c327d64e48ab17e7d1cbffc8f771d443fe15b120394ce3985792c0

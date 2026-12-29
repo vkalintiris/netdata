@@ -1,0 +1,23 @@
+27 AlarmLogEntry ["one", "test.a", 4, 6] d39b56385514
+27 AlarmLogEntry ["two", "test.a", 4, 6] c62e2e5f2cd8
+{"answer": [["unittest", {"alert-count": 2, "alert-snapshot-count": 0, "alert-version": 3400000052, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 1700000010, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+{"answer": [["unittest", {"alert-count": 2, "alert-snapshot-count": 0, "alert-version": 3400000052, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 1700000010, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+97 AlarmSnapshot [1, 1] 502e043e6b61
+100 AlarmSnapshot [1, 1] 1e47b05d8c15
+103 AlarmSnapshot [1, 1] 8bce32a55cfc
+106 AlarmSnapshot [1, 1] 2bc1e86e5556
+109 AlarmSnapshot [1, 1] 5326a4b55988
+112 AlarmSnapshot [1, 1] 531d1039c6fa
+115 AlarmSnapshot [1, 1] fe2f5e0da6c1
+118 AlarmSnapshot [1, 1] 6dd3044c6946
+121 AlarmSnapshot [1, 1] cd62f4fec1b7
+124 AlarmSnapshot [1, 1] e29be91062ad
+127 AlarmSnapshot [1, 1] 126b8c5bfe91
+130 AlarmSnapshot [1, 1] cce0b4046490
+{"answer": [["unittest", {"alert-count": 2, "alert-snapshot-count": 10, "alert-version": 5100000062, "checkpoint-count": 11, "updates": 1}], ["child", {"alert-count": 0, "alert-snapshot-count": 2, "alert-version": 3400000020, "checkpoint-count": 3, "updates": 1}]], "r": "cloud_state"}
+131 ProvideAlarmConfiguration [] 4d39063f24e5
+131 ProvideAlarmConfiguration [] 73a1c8ecc1ea
+131 ProvideAlarmConfiguration [] 0003ed5a7b96
+{"r":"cloud_version","now":1700000131,"id":"id3","version":5100000062}
+{"r":"cloud_version","now":1700000131,"id":"id18","version":3400000020}
+rest b1efd758ad121c8b97546e7e79d160df049f0d165deddce8f867e87b2a8c5437

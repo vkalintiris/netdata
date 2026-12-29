@@ -1,0 +1,9 @@
+{"do":"start","restart":true,"at":1700000100}
+{"do":"chart","id":"test.raised","context":"test.context","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.recovered","context":"test.context","dims":[{"id":"value"}]}
+{"do":"run","n":40,"set":{"test.raised":{"value":90},"test.recovered":{"value":0}}}
+{"do":"reload"}
+{"do":"run","n":40,"set":{"test.raised":{"value":90},"test.recovered":{"value":0}}}
+# the third chart comes back late
+{"do":"chart","id":"test.lost","context":"test.context","dims":[{"id":"value"}]}
+{"do":"run","n":90,"set":{"test.raised":{"value":60},"test.recovered":{"value":0},"test.lost":{"value":99}}}

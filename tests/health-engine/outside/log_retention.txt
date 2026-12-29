@@ -1,0 +1,326 @@
+{"r":"entry","e":0,"a":0,"event":1,"name":"one","chart":"test.a","hash":"id0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1,"a":1,"event":1,"name":"two","chart":"test.a","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":2,"a":2,"event":1,"name":"reminded","chart":"test.a","hash":"id2","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":128}
+{"r":"entry","e":3,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
+{"r":"entry","e":4,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
+{"r":"entry","e":5,"a":2,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}
+{"r":"entry","e":6,"a":0,"event":3,"name":"one","chart":"test.a","hash":"id0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":3,"flags":0}
+{"r":"entry","e":7,"a":1,"event":3,"name":"two","chart":"test.a","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":4,"flags":0}
+{"r":"entry","e":8,"a":2,"event":3,"name":"reminded","chart":"test.a","hash":"id2","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":5,"flags":128}
+{"r":"entry","e":9,"a":0,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":6,"flags":0}
+{"r":"entry","e":10,"a":1,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":7,"flags":0}
+{"r":"entry","e":11,"a":2,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":8,"flags":128}
+{"r":"notify","e":11,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":10,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":9,"outcome":"clear, and nothing sent before"}
+{"r":"entry","e":1000000,"a":1000000,"event":1,"name":"one","chart":"test.a","hash":"id0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1000001,"a":1000001,"event":1,"name":"two","chart":"test.a","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1000002,"a":1000002,"event":1,"name":"reminded","chart":"test.a","hash":"id2","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":128}
+{"r":"entry","e":1000003,"a":1000000,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000000,"flags":0}
+{"r":"entry","e":1000004,"a":1000001,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000001,"flags":0}
+{"r":"entry","e":1000005,"a":1000002,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000002,"flags":0}
+{"r":"entry","e":1000006,"a":1000000,"event":3,"name":"one","chart":"test.a","hash":"id0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000003,"flags":0}
+{"r":"entry","e":1000007,"a":1000001,"event":3,"name":"two","chart":"test.a","hash":"id1","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000004,"flags":0}
+{"r":"entry","e":1000008,"a":1000002,"event":3,"name":"reminded","chart":"test.a","hash":"id2","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000005,"flags":128}
+{"r":"entry","e":1000009,"a":1000000,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000006,"flags":0}
+{"r":"entry","e":1000010,"a":1000001,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000007,"flags":0}
+{"r":"entry","e":1000011,"a":1000002,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1000008,"flags":128}
+{"r":"notify","e":1000011,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":1000010,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":1000009,"outcome":"clear, and nothing sent before"}
+{"r":"metasync","now":1700000012}
+{"r":"entry","e":12,"a":0,"event":5,"when":1700000021,"from":"CLEAR","to":"WARNING","old":1,"new":10,"old_text":"1 units","new_text":"10 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":9,"flags":0}
+{"r":"entry","e":13,"a":1,"event":5,"when":1700000021,"from":"CLEAR","to":"WARNING","old":1,"new":10,"old_text":"1 units","new_text":"10 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":10,"flags":0}
+{"r":"entry","e":14,"a":2,"event":5,"when":1700000021,"from":"CLEAR","to":"WARNING","old":1,"new":10,"old_text":"1 units","new_text":"10 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":11,"flags":128}
+{"r":"notify","e":14,"outcome":"sent"}
+{"r":"notify","e":13,"outcome":"sent"}
+{"r":"notify","e":12,"outcome":"sent"}
+{"r":"entry","e":1000012,"a":1000000,"event":5,"when":1700000021,"from":"CLEAR","to":"WARNING","old":1,"new":10,"old_text":"1 units","new_text":"10 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":1000009,"flags":0}
+{"r":"entry","e":1000013,"a":1000001,"event":5,"when":1700000021,"from":"CLEAR","to":"WARNING","old":1,"new":10,"old_text":"1 units","new_text":"10 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":1000010,"flags":0}
+{"r":"entry","e":1000014,"a":1000002,"event":5,"when":1700000021,"from":"CLEAR","to":"WARNING","old":1,"new":10,"old_text":"1 units","new_text":"10 units","delay":0,"delay_until":1700000021,"duration":11,"raised_for":0,"replaces":1000011,"flags":128}
+{"r":"notify","e":1000014,"outcome":"sent"}
+{"r":"notify","e":1000013,"outcome":"sent"}
+{"r":"notify","e":1000012,"outcome":"sent"}
+{"r":"entry","e":15,"a":2,"event":6,"when":1700000023,"from":"CLEAR","to":"WARNING","old":10,"new":10,"old_text":"10 units","new_text":"10 units","delay":0,"delay_until":1700000023,"duration":2,"raised_for":0,"flags":128}
+{"r":"notify","e":15,"outcome":"sent"}
+{"r":"entry","e":1000015,"a":1000002,"event":6,"when":1700000023,"from":"CLEAR","to":"WARNING","old":10,"new":10,"old_text":"10 units","new_text":"10 units","delay":0,"delay_until":1700000023,"duration":2,"raised_for":0,"flags":128}
+{"r":"notify","e":1000015,"outcome":"sent"}
+{"r":"entry","e":16,"a":0,"event":6,"when":1700000025,"from":"WARNING","to":"CLEAR","old":10,"new":1,"old_text":"10 units","new_text":"1 units","delay":0,"delay_until":1700000025,"duration":4,"raised_for":4,"replaces":12,"flags":0}
+{"r":"entry","e":17,"a":1,"event":6,"when":1700000025,"from":"WARNING","to":"CLEAR","old":10,"new":1,"old_text":"10 units","new_text":"1 units","delay":0,"delay_until":1700000025,"duration":4,"raised_for":4,"replaces":13,"flags":0}
+{"r":"entry","e":18,"a":2,"event":7,"when":1700000025,"from":"WARNING","to":"CLEAR","old":10,"new":1,"old_text":"10 units","new_text":"1 units","delay":0,"delay_until":1700000025,"duration":4,"raised_for":4,"replaces":14,"flags":128}
+{"r":"notify","e":18,"outcome":"sent"}
+{"r":"notify","e":17,"outcome":"sent"}
+{"r":"notify","e":16,"outcome":"sent"}
+{"r":"entry","e":1000016,"a":1000000,"event":6,"when":1700000025,"from":"WARNING","to":"CLEAR","old":10,"new":1,"old_text":"10 units","new_text":"1 units","delay":0,"delay_until":1700000025,"duration":4,"raised_for":4,"replaces":1000012,"flags":0}
+{"r":"entry","e":1000017,"a":1000001,"event":6,"when":1700000025,"from":"WARNING","to":"CLEAR","old":10,"new":1,"old_text":"10 units","new_text":"1 units","delay":0,"delay_until":1700000025,"duration":4,"raised_for":4,"replaces":1000013,"flags":0}
+{"r":"entry","e":1000018,"a":1000002,"event":7,"when":1700000025,"from":"WARNING","to":"CLEAR","old":10,"new":1,"old_text":"10 units","new_text":"1 units","delay":0,"delay_until":1700000025,"duration":4,"raised_for":4,"replaces":1000014,"flags":128}
+{"r":"notify","e":1000018,"outcome":"sent"}
+{"r":"notify","e":1000017,"outcome":"sent"}
+{"r":"notify","e":1000016,"outcome":"sent"}
+{"r":"entry","e":19,"a":0,"event":7,"when":1700000037,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000037,"duration":12,"raised_for":0,"replaces":16,"flags":0}
+{"r":"entry","e":20,"a":1,"event":7,"when":1700000037,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000037,"duration":12,"raised_for":0,"replaces":17,"flags":0}
+{"r":"entry","e":21,"a":2,"event":8,"when":1700000037,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000037,"duration":12,"raised_for":0,"replaces":18,"flags":128}
+{"r":"notify","e":21,"outcome":"sent"}
+{"r":"notify","e":20,"outcome":"sent"}
+{"r":"notify","e":19,"outcome":"sent"}
+{"r":"entry","e":1000019,"a":1000000,"event":7,"when":1700000037,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000037,"duration":12,"raised_for":0,"replaces":1000016,"flags":0}
+{"r":"entry","e":1000020,"a":1000001,"event":7,"when":1700000037,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000037,"duration":12,"raised_for":0,"replaces":1000017,"flags":0}
+{"r":"entry","e":1000021,"a":1000002,"event":8,"when":1700000037,"from":"CLEAR","to":"CRITICAL","old":1,"new":100,"old_text":"1 units","new_text":"100 units","delay":0,"delay_until":1700000037,"duration":12,"raised_for":0,"replaces":1000018,"flags":128}
+{"r":"notify","e":1000021,"outcome":"sent"}
+{"r":"notify","e":1000020,"outcome":"sent"}
+{"r":"notify","e":1000019,"outcome":"sent"}
+{"r":"entry","e":22,"a":0,"event":8,"when":1700000049,"from":"CRITICAL","to":"CLEAR","old":100,"new":1,"old_text":"100 units","new_text":"1 units","delay":0,"delay_until":1700000049,"duration":12,"raised_for":12,"replaces":19,"flags":0}
+{"r":"entry","e":23,"a":1,"event":8,"when":1700000049,"from":"CRITICAL","to":"CLEAR","old":100,"new":1,"old_text":"100 units","new_text":"1 units","delay":0,"delay_until":1700000049,"duration":12,"raised_for":12,"replaces":20,"flags":0}
+{"r":"entry","e":24,"a":2,"event":9,"when":1700000049,"from":"CRITICAL","to":"CLEAR","old":100,"new":1,"old_text":"100 units","new_text":"1 units","delay":0,"delay_until":1700000049,"duration":12,"raised_for":12,"replaces":21,"flags":128}
+{"r":"notify","e":24,"outcome":"sent"}
+{"r":"notify","e":23,"outcome":"sent"}
+{"r":"notify","e":22,"outcome":"sent"}
+{"r":"entry","e":1000022,"a":1000000,"event":8,"when":1700000049,"from":"CRITICAL","to":"CLEAR","old":100,"new":1,"old_text":"100 units","new_text":"1 units","delay":0,"delay_until":1700000049,"duration":12,"raised_for":12,"replaces":1000019,"flags":0}
+{"r":"entry","e":1000023,"a":1000001,"event":8,"when":1700000049,"from":"CRITICAL","to":"CLEAR","old":100,"new":1,"old_text":"100 units","new_text":"1 units","delay":0,"delay_until":1700000049,"duration":12,"raised_for":12,"replaces":1000020,"flags":0}
+{"r":"entry","e":1000024,"a":1000002,"event":9,"when":1700000049,"from":"CRITICAL","to":"CLEAR","old":100,"new":1,"old_text":"100 units","new_text":"1 units","delay":0,"delay_until":1700000049,"duration":12,"raised_for":12,"replaces":1000021,"flags":128}
+{"r":"notify","e":1000024,"outcome":"sent"}
+{"r":"notify","e":1000023,"outcome":"sent"}
+{"r":"notify","e":1000022,"outcome":"sent"}
+{"r":"metasync","now":1700000060}
+{"r":"log","now":1700000060}
+{"r":"in_memory","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":21,"a":2,"status":"CRITICAL","when":1700000037,"replaced_by":24,"flags":268435599}
+{"r":"in_memory","e":18,"a":2,"status":"CLEAR","when":1700000025,"replaced_by":21,"flags":268435591}
+{"r":"in_memory","e":14,"a":2,"status":"WARNING","when":1700000021,"replaced_by":18,"flags":268435591}
+{"r":"in_memory","e":11,"a":2,"status":"CLEAR","when":1700000010,"replaced_by":14,"flags":268435587}
+{"r":"in_memory","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435586}
+{"r":"in_memory","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":5,"flags":268435586}
+{"r":"in_memory","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000021,"a":1000002,"status":"CRITICAL","when":1700000037,"replaced_by":1000024,"flags":268435599}
+{"r":"in_memory","e":1000018,"a":1000002,"status":"CLEAR","when":1700000025,"replaced_by":1000021,"flags":268435591}
+{"r":"in_memory","e":1000014,"a":1000002,"status":"WARNING","when":1700000021,"replaced_by":1000018,"flags":268435591}
+{"r":"in_memory","e":1000011,"a":1000002,"status":"CLEAR","when":1700000010,"replaced_by":1000014,"flags":268435587}
+{"r":"in_memory","e":1000008,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000011,"flags":268435586}
+{"r":"in_memory","e":1000002,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000005,"flags":268435586}
+{"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":3,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":4,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":5,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":3,"a":0,"status":"REMOVED","when":1700000010,"replaced_by":6,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":4,"a":1,"status":"REMOVED","when":1700000010,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":5,"a":2,"status":"REMOVED","when":1700000010,"replaced_by":8,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":6,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":9,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":7,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":10,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":9,"a":0,"status":"CLEAR","when":1700000010,"replaced_by":12,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":10,"a":1,"status":"CLEAR","when":1700000010,"replaced_by":13,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"replaced_by":14,"flags":268435587,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":12,"a":0,"status":"WARNING","when":1700000021,"replaced_by":16,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":13,"a":1,"status":"WARNING","when":1700000021,"replaced_by":17,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":14,"a":2,"status":"WARNING","when":1700000021,"replaced_by":18,"flags":268435591,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":15,"a":2,"status":"WARNING","when":1700000023,"flags":268435589,"sent":1700000023,"exit_code":0,"delay_until":1700000023,"last_repeat":1700000023}
+{"r":"saved","e":16,"a":0,"status":"CLEAR","when":1700000025,"replaced_by":19,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":17,"a":1,"status":"CLEAR","when":1700000025,"replaced_by":20,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":18,"a":2,"status":"CLEAR","when":1700000025,"replaced_by":21,"flags":268435591,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":19,"a":0,"status":"CRITICAL","when":1700000037,"replaced_by":22,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":20,"a":1,"status":"CRITICAL","when":1700000037,"replaced_by":23,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":21,"a":2,"status":"CRITICAL","when":1700000037,"replaced_by":24,"flags":268435599,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000000,"a":1000000,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000003,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000001,"a":1000001,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000004,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000002,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000005,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000003,"a":1000000,"status":"REMOVED","when":1700000010,"replaced_by":1000006,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000004,"a":1000001,"status":"REMOVED","when":1700000010,"replaced_by":1000007,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000005,"a":1000002,"status":"REMOVED","when":1700000010,"replaced_by":1000008,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000006,"a":1000000,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000009,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000007,"a":1000001,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000010,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000008,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000011,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000009,"a":1000000,"status":"CLEAR","when":1700000010,"replaced_by":1000012,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000010,"a":1000001,"status":"CLEAR","when":1700000010,"replaced_by":1000013,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000011,"a":1000002,"status":"CLEAR","when":1700000010,"replaced_by":1000014,"flags":268435587,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000012,"a":1000000,"status":"WARNING","when":1700000021,"replaced_by":1000016,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000013,"a":1000001,"status":"WARNING","when":1700000021,"replaced_by":1000017,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000014,"a":1000002,"status":"WARNING","when":1700000021,"replaced_by":1000018,"flags":268435591,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000015,"a":1000002,"status":"WARNING","when":1700000023,"flags":268435589,"sent":1700000023,"exit_code":0,"delay_until":1700000023,"last_repeat":1700000023}
+{"r":"saved","e":1000016,"a":1000000,"status":"CLEAR","when":1700000025,"replaced_by":1000019,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000017,"a":1000001,"status":"CLEAR","when":1700000025,"replaced_by":1000020,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000018,"a":1000002,"status":"CLEAR","when":1700000025,"replaced_by":1000021,"flags":268435591,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000019,"a":1000000,"status":"CRITICAL","when":1700000037,"replaced_by":1000022,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000020,"a":1000001,"status":"CRITICAL","when":1700000037,"replaced_by":1000023,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000021,"a":1000002,"status":"CRITICAL","when":1700000037,"replaced_by":1000024,"flags":268435599,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"metasync","now":1700002060}
+{"r":"log","now":1700002060}
+{"r":"in_memory","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":21,"a":2,"status":"CRITICAL","when":1700000037,"replaced_by":24,"flags":268435599}
+{"r":"in_memory","e":18,"a":2,"status":"CLEAR","when":1700000025,"replaced_by":21,"flags":268435591}
+{"r":"in_memory","e":14,"a":2,"status":"WARNING","when":1700000021,"replaced_by":18,"flags":268435591}
+{"r":"in_memory","e":11,"a":2,"status":"CLEAR","when":1700000010,"replaced_by":14,"flags":268435587}
+{"r":"in_memory","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435586}
+{"r":"in_memory","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":5,"flags":268435586}
+{"r":"in_memory","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000021,"a":1000002,"status":"CRITICAL","when":1700000037,"replaced_by":1000024,"flags":268435599}
+{"r":"in_memory","e":1000018,"a":1000002,"status":"CLEAR","when":1700000025,"replaced_by":1000021,"flags":268435591}
+{"r":"in_memory","e":1000014,"a":1000002,"status":"WARNING","when":1700000021,"replaced_by":1000018,"flags":268435591}
+{"r":"in_memory","e":1000011,"a":1000002,"status":"CLEAR","when":1700000010,"replaced_by":1000014,"flags":268435587}
+{"r":"in_memory","e":1000008,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000011,"flags":268435586}
+{"r":"in_memory","e":1000002,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000005,"flags":268435586}
+{"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":3,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":4,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":5,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":3,"a":0,"status":"REMOVED","when":1700000010,"replaced_by":6,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":4,"a":1,"status":"REMOVED","when":1700000010,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":5,"a":2,"status":"REMOVED","when":1700000010,"replaced_by":8,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":6,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":9,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":7,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":10,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":9,"a":0,"status":"CLEAR","when":1700000010,"replaced_by":12,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":10,"a":1,"status":"CLEAR","when":1700000010,"replaced_by":13,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":11,"a":2,"status":"CLEAR","when":1700000010,"replaced_by":14,"flags":268435587,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":12,"a":0,"status":"WARNING","when":1700000021,"replaced_by":16,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":13,"a":1,"status":"WARNING","when":1700000021,"replaced_by":17,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":14,"a":2,"status":"WARNING","when":1700000021,"replaced_by":18,"flags":268435591,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":15,"a":2,"status":"WARNING","when":1700000023,"flags":268435589,"sent":1700000023,"exit_code":0,"delay_until":1700000023,"last_repeat":1700000023}
+{"r":"saved","e":16,"a":0,"status":"CLEAR","when":1700000025,"replaced_by":19,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":17,"a":1,"status":"CLEAR","when":1700000025,"replaced_by":20,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":18,"a":2,"status":"CLEAR","when":1700000025,"replaced_by":21,"flags":268435591,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":19,"a":0,"status":"CRITICAL","when":1700000037,"replaced_by":22,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":20,"a":1,"status":"CRITICAL","when":1700000037,"replaced_by":23,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":21,"a":2,"status":"CRITICAL","when":1700000037,"replaced_by":24,"flags":268435599,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000000,"a":1000000,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000003,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000001,"a":1000001,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000004,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000002,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000005,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000003,"a":1000000,"status":"REMOVED","when":1700000010,"replaced_by":1000006,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000004,"a":1000001,"status":"REMOVED","when":1700000010,"replaced_by":1000007,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000005,"a":1000002,"status":"REMOVED","when":1700000010,"replaced_by":1000008,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000006,"a":1000000,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000009,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000007,"a":1000001,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000010,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000008,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000011,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000009,"a":1000000,"status":"CLEAR","when":1700000010,"replaced_by":1000012,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000010,"a":1000001,"status":"CLEAR","when":1700000010,"replaced_by":1000013,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000011,"a":1000002,"status":"CLEAR","when":1700000010,"replaced_by":1000014,"flags":268435587,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000012,"a":1000000,"status":"WARNING","when":1700000021,"replaced_by":1000016,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000013,"a":1000001,"status":"WARNING","when":1700000021,"replaced_by":1000017,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000014,"a":1000002,"status":"WARNING","when":1700000021,"replaced_by":1000018,"flags":268435591,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000015,"a":1000002,"status":"WARNING","when":1700000023,"flags":268435589,"sent":1700000023,"exit_code":0,"delay_until":1700000023,"last_repeat":1700000023}
+{"r":"saved","e":1000016,"a":1000000,"status":"CLEAR","when":1700000025,"replaced_by":1000019,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000017,"a":1000001,"status":"CLEAR","when":1700000025,"replaced_by":1000020,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000018,"a":1000002,"status":"CLEAR","when":1700000025,"replaced_by":1000021,"flags":268435591,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000019,"a":1000000,"status":"CRITICAL","when":1700000037,"replaced_by":1000022,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000020,"a":1000001,"status":"CRITICAL","when":1700000037,"replaced_by":1000023,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000021,"a":1000002,"status":"CRITICAL","when":1700000037,"replaced_by":1000024,"flags":268435599,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"metasync","now":1700089130}
+{"r":"log","now":1700089130}
+{"r":"in_memory","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000021,"a":1000002,"status":"CRITICAL","when":1700000037,"replaced_by":1000024,"flags":268435599}
+{"r":"in_memory","e":1000018,"a":1000002,"status":"CLEAR","when":1700000025,"replaced_by":1000021,"flags":268435591}
+{"r":"in_memory","e":1000014,"a":1000002,"status":"WARNING","when":1700000021,"replaced_by":1000018,"flags":268435591}
+{"r":"in_memory","e":1000011,"a":1000002,"status":"CLEAR","when":1700000010,"replaced_by":1000014,"flags":268435587}
+{"r":"in_memory","e":1000008,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000011,"flags":268435586}
+{"r":"in_memory","e":1000002,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000005,"flags":268435586}
+{"r":"saved","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000000,"a":1000000,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000003,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000001,"a":1000001,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000004,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000002,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000005,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000003,"a":1000000,"status":"REMOVED","when":1700000010,"replaced_by":1000006,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000004,"a":1000001,"status":"REMOVED","when":1700000010,"replaced_by":1000007,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000005,"a":1000002,"status":"REMOVED","when":1700000010,"replaced_by":1000008,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000006,"a":1000000,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000009,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000007,"a":1000001,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000010,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000008,"a":1000002,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1000011,"flags":268435586,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000009,"a":1000000,"status":"CLEAR","when":1700000010,"replaced_by":1000012,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000010,"a":1000001,"status":"CLEAR","when":1700000010,"replaced_by":1000013,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000011,"a":1000002,"status":"CLEAR","when":1700000010,"replaced_by":1000014,"flags":268435587,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1000012,"a":1000000,"status":"WARNING","when":1700000021,"replaced_by":1000016,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000013,"a":1000001,"status":"WARNING","when":1700000021,"replaced_by":1000017,"flags":268435463,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000014,"a":1000002,"status":"WARNING","when":1700000021,"replaced_by":1000018,"flags":268435591,"sent":1700000021,"exit_code":0,"delay_until":1700000021,"last_repeat":0}
+{"r":"saved","e":1000015,"a":1000002,"status":"WARNING","when":1700000023,"flags":268435589,"sent":1700000023,"exit_code":0,"delay_until":1700000023,"last_repeat":1700000023}
+{"r":"saved","e":1000016,"a":1000000,"status":"CLEAR","when":1700000025,"replaced_by":1000019,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000017,"a":1000001,"status":"CLEAR","when":1700000025,"replaced_by":1000020,"flags":268435463,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000018,"a":1000002,"status":"CLEAR","when":1700000025,"replaced_by":1000021,"flags":268435591,"sent":1700000025,"exit_code":0,"delay_until":1700000025,"last_repeat":0}
+{"r":"saved","e":1000019,"a":1000000,"status":"CRITICAL","when":1700000037,"replaced_by":1000022,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000020,"a":1000001,"status":"CRITICAL","when":1700000037,"replaced_by":1000023,"flags":268435471,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000021,"a":1000002,"status":"CRITICAL","when":1700000037,"replaced_by":1000024,"flags":268435599,"sent":1700000037,"exit_code":3,"delay_until":1700000037,"last_repeat":0}
+{"r":"saved","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"metasync","now":1700265600}
+{"r":"log","now":1700265600}
+{"r":"in_memory","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589}
+{"r":"in_memory","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"in_memory","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461}
+{"r":"saved","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":22,"a":0,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":23,"a":1,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":24,"a":2,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000022,"a":1000000,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000023,"a":1000001,"status":"CLEAR","when":1700000049,"flags":268435461,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+{"r":"saved","e":1000024,"a":1000002,"status":"CLEAR","when":1700000049,"flags":268435589,"sent":1700000049,"exit_code":0,"delay_until":1700000049,"last_repeat":0}
+told ["sysadmin", "parent", "1000000012", "1000000000", "5", "1700000021", "one", "test.a", "WARNING", "CLEAR", "10", "1", "line=1,file=ROOT/health.d/a.conf", "11", "0", "units", "", "10 units", "1 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "two=1700000021,reminded=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id3", "id4", "one", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000013", "1000000001", "5", "1700000021", "two", "test.a", "WARNING", "CLEAR", "10", "1", "line=9,file=ROOT/health.d/a.conf", "11", "0", "units", "", "10 units", "1 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "one=1700000021,reminded=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id3", "id5", "two", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000014", "1000000002", "5", "1700000021", "reminded", "test.a", "WARNING", "CLEAR", "10", "1", "line=17,file=ROOT/health.d/a.conf", "11", "11", "units", "", "10 units", "1 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "one=1700000021,two=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id3", "id6", "reminded", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000015", "1000000002", "6", "1700000023", "reminded", "test.a", "WARNING", "CLEAR", "10", "10", "line=17,file=ROOT/health.d/a.conf", "2", "2", "units", "", "10 units", "10 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "one=1700000021,two=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id3", "id7", "reminded", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000016", "1000000000", "6", "1700000025", "one", "test.a", "CLEAR", "WARNING", "1", "10", "line=1,file=ROOT/health.d/a.conf", "4", "4", "units", "", "1 units", "10 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id3", "id8", "one", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000017", "1000000001", "6", "1700000025", "two", "test.a", "CLEAR", "WARNING", "1", "10", "line=9,file=ROOT/health.d/a.conf", "4", "4", "units", "", "1 units", "10 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id3", "id9", "two", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000018", "1000000002", "7", "1700000025", "reminded", "test.a", "CLEAR", "WARNING", "1", "10", "line=17,file=ROOT/health.d/a.conf", "4", "4", "units", "", "1 units", "10 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id3", "id10", "reminded", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000019", "1000000000", "7", "1700000037", "one", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=1,file=ROOT/health.d/a.conf", "12", "0", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "2", "", "two=1700000037,reminded=1700000037", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id3", "id11", "one", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000020", "1000000001", "7", "1700000037", "two", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=9,file=ROOT/health.d/a.conf", "12", "0", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "2", "", "one=1700000037,reminded=1700000037", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id3", "id12", "two", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000021", "1000000002", "8", "1700000037", "reminded", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=17,file=ROOT/health.d/a.conf", "12", "12", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "2", "", "one=1700000037,two=1700000037", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id3", "id13", "reminded", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000022", "1000000000", "8", "1700000049", "one", "test.a", "CLEAR", "CRITICAL", "1", "100", "line=1,file=ROOT/health.d/a.conf", "12", "12", "units", "", "1 units", "100 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id3", "id14", "one", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000023", "1000000001", "8", "1700000049", "two", "test.a", "CLEAR", "CRITICAL", "1", "100", "line=9,file=ROOT/health.d/a.conf", "12", "12", "units", "", "1 units", "100 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id3", "id15", "two", "test.context", "", ""]
+told ["sysadmin", "parent", "1000000024", "1000000002", "9", "1700000049", "reminded", "test.a", "CLEAR", "CRITICAL", "1", "100", "line=17,file=ROOT/health.d/a.conf", "12", "12", "units", "", "1 units", "100 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id3", "id16", "reminded", "test.context", "", ""]
+told ["sysadmin", "child", "1001000012", "1001000000", "5", "1700000021", "one", "test.a", "WARNING", "CLEAR", "10", "1", "line=1,file=ROOT/health.d/a.conf", "11", "0", "units", "", "10 units", "1 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "two=1700000021,reminded=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id17", "id18", "one", "test.context", "", ""]
+told ["sysadmin", "child", "1001000013", "1001000001", "5", "1700000021", "two", "test.a", "WARNING", "CLEAR", "10", "1", "line=9,file=ROOT/health.d/a.conf", "11", "0", "units", "", "10 units", "1 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "one=1700000021,reminded=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id17", "id19", "two", "test.context", "", ""]
+told ["sysadmin", "child", "1001000014", "1001000002", "5", "1700000021", "reminded", "test.a", "WARNING", "CLEAR", "10", "1", "line=17,file=ROOT/health.d/a.conf", "11", "11", "units", "", "10 units", "1 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "one=1700000021,two=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id17", "id20", "reminded", "test.context", "", ""]
+told ["sysadmin", "child", "1001000015", "1001000002", "6", "1700000023", "reminded", "test.a", "WARNING", "CLEAR", "10", "10", "line=17,file=ROOT/health.d/a.conf", "2", "2", "units", "", "10 units", "10 units", "_this > 5", "[ _{this} = 10 ] ", "2", "0", "one=1700000021,two=1700000021", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id17", "id21", "reminded", "test.context", "", ""]
+told ["sysadmin", "child", "1001000016", "1001000000", "6", "1700000025", "one", "test.a", "CLEAR", "WARNING", "1", "10", "line=1,file=ROOT/health.d/a.conf", "4", "4", "units", "", "1 units", "10 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id17", "id22", "one", "test.context", "", ""]
+told ["sysadmin", "child", "1001000017", "1001000001", "6", "1700000025", "two", "test.a", "CLEAR", "WARNING", "1", "10", "line=9,file=ROOT/health.d/a.conf", "4", "4", "units", "", "1 units", "10 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id17", "id23", "two", "test.context", "", ""]
+told ["sysadmin", "child", "1001000018", "1001000002", "7", "1700000025", "reminded", "test.a", "CLEAR", "WARNING", "1", "10", "line=17,file=ROOT/health.d/a.conf", "4", "4", "units", "", "1 units", "10 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id17", "id24", "reminded", "test.context", "", ""]
+told ["sysadmin", "child", "1001000019", "1001000000", "7", "1700000037", "one", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=1,file=ROOT/health.d/a.conf", "12", "0", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "2", "", "two=1700000037,reminded=1700000037", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id17", "id25", "one", "test.context", "", ""]
+told ["sysadmin", "child", "1001000020", "1001000001", "7", "1700000037", "two", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=9,file=ROOT/health.d/a.conf", "12", "0", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "2", "", "one=1700000037,reminded=1700000037", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id17", "id26", "two", "test.context", "", ""]
+told ["sysadmin", "child", "1001000021", "1001000002", "8", "1700000037", "reminded", "test.a", "CRITICAL", "CLEAR", "100", "1", "line=17,file=ROOT/health.d/a.conf", "12", "12", "units", "", "100 units", "1 units", "_this > 50", "[ _{this} = 100 ] ", "0", "2", "", "one=1700000037,two=1700000037", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id17", "id27", "reminded", "test.context", "", ""]
+told ["sysadmin", "child", "1001000022", "1001000000", "8", "1700000049", "one", "test.a", "CLEAR", "CRITICAL", "1", "100", "line=1,file=ROOT/health.d/a.conf", "12", "12", "units", "", "1 units", "100 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=1=parent", "id17", "id28", "one", "test.context", "", ""]
+told ["sysadmin", "child", "1001000023", "1001000001", "8", "1700000049", "two", "test.a", "CLEAR", "CRITICAL", "1", "100", "line=9,file=ROOT/health.d/a.conf", "12", "12", "units", "", "1 units", "100 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=9=parent", "id17", "id29", "two", "test.context", "", ""]
+told ["sysadmin", "child", "1001000024", "1001000002", "9", "1700000049", "reminded", "test.a", "CLEAR", "CRITICAL", "1", "100", "line=17,file=ROOT/health.d/a.conf", "12", "12", "units", "", "1 units", "100 units", "_this > 5", "[ _{this} = 1 ] ", "0", "0", "", "", "Unknown", "sudo ROOT/etc/edit-config health.d/a.conf=17=parent", "id17", "id30", "reminded", "test.context", "", ""]
+health_log {"health_log_id": 1, "host_id": "id3", "alarm_id": 1000000000, "config_hash_id": "f5cb9bcafeb14bbebf8a82e790b56148", "name": "one", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id14", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 2, "host_id": "id3", "alarm_id": 1000000001, "config_hash_id": "6babb1cce38f4e4cb1f813208783724f", "name": "two", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id15", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 3, "host_id": "id3", "alarm_id": 1000000002, "config_hash_id": "e1a6fb09c9c8477d8dce58d6927aef4f", "name": "reminded", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id16", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 4, "host_id": "id17", "alarm_id": 1001000000, "config_hash_id": "f5cb9bcafeb14bbebf8a82e790b56148", "name": "one", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id28", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 5, "host_id": "id17", "alarm_id": 1001000001, "config_hash_id": "6babb1cce38f4e4cb1f813208783724f", "name": "two", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id29", "chart_name": "test.a", "kind": null}
+health_log {"health_log_id": 6, "host_id": "id17", "alarm_id": 1001000002, "config_hash_id": "e1a6fb09c9c8477d8dce58d6927aef4f", "name": "reminded", "chart": "test.a", "family": null, "recipient": "sysadmin", "units": "units", "exec": "./tell", "chart_context": "test.context", "last_transition_id": "id30", "chart_name": "test.a", "kind": null}
+health_log_detail {"health_log_id": 1, "unique_id": 1000000022, "alarm_id": 1000000000, "alarm_event_id": 8, "updated_by_id": 0, "updates_id": 1000000019, "when_key": 1700000049, "duration": 12, "non_clear_duration": 12, "flags": 268435461, "exec_run_timestamp": 1700000049, "delay_up_to_timestamp": 1700000049, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 1.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id14", "global_id": 1700000049, "summary": null}
+health_log_detail {"health_log_id": 2, "unique_id": 1000000023, "alarm_id": 1000000001, "alarm_event_id": 8, "updated_by_id": 0, "updates_id": 1000000020, "when_key": 1700000049, "duration": 12, "non_clear_duration": 12, "flags": 268435461, "exec_run_timestamp": 1700000049, "delay_up_to_timestamp": 1700000049, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 1.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id15", "global_id": 1700000049, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 3, "unique_id": 1000000024, "alarm_id": 1000000002, "alarm_event_id": 9, "updated_by_id": 0, "updates_id": 1000000021, "when_key": 1700000049, "duration": 12, "non_clear_duration": 12, "flags": 268435589, "exec_run_timestamp": 1700000049, "delay_up_to_timestamp": 1700000049, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 1.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id16", "global_id": 1700000049, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 4, "unique_id": 1001000022, "alarm_id": 1001000000, "alarm_event_id": 8, "updated_by_id": 0, "updates_id": 1001000019, "when_key": 1700000049, "duration": 12, "non_clear_duration": 12, "flags": 268435461, "exec_run_timestamp": 1700000049, "delay_up_to_timestamp": 1700000049, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 1.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id28", "global_id": 1700000049, "summary": null}
+health_log_detail {"health_log_id": 5, "unique_id": 1001000023, "alarm_id": 1001000001, "alarm_event_id": 8, "updated_by_id": 0, "updates_id": 1001000020, "when_key": 1700000049, "duration": 12, "non_clear_duration": 12, "flags": 268435461, "exec_run_timestamp": 1700000049, "delay_up_to_timestamp": 1700000049, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 1.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id29", "global_id": 1700000049, "summary": null, "is_later": true}
+health_log_detail {"health_log_id": 6, "unique_id": 1001000024, "alarm_id": 1001000002, "alarm_event_id": 9, "updated_by_id": 0, "updates_id": 1001000021, "when_key": 1700000049, "duration": 12, "non_clear_duration": 12, "flags": 268435589, "exec_run_timestamp": 1700000049, "delay_up_to_timestamp": 1700000049, "info": null, "exec_code": 0, "new_status": 1.0, "old_status": 4.0, "delay": 0, "new_value": 1.0, "old_value": 100.0, "last_repeat": 0, "transition_id": "id30", "global_id": 1700000049, "summary": null, "is_later": true}
+alert_hash {"hash_id": "6babb1cce38f4e4cb1f813208783724f", "alarm": null, "template": "two", "on_key": "test.context", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "sysadmin", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=9,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+alert_hash {"hash_id": "e1a6fb09c9c8477d8dce58d6927aef4f", "alarm": null, "template": "reminded", "on_key": "test.context", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "sysadmin", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": "warning 2s critical 0s", "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=17,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}
+alert_hash {"hash_id": "f5cb9bcafeb14bbebf8a82e790b56148", "alarm": "one", "template": null, "on_key": "test.a", "class": null, "component": null, "type": null, "os": null, "hosts": null, "lookup": null, "every": "1", "units": null, "calc": "$value", "families": null, "plugin": null, "module": null, "charts": null, "green": null, "red": null, "warn": "$this > 5", "crit": "$this > 50", "exec": null, "to_key": "sysadmin", "info": null, "delay": "multiplier 1.0 ", "options": null, "repeat": null, "host_labels": null, "p_db_lookup_dimensions": null, "p_db_lookup_method": null, "p_db_lookup_options": null, "p_db_lookup_after": null, "p_db_lookup_before": null, "p_update_every": 1, "source": "line=1,file=ROOT/health.d/a.conf", "chart_labels": null, "summary": null, "time_group_condition": 0, "time_group_value": 0.0, "time_group_options": null, "dims_group": 0, "data_source": 0, "kind": null}

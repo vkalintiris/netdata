@@ -1,0 +1,14 @@
+# WARNING raises above 80 and clears at 50, CRITICAL raises above 95 and clears at 90.
+{"do":"start","labels":{"_os":"linux"}}
+{"do":"chart","id":"test.cpu0","context":"test.cpu","units":"%","labels":{"host":"a"},"dims":[{"id":"user"},{"id":"system"}]}
+{"do":"run","n":30,"set":{"test.cpu0":{"user":10,"system":5}}}
+{"do":"run","n":30,"set":{"test.cpu0":{"user":85,"system":5}}}
+# between the thresholds: still WARNING
+{"do":"run","n":30,"set":{"test.cpu0":{"user":60,"system":5}}}
+{"do":"run","n":30,"set":{"test.cpu0":{"user":100,"system":5}}}
+{"do":"run","n":30,"set":{"test.cpu0":{"user":92,"system":5}}}
+# quick changes, each within the delay of the one before: the delays grow, waiting messages are dropped
+{"do":"run","n":60,"set":{"test.cpu0":{"user":[10,10,10,10,10,10,100,100,100,100,100,100],"system":5}}}
+# no data for longer than the window: the alert keeps its status and is not evaluated
+{"do":"run","n":60}
+{"do":"run","n":120,"set":{"test.cpu0":{"user":10,"system":5}}}

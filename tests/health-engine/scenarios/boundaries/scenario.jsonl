@@ -1,0 +1,9 @@
+# comparisons that are only decided by "or equal"
+{"do":"start","at":1700000000,"labels":{"_os":"linux"},"history":300}
+{"do":"chart","id":"test.delayed","context":"test.delayed","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.window","context":"test.window","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.repeats","context":"test.repeats","dims":[{"id":"value"}]}
+{"do":"run","n":15,"set":{"test.delayed":{"value":0},"test.window":{"value":90},"test.repeats":{"value":9}}}
+{"do":"run","n":5,"set":{"test.delayed":{"value":90},"test.window":{"value":90},"test.repeats":{"value":9}}}
+{"do":"run","n":20,"set":{"test.delayed":{"value":100},"test.window":{"value":90},"test.repeats":{"value":9}}}
+{"do":"run","n":25,"set":{"test.repeats":{"value":90}}}

@@ -1,0 +1,7 @@
+11 AlarmLogEntry ["one", "test.a", 1, 5] 95dc640c5308
+30 ProvideAlarmConfiguration [] 2469b7e8aab6
+32 AlarmLogEntry ["new", "test.a", 1, 5] ce16ea0ca20b
+{"r":"cloud_refused","now":1700000035,"name":"ProvideAlarmConfiguration","error":-8}
+40 ProvideAlarmConfiguration [] fe43ace3ac73
+45 ProvideAlarmConfiguration [] 286d78d0e865
+rest 50d0e9532c98ac1506ebecfc5d2f9ac23b83435cda4f8a909d3446ebfbb8c95a

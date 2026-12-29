@@ -1,0 +1,220 @@
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":6,"alerts_soft_hash":8},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"id":"test.a","ni":1,"con":50,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","wr":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000003,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000004,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":12,"update_every":1,"first_entry":1700000001,"last_entry":1700000004}]},"view":{"title":"title","update_every":5,"after":1699999999,"before":1700000003,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"disabled"},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"reachable","health":{"status":"disabled"},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/node_instances?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000004,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":4,"metrics":2,"instances":1,"contexts":1},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000004,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":1,"type":"child","status":"online","since":1700000000,"age":4,"metrics":2,"instances":1,"contexts":1,"source":{"local":"[not connected]:0","remote":"[not connected]:0","capabilities":...}},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"disabled"},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":6,"alerts_soft_hash":8},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
+actors hostname {"codec": "values", "values": ["unittest", "child"]}
+actors health_status {"codec": "values", "values": ["online", "disabled"]}
+actors health_critical {"codec": "values", "values": [0, 0]}
+actors health_warning {"codec": "values", "values": [2, 0]}
+actors health_clear {"codec": "values", "values": [0, 0]}
+inbound alerts_critical {"codec": "values", "values": [0]}
+inbound alerts_warning {"codec": "values", "values": [0]}
+== 0 /host/child/api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":0,
+    "status":false,
+    "now":1700000004,
+    "alarms":{
+    }
+}
+== 0 /host/child/api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "latest_alarm_log_unique_id":0,
+    "status":false,
+    "now":1700000004,
+    "alarms":{
+    }
+}
+== 0 /host/child/api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+    }
+}
+== 0 /host/child/api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"child",
+    "alarms":{
+    }
+}
+== 0 /host/child/api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.a (name: test.a)
+NETDATA_TEST_A_VALUE="10"      # units
+NETDATA_TEST_A_LIMIT="100"      # units
+NETDATA_TEST_A_VISIBLETOTAL="110"      # units
+# NETDATA ALARMS RUNNING
+== 0 /host/child/api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id1",
+    "hosts-available":2,
+    "mirrored_hosts":["unittest","child"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        },{
+            "hostname":"child",
+            "hops":1,
+            "reachable":true,
+            "guid":"id1",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":0,
+        "warning":0,
+        "critical":0
+    },
+    ...
+== 0 /host/child/api/v1/alarm_count? 200 application/json no_cache=1
+[0]
+== 0 /host/child/api/v1/chart?chart=test.a 200 application/json no_cache=1
+{
+    "id":"test.a",
+    "name":"test.a",
+    "type":"test",
+    "family":"family",
+    "context":"test.context",
+    "title":"title (test.a)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.a",
+    "chart_type":"line",
+    "duration":4,
+    "first_entry":1700000001,
+    "last_entry":1700000004,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 0 /host/child/api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"child",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000003,
+        "before":1700000004,
+        "now":1700000004,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000004,
+        "limit_last_collected_t":1700000004
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000004
+    },
+    "host_variables":{
+    },
+    "alerts":{
+    }
+}
+== 0 /host/child/api/v1/badge.svg?chart=test.a&alarm=one 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="114.45" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="114.45" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="100.45" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="100.45" width="14.00" height="20.00" fill="#999"/><rect class="bdge-ttl-width" width="114.45" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="50.22" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">alarm not found</text><text class="bdge-lbl-lbl" x="50.22" y="14" fill="#fff" clip-path="url(#lbl-rect)">alarm not found</text><text class="bdge-lbl-val" x="106.45" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">-</text><text class="bdge-lbl-val" x="106.45" y="14" fill="#fff" clip-path="url(#val-rect)">-</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        }
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0},{"mg":"id1","nm":"child","ni":1}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id2","tr_v":10,"tr_t":1700000002,"cfg":"id3","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id4","tr_v":10,"tr_t":1700000002,"cfg":"id5","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":6,"alerts_soft_hash":8},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"mg":"id1","nm":"child","ni":1,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":50,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}},{"id":"test.a","ni":1,"con":50,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":50}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":10,"avg":10,"arp":0,"con":9.0909091},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":90.9090909},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","wr":1}]},"totals":{"nodes":{"sl":2,"qr":2},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000003,[10,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000004,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"per_tier":[{"tier":0,"queries":4,"points":12,"update_every":1,"first_entry":1700000001,"last_entry":1700000004}]},"view":{"title":"title","update_every":5,"after":1699999999,"before":1700000003,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[10,100],"max":[10,100],"avg":[10,100],"arp":[0,0],"con":[9.0909091,90.9090909]}},"min":10,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"stale","health":{"status":"disabled"},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...},{"mg":"id1","nm":"child","ni":1,"v":V,"labels":{},"hw":...,"os":...,"state":"stale","health":{"status":"disabled"},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/node_instances?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"live","mode":"ram","first_time":1700000001,"last_time":1700000004,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":0,"hops":0,"type":"localhost","status":"online","since":1700000000,"age":4,"metrics":2,"instances":1,"contexts":1},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":0,"undefined":0,"uninitialized":0}},"functions":...,"capabilities":...,"dyncfg":{"status":"online"}}]},{"mg":"id1","nm":"child","ni":1,"instances":[{"st":{"ai":0,"code":200,"msg":""},"db":{"status":"online","liveness":"stale","mode":"ram","first_time":1700000001,"last_time":1700000002,"metrics":2,"instances":1,"contexts":1},"ingest":{"id":1,"hops":1,"type":"archived","status":"offline","since":1700000004,"age":0,"metrics":2,"instances":1,"contexts":1},"ml":{"status":"disabled","type":"disabled"},"health":{"status":"disabled"},"functions":...,"capabilities":...,"dyncfg":{"status":"unavailable"}}]}],"versions":{"routing_hard_hash":1,"nodes_hard_hash":2,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":6,"alerts_soft_hash":8},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/function?function=topology:streaming 200 application/json no_cache=1
+actors hostname {"codec": "values", "values": ["unittest", "child"]}
+actors health_status {"codec": "values", "values": ["online", "disabled"]}
+actors health_critical {"codec": "values", "values": [0, 0]}
+actors health_warning {"codec": "values", "values": [2, 0]}
+actors health_clear {"codec": "values", "values": [0, 0]}
+inbound alerts_critical {"codec": "values", "values": []}
+inbound alerts_warning {"codec": "values", "values": []}

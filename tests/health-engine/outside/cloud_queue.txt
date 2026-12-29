@@ -1,0 +1,16 @@
+21 AlarmLogEntry ["one", "test.a", 1, 4] 00c49d2c23da
+32 AlarmLogEntry ["one", "test.a", 4, 6] f75aabe8443e
+42 AlarmLogEntry ["one", "test.a", 4, 5] f75420edefaa
+72 AlarmLogEntry ["one", "test.a", 5, 4] 708109704b67
+{"r":"cloud_version","now":1700000080,"id":"id1","version":1700000061}
+121 AlarmLogEntry ["one", "test.a", 5, 4] bc28b2ca3459
+{"r":"cloud_version","now":1700000140,"id":"id1","version":1700000101}
+142 AlarmLogEntry ["one", "test.a", 4, 6] 75f9df7e58a4
+217 AlarmLogEntry ["one", "test.a", 6, 2] c24f5b6a05e8
+{"r":"cloud_version","now":1700000545,"id":"id1","version":0}
+557 AlarmLogEntry ["one", "test.a", 2, 4] 423c6c4f070e
+1237 AlarmLogEntry ["one", "test.a", 4, 2] 53dbf1d99e2e
+{"r":"cloud_version","now":1700001275,"id":"id1","version":0}
+{"r":"cloud_version","now":1700001975,"id":"id1","version":0}
+{"answer": [["unittest", {"alert-count": 9, "alert-snapshot-count": 0, "alert-version": 0, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+rest e8f354300de732e01939fc022ea039c4db5c1921a8610673dc3c820b1a2f2e88

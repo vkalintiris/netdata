@@ -1,0 +1,4 @@
+31 AlarmLogEntry ["one", "test.a", 1, 6] 2276f0fe92a4
+{"r":"cloud_version","now":1700000050,"id":"id1","version":1700000010}
+{"answer": [["unittest", {"alert-count": 1, "alert-snapshot-count": 0, "alert-version": 1700000010, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+rest 0045e2f9a065b3734fdb5b1d508423f01ea6b75fec0c3bf27ff9c40a4b9a2568

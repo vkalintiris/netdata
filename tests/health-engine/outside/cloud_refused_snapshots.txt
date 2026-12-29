@@ -1,0 +1,38 @@
+{"r":"cloud_refused","now":1700000032,"name":"AlarmSnapshot","error":-8}
+33 AlarmSnapshot [1, 3] 74f3943db273
+33 AlarmSnapshot [2, 3] 6eaabbbc982e
+33 AlarmSnapshot [3, 3] e8afe3acd493
+{"r":"cloud_version","now":1700000060,"id":"id50","version":3485000020500}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 1, "alert-version": 3485000020500, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+{"r":"cloud_refused","now":1700000062,"name":"AlarmSnapshot","error":-8}
+{"r":"cloud_refused","now":1700000063,"name":"AlarmSnapshot","error":-8}
+{"r":"cloud_refused","now":1700000064,"name":"AlarmSnapshot","error":-8}
+{"r":"cloud_refused","now":1700000065,"name":"AlarmSnapshot","error":-8}
+66 AlarmSnapshot [1, 3] d9f19bf987d6
+66 AlarmSnapshot [2, 3] f99c6e75c879
+66 AlarmSnapshot [3, 3] 4feb93257709
+{"r":"cloud_version","now":1700000090,"id":"id50","version":3485000020500}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 2, "alert-version": 3485000020500, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+92 AlarmSnapshot [1, 3] 16d6671ec6a3
+{"r":"cloud_refused","now":1700000092,"name":"AlarmSnapshot","error":-8}
+93 AlarmSnapshot [1, 3] 7bf92224693d
+93 AlarmSnapshot [2, 3] 327e43ed6d2c
+93 AlarmSnapshot [3, 3] ecf03004b63e
+{"r":"cloud_version","now":1700000120,"id":"id50","version":3485000020500}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 3, "alert-version": 3485000020500, "checkpoint-count": 3, "updates": 1}]], "r": "cloud_state"}
+122 AlarmSnapshot [1, 3] efaf28a41b19
+126 AlarmSnapshot [1, 3] 3def44708550
+126 AlarmSnapshot [2, 3] d7ce7ef33423
+126 AlarmSnapshot [3, 3] 4cc8bcdd3027
+{"r":"cloud_version","now":1700000150,"id":"id50","version":3485000020500}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 4, "alert-version": 3485000020500, "checkpoint-count": 4, "updates": 1}]], "r": "cloud_state"}
+{"r":"cloud_refused","now":1700000152,"name":"AlarmSnapshot","error":-6}
+152 AlarmSnapshot [2, 3] 85c3d386e91f
+152 AlarmSnapshot [3, 3] e3d5a989239e
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 5, "alert-version": 3485000020500, "checkpoint-count": 5, "updates": 1}]], "r": "cloud_state"}
+177 AlarmSnapshot [1, 3] e1c0ab0d5c05
+177 AlarmSnapshot [2, 3] 88cba1fccb57
+177 AlarmSnapshot [3, 3] 842b70a8011f
+{"r":"cloud_version","now":1700000200,"id":"id50","version":3485000020500}
+{"answer": [["unittest", {"alert-count": 0, "alert-snapshot-count": 6, "alert-version": 3485000020500, "checkpoint-count": 6, "updates": 1}]], "r": "cloud_state"}
+rest 360e416cc8427676958ad41d3ae70a14cb46731429011501a05a26aa427ff900

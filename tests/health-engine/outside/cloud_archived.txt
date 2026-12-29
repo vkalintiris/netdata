@@ -1,0 +1,17 @@
+21 AlarmLogEntry ["one", "test.a", 1, 4] 08efd10b5d10
+21 AlarmLogEntry ["two", "test.a", 1, 4] 7af814ba82f7
+21 AlarmLogEntry ["one", "test.a", 1, 4] 32a36c6f849f
+21 AlarmLogEntry ["two", "test.a", 1, 4] c018650cbd58
+{"answer": [["unittest", {"alert-count": 2, "alert-snapshot-count": 0, "alert-version": 3400000020, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 2, "alert-snapshot-count": 0, "alert-version": 3400000020, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+41 AlarmLogEntry ["one", "test.a", 4, 5] 3e4bee9cf3d6
+41 AlarmLogEntry ["two", "test.a", 4, 5] a359c8ce7fc4
+{"answer": [["unittest", {"alert-count": 4, "alert-snapshot-count": 0, "alert-version": 3400000062, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 2, "alert-snapshot-count": 0, "alert-version": 3400000062, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+743 AlarmLogEntry ["one", "test.a", 1, 6] f3260d88dde0
+743 AlarmLogEntry ["two", "test.a", 1, 6] ebc83a64b665
+{"answer": [["unittest", {"alert-count": 4, "alert-snapshot-count": 0, "alert-version": 3400000062, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 4, "alert-snapshot-count": 0, "alert-version": 3400001484, "checkpoint-count": 1, "updates": 1}]], "r": "cloud_state"}
+772 AlarmSnapshot [1, 1] 87223249393e
+772 AlarmSnapshot [1, 1] 20666ec78897
+{"r":"cloud_version","now":1700000790,"id":"id2","version":3400000062}
+{"r":"cloud_version","now":1700000790,"id":"id6","version":3400001484}
+{"answer": [["unittest", {"alert-count": 4, "alert-snapshot-count": 1, "alert-version": 3400000062, "checkpoint-count": 2, "updates": 1}], ["child", {"alert-count": 4, "alert-snapshot-count": 1, "alert-version": 3400001484, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+rest f4a6c4452206eea4d53c8d2b34796a302200d2d8842edf96c0fdcef9e163e8b4

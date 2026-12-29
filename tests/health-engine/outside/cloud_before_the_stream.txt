@@ -1,0 +1,5 @@
+42 AlarmLogEntry ["one", "test.a", 4, 6] 1783148e3a03
+42 AlarmLogEntry ["two", "test.a", 4, 6] 7ff71acabe7d
+62 AlarmSnapshot [1, 1] 14322f1c120a
+{"r":"cloud_version","now":1700000063,"id":"id2","version":3400000082}
+rest 2743e07deb8dc464829a53cee2acc47a2cb39d30246587935256ebd8ee055a81

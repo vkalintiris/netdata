@@ -1,0 +1,9 @@
+11 AlarmLogEntry ["one", "test.a", 1, 6] bc00c476bf99
+11 AlarmLogEntry ["two", "test.a", 1, 6] f0255be344bb
+{"answer": [["unittest", {"alert-count": 2, "alert-snapshot-count": 0, "alert-version": 3400000020, "checkpoint-count": 1, "updates": 1}], ["child", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 0, "checkpoint-count": 0, "updates": 0}]], "r": "cloud_state"}
+22 AlarmSnapshot [1, 1] 8e04ba81529c
+25 AlarmSnapshot [1, 1] 6b006f434b9c
+{"answer": [["unittest", {"alert-count": 2, "alert-snapshot-count": 2, "alert-version": 3400000020, "checkpoint-count": 3, "updates": 1}], ["child", {"alert-count": 0, "alert-snapshot-count": 0, "alert-version": 0, "checkpoint-count": 1, "updates": 0}]], "r": "cloud_state"}
+{"r":"cloud_version","now":1700000026,"id":"id2","version":3400000020}
+{"r":"cloud_version","now":1700000026,"id":"id8","version":0}
+rest 0b74542dc91aa8c1f8f083996a23d70e9fdbce16a88a71daa1c1c5b5340df4cb

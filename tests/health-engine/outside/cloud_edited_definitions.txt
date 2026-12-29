@@ -1,0 +1,14 @@
+11 AlarmLogEntry ["one", "test.a", 1, 5] 95dc640c5308
+30 ProvideAlarmConfiguration [] 2469b7e8aab6
+32 AlarmLogEntry ["new", "test.a", 1, 5] ce16ea0ca20b
+35 ProvideAlarmConfiguration [] 2f6717a4359c
+40 ProvideAlarmConfiguration [] 8805ce66fc80
+40 ProvideAlarmConfiguration [] 94ce21c3a305
+{"r":"cloud_refused","now":1700000050,"name":"ProvideAlarmConfiguration","error":-8}
+50 ProvideAlarmConfiguration [] 94ce21c3a305
+50 ProvideAlarmConfiguration [] a434e1a45cf0
+50 ProvideAlarmConfiguration [] 8805ce66fc80
+50 ProvideAlarmConfiguration [] 2469b7e8aab6
+50 ProvideAlarmConfiguration [] 0003ed5a7b96
+{"r":"cloud_version","now":1700000050,"id":"id1","version":3400000041}
+rest 03cbf5666102b063b380e17db24ec14f0478e7cb8c6a258d528a0116f67acacd

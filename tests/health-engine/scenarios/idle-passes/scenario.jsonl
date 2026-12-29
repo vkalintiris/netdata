@@ -1,0 +1,10 @@
+# passes in which no alert is due: while one waits, while one is disabled, and after one was deleted
+{"do":"start","at":1700000000,"labels":{"_os":"linux"}}
+{"do":"chart","id":"test.a","context":"test.a","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.b","context":"test.b","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.c","context":"test.c","dims":[{"id":"value"}]}
+{"do":"run","n":100,"set":{"test.a":{"value":9},"test.b":{"value":9},"test.c":{"value":9}}}
+{"do":"silence","query":"cmd=DISABLE&alarm=off"}
+{"do":"run","n":100,"set":{"test.a":{"value":9},"test.b":{"value":9},"test.c":{"value":9}}}
+{"do":"free","chart":"test.c"}
+{"do":"run","n":100,"set":{"test.a":{"value":9},"test.b":{"value":9}}}

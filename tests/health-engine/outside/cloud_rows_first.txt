@@ -1,0 +1,8 @@
+22 AlarmLogEntry ["one", "test.a", 1, 5] 2a44e35484f0
+22 AlarmLogEntry ["two", "test.a", 1, 5] ebd435217829
+22 AlarmLogEntry ["two", "test.b", 1, 5] 772d646a9dd2
+{"answer": [["unittest", {"alert-count": 3, "alert-snapshot-count": 0, "alert-version": 5100000030, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+46 AlarmSnapshot [1, 1] 0cb80c584316
+{"answer": [["unittest", {"alert-count": 3, "alert-snapshot-count": 1, "alert-version": 3400000020, "checkpoint-count": 2, "updates": 1}]], "r": "cloud_state"}
+{"r":"cloud_version","now":1700000048,"id":"id2","version":3400000020}
+rest f8dedc9c7b4f75a51c21188365c942e9f3f5a97f07578d1ecf23dd83f0358470

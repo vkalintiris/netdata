@@ -1,0 +1,18 @@
+# a chart collected less often than its alerts are evaluated, windows that are not covered yet, times that are not aligned
+{"do":"start","at":1700000003,"labels":{"_os":"linux"},"history":300}
+{"do":"chart","id":"test.slow","context":"test.slow","every":10,"dims":[{"id":"value"}]}
+{"do":"chart","id":"test.fast","context":"test.fast","dims":[{"id":"value"}]}
+{"do":"run","n":100,"set":{"test.slow":{"value":[1,2,3]},"test.fast":{"value":1}}}
+# up and down within the delay, then a pause that resets the delay
+{"do":"run","n":15,"set":{"test.slow":{"value":9},"test.fast":{"value":9}}}
+{"do":"run","n":15,"set":{"test.slow":{"value":1},"test.fast":{"value":1}}}
+{"do":"run","n":15,"set":{"test.slow":{"value":9},"test.fast":{"value":9}}}
+{"do":"run","n":200,"set":{"test.slow":{"value":1},"test.fast":{"value":1}}}
+{"do":"run","n":60,"set":{"test.slow":{"value":9},"test.fast":{"value":9}}}
+# the clock is set back by 30 seconds, then by an hour
+{"do":"suspend","seconds":-30}
+{"do":"run","n":90,"set":{"test.slow":{"value":1},"test.fast":{"value":1}}}
+{"do":"suspend","seconds":-3600}
+{"do":"run","n":90,"set":{"test.slow":{"value":9},"test.fast":{"value":9}}}
+{"do":"suspend","seconds":4000}
+{"do":"run","n":200,"set":{"test.slow":{"value":1},"test.fast":{"value":1}}}

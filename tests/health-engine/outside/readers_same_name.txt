@@ -1,0 +1,295 @@
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.b.only":{
+            "id":1000000000,
+            "value":100,
+            "last_updated":1700000004,
+            "status":"CRITICAL"
+        }
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"only","ctx":"test.disk","ch":"test.b","ch_n":"test.other","st":"CRITICAL","fami":"family","info":"","sum":"","units":"units","tr_i":"id1","tr_v":100,"tr_t":1700000002,"cfg":"id2","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":100,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":3,"alerts_soft_hash":4},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"cr":1},"sts":{"min":10,"max":100,"avg":77.5,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":35.483871}},{"id":"test.disk","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":64.516129}}],"instances":[{"id":"test.a","nm":"test.b","ni":0,"con":35.483871,"ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":35.483871}},{"id":"test.b","nm":"test.other","ni":0,"con":64.516129,"ds":{"sl":2,"qr":2},"al":{"cr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":64.516129}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":35.483871},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":64.516129},"pri":1}],"labels":...,"alerts":[{"nm":"only","cr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":2,"qr":2},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000003,[55,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000004,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[10,100],"max":[100,100],"avg":[55,100],"arp":[0,0],"con":[35.483871,64.516129]}},"per_tier":[{"tier":0,"queries":4,"points":12,"update_every":1,"first_entry":1700000001,"last_entry":1700000004}]},"view":{"title":"Chart for contexts: test.context, test.disk","update_every":5,"after":1699999999,"before":1700000003,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[55,100],"max":[55,100],"avg":[55,100],"arp":[0,0],"con":[35.483871,64.516129]}},"min":55,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":1,"warning":0,"clear":0,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v1/chart?chart=test.a 200 application/json no_cache=1
+{
+    "id":"test.a",
+    "name":"test.b",
+    "type":"test",
+    "family":"family",
+    "context":"test.context",
+    "title":"title (test.b)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.b",
+    "chart_type":"line",
+    "duration":4,
+    "first_entry":1700000001,
+    "last_entry":1700000004,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 0 /api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.b",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000003,
+        "before":1700000004,
+        "now":1700000004,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":10,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":100,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000004,
+        "limit_last_collected_t":1700000004
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000004
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "only":{
+            "value":100,
+            "instance":"test.b",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 0 /api/v1/chart?chart=test.b 200 application/json no_cache=1
+{
+    "id":"test.b",
+    "name":"test.other",
+    "type":"test",
+    "family":"family",
+    "context":"test.disk",
+    "title":"title (test.other)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.other",
+    "chart_type":"line",
+    "duration":4,
+    "first_entry":1700000001,
+    "last_entry":1700000004,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "only":{
+            "id":"only",
+            "status":"CRITICAL",
+            "units":"units",
+            "duration":1
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 0 /api/v1/alarm_variables?chart=test.b 200 application/json no_cache=1
+{
+    "chart":"test.b",
+    "chart_name":"test.other",
+    "chart_context":"test.disk",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000003,
+        "before":1700000004,
+        "now":1700000004,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":100,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":1000,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000004,
+        "limit_last_collected_t":1700000004
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000004
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "only":{
+            "value":100,
+            "instance":"test.b",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 0 /api/v1/badge.svg?chart=test.b&alarm=only 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="95.22" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="95.22" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="32.77" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="32.77" width="62.45" height="20.00" fill="#e05d44"/><rect class="bdge-ttl-width" width="95.22" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="16.38" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">only</text><text class="bdge-lbl-lbl" x="16.38" y="14" fill="#fff" clip-path="url(#lbl-rect)">only</text><text class="bdge-lbl-val" x="62.99" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">100 units</text><text class="bdge-lbl-val" x="62.99" y="14" fill="#fff" clip-path="url(#val-rect)">100 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>
+== 0 /api/v1/chart?chart=test.other 200 application/json no_cache=1
+{
+    "id":"test.b",
+    "name":"test.other",
+    "type":"test",
+    "family":"family",
+    "context":"test.disk",
+    "title":"title (test.other)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"units",
+    "data_url":"/api/v1/data?chart=test.other",
+    "chart_type":"line",
+    "duration":4,
+    "first_entry":1700000001,
+    "last_entry":1700000004,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "only":{
+            "id":"only",
+            "status":"CRITICAL",
+            "units":"units",
+            "duration":1
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 0 /api/v1/alarm_variables?chart=test.other 200 application/json no_cache=1
+{
+    "chart":"test.b",
+    "chart_name":"test.other",
+    "chart_context":"test.disk",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000003,
+        "before":1700000004,
+        "now":1700000004,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":100,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":1000,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000004,
+        "limit_last_collected_t":1700000004
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000004
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "only":{
+            "value":100,
+            "instance":"test.b",
+            "context":"test.disk",
+            "score":2
+        }
+    }
+}
+== 0 /api/v1/badge.svg?chart=test.other&alarm=only 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="95.22" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="95.22" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="32.77" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="32.77" width="62.45" height="20.00" fill="#e05d44"/><rect class="bdge-ttl-width" width="95.22" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="16.38" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">only</text><text class="bdge-lbl-lbl" x="16.38" y="14" fill="#fff" clip-path="url(#lbl-rect)">only</text><text class="bdge-lbl-val" x="62.99" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">100 units</text><text class="bdge-lbl-val" x="62.99" y="14" fill="#fff" clip-path="url(#val-rect)">100 units</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>

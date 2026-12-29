@@ -1,0 +1,312 @@
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.a.one":{
+            "id":1000000000,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":10,
+            "last_updated":1700000004,
+            "status":"WARNING"
+        },
+        "test.b.two":{
+            "id":1000000002,
+            "value":1,
+            "last_updated":1700000004,
+            "status":"CLEAR"
+        }
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"units","tr_i":"id1","tr_v":10,"tr_t":1700000002,"cfg":"id2","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"WARNING","fami":"family","info":"","sum":"","units":"%","tr_i":"id3","tr_v":10,"tr_t":1700000002,"cfg":"id4","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":10,"t":1700000004},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"%","tr_i":"id5","tr_v":1,"tr_t":1700000002,"cfg":"id4","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":1,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":9,"alerts_soft_hash":12},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"cl":1,"wr":2},"sts":{"min":1,"max":100,"avg":52.75,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"cl":1,"wr":2},"sts":{"min":1,"max":100,"avg":52.75,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":52.1327014,"ds":{"sl":2,"qr":2},"al":{"wr":2},"sts":{"min":10,"max":100,"avg":55,"arp":0,"con":52.1327014}},{"id":"test.b","ni":0,"con":47.8672986,"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":47.8672986}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":1,"max":10,"avg":5.5,"arp":0,"con":5.2132701},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":94.7867299},"pri":1}],"labels":...,"alerts":[{"nm":"one","wr":1},{"nm":"two","cl":1,"wr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000003,[5.5,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000004,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[10,100],"avg":[5.5,100],"arp":[0,0],"con":[5.2132701,94.7867299]}},"per_tier":[{"tier":0,"queries":4,"points":12,"update_every":1,"first_entry":1700000001,"last_entry":1700000004}]},"view":{"title":"title","update_every":5,"after":1699999999,"before":1700000003,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[5.5,100],"max":[5.5,100],"avg":[5.5,100],"arp":[0,0],"con":[5.2132701,94.7867299]}},"min":5.5,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":2,"clear":1,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.b.two":{
+            "id":1000000002,
+            "value":1,
+            "last_updated":1700000004,
+            "status":"CLEAR"
+        }
+    }
+}
+== 0 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"%","tr_i":"id5","tr_v":1,"tr_t":1700000002,"cfg":"id4","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":1,"t":1700000004}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":11,"alerts_soft_hash":14},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":100}}],"instances":[{"id":"test.b","ni":0,"con":100,"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":100}}],"dimensions":[{"id":"value","ds":{"sl":1,"qr":1},"sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.990099},"pri":0},{"id":"limit","ds":{"sl":1,"qr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":99.009901},"pri":1}],"labels":...,"alerts":[{"nm":"two","cl":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":1,"qr":1},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000003,[1,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000004,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[1,100],"avg":[1,100],"arp":[0,0],"con":[0.990099,99.009901]}},"per_tier":[{"tier":0,"queries":2,"points":6,"update_every":1,"first_entry":1700000001,"last_entry":1700000004}]},"view":{"title":"title","update_every":5,"after":1699999999,"before":1700000003,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[1,1],"sts":{"min":[1,100],"max":[1,100],"avg":[1,100],"arp":[0,0],"con":[0.990099,99.009901]}},"min":1,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":1,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 0 /api/v1/alarms?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000013,
+    "status":true,
+    "now":1700000004,
+    "alarms":{
+        "test.b.two":{
+            "id":1000000002,
+            "config_hash_id":"id4",
+            "name":"two",
+            "chart":"test.b",
+            "class":"Unknown",
+            "component":"Unknown",
+            "type":"Unknown",
+            "active":true,
+            "disabled":false,
+            "silenced":false,
+            "exec":"./tell",
+            "recipient":"sysadmin",
+            "source":"line=9,file=ROOT/health.d/a.conf",
+            "units":"%",
+            "summary":"",
+            "info":"",
+            "status":"CLEAR",
+            "last_status_change":1700000002,
+            "last_updated":1700000004,
+            "next_update":1700000005,
+            "update_every":1,
+            "delay_up_duration":0,
+            "delay_down_duration":0,
+            "delay_max_duration":0,
+            "delay_multiplier":1.000000,
+            "delay":0,
+            "delay_up_to_timestamp":1700000002,
+            "warn_repeat_every":"0",
+            "crit_repeat_every":"0",
+            "value_string":"1%",
+            "last_repeat":"0",
+            "times_repeat":0,
+            "calc":"$value",
+            "calc_parsed":"${value}",
+            "warn":"$this > 5",
+            "warn_parsed":"(${this} > 5)",
+            "crit":"$this > 50",
+            "crit_parsed":"(${this} > 50)",
+            "green":null,
+            "red":null,
+            "value":1
+        }
+    }
+}
+== 0 /api/v1/alarms? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "latest_alarm_log_unique_id":1000000013,
+    "status":true,
+    "now":1700000004,
+    "alarms":{
+    }
+}
+== 0 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.b.two":{
+            "id":1000000002,
+            "value":1,
+            "last_updated":1700000004,
+            "status":"CLEAR"
+        }
+    }
+}
+== 0 /api/v1/alarms_values? 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+    }
+}
+== 0 /api/v1/allmetrics?format=shell 200 text/plain no_cache=1
+# chart: test.b (name: test.b)
+NETDATA_TEST_B_VALUE="1"      # units
+NETDATA_TEST_B_LIMIT="100"      # units
+NETDATA_TEST_B_VISIBLETOTAL="101"      # units
+# NETDATA ALARMS RUNNING
+NETDATA_ALARM_TEST_B_TWO_VALUE="1"      # %
+NETDATA_ALARM_TEST_B_TWO_STATUS="CLEAR"
+== 0 /api/v1/info? 200 application/json no_cache=1
+{
+    "version":V,
+    "uid":"id0",
+    "hosts-available":1,
+    "mirrored_hosts":["unittest"],
+    "mirrored_hosts_status":[{
+            "hostname":"unittest",
+            "hops":0,
+            "reachable":true,
+            "guid":"id0",
+            "node_id":null,
+            "claim_id":null
+        }],
+    "alarms":{
+        "normal":1,
+        "warning":0,
+        "critical":0
+    },
+    ...
+== 0 /api/v1/alarm_count? 200 application/json no_cache=1
+[0]
+== 2 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.b.two":{
+            "id":1000000002,
+            "value":1,
+            "last_updated":1700000006,
+            "status":"CLEAR"
+        }
+    }
+}
+== 2 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"%","tr_i":"id5","tr_v":1,"tr_t":1700000002,"cfg":"id4","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":1,"t":1700000006}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 2 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":10,"contexts_soft_hash":0,"alerts_hard_hash":11,"alerts_soft_hash":14},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":1,"qr":1},"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":100}}],"instances":[{"id":"test.b","ni":0,"con":100,"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":100}}],"dimensions":[{"id":"value","ds":{"sl":1,"qr":1},"sts":{"min":1,"max":1,"avg":1,"arp":0,"con":0.990099},"pri":0},{"id":"limit","ds":{"sl":1,"qr":1},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":99.009901},"pri":1}],"labels":...,"alerts":[{"nm":"two","cl":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":1,"qr":1},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000005,[1,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000006,"units":"units","dimensions":{"ids":["value","limit"],"units":["units","units"],"sts":{"min":[1,100],"max":[1,100],"avg":[1,100],"arp":[0,0],"con":[0.990099,99.009901]}},"per_tier":[{"tier":0,"queries":2,"points":10,"update_every":1,"first_entry":1700000001,"last_entry":1700000006}]},"view":{"title":"title","update_every":5,"after":1700000001,"before":1700000005,"units":"units","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["units","units"],"priorities":[0,1],"aggregated":[1,1],"sts":{"min":[1,100],"max":[1,100],"avg":[1,100],"arp":[0,0],"con":[0.990099,99.009901]}},"min":1,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 2 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":0,"warning":0,"clear":1,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v1/alarms_values?all 200 application/json no_cache=1
+{
+    "hostname":"unittest",
+    "alarms":{
+        "test.b.two":{
+            "id":1000000002,
+            "value":1,
+            "last_updated":1700000009,
+            "status":"CLEAR"
+        },
+        "test.a.one":{
+            "id":1000000000,
+            "value":100,
+            "last_updated":1700000009,
+            "status":"CRITICAL"
+        },
+        "test.a.two":{
+            "id":1000000001,
+            "value":100,
+            "last_updated":1700000009,
+            "status":"CRITICAL"
+        }
+    }
+}
+== 5 /api/v3/alerts?options=instances,values,minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0}],"alert_instances":[{"ni":0,"gi":1700000008,"nm":"one","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"","sum":"","units":"newer","tr_i":"id6","tr_v":100,"tr_t":1700000008,"cfg":"id2","src":"line=1,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":100,"t":1700000009},{"ni":0,"gi":1700000008,"nm":"two","ctx":"test.context","ch":"test.a","ch_n":"test.a","st":"CRITICAL","fami":"family","info":"","sum":"","units":"%","tr_i":"id7","tr_v":100,"tr_t":1700000008,"cfg":"id4","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":100,"t":1700000009},{"ni":0,"gi":1700000002,"nm":"two","ctx":"test.context","ch":"test.b","ch_n":"test.b","st":"CLEAR","fami":"family","info":"","sum":"","units":"%","tr_i":"id5","tr_v":1,"tr_t":1700000002,"cfg":"id4","src":"line=9,file=ROOT/health.d/a.conf","to":"sysadmin","tp":"","cm":"","cl":"","v":1,"t":1700000009}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v3/data?contexts=test.*&after=-5&points=1&options=jsonwrap,minify,unaligned 200 application/json no_cache=1
+{"api":3,"versions":{"routing_hard_hash":1,"nodes_hard_hash":1,"contexts_hard_hash":15,"contexts_soft_hash":0,"alerts_hard_hash":13,"alerts_soft_hash":18},"summary":{"nodes":[{"mg":"id0","nm":"unittest","ni":0,"st":{"ai":0,"code":200,"msg":"","ms":T},"is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"cl":1,"cr":2},"sts":{"min":1,"max":100,"avg":58.75,"arp":0,"con":100}}],"contexts":[{"id":"test.context","is":{"sl":2,"qr":2},"ds":{"sl":4,"qr":4},"al":{"cl":1,"cr":2},"sts":{"min":1,"max":100,"avg":58.75,"arp":0,"con":100}}],"instances":[{"id":"test.a","ni":0,"con":28.3687943,"ds":{"sl":2,"qr":2},"al":{"cr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":28.3687943}},{"id":"test.b","ni":0,"con":71.6312057,"ds":{"sl":2,"qr":2},"al":{"cl":1},"sts":{"min":1,"max":100,"avg":50.5,"arp":0,"con":71.6312057}}],"dimensions":[{"id":"value","ds":{"sl":2,"qr":2},"sts":{"min":1,"max":100,"avg":17.5,"arp":0,"con":14.893617},"pri":0},{"id":"limit","ds":{"sl":2,"qr":2},"sts":{"min":100,"max":100,"avg":100,"arp":0,"con":85.106383},"pri":1}],"labels":...,"alerts":[{"nm":"one","cr":1},{"nm":"two","cl":1,"cr":1}]},"totals":{"nodes":{"sl":1,"qr":1},"contexts":{"sl":1,"qr":1},"instances":{"sl":2,"qr":2},"dimensions":{"sl":2,"qr":2},"label_keys":{"sl":2,"qr":2},"label_key_values":{"sl":2,"qr":2}},"functions":...,"result":{"labels":["time","value","limit"],"point":{"value":0,"arp":1,"pa":2},"data":[[1700000008,[50.5,0,0],[100,0,0]]]},"db":{"tiers":1,"update_every":1,"first_entry":1700000001,"last_entry":1700000009,"units":"newer","dimensions":{"ids":["value","limit"],"units":["newer","newer"],"sts":{"min":[1,100],"max":[100,100],"avg":[17.5,100],"arp":[0,0],"con":[14.893617,85.106383]}},"per_tier":[{"tier":0,"queries":4,"points":14,"update_every":1,"first_entry":1700000001,"last_entry":1700000009}]},"view":{"title":"title","update_every":5,"after":1700000004,"before":1700000008,"units":"newer","chart_type":"line","dimensions":{"grouped_by":["dimension"],"ids":["value","limit"],"names":["value","limit"],"units":["newer","newer"],"priorities":[0,1],"aggregated":[2,2],"sts":{"min":[50.5,100],"max":[50.5,100],"avg":[50.5,100],"arp":[0,0],"con":[33.5548173,66.4451827]}},"min":50.5,"max":100},"agents":...,"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v3/nodes?options=minify 200 application/json no_cache=1
+{"api":2,"nodes":[{"mg":"id0","nm":"unittest","ni":0,"v":V,"labels":{"role":"parent"},"hw":...,"os":...,"state":"reachable","health":{"status":"online","alerts":{"critical":2,"warning":0,"clear":1,"undefined":0,"uninitialized":0}},"capabilities":...}],"timings":{"routing_ms":T,"node_max_ms":T,"total_ms":T}}
+== 5 /api/v1/chart?chart=test.a 200 application/json no_cache=1
+{
+    "id":"test.a",
+    "name":"test.a",
+    "type":"test",
+    "family":"family",
+    "context":"test.context",
+    "title":"title (test.a)",
+    "priority":1,
+    "plugin":"health-trace",
+    "module":"",
+    "units":"newer",
+    "data_url":"/api/v1/data?chart=test.a",
+    "chart_type":"line",
+    "duration":3,
+    "first_entry":1700000007,
+    "last_entry":1700000009,
+    "update_every":1,
+    "dimensions":{
+        "value":{
+            "name":"value"
+        },
+        "limit":{
+            "name":"limit"
+        }
+    },
+    "chart_variables":{
+    },
+    "green":null,
+    "red":null,
+    "alarms":{
+        "one":{
+            "id":"one",
+            "status":"CRITICAL",
+            "units":"newer",
+            "duration":1
+        },
+        "two":{
+            "id":"two",
+            "status":"CRITICAL",
+            "units":"%",
+            "duration":1
+        }
+    },
+    "chart_labels":{
+        "_collect_module":"[none]",
+        "_collect_plugin":"health-trace"
+    },
+    "functions":...
+}
+== 5 /api/v1/alarm_variables?chart=test.a 200 application/json no_cache=1
+{
+    "chart":"test.a",
+    "chart_name":"test.a",
+    "chart_context":"test.context",
+    "family":"family",
+    "host":"unittest",
+    "current_alert_values":{
+        "this":null,
+        "after":1700000008,
+        "before":1700000009,
+        "now":1700000009,
+        "status":-2,
+        "REMOVED":-2,
+        "UNDEFINED":-1,
+        "UNINITIALIZED":0,
+        "CLEAR":1,
+        "WARNING":3,
+        "CRITICAL":4,
+        "green":null,
+        "red":null
+    },
+    "dimensions_last_stored_values":{
+        "value":100,
+        "limit":100
+    },
+    "dimensions_last_collected_values":{
+        "value_raw":1000,
+        "limit_raw":1000
+    },
+    "dimensions_last_collected_time":{
+        "value_last_collected_t":1700000009,
+        "limit_last_collected_t":1700000009
+    },
+    "chart_variables":{
+        "update_every":1,
+        "last_collected_t":1700000009
+    },
+    "host_variables":{
+    },
+    "alerts":{
+        "two":{
+            "value":1,
+            "instance":"test.b",
+            "context":"test.context",
+            "score":2
+        },
+        "one":{
+            "value":100,
+            "instance":"test.a",
+            "context":"test.context",
+            "score":2
+        }
+    }
+}
+== 5 /api/v1/badge.svg?chart=test.a&alarm=one 200 image/svg+xml no_cache=1
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="98.80" height="20.00"><linearGradient id="smooth" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><mask id="round"><rect class="bdge-ttl-width" width="98.80" height="20.00" rx="3.00" fill="#fff"/></mask><g mask="url(#round)"><rect class="bdge-rect-lbl" width="29.59" height="20.00" fill="#555"/><rect class="bdge-rect-val" x="29.59" width="69.21" height="20.00" fill="#e05d44"/><rect class="bdge-ttl-width" width="98.80" height="20.00" fill="url(#smooth)"/></g><g text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11.00"><text class="bdge-lbl-lbl" x="14.79" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#lbl-rect)">one</text><text class="bdge-lbl-lbl" x="14.79" y="14" fill="#fff" clip-path="url(#lbl-rect)">one</text><text class="bdge-lbl-val" x="63.19" y="15" fill="#010101" fill-opacity=".3" clip-path="url(#val-rect)">100 newer</text><text class="bdge-lbl-val" x="63.19" y="14" fill="#fff" clip-path="url(#val-rect)">100 newer</text></g><script type="text/javascript">var bdg_horiz_padding = 4;function netdata_bdge_each(list, attr, value){Array.prototype.forEach.call(list, function(el){el.setAttribute(attr, value);});};var this_svg = document.currentScript.closest("svg");var elem_lbl = this_svg.getElementsByClassName("bdge-lbl-lbl");var elem_val = this_svg.getElementsByClassName("bdge-lbl-val");var lbl_size = elem_lbl[0].getBBox();var val_size = elem_val[0].getBBox();var width_total = lbl_size.width + bdg_horiz_padding*2;this_svg.getElementsByClassName("bdge-rect-lbl")[0].setAttribute("width", width_total);netdata_bdge_each(elem_lbl, "x", (lbl_size.width / 2) + bdg_horiz_padding);netdata_bdge_each(elem_val, "x", width_total + (val_size.width / 2) + bdg_horiz_padding);var val_rect = this_svg.getElementsByClassName("bdge-rect-val")[0];val_rect.setAttribute("width", val_size.width + bdg_horiz_padding*2);val_rect.setAttribute("x", width_total);width_total += val_size.width + bdg_horiz_padding*2;var width_update_elems = this_svg.getElementsByClassName("bdge-ttl-width");netdata_bdge_each(width_update_elems, "width", width_total);this_svg.setAttribute("width", width_total);</script></svg>

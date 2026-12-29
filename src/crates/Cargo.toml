@@ -44,6 +44,14 @@ members = [
     # NetFlow plugin.
     "netflow-plugin",
 
+    # PromQL: the crates that reproduce Go, and the engine.
+    "go-compat/go-regex",
+    "go-compat/go-std",
+    "promql-engine",
+
+    # The alert engine.
+    "health-engine",
+
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
 ]
@@ -90,6 +98,14 @@ sfst = { path = "sfst" }
 treight = { path = "treight" }
 wal = { path = "wal" }
 
+# Internal crates: alerts.
+netdata-health-engine = { path = "health-engine" }
+
+# Internal crates: PromQL.
+go-regex = { path = "go-compat/go-regex" }
+go-std = { path = "go-compat/go-std" }
+netdata-promql-engine = { path = "promql-engine" }
+
 # External crates used by more than one group (plugin SDK, OTel, NetFlow,
 # netipc).
 allocative = "0.3.4"
@@ -135,6 +151,7 @@ tracing-subscriber = "0.3"
 twox-hash = { version = "2.1", default-features = false }
 uuid = { version = "1.0"}
 zerocopy = { version = "0.9.0-alpha.0" }
+zmij = "1.0"
 
 # External crates: shared Rust plugin SDK only.
 atoi = "2.0"

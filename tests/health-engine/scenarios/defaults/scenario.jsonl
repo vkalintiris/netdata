@@ -1,0 +1,15 @@
+# settings of netdata.conf that change what the engine does
+{"do":"start","labels":{"_os":"linux"}}
+{"do":"chart","id":"test.a","context":"test.context","dims":[{"id":"value"}]}
+{"do":"run","n":12,"set":{"test.a":{"value":0}}}
+{"do":"run","n":40,"set":{"test.a":{"value":6}}}
+{"do":"run","n":40,"set":{"test.a":{"value":9}}}
+{"do":"run","n":10,"set":{"test.a":{"value":0}}}
+{"do":"run","n":10,"set":{"test.a":{"value":9}}}
+{"do":"run","n":60,"set":{"test.a":{"value":0}}}
+{"do":"suspend","seconds":300}
+{"do":"run","n":60,"set":{"test.a":{"value":9}}}
+# its chart goes away while it repeats, and another chart of the node is alive
+{"do":"chart","id":"test.b","context":"test.context","dims":[{"id":"value"}]}
+{"do":"obsolete","chart":"test.a"}
+{"do":"run","n":120,"set":{"test.b":{"value":0}}}
