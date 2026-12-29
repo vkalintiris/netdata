@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::provider::{Invocation, Provider, Responder};
+use crate::provider::{Answer, Invocation, Provider, Responder};
 use crate::registry::{HostFunctions, HostHooks, sanitize, sanitize_command};
 use crate::reply::{Reply, status};
 use crate::sync::lock;
@@ -268,7 +268,7 @@ impl Functions {
                 cancelled: cancel.clone(),
             },
             Responder {
-                reply: reply_tx,
+                reply: Answer::Call(reply_tx),
                 progress: progress_tx,
             },
         );

@@ -11,4 +11,15 @@ workspace = true
 
 [dependencies]
 nd-functions = { workspace = true }
+nd-log = { workspace = true }
+nd-plugin-proto = { workspace = true }
 nd-text = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "test-util"] }

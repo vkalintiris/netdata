@@ -73,17 +73,77 @@ impl Invocation {
     }
 }
 
+pub(crate) enum Answer {
+    /// The caller that waits.
+    Call(oneshot::Sender<Reply>),
+    Hook(Hook),
+}
+
+type Then = Box<dyn FnOnce(Option<Reply>) + Send>;
+
+/// Runs its function once, also when it is dropped unanswered.
+pub(crate) struct Hook(Option<Then>);
+
+impl Hook {
+    fn run(&mut self, reply: Option<Reply>) {
+        if let Some(then) = self.0.take() {
+            then(reply);
+        }
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        self.run(None);
+    }
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Call(_) => "Call",
+            Self::Hook(_) => "Hook",
+        })
+    }
+}
+
 /// The place for the one answer of a call.
 #[derive(Debug)]
 pub struct Responder {
-    pub(crate) reply: oneshot::Sender<Reply>,
+    pub(crate) reply: Answer,
     pub(crate) progress: watch::Sender<(u64, u64)>,
 }
 
 impl Responder {
+    /// A responder whose answer goes to `then`, on the thread that answers and before anything that thread does
+    /// next. `None`: it was dropped, there is no answer. It reports progress to nobody.
+    pub fn new(then: impl FnOnce(Option<Reply>) + Send + 'static) -> Self {
+        let (progress, _) = watch::channel((0, 0));
+        Self {
+            reply: Answer::Hook(Hook(Some(Box::new(then)))),
+            progress,
+        }
+    }
+
+    /// For a provider that hands a call on and has to see the answer first: a responder whose answer goes to
+    /// `then` with this one, as [`Responder::new`] does. Progress reported to it reaches this call.
+    pub fn intercept(
+        self,
+        then: impl FnOnce(Option<Reply>, Responder) + Send + 'static,
+    ) -> Responder {
+        let progress = self.progress.clone();
+        Responder {
+            progress,
+            ..Responder::new(move |reply| then(reply, self))
+        }
+    }
+
     /// Ignored when the call has already ended.
     pub fn respond(self, reply: Reply) {
-        let _ = self.reply.send(reply);
+        match self.reply {
+            Answer::Call(call) => drop(call.send(reply)),
+            Answer::Hook(mut hook) => hook.run(Some(reply)),
+        }
     }
 
     /// Reports how much is done. A zero keeps the earlier number.

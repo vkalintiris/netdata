@@ -1,2 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dynamic configuration: what can be configured while the daemon runs, and what users changed.
+//!
+//! Plugins (the `CONFIG` keyword, [`DynCfg::config`]) and the daemon ([`DynCfg::add`]) register configurations.
+//! Users change them with the Function `config`, which [`DynCfg`] registers on the local host: `config tree` shows
+//! them and `config <id> <command>` goes to the owner. The daemon stores what the owner accepted in
+//! `<varlib>/config/*.dyncfg`, and repeats it when the owner registers the configuration again.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
+)]
+
+mod command;
+mod daemon;
+mod files;
+mod node;
+mod restore;
+mod service;
+mod tree;
+
+pub use command::api_command;
+pub use daemon::{Configurable, Declaration, Request, message};
+pub use node::Action;
+pub use service::{DynCfg, Settings};
+pub use tree::Agent;
+
+pub use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};

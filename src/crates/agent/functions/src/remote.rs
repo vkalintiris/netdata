@@ -81,16 +81,18 @@ impl<L: Link> Remote<L> {
 impl<L: Link> Provider for Remote<L> {
     fn start(&self, call: Invocation, responder: Responder) {
         let transaction = call.transaction;
-        {
-            let mut pending = lock(&self.pending);
-            let Some(pending) = pending.as_mut() else {
-                responder.respond(Reply::error(
-                    status::SERVICE_UNAVAILABLE,
-                    "The plugin that offered this function is not available.",
-                ));
-                return;
-            };
-            pending.insert(transaction, responder);
+        // a responder may run code when it is answered or dropped, so not under the lock
+        let (replaced, refused) = match lock(&self.pending).as_mut() {
+            Some(pending) => (pending.insert(transaction, responder), None),
+            None => (None, Some(responder)),
+        };
+        drop(replaced);
+        if let Some(responder) = refused {
+            responder.respond(Reply::error(
+                status::SERVICE_UNAVAILABLE,
+                "The plugin that offered this function is not available.",
+            ));
+            return;
         }
 
         let mut message = Vec::new();

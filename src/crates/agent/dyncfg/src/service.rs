@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The configurations of the local host: who registers them, and what is repeated to them.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use nd_functions::{
+    Access, Definition, HostFunctions, Invocation, Origin, Provider, Remover, Responder,
+    validate_payload,
+};
+use nd_plugin_proto::command::{Config, ConfigAction, ConfigCreate};
+use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::command::Method;
+use crate::daemon::{Configurable, Declaration, Request};
+use crate::files::{self, Store};
+use crate::node::{
+    Action, Current, Node, Owner, Phase, Restore, Saved, is_job_of, is_success, is_valid_id,
+    now_ut, sanitize_cmds, status_of, template_of,
+};
+use crate::restore::{Claim, Delivery, REPLAY_TIMEOUT};
+use crate::tree::Agent;
+
+const SIGNED_ID: u32 = 1 << 0;
+const SAME_SPACE: u32 = 1 << 1;
+const COMMERCIAL_SPACE: u32 = 1 << 2;
+const ANONYMOUS_DATA: u32 = 1 << 3;
+const VIEW_AGENT_CONFIG: u32 = 1 << 5;
+const EDIT_AGENT_CONFIG: u32 = 1 << 6;
+const DEFAULT_VIEW: Access = Access(SIGNED_ID | SAME_SPACE | VIEW_AGENT_CONFIG);
+const DEFAULT_EDIT: Access = Access(SIGNED_ID | SAME_SPACE | COMMERCIAL_SPACE | EDIT_AGENT_CONFIG);
+/// What the daemon has when it repeats a command by itself.
+const ALL_ACCESS: Access = Access((1 << 11) - 1);
+/// The time a user command has, as C registers it.
+const TIMEOUT_S: i32 = 120;
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where the files are, and whose configurations these are.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// Saved configurations are in `config/` under it.
+    pub varlib_dir: PathBuf,
+    /// Schema files are in `schema.d/` under these two.
+    pub user_config_dir: PathBuf,
+    pub stock_config_dir: PathBuf,
+    /// The machine GUID of the local host.
+    pub host: Uuid,
+}
+
+/// Where the schema files are.
+pub(crate) struct SchemaDirs([PathBuf; 2]);
+
+impl SchemaDirs {
+    pub(crate) fn find(&self, id: &str) -> Option<Vec<u8>> {
+        let [user, stock] = &self.0;
+        files::schema([user, stock], id)
+    }
+}
+
+/// Where the answer to something the daemon sent by itself goes.
+pub(crate) enum ReplyTo {
+    /// A repeat of the enabled state or of saved settings.
+    Replay {
+        id: String,
+        serial: u64,
+        action: Action,
+    },
+    Restore(Delivery),
+}
+
+/// A command the daemon sends by itself, after it has let go of its lock.
+pub(crate) struct Effect {
+    pub owner: Option<Owner>,
+    /// The configuration that gets it.
+    pub id: String,
+    /// `None` for a command of the restore protocol, which only plugins get.
+    pub action: Option<Action>,
+    pub name: Option<String>,
+    pub command: String,
+    pub payload: Option<Arc<[u8]>>,
+    pub source: String,
+    pub reply_to: ReplyTo,
+}
+
+pub(crate) struct State {
+    pub nodes: BTreeMap<String, Node>,
+    pub files: Store,
+    pub functions: Arc<HostFunctions>,
+    pub host: Uuid,
+    pub schema_dirs: SchemaDirs,
+    pub agent: Box<dyn Fn() -> Agent + Send>,
+    me: Weak<DynCfg>,
+    counter: u64,
+}
+
+/// What a registration brings.
+struct Spec<'a> {
+    id: &'a str,
+    path: String,
+    status: Status,
+    kind: ConfigType,
+    source_type: SourceType,
+    source: String,
+    cmds: Cmds,
+    view_access: Access,
+    edit_access: Access,
+    owner: Owner,
+    claim: Option<Claim<'a>>,
+}
+
+impl State {
+    pub(crate) fn next(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+
+    /// Adds a node, or merges into the one of the same id. What users saved stays.
+    pub(crate) fn merge(&mut self, id: &str, new: Node, replace_owner: bool) {
+        let serial = self.next();
+        match self.nodes.get_mut(id) {
+            Some(node) => {
+                node.host = new.host;
+                node.path = new.path;
+                node.cmds = new.cmds;
+                node.kind = new.kind;
+                node.view_access = new.view_access;
+                node.edit_access = new.edit_access;
+                node.current = Current {
+                    created_ut: node.current.created_ut.min(new.current.created_ut),
+                    modified_ut: node.current.modified_ut.max(new.current.modified_ut),
+                    ..new.current
+                };
+                if node.owner.is_none() || replace_owner {
+                    node.owner = new.owner;
+                    node.sync = new.sync;
+                }
+            }
+            None => {
+                self.nodes.insert(id.to_string(), Node { serial, ..new });
+            }
+        }
+    }
+
+    /// Registers the Function `config <id>`.
+    fn list(&mut self, id: &str) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let Some(owner) = node.owner.clone() else {
+            return;
+        };
+        node.listed = true;
+        let name = format!("config {id}");
+        let definition = Definition {
+            name: name.as_bytes(),
+            help: b"Dynamic configuration",
+            tags: b"config",
+            timeout_s: TIMEOUT_S,
+            priority: 1000,
+            version: 0,
+            access: Access(node.view_access.0 & node.edit_access.0),
+        };
+        let method = Method::new(self.me.clone(), Some(owner), false);
+        self.functions
+            .register(Origin::Daemon, definition, Arc::new(method));
+    }
+
+    pub(crate) fn unlist(&mut self, id: &str) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.listed = false;
+        }
+        let name = format!("config {id}");
+        self.functions.unregister(name.as_bytes(), Remover::Daemon);
+    }
+
+    /// A repeat of `action` for a configuration, if its owner can take it.
+    pub(crate) fn replay(&self, id: &str, action: Action) -> Option<Effect> {
+        let node = self.nodes.get(id)?;
+        let route_id = if action == Action::Add {
+            template_of(id)?
+        } else {
+            id
+        };
+        let route = self.nodes.get(route_id)?;
+        if node.restore.phase != Phase::Legacy
+            || route.restore.phase != Phase::Legacy
+            || !route.cmds.contains(action.cmd())
+            || !route.is_available()
+        {
+            return None;
+        }
+        let payload = if matches!(action, Action::Add | Action::Update) {
+            if node.saved.source_type != SourceType::Dyncfg {
+                return None;
+            }
+            Some(node.saved.payload.clone().filter(|p| !p.is_empty())?)
+        } else {
+            None
+        };
+        let name = (action == Action::Add).then(|| id.rsplit_once(':').map_or("", |n| n.1));
+        let mut command = format!("config {route_id} {}", action.name());
+        if let Some(name) = name {
+            command.push(' ');
+            command.push_str(name);
+        }
+        Some(Effect {
+            owner: route.owner.clone(),
+            id: route_id.to_string(),
+            action: Some(action),
+            name: name.map(str::to_string),
+            command,
+            payload,
+            source: node.saved.source.clone(),
+            reply_to: ReplyTo::Replay {
+                id: id.to_string(),
+                serial: node.serial,
+                action,
+            },
+        })
+    }
+
+    fn replayed(&mut self, id: &str, serial: u64, action: Action, code: u16) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        if node.serial != serial || node.restore.phase != Phase::Legacy {
+            return;
+        }
+        if !is_success(code) {
+            tracing::error!(
+                "DYNCFG: received response code {code} on request to id '{id}', cmd: {}",
+                action.name()
+            );
+            if matches!(action, Action::Add | Action::Update) {
+                node.plugin_rejected = true;
+            }
+            return;
+        }
+        match action {
+            Action::Add | Action::Update => {
+                node.saved.status = status_of(code);
+                node.adopted(code);
+            }
+            Action::Disable => {
+                node.saved.status = Status::Disabled;
+                node.current.status = Status::Disabled;
+            }
+            Action::Enable => {
+                node.saved.status = status_of(code);
+                node.current.status = node.saved.status;
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a plugin's line is about the registration it published.
+    fn matches(
+        &self,
+        id: &str,
+        connection: Option<&Arc<dyn Provider>>,
+        generation: Option<&str>,
+    ) -> bool {
+        let Some(node) = self.nodes.get(id) else {
+            return false;
+        };
+        if let Some(connection) = connection
+            && !node
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.is_connection(connection))
+        {
+            return false;
+        }
+        match generation {
+            None => node.restore.phase == Phase::Legacy,
+            Some(g) => node.restore.published && node.restore.generation == g,
+        }
+    }
+
+    fn delete(
+        &mut self,
+        id: &str,
+        connection: Option<&Arc<dyn Provider>>,
+        generation: Option<&str>,
+    ) {
+        if !self.matches(id, connection, generation) {
+            return;
+        }
+        self.unlist(id);
+        let present = self.files.is_present(id);
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let r = &node.restore;
+        if r.stock_add != 0 {
+            let (parent, stock_add, deadline) = (r.parent, r.stock_add, r.edit_deadline);
+            self.begin_add(id, parent, stock_add, deadline);
+        } else if r.mutation == Some(Action::Remove) {
+            // the accepted Remove deletes the node
+            node.restore.published = false;
+        } else if node.saved.saves == 0 && !present {
+            self.nodes.remove(id);
+        } else if generation.is_some() {
+            node.restore = Restore {
+                phase: Phase::Withdrawn,
+                ..Restore::default()
+            };
+        }
+    }
+
+    /// The plugin takes a stock job off the list but keeps retrying it.
+    fn unlisted_by_plugin(
+        &mut self,
+        id: &str,
+        connection: &Arc<dyn Provider>,
+        generation: &str,
+    ) -> Option<Effect> {
+        if !self.matches(id, Some(connection), Some(generation)) {
+            return None;
+        }
+        let parent_disabled = self.parent_of(id).map(|p| p.saved.user_disabled);
+        let node = self.nodes.get_mut(id)?;
+        if node.kind != ConfigType::Job || node.restore.hidden {
+            return None;
+        }
+        node.restore.hidden = true;
+        let decide = parent_disabled.is_some_and(|parent_disabled| {
+            node.restore.policy_pending
+                || parent_disabled
+                || node.saved.user_disabled
+                || node.restore.disable_requested
+        });
+        if !decide {
+            return None;
+        }
+        self.apply_policy(id, Action::Enable)
+    }
+
+    fn report(
+        &mut self,
+        id: &str,
+        status: Status,
+        connection: Option<&Arc<dyn Provider>>,
+        generation: Option<&str>,
+    ) {
+        if status == Status::None {
+            tracing::error!("DYNCFG: status provided to id '{id}' is invalid. Ignoring it.");
+            return;
+        }
+        if !self.matches(id, connection, generation) {
+            return;
+        }
+        if let Some(node) = self.nodes.get_mut(id)
+            && !node.restore.hidden
+        {
+            node.current.status = status;
+            node.restore.health += 1;
+        }
+    }
+
+    /// A registration, and what it brings back from the saved state.
+    fn add(&mut self, host: Uuid, spec: Spec<'_>, effects: &mut Vec<Effect>) -> bool {
+        let id = spec.id;
+        if !is_valid_id(id) {
+            tracing::error!("DYNCFG: id '{id}' is invalid. Ignoring dynamic configuration for it.");
+            return false;
+        }
+        let template = template_of(id).and_then(|t| self.nodes.get(t));
+        if spec.kind == ConfigType::Job && template.is_none_or(|t| t.kind != ConfigType::Template) {
+            tracing::error!(
+                "DYNCFG: job id '{id}' does not have a registered template. Ignoring dynamic configuration for it."
+            );
+            return false;
+        }
+        let cmds = sanitize_cmds(spec.kind, spec.source_type, spec.cmds);
+        if cmds != spec.cmds {
+            let names = |c: Cmds| c.names().collect::<Vec<_>>().join(" ");
+            tracing::info!(
+                "DYNCFG: id '{id}' was declared with cmds: {}, but they have sanitized to: {}",
+                names(spec.cmds),
+                names(cmds)
+            );
+        }
+        if let Some(claim) = &spec.claim {
+            let same = self.nodes.get(id).is_some_and(|n| {
+                matches!(&spec.owner, Owner::Plugin(p) if n.owner.as_ref().is_some_and(|o| o.is_connection(p)))
+            });
+            if !self.accepts(id, spec.kind, claim, same) {
+                return true;
+            }
+        } else if let Owner::Plugin(connection) = &spec.owner {
+            // a connection that negotiated the restore protocol for this id keeps to it
+            let negotiated = self.nodes.get(id).is_some_and(|n| {
+                n.restore.phase != Phase::Legacy
+                    && n.owner
+                        .as_ref()
+                        .is_some_and(|o| o.is_connection(connection))
+            });
+            if negotiated {
+                return true;
+            }
+        }
+
+        let default = |access: Access, or: Access| if access.0 == 0 { or } else { access };
+        let now = now_ut();
+        let node = Node {
+            serial: 0,
+            host,
+            path: spec.path,
+            cmds,
+            kind: spec.kind,
+            view_access: default(spec.view_access, DEFAULT_VIEW),
+            edit_access: default(spec.edit_access, DEFAULT_EDIT),
+            current: Current {
+                status: spec.status,
+                source_type: spec.source_type,
+                source: spec.source,
+                created_ut: now,
+                modified_ut: now,
+            },
+            saved: Saved::default(),
+            restart_required: false,
+            plugin_rejected: false,
+            sync: matches!(spec.owner, Owner::Daemon(_)),
+            listed: false,
+            owner: Some(spec.owner),
+            restore: Restore::default(),
+        };
+        self.merge(id, node, true);
+
+        let mut deliveries = Vec::new();
+        self.start_registration(id, spec.claim.as_ref(), &mut deliveries);
+        let binding = self.nodes.get(id).map_or(0, |n| n.restore.binding);
+        self.list(id);
+
+        if spec.claim.is_some() {
+            effects.append(&mut deliveries);
+            if spec.kind == ConfigType::Template && binding != 0 {
+                self.restore_children(id, None, effects);
+            }
+            return true;
+        }
+        self.replay_saved(id, effects);
+        true
+    }
+
+    /// Without the restore protocol: the enabled state, then the saved settings.
+    fn replay_saved(&mut self, id: &str, effects: &mut Vec<Effect>) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        let (kind, source_type) = (node.kind, node.current.source_type);
+
+        if kind != ConfigType::Template && node.cmds.0 & (Cmds::ENABLE.0 | Cmds::DISABLE.0) != 0 {
+            let template_disabled = kind == ConfigType::Job
+                && self.parent_of(id).is_some_and(|p| p.saved.user_disabled);
+            let disabled = node.saved.user_disabled
+                || node.current.status == Status::Disabled
+                || template_disabled;
+            let action = if disabled {
+                Action::Disable
+            } else {
+                Action::Enable
+            };
+            effects.extend(self.replay(id, action));
+        }
+
+        match kind {
+            // a job registered as the user's own has the settings already
+            ConfigType::Job if source_type == SourceType::Dyncfg => {}
+            ConfigType::Template => {
+                let jobs: Vec<String> = self
+                    .nodes
+                    .keys()
+                    .filter(|job| is_job_of(job, id))
+                    .cloned()
+                    .collect();
+                for job in jobs {
+                    if self.retire_private_child(&job, 0) {
+                        continue;
+                    }
+                    if let Some(node) = self.nodes.get_mut(&job)
+                        && node.kind == ConfigType::Job
+                        && node.saved.source_type == SourceType::Dyncfg
+                    {
+                        node.restore = Restore::default();
+                        effects.extend(self.replay(&job, Action::Add));
+                    }
+                }
+            }
+            _ => effects.extend(self.replay(id, Action::Update)),
+        }
+    }
+}
+
+/// The configurations of the local host. See the crate documentation.
+pub struct DynCfg {
+    pub(crate) state: Mutex<State>,
+    /// The plugin call that each command in progress waits for.
+    pub(crate) in_flight: Mutex<HashMap<Uuid, Arc<dyn Provider>>>,
+    host: Uuid,
+    pub(crate) runtime: Handle,
+}
+
+impl DynCfg {
+    /// Reads the saved configurations and registers the Function `config` on the local host's `functions`.
+    /// Call it before any plugin starts. `agent` describes this agent in the tree.
+    pub fn new(
+        settings: Settings,
+        functions: Arc<HostFunctions>,
+        runtime: Handle,
+        agent: impl Fn() -> Agent + Send + 'static,
+    ) -> Arc<Self> {
+        let (files, saved) = Store::load(&settings.varlib_dir);
+        let host = settings.host;
+        let schema_dirs = SchemaDirs([settings.user_config_dir, settings.stock_config_dir]);
+        let dyncfg = Arc::new_cyclic(|me| Self {
+            state: Mutex::new(State {
+                nodes: BTreeMap::new(),
+                files,
+                functions: functions.clone(),
+                host,
+                schema_dirs,
+                agent: Box::new(agent),
+                me: me.clone(),
+                counter: 0,
+            }),
+            in_flight: Mutex::default(),
+            host,
+            runtime,
+        });
+        {
+            let mut state = dyncfg.state();
+            for (id, mut node) in saved {
+                // C leaves them open to anybody until the owner comes back
+                node.view_access = DEFAULT_VIEW;
+                node.edit_access = DEFAULT_EDIT;
+                if !is_valid_id(&id) {
+                    tracing::error!(
+                        "DYNCFG: ignoring the saved configuration of invalid id '{id}'"
+                    );
+                } else if !state.nodes.contains_key(&id) {
+                    state.merge(&id, node, false);
+                }
+            }
+        }
+        let definition = Definition {
+            name: b"config",
+            help: b"Dynamic configuration",
+            tags: b"config",
+            timeout_s: TIMEOUT_S,
+            priority: 1000,
+            version: 0,
+            access: Access(ANONYMOUS_DATA),
+        };
+        let method = Method::new(Arc::downgrade(&dyncfg), None, true);
+        functions.register(Origin::Daemon, definition, Arc::new(method));
+        dyncfg
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// Runs `f` under the lock, then sends what it asked to send.
+    fn locked<T>(self: &Arc<Self>, f: impl FnOnce(&mut State, &mut Vec<Effect>) -> T) -> T {
+        let mut effects = Vec::new();
+        let result = f(&mut self.state(), &mut effects);
+        self.send(effects);
+        result
+    }
+
+    /// A `CONFIG` line of a local plugin; `connection` is the provider of its Functions. `false` for a line that
+    /// is a protocol error, as with any other keyword.
+    pub fn config(self: &Arc<Self>, line: &Config<'_>, connection: &Arc<dyn Provider>) -> bool {
+        let Ok(id) = std::str::from_utf8(line.id) else {
+            tracing::error!("DYNCFG: an id is not UTF-8");
+            return false;
+        };
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let generation = |g: Option<&[u8]>| g.map(text);
+        match line.action {
+            ConfigAction::Create(create) => self.create(id, &create, connection),
+            ConfigAction::Delete {
+                generation: g,
+                unlist,
+            } => {
+                let g = generation(g);
+                self.locked(|state, effects| match &g {
+                    Some(g) if unlist => {
+                        effects.extend(state.unlisted_by_plugin(id, connection, g));
+                    }
+                    _ => state.delete(id, Some(connection), g.as_deref()),
+                });
+                true
+            }
+            ConfigAction::Status {
+                status,
+                generation: g,
+            } => {
+                let g = generation(g);
+                self.state()
+                    .report(id, status, Some(connection), g.as_deref());
+                true
+            }
+            ConfigAction::Resume {
+                generation: g,
+                revision,
+            } => {
+                let g = text(g);
+                self.locked(|state, effects| {
+                    let owns =
+                        state.matches(template_of(id).unwrap_or(""), Some(connection), Some(&g));
+                    if owns {
+                        effects.extend(state.resume_child(id, &g, revision));
+                    }
+                });
+                true
+            }
+            ConfigAction::Unknown(action) => {
+                tracing::warn!(
+                    "DYNCFG: unknown action '{}' received from plugin",
+                    text(action)
+                );
+                true
+            }
+        }
+    }
+
+    fn create(
+        self: &Arc<Self>,
+        id: &str,
+        create: &ConfigCreate<'_>,
+        connection: &Arc<dyn Provider>,
+    ) -> bool {
+        let text = |bytes: Option<&[u8]>| {
+            bytes.map_or_else(String::new, |b| String::from_utf8_lossy(b).into_owned())
+        };
+        let restore = create
+            .restore
+            .map(|r| (text(Some(r.generation)), text(r.role)));
+        if restore.as_ref().is_some_and(|(_, role)| role.is_empty()) {
+            return false;
+        }
+        let spec = Spec {
+            id,
+            path: text(create.path),
+            status: create.status,
+            kind: create.config_type,
+            source_type: create.source_type,
+            source: text(create.source),
+            cmds: create.cmds,
+            view_access: create.view_access,
+            edit_access: create.edit_access,
+            owner: Owner::Plugin(connection.clone()),
+            claim: restore
+                .as_ref()
+                .map(|(generation, role)| Claim { generation, role }),
+        };
+        let host = self.host;
+        self.locked(|state, effects| state.add(host, spec, effects))
+    }
+
+    /// Registers a configuration of the daemon, and repeats to `handler` what users saved for it, before it
+    /// returns. `false` when the id is refused.
+    pub fn add(
+        self: &Arc<Self>,
+        declaration: &Declaration<'_>,
+        handler: Arc<dyn Configurable>,
+    ) -> bool {
+        let d = declaration;
+        let spec = Spec {
+            id: d.id,
+            path: d.path.to_string(),
+            status: d.status,
+            kind: d.config_type,
+            source_type: d.source_type,
+            source: d.source.to_string(),
+            cmds: d.cmds,
+            view_access: d.view_access,
+            edit_access: d.edit_access,
+            owner: Owner::Daemon(handler),
+            claim: None,
+        };
+        let host = self.host;
+        self.locked(|state, effects| state.add(host, spec, effects))
+    }
+
+    /// The daemon no longer offers this configuration. Its saved file stays.
+    pub fn remove(&self, id: &str) {
+        self.state().delete(id, None, None);
+    }
+
+    /// Reports the state of a configuration of the daemon.
+    pub fn status(&self, id: &str, status: Status) {
+        self.state().report(id, status, None, None);
+    }
+
+    pub fn is_user_disabled(&self, id: &str) -> bool {
+        self.state()
+            .nodes
+            .get(id)
+            .is_some_and(|n| n.saved.user_disabled)
+    }
+
+    pub fn exists(&self, id: &str) -> bool {
+        self.state().nodes.contains_key(id)
+    }
+
+    /// Whether a configuration with this id could be saved: ids become file names.
+    pub fn can_store(id: &str) -> bool {
+        is_valid_id(id) && Store::can_name(id)
+    }
+
+    /// Sends what the daemon asks by itself. The daemon's own handlers answer at once.
+    pub(crate) fn send(self: &Arc<Self>, effects: Vec<Effect>) {
+        for effect in effects {
+            let reply_to = effect.reply_to;
+            let provider = match effect.owner {
+                Some(Owner::Plugin(provider)) => provider,
+                Some(Owner::Daemon(handler)) => {
+                    let Some(action) = effect.action else {
+                        self.answered(reply_to, 503);
+                        continue;
+                    };
+                    let reply = handler.handle(&Request {
+                        id: &effect.id,
+                        action,
+                        name: effect.name.as_deref(),
+                        payload: effect.payload.as_deref(),
+                        access: ALL_ACCESS,
+                        source: &effect.source,
+                        saved: true,
+                    });
+                    self.answered(reply_to, reply.status);
+                    continue;
+                }
+                None => {
+                    self.answered(reply_to, 503);
+                    continue;
+                }
+            };
+            let payload = effect.payload.filter(|p| !p.is_empty());
+            if provider.needs_valid_payload()
+                && payload
+                    .as_deref()
+                    .is_some_and(|p| validate_payload(p).is_err())
+            {
+                self.answered(reply_to, 400);
+                continue;
+            }
+            let transaction = Uuid::new_v4();
+            let cancelled = CancellationToken::new();
+            let (done, answered) = oneshot::channel::<()>();
+            let dyncfg = self.clone();
+            let responder = Responder::new(move |reply| {
+                dyncfg.answered(reply_to, reply.map_or(503, |r| r.status));
+                let _ = done.send(());
+            });
+            provider.start(
+                Invocation {
+                    transaction,
+                    command: effect.command,
+                    access: ALL_ACCESS,
+                    source: effect.source,
+                    payload,
+                    timeout_s: REPLAY_TIMEOUT.as_secs() as i32,
+                    cancelled: cancelled.clone(),
+                },
+                responder,
+            );
+            self.runtime.spawn(async move {
+                if tokio::time::timeout(REPLAY_TIMEOUT, answered)
+                    .await
+                    .is_err()
+                {
+                    cancelled.cancel();
+                    provider.cancel(transaction);
+                }
+            });
+        }
+    }
+
+    fn answered(&self, reply_to: ReplyTo, code: u16) {
+        let mut state = self.state();
+        match reply_to {
+            ReplyTo::Replay { id, serial, action } => state.replayed(&id, serial, action, code),
+            ReplyTo::Restore(delivery) => state.delivered(&delivery, code),
+        }
+    }
+}
