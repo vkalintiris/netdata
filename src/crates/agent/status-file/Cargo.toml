@@ -10,5 +10,10 @@ description = "The status file: how the last run of the daemon ended, and report
 workspace = true
 
 [dependencies]
-nd-base = { workspace = true }
 nd-text = { workspace = true }
+nix = { workspace = true, features = ["fs", "signal"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,908 @@
+[
+{
+"last": {
+"agent": {
+"status": "initializing",
+"exit_reason": [
+"shutdown-timeout"
+],
+"reliability": 0
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "fatal on start",
+"message": "Netdata was last crashed while starting, because of a fatal error",
+"priority": 3,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"version": "v0",
+"restarts": 5,
+"exit_reason": [
+"shutdown-timeout"
+],
+"reliability": 3
+},
+"host": {
+"boot": {
+"id": "cccccccccccccccccccccccccccccccc"
+},
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 20000000,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "killed fatal",
+"message": "Netdata was last crashed due to a fatal error",
+"priority": 3,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-entered"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "exiting",
+"reliability": 3
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 100
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "killed hard on exit",
+"message": "Netdata was last killed/crashed while it was instructed to exit",
+"priority": 4,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "crash-entered"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "initializing",
+"reliability": 3
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "killed hard on start",
+"message": "Netdata was last killed/crashed while starting",
+"priority": 4,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-entered"
+}
+},
+{
+"last": {
+"agent": {
+"version": "v0",
+"reliability": 0
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 0
+},
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 0,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": true
+}
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "killed hard",
+"message": "Netdata was last killed/crashed while operating normally",
+"priority": 4,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 0,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "initializing",
+"exit_reason": [
+"update"
+]
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 0,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "disk full",
+"message": "Netdata couldn't start because the disk is full",
+"priority": 6,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-entered"
+}
+},
+{
+"last": {
+"agent": {
+"version": "v0",
+"restarts": 2,
+"exit_reason": [
+"out-of-memory",
+"api-quit"
+],
+"reliability": -2
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 0
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "out of memory",
+"message": "Netdata was last crashed because it couldn't allocate memory",
+"priority": 6,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 0,
+"agent_health": "crash-loop"
+}
+},
+{
+"last": {
+"agent": {
+"status": "exited",
+"exit_reason": [
+"signal-segmentation-fault"
+],
+"reliability": -2
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "deadly signal and exit",
+"message": "Netdata was last stopped gracefully after receiving a deadly signal",
+"priority": 2,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"version": "v0",
+"restarts": 5,
+"status": "exited",
+"exit_reason": [
+"signal-terminate"
+],
+"reliability": -2
+},
+"host": {
+"boot": {
+"id": "cccccccccccccccccccccccccccccccc"
+},
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 0
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "exit and updated",
+"message": "Netdata has gracefully restarted and updated to a new version",
+"priority": 7,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 0,
+"agent_health": "healthy-recovered"
+}
+},
+{
+"last": {
+"agent": {
+"version": "v0",
+"restarts": 2,
+"status": "exited",
+"exit_reason": [
+"update",
+"fatal"
+],
+"reliability": -1
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 100
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "fatal and exit",
+"message": "Netdata was last stopped gracefully after it encountered a fatal error",
+"priority": 3,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "crash-repeated"
+}
+},
+{
+"last": {
+"agent": {
+"status": "initializing",
+"exit_reason": [
+"already-running"
+],
+"reliability": 3
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "already running",
+"message": "Netdata couldn't start, because it was already running",
+"priority": 6,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "exited"
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 10
+},
+"disk": {
+"db": {}
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "exit no reason",
+"message": "Netdata was last stopped gracefully, without setting a reason",
+"priority": 7,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "healthy-repeated"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 2,
+"status": "exiting",
+"exit_reason": [
+"out-of-memory",
+"signal-abort"
+],
+"reliability": -3
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 10
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "fatal on exit",
+"message": "Netdata was last killed/crashed while exiting after encountering an error",
+"priority": 3,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "crash-loop"
+}
+},
+{
+"last": {
+"agent": {
+"status": "initializing",
+"reliability": 2
+},
+"host": {
+"boot": {
+"id": "cccccccccccccccccccccccccccccccc"
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "abnormal power off",
+"message": "The system was abnormally powered off while Netdata was starting",
+"priority": 6,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"status": "exited",
+"exit_reason": [
+"system-shutdown"
+],
+"reliability": -1
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 20000000,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "exit on system shutdown",
+"message": "Netdata has gracefully stopped due to system shutdown",
+"priority": 7,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "healthy-first"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "exited",
+"exit_reason": [
+"signal-terminate"
+],
+"reliability": 2
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 0,
+"netdata": 31653888,
+"oom_protection": 0
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "exit instructed",
+"message": "Netdata was last stopped gracefully",
+"priority": 7,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "healthy-loop"
+}
+},
+{
+"last": {
+"agent": {
+"exit_reason": [
+"signal-abort",
+"signal-bus-error"
+],
+"reliability": 3
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "deadly signal",
+"message": "Netdata was last crashed after receiving a deadly signal",
+"priority": 2,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "exiting",
+"exit_reason": [
+"signal-bus-error"
+]
+},
+"host": {
+"memory": {},
+"disk": {
+"db": {}
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "deadly signal on exit",
+"message": "Netdata was last crashed while exiting after receiving a deadly signal",
+"priority": 2,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 100,
+"agent_health": "crash-entered"
+}
+},
+{
+"last": {
+"agent": {
+"status": "exiting",
+"exit_reason": [
+"update"
+],
+"reliability": -2
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 0,
+"netdata": 31653888,
+"oom_protection": 0
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "killed hard on update",
+"message": "Netdata was last killed/crashed while exiting to update to a new version",
+"priority": 4,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 2,
+"exit_reason": [
+"signal-terminate"
+],
+"reliability": -1
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 100
+},
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 20000000,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "killed hard low ram",
+"message": "Netdata was last killed/crashed while available memory was critically low",
+"priority": 4,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "crash-repeated"
+}
+},
+{
+"last": {
+"agent": {
+"status": "exited",
+"exit_reason": [
+"update"
+],
+"reliability": -1
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 100,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "exit to update",
+"message": "Netdata has gracefully restarted to update to a new version",
+"priority": 7,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "healthy-first"
+}
+},
+{
+"last": {
+"agent": {
+"status": "initializing",
+"exit_reason": [
+"signal-abort",
+"signal-bus-error"
+],
+"reliability": 3
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 20000000,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "deadly signal on start",
+"message": "Netdata was last crashed while starting after receiving a deadly signal",
+"priority": 2,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "initializing",
+"exit_reason": [
+"signal-terminate"
+],
+"reliability": 3
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 100,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "disk almost full",
+"message": "Netdata couldn't start while the disk is almost full",
+"priority": 6,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-entered"
+}
+},
+{
+"last": {
+"agent": {
+"restarts": 5,
+"status": "exiting",
+"exit_reason": [
+"shutdown-timeout"
+],
+"reliability": -2
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 100,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": false
+}
+}
+},
+"fatal": {
+"line": 3,
+"filename": "x.c",
+"function": "fn",
+"message": "m",
+"thread": "T",
+"thread_id": 4,
+"stack_trace": "#0 a [0x12]",
+"signal_code": "SIGSEGV/SEGV_MAPERR",
+"fault_address": "0x10"
+}
+},
+"expected": {
+"exit_cause": "exit timeout",
+"message": "Netdata was last killed because it couldn't shutdown on time",
+"priority": 3,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-loop"
+}
+},
+{
+"last": {
+"agent": {
+"version": "v0",
+"status": "initializing",
+"exit_reason": [
+"system-shutdown",
+"shutdown-timeout"
+],
+"reliability": -1
+},
+"host": {
+"disk": {
+"db": {
+"total": 264002854912,
+"free": 0,
+"inodes_total": 16375808,
+"inodes_free": 15668612,
+"read_only": true
+}
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "disk read-only",
+"message": "Netdata couldn't start because the disk is readonly",
+"priority": 6,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": false,
+"host_memory_free_percent": 85,
+"agent_health": "crash-first"
+}
+},
+{
+"last": {
+"agent": {
+"status": "exiting",
+"exit_reason": [
+"system-shutdown",
+"update"
+],
+"reliability": 2
+},
+"host": {
+"memory": {
+"total": 67432255488,
+"free": 10,
+"netdata": 31653888,
+"oom_protection": 10
+}
+},
+"fatal": {
+"message": "m"
+}
+},
+"expected": {
+"exit_cause": "killed hard on shutdown",
+"message": "Netdata was last killed/crashed while exiting due to system shutdown",
+"priority": 4,
+"version_saved": 30,
+"agent_version_now": "v2.13.0-2773-g5e09cda807",
+"host_memory_critical": true,
+"host_memory_free_percent": 0,
+"agent_health": "crash-first"
+}
+}
+]

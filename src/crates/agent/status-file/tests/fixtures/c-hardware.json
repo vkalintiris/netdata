@@ -1,0 +1,1520 @@
+[
+{
+"files": {
+"sys/devices/system/cpu/cpu0/topology/physical_package_id": "0\n",
+"sys/devices/system/cpu/cpu1/topology/physical_package_id": "1\n",
+"sys/devices/system/edac/mc/mc0/ce_count": "0",
+"sys/class/dmi/id/chassis_type": "13\n",
+"sys/class/dmi/id/chassis_asset_tag": "Mac mini (M2, 2023)\n",
+"sys/class/dmi/id/chassis_serial": "Shenzhen Meigao Electronic Equipment Co.,Ltd\n",
+"sys/class/dmi/id/board_version": "SmbiosType1_SystemManufacturer\n",
+"sys/class/dmi/id/board_vendor": "XXXXX\n",
+"sys/class/dmi/id/bios_version": "Parallels\n",
+"sys/class/dmi/id/sys_vendor": "MacBook Pro (14-inch, M5 Max)\n",
+"sys/class/dmi/id/product_family": "None\n",
+"sys/class/dmi/id/product_name": "0123456789\n",
+"sys/class/dmi/id/product_version": "MICROSOFT\n",
+"sys/class/dmi/id/system_serial": "é uni\n",
+"sys/class/dmi/id/chassis_vendor": "BananaPi\n",
+"sys/class/dmi/id/bios_date": "mini\n",
+"dev/ipmi0": ""
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "t3.micro",
+"hw": {
+"sys": {
+"vendor": "MacBook Pro (14-inch, M5 Max)",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "MICROSOFT",
+"sku": "",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "13",
+"vendor": "BananaPi",
+"version": ""
+},
+"bios": {
+"date": "mini",
+"release": "",
+"version": "Parallels",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "MacBook Pro (14-inch, M5 Max)",
+"id": "",
+"name": "t3.micro",
+"type": "server"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "26\n",
+"sys/class/dmi/id/chassis_asset_tag": "AMD\n",
+"sys/class/dmi/id/board_version": "XIAOMI\n",
+"sys/class/dmi/id/board_serial": "VMware, Inc.\n",
+"sys/class/dmi/id/bios_vendor": "ThinkSystem\n",
+"sys/class/dmi/id/product_family": "%s/%s/topology/physical_package_id\n",
+"sys/class/dmi/id/product_name": "Precision Workstation BaseBoardSerialNumber\n",
+"sys/class/dmi/id/system_serial": "OEM Chassis Manufacturer\n",
+"sys/class/dmi/id/board_asset_tag": "cpu\n",
+"sys/class/dmi/id/chassis_vendor": "MacBook Air\n",
+"sys/class/dmi/id/bios_release": "MacBook Pro (14-inch, M4, Nov 2024)\n",
+"sys/class/dmi/id/bios_date": "ASUSTeK COMPUTER INC. (Licensed from AMI)\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "Precision Workstation BaseBoardSerialNumber",
+"name": "Precision Workstation BaseBoardSerialNumber",
+"version": "",
+"sku": "",
+"family": "%s/%s/topology/physical_package_id"
+},
+"board": {
+"name": "",
+"version": "XIAOMI",
+"vendor": ""
+},
+"chassis": {
+"type": "26",
+"vendor": "MacBook Air",
+"version": ""
+},
+"bios": {
+"date": "ASUSTeK COMPUTE",
+"release": "MacBook Pro (14-inch, M4, Nov 2024)",
+"version": "",
+"vendor": "ThinkSystem"
+}
+},
+"product": {
+"vendor": "MacBook Air",
+"id": "Precision Workstation BaseBoardSerialNumber",
+"name": "%s/%s/topology/physical_package_id / Precision Workstation BaseBoardSerialNumber",
+"type": "workstation"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "INSYDE Corp.\n",
+"sys/class/dmi/id/chassis_type": "3\n",
+"sys/class/dmi/id/chassis_asset_tag": "Unknown\n",
+"sys/class/dmi/id/sys_vendor": "smbios.chassis.serial\n",
+"sys/class/dmi/id/product_sku": "INSYDE\n",
+"sys/class/dmi/id/chassis_version": "MacBook Air (13-inch, M4, 2025)\n",
+"sys/class/dmi/id/product_name": "MacBook Pro (16-inch, M5 Max) Mac14,12\n",
+"sys/class/dmi/id/board_asset_tag": "MacBook Air (15-inch, M4, 2025)\n",
+"sys/class/dmi/id/chassis_vendor": "MacBook Pro (16-inch, M2 Max, 2023)\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "smbios.chassis.serial",
+"uuid": ""
+},
+"product": {
+"id": "MacBook Pro (16-inch, M5 Max) Mac14,12",
+"name": "MacBook Pro (16-inch, M5 Max) Mac14,12",
+"version": "",
+"sku": "INSYDE",
+"family": ""
+},
+"board": {
+"name": "INSYDE Corp.",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "3",
+"vendor": "MacBook Pro (16-inch, M2 Max, 2023)",
+"version": "MacBook Air (13-inch, M4, 2025)"
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "smbios.chassis.serial",
+"id": "MacBook Pro (16-inch, M5 Max) Mac14,12",
+"name": "MacBook Pro (16-inch, M5 Max) Mac14,12 / INSYDE Corp.",
+"type": "desktop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "18\n",
+"sys/class/dmi/id/chassis_serial": "Pro Workstation\n",
+"sys/class/dmi/id/board_version": "Mac14,10\n",
+"sys/class/dmi/id/bios_version": "Macmini\n",
+"sys/class/dmi/id/board_serial": "family X\n",
+"sys/class/dmi/id/sys_vendor": "chassis_serial\n",
+"sys/class/dmi/id/product_sku": "Standard PC\n",
+"sys/class/dmi/id/product_family": "Apple Virtual Machine\n",
+"sys/class/dmi/id/product_version": "ORACLE CORPORATI\n",
+"sys/class/dmi/id/board_asset_tag": "Orange Pi 5\n",
+"sys/class/dmi/id/product_uuid": "X570 board\n",
+"sys/class/dmi/id/chassis_vendor": "board-id\n",
+"sys/class/dmi/id/bios_release": "Mac Studio\n",
+"sys/class/dmi/id/bios_date": "Orange Pi 5\n"
+},
+"virtualization": "unknown",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "chassis_serial",
+"uuid": "X570 board"
+},
+"product": {
+"id": "",
+"name": "",
+"version": "ORACLE CORPORATI",
+"sku": "Standard PC",
+"family": "Apple Virtual Machine"
+},
+"board": {
+"name": "",
+"version": "Mac14,10",
+"vendor": ""
+},
+"chassis": {
+"type": "18",
+"vendor": "board-id",
+"version": ""
+},
+"bios": {
+"date": "Orange Pi 5",
+"release": "Mac Studio",
+"version": "Macmini",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "chassis_serial",
+"id": "",
+"name": "Apple Virtual Machine",
+"type": "vm"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "MacBook Air (13-inch, M4, 2025)\n",
+"sys/class/dmi/id/chassis_type": "22\n",
+"sys/class/dmi/id/chassis_asset_tag": "_LOCALIZABLE_\n",
+"sys/class/dmi/id/board_version": "---\n",
+"sys/class/dmi/id/board_vendor": "Mac13,2\n",
+"sys/class/dmi/id/bios_version": "13\n",
+"sys/class/dmi/id/sys_vendor": "VMware\n",
+"sys/class/dmi/id/bios_vendor": "smbios.system.serial\n",
+"sys/class/dmi/id/product_sku": "Apple\n",
+"sys/class/dmi/id/chassis_version": "BaseBoardVersion\n",
+"sys/class/dmi/id/product_family": "MacBook Pro (16-inch, M2 Pro, 2023)\n",
+"sys/class/dmi/id/product_name": "tab\tx\n",
+"sys/class/dmi/id/product_version": "MacBook Pro (14-inch, M4 Max, Nov 2024)\n",
+"sys/class/dmi/id/board_asset_tag": "product_family\n",
+"sys/class/dmi/id/chassis_vendor": "Mac Pro (Rack, 2023)\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "VMware",
+"uuid": ""
+},
+"product": {
+"id": "tab x",
+"name": "tab x",
+"version": "MacBook Pro (14-inch, M4 Max, Nov 2024)",
+"sku": "Apple",
+"family": "MacBook Pro (16-inch, M2 Pro, 2023)"
+},
+"board": {
+"name": "MacBook Air (13-inch, M4, 2025)",
+"version": "",
+"vendor": "Mac13,2"
+},
+"chassis": {
+"type": "22",
+"vendor": "Mac Pro (Rack, 2023)",
+"version": "BaseBoardVersion"
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "13",
+"vendor": "smbios.system.serial"
+}
+},
+"product": {
+"vendor": "VMware",
+"id": "tab x",
+"name": "MacBook Pro (16-inch, M2 Pro, 2023) / tab x / MacBook Air (13-inch, M4, 2025)",
+"type": "vm"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "family X\n",
+"sys/class/dmi/id/chassis_type": "2\n",
+"sys/class/dmi/id/chassis_serial": "server\n",
+"sys/class/dmi/id/board_serial": "MICRO-STAR INTERNATIONAL CO., LTD\n",
+"sys/class/dmi/id/sys_vendor": "ThinkStation P\n",
+"sys/class/dmi/id/bios_vendor": "convertible\n",
+"sys/class/dmi/id/product_sku": "board_serial\n",
+"sys/class/dmi/id/chassis_version": "chassis_asset_tag\n",
+"sys/class/dmi/id/product_name": "smbios.system.version\n",
+"sys/class/dmi/id/product_uuid": "detachable\n",
+"sys/class/dmi/id/chassis_vendor": "---\n",
+"sys/class/dmi/id/bios_release": "other\n"
+},
+"virtualization": "",
+"cloud_provider": "unknown",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "ThinkStation P",
+"uuid": "detachable"
+},
+"product": {
+"id": "smbios.system.version",
+"name": "smbios.system.version",
+"version": "",
+"sku": "board_serial",
+"family": ""
+},
+"board": {
+"name": "family X",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "2",
+"vendor": "",
+"version": "chassis_asset_tag"
+},
+"bios": {
+"date": "",
+"release": "other",
+"version": "",
+"vendor": "convertible"
+}
+},
+"product": {
+"vendor": "ThinkStation P",
+"id": "smbios.system.version",
+"name": "smbios.system.version / family X",
+"type": "workstation"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "IceWhale\n",
+"sys/class/dmi/id/chassis_type": "34\n",
+"sys/class/dmi/id/board_serial": "Standard PC\n",
+"sys/class/dmi/id/sys_vendor": "board_name\n",
+"sys/class/dmi/id/bios_vendor": "---\n",
+"sys/class/dmi/id/product_family": "bios_date\n",
+"sys/class/dmi/id/product_name": "workstation\n",
+"sys/class/dmi/id/system_serial": "None\n",
+"sys/class/dmi/id/board_asset_tag": "detachable\n",
+"sys/class/dmi/id/product_uuid": "Giga Computing\n",
+"sys/class/dmi/id/chassis_vendor": "BananaPi\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "board_name",
+"uuid": "Giga Computing"
+},
+"product": {
+"id": "workstation",
+"name": "workstation",
+"version": "",
+"sku": "",
+"family": "bios_date"
+},
+"board": {
+"name": "IceWhale",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "34",
+"vendor": "BananaPi",
+"version": ""
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "board_name",
+"id": "workstation",
+"name": "bios_date / workstation / IceWhale",
+"type": "workstation"
+}
+},
+{
+"files": {
+"sys/devices/system/cpu/cpu0/topology/physical_package_id": "0\n",
+"sys/devices/system/cpu/cpu1/topology/physical_package_id": "0\n",
+"sys/class/dmi/id/board_name": "No Enclosure\n",
+"sys/class/dmi/id/chassis_type": "junk\n",
+"sys/class/dmi/id/chassis_asset_tag": "Phoenix Technologies Ltd.\n",
+"sys/class/dmi/id/bios_version": "BIOSVersion\n",
+"sys/class/dmi/id/board_serial": "Micro Computer(HK) Tech Limited\n",
+"sys/class/dmi/id/sys_vendor": "MacBook Pro (14-inch, 16-core M3 Max, Nov 2023)\n",
+"sys/class/dmi/id/bios_vendor": "Raspberry\n",
+"sys/class/dmi/id/product_sku": "Standard PC\n",
+"sys/class/dmi/id/product_version": "Mac16,6\n",
+"sys/class/dmi/id/system_serial": " / \n",
+"sys/class/dmi/id/board_asset_tag": "marketingModel\n",
+"sys/class/dmi/id/bios_release": "board_name\n",
+"sys/class/dmi/id/bios_date": "Mac14,5\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "MacBook Pro (14-inch, 16-core M3 Max, Nov 2023)",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "Mac16,6",
+"sku": "Standard PC",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "junk",
+"vendor": "",
+"version": ""
+},
+"bios": {
+"date": "Mac14,5",
+"release": "board_name",
+"version": "BIOSVersion",
+"vendor": "Raspberry"
+}
+},
+"product": {
+"vendor": "MacBook Pro (14-inch, 16-core M3 Max, Nov 2023)",
+"id": "",
+"name": "unknown",
+"type": "unknown"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "Apple Virtual Machine\n",
+"sys/class/dmi/id/chassis_type": "29\n",
+"sys/class/dmi/id/chassis_asset_tag": "Standard PC\n",
+"sys/class/dmi/id/board_version": "Meigao\n",
+"sys/class/dmi/id/board_vendor": "smbios.system.sku\n",
+"sys/class/dmi/id/chassis_version": "Mac13,2\n",
+"sys/class/dmi/id/product_name": "IODeviceTree:/rom\n",
+"sys/class/dmi/id/product_version": "AsrockRack\n",
+"sys/class/dmi/id/system_serial": "System Product Name\n",
+"sys/class/dmi/id/bios_release": "Latitude\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "IODeviceTree:/rom",
+"name": "IODeviceTree:/rom",
+"version": "AsrockRack",
+"sku": "",
+"family": ""
+},
+"board": {
+"name": "Apple Virtual Machine",
+"version": "Meigao",
+"vendor": "smbios.system.sku"
+},
+"chassis": {
+"type": "29",
+"vendor": "",
+"version": "Mac13,2"
+},
+"bios": {
+"date": "",
+"release": "Latitude",
+"version": "",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "smbios.system.sku",
+"id": "IODeviceTree:/rom",
+"name": "IODeviceTree:/rom / Apple Virtual Machine",
+"type": "vm"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "27\n",
+"sys/class/dmi/id/chassis_serial": "Cisco\n",
+"sys/class/dmi/id/board_version": "é uni\n",
+"sys/class/dmi/id/bios_version": "Mac15,3\n",
+"sys/class/dmi/id/sys_vendor": "LNVO\n",
+"sys/class/dmi/id/product_sku": "OEM_MB\n",
+"sys/class/dmi/id/chassis_version": "FUJITSU CLIENT COMPUTING LIMITED\n",
+"sys/class/dmi/id/product_family": "cpu\n",
+"sys/class/dmi/id/product_version": "  spaced   out \n",
+"sys/class/dmi/id/system_serial": "Raspberry Pi 4\n",
+"sys/class/dmi/id/board_asset_tag": "FUJITSU // American Megatrends International, LLC.\n",
+"sys/class/dmi/id/chassis_vendor": "smbios.planar.asset_tag\n",
+"sys/class/dmi/id/bios_release": "ODROID-N2\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "LNVO",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "spaced out",
+"sku": "",
+"family": "cpu"
+},
+"board": {
+"name": "",
+"version": "uni",
+"vendor": ""
+},
+"chassis": {
+"type": "27",
+"vendor": "smbios.planar.asset_tag",
+"version": "FUJITSU CLIENT COMPUTING LIMITED"
+},
+"bios": {
+"date": "",
+"release": "ODROID-N2",
+"version": "Mac15,3",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "Lenovo",
+"id": "",
+"name": "cpu",
+"type": "server"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "board-id\n",
+"sys/class/dmi/id/chassis_type": "8\n",
+"sys/class/dmi/id/board_version": "FUJITSU SIEMENS\n",
+"sys/class/dmi/id/bios_version": "No Enclosure\n",
+"sys/class/dmi/id/board_serial": "iMac Pro\n",
+"sys/class/dmi/id/bios_vendor": "Besstar\n",
+"sys/class/dmi/id/chassis_version": "iMac Pro\n",
+"sys/class/dmi/id/product_family": "MICRO-STAR INTERNATIONAL CO., LTD\n",
+"sys/class/dmi/id/board_asset_tag": "Model Identifier:\n",
+"sys/class/dmi/id/chassis_vendor": "Oracle\n",
+"sys/class/dmi/id/bios_date": "Mac Pro\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "t3.micro",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "",
+"sku": "",
+"family": "MICRO-STAR INTERNATIONAL CO., LTD"
+},
+"board": {
+"name": "board-id",
+"version": "FUJITSU SIEMENS",
+"vendor": ""
+},
+"chassis": {
+"type": "8",
+"vendor": "Oracle",
+"version": "iMac Pro"
+},
+"bios": {
+"date": "Mac Pro",
+"release": "",
+"version": "",
+"vendor": "Besstar"
+}
+},
+"product": {
+"vendor": "Oracle",
+"id": "",
+"name": "t3.micro",
+"type": "laptop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "20\n",
+"sys/class/dmi/id/chassis_asset_tag": "iMac Pro\n",
+"sys/class/dmi/id/board_version": "MacBook Air (13-inch, M5)\n",
+"sys/class/dmi/id/board_vendor": "SmbiosType1_SystemManufacturer\n",
+"sys/class/dmi/id/bios_version": "INSYDE\n",
+"sys/class/dmi/id/board_serial": "Computer\n",
+"sys/class/dmi/id/product_sku": "9\n",
+"sys/class/dmi/id/chassis_version": "MacBookPro\n",
+"sys/class/dmi/id/product_family": "Mac Studio (M2 Max, 2023)\n",
+"sys/class/dmi/id/product_name": "VirtualMac2,1\n",
+"sys/class/dmi/id/system_serial": "family X\n",
+"sys/class/dmi/id/board_asset_tag": "hw.product\n",
+"sys/class/dmi/id/chassis_vendor": "OpenStack Foundation\n",
+"sys/class/dmi/id/bios_release": "$(DEFAULT_STRING)\n",
+"sys/class/dmi/id/bios_date": "X570 board\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "VirtualMac2,1",
+"name": "VirtualMac2,1",
+"version": "",
+"sku": "9",
+"family": "Mac Studio (M2 Max, 2023)"
+},
+"board": {
+"name": "",
+"version": "MacBook Air (13-inch, M5)",
+"vendor": ""
+},
+"chassis": {
+"type": "20",
+"vendor": "OpenStack Foundation",
+"version": "MacBookPro"
+},
+"bios": {
+"date": "X570 board",
+"release": "",
+"version": "INSYDE",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "OpenStack",
+"id": "VirtualMac2,1",
+"name": "Mac Studio (M2 Max, 2023) / VirtualMac2,1",
+"type": "vm"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "9\n",
+"sys/class/dmi/id/chassis_asset_tag": "Mac mini (M4, 2024)\n",
+"sys/class/dmi/id/board_serial": "%.*s\n",
+"sys/class/dmi/id/bios_vendor": "American Megatrends International, LLC.\n",
+"sys/class/dmi/id/product_family": "QUANTA\n",
+"sys/class/dmi/id/product_name": "Raspberry GOOGLE\n",
+"sys/class/dmi/id/system_serial": "hw.model\n",
+"sys/class/dmi/id/board_asset_tag": "Samsung\n",
+"sys/class/dmi/id/chassis_vendor": "Linode\n",
+"sys/class/dmi/id/bios_release": "ASUSTeK COMPUTER INC.\n",
+"sys/class/dmi/id/bios_date": "Mac15,8\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "Raspberry GOOGLE",
+"name": "Raspberry GOOGLE",
+"version": "",
+"sku": "",
+"family": "QUANTA"
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "9",
+"vendor": "Linode",
+"version": ""
+},
+"bios": {
+"date": "Mac15,8",
+"release": "ASUSTeK COMPUTER INC.",
+"version": "",
+"vendor": "American Megatrends International, LLC."
+}
+},
+"product": {
+"vendor": "Linode",
+"id": "Raspberry GOOGLE",
+"name": "QUANTA / Raspberry GOOGLE",
+"type": "laptop"
+}
+},
+{
+"files": {
+"sys/devices/system/cpu/cpu0/topology/physical_package_id": "0\n",
+"sys/devices/system/cpu/cpu1/topology/physical_package_id": "1\n",
+"sys/class/dmi/id/chassis_type": "2\n",
+"sys/class/dmi/id/chassis_asset_tag": "INTEL Corporation\n",
+"sys/class/dmi/id/chassis_serial": "Raspberry Pi 4\n",
+"sys/class/dmi/id/board_version": "Besstar\n",
+"sys/class/dmi/id/bios_version": "Default string\n",
+"sys/class/dmi/id/board_serial": "vm\n",
+"sys/class/dmi/id/bios_vendor": "hw.serial\n",
+"sys/class/dmi/id/product_sku": "VirtualMac\n",
+"sys/class/dmi/id/chassis_version": "smbios.planar.serial\n",
+"sys/class/dmi/id/product_family": "Mac Studio (M1 Ultra)\n",
+"sys/class/dmi/id/product_version": "MacBook Pro (16-inch, M2 Pro, 2023)\n",
+"sys/class/dmi/id/board_asset_tag": "PowerEdge R740\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "MacBook Pro (16-inch, M2 Pro, 2023)",
+"sku": "VirtualMac",
+"family": "Mac Studio (M1 Ultra)"
+},
+"board": {
+"name": "",
+"version": "Besstar",
+"vendor": ""
+},
+"chassis": {
+"type": "2",
+"vendor": "",
+"version": "smbios.planar.serial"
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "",
+"vendor": "hw.serial"
+}
+},
+"product": {
+"vendor": "hw.serial",
+"id": "",
+"name": "Mac Studio (M1 Ultra)",
+"type": "server"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "24\n",
+"sys/class/dmi/id/chassis_asset_tag": "Mac15,11\n",
+"sys/class/dmi/id/chassis_serial": "OpenStack\n",
+"sys/class/dmi/id/board_version": "LNVO\n",
+"sys/class/dmi/id/bios_version": "SUN MICROSYSTEMS\n",
+"sys/class/dmi/id/board_serial": "raid\n",
+"sys/class/dmi/id/sys_vendor": "DELL\n",
+"sys/class/dmi/id/product_sku": "BESSTAR (HK) LIMITED\n",
+"sys/class/dmi/id/chassis_version": "Type2 - Board Manufacturer\n",
+"sys/class/dmi/id/product_family": "compact-pci\n",
+"sys/class/dmi/id/system_serial": "Cisco Systems, Inc.\n",
+"sys/class/dmi/id/board_asset_tag": "Parallels\n",
+"sys/class/dmi/id/product_uuid": "Droplet\n",
+"sys/class/dmi/id/bios_release": "laptop\n",
+"sys/class/dmi/id/bios_date": "mini-tower-desktop\n"
+},
+"virtualization": "none",
+"cloud_provider": "unknown",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "DELL",
+"uuid": "Droplet"
+},
+"product": {
+"id": "",
+"name": "",
+"version": "",
+"sku": "BESSTAR (HK) LIMITED",
+"family": "compact-pci"
+},
+"board": {
+"name": "",
+"version": "LNVO",
+"vendor": ""
+},
+"chassis": {
+"type": "24",
+"vendor": "",
+"version": ""
+},
+"bios": {
+"date": "mini-tower-desk",
+"release": "laptop",
+"version": "SUN MICROSYSTEMS",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "Dell",
+"id": "",
+"name": "compact-pci",
+"type": "desktop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "18\n",
+"sys/class/dmi/id/chassis_asset_tag": "mac\n",
+"sys/class/dmi/id/chassis_serial": "Odroid\n",
+"sys/class/dmi/id/sys_vendor": "BaseBoardProduct\n",
+"sys/class/dmi/id/chassis_version": "/usr/sbin/system_profiler\n",
+"sys/class/dmi/id/product_family": "/proc/device-tree/model\n",
+"sys/class/dmi/id/product_name": "smbios.system.family\n",
+"sys/class/dmi/id/system_serial": "Mac15,5\n",
+"sys/class/dmi/id/board_asset_tag": "ASRockRack\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "BaseBoardProduct",
+"uuid": ""
+},
+"product": {
+"id": "smbios.system.family",
+"name": "smbios.system.family",
+"version": "",
+"sku": "",
+"family": "/proc/device-tree/model"
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "18",
+"vendor": "",
+"version": "/usr/sbin/system_profiler"
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "BaseBoardProduct",
+"id": "smbios.system.family",
+"name": "/proc/device-tree/model / smbios.system.family",
+"type": "unknown"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "MacBook Pro (14-inch, M4 Pro, Nov 2024)\n",
+"sys/class/dmi/id/chassis_type": "0\n",
+"sys/class/dmi/id/chassis_asset_tag": "Samsung\n",
+"sys/class/dmi/id/bios_version": "ASRock\n",
+"sys/class/dmi/id/board_serial": "IceWhale\n",
+"sys/class/dmi/id/sys_vendor": "Chassis Version\n",
+"sys/class/dmi/id/product_sku": "Mac Studio (M3 Ultra, 2025)\n",
+"sys/class/dmi/id/product_name": "Supermicro Corporation OrangePi\n",
+"sys/class/dmi/id/product_uuid": "Server X\n",
+"sys/class/dmi/id/chassis_vendor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": "Server X"
+},
+"product": {
+"id": "Supermicro Corporation OrangePi",
+"name": "Supermicro Corporation OrangePi",
+"version": "",
+"sku": "Mac Studio (M3 Ultra, 2025)",
+"family": ""
+},
+"board": {
+"name": "MacBook Pro (14-inch, M4 Pro, Nov 2024)",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "0",
+"vendor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"version": ""
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "ASRock",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"id": "Supermicro Corporation OrangePi",
+"name": "Supermicro Corporation OrangePi / MacBook Pro (14-inch, M4 Pro, Nov 2024)",
+"type": "unknown"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "17\n",
+"sys/class/dmi/id/chassis_asset_tag": "MacBook Pro (14-inch, M4 Pro, Nov 2024)\n",
+"sys/class/dmi/id/chassis_serial": "Mac14,7\n",
+"sys/class/dmi/id/board_version": "Compute \n",
+"sys/class/dmi/id/board_vendor": "Intel(R) Corporation\n",
+"sys/class/dmi/id/board_serial": "%s (%s)\n",
+"sys/class/dmi/id/sys_vendor": "Phoenix Technologies, LTD\n",
+"sys/class/dmi/id/product_sku": "Synology Inc.\n",
+"sys/class/dmi/id/chassis_version": "ThinkStation P\n",
+"sys/class/dmi/id/product_version": "smbios.chassis.maker\n",
+"sys/class/dmi/id/product_uuid": "hw.product\n",
+"sys/class/dmi/id/chassis_vendor": "SAMSUNG ELECTRONICS CO., LTD.\n",
+"sys/class/dmi/id/bios_release": "MacBook Pro (14-inch, M3 Pro, Nov 2023)\n",
+"sys/class/dmi/id/bios_date": "vServer\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "Phoenix Technologies, LTD",
+"uuid": "hw.product"
+},
+"product": {
+"id": "",
+"name": "",
+"version": "smbios.chassis.maker",
+"sku": "Synology Inc.",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "Compute",
+"vendor": "Intel(R) Corporation"
+},
+"chassis": {
+"type": "17",
+"vendor": "SAMSUNG ELECTRONICS CO., LTD.",
+"version": "ThinkStation P"
+},
+"bios": {
+"date": "vServer",
+"release": "MacBook Pro (14-inch, M3 Pro, Nov 2023)",
+"version": "",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "Phoenix",
+"id": "",
+"name": "unknown",
+"type": "server"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "smbios.system.asset_tag\n",
+"sys/class/dmi/id/chassis_type": "1\n",
+"sys/class/dmi/id/chassis_serial": "MacBook Pro\n",
+"sys/class/dmi/id/board_version": "ThinkStation P\n",
+"sys/class/dmi/id/board_vendor": "Mac16,3\n",
+"sys/class/dmi/id/board_serial": "SystemSerialNumber\n",
+"sys/class/dmi/id/sys_vendor": "FUJITSU // American Megatrends Inc.\n",
+"sys/class/dmi/id/chassis_version": "docking-station\n",
+"sys/class/dmi/id/system_serial": "TBD by OEM\n",
+"sys/class/dmi/id/chassis_vendor": "Mac Studio (M1 Max)\n",
+"sys/class/dmi/id/bios_release": "20QV\n",
+"sys/class/dmi/id/bios_date": "Intel(R) Corporation\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "FUJITSU // American Megatrends Inc.",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "",
+"sku": "",
+"family": ""
+},
+"board": {
+"name": "smbios.system.asset_tag",
+"version": "ThinkStation P",
+"vendor": "Mac16,3"
+},
+"chassis": {
+"type": "1",
+"vendor": "Mac Studio (M1 Max)",
+"version": "docking-station"
+},
+"bios": {
+"date": "Intel(R) Corpor",
+"release": "20QV",
+"version": "",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "Fujitsu",
+"id": "",
+"name": "smbios.system.asset_tag",
+"type": "unknown"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "12\n",
+"sys/class/dmi/id/chassis_asset_tag": "Mac Studio (M4 Max, 2025)\n",
+"sys/class/dmi/id/board_version": "Sun\n",
+"sys/class/dmi/id/board_vendor": "NOT SPECIFIED\n",
+"sys/class/dmi/id/sys_vendor": "Hewlett-Packard\n",
+"sys/class/dmi/id/bios_vendor": "ProLiant\n",
+"sys/class/dmi/id/product_sku": "Apple Inc.\n",
+"sys/class/dmi/id/chassis_version": "hw.version\n",
+"sys/class/dmi/id/product_name": "  spaced   out  iMac (24-inch, M3, 2023, Two Ports)\n",
+"sys/class/dmi/id/product_version": "MacBook Pro\n",
+"sys/class/dmi/id/system_serial": "Raspberry Pi 4\n",
+"sys/class/dmi/id/board_asset_tag": "Supermicro Corporation\n",
+"sys/class/dmi/id/product_uuid": "smbios.system.asset_tag\n",
+"sys/class/dmi/id/bios_release": "Google Inc\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "Hewlett-Packard",
+"uuid": "smbios.system.asset_tag"
+},
+"product": {
+"id": "spaced out iMac (24-inch, M3, 2023, Two Ports)",
+"name": "spaced out iMac (24-inch, M3, 2023, Two Ports)",
+"version": "MacBook Pro",
+"sku": "Apple Inc.",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "Sun",
+"vendor": ""
+},
+"chassis": {
+"type": "12",
+"vendor": "",
+"version": "hw.version"
+},
+"bios": {
+"date": "",
+"release": "Google Inc",
+"version": "",
+"vendor": "ProLiant"
+}
+},
+"product": {
+"vendor": "HP",
+"id": "spaced out iMac (24-inch, M3, 2023, Two Ports)",
+"name": "spaced out iMac (24-inch, M3, 2023, Two Ports)",
+"type": "laptop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "7\n",
+"sys/class/dmi/id/sys_vendor": "Apple Inc.\n",
+"sys/class/dmi/id/bios_vendor": "MacPro\n",
+"sys/class/dmi/id/product_sku": "smbios.planar.serial\n",
+"sys/class/dmi/id/product_version": "NVIDIA Jetson Kit\n",
+"sys/class/dmi/id/system_serial": "QNAP\n",
+"sys/class/dmi/id/board_asset_tag": "BananaPi\n",
+"sys/class/dmi/id/chassis_vendor": "MacBook Pro\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "Apple Inc.",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "NVIDIA Jetson Kit",
+"sku": "smbios.planar.serial",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "7",
+"vendor": "MacBook Pro",
+"version": ""
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "",
+"vendor": "MacPro"
+}
+},
+"product": {
+"vendor": "Apple",
+"id": "",
+"name": "unknown",
+"type": "desktop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "34\n",
+"sys/class/dmi/id/chassis_asset_tag": "Supermicro\n",
+"sys/class/dmi/id/chassis_serial": "nVIDIA\n",
+"sys/class/dmi/id/board_vendor": "System manufacturer\n",
+"sys/class/dmi/id/sys_vendor": "Mac16,2\n",
+"sys/class/dmi/id/bios_vendor": "tab\tx\n",
+"sys/class/dmi/id/product_name": "BaseBoardProduct\n",
+"sys/class/dmi/id/product_version": "smbios.bios.release\n",
+"sys/class/dmi/id/system_serial": "VirtualMac2,1\n",
+"sys/class/dmi/id/board_asset_tag": "Mac15,6\n",
+"sys/class/dmi/id/product_uuid": "Quanta Computer Inc.\n",
+"sys/class/dmi/id/bios_date": "ASRock\n"
+},
+"virtualization": "none",
+"cloud_provider": "AWS",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "Mac16,2",
+"uuid": "Quanta Computer Inc."
+},
+"product": {
+"id": "BaseBoardProduct",
+"name": "BaseBoardProduct",
+"version": "smbios.bios.release",
+"sku": "",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": ""
+},
+"chassis": {
+"type": "34",
+"vendor": "",
+"version": ""
+},
+"bios": {
+"date": "ASRock",
+"release": "",
+"version": "",
+"vendor": "tab x"
+}
+},
+"product": {
+"vendor": "AWS",
+"id": "BaseBoardProduct",
+"name": "BaseBoardProduct",
+"type": "mini-pc"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "20QV\n",
+"sys/class/dmi/id/chassis_type": "34\n",
+"sys/class/dmi/id/board_version": "MacBook Pro\n",
+"sys/class/dmi/id/sys_vendor": "mini\n",
+"sys/class/dmi/id/bios_vendor": "Computer\n",
+"sys/class/dmi/id/product_sku": "Kit\n",
+"sys/class/dmi/id/chassis_version": "Orange Pi 5\n",
+"sys/class/dmi/id/product_name": "Pro Workstation\n",
+"sys/class/dmi/id/product_version": "advanced-tca\n",
+"sys/class/dmi/id/system_serial": "FUJITSU // American Megatrends Inc.\n",
+"sys/class/dmi/id/product_uuid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+"sys/class/dmi/id/chassis_vendor": "smbios.planar.version\n",
+"sys/class/dmi/id/bios_release": "expansion-chassis\n",
+"sys/class/dmi/id/bios_date": "marketingModel\n"
+},
+"virtualization": "unknown",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "mini",
+"uuid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+},
+"product": {
+"id": "Pro Workstation",
+"name": "Pro Workstation",
+"version": "advanced-tca",
+"sku": "Kit",
+"family": ""
+},
+"board": {
+"name": "20QV",
+"version": "MacBook Pro",
+"vendor": ""
+},
+"chassis": {
+"type": "34",
+"vendor": "smbios.planar.version",
+"version": "Orange Pi 5"
+},
+"bios": {
+"date": "marketingModel",
+"release": "expansion-chassis",
+"version": "",
+"vendor": "Computer"
+}
+},
+"product": {
+"vendor": "mini",
+"id": "Pro Workstation",
+"name": "Pro Workstation / 20QV",
+"type": "workstation"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "4\n",
+"sys/class/dmi/id/chassis_serial": "Mac mini (M4, 2024)\n",
+"sys/class/dmi/id/board_vendor": "smbios.planar.version\n",
+"sys/class/dmi/id/bios_version": "NVIDIA Jetson Kit\n",
+"sys/class/dmi/id/product_sku": "Micro-Star International Co., Ltd.\n",
+"sys/class/dmi/id/product_family": "HUAWEI\n",
+"sys/class/dmi/id/system_serial": "XXXXX\n",
+"sys/class/dmi/id/board_asset_tag": "chassis_version\n",
+"sys/class/dmi/id/chassis_vendor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+"sys/class/dmi/id/bios_release": "%s/sys/devices/virtual/dmi/id/%s\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "",
+"sku": "Micro-Star International Co., Ltd.",
+"family": "HUAWEI"
+},
+"board": {
+"name": "",
+"version": "",
+"vendor": "smbios.planar.version"
+},
+"chassis": {
+"type": "4",
+"vendor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"version": ""
+},
+"bios": {
+"date": "",
+"release": "%s/sys/devices/virtual/dmi/id/%s",
+"version": "NVIDIA Jetson Kit",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "smbios.planar.version",
+"id": "",
+"name": "HUAWEI",
+"type": "desktop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "33\n",
+"sys/class/dmi/id/board_version": "Computer\n",
+"sys/class/dmi/id/board_vendor": "hw.version\n",
+"sys/class/dmi/id/board_serial": "ThinkStation P\n",
+"sys/class/dmi/id/sys_vendor": "smbios.planar.serial\n",
+"sys/class/dmi/id/bios_vendor": "Cisco Systems, Inc.\n",
+"sys/class/dmi/id/product_sku": "version\n",
+"sys/class/dmi/id/chassis_version": "HVM domU\n",
+"sys/class/dmi/id/board_asset_tag": "Oracle\n",
+"sys/class/dmi/id/bios_date": "Mac Studio\n"
+},
+"virtualization": "unknown",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "smbios.planar.serial",
+"uuid": ""
+},
+"product": {
+"id": "",
+"name": "",
+"version": "",
+"sku": "version",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "Computer",
+"vendor": "hw.version"
+},
+"chassis": {
+"type": "33",
+"vendor": "",
+"version": "HVM domU"
+},
+"bios": {
+"date": "Mac Studio",
+"release": "",
+"version": "",
+"vendor": "Cisco Systems, Inc."
+}
+},
+"product": {
+"vendor": "smbios.planar.serial",
+"id": "",
+"name": "unknown",
+"type": "mini-pc"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/chassis_type": "32\n",
+"sys/class/dmi/id/chassis_asset_tag": "System UUID\n",
+"sys/class/dmi/id/chassis_serial": "Shenzhen Meigao Electronic Equipment Co.,Ltd\n",
+"sys/class/dmi/id/board_version": "CHUWI Innovation And Technology(ShenZhen)co.,Ltd\n",
+"sys/class/dmi/id/sys_vendor": "MSI\n",
+"sys/class/dmi/id/bios_vendor": "Mac16,8\n",
+"sys/class/dmi/id/chassis_version": "Raspberry Pi 4\n",
+"sys/class/dmi/id/product_name": "AsrockRack NOT SPECIFIED\n",
+"sys/class/dmi/id/product_version": "space-saving-desktop\n",
+"sys/class/dmi/id/board_asset_tag": "iMac Pro\n",
+"sys/class/dmi/id/bios_release": "IBM\n",
+"sys/class/dmi/id/bios_date": "MacBook Pro (14-inch, M5 Max)\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "MSI",
+"uuid": ""
+},
+"product": {
+"id": "AsrockRack NOT SPECIFIED",
+"name": "AsrockRack NOT SPECIFIED",
+"version": "space-saving-desktop",
+"sku": "",
+"family": ""
+},
+"board": {
+"name": "",
+"version": "CHUWI Innovation And Technology(ShenZhen)co.,Ltd",
+"vendor": ""
+},
+"chassis": {
+"type": "32",
+"vendor": "",
+"version": "Raspberry Pi 4"
+},
+"bios": {
+"date": "MacBook Pro (14",
+"release": "IBM",
+"version": "",
+"vendor": "Mac16,8"
+}
+},
+"product": {
+"vendor": "MSI",
+"id": "AsrockRack NOT SPECIFIED",
+"name": "AsrockRack NOT SPECIFIED",
+"type": "laptop"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "VirtualMac\n",
+"sys/class/dmi/id/chassis_type": "39\n",
+"sys/class/dmi/id/chassis_asset_tag": "BaseBoardVersion\n",
+"sys/class/dmi/id/board_version": "Mac16,10\n",
+"sys/class/dmi/id/board_vendor": "other\n",
+"sys/class/dmi/id/bios_version": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+"sys/class/dmi/id/sys_vendor": "Raspberry Pi 4\n",
+"sys/class/dmi/id/product_sku": "X570 board\n",
+"sys/class/dmi/id/chassis_version": "Mac\n",
+"sys/class/dmi/id/product_name": "BananaPi Mac16,9\n",
+"sys/class/dmi/id/product_version": "ASUSTek Computer INC.\n"
+},
+"virtualization": "none",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "Raspberry Pi 4",
+"uuid": ""
+},
+"product": {
+"id": "BananaPi Mac16,9",
+"name": "BananaPi Mac16,9",
+"version": "ASUSTek Computer INC.",
+"sku": "X570 board",
+"family": ""
+},
+"board": {
+"name": "VirtualMac",
+"version": "Mac16,10",
+"vendor": "other"
+},
+"chassis": {
+"type": "39",
+"vendor": "",
+"version": "Mac"
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"vendor": ""
+}
+},
+"product": {
+"vendor": "Raspberry Pi 4",
+"id": "BananaPi Mac16,9",
+"name": "BananaPi Mac16,9 / VirtualMac",
+"type": "mini-pc"
+}
+},
+{
+"files": {
+"sys/class/dmi/id/board_name": "smbios.planar.product\n",
+"sys/class/dmi/id/chassis_type": "35\n",
+"sys/class/dmi/id/chassis_asset_tag": "X570 board\n",
+"sys/class/dmi/id/board_version": "Apple Virtual Machine\n",
+"sys/class/dmi/id/bios_version": "VirtualMac2,1\n",
+"sys/class/dmi/id/board_serial": "mc1\n",
+"sys/class/dmi/id/sys_vendor": "tower-desktop\n",
+"sys/class/dmi/id/bios_vendor": "Latitude\n",
+"sys/class/dmi/id/product_sku": "American Megatrends International\n",
+"sys/class/dmi/id/product_name": "MacBook Pro (16-inch, M5 Max)\n",
+"sys/class/dmi/id/system_serial": "Mac Studio\n",
+"sys/class/dmi/id/board_asset_tag": "9\n"
+},
+"virtualization": "",
+"cloud_provider": "",
+"cloud_instance": "",
+"hw": {
+"sys": {
+"vendor": "tower-desktop",
+"uuid": ""
+},
+"product": {
+"id": "MacBook Pro (16-inch, M5 Max)",
+"name": "MacBook Pro (16-inch, M5 Max)",
+"version": "",
+"sku": "American Megatrends International",
+"family": ""
+},
+"board": {
+"name": "smbios.planar.product",
+"version": "Apple Virtual Machine",
+"vendor": ""
+},
+"chassis": {
+"type": "35",
+"vendor": "",
+"version": ""
+},
+"bios": {
+"date": "",
+"release": "",
+"version": "VirtualMac2,1",
+"vendor": "Latitude"
+}
+},
+"product": {
+"vendor": "tower-desktop",
+"id": "MacBook Pro (16-inch, M5 Max)",
+"name": "MacBook Pro (16-inch, M5 Max) / smbios.planar.product",
+"type": "mini-pc"
+}
+}
+]
