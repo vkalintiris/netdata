@@ -77,6 +77,7 @@ members = [
     "agent/process",
     "agent/promql",
     "agent/query",
+    "agent/weights",
     "agent/registry",
     "agent/sqlite",
     "agent/statsd",
@@ -166,6 +167,7 @@ nd-plugin-proto = { path = "agent/plugin-proto" }
 nd-process = { path = "agent/process" }
 nd-promql = { path = "agent/promql" }
 nd-query = { path = "agent/query" }
+nd-weights = { path = "agent/weights" }
 nd-registry = { path = "agent/registry" }
 nd-sqlite = { path = "agent/sqlite" }
 nd-statsd = { path = "agent/statsd" }

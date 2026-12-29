@@ -1,0 +1,15 @@
+[package]
+name = "nd-weights"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Metric correlations: which metrics changed most between two time windows"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-query = { workspace = true }
+nd-storage = { workspace = true }
