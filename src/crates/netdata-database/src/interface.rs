@@ -71,18 +71,6 @@ pub struct Model {
     pub centers: [[f64; 6]; 2],
 }
 
-/// What became of a batch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(C)]
-pub enum Stored {
-    /// It is in the file.
-    Yes,
-    /// It is not. Something refused it, and the transaction was rolled back.
-    RolledBack,
-    /// It is not.
-    No,
-}
-
 /// What became of the question for the models of a dimension.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(C)]
@@ -107,7 +95,7 @@ pub unsafe extern "C" fn netdata_database_open_models(directory: Bytes, now_us: 
     MODELS.get_or_init(|| Models::open(directory, now_us));
 }
 
-/// Stores a batch, all of it or nothing. A model replaces the one of its dimension with the same `after`, and those of its dimension
+/// Stores a batch, all of it or, when it returns false, nothing. A model replaces the one of its dimension with the same `after`, and those of its dimension
 /// that end more than `keep_s` before it are deleted. Then up to `prune_most` models of all dimensions are deleted that begin before
 /// `prune_before_s`.
 ///
@@ -121,11 +109,12 @@ pub unsafe extern "C" fn netdata_database_store_models(
     prune_before_s: i64,
     prune_most: u32,
     now_s: i64,
-) -> Stored {
+) -> bool {
     // SAFETY: as above.
     let models = unsafe { slice::from_raw_parts(models, count) };
-    MODELS.get().map_or(Stored::No, |store| {
-        store.store(models, keep_s, prune_before_s, prune_most, now_s)
+    MODELS.get().is_some_and(|store| {
+        let stored = store.store(models, keep_s, prune_before_s, prune_most, now_s);
+        stored.is_ok()
     })
 }
 

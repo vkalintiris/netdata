@@ -36,7 +36,7 @@ fn model(dimension: u8, after: i64, before: i64) -> Model {
     model
 }
 
-fn store(models: &Models, batch: &[Model]) -> Stored {
+fn store(models: &Models, batch: &[Model]) -> Result<(), Failure> {
     models.store(batch, 1000, 0, 0, NOW_S)
 }
 
@@ -62,8 +62,8 @@ fn a_dimension_gets_its_newest_models_back() {
     let models = open(&directory);
     let batch = [30, 10, 20, 40].map(|after| model(1, after, after + 100));
     let other = model(2, 20, 120);
-    assert_eq!(store(&models, &batch), Stored::Yes);
-    assert_eq!(store(&models, &[other]), Stored::Yes);
+    assert_eq!(store(&models, &batch), Ok(()));
+    assert_eq!(store(&models, &[other]), Ok(()));
     let check = |models: &Models| {
         assert_eq!(
             load(models, 1, 0, 9),
@@ -92,7 +92,7 @@ fn a_model_replaces_older_ones() {
         // 1000 s after the second, which stays, and the one of the other dimension does too
         model(1, 30, 1501),
     ];
-    assert_eq!(store(&models, &batch), Stored::Yes);
+    assert_eq!(store(&models, &batch), Ok(()));
     assert_eq!(load(&models, 1, 0, 9), [batch[1], batch[4]]);
     assert_eq!(load(&models, 2, 0, 9), [batch[3]]);
 }
@@ -103,15 +103,15 @@ fn old_models_of_all_dimensions_are_cleaned_in_parts() {
     let models = open(&directory);
     let batch = [1, 2, 3, 4].map(|number| model(number, 100, 200));
     let new = model(5, 101, 200);
-    store(&models, &batch);
-    assert_eq!(models.store(&[new], 1000, 101, 3, NOW_S), Stored::Yes);
+    assert_eq!(store(&models, &batch), Ok(()));
+    assert_eq!(models.store(&[new], 1000, 101, 3, NOW_S), Ok(()));
     let left = |models: &Models| {
         (1..=5)
             .map(|number| load(models, number, 0, 9).len())
             .sum::<usize>()
     };
     assert_eq!(left(&models), 2);
-    assert_eq!(models.store(&[new], 1000, 101, 3, NOW_S), Stored::Yes);
+    assert_eq!(models.store(&[new], 1000, 101, 3, NOW_S), Ok(()));
     assert_eq!(left(&models), 1);
 }
 
@@ -119,14 +119,14 @@ fn old_models_of_all_dimensions_are_cleaned_in_parts() {
 fn a_batch_is_stored_whole_or_not_at_all() {
     let directory = directory();
     let models = open(&directory);
-    store(&models, &[model(1, 10, 100)]);
+    assert_eq!(store(&models, &[model(1, 10, 100)]), Ok(()));
     let other = Connection::open(directory.path().join("ml.db")).unwrap();
     let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON models WHEN new.after = 30 BEGIN SELECT RAISE(ABORT, 'no'); END";
     other.execute_batch(refuse).unwrap();
     let batch = [model(1, 20, 100), model(1, 30, 100)];
-    assert_eq!(store(&models, &batch), Stored::RolledBack);
+    assert!(store(&models, &batch).is_err());
     assert_eq!(load(&models, 1, 0, 9), [model(1, 10, 100)]);
-    assert_eq!(store(&models, &batch[..1]), Stored::Yes);
+    assert_eq!(store(&models, &batch[..1]), Ok(()));
     assert_eq!(load(&models, 1, 0, 9).len(), 2);
 }
 
@@ -134,7 +134,7 @@ fn a_batch_is_stored_whole_or_not_at_all() {
 fn who_loads_does_not_wait_for_who_stores() {
     let directory = directory();
     let models = open(&directory);
-    store(&models, &[model(1, 10, 100)]);
+    assert_eq!(store(&models, &[model(1, 10, 100)]), Ok(()));
     let hold = |_: &mut _| {
         thread::scope(|scope| {
             let loader = scope.spawn(|| load(&models, 1, 0, 9).len());
@@ -150,7 +150,7 @@ fn a_damaged_file_is_not_asked_again_and_the_next_start_has_a_new_one() {
     let directory = directory();
     let models = open(&directory);
     let many: Vec<_> = (0..200).map(|number| model(number, 10, 100)).collect();
-    store(&models, &many);
+    assert_eq!(store(&models, &many), Ok(()));
     models.close();
     // after the start, which reads the file for the statistics of SQLite
     let models = open(&directory);
@@ -167,7 +167,7 @@ fn a_damaged_file_is_not_asked_again_and_the_next_start_has_a_new_one() {
     assert!(WARNINGS.take()[0].contains("damaged"));
     COUNTS.take();
     assert_eq!(ask(), Err(Failure::Damaged));
-    assert_eq!(store(&models, &many), Stored::No);
+    assert!(store(&models, &many).is_err());
     let counts = COUNTS.take();
     assert_eq!((counts.ok, counts.failed), (0, 0));
     models.close();
@@ -181,7 +181,7 @@ fn a_damaged_file_is_not_asked_again_and_the_next_start_has_a_new_one() {
     let aside = fs::read(directory.path().join(aside)).unwrap();
     assert!(aside.ends_with(&[b'x'; 4096]));
     assert_eq!(load(&models, 7, 0, 9), []);
-    assert_eq!(store(&models, &many), Stored::Yes);
+    assert_eq!(store(&models, &many), Ok(()));
     ERRORS.take();
 }
 
@@ -193,7 +193,7 @@ fn a_mark_that_cannot_be_removed_leaves_all_as_it_is() {
     // `remove_file` does not remove a directory
     fs::create_dir(directory.path().join(".ml.db.delete")).unwrap();
     let models = open(&directory);
-    assert_eq!(store(&models, &[model(1, 10, 100)]), Stored::No);
+    assert!(store(&models, &[model(1, 10, 100)]).is_err());
     models.close();
     assert_eq!(names(&directory), [".ml.db.delete", "ml.db"]);
     assert_eq!(fs::read(directory.path().join("ml.db")).unwrap(), before);
@@ -218,7 +218,7 @@ fn nothing_is_asked_after_the_end() {
     let directory = directory();
     let models = open(&directory);
     models.close();
-    assert_eq!(store(&models, &[model(1, 10, 100)]), Stored::No);
+    assert!(store(&models, &[model(1, 10, 100)]).is_err());
     assert_eq!(models.load(&[1; 16], 0, 9, |_| ()), Err(Failure::Closed));
 }
 
@@ -237,7 +237,7 @@ fn the_end_does_not_wait_for_ever() {
         Ok(())
     };
     models.database.write(hold).unwrap();
-    assert_eq!(store(&models, &[model(1, 10, 100)]), Stored::Yes);
+    assert_eq!(store(&models, &[model(1, 10, 100)]), Ok(()));
 }
 
 #[test]
@@ -250,15 +250,15 @@ fn free_pages_go_back_to_the_disk() {
         (ask("PRAGMA page_count"), ask("PRAGMA freelist_count"))
     };
     let many: Vec<_> = (0..=255).map(|number| model(number, 10, 100)).collect();
-    store(&models, &many);
+    assert_eq!(store(&models, &many), Ok(()));
     let (full, free) = pages();
     assert!(full > 10 && free == 0, "{full} {free}");
     // it looked at the pages in this minute already
     let delete = |now_s| models.store(&[model(1, 20, 100)], 1000, 20, 1000, now_s);
-    assert_eq!(delete(NOW_S + 59), Stored::Yes);
+    assert_eq!(delete(NOW_S + 59), Ok(()));
     let (all, free) = pages();
     assert!(all == full && free > 10, "{all} {free}");
-    assert_eq!(delete(NOW_S + 60), Stored::Yes);
+    assert_eq!(delete(NOW_S + 60), Ok(()));
     assert_eq!(pages(), (full - free / 10, free - free / 10));
 }
 
@@ -286,7 +286,7 @@ fn without_a_wal_who_stores_waits_for_who_loads() {
     let directory = directory();
     settings::set_no_wal();
     let models = open(&directory);
-    assert_eq!(store(&models, &[model(1, 10, 110)]), Stored::Yes);
+    assert_eq!(store(&models, &[model(1, 10, 110)]), Ok(()));
     thread::scope(|scope| {
         let mut other = None;
         let result = models.load(&[1; 16], 0, 9, |_| {
@@ -295,7 +295,7 @@ fn without_a_wal_who_stores_waits_for_who_loads() {
             thread::sleep(Duration::from_millis(1300));
         });
         assert_eq!(result, Ok(()));
-        assert_eq!(other.unwrap().join().unwrap(), Stored::Yes);
+        assert_eq!(other.unwrap().join().unwrap(), Ok(()));
     });
     assert_eq!(load(&models, 2, 0, 9), [model(2, 10, 110)]);
     assert!(!names(&directory).contains(&"ml.db-wal".into()));

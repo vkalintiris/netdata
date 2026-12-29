@@ -3,13 +3,7 @@
 //!
 //! The threads that train store what they have in batches, and a dimension that comes back loads its own. A model that is lost is
 //! trained again, so a damaged file is not repaired: the next start gives it another name and makes a new one.
-use crate::{
-    database::Database,
-    failure::Failure,
-    interface::{Model, Stored},
-    loose, told,
-    work::Work,
-};
+use crate::{database::Database, failure::Failure, interface::Model, loose, told, work::Work};
 use rusqlite::{Row, params};
 use std::{
     fs,
@@ -84,17 +78,11 @@ impl Models {
         prune_before_s: i64,
         prune_most: u32,
         now_s: i64,
-    ) -> Stored {
-        if self.usable().is_err() {
-            return Stored::No;
-        }
-        let mut is_open = false;
-        let result = self.noted(self.database.write(|writer| {
-            let result = writer.write(|work| {
-                let result = write(work, models, keep_s, prune_before_s, prune_most);
-                is_open = result.is_err() && work.is_in_transaction();
-                result
-            });
+    ) -> Result<(), Failure> {
+        self.usable()?;
+        self.noted(self.database.write(|writer| {
+            let result =
+                writer.write(|work| write(work, models, keep_s, prune_before_s, prune_most));
             if result != Err(Failure::Damaged)
                 && now_s >= self.shrink_after_s.load(Ordering::Relaxed)
             {
@@ -104,12 +92,7 @@ impl Models {
                 let _ = self.noted(writer.shrink());
             }
             result
-        }));
-        match result {
-            Ok(()) => Stored::Yes,
-            Err(Failure::Failed) if is_open => Stored::RolledBack,
-            Err(_) => Stored::No,
-        }
+        }))
     }
 
     /// Gives the newest `most` models of a dimension that begin at `after_s` or later to `visit`, the oldest of them first.

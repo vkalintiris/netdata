@@ -1179,17 +1179,17 @@ bool ml_flush_pending_models(ml_worker_t *worker) {
 
     time_t now = now_realtime_sec();
     bool prune = (worker->num_db_transactions % 64) == 0;
-    netdata_database_stored_t stored = netdata_database_store_models(
+    bool is_stored = netdata_database_store_models(
         models.data(), models.size(),
         (int64_t) Cfg.num_models_to_use * Cfg.train_every,
         now - (time_t) Cfg.delete_models_older_than,
         prune ? worker->num_models_to_prune : 0,
         now);
 
-    if (prune && stored == NETDATA_DATABASE_STORED_YES)
-        worker->num_models_to_prune = 0;
+    if (is_stored) {
+        if (prune)
+            worker->num_models_to_prune = 0;
 
-    if (stored != NETDATA_DATABASE_STORED_NO) {
         worker->num_db_transactions++;
         worker->num_models_to_prune += models.size();
     }
