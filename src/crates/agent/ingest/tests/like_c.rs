@@ -17,7 +17,7 @@ fn first_second(log: &str) -> i64 {
 /// variables, slots and dimensions that come late.
 #[test]
 fn a_scripted_plugin() {
-    let log = include_str!("fixtures/plugin-scenario.log");
+    let log = include_str!("fixtures/plugin-scenario.lines");
     let daemon = Daemon::new();
     let mut session = daemon.plugin();
     replay(&daemon, &mut session, log);
@@ -54,7 +54,7 @@ fn a_scripted_plugin() {
 /// had afterwards.
 #[test]
 fn a_child() {
-    let log = include_str!("fixtures/child-scenario.log");
+    let log = include_str!("fixtures/child-scenario.lines");
     let (_, log) = log.split_once('\n').unwrap();
     let daemon = Daemon::new();
     daemon.set_time(first_second(log) as u64 * 1_000_000);
@@ -83,7 +83,7 @@ fn a_child() {
 /// The real apps.plugin, for two groups of processes.
 #[test]
 fn apps_plugin() {
-    let log = include_str!("fixtures/apps-plugin.log");
+    let log = include_str!("fixtures/apps-plugin.lines");
     let daemon = Daemon::new();
     let mut session = Session::plugin(
         daemon.hosts.clone(),

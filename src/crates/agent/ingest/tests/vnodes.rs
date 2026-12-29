@@ -20,7 +20,7 @@ fn host(daemon: &Daemon, guid: &str) -> Arc<Host> {
 
 #[test]
 fn virtual_nodes_as_in_c() {
-    let log = include_str!("fixtures/plugin-vnodes.log");
+    let log = include_str!("fixtures/plugin-vnodes.lines");
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/plugin-vnodes.json")).unwrap();
     let start: u64 = log.split_once(' ').unwrap().0.parse().unwrap();
