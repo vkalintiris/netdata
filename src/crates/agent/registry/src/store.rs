@@ -3,6 +3,9 @@
 //!
 //! URL lists are kept oldest first and shown, and saved, newest first: a person's in the order of use.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use indexmap::IndexMap;
 use nd_text::uuid::Uuid;
 
@@ -54,40 +57,68 @@ impl Seen {
     }
 }
 
-pub(crate) struct PersonUrl {
-    pub url: String,
-    /// The name the person's browser knows the machine by.
-    pub name: String,
-    pub machine: Uuid,
-    pub seen: Seen,
+/// Keeps one copy of equal URLs and names: most persons share them.
+#[derive(Default)]
+struct Strings(HashSet<Arc<str>>);
+
+impl Strings {
+    fn get(&mut self, text: &str) -> Arc<str> {
+        if let Some(known) = self.0.get(text) {
+            return known.clone();
+        }
+        let text: Arc<str> = text.into();
+        self.0.insert(text.clone());
+        text
+    }
+
+    /// Takes back a string that is no longer needed, and forgets it when nothing else holds it.
+    fn release(&mut self, text: Arc<str>) {
+        // the two are `text` and the one in the set
+        if Arc::strong_count(&text) == 2 {
+            self.0.remove(&text);
+        }
+    }
 }
 
-pub(crate) struct MachineUrl {
-    pub url: String,
+pub(crate) struct PersonUrl {
+    /// The name the person's browser knows the machine by.
+    pub name: Arc<str>,
+    pub machine: Uuid,
     pub seen: Seen,
 }
 
 pub(crate) struct Person {
     pub seen: Seen,
-    pub urls: Vec<PersonUrl>,
+    /// By URL.
+    pub urls: IndexMap<Arc<str>, PersonUrl>,
 }
 
 impl Person {
     fn new(seen: Seen) -> Self {
         Self {
             seen,
-            urls: Vec::new(),
+            urls: IndexMap::new(),
         }
     }
 
     pub fn knows(&self, machine: &Uuid) -> bool {
-        self.urls.iter().any(|u| u.machine == *machine)
+        self.urls.values().any(|u| u.machine == *machine)
     }
 }
 
 pub(crate) struct Machine {
     pub seen: Seen,
-    pub urls: Vec<MachineUrl>,
+    /// By URL.
+    pub urls: IndexMap<Arc<str>, Seen>,
+}
+
+impl Machine {
+    fn new(seen: Seen) -> Self {
+        Self {
+            seen,
+            urls: IndexMap::new(),
+        }
+    }
 }
 
 /// One change, as the log records it.
@@ -137,6 +168,8 @@ pub(crate) struct Store {
     pub usages: u64,
     persons_urls: Size,
     machines_urls: Size,
+    /// The URLs and names of all the lists.
+    strings: Strings,
 }
 
 impl Store {
@@ -161,31 +194,49 @@ impl Store {
     }
 
     pub fn machine(&mut self, guid: Uuid, seen: Seen) -> &mut Machine {
-        self.machines.entry(guid).or_insert_with(|| Machine {
-            seen,
-            urls: Vec::new(),
-        })
+        self.machines
+            .entry(guid)
+            .or_insert_with(|| Machine::new(seen))
     }
 
     /// Adds a URL to a machine unless it has it.
     pub fn add_machine_url(&mut self, machine: Uuid, url: &str, seen: Seen) {
-        let urls = &mut self.machine(machine, Seen::new(seen.first)).urls;
-        if urls.iter().all(|u| u.url != url) {
-            urls.push(MachineUrl {
-                url: url.to_string(),
-                seen,
-            });
-            self.machines_urls.add(size_of::<MachineUrl>() + url.len());
+        let m = self
+            .machines
+            .entry(machine)
+            .or_insert_with(|| Machine::new(Seen::new(seen.first)));
+        let urls = &mut m.urls;
+        if !urls.contains_key(url) {
+            urls.insert(self.strings.get(url), seen);
+            self.machines_urls.add(machine_url_bytes(url));
         }
     }
 
     /// Adds a URL to a person unless the person has it.
-    pub fn add_person_url(&mut self, person: Uuid, url: PersonUrl) {
-        let urls = &mut self.person(person, Seen::new(url.seen.first)).urls;
-        if urls.iter().all(|u| u.url != url.url) {
-            let bytes = person_url_bytes(&url);
-            urls.push(url);
-            self.persons_urls.add(bytes);
+    pub fn add_person_url(
+        &mut self,
+        person: Uuid,
+        url: &str,
+        name: &str,
+        machine: Uuid,
+        seen: Seen,
+    ) {
+        let p = self
+            .persons
+            .entry(person)
+            .or_insert_with(|| Person::new(Seen::new(seen.first)));
+        let urls = &mut p.urls;
+        if !urls.contains_key(url) {
+            let (url, name) = (self.strings.get(url), self.strings.get(name));
+            self.persons_urls.add(person_url_bytes(&url, &name));
+            urls.insert(
+                url,
+                PersonUrl {
+                    name,
+                    machine,
+                    seen,
+                },
+            );
         }
     }
 
@@ -246,41 +297,49 @@ impl Store {
             .or_insert_with(|| Person::new(Seen::new(when)));
         p.seen.again(when);
         // the URL seen last goes to the end of the list
-        let entry = match p.urls.iter().position(|u| u.url == url) {
-            Some(at) => {
-                let mut known = p.urls.remove(at);
+        match p.urls.get_full_mut(url) {
+            Some((at, _, known)) => {
                 known.seen.again(when);
                 known.machine = machine;
-                self.persons_urls.bytes += name.len() as u64;
-                self.persons_urls.bytes -= known.name.len() as u64;
-                known.name = name.to_string();
-                known
+                if *known.name != *name {
+                    self.persons_urls.bytes += name.len() as u64;
+                    self.persons_urls.bytes -= known.name.len() as u64;
+                    let old = std::mem::replace(&mut known.name, self.strings.get(name));
+                    self.strings.release(old);
+                }
+                let last = p.urls.len() - 1;
+                p.urls.move_index(at, last);
             }
             None => {
                 let mut seen = Seen::new(when);
                 seen.usages = 1;
-                let entry = PersonUrl {
-                    url: url.to_string(),
-                    name: name.to_string(),
-                    machine,
-                    seen,
-                };
-                self.persons_urls.add(person_url_bytes(&entry));
-                entry
+                self.persons_urls.add(person_url_bytes(url, name));
+                let (url, name) = (self.strings.get(url), self.strings.get(name));
+                p.urls.insert(
+                    url,
+                    PersonUrl {
+                        name,
+                        machine,
+                        seen,
+                    },
+                );
             }
-        };
-        p.urls.push(entry);
+        }
     }
 
     fn link_machine(&mut self, machine: Uuid, url: &str, when: u32) {
-        let m = self.machine(machine, Seen::new(when));
+        let m = self
+            .machines
+            .entry(machine)
+            .or_insert_with(|| Machine::new(Seen::new(when)));
         m.seen.again(when);
-        match m.urls.iter_mut().find(|u| u.url == url) {
-            Some(known) => known.seen.again(when),
+        match m.urls.get_mut(url) {
+            Some(known) => known.again(when),
             None => {
                 let mut seen = Seen::new(when);
                 seen.usages = 1;
-                self.add_machine_url(machine, url, seen);
+                m.urls.insert(self.strings.get(url), seen);
+                self.machines_urls.add(machine_url_bytes(url));
             }
         }
     }
@@ -301,15 +360,17 @@ impl Store {
             return Err("machine not found");
         }
         let p = self.persons.get_mut(&person).ok_or("person not found")?;
-        if p.urls.iter().all(|u| u.url != url) {
+        if !p.urls.contains_key(url.as_str()) {
             return Err("URL not found for person");
         }
-        let at = p.urls.iter().position(|u| u.url == delete_url);
-        let removed = p
+        let (removed_url, removed) = p
             .urls
-            .remove(at.ok_or("URL to delete not found for person")?);
+            .shift_remove_entry(delete_url.as_str())
+            .ok_or("URL to delete not found for person")?;
         self.persons_urls.urls -= 1;
-        self.persons_urls.bytes -= person_url_bytes(&removed) as u64;
+        self.persons_urls.bytes -= person_url_bytes(&removed_url, &removed.name) as u64;
+        self.strings.release(removed_url);
+        self.strings.release(removed.name);
 
         Ok(LogEntry {
             change: Change::Delete { url: delete_url },
@@ -325,11 +386,75 @@ impl Store {
     pub fn search(&self, person: Uuid, machine: Uuid) -> Option<(&Machine, &str)> {
         let person = self.persons.get(&person)?;
         // the name of where the person saw it last
-        let known = person.urls.iter().rev().find(|u| u.machine == machine)?;
+        let known = person.urls.values().rev().find(|u| u.machine == machine)?;
         Some((self.machines.get(&machine)?, &known.name))
     }
 }
 
-fn person_url_bytes(u: &PersonUrl) -> usize {
-    size_of::<PersonUrl>() + u.url.len() + u.name.len()
+/// The statistics count the strings of every entry, shared or not.
+fn person_url_bytes(url: &str, name: &str) -> usize {
+    size_of::<(Arc<str>, PersonUrl)>() + url.len() + name.len()
+}
+
+fn machine_url_bytes(url: &str) -> usize {
+    size_of::<(Arc<str>, Seen)>() + url.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: Limits = Limits { url: 100, name: 20 };
+
+    fn strings(store: &Store) -> Vec<&str> {
+        let mut all: Vec<&str> = store.strings.0.iter().map(|s| &**s).collect();
+        all.sort_unstable();
+        all
+    }
+
+    #[test]
+    fn equal_strings_are_one_and_unused_ones_are_forgotten() {
+        let mut store = Store::default();
+        let machine = [1; 16];
+        let one = store
+            .access(None, machine, "http://a", "n", 1, LIMITS)
+            .person;
+        let two = store
+            .access(None, machine, "http://a", "n", 2, LIMITS)
+            .person;
+
+        let entry = |store: &Store, person: Uuid| {
+            let (url, u) = store.persons[&person].urls.first().expect("one URL");
+            (url.clone(), u.name.clone())
+        };
+        let (a, b) = (entry(&store, one), entry(&store, two));
+        assert!(Arc::ptr_eq(&a.0, &b.0) && Arc::ptr_eq(&a.1, &b.1));
+        assert!(Arc::ptr_eq(
+            &a.0,
+            store.machines[&machine]
+                .urls
+                .keys()
+                .next()
+                .expect("one URL")
+        ));
+        drop((a, b));
+
+        store.access(Some(one), machine, "http://a", "other", 3, LIMITS);
+        assert_eq!(strings(&store), ["http://a", "n", "other"]);
+        store.access(Some(two), machine, "http://a", "other", 4, LIMITS);
+        assert_eq!(strings(&store), ["http://a", "other"]);
+
+        // a name that equals its URL
+        store.access(Some(one), machine, "http://b", "http://b", 5, LIMITS);
+        assert!(
+            store
+                .delete(one, machine, "http://a", "http://b", LIMITS)
+                .is_ok()
+        );
+        // the machine still has the URL
+        assert_eq!(strings(&store), ["http://a", "http://b", "other"]);
+        store.access(Some(one), machine, "http://a", "http://c", 6, LIMITS);
+        store.access(Some(two), machine, "http://a", "http://c", 7, LIMITS);
+        assert_eq!(strings(&store), ["http://a", "http://b", "http://c"]);
+    }
 }

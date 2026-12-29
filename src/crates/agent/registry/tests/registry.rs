@@ -510,3 +510,35 @@ fn refuses_what_is_not_a_file() {
     let response = get(&registry, &access(A, "http://x", "n"), "");
     assert_eq!(response.status, 200);
 }
+
+/// Lists this long took minutes to load when every URL was compared with all those before it.
+#[test]
+fn loads_long_url_lists() {
+    const URLS: u32 = 100_000;
+    let dir = TempDir::new().unwrap();
+    let times = "00000001\t00000001\t00000001";
+    let url = |i: u32| format!("http://long.example/{}{i:08}", "x".repeat(80));
+    let mut db = format!("M\t{times}\t{A}\n");
+    for i in 0..URLS {
+        db += &format!("V\t{times}\t00\t{}\n", url(i));
+    }
+    db += &format!("P\t{times}\t{P}\n");
+    for i in 0..URLS {
+        db += &format!("U\t{times}\t00\t{A}\tname\t{}\n", url(i));
+    }
+    fs::write(dir.path().join("registry.db"), db).unwrap();
+
+    let registry = Registry::open(config(dir.path()));
+    let statistics = registry.statistics().unwrap();
+    assert_eq!(
+        (statistics.persons_urls, statistics.machines_urls),
+        (u64::from(URLS), u64::from(URLS))
+    );
+    // a URL that is visited again is shown first
+    let answer = body(&get(&registry, &access(A, &url(1), "name"), P));
+    assert_eq!(answer["urls"].as_array().unwrap().len(), URLS as usize);
+    assert_eq!(
+        (&answer["urls"][0][1], &answer["urls"][1][1]),
+        (&json!(url(1)), &json!(url(0)))
+    );
+}

@@ -73,7 +73,9 @@ pub struct Request<'a> {
     pub query: &'a str,
     /// The value of the first [`COOKIE_NAME`] cookie, empty without one.
     pub cookie: &'a str,
-    /// The token of a bearer authenticated request. Used when there is no cookie.
+    /// The token of a request that bearer authentication accepted. Used as the person GUID when there is no
+    /// cookie, and trusted as is: fill it only from a token that was verified and has not expired, never
+    /// from the raw `X-Netdata-Auth` value of the request.
     pub bearer: Option<Uuid>,
     /// The browser sent `DNT: 1` and `respect do not track policy` is on.
     pub do_not_track: bool,

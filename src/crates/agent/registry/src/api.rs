@@ -389,7 +389,7 @@ fn access(
     let urls = db.store.persons.get(&entry.person).into_iter();
     answer.urls = Some(
         urls.flat_map(|p| p.urls.iter().rev())
-            .map(|u| row(&u.machine, &u.url, u.seen, &u.name))
+            .map(|(url, u)| row(&u.machine, url, u.seen, &u.name))
             .collect(),
     );
     let mut response = json(200, &answer);
@@ -445,7 +445,10 @@ fn search(registry: &Registry, request: &Request<'_>, host: &Node, machine: &str
     };
     let mut answer = Answer::new(host, Action::Search, "ok");
     let urls = machine.urls.iter().rev();
-    answer.urls = Some(urls.map(|u| row(&guid, &u.url, u.seen, name)).collect());
+    answer.urls = Some(
+        urls.map(|(url, seen)| row(&guid, url, *seen, name))
+            .collect(),
+    );
     json(200, &answer)
 }
 

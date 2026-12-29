@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nd_text::uuid::{self, Uuid};
 
 use crate::Config;
-use crate::store::{Change, Limits, LogEntry, PersonUrl, Seen, Store, clean};
+use crate::store::{Change, Limits, LogEntry, Seen, Store, clean};
 
 /// The data with the files that keep it.
 pub(crate) struct Db {
@@ -25,6 +25,8 @@ pub(crate) struct Db {
     save_every: u64,
     /// `None` when the log cannot be written: then changes are not counted, so nothing asks for a save.
     log: Option<File>,
+    /// A write failed: the log may end in part of a line.
+    log_torn: bool,
     log_entries: u64,
     failures: u32,
     failed_at: i64,
@@ -51,6 +53,7 @@ impl Db {
             log_file: config.log_file.clone(),
             save_every: config.save_every_entries,
             log: None,
+            log_torn: false,
             log_entries: 0,
             failures: 0,
             failed_at: 0,
@@ -85,8 +88,16 @@ impl Db {
         let Some(log) = self.log.as_mut() else {
             return;
         };
+        // tried again before every entry until it works, as the disk may still be full
+        let ended = if self.log_torn {
+            end_last_line(log)
+        } else {
+            Ok(())
+        };
         // one write, so that a crash cannot leave another line in the middle of this one
-        if let Err(e) = log.write_all(log_line(entry).as_bytes()) {
+        let written = ended.and_then(|()| log.write_all(log_line(entry).as_bytes()));
+        self.log_torn = written.is_err();
+        if let Err(e) = written {
             tracing::error!(
                 "Registry: failed to save log: {e}. Registry data may be lost in case of abnormal restart."
             );
@@ -333,15 +344,7 @@ impl Loader<'_> {
                 let person = self.person?;
                 // a database that lost the machine's own lines gets them back
                 self.store.add_machine_url(machine, url, seen);
-                self.store.add_person_url(
-                    person,
-                    PersonUrl {
-                        url: url.to_string(),
-                        name,
-                        machine,
-                        seen,
-                    },
-                );
+                self.store.add_person_url(person, url, &name, machine, seen);
             }
             // the other totals are what the lines above add up to
             "T" => self.store.usages = u64::from_str_radix(fields.nth(2)?, 16).ok()?,
@@ -376,23 +379,22 @@ fn write_store(store: &Store, out: &mut impl Write) -> io::Result<()> {
     for (guid, machine) in &store.machines {
         let guid = uuid::unparse_lower(guid);
         writeln!(out, "M\t{}\t{guid}", head(&machine.seen))?;
-        for u in machine.urls.iter().rev() {
+        for (url, seen) in machine.urls.iter().rev() {
             machines_urls += 1;
-            writeln!(out, "V\t{}\t00\t{}", head(&u.seen), u.url)?;
+            writeln!(out, "V\t{}\t00\t{url}", head(seen))?;
         }
     }
     for (guid, person) in &store.persons {
         let guid = uuid::unparse_lower(guid);
         writeln!(out, "P\t{}\t{guid}", head(&person.seen))?;
-        for u in person.urls.iter().rev() {
+        for (url, u) in person.urls.iter().rev() {
             persons_urls += 1;
             let machine = uuid::unparse_lower(&u.machine);
             writeln!(
                 out,
-                "U\t{}\t00\t{machine}\t{}\t{}",
+                "U\t{}\t00\t{machine}\t{}\t{url}",
                 head(&u.seen),
-                u.name,
-                u.url
+                u.name
             )?;
         }
     }
@@ -470,5 +472,36 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_does_not_continue_a_failed_write() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Db::open(&Config::new(dir.path()));
+        let log = dir.path().join("registry-log.db");
+        let entry = LogEntry {
+            change: Change::Access { name: "n".into() },
+            time: 1,
+            person: [1; 16],
+            machine: [2; 16],
+            url: "http://x".into(),
+        };
+
+        // a write that fails after a part of the line is on disk
+        fs::write(&log, "A\t0000")?;
+        db.log = Some(File::open(&log)?);
+        db.record(&entry, 0);
+        db.log = Some(OpenOptions::new().read(true).append(true).open(&log)?);
+        db.record(&entry, 0);
+        db.record(&entry, 0);
+
+        let line = log_line(&entry);
+        assert_eq!(fs::read_to_string(&log)?, format!("A\t0000\n{line}{line}"));
+        Ok(())
     }
 }
