@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use nd_base::{Algorithm, Seconds, SnFlags, StoragePoint};
 use nd_storage::{Collector, Cursor, Metric, MetricGroup, Priority, Retention};
+use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
 use prost::Message;
 
 use crate::remote_write::WriteRequest;
@@ -798,6 +799,35 @@ fn prometheus() {
         assert_eq!(answer.content_type, ContentType::Prometheus);
         let got = exposition(std::str::from_utf8(&answer.body).unwrap());
         assert_eq!(got, expected, "{query:?}");
+    }
+}
+
+#[test]
+fn a_filter_takes_the_place_of_the_configured_charts() {
+    let mock = source(|_| (1.0, 1_000_000_000, 1.0));
+    let mut config = config().prometheus;
+    config.charts = SimplePattern::new("none", Separators::Whitespace, PrefixMode::Exact, true);
+    let pull = AllMetrics::new(config, "/nonexistent");
+    let lines = |query: &[(&str, &str)]| {
+        let answer = ask(&pull, &mock, query, 1_000_000_000);
+        let text = String::from_utf8(answer.body).unwrap();
+        text.lines()
+            .filter(|l| l.starts_with("netdata_") && !l.starts_with("netdata_info"))
+            .count()
+    };
+    assert_eq!(lines(&[("format", "prometheus")]), 0);
+    assert!(lines(&[("format", "prometheus"), ("filter", "test.*")]) > 0);
+}
+
+#[test]
+fn a_host_header_names_only_the_connected_server() {
+    for destination in ["tcp:box:1/path", "box%eth0:1", "box:1 other:2"] {
+        let instance = instance("graphite:http", "average", &[("destination", destination)]);
+        let head = request_header(&instance, "box:1", 0);
+        assert!(
+            head.contains("\r\nHost: box:1\r\n"),
+            "{destination}: {head}"
+        );
     }
 }
 

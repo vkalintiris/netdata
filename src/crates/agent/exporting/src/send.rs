@@ -2,6 +2,7 @@
 //! Destinations, connections and the HTTP request around a batch.
 
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -95,13 +96,16 @@ pub fn tls_without_verification() -> Result<Arc<ClientConfig>, rustls::Error> {
     Ok(Arc::new(config))
 }
 
-/// One entry of a destination list: `[tcp:|udp:]host[:port]`, IPv6 addresses in brackets. A path is dropped.
+/// One entry of a destination list: `[tcp:|udp:]host[%interface][:port]`, IPv6 addresses in brackets. A path is
+/// dropped.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Destination {
     pub udp: bool,
-    /// The entry without the protocol, for the `Host` header.
+    /// Host and port without protocol and interface, for the `Host` header.
     pub address: String,
     pub host: String,
+    /// Of an IPv6 address that does not name its own.
+    pub interface: Option<String>,
     pub port: u16,
 }
 
@@ -122,27 +126,71 @@ impl Destination {
             Some(rest) => (true, rest),
             None => (false, entry.strip_prefix("tcp:").unwrap_or(entry)),
         };
-        let (host, port) = match address.strip_prefix('[') {
+        let (host, interface, port, bracketed) = match address.strip_prefix('[') {
             Some(rest) => {
-                let (host, rest) = rest.split_once(']').unwrap_or((rest, ""));
-                (host, rest.rsplit_once(':').map(|(_, port)| port))
+                let (inside, after) = rest.split_once(']').unwrap_or((rest, ""));
+                let (after, port) = match after.split_once(':') {
+                    Some((after, port)) => (after, Some(port)),
+                    None => (after, None),
+                };
+                let (host, zone) = match inside.split_once('%') {
+                    Some((host, zone)) => (host, Some(zone)),
+                    None => (inside, after.strip_prefix('%')),
+                };
+                (host, zone, port, true)
             }
-            None => match address.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (address, None),
-            },
+            None => {
+                let (host, port) = match address.split_once(':') {
+                    Some((host, port)) => (host, Some(port)),
+                    None => (address, None),
+                };
+                let (host, zone) = match host.split_once('%') {
+                    Some((host, zone)) => (host, Some(zone)),
+                    None => (host, None),
+                };
+                (host, zone, port, false)
+            }
         };
         let port = match port {
-            Some(port) if !port.is_empty() => port.parse().ok().or_else(|| service(port, udp))?,
-            _ => default_port,
+            Some(port) if !port.is_empty() => {
+                Some(port.parse().ok().or_else(|| service(port, udp))?)
+            }
+            _ => None,
         };
+        let mut shown = if bracketed {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        if let Some(port) = port {
+            shown = format!("{shown}:{port}");
+        }
         (!host.is_empty()).then(|| Self {
             udp,
-            address: address.to_string(),
+            address: shown,
             host: host.to_string(),
-            port,
+            interface: interface.filter(|i| !i.is_empty()).map(String::from),
+            port: port.unwrap_or(default_port),
         })
     }
+}
+
+/// The index of a network interface, given by name or number.
+fn interface_index(interface: &str) -> Option<u32> {
+    interface.parse().ok().or_else(|| {
+        let file = format!("/sys/class/net/{interface}/ifindex");
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    })
+}
+
+/// Limits an IPv6 address to the interface. IPv4 addresses take none.
+fn scoped(mut address: SocketAddr, index: u32) -> SocketAddr {
+    if let SocketAddr::V6(v6) = &mut address
+        && v6.scope_id() == 0
+    {
+        v6.set_scope_id(index);
+    }
+    address
 }
 
 enum Stream {
@@ -171,8 +219,15 @@ async fn open(
     limit: Duration,
 ) -> io::Result<Stream> {
     let address = (destination.host.as_str(), destination.port);
+    let index = destination.interface.as_deref().map_or(0, |name| {
+        interface_index(name).unwrap_or_else(|| {
+            tracing::error!("EXPORTING: no network interface '{name}', connecting over any");
+            0
+        })
+    });
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
     for address in within(limit, lookup_host(address)).await? {
+        let address = scoped(address, index);
         if destination.udp {
             let local = if address.is_ipv4() {
                 "0.0.0.0:0"
@@ -188,8 +243,8 @@ async fn open(
                 let Some(tls) = tls else {
                     return Ok(Stream::Tcp(stream));
                 };
-                let host = destination.host.split('%').next().unwrap_or_default();
-                let name = ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
+                let host = destination.host.clone();
+                let name = ServerName::try_from(host).map_err(io::Error::other)?;
                 let connect = TlsConnector::from(tls.clone()).connect(name, stream);
                 return Ok(Stream::Tls(Box::new(within(limit, connect).await?)));
             }
@@ -380,14 +435,9 @@ pub(crate) fn request_header(instance: &Instance, connected_to: &str, length: us
         Connector::Graphite(_) => "application/graphite",
         Connector::Json(_) | Connector::OpenTsdb(_) => "application/json",
     };
-    // the destination as configured, unless it is a list
-    let mut entries = destinations(&instance.destination);
-    let host = match (entries.next(), entries.next()) {
-        (Some(only), None) => only,
-        _ => connected_to,
-    };
+    // the configured destination can be a list, or hold a protocol or a path, which no server accepts here
     format!(
-        "POST /api/put HTTP/1.1\r\nHost: {host}\r\n{authorization}Content-Type: {content_type}\r\n\
+        "POST /api/put HTTP/1.1\r\nHost: {connected_to}\r\n{authorization}Content-Type: {content_type}\r\n\
          Content-Length: {length}\r\n\r\n"
     )
 }
@@ -401,34 +451,71 @@ mod tests {
         let services =
             |name: &str, udp| services::port_in("carbon 2004/tcp\ncarbon 2005/udp", name, udp);
         let parse = |entry| {
-            Destination::parse(entry, 2003, services).map(|d| (d.udp, d.host, d.port, d.address))
+            Destination::parse(entry, 2003, services)
+                .map(|d| (d.udp, d.host, d.interface, d.port, d.address))
         };
-        let expected = |udp, host: &str, port, address: &str| {
-            Some((udp, host.to_string(), port, address.to_string()))
+        let expected = |udp, host: &str, interface: Option<&str>, port, address: &str| {
+            let interface = interface.map(String::from);
+            Some((udp, host.to_string(), interface, port, address.to_string()))
         };
-        assert_eq!(
-            parse("localhost"),
-            expected(false, "localhost", 2003, "localhost")
-        );
-        assert_eq!(parse("tcp:h:1/path"), expected(false, "h", 1, "h:1"));
+        for (entry, host, interface, port, address) in [
+            ("localhost", "localhost", None, 2003, "localhost"),
+            ("tcp:h:1/path", "h", None, 1, "h:1"),
+            ("[::1]:3", "::1", None, 3, "[::1]:3"),
+            ("h:carbon", "h", None, 2004, "h:2004"),
+            ("h%eth0:1", "h", Some("eth0"), 1, "h:1"),
+            ("10.0.0.1%eth0", "10.0.0.1", Some("eth0"), 2003, "10.0.0.1"),
+            ("[fe80::1%eth0]", "fe80::1", Some("eth0"), 2003, "[fe80::1]"),
+            (
+                "[fe80::1]%eth0:4",
+                "fe80::1",
+                Some("eth0"),
+                4,
+                "[fe80::1]:4",
+            ),
+        ] {
+            let parsed = expected(false, host, interface, port, address);
+            assert_eq!(parse(entry), parsed, "{entry}");
+        }
         assert_eq!(
             parse("udp:10.0.0.1:2"),
-            expected(true, "10.0.0.1", 2, "10.0.0.1:2")
+            expected(true, "10.0.0.1", None, 2, "10.0.0.1:2")
         );
-        assert_eq!(parse("[::1]:3"), expected(false, "::1", 3, "[::1]:3"));
-        assert_eq!(
-            parse("[fe80::1%eth0]"),
-            expected(false, "fe80::1%eth0", 2003, "[fe80::1%eth0]")
-        );
-        assert_eq!(parse("h:port"), None);
-        assert_eq!(parse("h:carbon"), expected(false, "h", 2004, "h:carbon"));
         assert_eq!(
             parse("udp:[::1]:carbon"),
-            expected(true, "::1", 2005, "[::1]:carbon")
+            expected(true, "::1", None, 2005, "[::1]:2005")
         );
+        assert_eq!(parse("h:port"), None);
         assert_eq!(parse("/run/x.sock"), None);
         let list: Vec<&str> = destinations(" a:1, b  c ").collect();
         assert_eq!(list, ["a:1", "b", "c"]);
+    }
+
+    /// The C daemon looks for the interface only after it has cut it from the host.
+    #[tokio::test]
+    async fn a_name_with_an_interface_is_reached() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        for entry in [
+            format!("localhost%lo:{port}"),
+            format!("127.0.0.1%none:{port}"),
+        ] {
+            let destination = Destination::parse(&entry, 1, |_, _| None).expect("destination");
+            let opened = open(&destination, None, Duration::from_secs(5)).await;
+            assert!(opened.is_ok(), "{entry}");
+        }
+    }
+
+    #[test]
+    fn an_interface_limits_ipv6_only() {
+        let v6: SocketAddr = "[fe80::1]:1".parse().expect("address");
+        let v4: SocketAddr = "10.0.0.1:1".parse().expect("address");
+        assert!(matches!(scoped(v6, 7), SocketAddr::V6(a) if a.scope_id() == 7));
+        assert_eq!(scoped(v4, 7), v4);
+        assert_eq!(interface_index("3"), Some(3));
+        assert!(interface_index("lo").is_some());
     }
 
     #[test]

@@ -145,12 +145,20 @@ async fn wait(queue: &Queue, connection: &mut Option<Connection>) {
     }
 }
 
-/// What a receiver did with a request.
+/// What became of a request that need not be sent again.
+enum Outcome {
+    Taken,
+    /// Written whole, with no reply in time. The receiver most likely has it, and another copy would repeat it for as
+    /// long as the receiver is slow.
+    Unanswered,
+    /// The receiver will never take it.
+    Refused(Refusal),
+}
+
 struct Answer {
     /// Whether the connection can take another request.
     keep: bool,
-    /// Why it will never take this one.
-    refusal: Option<Refusal>,
+    outcome: Outcome,
 }
 
 /// One batch over an open connection. An error comes with how much of the body was taken before it, and whether the
@@ -180,7 +188,7 @@ async fn exchange(
         {
             return Ok(Answer {
                 keep: false,
-                refusal: Some(Refusal {
+                outcome: Outcome::Refused(Refusal {
                     status: reply.status,
                     excerpt: reply.excerpt,
                 }),
@@ -191,13 +199,23 @@ async fn exchange(
     if !answers {
         return Ok(Answer {
             keep: true,
-            refusal: None,
+            outcome: Outcome::Taken,
         });
     }
-    let reply = open
-        .reply(instance.timeout, received)
-        .await
-        .map_err(|error| (0, error.kind() == io::ErrorKind::ConnectionAborted, error))?;
+    let reply = match open.reply(instance.timeout, received).await {
+        Ok(reply) => reply,
+        // our own limit; one of the system says that the connection is dead
+        Err(error) if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none() => {
+            return Ok(Answer {
+                keep: false,
+                outcome: Outcome::Unanswered,
+            });
+        }
+        Err(error) => {
+            let stale = error.kind() == io::ErrorKind::ConnectionAborted;
+            return Err((0, stale, error));
+        }
+    };
     let status = reply.status;
     let refused = refusals::is_final(status);
     if !refused && !(200..300).contains(&status) {
@@ -206,21 +224,25 @@ async fn exchange(
     }
     Ok(Answer {
         keep: reply.reusable,
-        refusal: refused.then_some(Refusal {
-            status,
-            excerpt: reply.excerpt,
-        }),
+        outcome: if refused {
+            Outcome::Refused(Refusal {
+                status,
+                excerpt: reply.excerpt,
+            })
+        } else {
+            Outcome::Taken
+        },
     })
 }
 
-/// Sends a batch, connecting first when needed. A refusal means that the batch is not to be sent again. An error comes
+/// Sends a batch, connecting first when needed. An outcome means that the batch is not to be sent again. An error comes
 /// with how much of the body was taken before it.
 async fn deliver(
     queue: &Queue,
     environment: &Environment,
     connection: &mut Option<Connection>,
     body: &[u8],
-) -> Result<Option<Refusal>, (usize, io::Error)> {
+) -> Result<Outcome, (usize, io::Error)> {
     let instance = &queue.instance;
     loop {
         let reused = connection.is_some();
@@ -239,7 +261,7 @@ async fn deliver(
                 if !answer.keep {
                     *connection = None;
                 }
-                return Ok(answer.refusal);
+                return Ok(answer.outcome);
             }
             Err((sent, stale, error)) => {
                 *connection = None;
@@ -274,22 +296,43 @@ fn keep_unsent(queue: &Queue, batch: &mut Batch, sent: usize) {
 }
 
 /// Sends the batches of one instance, each as one request. After a failure it waits for the next batch and starts with
-/// the oldest; a batch that is refused for good is dropped, and the next one follows at once.
+/// the oldest; a batch that is refused for good is dropped, and the next one follows at once, as after one that got no
+/// reply in time.
 async fn sender(queue: Arc<Queue>, environment: Environment) {
     let mut connection = None;
     let mut refusals = Refusals::default();
+    // said once, until a reply comes in time again
+    let mut unanswered = false;
     loop {
         wait(&queue, &mut connection).await;
         while let Some(mut batch) = queue.pop() {
             let delivered = deliver(&queue, &environment, &mut connection, &batch.body).await;
             let failed = delivered.is_err();
+            let sent_whole = |stats: &mut Stats| {
+                stats.writes += 1;
+                stats.sent_metrics += batch.metrics;
+                stats.sent_bytes += batch.body.len() as u64;
+            };
             match delivered {
-                Ok(None) => queue.count(|stats| {
-                    stats.writes += 1;
-                    stats.sent_metrics += batch.metrics;
-                    stats.sent_bytes += batch.body.len() as u64;
-                }),
-                Ok(Some(refusal)) => {
+                Ok(Outcome::Taken) => {
+                    unanswered = false;
+                    queue.count(sent_whole);
+                }
+                Ok(Outcome::Unanswered) => {
+                    if !unanswered {
+                        tracing::error!(
+                            "EXPORTING: no reply from '{}' in time; what was written counts as sent",
+                            queue.instance.destination
+                        );
+                        unanswered = true;
+                    }
+                    // the charts of the C daemon have no dimension of its own for this
+                    queue.count(|stats| {
+                        sent_whole(stats);
+                        stats.failures += 1;
+                    });
+                }
+                Ok(Outcome::Refused(refusal)) => {
                     let name = &queue.instance.name;
                     if let Some(message) = refusals.message(name, &refusal, Instant::now()) {
                         tracing::error!("{message}");
@@ -523,8 +566,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_batch_without_a_reply_of_success_is_kept() {
-        let (listener, queue) = http(&[("timeout ms", "300")]).await;
+    async fn a_batch_answered_with_an_error_is_kept() {
+        let (listener, queue) = http(&[]).await;
         let (environment, mut reports) = environment();
         let task = tokio::spawn(sender(queue.clone(), environment));
 
@@ -539,23 +582,45 @@ mod tests {
             (1, 0, 0)
         );
 
-        // not answered: nothing else is sent meanwhile
+        // it goes again first, on a new connection, with the next batch behind it
         queue.push(batch("two\n"));
         let mut stream = accept(&listener).await;
-        assert_eq!(request(&mut stream).await, "one\n");
-        let stats = reports.recv().await.expect("report");
-        assert_eq!((stats.failures, stats.writes), (1, 0));
-        let mut rest = Vec::new();
-        stream.read_to_end(&mut rest).await.expect("end");
-        assert!(rest.is_empty());
-
-        queue.push(batch("three\n"));
-        let mut stream = accept(&listener).await;
-        for body in ["one\n", "two\n", "three\n"] {
+        for body in ["one\n", "two\n"] {
             assert_eq!(request(&mut stream).await, body);
             reply(&mut stream, "200 OK").await;
             assert_eq!(reports.recv().await.expect("report").writes, 1);
         }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn every_reply_slower_than_the_limit_gives_each_batch_once() {
+        let (listener, queue) = http(&[("timeout ms", "200")]).await;
+        let (environment, mut reports) = environment();
+        let task = tokio::spawn(sender(queue.clone(), environment));
+
+        let mut open = Vec::new();
+        for body in ["one\n", "two\n", "three\n"] {
+            queue.push(batch(body));
+            let mut stream = accept(&listener).await;
+            assert_eq!(request(&mut stream).await, body);
+            let stats = reports.recv().await.expect("report");
+            assert_eq!(
+                (stats.writes, stats.sent_metrics, stats.failures),
+                (1, 1, 1),
+                "{body}"
+            );
+            assert_eq!((stats.discards, stats.lost_metrics), (0, 0), "{body}");
+            open.push(stream);
+        }
+        // nothing was repeated, and each connection was closed
+        for mut stream in open {
+            let mut rest = Vec::new();
+            stream.read_to_end(&mut rest).await.expect("end");
+            assert!(rest.is_empty());
+        }
+        let more = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
+        assert!(more.is_err(), "a fourth connection");
         task.abort();
     }
 

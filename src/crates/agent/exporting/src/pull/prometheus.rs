@@ -224,9 +224,9 @@ impl<'a> Text<'a> {
         } else {
             info.id
         };
-        if !self.config.charts.matches(matched)
-            || options.filter.as_ref().is_some_and(|f| !f.matches(matched))
-        {
+        // a filter of the request takes the place of `send charts matching`
+        let charts = options.filter.as_ref().unwrap_or(&self.config.charts);
+        if !charts.matches(matched) {
             return;
         }
         let dimensions = chart.dimensions();
