@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use nd_collect::{ChartSpec, DimensionSpec, HostSink, Sink};
 use nd_ml::{Detection, QueueSnapshot, WorkerStats, charts};
-use nd_model::{ChartFlags, Host};
+use nd_model::{ChartFlags, Host, Hosts};
 
 use crate::direct::Direct;
 
@@ -82,6 +82,15 @@ impl MlCharts {
                 || mark(def, host, &id),
             );
         }
+    }
+
+    /// Gives up the hosts that were removed: until then the charts keep them in memory. Call it after each round.
+    pub fn forget_removed(&mut self, hosts: &Hosts) {
+        self.hosts.retain(|_, known| {
+            hosts
+                .by_guid(&known.host.machine_guid)
+                .is_some_and(|host| Arc::ptr_eq(&host, &known.host))
+        });
     }
 
     /// The charts of the queue and of the workers, on localhost: `nd_ml::Trainer::queue` and `worker_stats`.
