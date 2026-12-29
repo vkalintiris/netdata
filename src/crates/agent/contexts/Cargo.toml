@@ -10,4 +10,13 @@ description = "The catalogue of all metrics that have data: contexts, instances 
 workspace = true
 
 [dependencies]
+arc-swap = "1"
+hashbrown = { workspace = true }
 nd-base = { workspace = true }
+nd-model = { workspace = true }
+nd-storage = { workspace = true }
+nd-text = { workspace = true }
+parking_lot = "0.12"
+rustc-hash = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

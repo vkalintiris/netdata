@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::sync::Arc;
+
+use nd_base::Seconds;
+use nd_model::Labels;
+use nd_text::pattern::{
+    PatternMatch::{self, Negative, NotMatched, Positive},
+    PrefixMode, Separators, SimplePattern, WEB_SEPARATORS,
+};
+
+use crate::{Catalogue, Context, Host, Instance, LiveChart, Metric, OpenHost, Span, Window};
+
+/// A condition for an instance.
+pub type InstanceTest<L> = dyn Fn(&Instance<L>) -> bool;
+
+/// What a query wants. An absent pattern matches everything.
+///
+/// What is out of scope does not exist for the query. What is in scope but not selected is left out of the result, yet it is
+/// reported: such metrics come with [`Role::Excluded`].
+pub struct Selection<'a, L: LiveChart> {
+    /// Match the hostname, the machine GUID or the node id. Without a scope, `nodes` is the scope too.
+    pub scope_nodes: Option<SimplePattern>,
+    pub nodes: Option<SimplePattern>,
+    /// Without a scope, `contexts` is the scope too.
+    pub scope_contexts: Option<SimplePattern>,
+    pub contexts: Option<SimplePattern>,
+    /// Match the id or the name, alone or followed by `@` and the machine GUID, the hostname or the node id.
+    pub scope_instances: Option<SimplePattern>,
+    pub instances: Option<SimplePattern>,
+    pub scope_labels: Option<LabelFilter>,
+    pub labels: Option<LabelFilter>,
+    /// Only charts that have a label whose name matches.
+    pub label_keys: Option<SimplePattern>,
+    pub scope_dimensions: Option<SimplePattern>,
+    pub dimensions: Option<SimplePattern>,
+    /// Which texts of instances and dimensions the patterns are matched against. Neither means both.
+    pub match_ids: bool,
+    pub match_names: bool,
+    pub window: Window,
+    /// The result needs the dimensions that were not selected too, as percentages of a total do.
+    pub all_dimensions: bool,
+    /// Look at one host only.
+    pub host: Option<Arc<Host<L>>>,
+    /// Another condition for instances, such as the state of their alerts.
+    pub instance: Option<&'a InstanceTest<L>>,
+    /// Asked now and then: true ends the search.
+    pub stop: Option<&'a dyn Fn() -> bool>,
+}
+
+impl<L: LiveChart> Selection<'_, L> {
+    pub fn new(window: Window) -> Self {
+        Self {
+            scope_nodes: None,
+            nodes: None,
+            scope_contexts: None,
+            contexts: None,
+            scope_instances: None,
+            instances: None,
+            scope_labels: None,
+            labels: None,
+            label_keys: None,
+            scope_dimensions: None,
+            dimensions: None,
+            match_ids: true,
+            match_names: true,
+            window,
+            all_dimensions: false,
+            host: None,
+            instance: None,
+            stop: None,
+        }
+    }
+}
+
+/// Conditions on labels, as in `labels=` of a query: words `name:value` or `name`, with wildcards and `!`. Words for the same
+/// name are alternatives of which the first that matches decides; those for different names must all hold.
+#[derive(Clone, Debug)]
+pub struct LabelFilter(Vec<LabelCondition>);
+
+#[derive(Clone, Debug)]
+struct LabelCondition {
+    words: SimplePattern,
+    /// All its words are negative, so it holds unless one matches.
+    excludes: bool,
+}
+
+impl LabelFilter {
+    /// None when there is no condition.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut by_name: Vec<(&str, String, bool)> = Vec::new();
+        for word in words(text) {
+            let (negative, positive_word) = match word.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, word),
+            };
+            let name = positive_word.split(':').next().unwrap_or(positive_word);
+            if positive_word.is_empty() || positive_word == "*" && !negative {
+                continue;
+            }
+            match by_name.iter_mut().find(|(known, ..)| *known == name) {
+                Some((_, list, excludes)) => {
+                    list.push('|');
+                    list.push_str(word);
+                    *excludes &= negative;
+                }
+                None => by_name.push((name, word.to_owned(), negative)),
+            }
+        }
+        let conditions = by_name
+            .into_iter()
+            .map(|(_, list, excludes)| LabelCondition {
+                words: SimplePattern::new(
+                    &list,
+                    Separators::Set(WEB_SEPARATORS),
+                    PrefixMode::Exact,
+                    true,
+                ),
+                excludes,
+            });
+        let conditions: Vec<_> = conditions.collect();
+        (!conditions.is_empty()).then_some(Self(conditions))
+    }
+
+    pub fn matches(&self, labels: &Labels) -> bool {
+        self.0.iter().all(
+            |condition| match labels.match_pairs(&condition.words, ':') {
+                Positive => true,
+                Negative => false,
+                NotMatched => condition.excludes,
+            },
+        )
+    }
+}
+
+/// The words of a list, with the backslashes that keep a separator inside a word.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    let mut escaped = false;
+    text.split(move |c| {
+        let is_end = !escaped && WEB_SEPARATORS.contains(c);
+        escaped = !escaped && c == '\\';
+        is_end
+    })
+    .filter(|word| !word.is_empty())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Selected,
+    /// Not to be shown, but needed for the result.
+    Hidden,
+    /// Only to be reported.
+    Excluded,
+}
+
+/// What a query found. It keeps the instances of its hosts in memory.
+pub struct Selected<L: LiveChart> {
+    pub nodes: Vec<SelectedNode<L>>,
+    /// Hosts in scope that were left out, because nobody has looked yet at what they have. Only soon after the start.
+    pub pending: usize,
+    /// The search was ended by [`Selection::stop`].
+    pub stopped: bool,
+}
+
+pub struct SelectedNode<L: LiveChart> {
+    pub host: OpenHost<L>,
+    /// Never empty.
+    pub contexts: Vec<SelectedContext<L>>,
+}
+
+pub struct SelectedContext<L: LiveChart> {
+    pub context: Arc<Context<L>>,
+    /// Never empty.
+    pub instances: Vec<SelectedInstance<L>>,
+}
+
+pub struct SelectedInstance<L: LiveChart> {
+    pub instance: Arc<Instance<L>>,
+    /// Never empty.
+    pub metrics: Vec<SelectedMetric<L>>,
+}
+
+pub struct SelectedMetric<L: LiveChart> {
+    pub metric: Arc<Metric<L>>,
+    pub span: Span,
+    pub role: Role,
+}
+
+/// The first text that a word matches decides. Texts after it are not made.
+fn check<'t>(pattern: &SimplePattern, texts: impl IntoIterator<Item = &'t str>) -> PatternMatch {
+    texts
+        .into_iter()
+        .map(|text| pattern.check(text))
+        .find(|decided| *decided != NotMatched)
+        .unwrap_or(NotMatched)
+}
+
+fn wants(
+    pattern: Option<&SimplePattern>,
+    check: impl FnOnce(&SimplePattern) -> PatternMatch,
+) -> bool {
+    pattern.is_none_or(|pattern| check(pattern) == Positive)
+}
+
+struct Search<'s, 'a, L: LiveChart> {
+    wanted: &'s Selection<'a, L>,
+    ids: bool,
+    names: bool,
+    now: Seconds,
+    stopped: bool,
+}
+
+impl<L: LiveChart> Catalogue<L> {
+    /// Finds the metrics that a query is about. It may read the database, for archived hosts and for the labels of archived
+    /// charts, so call it only where waiting is allowed.
+    pub fn select(&self, wanted: &Selection<'_, L>) -> Selected<L> {
+        let any = !wanted.match_ids && !wanted.match_names;
+        let mut search = Search {
+            wanted,
+            ids: wanted.match_ids || any,
+            names: wanted.match_names || any,
+            now: self.now(),
+            stopped: false,
+        };
+        let mut found = Selected {
+            nodes: Vec::new(),
+            pending: 0,
+            stopped: false,
+        };
+        let hosts = match &wanted.host {
+            Some(host) => vec![host.clone()],
+            None => self.hosts().collect(),
+        };
+        for host in hosts {
+            let matches = |pattern: &SimplePattern| match_host(pattern, &host);
+            let scope = wanted.scope_nodes.as_ref().or(wanted.nodes.as_ref());
+            if !wants(scope, matches) {
+                continue;
+            }
+            if !host.is_surveyed() {
+                found.pending += 1;
+                continue;
+            }
+            let is_selected = wants(wanted.nodes.as_ref(), matches);
+            if let Some(node) = search.node(&host, is_selected) {
+                found.nodes.push(node);
+            }
+            if search.stopped {
+                found.stopped = true;
+                break;
+            }
+        }
+        found
+    }
+}
+
+fn match_host<L: LiveChart>(pattern: &SimplePattern, host: &Host<L>) -> PatternMatch {
+    let identity = host.identity();
+    let by_name = check(pattern, [&*identity.hostname, &*host.guid.to_string()]);
+    match (by_name, identity.node_id) {
+        (NotMatched, Some(node_id)) => pattern.check(node_id.to_string()),
+        (decided, _) => decided,
+    }
+}
+
+impl<L: LiveChart> Search<'_, '_, L> {
+    fn stops(&mut self) -> bool {
+        self.stopped = self.stopped || self.wanted.stop.is_some_and(|stop| stop());
+        self.stopped
+    }
+
+    fn node(&mut self, host: &Arc<Host<L>>, is_selected: bool) -> Option<SelectedNode<L>> {
+        let wanted = self.wanted;
+        let scope = wanted.scope_contexts.as_ref().or(wanted.contexts.as_ref());
+        // Decided from what is always in memory, so that hosts without an answer are not loaded.
+        let contexts: Vec<_> = host
+            .contexts()
+            .filter(|context| {
+                let summary = context.summary();
+                summary.span.is_some_and(|span| {
+                    span.overlaps(wanted.window, self.now, summary.update_every)
+                }) && wants(scope, |p| p.check(&*context.id))
+            })
+            .collect();
+        if contexts.is_empty() {
+            return None;
+        }
+        let open = host.open();
+        let mut found = Vec::new();
+        for context in contexts {
+            let is_selected =
+                is_selected && wants(wanted.contexts.as_ref(), |p| p.check(&*context.id));
+            let mut instances = Vec::new();
+            for instance in open.instances(&context) {
+                if self.stops() {
+                    break;
+                }
+                if let Some(metrics) = self.instance(&open, &instance, is_selected) {
+                    instances.push(SelectedInstance { instance, metrics });
+                }
+            }
+            if !instances.is_empty() {
+                found.push(SelectedContext { context, instances });
+            }
+            if self.stopped {
+                break;
+            }
+        }
+        (!found.is_empty()).then_some(SelectedNode {
+            host: open,
+            contexts: found,
+        })
+    }
+
+    fn match_instance(
+        &self,
+        pattern: &SimplePattern,
+        host: &Host<L>,
+        instance: &Instance<L>,
+    ) -> PatternMatch {
+        let info = instance.info();
+        let names = [(self.ids, &*instance.id), (self.names, &*info.name)];
+        let alone = names
+            .iter()
+            .filter(|(wanted, _)| *wanted)
+            .map(|(_, name)| *name);
+        let decided = check(pattern, alone);
+        if decided != NotMatched {
+            return decided;
+        }
+        let identity = host.identity();
+        let node_id = identity.node_id.filter(|_| self.ids);
+        let at_host = [
+            self.ids.then(|| format!("{}@{}", instance.id, host.guid)),
+            self.names
+                .then(|| format!("{}@{}", info.name, identity.hostname)),
+            node_id.map(|node_id| format!("{}@{node_id}", instance.id)),
+        ];
+        check(pattern, at_host.iter().flatten().map(String::as_str))
+    }
+
+    fn instance(
+        &self,
+        host: &Host<L>,
+        instance: &Instance<L>,
+        is_selected: bool,
+    ) -> Option<Vec<SelectedMetric<L>>> {
+        let wanted = self.wanted;
+        let update_every = instance.info().update_every;
+        if !instance
+            .span()?
+            .overlaps(wanted.window, self.now, update_every)
+            || !wants(wanted.scope_instances.as_ref(), |p| {
+                self.match_instance(p, host, instance)
+            })
+        {
+            return None;
+        }
+        // Labels can be in the database, so they come last.
+        if let Some(scope) = &wanted.scope_labels
+            && !instance.labels().is_ok_and(|labels| scope.matches(&labels))
+        {
+            return None;
+        }
+        let is_selected = is_selected
+            && wants(wanted.instances.as_ref(), |p| {
+                self.match_instance(p, host, instance)
+            })
+            && wanted.instance.is_none_or(|holds| holds(instance))
+            && (wanted.labels.is_none() && wanted.label_keys.is_none()
+                || instance.labels().is_ok_and(|labels| {
+                    wanted.labels.as_ref().is_none_or(|f| f.matches(&labels))
+                        && wants(wanted.label_keys.as_ref(), |p| labels.match_names(p))
+                }));
+        let mut metrics = Vec::new();
+        for metric in instance.metrics() {
+            let Some(span) = metric.span() else { continue };
+            if !span.overlaps(wanted.window, self.now, update_every)
+                || !wants(wanted.scope_dimensions.as_ref(), |p| {
+                    self.match_metric(p, &metric)
+                })
+            {
+                continue;
+            }
+            // A pattern that names a hidden dimension shows it.
+            let is_shown = match &wanted.dimensions {
+                Some(pattern) => self.match_metric(pattern, &metric) == Positive,
+                None => !metric.is_hidden(),
+            };
+            let role = match (is_selected, is_shown) {
+                (true, true) => Role::Selected,
+                (true, false) if wanted.all_dimensions => Role::Hidden,
+                _ => Role::Excluded,
+            };
+            metrics.push(SelectedMetric { metric, span, role });
+        }
+        (!metrics.is_empty()).then_some(metrics)
+    }
+
+    fn match_metric(&self, pattern: &SimplePattern, metric: &Metric<L>) -> PatternMatch {
+        let names = [(self.ids, &*metric.id), (self.names, &*metric.name)];
+        check(
+            pattern,
+            names
+                .iter()
+                .filter(|(wanted, _)| *wanted)
+                .map(|(_, name)| *name),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_model::LabelSource;
+
+    use super::*;
+
+    #[test]
+    fn conditions_on_labels() {
+        let mut labels = Labels::default();
+        labels.set("device", "sda", LabelSource::AUTO);
+        labels.set("kind", "disk one", LabelSource::AUTO);
+        for (filter, matches) in [
+            ("device:sda", true),
+            ("device:sdb", false),
+            ("device:sdb|device:sda", true),
+            ("device:sda,kind:tape", false),
+            ("device:sd*|kind:disk*", true),
+            ("device", true),
+            ("missing", false),
+            ("!device:sdb", true),
+            ("!device:sda", false),
+            ("!device:sda|*", false),
+            ("!device:sdb|*", true),
+            ("!device:sda|device:*", false),
+            ("!device:sdb|device:*", true),
+        ] {
+            let parsed = LabelFilter::parse(filter).unwrap();
+            assert_eq!(parsed.matches(&labels), matches, "{filter}");
+        }
+        assert!(LabelFilter::parse("").is_none());
+        assert!(LabelFilter::parse("*").is_none());
+        assert!(LabelFilter::parse(",|").is_none());
+    }
+}
