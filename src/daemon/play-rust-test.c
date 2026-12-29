@@ -113,6 +113,7 @@ bool nd_agent_play_open_database(void) {
         return false;
 
     // it was stored in the database that is closed now
+    rrdhost_flag_set(localhost, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_LABELS | RRDHOST_FLAG_METADATA_CLAIMID);
     store_host_info_and_metadata(localhost);
     return true;
 }

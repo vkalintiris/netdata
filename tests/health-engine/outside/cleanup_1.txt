@@ -1,5 +1,5 @@
 info msg="Alert cleanup running ..."
-info msg="Checking host ONE (first)"
+info msg="Checking host ONE (unittest)"
 error msg="Alert cleanup: skipping host with invalid host_id"
 error msg="Alert cleanup: skipping host with invalid host_id"
 info msg="Checking host 00000000-0000-0000-0000-000000000002 (second)"

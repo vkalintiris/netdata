@@ -685,7 +685,6 @@ def test_cleanup(pytestconfig, tmp_path, kind):
         with sqlite3.connect(root / "cache/netdata-meta.db") as db:
             one, = db.execute("SELECT DISTINCT host_id FROM health_log").fetchone()
             db.execute("DELETE FROM health_log")
-            db.execute("INSERT OR IGNORE INTO host (host_id, hostname) VALUES (?, 'first')", (one,))
             db.executescript(ON_NO_CHART.format(kind=kind, one=one.hex(), **{name: f"{at:032x}" for at, name in enumerate(("two", "three", "four", "five", "six"), 2)}))
         db.close()
         command = [Path(program).resolve(), "-c", root / "etc/netdata.conf", "-W", "sqlite-alert-cleanup"]

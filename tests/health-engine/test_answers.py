@@ -638,9 +638,6 @@ def make_old(root):
         for host, in db.execute("SELECT DISTINCT host_id FROM health_log").fetchall():
             db.execute(f"CREATE TABLE health_log_{str(uuid.UUID(bytes=host)).replace('-', '_')} AS SELECT {old} FROM health_log h, "
                        "health_log_detail d USING (health_log_id) WHERE host_id = ?", (host,))
-            # the driver does not store the node, and the history of a node that is not stored is removed
-            db.execute("INSERT INTO host (host_id, hostname, registry_hostname, update_every, os, timezone, tags) "
-                       "VALUES (?, 'unittest', 'parent', 1, 'linux', 'UTC', '')", (host,))
         for table in "health_log", "health_log_detail":
             db.execute(f"DROP TABLE {table}")
         gone = {"alert_hash": ("source", "chart_labels", "summary", "time_group_condition", "time_group_value", "time_group_options", "dims_group",
