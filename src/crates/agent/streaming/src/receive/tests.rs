@@ -15,7 +15,11 @@ use nd_model::{Chart, ChartFlags, Labels};
 use nd_stream_proto::{Capabilities, conf::StreamConf, handshake::HandshakeReason as Reason};
 use uuid::Uuid;
 
-use super::{News, settings::Times};
+use super::{
+    News,
+    live::{Live, Received},
+    settings::Times,
+};
 use crate::send::tests::child::{self, Child, chart, collect, conf, eventually, stored, wall};
 use parent::{Event, KEY, Options, Parent, RawChild, query};
 
@@ -400,6 +404,60 @@ fn a_virtual_node_takes_the_place_of_a_child() {
     assert_eq!(child.socket.read(&mut [0]).unwrap(), 0);
 }
 
+/// The child has the host already, but its connection cannot be seen yet.
+#[test]
+fn a_virtual_node_waits_for_a_child_that_attaches() {
+    let parent = Parent::new(Options::default());
+    let pin = parent
+        .hosts
+        .define_host(&child::host_spec(RAW, "raw"), wall())
+        .unwrap();
+    let received = Received::of_or_new(&pin);
+    let turn = received.turn.lock();
+    let attachment = pin.attach(wall()).unwrap();
+    let live = Arc::new(Live::new(
+        attachment,
+        Capabilities::default(),
+        wall(),
+        String::new(),
+        false,
+    ));
+    std::thread::scope(|scope| {
+        let claim = scope.spawn(|| {
+            let limit = Duration::from_secs(20);
+            parent
+                .receivers
+                .disconnect(&pin, Reason::LOCAL_VNODE_CLAIMED, limit)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        *received.current.lock() = Some(live.clone());
+        drop(turn);
+        eventually("it is told to end", || live.stop.is_cancelled());
+        assert_eq!(live.reason(), Reason::LOCAL_VNODE_CLAIMED);
+        *received.current.lock() = None;
+        pin.detach(attachment, wall());
+        live.set_gone();
+        assert!(claim.join().unwrap());
+    });
+}
+
+#[test]
+fn the_reason_is_of_now() {
+    let parent = Parent::new(Options::default());
+    let status = || {
+        let status = parent.receivers.status(&parent.host(RAW).unwrap()).unwrap();
+        (status.reason.name(), status.connection.is_some())
+    };
+    for _ in 0..2 {
+        let ended = parent.endings().len();
+        let child = RawChild::accepted(&parent, RAW);
+        assert_eq!(status(), ("CONNECTED", true));
+        drop(child);
+        eventually("it is gone", || parent.endings().len() > ended);
+        assert_eq!(status(), (Reason::CLOSED_BY_REMOTE.name(), false));
+    }
+}
+
 #[test]
 fn health_follows_the_configuration() {
     let of = |options: Options| {
@@ -499,13 +557,16 @@ fn functions_of_a_child() {
     assert!(text.contains(&written), "{text}");
     child.send(&format!("FUNCTION_PROGRESS '{written}' 1 2\n"));
     // a line of a result may be longer than any other line
-    let body = "x".repeat(200_000);
+    // and lines that look like the protocol are only text
+    let body = format!("{}\nREND\nCHART_DEFINITION_END 1 1 1", "x".repeat(200_000));
     child.send(&format!(
         "FUNCTION_RESULT_BEGIN \"{written}\" 200 text/plain 0\n{body}\nFUNCTION_RESULT_END\n"
     ));
     let reply = call.join().unwrap();
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body.trim_ascii_end(), body.as_bytes());
+    let connection = parent.receivers.status(&host).unwrap().connection.unwrap();
+    assert_eq!(connection.replication_answers, 0);
 
     let call = start(Uuid::from_u128(43));
     child.expect("echo a b");

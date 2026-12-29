@@ -129,7 +129,7 @@ impl<O: Outward> Session<O> {
                 return Err(broken("the machine GUID cannot be used"));
             }
             // it will not get better: running the plugin again would not end
-            Err(error @ (HostError::Local | HostError::Online)) => {
+            Err(error @ HostError::Local) => {
                 self.skip(
                     Uuid::from_bytes(definition.guid.0),
                     &definition.hostname,
@@ -137,7 +137,8 @@ impl<O: Outward> Session<O> {
                 );
                 return Ok(());
             }
-            Err(error @ (HostError::Busy | HostError::Archived)) => {
+            // a child that had the host did not go in time
+            Err(error @ (HostError::Online | HostError::Busy | HostError::Archived)) => {
                 tracing::warn!(?error, "cannot take the virtual node: retrying later");
                 return Err(Stop::Retry);
             }

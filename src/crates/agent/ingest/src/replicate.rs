@@ -3,7 +3,7 @@
 
 use nd_base::Seconds;
 use nd_model::collect::ReplicatedState;
-use nd_model::{Chart, ChartFlags};
+use nd_model::{Chart, ChartFlags, DimensionFlags};
 use nd_plugin_proto::command::{
     DefinitionEnd, ReplayBegin, ReplayChartState, ReplayDimensionState, ReplayEnd, ReplaySet,
 };
@@ -16,6 +16,10 @@ use crate::session::{Open, Peer, Replication, Session, Stop, broken};
 
 /// Answers in a row that bring nothing new before we stop asking.
 const MAX_STUCK: u8 = 3;
+
+/// So many samples can one dimension lack more than another of its chart when the daemon is killed: the page that was being
+/// filled, and one that waited to be written. A dimension that is further behind was not collected any more.
+const LOST_AT_MOST: Seconds = 2048;
 
 /// What we know when we decide what to ask a child for.
 pub(crate) struct Ask {
@@ -75,6 +79,34 @@ pub(crate) fn window(
     (after, before, start_streaming)
 }
 
+/// The first and the last sample that all dimensions have.
+///
+/// While we collect a chart, its last update says that. Before the first one after a start of the daemon, only the engine
+/// knows, and when the daemon was killed the dimensions end at different times. The history from the oldest of these ends is
+/// asked for again.
+fn history(chart: &Chart, now: Seconds) -> Option<(Seconds, Seconds)> {
+    let all = chart.retention(Some(0), now)?;
+    if chart.last_updated() != 0 {
+        return Some((all.first, all.last));
+    }
+    let every = Seconds::from(chart.update_every());
+    let limit = all.last.saturating_sub(every * LOST_AT_MOST);
+    let ends = chart
+        .dimensions()
+        .into_iter()
+        .filter(|dimension| !dimension.flags().contains(DimensionFlags::OBSOLETE))
+        .map(|dimension| {
+            let has = dimension
+                .metrics
+                .first()
+                .and_then(|metric| metric.retention());
+            // without any sample it may have lost all that the others have
+            has.map_or(all.first - every, |has| has.last)
+        });
+    let last = ends.filter(|end| *end >= limit).min();
+    Some((all.first, last.unwrap_or(all.last).min(all.last)))
+}
+
 impl<O: Outward> Session<O> {
     fn replication(&self) -> Replication {
         match &self.peer {
@@ -85,9 +117,10 @@ impl<O: Outward> Session<O> {
 
     fn request(&mut self, chart: &Chart, ask: &Ask, reply: &mut Vec<u8>) {
         let (_, now) = self.now();
-        let local = chart.retention(Some(0), now).map(|r| (r.first, r.last));
+        let local = history(chart, now);
         let has_dimensions = !chart.dimensions().is_empty();
         let (after, before, start) = window(ask, local, has_dimensions, self.replication(), now);
+        self.asked.requests += 1;
         replay_chart(reply, chart.id.as_bytes(), start, after, before);
     }
 
@@ -98,6 +131,7 @@ impl<O: Outward> Session<O> {
     ) -> Result<(), Stop> {
         let (_, now) = self.now();
         let chart = self.chart_state()?.chart.clone();
+        self.asked.definitions += 1;
         let before = chart.update_flags(
             ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS,
             ChartFlags::RECEIVER_REPLICATION_FINISHED,
@@ -110,7 +144,7 @@ impl<O: Outward> Session<O> {
             .set_flags(ChartFlags::BACKFILLED_HIGH_TIERS)
             .contains(ChartFlags::BACKFILLED_HIGH_TIERS)
         {
-            chart.backfill(now);
+            self.out.backfill(&chart, now);
         }
         let ask = Ask {
             child_first: line.first_entry,
@@ -210,7 +244,7 @@ impl<O: Outward> Session<O> {
         else {
             return;
         };
-        let (now, _) = self.now();
+        let (now, today) = self.now();
         let Ok(state) = self.chart_state() else {
             return;
         };
@@ -221,7 +255,11 @@ impl<O: Outward> Session<O> {
                 .is_ok()
         {
             for dim in &mut state.dims {
-                if let Some(p) = dim.point.take() {
+                // after a clock that was ahead, what is stored is of the future and does not count
+                let is_new = window.end_time > dim.stored_until || dim.stored_until > today;
+                if let Some(p) = dim.point.take()
+                    && is_new
+                {
                     let _ = replication.store(&dim.dim, p.value, p.flags);
                 }
                 if let Some(from) = dim.restore.take() {
@@ -239,6 +277,7 @@ impl<O: Outward> Session<O> {
     }
 
     pub(crate) fn replay_end(&mut self, line: ReplayEnd, reply: &mut Vec<u8>) -> Result<(), Stop> {
+        self.asked.answers += 1;
         // as C: an answer with data starts the count of those without anew
         let accepted = matches!(self.open, Open::Replay { .. });
         self.apply_replay_point();
@@ -268,7 +307,7 @@ impl<O: Outward> Session<O> {
                 replication.finish();
             }
             // a child that splits its answers can make us ask for what we have, over and over
-            let local_last = chart.retention(Some(0), today).map_or(0, |r| r.last);
+            let local_last = history(&chart, today).map_or(0, |(_, last)| last);
             let suspicious = ask.previous != (0, 0) && local_last >= line.last_entry;
             state.stuck = if suspicious { state.stuck + 1 } else { 0 };
             if state.stuck >= MAX_STUCK {

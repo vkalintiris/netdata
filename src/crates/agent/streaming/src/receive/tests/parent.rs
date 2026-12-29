@@ -274,6 +274,7 @@ impl Parent {
                 dbengine_enabled: false,
                 history_entries: child::HISTORY as i32,
                 health_enabled: true,
+                health_log_retention_s: 432_000,
                 update_every: 1,
                 replication: Replication {
                     enabled: true,

@@ -12,7 +12,7 @@ use nd_ingest::{Child, Clock, Outward, Replication, Session};
 use nd_memdb::MemTier;
 use nd_memdb::MemoryMode;
 use nd_model::collect::Now;
-use nd_model::{Backfill, Host, HostSpec, HostTier, Hosts, Settings};
+use nd_model::{Backfill, Hooks, Host, HostSpec, HostTier, Hosts, Settings};
 use nd_plugin_proto::command::Config;
 use nd_storage::Priority;
 use nd_system_info::SystemInfo;
@@ -93,14 +93,18 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn new() -> Self {
+        Self::with(Backfill::New, Arc::new(()))
+    }
+
+    pub fn with(backfill: Backfill, hooks: Arc<dyn Hooks>) -> Self {
         let settings = Settings {
             gap_when_lost: 3,
-            backfill: Backfill::New,
+            backfill,
             cleanup_obsolete_charts_after: 3600,
             cleanup_orphan_hosts_after: 3600,
             cleanup_ephemeral_hosts_after: 0,
         };
-        let hosts = Hosts::new(settings, Arc::new(()));
+        let hosts = Hosts::new(settings, hooks);
         let localhost = hosts
             .define_localhost(&spec(LOCAL, "local", tiers()), 1)
             .unwrap();
@@ -139,10 +143,14 @@ impl Daemon {
     }
 
     pub fn child_host(&self) -> Arc<Host> {
+        self.child_host_with(tiers())
+    }
+
+    pub fn child_host_with(&self, tiers: Box<[HostTier]>) -> Arc<Host> {
         let now = (self.clock.load(Ordering::Relaxed) / 1_000_000) as i64;
         let pin = self
             .hosts
-            .define_host(&spec(CHILD, "child", tiers()), now)
+            .define_host(&spec(CHILD, "child", tiers), now)
             .unwrap();
         let host = Arc::clone(&pin);
         pin.attach(now).unwrap();

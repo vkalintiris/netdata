@@ -4,7 +4,7 @@
 
 mod request;
 
-pub use request::{ChildRequest, ParentRequest, Rejection, SystemInfo, machine_guid_is_valid};
+pub use request::{ChildRequest, ParentRequest, Rejection, machine_guid_is_valid};
 
 use crate::capabilities::Capabilities;
 

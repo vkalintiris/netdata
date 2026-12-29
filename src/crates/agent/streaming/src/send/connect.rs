@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use dns_lookup::{AddrInfoHints, SockType, getaddrinfo};
 use rustls::pki_types::ServerName;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -18,7 +19,7 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 use super::{
-    address::{Address, Target},
+    address::{Address, Port, Target},
     tls::{self, Trust},
 };
 
@@ -43,9 +44,9 @@ pub struct Ends {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ConnectError {
-    #[error("the destination has no host, or its port is not a number")]
+    #[error("the destination has no host, or its port is not valid")]
     NoHost,
-    #[error("the name of the host cannot be resolved")]
+    #[error("the name of the host or of the port cannot be resolved")]
     Resolve,
     #[error("the connection was refused")]
     Refused,
@@ -97,7 +98,11 @@ impl Connector {
                 interface,
                 port,
             } => {
-                let port = port.unwrap_or(self.default_port);
+                let port = match port {
+                    None => self.default_port,
+                    Some(Port::Number(port)) => *port,
+                    Some(Port::Service(name)) => service_port(name.clone()).await?,
+                };
                 let addresses = resolve(host, interface.as_deref(), port).await?;
                 let stream = first_to_answer(addresses).await?;
                 // lines are sent in batches already
@@ -153,6 +158,21 @@ impl Connector {
             tls,
         })
     }
+}
+
+/// The port of a service, from the database of the system.
+async fn service_port(name: String) -> Result<u16, ConnectError> {
+    let hints = AddrInfoHints {
+        socktype: SockType::Stream.into(),
+        ..AddrInfoHints::default()
+    };
+    // it reads files, or asks a server
+    let found = tokio::task::spawn_blocking(move || {
+        let mut entries = getaddrinfo(None, Some(&name), Some(hints)).ok()?;
+        entries.find_map(Result::ok)
+    });
+    let found = found.await.ok().flatten();
+    Ok(found.ok_or(ConnectError::Resolve)?.sockaddr.port())
 }
 
 async fn resolve(
@@ -262,6 +282,12 @@ mod tests {
         let given = list(&["[::1]:1", "[::2]:1", "[::3]:1", "1.1.1.1:1", "2.2.2.2:1"]);
         let expected = list(&["[::1]:1", "1.1.1.1:1", "[::2]:1", "2.2.2.2:1", "[::3]:1"]);
         assert_eq!(alternate_families(given), expected);
+    }
+
+    #[tokio::test]
+    async fn a_service_that_nobody_knows() {
+        let found = service_port("no such service".into()).await;
+        assert_eq!(found, Err(ConnectError::Resolve));
     }
 
     #[test]

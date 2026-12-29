@@ -21,9 +21,29 @@ fn defaults() -> ReceiverDefaults {
         dbengine_enabled: true,
         history_entries: 3600,
         health_enabled: true,
+        health_log_retention_s: 432_000,
         update_every: 1,
         replication: Replication::default(),
     }
+}
+
+#[test]
+fn the_health_log_of_a_child() {
+    let kept = |c: &ConfSections, of_parent| {
+        let defaults = ReceiverDefaults {
+            health_log_retention_s: of_parent,
+            ..defaults()
+        };
+        let stream = StreamConf::load(c, &StreamDefaults::default());
+        let conf = stream.receiver(c, KEY, MACHINE, &defaults);
+        conf.health_log_retention_s
+    };
+    let of_key = |value| conf(&[(KEY, "health log retention", value)]);
+    assert_eq!(kept(&ConfSections::new(), 200_000), 200_000);
+    assert_eq!(kept(&of_key("3d"), 200_000), 3 * 86400);
+    // never less than a day, as in C
+    assert_eq!(kept(&of_key("1h"), 200_000), 86400);
+    assert_eq!(kept(&ConfSections::new(), 60), 86400);
 }
 
 #[test]

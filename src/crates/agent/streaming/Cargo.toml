@@ -10,6 +10,7 @@ description = "Streaming of metrics between children and parents, with replicati
 workspace = true
 
 [dependencies]
+dns-lookup = "4"
 nd-base = { workspace = true }
 nd-functions = { workspace = true }
 nd-http = { workspace = true }

@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
+use nd_base::Seconds;
 use nd_functions::{Definition, Origin, Provider, Remote, Remover, Reply};
 use nd_ingest::Outward;
-use nd_model::Host;
+use nd_model::{Chart, Host};
 use nd_plugin_proto::command::Config;
 use uuid::Uuid;
 
@@ -63,6 +64,10 @@ impl Outward for ChildOutward {
     }
     fn ml_model(&mut self, host: &Arc<Host>, json: &[u8]) {
         self.shared.daemon.ml_model(host, json);
+    }
+    fn backfill(&mut self, chart: &Arc<Chart>, now: Seconds) {
+        let _backfilling = self.shared.gate.backfill();
+        chart.backfill(now);
     }
     fn claimed_id(&mut self, host: &Arc<Host>, claim_id: Option<Uuid>) {
         if self.link.set_claim_of_origin(claim_id) {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use nd_ingest::{Definers, Session, Stop};
 use nd_model::ChartFlags;
-use support::{Daemon, LOCAL, Noted, points};
+use support::{CHILD, Daemon, LOCAL, Noted, points};
 
 const NOW: i64 = 1_700_000_000;
 
@@ -90,6 +90,16 @@ fn a_virtual_node_with_our_guid_is_skipped() {
     let theirs = daemon.hosts.by_guid(&guid).unwrap();
     assert!(theirs.chart_by_id("t.theirs").is_some());
     assert!(session.outward().0.is_empty());
+}
+
+/// The child may go later, so the node is not given up.
+#[test]
+fn a_virtual_node_that_a_child_still_has_is_tried_again() {
+    let daemon = Daemon::new();
+    let _child = daemon.child_host();
+    let mut session = daemon.plugin();
+    let lines = format!("HOST_DEFINE {CHILD} node\nHOST_DEFINE_END\n");
+    assert_eq!(feed(&mut session, &lines), Err(Stop::Retry));
 }
 
 #[test]

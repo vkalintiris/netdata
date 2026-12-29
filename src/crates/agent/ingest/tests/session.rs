@@ -6,7 +6,7 @@
 
 mod support;
 
-use nd_ingest::{Session, Stop};
+use nd_ingest::{Asked, Session, Stop};
 use nd_model::ChartFlags;
 use support::{Daemon, Noted, points};
 
@@ -54,6 +54,47 @@ fn a_child_is_asked_for_what_is_missing() {
     assert_eq!(feed(&mut session, &answer), Ok(String::new()));
     assert!(!chart.is_replicating());
     assert_eq!(points(&host, "t.c", "a"), [(NOW - 1, 5.0), (NOW, 6.0)]);
+}
+
+/// The storage of this host is a ring of 3600 samples.
+#[test]
+fn no_more_is_asked_for_than_the_host_can_hold() {
+    let daemon = Daemon::new();
+    let mut session = daemon.child(daemon.child_host(), false);
+    define(&mut session);
+    let ended = format!("CHART_DEFINITION_END {} {NOW} {NOW}\n", NOW - 20_000);
+    assert_eq!(
+        feed(&mut session, &ended).unwrap(),
+        format!("REPLAY_CHART \"t.c\" \"true\" {} {NOW}\n", NOW - 3600)
+    );
+    session.close();
+}
+
+/// A line of a result can look like a line of the protocol.
+#[test]
+fn only_lines_that_were_applied_count() {
+    let daemon = Daemon::new();
+    let mut session = daemon.child(daemon.child_host(), false);
+    define(&mut session);
+    let body = "FUNCTION_RESULT_BEGIN 00000000-0000-0000-0000-000000000001 200 text/plain 0\n\
+                REND 1 1 1 true 1 1 1\nCHART_DEFINITION_END 1 1 1\nFUNCTION_RESULT_END\n\
+                JSON STREAM_PATH\nREND\nCHART_DEFINITION_END\nJSON_PAYLOAD_END\n";
+    feed(&mut session, body).unwrap();
+    assert_eq!(session.outward().0.len(), 2);
+    assert_eq!(session.asked(), Asked::default());
+    let ended = format!("CHART_DEFINITION_END {} {NOW} {NOW}\n", NOW - 10);
+    feed(&mut session, &ended).unwrap();
+    let mut asked = Asked {
+        definitions: 1,
+        requests: 1,
+        answers: 0,
+    };
+    assert_eq!(session.asked(), asked);
+    let answer = format!("RBEGIN t.c\nREND 1 1 1 true 1 {NOW} {NOW}\n");
+    feed(&mut session, &answer).unwrap();
+    asked.answers = 1;
+    assert_eq!(session.asked(), asked);
+    session.close();
 }
 
 #[test]

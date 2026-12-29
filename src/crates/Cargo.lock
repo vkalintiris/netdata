@@ -3321,6 +3321,7 @@ dependencies = [
  "flate2",
  "lz4_flex 0.12.2",
  "nd-base",
+ "nd-system-info",
  "nd-text",
  "serde_json",
  "thiserror 2.0.20",
@@ -3332,6 +3333,7 @@ dependencies = [
 name = "nd-streaming"
 version = "0.1.3"
 dependencies = [
+ "dns-lookup",
  "nd-base",
  "nd-functions",
  "nd-http",

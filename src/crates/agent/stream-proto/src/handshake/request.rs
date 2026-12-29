@@ -3,94 +3,8 @@
 
 use crate::capabilities::Capabilities;
 use crate::conf::ConfLookup;
+use nd_system_info::SystemInfo;
 use nd_text::number::{str2i, str2l, str2ul};
-
-/// What a child tells about its machine, in the request.
-///
-/// The `system_os` fields describe the host OS; a parent renames them to `NETDATA_HOST_OS_*`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SystemInfo {
-    pub ml_capable: bool,
-    pub ml_enabled: bool,
-    pub mc_version: i32,
-    pub cloud_provider_type: String,
-    pub cloud_instance_type: String,
-    pub cloud_instance_region: String,
-    pub host_os_name: String,
-    pub host_os_id: String,
-    pub host_os_id_like: String,
-    pub host_os_version: String,
-    pub host_os_version_id: String,
-    pub host_os_detection: String,
-    pub is_k8s_node: String,
-    pub kernel_name: String,
-    pub kernel_version: String,
-    pub architecture: String,
-    pub virtualization: String,
-    pub virt_detection: String,
-    pub container: String,
-    pub container_detection: String,
-    pub container_os_name: String,
-    pub container_os_id: String,
-    pub container_os_id_like: String,
-    pub container_os_version: String,
-    pub container_os_version_id: String,
-    pub container_os_detection: String,
-    pub host_cores: String,
-    pub host_cpu_freq: String,
-    pub host_ram_total: String,
-    pub host_disk_space: String,
-}
-
-impl SystemInfo {
-    /// The text parameters in the order they are sent.
-    fn parameters(&self) -> [(&'static str, &str); 27] {
-        [
-            ("NETDATA_INSTANCE_CLOUD_TYPE", &self.cloud_provider_type),
-            (
-                "NETDATA_INSTANCE_CLOUD_INSTANCE_TYPE",
-                &self.cloud_instance_type,
-            ),
-            (
-                "NETDATA_INSTANCE_CLOUD_INSTANCE_REGION",
-                &self.cloud_instance_region,
-            ),
-            ("NETDATA_SYSTEM_OS_NAME", &self.host_os_name),
-            ("NETDATA_SYSTEM_OS_ID", &self.host_os_id),
-            ("NETDATA_SYSTEM_OS_ID_LIKE", &self.host_os_id_like),
-            ("NETDATA_SYSTEM_OS_VERSION", &self.host_os_version),
-            ("NETDATA_SYSTEM_OS_VERSION_ID", &self.host_os_version_id),
-            ("NETDATA_SYSTEM_OS_DETECTION", &self.host_os_detection),
-            ("NETDATA_HOST_IS_K8S_NODE", &self.is_k8s_node),
-            ("NETDATA_SYSTEM_KERNEL_NAME", &self.kernel_name),
-            ("NETDATA_SYSTEM_KERNEL_VERSION", &self.kernel_version),
-            ("NETDATA_SYSTEM_ARCHITECTURE", &self.architecture),
-            ("NETDATA_SYSTEM_VIRTUALIZATION", &self.virtualization),
-            ("NETDATA_SYSTEM_VIRT_DETECTION", &self.virt_detection),
-            ("NETDATA_SYSTEM_CONTAINER", &self.container),
-            (
-                "NETDATA_SYSTEM_CONTAINER_DETECTION",
-                &self.container_detection,
-            ),
-            ("NETDATA_CONTAINER_OS_NAME", &self.container_os_name),
-            ("NETDATA_CONTAINER_OS_ID", &self.container_os_id),
-            ("NETDATA_CONTAINER_OS_ID_LIKE", &self.container_os_id_like),
-            ("NETDATA_CONTAINER_OS_VERSION", &self.container_os_version),
-            (
-                "NETDATA_CONTAINER_OS_VERSION_ID",
-                &self.container_os_version_id,
-            ),
-            (
-                "NETDATA_CONTAINER_OS_DETECTION",
-                &self.container_os_detection,
-            ),
-            ("NETDATA_SYSTEM_CPU_LOGICAL_CPU_COUNT", &self.host_cores),
-            ("NETDATA_SYSTEM_CPU_FREQ", &self.host_cpu_freq),
-            ("NETDATA_SYSTEM_TOTAL_RAM", &self.host_ram_total),
-            ("NETDATA_SYSTEM_TOTAL_DISK_SIZE", &self.host_disk_space),
-        ]
-    }
-}
 
 /// `url_encode()`.
 fn url_encode(out: &mut String, value: &str) {
@@ -152,16 +66,10 @@ impl ChildRequest<'_> {
         out += &format!("&utc_offset={}", self.utc_offset);
         out += &format!("&hops={}", self.hops);
         out += &format!("&ver={}", self.capabilities.bits());
-        out += &format!(
-            "&ml_capable={}&ml_enabled={}&mc_version={}",
-            u8::from(system.ml_capable),
-            u8::from(system.ml_enabled),
-            system.mc_version
-        );
-        for (name, value) in system.parameters() {
-            out.push('&');
-            param(&mut out, name, value);
-        }
+        let mut machine = Vec::new();
+        system.to_url_encode_stream(&mut machine);
+        // percent encoded, so ASCII: nothing is replaced
+        out += &String::from_utf8_lossy(&machine);
         param(&mut out, "&NETDATA_PROTOCOL_VERSION", "1.1");
         out += &format!(
             " HTTP/1.1\r\nUser-Agent: {}/{}\r\nAccept: */*\r\n\r\n",
@@ -377,6 +285,7 @@ fn parse_hops(value: &str) -> Option<i16> {
 mod tests {
     use super::*;
     use crate::conf::ConfSections;
+    use nd_system_info::SystemField;
 
     const GUID: &str = "11111111-2222-3333-4444-555555555555";
     const KEY: &str = "my-key";
@@ -388,11 +297,9 @@ mod tests {
     // Expected text: the format strings of stream_connect() and rrdhost_system_info_to_url_encode_stream().
     #[test]
     fn render_and_parse() {
-        let system = SystemInfo {
-            ml_enabled: true,
-            host_os_name: "Debian GNU/Linux".into(),
-            ..Default::default()
-        };
+        let mut system = SystemInfo::default();
+        system.ml_enabled = true;
+        system.set(SystemField::HostOsName, Some("Debian GNU/Linux"));
         let request = ChildRequest {
             api_key: KEY,
             hostname: "a b&é",

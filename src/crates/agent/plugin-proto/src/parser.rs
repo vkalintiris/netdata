@@ -239,6 +239,9 @@ impl Parser {
     }
 }
 
+/// The most memory that a [`LineBuffer`] keeps for the next line.
+const KEPT: usize = 64 * 1024;
+
 /// Cuts a byte stream into lines. A line that arrives whole is borrowed from the input; only one split across reads
 /// is copied.
 #[derive(Debug, Default)]
@@ -271,7 +274,12 @@ impl LineBuffer {
         limit: usize,
     ) -> Result<Option<&'a [u8]>, Error> {
         if self.complete {
-            self.partial.clear();
+            if self.partial.capacity() > KEPT {
+                // one long line does not hold its memory until the connection ends
+                self.partial = Vec::new();
+            } else {
+                self.partial.clear();
+            }
             self.complete = false;
         }
         let data: &'i [u8] = input;
@@ -292,5 +300,25 @@ impl LineBuffer {
         self.partial.extend_from_slice(head);
         self.complete = true;
         Ok(Some(&self.partial))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_long_line_gives_its_memory_back() {
+        let mut lines = LineBuffer::new();
+        let long = vec![b'x'; 4 * KEPT];
+        assert_eq!(lines.next_line(&mut long.as_slice()).unwrap(), None);
+        let line = lines.next_line(&mut b"\n".as_slice()).unwrap().unwrap();
+        assert_eq!(line.len(), long.len() + 1);
+        assert_eq!(lines.next_line(&mut b"BEG".as_slice()).unwrap(), None);
+        assert!(lines.partial.capacity() <= KEPT);
+        let line = lines.next_line(&mut b"IN\n".as_slice()).unwrap();
+        assert_eq!(line, Some(b"BEGIN\n".as_slice()));
     }
 }

@@ -27,7 +27,7 @@ use super::{
     host::{HostStream, Run, Session, Stage, wall_seconds},
     outbox::{ByTraffic, Chunk},
     parents::Place,
-    probe, system,
+    probe,
 };
 
 /// For each step of asking a parent what it has.
@@ -328,7 +328,7 @@ impl Task<'_> {
             program_name: &info.program_name,
             program_version: &info.program_version,
         }
-        .render(&system::for_handshake(&info.system))
+        .render(&info.system)
     }
 
     /// Until the connection ends.

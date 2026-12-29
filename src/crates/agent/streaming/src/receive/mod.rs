@@ -225,11 +225,20 @@ impl Receivers {
     /// For [`nd_model::Hooks::disconnect_child`], with [`HandshakeReason::LOCAL_VNODE_CLAIMED`]. False when the child is
     /// not gone before the time is over.
     pub fn disconnect(&self, host: &Host, reason: HandshakeReason, limit: Duration) -> bool {
-        let Some(live) = live(host) else {
+        let until = Instant::now() + limit;
+        let live = {
+            // a child that attaches now has the host before anybody can see its connection
+            let received = Received::of_or_new(host);
+            let Some(_turn) = received.turn.try_lock_until(until) else {
+                return false;
+            };
+            received.live()
+        };
+        let Some(live) = live else {
             return true;
         };
         live.end(reason);
-        live.wait_until_gone(limit)
+        live.wait_until_gone(until.saturating_duration_since(Instant::now()))
     }
 
     /// Children that are connected now.
@@ -258,7 +267,11 @@ impl Receivers {
         let live = current.as_ref();
         let bytes = |of_live: fn(&Live) -> &AtomicU64| live.map_or(0, |l| of_live(l).load(Relaxed));
         Some(Status {
-            reason: HandshakeReason(received.reason.load(Relaxed)),
+            reason: match live {
+                // C has the capabilities there; anything above zero reads as "CONNECTED"
+                Some(live) => HandshakeReason(live.capabilities.bits().cast_signed().max(1)),
+                None => HandshakeReason(received.reason.load(Relaxed)),
+            },
             bytes_in: received.bytes_in.load(Relaxed) + bytes(|live| &live.bytes_in),
             bytes_out: received.bytes_out.load(Relaxed) + bytes(|live| &live.bytes_out),
             connection: live.map(|live| Connected {

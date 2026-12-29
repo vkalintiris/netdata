@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
+use nd_base::Seconds;
 use nd_functions::{Definition, Reply, Uuid};
-use nd_model::Host;
+use nd_model::{Chart, Host};
 use nd_plugin_proto::command::Config;
 
 /// One connection's side of the daemon. Every method is called from the thread that feeds the session, and must not block.
@@ -29,4 +30,8 @@ pub trait Outward: Send {
     fn ml_model(&mut self, host: &Arc<Host>, json: &[u8]);
     /// `CLAIMED_ID`: the claim id of the child, none when it is not claimed.
     fn claimed_id(&mut self, host: &Arc<Host>, claim_id: Option<Uuid>);
+    /// The higher tiers of a chart need what the lower ones have, before a child replicates it. It reads the storage.
+    fn backfill(&mut self, chart: &Arc<Chart>, now: Seconds) {
+        chart.backfill(now);
+    }
 }

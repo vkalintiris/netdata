@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use nd_base::Seconds;
+use nd_base::{DbMode, Seconds};
 use nd_model::collect::Now;
 use nd_model::{ChartFlags, Host, HostPin, Hosts, Labels};
 use nd_plugin_proto::command::{Command, ReplayWindow};
@@ -81,9 +81,26 @@ pub struct Child {
     pub replication: Replication,
 }
 
+/// What a child and we said about its history since the connection began.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Charts that the child finished to define, each time that it did.
+    pub definitions: u64,
+    pub requests: u64,
+    pub answers: u64,
+}
+
 pub(crate) enum Peer {
     Plugin { filename: String, update_every: u32 },
     Child(Child),
+}
+
+/// How much history a host can hold: a memory engine forgets all but its newest samples.
+fn kept_by(host: &Host) -> Seconds {
+    match host.mode {
+        DbMode::DbEngine => Seconds::MAX,
+        _ => Seconds::from(host.history) * Seconds::from(host.info().update_every),
+    }
 }
 
 pub type Clock = Arc<dyn Fn() -> Now + Send + Sync>;
@@ -141,6 +158,7 @@ pub struct Session<O> {
     pub(crate) trust_durations: bool,
     result: Option<ResultInFlight>,
     pub(crate) collections: u64,
+    pub(crate) asked: Asked,
     definers: Definers,
     /// Our number in `definers`.
     pub(crate) connection: u64,
@@ -183,6 +201,7 @@ impl<O: Outward> Session<O> {
             trust_durations,
             result: None,
             collections: 0,
+            asked: Asked::default(),
         }
     }
 
@@ -202,7 +221,8 @@ impl<O: Outward> Session<O> {
     }
 
     /// For a child, once it is attached to `host`. Call [`Session::close`] when the connection ends.
-    pub fn child(hosts: Arc<Hosts>, host: Arc<Host>, child: Child, out: O) -> Self {
+    pub fn child(hosts: Arc<Hosts>, host: Arc<Host>, mut child: Child, out: O) -> Self {
+        child.replication.period = child.replication.period.min(kept_by(&host));
         reset_replication(&host);
         Self::new(hosts, host, Peer::Child(child), out)
     }
@@ -245,6 +265,11 @@ impl<O: Outward> Session<O> {
     /// How many collections, function changes and configuration lines the peer has completed.
     pub fn collections(&self) -> u64 {
         self.collections
+    }
+
+    /// Only of a child.
+    pub fn asked(&self) -> Asked {
+        self.asked
     }
 
     pub fn outward(&mut self) -> &mut O {

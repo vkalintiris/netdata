@@ -367,7 +367,6 @@ impl Attached {
                         let session = self.session.as_mut();
                         let session = session.ok_or(HandshakeReason::INTERNAL_ERROR)?;
                         feed(
-                            &self.shared,
                             &self.live,
                             session,
                             line,
@@ -454,9 +453,8 @@ fn replicating_charts(host: &Host) -> u32 {
     u32::try_from(charts.iter().filter(is_replicating).count()).unwrap_or(u32::MAX)
 }
 
-/// Applies one line and counts what it means for replication: each request is one line of the reply.
+/// Applies one line and counts what it means for replication.
 fn feed(
-    shared: &Shared,
     live: &Live,
     session: &mut Session<ChildOutward>,
     line: &[u8],
@@ -464,23 +462,19 @@ fn feed(
     turn: &mut Turn,
     progress: &mut Instant,
 ) -> Result<(), nd_ingest::Stop> {
-    let is_definition = line.starts_with(b"CHART_DEFINITION_END");
-    let is_answer = line.starts_with(b"REND");
-    if !is_definition && !is_answer {
-        return session.feed(line, reply);
-    }
-    let before = reply.len();
-    {
-        let _backfilling = is_definition.then(|| shared.gate.backfill());
-        session.feed(line, reply)?;
+    let before = session.asked();
+    session.feed(line, reply)?;
+    let after = session.asked();
+    if after == before {
+        return Ok(());
     }
     *progress = Instant::now();
-    let is_asked = reply.len() > before;
+    let is_asked = after.requests != before.requests;
     let replication = &live.replication;
     if is_asked {
         replication.requests.fetch_add(1, Relaxed);
     }
-    if is_definition {
+    if after.definitions != before.definitions {
         turn.defined();
         if is_asked {
             replication.begin();

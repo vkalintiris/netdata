@@ -21,8 +21,8 @@ const STREAM: &str = "stream";
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
-/// How long the health log is kept when nothing says otherwise.
-const HEALTH_LOG_RETENTION: u32 = 5 * 86400;
+/// The health log of a day is kept, whatever the configuration says.
+const HEALTH_LOG_AT_LEAST: Seconds = 86400;
 
 /// The sections and options of a loaded `stream.conf`. Names are case sensitive; values come without surrounding
 /// spaces.
@@ -367,8 +367,10 @@ impl StreamConf {
             health_delay_s: duration("postpone alerts on connect", 60),
             health_log_retention_s: duration(
                 "health log retention",
-                Seconds::from(HEALTH_LOG_RETENTION),
-            ) as u32,
+                Seconds::from(defaults.health_log_retention_s),
+            )
+            .clamp(HEALTH_LOG_AT_LEAST, Seconds::from(u32::MAX))
+                as u32,
             update_every: update_every(conf, machine_guid, defaults.update_every),
             proxy_enabled: flag("proxy enabled", self.enabled),
             proxy_destination: string("proxy destination", &self.destination),
@@ -398,6 +400,8 @@ pub struct ReceiverDefaults {
     pub dbengine_enabled: bool,
     pub history_entries: i32,
     pub health_enabled: bool,
+    /// `health log retention` of `[health]` in `netdata.conf`.
+    pub health_log_retention_s: u32,
     /// From the handshake, or that of the parent when the child sent none.
     pub update_every: i32,
     pub replication: Replication,

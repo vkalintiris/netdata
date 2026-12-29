@@ -9,7 +9,7 @@ pub(crate) struct Address {
     /// The entry without `:SSL`, as logs and answers show it.
     pub text: String,
     pub tls: bool,
-    /// None when the entry has no host, or a port that is not a number.
+    /// None when the entry has no host, or a number that is not a port.
     pub target: Option<Target>,
 }
 
@@ -19,9 +19,25 @@ pub(crate) enum Target {
         host: String,
         /// Limits a link-local address to one network.
         interface: Option<String>,
-        port: Option<u16>,
+        port: Option<Port>,
     },
     Socket(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Port {
+    Number(u16),
+    /// The name of a service, for the database of the system.
+    Service(String),
+}
+
+impl Port {
+    fn parse(text: &str) -> Option<Self> {
+        if text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return text.parse().ok().map(Self::Number);
+        }
+        Some(Self::Service(text.to_string()))
+    }
 }
 
 /// The entries of a list, separated by white space or commas.
@@ -84,7 +100,7 @@ impl Target {
             interface: scope.filter(|scope| !scope.is_empty()).map(str::to_string),
             port: match port {
                 "" => None,
-                port => Some(port.parse().ok()?),
+                port => Some(Port::parse(port)?),
             },
         })
     }
@@ -98,7 +114,7 @@ mod tests {
         Some(Target::Host {
             host: host.into(),
             interface: interface.map(Into::into),
-            port,
+            port: port.map(Port::Number),
         })
     }
 
@@ -116,10 +132,15 @@ mod tests {
             ("unix:/run/x", Some(Target::Socket("/run/x".into()))),
             ("/run/x", Some(Target::Socket("/run/x".into()))),
             (":80", None),
-            ("host:port", None),
             ("host:99999", None),
         ] {
             assert_eq!(Target::parse(text), target, "{text}");
+        }
+        for text in ["parent:netdata", "tcp:[::1]%eth0:netdata"] {
+            let Some(Target::Host { port, .. }) = Target::parse(text) else {
+                panic!("{text}");
+            };
+            assert_eq!(port, Some(Port::Service("netdata".into())), "{text}");
         }
     }
 

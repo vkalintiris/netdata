@@ -385,3 +385,52 @@ fn health(conf: &ReceiverConf, now: i64) -> Health {
         log_retention_s: conf.health_log_retention_s,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use nd_stream_proto::handshake::ChildRequest;
+    use nd_system_info::{STREAMING_COLUMNS, SYSTEM_FIELDS, SystemField};
+
+    use super::*;
+
+    #[test]
+    fn the_system_of_a_child_arrives_through_the_request() {
+        // no `&`: the parent decodes the whole line before it splits it, as C does
+        let value = |field: SystemField| format!("{field:?} a/b=c \"q\" é+~%");
+        let flagged = || {
+            let mut info = SystemInfo::default();
+            info.hops = 3;
+            info.ml_capable = true;
+            info.ml_enabled = true;
+            info.mc_version = 1;
+            info
+        };
+        let mut child = flagged();
+        for d in &SYSTEM_FIELDS {
+            child.set(d.field, Some(&value(d.field)));
+        }
+
+        let text = ChildRequest {
+            hops: child.hops,
+            ..ChildRequest::default()
+        }
+        .render(&child);
+        let query = text
+            .strip_prefix("STREAM ")
+            .and_then(|rest| rest.split_once(" HTTP/1.1"))
+            .and_then(|(query, _)| nd_http::url_decode(query.as_bytes()))
+            .unwrap();
+        let ours = Capabilities::ours(Capabilities::empty());
+        let parent = system_info(&ParentRequest::parse(&query, None, ours));
+
+        // the streaming Function shows the same fields that a child sends
+        let mut expected = flagged();
+        for column in &STREAMING_COLUMNS {
+            expected.set(column.field, Some(&value(column.field)));
+        }
+        // the parent cleans the name of the OS
+        let name = value(SystemField::HostOsName).replace('"', "'");
+        expected.set(SystemField::HostOsName, Some(&name));
+        assert_eq!(parent, expected);
+    }
+}

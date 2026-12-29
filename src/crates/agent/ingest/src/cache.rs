@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use nd_base::SnFlags;
+use nd_base::{Seconds, SnFlags};
 use nd_model::collect::ReplicatedState;
 use nd_model::{Chart, ChartFlags, Collected, Dimension, DimensionFlags, Host};
 use nd_plugin_proto::command::Slot;
@@ -23,11 +23,16 @@ pub(crate) struct DimState {
     pub set: Option<Collected>,
     pub point: Option<Point>,
     pub restore: Option<ReplicatedState>,
+    /// The end of what was stored before this connection. An answer can begin before it, because other dimensions of the
+    /// chart lack more; and what is stored already would count twice in the higher tiers.
+    pub stored_until: Seconds,
 }
 
 impl DimState {
     fn new(dim: Arc<Dimension>) -> Self {
+        let stored = dim.metrics.first().and_then(|metric| metric.retention());
         Self {
+            stored_until: stored.map_or(0, |has| has.last),
             dim,
             set: None,
             point: None,

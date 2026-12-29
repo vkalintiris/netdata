@@ -23,7 +23,6 @@ mod probe;
 mod replicate;
 mod settings;
 mod status;
-mod system;
 mod task;
 #[cfg(test)]
 pub(crate) mod tests;
