@@ -1,0 +1,70 @@
+# CONFIG lines given to the C daemon (revision 5e09cda807), one block for each plugin run.
+# Left out: what its configuration layer refused, not its parser (a job without a template, a bad id), and an empty last word, which only our parser counts.
+== accept 0
+CONFIG t0:a create accepted template /p internal src 'add enable schema' 0x0 0x0
+== accept 2
+CONFIG t2:a create accepted template /p internal src 'add enable schema' 0x0 0x0
+CONFIG t2:a:j create accepted job /p user src 'get enable' 0x0 0x0
+== accept 3
+CONFIG t3:a create accepted template /p internal src 'add enable schema' 0x0 0x0
+CONFIG t3:a status running
+== accept 4
+CONFIG t4:nosuch status running
+== accept 5
+CONFIG t5:a create accepted template /p internal src 'add enable schema' 0x0 0x0
+CONFIG t5:a delete
+== accept 6
+CONFIG t6:nosuch delete
+== accept 7
+CONFIG t7:a bogus
+== reject 8
+CONFIG t8:a
+== reject 9
+CONFIG
+== accept 10
+CONFIG '' delete
+== accept 11
+CONFIG t11:a create
+== accept 13
+CONFIG t13:a create accepted template /p internal src 'add enable schema' 0x0 0x0
+CONFIG t13:a status running restore-v1 tok
+== reject 14
+CONFIG t14:a status running restore-v1
+== reject 15
+CONFIG t15:a status running restore-v1 tok extra
+== accept 16
+CONFIG t16:a status running other words
+== accept 17
+CONFIG t17:a delete restore-v1 tok
+== accept 18
+CONFIG t18:a delete restore-v1 tok unlist
+== accept 19
+CONFIG t19:a delete unlist
+== reject 20
+CONFIG t20:a delete restore-v1 a=b
+== reject 21
+CONFIG t21:a delete restore-v1
+== reject 22
+CONFIG t22:a delete restore-v1 tok more
+== accept 23
+CONFIG t23:a restore-v1 tok 5
+== reject 24
+CONFIG t24:a restore-v1 tok 0
+== reject 25
+CONFIG t25:a restore-v1 tok x
+== reject 26
+CONFIG t26:a restore-v1 tok
+== reject 27
+CONFIG t27:a restore-v1 tok 5 6
+== accept 28
+CONFIG t28:a create accepted template /p internal src 'add enable schema' 0x0 0x0 restore-v1 tok role
+== reject 29
+CONFIG t29:a create accepted template /p internal src 'add enable schema' 0x0 0x0 restore-v1 tok
+== accept 31
+CONFIG t31:a create accepted template /p internal src 'add enable schema' 0x0 0x0 more words
+== accept 32
+CONFIG t32:a create nostatus notype /p nosource src '' zz zz
+== accept 33
+CONFIG t33:a status
+== accept 34
+CONFIG t34:a delete ''

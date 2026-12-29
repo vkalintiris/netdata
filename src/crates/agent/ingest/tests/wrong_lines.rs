@@ -9,7 +9,16 @@ use support::Daemon;
 
 #[test]
 fn the_same_lines_end_a_plugin_as_in_c() {
-    let fixture = include_str!("fixtures/plugin-lines.txt");
+    judge(include_str!("fixtures/plugin-lines.txt"), 80);
+}
+
+/// Only what the parser refuses: what a configuration layer refuses is for `Outward::config`.
+#[test]
+fn the_same_config_lines_end_a_plugin_as_in_c() {
+    judge(include_str!("fixtures/config-lines.txt"), 32);
+}
+
+fn judge(fixture: &str, count: usize) {
     let mut differences = Vec::new();
     let mut cases = 0;
     for block in fixture.split("== ").skip(1) {
@@ -34,6 +43,6 @@ fn the_same_lines_end_a_plugin_as_in_c() {
             ));
         }
     }
-    assert_eq!(cases, 80);
+    assert_eq!(cases, count);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }

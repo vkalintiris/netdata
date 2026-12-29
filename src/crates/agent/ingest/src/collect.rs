@@ -4,8 +4,8 @@
 //! Values wait in the cache until their group ends, and then go to the chart under one lock.
 
 use nd_base::Seconds;
-use nd_model::Collected;
 use nd_model::collect::{Anomalies, Timing};
+use nd_model::{ChartFlags, Collected};
 use nd_plugin_proto::command::{Begin, Begin2, Collected as Sent, End, Set, Set2};
 use nd_plugin_proto::number::Encoded;
 
@@ -45,7 +45,16 @@ impl<O: Outward> Session<O> {
             .cache
             .chart(&selected.host, slot, id)
             .ok_or(broken("the chart does not exist"))?;
+        let obsolete = selected
+            .cache
+            .get_mut(at)
+            .filter(|s| s.chart.flags().contains(ChartFlags::OBSOLETE))
+            .map(|s| s.chart.clone());
         self.scope = Some(at);
+        if let Some(chart) = obsolete {
+            // so that the cleanup does not remove it before its sample is here
+            chart.touch_accessed(self.now().1);
+        }
         Ok(())
     }
 
@@ -76,7 +85,7 @@ impl<O: Outward> Session<O> {
             _ => 0,
         };
         let trusted = self.trust_durations;
-        let (now, _) = self.now();
+        let (now, today) = self.now();
         let state = self.chart_state()?;
         // zero seconds stand for the clock
         let at = (line.tv_sec > 0).then(|| {
@@ -105,6 +114,7 @@ impl<O: Outward> Session<O> {
         }
         self.collections += 1;
         self.leave_chart();
+        self.sweep(today);
         Ok(())
     }
 
@@ -145,6 +155,8 @@ impl<O: Outward> Session<O> {
         self.open = Open::Nothing;
         self.collections += 1;
         self.leave_chart();
+        let (_, today) = self.now();
+        self.sweep(today);
         Ok(())
     }
 

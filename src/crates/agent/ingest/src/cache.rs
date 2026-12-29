@@ -151,6 +151,33 @@ impl ChartState {
     }
 }
 
+/// Drops the entries that are `gone`, and keeps the indexes by id and by slot right.
+fn compact<T>(
+    items: &mut Vec<T>,
+    by_id: &mut FxHashMap<Box<[u8]>, u32>,
+    slots: &mut [u32],
+    gone: impl Fn(&T) -> bool,
+) {
+    if !items.iter().any(&gone) {
+        return;
+    }
+    let mut moved = Vec::with_capacity(items.len());
+    let mut kept = 0u32;
+    items.retain(|item| {
+        let stays = !gone(item);
+        moved.push(stays.then_some(kept));
+        kept += u32::from(stays);
+        stays
+    });
+    let now_at = |at: u32| moved.get(at as usize).copied().flatten();
+    by_id.retain(|_, at| now_at(*at).map(|new| *at = new).is_some());
+    for entry in slots {
+        *entry = entry.checked_sub(1).and_then(now_at).map_or(0, |at| at + 1);
+    }
+    items.shrink_to_fit();
+    by_id.shrink_to_fit();
+}
+
 /// The charts of one host.
 #[derive(Default)]
 pub(crate) struct HostCache {
@@ -167,6 +194,23 @@ impl HostCache {
 
     pub fn iter(&self) -> impl Iterator<Item = &ChartState> {
         self.charts.iter()
+    }
+
+    /// Frees the charts and dimensions that were removed. `forget` hears of the charts.
+    pub fn sweep(&mut self, mut forget: impl FnMut(&Arc<Chart>)) {
+        let removed = |c: &ChartState| c.chart.flags().contains(ChartFlags::REMOVED);
+        for state in &mut self.charts {
+            if removed(state) {
+                forget(&state.chart);
+                continue;
+            }
+            let gone = |d: &DimState| ChartState::is_removed(&d.dim);
+            if state.dims.iter().any(gone) {
+                compact(&mut state.dims, &mut state.by_id, &mut state.slots, gone);
+                state.cursor = 0;
+            }
+        }
+        compact(&mut self.charts, &mut self.by_id, &mut self.slots, removed);
     }
 
     /// One entry for each chart, under its own id.

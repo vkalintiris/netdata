@@ -9,7 +9,7 @@ use nd_process::Stdin;
 use nd_process::plugins::{End, Handler, Lines, Plugin, Report};
 use tokio::sync::mpsc;
 
-use crate::{Outward, Session, Stop};
+use crate::{Definers, Outward, Session, Stop};
 
 /// What the daemon writes to a plugin: queued, so that the sender never waits for the plugin.
 pub struct StdinLink(mpsc::UnboundedSender<Vec<u8>>);
@@ -32,13 +32,18 @@ pub trait Connect: Send + Sync + 'static {
 }
 
 pub struct PluginHandler<C> {
+    definers: Definers,
     hosts: Arc<Hosts>,
     connect: C,
 }
 
 impl<C: Connect> PluginHandler<C> {
     pub fn new(hosts: Arc<Hosts>, connect: C) -> Self {
-        Self { hosts, connect }
+        Self {
+            definers: Definers::default(),
+            hosts,
+            connect,
+        }
     }
 }
 
@@ -69,6 +74,7 @@ impl<C: Connect> Handler for PluginHandler<C> {
             plugin.update_every,
             out,
         );
+        session.share_definers(&self.definers);
         let mut end = End::Closed;
         let mut reply = Vec::new();
         while let Some(line) = lines.next().await {

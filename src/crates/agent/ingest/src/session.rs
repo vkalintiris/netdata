@@ -11,12 +11,15 @@ use nd_plugin_proto::command::{Command, ReplayWindow};
 use nd_plugin_proto::{BodyKind, Event, Parser, Repertoire};
 use uuid::Uuid;
 
-use crate::Outward;
 use crate::cache::{ChartState, HostCache};
+use crate::definers::Definers;
 use crate::hosts::{Definition, Vnodes};
+use crate::{Outward, revive};
 
 /// Labels of one group that a peer may send before it ends the group.
 pub(crate) const MAX_LABELS: usize = 4096;
+/// How often the charts and dimensions that were removed are let go.
+const SWEEP_EVERY: Seconds = 10;
 
 /// Why the connection has to end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +141,13 @@ pub struct Session<O> {
     pub(crate) trust_durations: bool,
     result: Option<ResultInFlight>,
     pub(crate) collections: u64,
+    definers: Definers,
+    /// Our number in `definers`.
+    pub(crate) connection: u64,
+    next_sweep: Seconds,
+    /// The lines of a virtual node that we cannot take are discarded.
+    pub(crate) skipping: bool,
+    pub(crate) skipped: Vec<Uuid>,
 }
 
 impl<O: Outward> Session<O> {
@@ -146,7 +156,13 @@ impl<O: Outward> Session<O> {
             Peer::Plugin { .. } => (Repertoire::Plugins, false),
             Peer::Child(_) => (Repertoire::Streaming, true),
         };
+        let definers = Definers::default();
         Self {
+            connection: definers.connect(),
+            definers,
+            next_sweep: 0,
+            skipping: false,
+            skipped: Vec::new(),
             parser: Parser::new(repertoire),
             hosts,
             peer,
@@ -191,6 +207,30 @@ impl<O: Outward> Session<O> {
         Self::new(hosts, host, Peer::Child(child), out)
     }
 
+    /// For plugins that run at the same time: give all their sessions the same record, before the first line.
+    pub fn share_definers(&mut self, definers: &Definers) {
+        self.connection = definers.connect();
+        self.definers = definers.clone();
+    }
+
+    pub(crate) fn record_definition(&self, chart: &Arc<nd_model::Chart>) {
+        if matches!(self.peer, Peer::Plugin { .. }) && self.current == 0 {
+            self.definers.defined(chart, self.connection);
+        }
+    }
+
+    /// Call it when no chart is selected: the indexes of the cache change.
+    pub(crate) fn sweep(&mut self, today: Seconds) {
+        // a clock that stepped back does not put it off
+        if today < self.next_sweep && today >= self.next_sweep - SWEEP_EVERY {
+            return;
+        }
+        self.next_sweep = today.saturating_add(SWEEP_EVERY);
+        for selected in &mut self.selected {
+            selected.cache.sweep(|chart| self.definers.forget(chart));
+        }
+    }
+
     /// Tests replace the clock.
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
@@ -219,6 +259,25 @@ impl<O: Outward> Session<O> {
 
     pub(crate) fn chart_state(&mut self) -> Result<&mut ChartState, Stop> {
         let at = self.scope.ok_or(broken("no chart is selected"))?;
+        let removed = self
+            .selected
+            .get_mut(self.current)
+            .and_then(|s| s.cache.get_mut(at))
+            .is_some_and(|s| s.chart.flags().contains(ChartFlags::REMOVED));
+        let today = removed.then(|| self.now().1);
+        let selected = self
+            .selected
+            .get_mut(self.current)
+            .ok_or(broken("no chart is selected"))?;
+        let state = selected
+            .cache
+            .get_mut(at)
+            .ok_or(broken("no chart is selected"))?;
+        if let Some(today) = today {
+            revive::redefine(&selected.host, state, today);
+            let chart = state.chart.clone();
+            self.record_definition(&chart);
+        }
         self.selected
             .get_mut(self.current)
             .and_then(|s| s.cache.get_mut(at))
@@ -249,6 +308,7 @@ impl<O: Outward> Session<O> {
             Ok(Some(Event::Command(command))) => self.command(command, reply),
             Ok(Some(Event::Body(body))) => {
                 match body.kind {
+                    BodyKind::Json(_) if self.skipping => {}
                     BodyKind::FunctionResult { .. } => self.result_end(body.data),
                     BodyKind::Json(kind) => self.json(kind, &body.data),
                 }
@@ -259,6 +319,22 @@ impl<O: Outward> Session<O> {
     }
 
     fn command(&mut self, command: Command<'_>, reply: &mut Vec<u8>) -> Result<(), Stop> {
+        // what is not of one node still counts
+        if self.skipping
+            && !matches!(
+                command,
+                Command::Host(_)
+                    | Command::HostDefine { .. }
+                    | Command::ResultBegin(_)
+                    | Command::Progress(_)
+                    | Command::Config(_)
+                    | Command::TrustDurations(_)
+                    | Command::Disable
+                    | Command::Exit
+            )
+        {
+            return Ok(());
+        }
         match command {
             Command::Begin2(line) => self.begin2(&line),
             Command::Set2(line) => self.set2(&line),
@@ -407,9 +483,13 @@ impl<O: Outward> Session<O> {
                 let (_, now) = self.now();
                 if let Some(local) = self.selected.first() {
                     for state in local.cache.iter() {
+                        if !self.definers.is_last(&state.chart, self.connection) {
+                            continue;
+                        }
                         if !state.chart.flags().contains(ChartFlags::OBSOLETE) {
                             state.chart.set_obsolete(now);
                         }
+                        self.definers.forget(&state.chart);
                     }
                 }
             }

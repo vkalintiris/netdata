@@ -5,8 +5,8 @@
 
 mod support;
 
-use nd_ingest::Session;
-use support::{Daemon, Noted, assert_like_c, dimension_points, replay};
+use nd_ingest::{Child, Replication, Session};
+use support::{Daemon, Noted, anomalous, assert_like_c, dimension_points, replay};
 
 fn first_second(log: &str) -> i64 {
     let (time, _) = log.split_once(' ').unwrap();
@@ -107,4 +107,70 @@ fn apps_plugin() {
         .min()
         .unwrap();
     assert_like_c(&daemon.localhost, expected, start - 5, end);
+}
+
+/// `BEGIN` with every kind of duration, `END` with and without times, and counters that wrap or start again.
+#[test]
+fn times_and_resets() {
+    let log = include_str!("fixtures/plugin-times.lines");
+    let daemon = Daemon::new();
+    let mut session = Session::plugin(
+        daemon.hosts.clone(),
+        daemon.localhost.clone(),
+        "times.plugin",
+        1,
+        Noted::default(),
+    );
+    session.set_clock(daemon.clock());
+    replay(&daemon, &mut session, log);
+    let start = first_second(log);
+    assert_like_c(
+        &daemon.localhost,
+        include_str!("fixtures/plugin-times.json"),
+        start - 30,
+        start + 60,
+    );
+}
+
+/// A child that uses every encoding of numbers and flags, and keeps sending while its history is replicated.
+#[test]
+fn encodings_and_replication_among_live_samples() {
+    let log = include_str!("fixtures/child-encodings.lines");
+    let daemon = Daemon::new();
+    daemon.set_time(first_second(log) as u64 * 1_000_000);
+    let host = daemon.child_host();
+    let child = Child {
+        update_every: 1,
+        float_baseline: true,
+        ml_models: true,
+        replication: Replication {
+            step: 10,
+            ..Replication::default()
+        },
+    };
+    let mut session = Session::child(daemon.hosts.clone(), host.clone(), child, Noted::default());
+    session.set_clock(daemon.clock());
+    let reply = replay(&daemon, &mut session, log);
+    assert_eq!(
+        String::from_utf8(reply).unwrap(),
+        include_str!("fixtures/child-encodings.replies")
+    );
+    let expected = include_str!("fixtures/child-encodings.json");
+    let start = first_second(log);
+    assert_like_c(&host, expected, start - 60, start + 60);
+
+    let parsed: serde_json::Value = serde_json::from_str(expected).unwrap();
+    for (id, want) in parsed["charts"].as_object().unwrap() {
+        let chart = host.chart_by_id(id).unwrap();
+        for (dim, times) in want["anomalous"].as_object().unwrap() {
+            let have = anomalous(&chart.dimension(dim).unwrap());
+            let wanted: Vec<i64> = times
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t.as_i64())
+                .collect();
+            assert_eq!(have, wanted, "{id} {dim}");
+        }
+    }
 }

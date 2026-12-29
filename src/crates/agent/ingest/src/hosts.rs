@@ -85,6 +85,7 @@ impl<O: Outward> Session<O> {
         if self.definition.is_some() {
             return Err(broken("HOST_DEFINE inside HOST_DEFINE"));
         }
+        self.skipping = false;
         self.definition = Some(Definition {
             guid,
             hostname: String::from_utf8_lossy(hostname).into_owned(),
@@ -119,16 +120,28 @@ impl<O: Outward> Session<O> {
         let (_, now) = self.now();
         let guid = definition.guid.to_string();
         let labels = definition.labels.unwrap_or_default();
-        let host = self
+        let defined = self
             .hosts
-            .define_virtual_node(&guid, &definition.hostname, &labels, now)
-            .map_err(|error| match error {
-                HostError::InvalidMachineGuid => broken("the machine GUID cannot be used"),
-                error => {
-                    tracing::warn!(?error, "cannot take the virtual node: retrying later");
-                    Stop::Retry
-                }
-            })?;
+            .define_virtual_node(&guid, &definition.hostname, &labels, now);
+        let host = match defined {
+            Ok(host) => host,
+            Err(HostError::InvalidMachineGuid) => {
+                return Err(broken("the machine GUID cannot be used"));
+            }
+            // it will not get better: running the plugin again would not end
+            Err(error @ (HostError::Local | HostError::Online)) => {
+                self.skip(
+                    Uuid::from_bytes(definition.guid.0),
+                    &definition.hostname,
+                    error,
+                );
+                return Ok(());
+            }
+            Err(error @ (HostError::Busy | HostError::Archived)) => {
+                tracing::warn!(?error, "cannot take the virtual node: retrying later");
+                return Err(Stop::Retry);
+            }
+        };
         let stale_after = definition.stale_after;
         if stale_after != 0 {
             let next = now.saturating_add(stale_after.into());
@@ -143,6 +156,18 @@ impl<O: Outward> Session<O> {
             },
         );
         self.select(host)
+    }
+
+    /// Discards what follows, up to the next `HOST_DEFINE` or `HOST`.
+    fn skip(&mut self, guid: Uuid, hostname: &str, error: HostError) {
+        self.leave_chart();
+        self.pin = None;
+        self.current = 0;
+        self.skipping = true;
+        if !self.skipped.contains(&guid) {
+            tracing::error!(%hostname, %guid, %error, "the virtual node is skipped");
+            self.skipped.push(guid);
+        }
     }
 
     /// Makes `host` the one that the next lines are for.
@@ -182,6 +207,7 @@ impl<O: Outward> Session<O> {
 
     pub(crate) fn select_host(&mut self, guid: Option<MachineGuid>) -> Result<(), Stop> {
         let (_, now) = self.now();
+        self.skipping = false;
         let Some(guid) = guid else {
             self.leave_chart();
             self.pin = None;
@@ -190,6 +216,12 @@ impl<O: Outward> Session<O> {
             return Ok(());
         };
         let guid = Uuid::from_bytes(guid.0);
+        if self.skipped.contains(&guid) {
+            // the node the plugin means is not the host that has this GUID
+            self.leave_chart();
+            self.skipping = true;
+            return Ok(());
+        }
         let host = self
             .hosts
             .by_guid(&guid)

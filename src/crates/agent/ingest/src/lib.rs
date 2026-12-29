@@ -11,12 +11,15 @@
 mod cache;
 mod collect;
 mod define;
+mod definers;
 mod handler;
 mod hosts;
 mod outward;
 mod replicate;
+mod revive;
 mod session;
 
+pub use definers::Definers;
 pub use handler::{Connect, PluginHandler, StdinLink};
 pub use outward::Outward;
 pub use session::{Child, Clock, Replication, Session, Stop};

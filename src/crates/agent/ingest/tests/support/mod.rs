@@ -193,6 +193,24 @@ pub fn dimension_points(dimension: &nd_model::Dimension) -> Vec<(i64, f64)> {
     out
 }
 
+/// The times of the stored points that are anomalous.
+pub fn anomalous(dimension: &nd_model::Dimension) -> Vec<i64> {
+    let Some(metric) = dimension.metrics.first() else {
+        return Vec::new();
+    };
+    let Some(span) = metric.retention() else {
+        return Vec::new();
+    };
+    let mut cursor = metric.query(span.first, span.last, Priority::Normal);
+    let mut out = Vec::new();
+    while let Some(point) = cursor.next() {
+        if point.anomaly_count != 0 && point.sum.is_finite() {
+            out.push(point.end_time);
+        }
+    }
+    out
+}
+
 /// Applies a log of `<microseconds> <line>`, each line at its time.
 pub fn replay(daemon: &Daemon, session: &mut Session<Noted>, log: &str) -> Vec<u8> {
     let mut reply = Vec::new();

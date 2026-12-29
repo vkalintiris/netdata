@@ -239,6 +239,8 @@ impl<O: Outward> Session<O> {
     }
 
     pub(crate) fn replay_end(&mut self, line: ReplayEnd, reply: &mut Vec<u8>) -> Result<(), Stop> {
+        // as C: an answer with data starts the count of those without anew
+        let accepted = matches!(self.open, Open::Replay { .. });
         self.apply_replay_point();
         self.open = Open::Nothing;
         let (now, today) = self.now();
@@ -251,6 +253,9 @@ impl<O: Outward> Session<O> {
             previous: (line.first_requested, line.last_requested),
         };
         let replication = chart.begin_replication(now);
+        if accepted {
+            state.stuck = 0;
+        }
         if line.start_streaming {
             state.stuck = 0;
             if let Ok(replication) = replication {
@@ -276,6 +281,7 @@ impl<O: Outward> Session<O> {
         }
         self.collections += 1;
         self.leave_chart();
+        self.sweep(today);
         Ok(())
     }
 }

@@ -86,6 +86,8 @@ impl<O: Outward> Session<O> {
             }
         };
         let obsolete = spec.obsolete;
+        self.record_definition(&chart);
+        self.sweep(now);
         if let Some(selected) = self.selected.get_mut(self.current) {
             let at = selected.cache.remember(chart);
             if !obsolete {
@@ -117,10 +119,12 @@ impl<O: Outward> Session<O> {
             float,
             obsolete: line.obsolete,
         };
-        let dim = state
-            .chart
-            .define_dimension(&spec, now)
-            .map_err(|_| broken("cannot create the dimension"))?;
+        let dim = match state.chart.define_dimension(&spec, now) {
+            Ok(dim) => dim,
+            // removed since we looked: the peer did nothing wrong
+            Err(nd_model::DefineError::Removed) => return Ok(()),
+            Err(_) => return Err(broken("cannot create the dimension")),
+        };
         let at = state.remember(dim);
         state.put_slot(line.slot, at);
         Ok(())
@@ -145,14 +149,26 @@ impl<O: Outward> Session<O> {
         Ok(())
     }
 
+    /// The label shows at once, as in C; `CLABEL_COMMIT` then removes those that were not named again.
     pub(crate) fn chart_label(&mut self, line: &ChartLabel<'_>) -> Result<(), Stop> {
-        self.chart_state()?;
-        add_label(
-            &mut self.chart_labels,
-            line.name,
-            line.value,
-            label_source(line.source),
-        );
+        let chart = self.chart_state()?.chart.clone();
+        let mut one = Labels::default();
+        one.add(line.name, line.value, label_source(line.source));
+        let Some(label) = one.iter().next() else {
+            return Ok(());
+        };
+        let group = self.chart_labels.get_or_insert_with(Labels::default);
+        if group.len() < MAX_LABELS {
+            group.merge(&one);
+        }
+        let known = chart.labels().clone();
+        let value = known.get(&label.name);
+        // definitions repeat: a label that is there costs no copy of the set
+        if value != Some(&label.value) && (value.is_some() || known.len() < MAX_LABELS) {
+            chart.change_labels(|own| {
+                own.merge(&one);
+            });
+        }
         Ok(())
     }
 
