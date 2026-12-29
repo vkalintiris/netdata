@@ -13,3 +13,4 @@ workspace = true
 nd-base = { workspace = true }
 nd-storage = { workspace = true }
 uuid = { workspace = true }
+parking_lot = "0.12"
