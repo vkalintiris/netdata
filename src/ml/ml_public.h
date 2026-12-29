@@ -9,7 +9,6 @@ extern "C" {
 
 #include "database/rrd.h"
 #include "web/api/queries/rrdr.h"
-#include "sqlite3.h"
 
 bool ml_capable();
 bool ml_enabled(RRDHOST *rh);
@@ -45,7 +44,8 @@ void ml_dimension_delete(RRDDIM *rd);
 bool ml_dimension_is_anomalous(RRDDIM *rd, time_t curr_time, double value, bool exists);
 void ml_dimension_received_anomaly(RRDDIM *rd, bool is_anomalous);
 
-int ml_dimension_load_models(RRDDIM *rd, sqlite3_stmt **stmt);
+// Gives a new dimension the models that it had before. False when none can be loaded until the next start of the Agent.
+bool ml_dimension_load_models(RRDDIM *rd);
 
 void ml_update_global_statistics_charts(uint64_t models_consulted,
                                         uint64_t models_received,
@@ -59,7 +59,6 @@ void ml_update_global_statistics_charts(uint64_t models_consulted,
 
 bool ml_host_get_host_status(RRDHOST *rh, struct ml_metrics_statistics *mlm);
 bool ml_host_running(RRDHOST *rh);
-uint64_t sqlite_get_ml_space(void);
 
 bool ml_model_received_from_child(RRDHOST *host, const char *json);
 

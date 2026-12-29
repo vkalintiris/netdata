@@ -15,6 +15,10 @@ mod agent {
     pub(crate) fn error(text: &str) {
         line(Journal::Daemon, Priority::Error, text.as_bytes());
     }
+
+    pub(crate) fn warning(text: &str) {
+        line(Journal::Daemon, Priority::Warning, text.as_bytes());
+    }
 }
 
 #[cfg(test)]
@@ -24,12 +28,17 @@ pub(crate) mod listener {
 
     thread_local! {
         pub(crate) static ERRORS: RefCell<Vec<String>> = RefCell::default();
+        pub(crate) static WARNINGS: RefCell<Vec<String>> = RefCell::default();
         pub(crate) static COUNTS: RefCell<SqlCounts> = RefCell::default();
         pub(crate) static NOW_US: Cell<u64> = const { Cell::new(1) };
     }
 
     pub(crate) fn error(text: &str) {
         ERRORS.with_borrow_mut(|errors| errors.push(text.into()));
+    }
+
+    pub(crate) fn warning(text: &str) {
+        WARNINGS.with_borrow_mut(|warnings| warnings.push(text.into()));
     }
 
     pub(crate) fn count_sql(counts: &SqlCounts) {

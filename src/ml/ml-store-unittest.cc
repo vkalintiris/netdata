@@ -91,11 +91,9 @@ static bool play_flush(std::istream &in)
     ml_worker_t &worker = workers[id];
     bool is_taken = ml_flush_pending_models(&worker);
     std::cout << "flush taken=" << is_taken << " transactions=" << worker.num_db_transactions
-              << " to_prune=" << worker.num_models_to_prune << " unusable=" << ml_db_is_unusable() << "\n";
+              << " to_prune=" << worker.num_models_to_prune << "\n";
     return true;
 }
-
-static sqlite3_stmt *load_stmt = nullptr;
 
 static bool play_load(std::istream &in)
 {
@@ -109,10 +107,10 @@ static bool play_load(std::istream &in)
     dim.rd = &rd;
     rd.ml_dimension = (rrd_ml_dimension_t *) &dim;
 
-    int rc = ml_dimension_load_models(&rd, &load_stmt);
+    bool can_load = ml_dimension_load_models(&rd);
 
-    std::cout << "load rc=" << rc << " " << ml_training_status_to_string(dim.ts) << " models=" << dim.km_contexts.size()
-              << " unusable=" << ml_db_is_unusable() << "\n";
+    std::cout << "load rc=" << !can_load << " " << ml_training_status_to_string(dim.ts) << " models=" << dim.km_contexts.size()
+             << "\n";
     for (const ml_kmeans_inlined_t &km : dim.km_contexts) {
         std::cout << "  " << km.after << " " << km.before << " " << bits_of(km.min_dist) << " " << bits_of(km.max_dist);
         for (const DSample &center : km.cluster_centers)
@@ -122,17 +120,6 @@ static bool play_load(std::istream &in)
     }
 
     uuidmap_free(rd.uuid);
-    return true;
-}
-
-static bool play_close()
-{
-    // the threads that load and train do this before the store is closed
-    sqlite3_finalize(load_stmt);
-    load_stmt = nullptr;
-    finalize_self_prepared_sql_statements();
-
-    ml_fini();
     return true;
 }
 
@@ -148,7 +135,7 @@ static bool play(const std::string &line)
                     call == "add"    ? play_add(in) :
                     call == "flush"  ? play_flush(in) :
                     call == "load"   ? play_load(in) :
-                    call == "close"  ? play_close() : false;
+                    call == "close"  ? (ml_fini(), true) : false;
     return is_known && !in.fail();
 }
 
@@ -156,6 +143,8 @@ extern "C" int ml_store_unittest(const char *directory)
 {
     netdata_configured_cache_dir = directory;
     spinlock_init(&Cfg.pending_models_spinlock);
+    if (sqlite_library_init())
+        return 1;
 
     std::string line;
     while (std::getline(std::cin, line)) {

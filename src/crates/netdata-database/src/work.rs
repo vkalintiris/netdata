@@ -51,6 +51,11 @@ impl<'a> Work<'a> {
         self.ended(sql, answer())
     }
 
+    /// Whether SQLite has not ended the transaction by itself, as it does when the disk is full.
+    pub(crate) fn is_in_transaction(&self) -> bool {
+        !self.connection.is_autocommit()
+    }
+
     /// For a text that is made for this one time.
     pub(crate) fn run_once(&self, sql: &str) -> Result<(), Failure> {
         let run = || {

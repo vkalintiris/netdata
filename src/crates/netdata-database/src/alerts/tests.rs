@@ -136,7 +136,7 @@ fn what_changed_replaces_what_was_there() {
 }
 
 /// With a rule of the same number, and a mail.
-fn new_alert(store: &mut Store<'_>, id: u32, state: &str) -> Result<(), Failure> {
+fn new_alert(store: &mut Store, id: u32, state: &str) -> Result<(), Failure> {
     store.write(|new| {
         new.put_alert(id, id.into(), 0, RULE, state)?;
         new.put_mail(id, state)

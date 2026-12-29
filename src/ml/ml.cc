@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "ad_charts.h"
-#include "sqlite3.h"
+#include "netdata-database.h"
 #include "streaming/stream-control.h"
 
 #define WORKER_TRAIN_QUEUE_POP         0
@@ -24,133 +24,7 @@
 #define WORKER_TRAIN_UPDATE_HOST       6
 #define WORKER_TRAIN_FLUSH_MODELS      7
 
-sqlite3 *ml_db = NULL;
-// File-private. Accessed exclusively via __atomic_* operations -- callers
-// in other TUs must go through ml_db_is_unusable() / ml_db_mark_corrupt().
-static bool ml_db_unusable = false;
 static netdata_mutex_t db_mutex;
-
-bool ml_db_is_unusable(void)
-{
-    return __atomic_load_n(&ml_db_unusable, __ATOMIC_RELAXED);
-}
-
-void ml_db_force_unusable(void)
-{
-    __atomic_store_n(&ml_db_unusable, true, __ATOMIC_RELAXED);
-}
-
-void ml_db_mark_corrupt(int rc)
-{
-    // Latch the flag first so concurrent callers stop hitting the bad DB
-    // even if the sentinel write fails. Use __ATOMIC_RELAXED -- this is a
-    // best-effort poison flag, not a synchronization primitive.
-    if (__atomic_exchange_n(&ml_db_unusable, true, __ATOMIC_RELAXED))
-        return; // already flagged, sentinel already attempted
-
-    char sentinel[FILENAME_MAX + 1];
-    snprintfz(sentinel, sizeof(sentinel), "%s/.ml.db.delete", netdata_configured_cache_dir);
-
-    // Use O_CREAT|O_EXCL (atomic create-or-fail) so a malicious symlink at
-    // the sentinel path cannot redirect a O_TRUNC write to an attacker-
-    // chosen target. EEXIST is treated as success-equivalent: the desired
-    // post-condition is "next agent start will see something at this path
-    // and try to quarantine", and that is satisfied whether the path holds
-    // our sentinel or any other file/symlink. Startup attempts unlink()
-    // before quarantine; if unlink fails with anything other than ENOENT
-    // (e.g. EISDIR on a directory, EACCES on a permission-denied path,
-    // EROFS on a read-only mount), quarantine is deferred and the operator
-    // is logged at NDLP_ERR -- we cannot promise quarantine, only "will be
-    // attempted".
-    int fd = open(sentinel, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    int oerr = errno;
-    if (fd >= 0) {
-        close(fd);
-        nd_log(NDLS_DAEMON, NDLP_WARNING,
-               "ML: ml.db reported corruption (rc=%d); sentinel %s created. "
-               "Quarantine to a timestamped ml.db.bad.* will be attempted at next agent start. "
-               "Stored anomaly-detection models will be lost; ML will retrain.",
-               rc, sentinel);
-    }
-    else if (oerr == EEXIST) {
-        nd_log(NDLS_DAEMON, NDLP_WARNING,
-               "ML: ml.db reported corruption (rc=%d); sentinel %s already present. "
-               "Quarantine to ml.db.bad.* will be attempted at next agent start "
-               "(deferred if the sentinel path cannot be unlinked then).",
-               rc, sentinel);
-    }
-    else {
-        nd_log(NDLS_DAEMON, NDLP_ERR,
-               "ML: ml.db reported corruption (rc=%d) but failed to create sentinel %s (errno=%d). "
-               "Operator must remove ml.db manually.", rc, sentinel, oerr);
-    }
-}
-
-// Mask with 0xFF to also catch SQLite extended result codes (e.g.
-// SQLITE_CORRUPT_VTAB, SQLITE_CORRUPT_INDEX, ...) which encode the primary
-// code in the low 8 bits. Extended codes are off by default but can be
-// enabled per-connection via sqlite3_extended_result_codes(); masking is
-// the canonical way to compare regardless of that setting.
-bool ml_db_mark_if_corrupt(int rc)
-{
-    if (int primary = rc & 0xFF; primary != SQLITE_CORRUPT && primary != SQLITE_NOTADB)
-        return false;
-    ml_db_mark_corrupt(rc);
-    return true;
-}
-
-// Execute a prepared model-table statement (INSERT/DELETE/UPDATE) and reset
-// it. Latches ml.db corruption on either step so the sentinel is dropped
-// regardless of which call surfaces the bad page. `action_name` is the
-// infinitive used in "Failed to <action_name>" ("store model",
-// "delete models", "prune old models"); `gerund_name` is the form used in
-// "Failed to reset statement when <gerund_name>" ("storing model",
-// "deleting models", "pruning old models"). The exact wording is preserved
-// so operator log searches keep matching.
-static int execute_and_reset_model_stmt(sqlite3_stmt *res,
-                                        const char *action_name,
-                                        const char *gerund_name)
-{
-    int step_rc = execute_insert(res);
-    if (unlikely(step_rc != SQLITE_DONE)) {
-        error_report("Failed to %s, rc = %d", action_name, step_rc);
-        ml_db_mark_if_corrupt(step_rc);
-
-        // SQLite requires the statement to be reset before it can be reused
-        // after a failed sqlite3_step(). Without this, the next call that
-        // reuses the cached prepared statement (e.g. next flush iteration
-        // on a transient BUSY/IOERR) would re-bind onto a statement in an
-        // undefined state. Best-effort reset; latch separately if it
-        // surfaces corruption the step didn't.
-        int reset_rc = sqlite3_reset(res);
-        if (unlikely(reset_rc != SQLITE_OK && reset_rc != step_rc))
-            ml_db_mark_if_corrupt(reset_rc);
-        return step_rc;
-    }
-
-    int reset_rc = sqlite3_reset(res);
-    if (unlikely(reset_rc != SQLITE_OK)) {
-        error_report("Failed to reset statement when %s, rc = %d", gerund_name, reset_rc);
-        ml_db_mark_if_corrupt(reset_rc);
-        return reset_rc;
-    }
-
-    return 0;
-}
-
-// Common bind-failure handler for model-table statements. Reports which
-// parameter failed, attempts a reset (logging separately if reset also
-// fails), and returns the original bind rc.
-static int handle_model_bind_fail(sqlite3_stmt *res, int param, int rc, const char *action_name)
-{
-    error_report("Failed to bind parameter %d to %s, rc = %d", param, action_name, rc);
-    int reset_rc = sqlite3_reset(res);
-    if (unlikely(reset_rc != SQLITE_OK)) {
-        error_report("Failed to reset statement to %s, rc = %d", action_name, reset_rc);
-        ml_db_mark_if_corrupt(reset_rc);
-    }
-    return rc;
-}
 
 static void __attribute__((constructor)) init_mutex(void) {
     netdata_mutex_init(&db_mutex);
@@ -162,23 +36,23 @@ static void __attribute__((destructor)) destroy_mutex(void) {
 
 namespace {
 
-// Guard against silent truncation when time_t is narrower than sqlite3_int64
+// Guard against silent truncation when time_t is narrower than int64_t
 // (e.g. 32-bit builds). if constexpr ensures the dead branches are elided at
 // compile time on 64-bit platforms, avoiding constant-expression warnings.
-static inline bool ml_sqlite_int64_fits_time_t(sqlite3_int64 value)
+static inline bool ml_int64_fits_time_t(int64_t value)
 {
     if constexpr (!std::numeric_limits<time_t>::is_signed ||
-                  std::numeric_limits<time_t>::digits < std::numeric_limits<sqlite3_int64>::digits) {
+                  std::numeric_limits<time_t>::digits < std::numeric_limits<int64_t>::digits) {
         // coverity[CONSTANT_EXPRESSION_RESULT] - on 64-bit, Coverity still analyzes
         // this dead branch; reachable only on 32-bit or unsigned time_t builds.
-        if (value < (sqlite3_int64) std::numeric_limits<time_t>::min())
+        if (value < (int64_t) std::numeric_limits<time_t>::min())
             return false;
     }
-    if constexpr (std::numeric_limits<time_t>::digits < std::numeric_limits<sqlite3_int64>::digits) {
+    if constexpr (std::numeric_limits<time_t>::digits < std::numeric_limits<int64_t>::digits) {
         // coverity[CONSTANT_EXPRESSION_RESULT] - dead on same-width 64-bit time_t;
-        // reachable only when time_t is narrower than sqlite3_int64, but Coverity
+        // reachable only when time_t is narrower than int64_t, but Coverity
         // still analyzes this discarded if constexpr branch.
-        if (value > (sqlite3_int64) std::numeric_limits<time_t>::max())
+        if (value > (int64_t) std::numeric_limits<time_t>::max())
             return false;
     }
     return true;
@@ -315,331 +189,90 @@ ml_dimension_calculated_numbers(ml_worker_t *worker, ml_dimension_t *dim)
     return { ML_WORKER_RESULT_OK, training_response };
 }
 
-const char *db_models_create_table =
-    "CREATE TABLE IF NOT EXISTS models("
-    "    dim_id BLOB, after INT, before INT,"
-    "    min_dist REAL, max_dist REAL,"
-    "    c00 REAL, c01 REAL, c02 REAL, c03 REAL, c04 REAL, c05 REAL,"
-    "    c10 REAL, c11 REAL, c12 REAL, c13 REAL, c14 REAL, c15 REAL,"
-    "    PRIMARY KEY(dim_id, after)"
-    ");";
-
-const char *db_models_add_model =
-    "INSERT OR REPLACE INTO models("
-    "    dim_id, after, before,"
-    "    min_dist, max_dist,"
-    "    c00, c01, c02, c03, c04, c05,"
-    "    c10, c11, c12, c13, c14, c15)"
-    "VALUES("
-    "    @dim_id, @after, @before,"
-    "    @min_dist, @max_dist,"
-    "    @c00, @c01, @c02, @c03, @c04, @c05,"
-    "    @c10, @c11, @c12, @c13, @c14, @c15);";
-
-const char *db_models_load =
-    "SELECT after, before, min_dist, max_dist, "
-    "c00, c01, c02, c03, c04, c05, "
-    "c10, c11, c12, c13, c14, c15 FROM ("
-    "SELECT after, before, min_dist, max_dist, "
-    "c00, c01, c02, c03, c04, c05, "
-    "c10, c11, c12, c13, c14, c15 FROM models "
-    "WHERE dim_id = @dim_id AND after >= @after "
-    "ORDER BY after DESC LIMIT @n"
-    ") ORDER BY after ASC;";
-
-const char *db_models_delete =
-    "DELETE FROM models "
-    "WHERE dim_id = @dim_id AND before < @before;";
-
-const char *db_models_prune =
-    "DELETE FROM models "
-    "WHERE rowid IN (SELECT rowid FROM models WHERE after < @after LIMIT @n);";
-
-static int
-ml_dimension_add_model(const nd_uuid_t *metric_uuid, const ml_kmeans_inlined_t *inlined_km)
+static netdata_database_model_t ml_model_to_store(const ml_model_info_t &info)
 {
-    static __thread sqlite3_stmt *res = NULL;
-    int param = 0;
-    int rc = 0;
+    const ml_kmeans_inlined_t &km = info.inlined_kmeans;
 
-    if (unlikely(!ml_db)) {
-        nd_log_limit_static_global_var(erl, 1, 0);
-        nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ML: Database has not been initialized to add ML models");
-        return 1;
-    }
+    netdata_database_model_t model = {};
+    memcpy(model.dimension, info.metric_uuid, sizeof(model.dimension));
+    model.after = km.after;
+    model.before = km.before;
+    model.min_dist = km.min_dist;
+    model.max_dist = km.max_dist;
 
-    if (unlikely(ml_db_is_unusable()))
-        return 1;
+    static_assert(DSample::size() == std::size(model.centers[0]), "ml.db has a column for each number of a center");
+    for (size_t center = 0; center != km.cluster_centers.size(); center++)
+        std::copy(km.cluster_centers[center].begin(), km.cluster_centers[center].end(), model.centers[center]);
 
-    if (unlikely(!res)) {
-        rc = prepare_statement(ml_db, db_models_add_model, &res);
-        if (unlikely(rc != SQLITE_OK)) {
-            error_report("Failed to prepare statement to store model, rc = %d", rc);
-            ml_db_mark_if_corrupt(rc);
-            return 1;
-        }
-    }
-
-    rc = sqlite3_bind_blob(res, ++param, metric_uuid, sizeof(*metric_uuid), SQLITE_STATIC);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    rc = sqlite3_bind_int64(res, ++param, (sqlite3_int64) inlined_km->after);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    rc = sqlite3_bind_int64(res, ++param, (sqlite3_int64) inlined_km->before);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    rc = sqlite3_bind_double(res, ++param, inlined_km->min_dist);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    rc = sqlite3_bind_double(res, ++param, inlined_km->max_dist);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    // The models table has 6 columns per cluster center.
-    static_assert(DSample::size() == 6, "models table stores 6 values per cluster center");
-
-    for (const DSample &ds : inlined_km->cluster_centers) {
-        for (calculated_number_t cn : ds) {
-            rc = sqlite3_bind_double(res, ++param, cn);
-            if (unlikely(rc != SQLITE_OK))
-                goto bind_fail;
-        }
-    }
-
-    return execute_and_reset_model_stmt(res, "store model", "storing model");
-
-bind_fail:
-    return handle_model_bind_fail(res, param, rc, "store model");
+    return model;
 }
 
-static int
-ml_dimension_delete_models(const nd_uuid_t *metric_uuid, time_t before)
+static ml_kmeans_inlined_t ml_model_of_stored(const netdata_database_model_t &model)
 {
-    static __thread sqlite3_stmt *res = NULL;
-    int rc = 0;
-    int param = 0;
+    ml_kmeans_inlined_t km;
+    km.after = (time_t) model.after;
+    km.before = (time_t) model.before;
+    km.min_dist = model.min_dist;
+    km.max_dist = model.max_dist;
 
-    if (unlikely(!ml_db)) {
-        nd_log_limit_static_global_var(erl, 1, 0);
-        nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ML: Database has not been initialized to delete ML models");
-        return 1;
-    }
+    for (size_t center = 0; center != km.cluster_centers.size(); center++)
+        std::copy(std::begin(model.centers[center]), std::end(model.centers[center]), km.cluster_centers[center].begin());
 
-    if (unlikely(ml_db_is_unusable()))
-        return 1;
-
-    if (unlikely(!res)) {
-        rc = prepare_statement(ml_db, db_models_delete, &res);
-        if (unlikely(rc != SQLITE_OK)) {
-            error_report("Failed to prepare statement to delete models, rc = %d", rc);
-            ml_db_mark_if_corrupt(rc);
-            return rc;
-        }
-    }
-
-    rc = sqlite3_bind_blob(res, ++param, metric_uuid, sizeof(*metric_uuid), SQLITE_STATIC);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    rc = sqlite3_bind_int64(res, ++param, (sqlite3_int64) before);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    return execute_and_reset_model_stmt(res, "delete models", "deleting models");
-
-bind_fail:
-    return handle_model_bind_fail(res, param, rc, "delete models");
+    return km;
 }
 
-static int
-ml_prune_old_models(size_t num_models_to_prune)
+// Returns false when no model can be loaded until the next start of the Agent.
+bool ml_dimension_load_models(RRDDIM *rd)
 {
-    static __thread sqlite3_stmt *res = NULL;
-    int rc = 0;
-    int param = 0;
-
-    if (unlikely(!ml_db)) {
-        nd_log_limit_static_global_var(erl, 1, 0);
-        nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ML: Database has not been initialized to prune old ML models");
-        return 1;
-    }
-
-    if (unlikely(ml_db_is_unusable()))
-        return 1;
-
-    if (unlikely(!res)) {
-        rc = prepare_statement(ml_db, db_models_prune, &res);
-        if (unlikely(rc != SQLITE_OK)) {
-            error_report("Failed to prepare statement to prune models, rc = %d", rc);
-            ml_db_mark_if_corrupt(rc);
-            return rc;
-        }
-    }
-
-    time_t after = now_realtime_sec() - (time_t) Cfg.delete_models_older_than;
-
-    rc = sqlite3_bind_int64(res, ++param, (sqlite3_int64) after);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    rc = sqlite3_bind_int(res, ++param, num_models_to_prune);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
-
-    return execute_and_reset_model_stmt(res, "prune old models", "pruning old models");
-
-bind_fail:
-    return handle_model_bind_fail(res, param, rc, "prune old models");
-}
-
-int ml_dimension_load_models(RRDDIM *rd, sqlite3_stmt **active_stmt) {
     ml_dimension_t *dim = (ml_dimension_t *) rd->ml_dimension;
     if (!dim)
-        return 0;
+        return true;
 
     spinlock_lock(&dim->slock);
     bool is_empty = dim->km_contexts.empty();
     spinlock_unlock(&dim->slock);
 
     if (!is_empty)
-        return 0;
-
-    std::vector<ml_kmeans_inlined_t> loaded_km_contexts;
-
-    sqlite3_stmt *res = active_stmt ? *active_stmt : NULL;
-    int rc = 0;
-    int param = 0;
-    int step_rc = 0;
-    bool step_corrupt = false;
-    bool cleanup_corrupt = false;
-
-    if (unlikely(!ml_db)) {
-        nd_log_limit_static_global_var(erl, 1, 0);
-        nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ML: Database has not been initialized to load ML models");
-        return 1;
-    }
-
-    if (unlikely(ml_db_is_unusable()))
-        return 1;
-
-    if (unlikely(!res)) {
-        rc = sqlite3_prepare_v2(ml_db, db_models_load, -1, &res, NULL);
-        if (unlikely(rc != SQLITE_OK)) {
-            error_report("Failed to prepare statement to load models, rc = %d", rc);
-            ml_db_mark_if_corrupt(rc);
-            return 1;
-        }
-        if (active_stmt)
-            *active_stmt = res;
-    }
+        return true;
 
     nd_uuid_t *rd_uuid = uuidmap_uuid_ptr(dim->rd->uuid);
-    rc = sqlite3_bind_blob(res, ++param, rd_uuid, sizeof(*rd_uuid), SQLITE_STATIC);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
+    if (!rd_uuid)
+        return true;
 
-    rc = sqlite3_bind_int64(res, ++param, now_realtime_sec() - (Cfg.num_models_to_use * Cfg.train_every));
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
+    std::vector<netdata_database_model_t> stored(Cfg.num_models_to_use);
+    size_t count = stored.size();
+    time_t oldest = now_realtime_sec() - (Cfg.num_models_to_use * Cfg.train_every);
+    netdata_database_loaded_t loaded = netdata_database_load_models(*rd_uuid, oldest, stored.data(), &count);
 
-    rc = sqlite3_bind_int64(res, ++param, Cfg.num_models_to_use);
-    if (unlikely(rc != SQLITE_OK))
-        goto bind_fail;
+    // The database is not asked under the lock of the dimension: a model that was trained meanwhile stays.
+    std::vector<ml_kmeans_inlined_t> km_contexts;
+    if (loaded == NETDATA_DATABASE_LOADED_YES) {
+        km_contexts.reserve(count);
+        for (size_t idx = 0; idx != count; idx++) {
+            // Protect against silent truncation when time_t is narrower than int64_t
+            // (e.g. 32-bit builds, corrupted DB, or far-future timestamps).
+            if (!ml_int64_fits_time_t(stored[idx].after) || !ml_int64_fits_time_t(stored[idx].before)) {
+                error_report("Skipping ML model row with out-of-range timestamps: after=%" PRId64 " before=%" PRId64,
+                             stored[idx].after, stored[idx].before);
+                continue;
+            }
 
-    loaded_km_contexts.reserve(Cfg.num_models_to_use);
-    while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
-        sqlite3_int64 raw_after  = sqlite3_column_int64(res, 0);
-        sqlite3_int64 raw_before = sqlite3_column_int64(res, 1);
-        // Protect against silent truncation when time_t is narrower than int64_t
-        // (e.g. 32-bit builds, corrupted DB, or far-future timestamps).
-        if (!ml_sqlite_int64_fits_time_t(raw_after) ||
-            !ml_sqlite_int64_fits_time_t(raw_before)) {
-            error_report("Skipping ML model row with out-of-range timestamps: after=%" PRId64 " before=%" PRId64,
-                         (int64_t) raw_after, (int64_t) raw_before);
-            continue;
+            km_contexts.push_back(ml_model_of_stored(stored[idx]));
         }
-
-        loaded_km_contexts.emplace_back();
-        ml_kmeans_inlined_t &km = loaded_km_contexts.back();
-
-        km.after  = (time_t) raw_after;
-        km.before = (time_t) raw_before;
-
-        km.min_dist = sqlite3_column_double(res, 2);
-        km.max_dist = sqlite3_column_double(res, 3);
-
-        km.cluster_centers[0](0) = sqlite3_column_double(res, 4);
-        km.cluster_centers[0](1) = sqlite3_column_double(res, 5);
-        km.cluster_centers[0](2) = sqlite3_column_double(res, 6);
-        km.cluster_centers[0](3) = sqlite3_column_double(res, 7);
-        km.cluster_centers[0](4) = sqlite3_column_double(res, 8);
-        km.cluster_centers[0](5) = sqlite3_column_double(res, 9);
-
-        km.cluster_centers[1](0) = sqlite3_column_double(res, 10);
-        km.cluster_centers[1](1) = sqlite3_column_double(res, 11);
-        km.cluster_centers[1](2) = sqlite3_column_double(res, 12);
-        km.cluster_centers[1](3) = sqlite3_column_double(res, 13);
-        km.cluster_centers[1](4) = sqlite3_column_double(res, 14);
-        km.cluster_centers[1](5) = sqlite3_column_double(res, 15);
     }
 
-    if (rc == SQLITE_DONE && !loaded_km_contexts.empty()) {
-        spinlock_lock(&dim->slock);
-        if (dim->km_contexts.empty()) {
-            dim->km_contexts.swap(loaded_km_contexts);
+    spinlock_lock(&dim->slock);
+    if (dim->km_contexts.empty()) {
+        if (loaded != NETDATA_DATABASE_LOADED_YES)
+            dim->ts = TRAINING_STATUS_UNTRAINED;
+        else if (!km_contexts.empty()) {
+            dim->km_contexts.swap(km_contexts);
             dim->ts = TRAINING_STATUS_TRAINED;
         }
-        spinlock_unlock(&dim->slock);
     }
+    spinlock_unlock(&dim->slock);
 
-    step_rc = rc;
-    if (unlikely(step_rc != SQLITE_DONE))
-        error_report("Failed to load models, rc = %d", step_rc);
-
-    if (active_stmt)
-        rc = sqlite3_reset(res);
-    else
-        rc = sqlite3_finalize(res);
-    // sqlite3_reset returns the prior step error if step failed; only log if
-    // reset reports a new error beyond what we already logged for step.
-    if (unlikely(rc != SQLITE_OK && rc != step_rc))
-        error_report("Failed to %s statement when loading models, rc = %d", active_stmt ? "reset" : "finalize", rc);
-
-    // Latch on either step-time OR cleanup-time corruption. sqlite3_reset /
-    // sqlite3_finalize can surface SQLITE_CORRUPT / SQLITE_NOTADB even when
-    // step succeeded; without both checks, cleanup-only corruption would log
-    // but never trip ml_db_unusable. Both calls are idempotent.
-    step_corrupt    = ml_db_mark_if_corrupt(step_rc);
-    cleanup_corrupt = ml_db_mark_if_corrupt(rc);
-
-    // Partial step results stay local. On failure, only repair an otherwise
-    // empty dimension's state; do not clear a model installed concurrently
-    // while SQLite was stepping.
-    if (step_rc != SQLITE_DONE) {
-        spinlock_lock(&dim->slock);
-        if (dim->km_contexts.empty())
-            dim->ts = TRAINING_STATUS_UNTRAINED;
-        spinlock_unlock(&dim->slock);
-    }
-
-    // Either signal trips skip_models in metadata_scan_host so we stop
-    // hammering the bad DB.
-    if (step_corrupt || cleanup_corrupt)
-        return 1;
-
-    return 0;
-
-bind_fail:
-    error_report("Failed to bind parameter %d to load models, rc = %d", param, rc);
-    rc = sqlite3_reset(res);
-    if (unlikely(rc != SQLITE_OK))
-        error_report("Failed to reset statement to load models, rc = %d", rc);
-    return 1;
+    return loaded != NETDATA_DATABASE_LOADED_CLOSED;
 }
 
 static void ml_dimension_serialize_kmeans(const ml_dimension_t *dim, BUFFER *wb)
@@ -1527,97 +1160,39 @@ void ml_detect_main(void *arg)
     onewayalloc_destroy(detect_owa);
 
     Cfg.training_stop = true;
-    finalize_self_prepared_sql_statements();
 }
 
 // Called with db_mutex held. Takes every model pending in Cfg.pending_models as this thread's batch: the swap
 // happens under db_mutex, so batches reach the database in the order they were taken, and every dimension's models
 // in the order they were installed. Returns false when another thread took the batch first.
 bool ml_flush_pending_models(ml_worker_t *worker) {
-    static time_t next_vacuum_run = 0;
-    int op_no = 1;
-
     ml_pending_models_take(worker->pending_model_info);
 
     // another thread that reached the batch size at the same time took them first
     if (worker->pending_model_info.empty())
         return false;
 
-    // Bail when ml.db is missing OR poisoned. The NULL check covers
-    // non-corruption init failures (sqlite3_open ENOSPC/EACCES, ...) that
-    // leave ml_db == NULL without setting the unusable flag -- without it
-    // we'd drive db_execute(NULL, ...) / vacuum_database(NULL, ...) every
-    // flush and spam the log.
-    if (unlikely(!ml_db || ml_db_is_unusable())) {
-        worker->pending_model_info.clear();
-        return true;
-    }
+    std::vector<netdata_database_model_t> models;
+    models.reserve(worker->pending_model_info.size());
+    for (const ml_model_info_t &info : worker->pending_model_info)
+        models.push_back(ml_model_to_store(info));
 
-    // begin transaction. Capture the SQLite rc so we can latch the corrupt
-    // flag if BEGIN/COMMIT/ROLLBACK themselves trip CORRUPT or NOTADB --
-    // db_execute() returns only 0/1, the actual rc is exposed via the
-    // out-param.
-    // Reset sqlite_rc before every db_execute() call: db_execute() returns
-    // early without writing the out-param if its `db` argument is NULL, so
-    // a stale value from a prior call could otherwise survive and be fed
-    // to ml_db_mark_if_corrupt().
-    int sqlite_rc = SQLITE_OK;
-    int rc = db_execute(ml_db, "BEGIN TRANSACTION;", &sqlite_rc);
-    ml_db_mark_if_corrupt(sqlite_rc);
+    time_t now = now_realtime_sec();
+    bool prune = (worker->num_db_transactions % 64) == 0;
+    netdata_database_stored_t stored = netdata_database_store_models(
+        models.data(), models.size(),
+        (int64_t) Cfg.num_models_to_use * Cfg.train_every,
+        now - (time_t) Cfg.delete_models_older_than,
+        prune ? worker->num_models_to_prune : 0,
+        now);
 
-    // add/delete models
-    if (!rc) {
-        op_no++;
+    if (prune && stored == NETDATA_DATABASE_STORED_YES)
+        worker->num_models_to_prune = 0;
 
-        for (const auto &pending_model: worker->pending_model_info) {
-            if (!rc)
-                rc = ml_dimension_add_model(&pending_model.metric_uuid, &pending_model.inlined_kmeans);
-
-            if (!rc)
-                rc = ml_dimension_delete_models(&pending_model.metric_uuid, pending_model.inlined_kmeans.before - (Cfg.num_models_to_use * Cfg.train_every));
-        }
-    }
-
-    // prune old models
-    if (!rc) {
-        if ((worker->num_db_transactions % 64) == 0) {
-            rc = ml_prune_old_models(worker->num_models_to_prune);
-            if (!rc)
-                worker->num_models_to_prune = 0;
-        }
-    }
-
-    // commit transaction
-    if (!rc) {
-        op_no++;
-        sqlite_rc = SQLITE_OK;
-        rc = db_execute(ml_db, "COMMIT TRANSACTION;", &sqlite_rc);
-        ml_db_mark_if_corrupt(sqlite_rc);
-    }
-
-    // If corruption was detected mid-loop (add/delete/prune set ml_db_unusable
-    // before returning), skip rollback and vacuum -- the DB is already flagged
-    // and will be quarantined at next restart; further SQL only spams errors.
-    bool became_unusable = ml_db_is_unusable();
-
-    // rollback transaction on failure
-    if (rc && !became_unusable) {
-        netdata_log_error("Trying to rollback ML transaction because it failed with rc=%d, op_no=%d", rc, op_no);
-        op_no++;
-        sqlite_rc = SQLITE_OK;
-        rc = db_execute(ml_db, "ROLLBACK;", &sqlite_rc);
-        ml_db_mark_if_corrupt(sqlite_rc);
-        if (rc)
-            netdata_log_error("ML transaction rollback failed with rc=%d", rc);
-    }
-
-    if (!rc) {
+    if (stored != NETDATA_DATABASE_STORED_NO) {
         worker->num_db_transactions++;
-        worker->num_models_to_prune += worker->pending_model_info.size();
+        worker->num_models_to_prune += models.size();
     }
-
-    if (likely(!became_unusable))
-        vacuum_database(ml_db, "ML", 0, 0, &next_vacuum_run);
 
     worker->pending_model_info.clear();
     return true;
@@ -1879,5 +1454,4 @@ void ml_train_main(void *arg) {
             remaining_ut -= slice_ut;
         }
     }
-    finalize_self_prepared_sql_statements();
 }

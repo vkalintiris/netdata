@@ -5,7 +5,7 @@ use rusqlite::StatementStatus;
 use tempfile::TempDir;
 
 /// Gives a file with this table to `test`.
-fn with(table: &'static str, test: impl FnOnce(&File, Writer<'_>)) {
+fn with(table: &'static str, test: impl FnOnce(&Arc<File>, Writer)) {
     settings::set_usual();
     let directory = TempDir::new().unwrap();
     let file = File::new(directory.path().join("some.db"));

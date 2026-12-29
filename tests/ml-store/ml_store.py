@@ -84,7 +84,7 @@ class Store:
         while (answer := self.agent.stdout.readline().rstrip("\n")) != ".":
             if not answer or answer.startswith("cannot play"):
                 raise RuntimeError(f"{self.directory.name}: the Agent ended with {self.agent.wait()} at '{line}' {answer}")
-            self.lines.append(answer)
+            self.lines.append(answer.split(" unusable=")[0])  # which older Agents say too
 
     def clock(self, now):
         self.now = now

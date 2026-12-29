@@ -1845,7 +1845,7 @@ static void timer_cb(uv_timer_t *handle)
         config->store_metadata = true;
 }
 
-void vacuum_database(sqlite3 *database, const char *db_alias, int threshold, int vacuum_pc, time_t *next_run)
+static void vacuum_database(sqlite3 *database, const char *db_alias, int threshold, int vacuum_pc, time_t *next_run)
 {
     time_t now = now_realtime_sec();
     if (next_run && *next_run > now)
@@ -1856,12 +1856,6 @@ void vacuum_database(sqlite3 *database, const char *db_alias, int threshold, int
 
     int free_pages = get_free_page_count(database);
     int total_pages = get_database_page_count(database);
-
-    if (!threshold)
-        threshold = DATABASE_FREE_PAGES_THRESHOLD_PC;
-
-    if (!vacuum_pc)
-        vacuum_pc = DATABASE_FREE_PAGES_VACUUM_PC;
 
     if (free_pages > (total_pages * threshold / 100)) {
         int do_free_pages = (int)(free_pages * vacuum_pc / 100);
@@ -2602,7 +2596,6 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     RRDSET *st;
     int rc;
 
-    sqlite3_stmt *ml_load_stmt = NULL;
     sqlite3_stmt *store_dimension = NULL;
     sqlite3_stmt *store_chart = NULL;
 
@@ -2662,7 +2655,7 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
                         if (is_worker)
                             worker_is_busy(UV_EVENT_METADATA_ML_LOAD);
 
-                        skip_models = ml_dimension_load_models(rd, &ml_load_stmt);
+                        skip_models = !ml_dimension_load_models(rd);
 
                         if (is_worker)
                             worker_is_idle();
@@ -2710,7 +2703,6 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
     if (host_need_recheck)
         rrdhost_flag_set(host,RRDHOST_FLAG_METADATA_UPDATE);
 
-    SQLITE_FINALIZE(ml_load_stmt);
     SQLITE_FINALIZE(store_dimension);
     SQLITE_FINALIZE(store_chart);
 }
@@ -3324,7 +3316,7 @@ static void metadata_event_loop(void *arg)
     //
     // Such a worker runs on a libuv threadpool thread, which nd_thread_join_threads() does not
     // know about and cannot wait for. It is still binding and stepping statements against
-    // db_meta - and, via metadata_scan_host() -> ml_dimension_load_models(), against ml_db.
+    // db_meta.
     // Suppress the whole SQLite teardown so its handles and statements stay valid until the
     // process exits.
     if (config->metadata_running || config->ctx_load_running)
@@ -3369,9 +3361,9 @@ void metadata_sync_shutdown(void)
         nd_log_daemon(NDLP_WARNING, "METADATA: Failed to send a shutdown command");
 
         // We never asked the metadata thread to stop, so we are returning with it - and its
-        // libuv workers - still running against db_meta and ml_db. This is a worse position
+        // libuv workers - still running against db_meta. This is a worse position
         // than the watchdog timeout below: there we at least drained for 15s first. Suppress
-        // the SQLite teardown, including ml_fini()'s close, before the caller walks into it.
+        // the SQLite teardown before the caller walks into it.
         sqlite_mark_teardown_unsafe(
             "the metadata shutdown command could not be queued, so the metadata thread is still running");
         return;

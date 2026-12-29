@@ -77,7 +77,7 @@ pub(crate) struct News {
 #[derive(Default)]
 pub(crate) struct Store {
     /// Without it the database is opened again, or made, at the next commit.
-    db: Option<database::Store<'static>>,
+    db: Option<database::Store>,
     /// The database could not be read at the start. What it has is older than the alerts of now, and MUST NOT mix with them.
     is_unread: bool,
     /// A number for each alert in the database, that tells whether it changed.

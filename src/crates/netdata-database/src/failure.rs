@@ -7,6 +7,8 @@ use rusqlite::{Error, ErrorCode};
 pub enum Failure {
     /// There is no such file.
     Missing,
+    /// It could not be opened, or the Agent ends.
+    Closed,
     /// The content is broken, and no repetition helps.
     Damaged,
     /// It may work later, for example when the disk has space again.

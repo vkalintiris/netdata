@@ -2,6 +2,7 @@
 //! The databases of the Agent. Each has a module, whose functions speak of what is stored and not of SQL:
 //!
 //! - [`alerts`]: `alerts.db`, the alerts of `alerts.d`.
+//! - [`models`]: `ml.db`, the trained models of machine learning.
 //!
 //! C still has the others. `AGENTS.md` says how a database is added.
 //!
@@ -16,9 +17,11 @@
 
 pub mod alerts;
 mod connection;
+mod database;
 mod failure;
 pub mod interface;
 mod loose;
+pub mod models;
 mod settings;
 mod told;
 mod work;

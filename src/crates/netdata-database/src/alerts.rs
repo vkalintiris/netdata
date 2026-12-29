@@ -15,7 +15,10 @@ use std::{
     io::ErrorKind,
     ops::RangeInclusive,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -38,7 +41,7 @@ const TABLES: [&str; 7] = [
 
 /// The file. There is one value for the life of the Agent.
 pub struct Alerts {
-    file: File,
+    file: Arc<File>,
     /// It has its tables, and the Agent does not end yet. A reader that opened it earlier would keep it from getting the tables.
     is_readable: AtomicBool,
 }
@@ -88,7 +91,7 @@ impl Alerts {
     }
 
     /// Opens it to write. What is committed stays also when the computer loses its power: people were told of it.
-    pub fn open(&self, mode: Mode) -> Result<Store<'_>, Failure> {
+    pub fn open(&self, mode: Mode) -> Result<Store, Failure> {
         let found = fs::metadata(self.file.path());
         let is_missing = found.is_err_and(|error| error.kind() == ErrorKind::NotFound);
         if mode == Mode::Existing && is_missing {
@@ -190,9 +193,9 @@ impl Alerts {
 }
 
 /// `alerts.db`, open to write.
-pub struct Store<'a>(Writer<'a>);
+pub struct Store(Writer);
 
-impl Store<'_> {
+impl Store {
     /// The names and texts of the rule files.
     pub fn files(&self) -> Result<Vec<(String, String)>, Failure> {
         let read = |row: &Row<'_>| loose::text(row, 0).zip(loose::text(row, 1));

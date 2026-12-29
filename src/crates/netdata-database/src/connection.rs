@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opens the files, the only place that does.
-use crate::{failure::Failure, settings, told, work::Work};
+use crate::{failure::Failure, loose, settings, told, work::Work};
 use rusqlite::{Connection, Error, OpenFlags, Transaction, TransactionBehavior, config::DbConfig};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -17,6 +20,12 @@ const LOG_EVERY_US: u64 = 60_000_000;
 /// More than any file of the Agent has.
 const STATEMENTS: usize = 64;
 
+/// Above it, [`Writer::shrink`] does something.
+const MOST_FREE_PERCENT: i64 = 5;
+
+/// How many of the free pages go at once.
+const SHRINK_PERCENT: i64 = 10;
+
 /// A file of SQLite.
 pub(crate) struct File {
     path: PathBuf,
@@ -25,22 +34,27 @@ pub(crate) struct File {
 }
 
 impl File {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Arc<Self> {
         let told_us = AtomicU64::new(0);
-        Self { path, told_us }
+        Arc::new(Self { path, told_us })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    pub(crate) fn name(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default();
+        name.display().to_string()
+    }
+
     /// Opens it to write, and makes it when there is none.
     /// `synchronous`: in place of the setting of the user. `version`: which one the file gets.
     pub(crate) fn write(
-        &self,
+        self: &Arc<Self>,
         version: u32,
         synchronous: Option<&str>,
-    ) -> Result<Writer<'_>, Failure> {
+    ) -> Result<Writer, Failure> {
         let settings = settings::get();
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
         let connection = self.open(flags)?;
@@ -59,14 +73,14 @@ impl File {
         set("user_version", &version.to_string())?;
         set("optimize", "0x10002")?;
         drop(work);
-        let file = self;
+        let file = Arc::clone(self);
         Ok(Writer { file, connection })
     }
 
     /// Opens it only to read, while another connection may write.
-    pub(crate) fn read(&self) -> Result<Reader<'_>, Failure> {
+    pub(crate) fn read(self: &Arc<Self>) -> Result<Reader, Failure> {
         let connection = self.open(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let file = self;
+        let file = Arc::clone(self);
         Ok(Reader { file, connection })
     }
 
@@ -90,7 +104,7 @@ impl File {
         let told_us = self.told_us.load(Ordering::Relaxed);
         if told_us == 0 || now_us.saturating_sub(told_us) >= LOG_EVERY_US {
             self.told_us.store(now_us, Ordering::Relaxed);
-            let name = self.path.file_name().unwrap_or_default().display();
+            let name = self.name();
             let code = error.sqlite_extended_error_code().unwrap_or_default();
             told::error(&format!("SQL: {name}: {error}: error {code}, in: {what}"));
         }
@@ -99,12 +113,12 @@ impl File {
 }
 
 /// The connection that writes to a file.
-pub(crate) struct Writer<'a> {
-    file: &'a File,
+pub(crate) struct Writer {
+    file: Arc<File>,
     connection: Connection,
 }
 
-impl Writer<'_> {
+impl Writer {
     /// All that `work` writes is one transaction, and is in the file when this returns `Ok`. Otherwise nothing is.
     pub(crate) fn write<T>(
         &mut self,
@@ -120,21 +134,53 @@ impl Writer<'_> {
         Ok(done)
     }
 
+    /// Whether others can read while this writes. The file decides, not the setting.
+    pub(crate) fn has_wal(&self) -> Result<bool, Failure> {
+        let mut has_wal = false;
+        self.work().each("PRAGMA journal_mode", [], |row| {
+            has_wal = loose::text(row, 0).is_some_and(|mode| mode.eq_ignore_ascii_case("wal"));
+            true
+        })?;
+        Ok(has_wal)
+    }
+
+    /// Gives a part of the free pages back to the disk, if there are many of them.
+    pub(crate) fn shrink(&self) -> Result<(), Failure> {
+        let work = self.work();
+        let number = |sql| {
+            let mut number = 0;
+            work.each(sql, [], |row| {
+                number = loose::integer(row, 0);
+                true
+            })?;
+            Ok::<_, Failure>(number)
+        };
+        let (free, all) = (
+            number("PRAGMA freelist_count")?,
+            number("PRAGMA page_count")?,
+        );
+        if free > all * MOST_FREE_PERCENT / 100 {
+            let pages = free * SHRINK_PERCENT / 100;
+            work.run_once(&format!("PRAGMA incremental_vacuum({pages})"))?;
+        }
+        Ok(())
+    }
+
     /// Without a transaction around it: each statement is one.
     pub(crate) fn work(&self) -> Work<'_> {
-        Work::new(self.file, &self.connection)
+        Work::new(&self.file, &self.connection)
     }
 }
 
 /// A connection that only reads.
-pub(crate) struct Reader<'a> {
-    file: &'a File,
+pub(crate) struct Reader {
+    file: Arc<File>,
     connection: Connection,
 }
 
-impl Reader<'_> {
+impl Reader {
     pub(crate) fn work(&self) -> Work<'_> {
-        Work::new(self.file, &self.connection)
+        Work::new(&self.file, &self.connection)
     }
 }
 
@@ -142,7 +188,7 @@ impl Reader<'_> {
 mod tests;
 
 #[cfg(test)]
-impl Writer<'_> {
+impl Writer {
     pub(crate) fn connection(&self) -> &Connection {
         &self.connection
     }

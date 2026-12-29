@@ -95,8 +95,8 @@ void finalize_self_prepared_sql_statements();
 void finalize_all_prepared_sql_statements();
 
 // The SQLite teardown latch. Set it from any shutdown path that stops waiting for a SQLite
-// user instead of proving it finished; every teardown entry point (ml_fini(),
-// sqlite_close_databases()) then skips its destruction and leaks deliberately. One-way: nothing
+// user instead of proving it finished; sqlite_close_databases() then skips its destruction and
+// leaks deliberately. One-way: nothing
 // clears it during a shutdown, and only sqlite_library_init() re-arms it (which in practice means
 // the -W unittest drivers). See the contract at the top of sqlite_functions.c.
 void sqlite_mark_teardown_unsafe(const char *reason);

@@ -21,9 +21,135 @@ pub(crate) fn text(row: &Row<'_>, column: usize) -> Option<String> {
     }
 }
 
+/// As C reads any column as a whole number: 0 for NULL, a fraction is cut, and of a text the number that it starts with.
+pub(crate) fn integer(row: &Row<'_>, column: usize) -> i64 {
+    match row.get_ref_unwrap(column) {
+        ValueRef::Null => 0,
+        ValueRef::Integer(number) => number,
+        ValueRef::Real(real) => real as i64,
+        ValueRef::Text(text) | ValueRef::Blob(text) => {
+            let (is_negative, digits) = signed(text.trim_ascii_start());
+            let digits = &digits[..digits_of(digits)];
+            digits.iter().fold(0_i64, |number, digit| {
+                let digit = i64::from(digit - b'0');
+                let number = number.saturating_mul(10);
+                if is_negative {
+                    number.saturating_sub(digit)
+                } else {
+                    number.saturating_add(digit)
+                }
+            })
+        }
+    }
+}
+
+/// As C reads any column as a real number.
+pub(crate) fn real(row: &Row<'_>, column: usize) -> f64 {
+    match row.get_ref_unwrap(column) {
+        ValueRef::Null => 0.0,
+        ValueRef::Integer(number) => number as f64,
+        ValueRef::Real(real) => real,
+        ValueRef::Text(text) | ValueRef::Blob(text) => real_at_start(text.trim_ascii_start()),
+    }
+}
+
+fn real_at_start(text: &[u8]) -> f64 {
+    let (_, unsigned) = signed(text);
+    let mut rest = &unsigned[digits_of(unsigned)..];
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        rest = &fraction[digits_of(fraction)..];
+    }
+    if let Some(exponent) = rest.strip_prefix(b"e").or(rest.strip_prefix(b"E")) {
+        let (_, exponent) = signed(exponent);
+        let digits = digits_of(exponent);
+        if digits > 0 {
+            rest = &exponent[digits..];
+        }
+    }
+    let number = &text[..text.len() - rest.len()];
+    let number = str::from_utf8(number).ok();
+    number.and_then(|text| text.parse().ok()).unwrap_or(0.0)
+}
+
+/// Whether it starts with a minus, and what comes after the sign.
+fn signed(text: &[u8]) -> (bool, &[u8]) {
+    match text {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, text),
+    }
+}
+
+fn digits_of(text: &[u8]) -> usize {
+    text.iter().take_while(|byte| byte.is_ascii_digit()).count()
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
+
+    /// `CAST` reads a value as `sqlite3_column_int64` and `sqlite3_column_double` do, but for NULL.
+    #[test]
+    fn a_text_is_the_number_that_it_starts_with() {
+        let connection = Connection::open_in_memory().unwrap();
+        let texts = [
+            "",
+            "7",
+            "-7",
+            "+7",
+            "- 7",
+            " \t\n7",
+            "12abc",
+            "abc",
+            "1.5",
+            "-1.5e2x",
+            ".5",
+            "5.",
+            ".",
+            "-",
+            "1e",
+            "1e+",
+            "1e2",
+            "e2",
+            "1e999",
+            "-0",
+            "0x10",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "99999999999999999999999",
+            "0.1",
+            "123456789.123456789",
+            "\u{a0}7",
+            "7\u{e9}",
+        ];
+        for text in texts {
+            for value in ["CAST(?1 AS TEXT)", "CAST(?1 AS BLOB)"] {
+                let sql =
+                    format!("SELECT {value}, CAST({value} AS INTEGER), CAST({value} AS REAL)");
+                let read = |row: &rusqlite::Row<'_>| {
+                    assert_eq!(super::integer(row, 0), row.get(1)?, "{text:?}");
+                    let real: f64 = row.get(2)?;
+                    assert_eq!(super::real(row, 0).to_bits(), real.to_bits(), "{text:?}");
+                    Ok(())
+                };
+                connection.query_row(&sql, [text], read).unwrap();
+            }
+        }
+        for (value, integer, real) in [
+            ("NULL", 0, 0.0),
+            ("3", 3, 3.0),
+            ("-3.9", -3, -3.9),
+            ("1e300", i64::MAX, 1e300),
+        ] {
+            let read = |row: &rusqlite::Row<'_>| Ok((super::integer(row, 0), super::real(row, 0)));
+            let read = connection
+                .query_row(&format!("SELECT {value}"), [], read)
+                .unwrap();
+            assert_eq!(read, (integer, real));
+        }
+    }
 
     #[test]
     fn a_value_of_another_type_ends_nothing() {

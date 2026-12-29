@@ -45,12 +45,9 @@ static Pvoid_t JudyL_thread_stmt_pool = NULL;
 // sqlite_teardown_unsafe (see below). When any pooled-statement owner might still be
 // running, teardown is suppressed entirely and nothing is finalized out from under it.
 //
-// THE OWNER SET IS AN ENUMERATED INVARIANT, NOT ONE THIS CODE ENFORCES. Today the only threads
-// that register here are HEALTH (KeptStatements in src/crates/netdata-agent/src/sql.rs, which
-// frees them before the thread ends) and the ML threads - both the TRAIN[N]
-// workers and the detection thread reach the direct prepare_statement() sites in ml.cc, which
-// is why both call finalize_self_prepared_sql_statements() at the end of their loops. Every ML
-// thread is joined by ml_stop_threads() before teardown.
+// THE OWNER SET IS AN ENUMERATED INVARIANT, NOT ONE THIS CODE ENFORCES. Today the only thread
+// that registers here is HEALTH (KeptStatements in src/crates/netdata-agent/src/sql.rs, which
+// frees them before the thread ends).
 // So in a correct shutdown finalize_all_prepared_sql_statements() finds NOTHING and is a
 // pure diagnostic. IF YOU ADD A prepare_statement() CALLER ON A THREAD THAT IS
 // NEITHER JOINED BEFORE TEARDOWN NOR GUARANTEED TO RUN
@@ -73,10 +70,10 @@ bool sqlite_databases_closed;
 
 // One-way latch: "someone may still be using SQLite, so tearing it down would be a
 // use-after-free". Set on every shutdown path that gives up waiting for a SQLite user
-// instead of proving it finished, and checked by every teardown entry point -
-// ml_fini() and sqlite_close_databases().
+// instead of proving it finished, and checked by sqlite_close_databases(). The databases in Rust
+// do not need it: a connection that a thread still uses is not closed there.
 //
-// When it is set we deliberately leak: the METADATA, CONTEXT and ML handles stay open and
+// When it is set we deliberately leak: the METADATA and CONTEXT handles stay open and
 // statements stay unfinalized until the process exits and the OS reclaims everything.
 // sqlite_databases_closed is still set in that case, so no NEW work is admitted; only the
 // destruction is skipped.
@@ -474,8 +471,7 @@ void finalize_self_prepared_sql_statements()
 // Report any statement pool whose owner did not clean up, and suppress the teardown if there
 // is one.
 //
-// In a correct shutdown this finds NOTHING: every pool owner either was joined before we got
-// here (the ML TRAIN workers, via ml_stop_threads()) or ran
+// In a correct shutdown this finds NOTHING: every pool owner ran
 // finalize_self_prepared_sql_statements() itself (HEALTH, and the main thread just above). So the
 // normal path walks an empty array and changes nothing.
 //
@@ -834,8 +830,8 @@ void sql_close_database(sqlite3 *database, const char *database_name)
         error_report("%s: Error while closing the sqlite database: rc %d, error \"%s\"", database_name, rc, sqlite3_errstr(rc));
 
     // NOTE: the caller's handle is NOT cleared here - this parameter is by value. Callers
-    // that keep a global (db_meta, db_context_meta, ml_db) must NULL it themselves, and they
-    // do; see sqlite_close_databases() and ml_fini().
+    // that keep a global (db_meta, db_context_meta) must NULL it themselves, and they
+    // do; see sqlite_close_databases().
 }
 
 extern sqlite3 *db_context_meta;
@@ -905,9 +901,6 @@ uint64_t get_total_database_space(void)
         return 0;
 
     uint64_t database_space = sqlite_get_meta_space() + sqlite_get_context_space();
-#ifdef ENABLE_ML
-    database_space +=  sqlite_get_ml_space();
-#endif
     return database_space;
 */
 }
@@ -1037,7 +1030,7 @@ static void sqlite_lease_test_pooled_cleanup(void *arg)
 {
     struct sqlite_lease_test *t = arg;
     sqlite3_stmt *res = NULL;
-    // A pooled prepare and the thread-exit cleanup, as an ML thread does when it stops.
+    // A pooled prepare and the thread-exit cleanup, as HEALTH does when it stops.
     t->cleanup.started_ut = now_monotonic_usec();
     t->cleanup.rc = prepare_statement(t->other_db, "SELECT 2", &res);
     bool registered = t->cleanup.rc == SQLITE_OK && thread_stmt_pool && thread_stmt_pool->count == 1;

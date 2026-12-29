@@ -149,6 +149,8 @@ impl Header<'_> {
 
         let config = cbindgen::Config {
             language: cbindgen::Language::C,
+            // machine learning is C++
+            cpp_compat: true,
             include_guard: Some(format!("{}_H", self.name.replace('-', "_").to_uppercase())),
             header: Some("// SPDX-License-Identifier: GPL-3.0-or-later".into()),
             autogen_warning: Some(format!(
@@ -241,6 +243,7 @@ unsafe extern "C" {
             "  // It is held.\n  AREA_HOST_PIN_PINNED,\n  AREA_HOST_PIN_LOAD_FAILED,\n} area_host_pin_t;",
             "// A value like X_T_Y in a comment stays.",
             "area_pin(RRDHOST *host, const nd_agent_poll_t *poll);",
+            "extern \"C\" {",
         ] {
             assert!(header.contains(expected), "no {expected:?} in:\n{header}");
         }

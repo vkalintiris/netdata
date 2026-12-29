@@ -269,11 +269,9 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // so a slow collector can still reach ml_queue_push() from here on. The free
     // happens in ml_workers_free(), from the FSANITIZE_ADDRESS block below.
     //
-    // ml_fini() (which closes ml_db) is deferred until after
-    // metadata_sync_shutdown() drains the metasync workers below. Those
-    // workers call ml_dimension_load_models() which uses ml_db; closing it
-    // here exposes the metasync worker to a use-after-free on the SQLite
-    // handle and triggers SIGSEGV inside sqlite3_prepare_v2 -> findElementWithHash.
+    // ml_fini() (which closes ml.db) is deferred until after
+    // metadata_sync_shutdown() drains the metasync workers below, because those
+    // workers load models from it.
     watcher_step_complete(WATCHER_STEP_ID_DISABLE_ML_DETEC_AND_TRAIN_THREADS);
 
     service_wait_exit(SERVICE_CONTEXT, 5 * USEC_PER_SEC);
@@ -415,18 +413,17 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
         sqlite_mark_teardown_unsafe(
             "the health thread is still running and may be using its cached SQL statements");
 
-    // An abnormal exit skipped the whole block above: metadata_sync_shutdown() and ml_fini()
-    // never ran, so the metadata thread and its libuv workers were never asked to stop and are
-    // still binding and stepping statements against db_meta, db_context_meta and - through
-    // metadata_scan_host() -> ml_dimension_load_models() - ml_db. None of the latch setters in
-    // those functions can have fired, because neither function was called.
+    // An abnormal exit skipped the whole block above: metadata_sync_shutdown() never ran, so
+    // the metadata thread and its libuv workers were never asked to stop and are still binding
+    // and stepping statements against db_meta and db_context_meta. None of the latch setters in
+    // that function can have fired, because it was not called.
     //
     // This is also the path where tearing SQLite down does the most damage: a second crash
     // inside the teardown masks the fatal that caused the abnormal exit in the first place,
     // which is exactly the evidence we need to diagnose it.
     if (abnormal)
         sqlite_mark_teardown_unsafe(
-            "the shutdown is abnormal, so the metadata and ML subsystems were never stopped");
+            "the shutdown is abnormal, so the metadata subsystem was never stopped");
 
     sqlite_close_databases();
     watcher_step_complete(WATCHER_STEP_ID_CLOSE_SQL_DATABASES);

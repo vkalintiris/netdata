@@ -9,7 +9,7 @@
 // Texts of C for the functions of Rust. They are valid as long as the text of C is.
 
 static inline nd_agent_bytes_t nd_bytes_of(const void *data, size_t len) {
-    return (nd_agent_bytes_t){ .data = data, .len = len };
+    return (nd_agent_bytes_t){ .data = (const uint8_t *)data, .len = len };
 }
 
 static inline nd_agent_bytes_t nd_bytes_of_text(const char *text) {

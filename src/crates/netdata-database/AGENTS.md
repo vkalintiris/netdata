@@ -24,6 +24,7 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 ## Files, connections, statements
 
 - `connection.rs` is the only place that opens a file. Each connection has one thread at a time.
+- A file that stays open and has more than one thread is a `Database`. It gives turns, and a reader of its own only with a WAL.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
 - Statements run through `Work` only: it logs, counts, and reads a statement that writes to its end. `query_row` of `rusqlite`
   can hide that an `INSERT ... RETURNING` failed.

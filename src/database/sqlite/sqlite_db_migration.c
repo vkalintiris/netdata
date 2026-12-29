@@ -12,24 +12,6 @@ static int return_int_cb(void *data, int argc, char **argv, char **column)
     return 0;
 }
 
-static int get_auto_vaccum(sqlite3 *database)
-{
-    char *err_msg = NULL;
-    char sql[128];
-
-    int exists = 0;
-
-    snprintf(sql, sizeof(sql) - 1, "PRAGMA auto_vacuum");
-
-    int rc = sqlite3_exec_monitored(database, sql, return_int_cb, (void *) &exists, &err_msg);
-    if (rc != SQLITE_OK) {
-        netdata_log_info("Error checking database auto vacuum setting; %s", err_msg);
-        sqlite3_free(err_msg);
-    }
-
-    return exists;
-}
-
 int db_table_count(sqlite3 *database)
 {
     char *err_msg = NULL;
@@ -569,23 +551,6 @@ static int do_migration_v13_v14(sqlite3 *database)
     return 0;
 }
 
-
-// Actions for ML migration
-const char *database_ml_migrate_v1_v2[] = {
-    "PRAGMA journal_mode=delete",
-    "PRAGMA journal_mode=WAL",
-    "PRAGMA auto_vacuum=2",
-    "VACUUM",
-    NULL
-};
-
-static int do_ml_migration_v1_v2(sqlite3 *database)
-{
-    if (get_auto_vaccum(database) != 2)
-        return init_database_batch(database, &database_ml_migrate_v1_v2[0], "ml_migrate");
-    return 0;
-}
-
 static int do_migration_noop(sqlite3 *database)
 {
     UNUSED(database);
@@ -658,13 +623,6 @@ DATABASE_FUNC_MIGRATION_LIST context_migration_action[] = {
     {.name = NULL, .func = NULL}
 };
 
-DATABASE_FUNC_MIGRATION_LIST ml_migration_action[] = {
-    {.name = "v0 to v1",  .func = do_migration_noop},
-    {.name = "v1 to v2",  .func = do_ml_migration_v1_v2},
-    // the terminator of this array
-    {.name = NULL, .func = NULL}
-};
-
 int perform_database_migration(sqlite3 *database, int target_version)
 {
     int user_version = get_database_user_version(database);
@@ -683,11 +641,6 @@ int perform_context_database_migration(sqlite3 *database, int target_version)
         return target_version;
 
     return migrate_database(database, target_version, "context", context_migration_action);
-}
-
-int perform_ml_database_migration(sqlite3 *database, int target_version)
-{
-    return migrate_database(database, target_version, "ml", ml_migration_action);
 }
 
 // Run a query that returns one integer, on a connection without double-quoted string literals.
