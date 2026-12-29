@@ -52,6 +52,9 @@ members = [
     # The alert engine.
     "health-engine",
 
+    # The Netdata daemon.
+    "agent/base",
+
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
 ]
@@ -105,6 +108,9 @@ netdata-health-engine = { path = "health-engine" }
 go-regex = { path = "go-compat/go-regex" }
 go-std = { path = "go-compat/go-std" }
 netdata-promql-engine = { path = "promql-engine" }
+
+# Internal crates: the Netdata daemon.
+nd-base = { path = "agent/base" }
 
 # External crates used by more than one group (plugin SDK, OTel, NetFlow,
 # netipc).
