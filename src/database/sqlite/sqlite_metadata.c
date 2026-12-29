@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sqlite_metadata.h"
-#include "sqlite_checkpoints.h"
 #ifdef ENABLE_BUNDLED_SQLITE
 #include "sqlite3recover.h"
 #endif
@@ -482,7 +481,7 @@ bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *l
     SQLITE_BIND_FAIL(done, sqlite3_bind_text(res, ++param, label_value, -1, SQLITE_STATIC));
 
     param = 0;
-    int rc = metadata_step_apart(res);
+    int rc = sqlite3_step_monitored(res);
     status = (rc == SQLITE_DONE);
     if (false == status)
         error_report("Failed to store node instance information, rc = %d", rc);
@@ -518,7 +517,7 @@ void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id)
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
 
     param = 0;
-    int rc = metadata_step_apart(res);
+    int rc = sqlite3_step_monitored(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to store node instance information, rc = %d", rc);
 
@@ -547,7 +546,7 @@ void invalidate_node_instances(nd_uuid_t *host_id, nd_uuid_t *claim_id)
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
 
     param = 0;
-    int rc = metadata_step_apart(res);
+    int rc = sqlite3_step_monitored(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to invalidate node instance information, rc = %d", rc);
 
@@ -1180,7 +1179,7 @@ static int store_claim_id(nd_uuid_t *host_id, nd_uuid_t *claim_id)
         SQLITE_BIND_FAIL(done, sqlite3_bind_null(res, ++param));
 
     param = 0;
-    rc = metadata_step_apart(res);
+    rc = sqlite3_step_monitored(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to store host claim id rc = %d", rc);
 
@@ -2038,7 +2037,7 @@ void run_metadata_cleanup(struct meta_config_s *config)
 
     vacuum_database(db_meta, "METADATA", DATABASE_FREE_PAGES_THRESHOLD_PC, DATABASE_FREE_PAGES_VACUUM_PC, &next_vacuum_run);
 
-    metadata_checkpoint_ask();
+    netdata_database_ask_for_checkpoint();
 }
 
 struct host_context_load_thread {
@@ -2438,58 +2437,24 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 }
 #endif
 
-static struct {
-    netdata_mutex_t mutex;
-    uint32_t waiting;
-} charts_transaction;
+static __thread uint32_t turns_taken = 0;
 
-static void __attribute__((constructor)) charts_transaction_init(void)
+void metadata_turn_take(bool is_patient)
 {
-    netdata_mutex_init(&charts_transaction.mutex);
+    if (!turns_taken++)
+        netdata_database_take_turn(is_patient);
 }
 
-static __thread uint32_t writes_apart = 0;
-
-void metadata_write_apart_begin(void)
+void metadata_turn_give_back(void)
 {
-    if (writes_apart++)
-        return;
-
-    __atomic_add_fetch(&charts_transaction.waiting, 1, __ATOMIC_ACQ_REL);
-    netdata_mutex_lock(&charts_transaction.mutex);
-    __atomic_sub_fetch(&charts_transaction.waiting, 1, __ATOMIC_ACQ_REL);
-}
-
-void metadata_write_apart_end(void)
-{
-    if (--writes_apart)
-        return;
-
-    netdata_mutex_unlock(&charts_transaction.mutex);
-}
-
-int metadata_step_apart(sqlite3_stmt *res)
-{
-    metadata_write_apart_begin();
-    int rc = sqlite3_step_monitored(res);
-    metadata_write_apart_end();
-    return rc;
-}
-
-static bool charts_transaction_must_end(void)
-{
-    return __atomic_load_n(&charts_transaction.waiting, __ATOMIC_ACQUIRE) != 0;
+    if (!--turns_taken)
+        netdata_database_give_turn_back();
 }
 
 static void charts_transaction_begin(void)
 {
-    metadata_checkpoint_wait();
-
-    // who waits goes first, as the mutex does not see to it; but charts have to be stored too
-    for (size_t i = 0; i < 1000 && charts_transaction_must_end(); i++)
-        tinysleep();
-
-    netdata_mutex_lock(&charts_transaction.mutex);
+    netdata_database_wait_for_checkpoint();
+    metadata_turn_take(true);
     (void)db_execute(db_meta, "BEGIN TRANSACTION", NULL);
 }
 
@@ -2502,13 +2467,13 @@ static bool charts_transaction_end(void)
     if (!is_stored && !sqlite3_get_autocommit(db_meta))
         (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
 
-    netdata_mutex_unlock(&charts_transaction.mutex);
+    metadata_turn_give_back();
     return is_stored;
 }
 
 static bool charts_transaction_offer(void)
 {
-    if (likely(!charts_transaction_must_end()))
+    if (likely(!netdata_database_turn_is_wanted()))
         return true;
 
     bool is_stored = charts_transaction_end();
@@ -2538,7 +2503,7 @@ void metadata_unittest_failed_transaction(void (*run)(void *), void *context)
     charts_transaction_begin();
     run(context);
     (void)db_execute(db_meta, "ROLLBACK TRANSACTION", NULL);
-    netdata_mutex_unlock(&charts_transaction.mutex);
+    metadata_turn_give_back();
 }
 #endif
 
@@ -2703,42 +2668,108 @@ static bool unittest_refused_commit(void)
            unittest_rows("SELECT 1 FROM chart JOIN dimension USING (chart_id) WHERE chart.id = 'refused_commit' AND chart.type = 'unittest'") == 1;
 }
 
-static struct {
+typedef struct {
+    bool (*write)(void);
     ND_THREAD *writer;
     bool is_written;
     bool ok;
-} label_probe;
+} LABEL_PROBE;
 
-static void label_probe_writer(void *arg __maybe_unused)
+static bool write_label(void)
 {
-    label_probe.ok = sql_set_host_label(&localhost->host_id.uuid, "unittest_metadata_label", "yes");
-    __atomic_store_n(&label_probe.is_written, true, __ATOMIC_RELEASE);
+    return sql_set_host_label(&localhost->host_id.uuid, "unittest_metadata_label", "yes");
 }
 
-static void label_probe_write(void *context __maybe_unused)
+static bool delete_label(void)
 {
-    label_probe.writer = nd_thread_create("META_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, label_probe_writer, NULL);
+    return !db_execute(db_meta, "DELETE FROM host_label WHERE label_key = 'unittest_metadata_label'", NULL);
+}
+
+static void label_probe_writer(void *arg)
+{
+    LABEL_PROBE *probe = arg;
+    probe->ok = probe->write();
+    __atomic_store_n(&probe->is_written, true, __ATOMIC_RELEASE);
+}
+
+static void label_probe_start(void *arg)
+{
+    LABEL_PROBE *probe = arg;
+    probe->writer = nd_thread_create("META_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, label_probe_writer, probe);
 
     // one that does not wait for the transaction is done long before
-    for (size_t i = 0; i < 200 && !__atomic_load_n(&label_probe.is_written, __ATOMIC_ACQUIRE); i++)
+    for (size_t i = 0; i < 200 && !__atomic_load_n(&probe->is_written, __ATOMIC_ACQUIRE); i++)
         sleep_usec(USEC_PER_MS);
 }
 
-// What others write while METASYNC stores charts stays, even if METASYNC's transaction fails.
+static bool write_beside_transaction(bool (*write)(void), size_t labels)
+{
+    LABEL_PROBE probe = { .write = write };
+    metadata_unittest_failed_transaction(label_probe_start, &probe);
+    if (probe.writer)
+        nd_thread_join(probe.writer);
+    return probe.ok && unittest_rows("SELECT 1 FROM host_label WHERE label_key = 'unittest_metadata_label'") == labels;
+}
+
+// What others write while METASYNC stores charts stays, even if METASYNC's transaction fails: with a statement of their own, and
+// with a text for SQLite.
 static bool unittest_label_beside_transaction(void)
 {
-    memset(&label_probe, 0, sizeof(label_probe));
-    metadata_unittest_failed_transaction(label_probe_write, NULL);
-    if (label_probe.writer)
-        nd_thread_join(label_probe.writer);
+    return write_beside_transaction(write_label, 1) && write_beside_transaction(delete_label, 0);
+}
 
-    bool ok = label_probe.ok && unittest_rows("SELECT 1 FROM host_label WHERE label_key = 'unittest_metadata_label'") == 1;
-    return !db_execute(db_meta, "DELETE FROM host_label WHERE label_key = 'unittest_metadata_label'", NULL) && ok;
+static struct {
+    LABEL_PROBE probe;
+    size_t charts;
+    bool was_between;
+} charts_seen;
+
+// SQLite calls it for each row that METASYNC writes, in METASYNC's turn.
+static void chart_seen(void *data __maybe_unused, int operation __maybe_unused, const char *name __maybe_unused, const char *table, sqlite3_int64 row __maybe_unused)
+{
+    if (strcmp(table, "chart") != 0 || ++charts_seen.charts > 2)
+        return;
+
+    LABEL_PROBE *probe = &charts_seen.probe;
+    if (charts_seen.charts == 1)
+        probe->writer = nd_thread_create("META_WRITE", NETDATA_THREAD_OPTION_DONT_LOG, label_probe_writer, probe);
+
+    for (size_t i = 0; i < 2000; i++) {
+        if (charts_seen.charts == 1 ? netdata_database_turn_is_wanted() : __atomic_load_n(&probe->is_written, __ATOMIC_ACQUIRE)) {
+            charts_seen.was_between = charts_seen.charts == 2;
+            return;
+        }
+        sleep_usec(USEC_PER_MS);
+    }
+}
+
+// Who waits for its turn gets it after the chart that METASYNC stores now, not after all charts of the host.
+static bool unittest_turn_between_charts(void)
+{
+    for (int i = 0; i < 2; i++) {
+        RRDSET *st = rrdset_create_localhost("unittest", i ? "turn_2" : "turn_1", NULL, "family", "unittest.metadata", "title", "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+        rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
+    }
+    CLEAN_BUFFER *work_buffer = buffer_create(0, NULL);
+    charts_seen.charts = 0;
+    charts_seen.was_between = false;
+    charts_seen.probe = (LABEL_PROBE){ .write = delete_label };
+
+    sqlite3_update_hook(db_meta, chart_seen, NULL);
+    metadata_scan_host(NULL, localhost, false, true, work_buffer);
+    sqlite3_update_hook(db_meta, NULL, NULL);
+    if (charts_seen.probe.writer)
+        nd_thread_join(charts_seen.probe.writer);
+    return charts_seen.was_between;
 }
 
 int metadata_transaction_unittest(void)
 {
     int failed = 0;
+    if (!unittest_turn_between_charts()) {
+        fprintf(stderr, "FAILED [metadata]: who waits for its turn waits for all charts of METASYNC\n");
+        failed++;
+    }
     if (!unittest_label_beside_transaction()) {
         fprintf(stderr, "FAILED [metadata]: a label of a node is lost with the transaction of METASYNC\n");
         failed++;
@@ -2747,7 +2778,7 @@ int metadata_transaction_unittest(void)
         fprintf(stderr, "FAILED [metadata]: a chart is not stored again after a COMMIT that was refused\n");
         failed++;
     }
-    fprintf(stderr, "Tests of the transaction of METASYNC: %d of 2 failed\n", failed);
+    fprintf(stderr, "Tests of the transaction of METASYNC: %d of 3 failed\n", failed);
     return failed;
 }
 #endif
@@ -3304,6 +3335,9 @@ static void metadata_event_loop(void *arg)
     completion_mark_complete(&config->start_stop_complete);
 }
 
+// SQLite's own default.
+#define SQLITE_CHECKPOINT_PAGES (1000)
+
 void metadata_sync_shutdown(void)
 {
     cmd_data_t cmd;
@@ -3340,7 +3374,18 @@ void metadata_sync_shutdown(void)
     else
         nd_log_daemon(NDLP_INFO, "METADATA: synchronization thread shutdown completed");
 
-    metadata_checkpoints_stop();
+    if (sql_metadata_has_readers())
+        sqlite3_wal_autocheckpoint(db_meta, SQLITE_CHECKPOINT_PAGES);
+    netdata_database_stop_checkpoints();
+}
+
+// SQLite calls it after each commit.
+static int after_commit(void *data __maybe_unused, sqlite3 *database, const char *name, int pages)
+{
+    if (netdata_database_committed(pages))
+        (void)sqlite3_wal_checkpoint_v2(database, name, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
+    // a failure here would become one of the statement, which is stored
+    return SQLITE_OK;
 }
 
 // -------------------------------------------------------------
@@ -3361,7 +3406,9 @@ void metadata_sync_init(void)
     // Reset the completion, we will use it again during shutdown
     completion_reset(&meta_config.start_stop_complete);
 
-    metadata_checkpoints_start();
+    // SQLite alone has whoever commits the 1000th page copy the log, and all others wait for that, for example an alert
+    if (netdata_database_start_checkpoints(nd_bytes_of_text(netdata_configured_cache_dir)))
+        sqlite3_wal_hook(db_meta, after_commit, NULL);
 }
 
 //  Helpers
@@ -3470,7 +3517,7 @@ void add_agent_event(event_log_type_t event_id, int64_t value)
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, value));
 
     param = 0;
-    int rc = metadata_step_apart(res);
+    int rc = sqlite3_step_monitored(res);
     if (rc != SQLITE_DONE)
         error_report("Failed to store agent event information, rc = %d", rc);
 done:

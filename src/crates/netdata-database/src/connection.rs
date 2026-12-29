@@ -2,7 +2,8 @@
 //! Opens the files, the only place that does.
 use crate::{failure::Failure, interface::Cache, loose, settings, told, work::Work};
 use rusqlite::{
-    Connection, Error, OpenFlags, Transaction, TransactionBehavior, config::DbConfig, ffi,
+    Connection, Error, InterruptHandle, OpenFlags, Transaction, TransactionBehavior,
+    config::DbConfig, ffi,
 };
 use std::{
     path::{Path, PathBuf},
@@ -87,8 +88,12 @@ impl File {
         open().map_err(|error| self.failed("opening it", &error))
     }
 
-    /// Writes a line to the log, at most one a minute.
+    /// Writes a line to the log, at most one a minute. None for a statement that this process ended.
     pub(crate) fn failed(&self, what: &str, error: &Error) -> Failure {
+        let failure = Failure::from(error);
+        if failure == Failure::Closed {
+            return failure;
+        }
         let now_us = told::monotonic_us().max(1);
         let told_us = self.told_us.load(Ordering::Relaxed);
         if told_us == 0 || now_us.saturating_sub(told_us) >= LOG_EVERY_US {
@@ -97,7 +102,7 @@ impl File {
             let code = error.sqlite_extended_error_code().unwrap_or_default();
             told::error(&format!("SQL: {name}: {error}: error {code}, in: {what}"));
         }
-        Failure::from(error)
+        failure
     }
 }
 
@@ -191,6 +196,11 @@ impl Writer {
             spills: figure(ffi::SQLITE_DBSTATUS_CACHE_SPILL),
             writes: figure(ffi::SQLITE_DBSTATUS_CACHE_WRITE),
         }
+    }
+
+    /// Ends the statement that runs, from another thread.
+    pub(crate) fn interrupt(&self) -> InterruptHandle {
+        self.connection.get_interrupt_handle()
     }
 
     /// Without a transaction around it: each statement is one.

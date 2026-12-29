@@ -160,14 +160,14 @@ nd_agent_sql_end_t nd_agent_sql_run(
     // connection alone.
     bool writes = connection == db_meta && !sqlite3_stmt_readonly(res);
     if(writes)
-        metadata_write_apart_begin();
+        metadata_turn_take(false);
     nd_agent_sql_end_t end = run_statement(connection, res, values, count, visit, context, poll);
     // This gives the last error again. A new one is that of a statement that its visitor stopped: it is committed only here.
     int rc = sqlite3_reset(res);
     if(end == ND_AGENT_SQL_END_DONE && rc != SQLITE_OK && rc != SQLITE_INTERRUPT)
         end = statement_failed(connection, rc, sqlite3_sql(res));
     if(writes)
-        metadata_write_apart_end();
+        metadata_turn_give_back();
 
     if(!place)
         SQLITE_FINALIZE(res);

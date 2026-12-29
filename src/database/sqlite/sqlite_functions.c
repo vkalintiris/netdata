@@ -213,7 +213,12 @@ SQLITE_API int sqlite3_exec_monitored(
 ) {
     internal_fatal(!nd_thread_runs_sql(), "THIS THREAD CANNOT RUN SQL");
 
+    bool has_turn = db && db == db_meta;
+    if (has_turn)
+        metadata_turn_take(false);
     int rc = sqlite3_exec(db, sql, callback, data, errmsg);
+    if (has_turn)
+        metadata_turn_give_back();
     pulse_sqlite3_query_completed(rc == SQLITE_OK, rc == SQLITE_BUSY, rc == SQLITE_LOCKED);
     return rc;
 }
@@ -324,12 +329,19 @@ SQLITE_API int sqlite3_step_monitored(sqlite3_stmt *stmt) {
     int rc;
     int cnt = 0;
 
+    bool has_turn = stmt && !sqlite3_stmt_readonly(stmt) && sqlite3_db_handle(stmt) == db_meta;
+    if (has_turn)
+        metadata_turn_take(false);
+
     while (cnt++ < SQL_MAX_RETRY) {
         rc = sqlite3_step(stmt);
         if (rc != SQLITE_BUSY && rc != SQLITE_LOCKED)
             break;
         sleep_usec(SQLITE_INSERT_DELAY * USEC_PER_MS);
     }
+
+    if (has_turn)
+        metadata_turn_give_back();
 
     // one count per call, from the final result: a retry that later succeeds is not a failed query,
     // and errors other than busy/locked are failures too

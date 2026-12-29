@@ -288,7 +288,7 @@ static void invalidate_host_last_connected(nd_uuid_t *host_uuid)
     SQLITE_BIND_FAIL(bind_fail, sqlite3_bind_blob(res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
 
     param = 0;
-    int rc = metadata_step_apart(res);
+    int rc = sqlite3_step_monitored(res);
     if (unlikely(rc != SQLITE_DONE)) {
         char wstr[UUID_STR_LEN];
         uuid_unparse_lower(*host_uuid, wstr);
@@ -323,7 +323,7 @@ static void sql_unregister_node(char *machine_guid)
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host_uuid, sizeof(host_uuid), SQLITE_STATIC));
     param = 0;
 
-    rc = metadata_step_apart(res);
+    rc = sqlite3_step_monitored(res);
     if (unlikely(rc != SQLITE_DONE))
         error_report("Failed to execute command to remove host node id");
     else

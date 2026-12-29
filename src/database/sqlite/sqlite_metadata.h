@@ -70,13 +70,12 @@ bool metadata_is_running(void);
 void commit_alert_transitions(void);
 
 // METASYNC stores the charts of a host in a transaction. All threads share the connection, so what another one writes meanwhile is a
-// part of it: a crash before its end, or a disk that is full at its end, takes that back. Between these two no such transaction is
-// open. The wait is short: METASYNC looks after each chart whether somebody waits. A thread can do this again in between: a statement
-// that returns rows can run others for them.
-void metadata_write_apart_begin(void);
-void metadata_write_apart_end(void);
-// The same around one step of a statement that writes.
-int metadata_step_apart(sqlite3_stmt *res);
+// part of it: a crash before its end, or a disk that is full at its end, takes that back. So threads that write take turns. Each
+// statement that writes db_meta takes one by itself, in sqlite_functions.c; between these two several have the same one. The wait is
+// short: METASYNC looks after each chart whether somebody waits. A thread can take its turn again in between.
+// is_patient: it writes much, so others go first.
+void metadata_turn_take(bool is_patient);
+void metadata_turn_give_back(void);
 
 //void metadata_sync_shutdown_background(void);
 //void metadata_sync_shutdown_background_wait(void);

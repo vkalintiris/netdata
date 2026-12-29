@@ -2,7 +2,8 @@
 //! The databases of the Agent. Each has a module, whose functions speak of what is stored and not of SQL:
 //!
 //! - [`alerts`]: `alerts.db`, the alerts of `alerts.d`.
-//! - [`charts`]: `netdata-meta.db`, the charts of all nodes. Only to read: C writes this file, and has the rest of it.
+//! - [`charts`]: `netdata-meta.db`, the charts of all nodes. Only to read: C writes this file, and has the rest of it. Whose
+//!   turn it is to write, and the copying of its log, are here.
 //! - [`contexts`]: `context-meta.db`, the contexts of all nodes.
 //! - [`models`]: `ml.db`, the trained models of machine learning.
 //!
@@ -19,6 +20,7 @@
 
 pub mod alerts;
 pub mod charts;
+mod checkpoints;
 mod connection;
 pub mod contexts;
 mod database;
@@ -28,6 +30,7 @@ mod loose;
 pub mod models;
 mod settings;
 mod told;
+mod turns;
 mod work;
 
 pub use failure::Failure;

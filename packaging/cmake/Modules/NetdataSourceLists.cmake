@@ -427,8 +427,6 @@ set(RRD_PLUGIN_FILES
         src/database/storage-engine.h
         src/database/ram/rrddim_mem.c
         src/database/ram/rrddim_mem.h
-        src/database/sqlite/sqlite_checkpoints.c
-        src/database/sqlite/sqlite_checkpoints.h
         src/database/sqlite/sqlite_metadata.c
         src/database/sqlite/sqlite_metadata.h
         src/database/sqlite/sqlite_functions.c

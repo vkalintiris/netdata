@@ -10,9 +10,23 @@
 //! - A text that C receives ends with a zero, which its length does not count. It is null if nothing is stored.
 //! - Rows come one by one to a function of C, with the `data` of the call, until it returns false. It must not keep their texts.
 //! - A panic never reaches C: it stops the Agent.
-use crate::{charts, contexts, failure::Failure, models::Models, settings};
+use crate::{
+    charts,
+    checkpoints::Checkpoints,
+    connection::File,
+    contexts,
+    failure::Failure,
+    models::Models,
+    settings,
+    turns::{Haste, Turns},
+};
 use netdata_agent::Bytes;
-use std::{ffi::c_void, path::Path, ptr, slice, sync::OnceLock};
+use std::{
+    ffi::c_void,
+    path::Path,
+    ptr, slice,
+    sync::{Arc, LazyLock, OnceLock},
+};
 
 /// How SQLite works with the files: the values of the `PRAGMA` with these names.
 #[repr(C)]
@@ -527,6 +541,84 @@ pub extern "C" fn netdata_database_close_contexts() {
     }
     if let Some(charts) = CHARTS.get() {
         charts.close();
+    }
+}
+
+static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
+
+/// Waits until the caller may write `netdata-meta.db`, on any connection. It MUST give the turn back, and MUST NOT ask for another one
+/// before. `is_patient`: it writes much, so others go first, and it should end its turn when one of them waits.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_take_turn(is_patient: bool) {
+    TURNS.take(if is_patient {
+        Haste::Patient
+    } else {
+        Haste::Urgent
+    });
+}
+
+/// Ends the turn, after the COMMIT.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_give_turn_back() {
+    TURNS.give_back();
+}
+
+/// Whether somebody waits for the turn who is not patient.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_turn_is_wanted() -> bool {
+    TURNS.is_wanted()
+}
+
+static CHECKPOINTS: OnceLock<Option<Arc<Checkpoints>>> = OnceLock::new();
+
+fn checkpoints() -> Option<&'static Checkpoints> {
+    CHECKPOINTS.get()?.as_deref()
+}
+
+/// From now on a thread copies the log of `netdata-meta.db`, which C opened in this directory, into the file. Returns false when nobody
+/// does: the file has no log, or the thread cannot work. Only the first call counts.
+///
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_start_checkpoints(directory: Bytes) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let directory = path(unsafe { directory.get() });
+    let start = || {
+        let file = File::new(directory.join("netdata-meta.db"));
+        // the log has why
+        Checkpoints::start(&file).unwrap_or_default()
+    };
+    CHECKPOINTS.get_or_init(start).is_some()
+}
+
+/// Comes after each commit to `netdata-meta.db`, with the turn. `pages`: the size of the log. Returns whether the caller has to copy it.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_committed(pages: i32) -> bool {
+    checkpoints().is_some_and(|checkpoints| checkpoints.committed(pages.into()))
+}
+
+/// Has the thread copy what is in the log now.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_ask_for_checkpoint() {
+    if let Some(checkpoints) = checkpoints() {
+        checkpoints.ask();
+    }
+}
+
+/// For who writes much, before it takes a turn: when the log is long, waits until the thread has copied it.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_wait_for_checkpoint() {
+    if let Some(checkpoints) = checkpoints() {
+        checkpoints.wait();
+    }
+}
+
+/// Ends the thread. SQLite copies the log itself again, as the writer has to say.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_stop_checkpoints() {
+    if let Some(checkpoints) = checkpoints() {
+        checkpoints.stop();
     }
 }
 

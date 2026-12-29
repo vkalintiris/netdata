@@ -29,6 +29,7 @@ impl From<&Error> for Failure {
         match error.sqlite_error_code() {
             Some(ErrorCode::DatabaseCorrupt) => Self::Damaged,
             Some(ErrorCode::NotADatabase) => Self::NotADatabase,
+            Some(ErrorCode::OperationInterrupted) => Self::Closed,
             _ => Self::Failed,
         }
     }

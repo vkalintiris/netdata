@@ -26,6 +26,9 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 - `connection.rs` is the only place that opens a file. Each connection has one thread at a time.
 - A file that stays open and has more than one thread is a `Database`. Its writers take turns, and each read has a connection of
   its own, but only with a WAL. Who only reads a file that C writes has `Readers`.
+- C still writes `netdata-meta.db` too. Who writes it, in C or in Rust, MUST have the turn of `turns.rs` for the whole
+  transaction: SQLite would make the others poll for the lock, in no order. In C, `sqlite3_step_monitored` and
+  `sqlite3_exec_monitored` take it.
 - Rows go one by one to a closure of the caller. It MUST NOT write to the same database, which would wait for itself.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
 - Statements run through `Work` only: it logs, counts, and reads a statement that writes to its end. `query_row` of `rusqlite`

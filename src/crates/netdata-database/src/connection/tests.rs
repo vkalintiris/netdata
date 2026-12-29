@@ -86,3 +86,22 @@ fn a_kept_statement_is_compiled_once() {
         },
     );
 }
+
+#[test]
+fn a_statement_that_another_thread_ends_is_no_error() {
+    with("CREATE TABLE t (a)", |_, writer| {
+        writer
+            .work()
+            .run("INSERT INTO t VALUES (1), (2)", [])
+            .unwrap();
+        let interrupt = writer.interrupt();
+        let mut seen = 0;
+        let result = writer.work().each("SELECT a FROM t", [], |_| {
+            seen += 1;
+            interrupt.interrupt();
+            true
+        });
+        assert_eq!((result, seen), (Err(Failure::Closed), 1));
+        assert!(ERRORS.take().is_empty());
+    });
+}
