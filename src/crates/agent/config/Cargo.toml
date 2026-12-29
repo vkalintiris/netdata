@@ -10,5 +10,10 @@ description = "Configuration files of the daemon: the ini engine, netdata.conf a
 workspace = true
 
 [dependencies]
+indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-text = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["fs", "hostname", "resource", "user"] }

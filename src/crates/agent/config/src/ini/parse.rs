@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Reading a file: `[section]` and `name = value` lines; no quoting, no escaping, no inline comments.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use super::{Config, Inner};
+
+const EXPORTING_GLOBAL: [&str; 2] = ["exporting:global", "prometheus:exporter"];
+
+/// The exporting connectors, each of which may also name its protocol.
+const CONNECTORS: [(&str, &[&str]); 5] = [
+    ("graphite", &["plaintext", "http", "https"]),
+    ("json", &["plaintext", "http", "https"]),
+    ("opentsdb", &["telnet", "http", "https"]),
+    ("prometheus_remote_write", &["http", "https"]),
+    ("mongodb", &["plaintext"]),
+];
+
+fn is_connector(name: &str) -> bool {
+    let (kind, protocol) = name
+        .split_once(':')
+        .map_or((name, None), |(k, p)| (k, Some(p)));
+    CONNECTORS
+        .iter()
+        .any(|(k, protocols)| *k == kind && protocol.is_none_or(|p| protocols.contains(&p)))
+}
+
+/// The state of one file being read.
+struct Parser<'a> {
+    inner: &'a mut Inner,
+    exporting: bool,
+    overwrite_used: bool,
+    only_section: Option<&'a str>,
+    section: Option<String>,
+    /// The connector type of the current instance section of exporting.conf.
+    connector: Option<String>,
+    unnamed_instances: usize,
+}
+
+impl Parser<'_> {
+    fn header(&mut self, name: &str) {
+        let mut name = name.to_string();
+        self.section = None;
+        self.connector = None;
+        if self.exporting && !EXPORTING_GLOBAL.contains(&name.as_str()) {
+            // `[type:instance]`; a bare connector type is reserved for the section that collects its instances
+            let Some((connector, instance)) = name
+                .rsplit_once(':')
+                .filter(|(connector, _)| !is_connector(&name) && is_connector(connector))
+            else {
+                tracing::error!("Section ({name}) does not specify a valid connector");
+                return;
+            };
+            self.connector = Some(connector.to_string());
+            name = if instance.is_empty() {
+                self.unnamed_instances += 1;
+                format!("instance_{}", self.unnamed_instances)
+            } else {
+                instance.to_string()
+            };
+            if self.inner.sections.contains_key(&name) {
+                tracing::error!("Instance ({name}) already exists");
+                return;
+            }
+        }
+        if self.only_section.is_none_or(|only| only == name) {
+            self.inner.sections.entry(name.clone()).or_default();
+            if let Some(connector) = &self.connector {
+                self.inner.sections.entry(connector.clone()).or_default();
+                self.inner
+                    .connectors
+                    .push((connector.clone(), name.clone()));
+            }
+        }
+        self.section = Some(name);
+    }
+
+    fn line(&mut self, file: &Path, number: usize, line: &str) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            return self.header(name);
+        }
+        let file = file.display();
+        let Some(section) = &self.section else {
+            // the line is not logged: options of a rejected exporting section land here, credentials included
+            tracing::error!(
+                "CONFIG: ignoring line {number} of file '{file}', it is outside all sections."
+            );
+            return;
+        };
+        if self.only_section.is_some_and(|only| only != section) {
+            return;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            tracing::error!(
+                "CONFIG: ignoring line {number} ('{line}') of file '{file}', there is no = in it."
+            );
+            return;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if name.is_empty() {
+            tracing::error!("CONFIG: ignoring line {number} of file '{file}', name is empty.");
+            return;
+        }
+        let entry = self.inner.entry(section, name, value);
+        if !entry.used || self.overwrite_used {
+            entry.value = value.to_string();
+        }
+        entry.loaded = true;
+    }
+}
+
+impl Config {
+    /// Adds the contents of `file`. A later line wins over an earlier one, unless the daemon already read the option
+    /// and `overwrite_used` is false. Returns false when the file cannot be read.
+    pub fn load(&self, file: &Path, overwrite_used: bool) -> bool {
+        self.load_file(file, overwrite_used, None)
+    }
+
+    /// Reads one section again, forgetting its old options first, so that the ones removed from the file do not
+    /// survive.
+    pub fn reload_section(&self, file: &Path, section: &str) -> bool {
+        self.load_file(file, true, Some(section))
+    }
+
+    fn load_file(&self, file: &Path, overwrite_used: bool, only_section: Option<&str>) -> bool {
+        let data = match fs::read(file) {
+            Ok(data) => data,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    tracing::info!(
+                        "CONFIG: cannot open file '{}': {error}. Using internal defaults.",
+                        file.display()
+                    );
+                }
+                return false;
+            }
+        };
+
+        let mut inner = self.lock();
+        if let Some(options) = only_section.and_then(|name| inner.sections.get_mut(name)) {
+            options.clear();
+        }
+        let mut parser = Parser {
+            inner: &mut inner,
+            exporting: file.to_string_lossy().contains("exporting.conf"),
+            overwrite_used,
+            only_section,
+            section: None,
+            connector: None,
+            unnamed_instances: 0,
+        };
+        for (index, line) in String::from_utf8_lossy(&data).lines().enumerate() {
+            parser.line(file, index + 1, line);
+        }
+        true
+    }
+}
