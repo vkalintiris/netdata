@@ -1395,6 +1395,10 @@ static int spawn_server_event_loop(SPAWN_SERVER *server) {
                 continue;
         }
 
+        // ThreadSanitizer runs the handler of a signal later than the call that the signal interrupts
+        if (ret == -1 && errno == EINTR)
+            continue;
+
         if (ret == -1) {
             nd_log(NDLS_COLLECTORS, NDLP_ERR, "SPAWN SERVER: poll() failed");
             break;
