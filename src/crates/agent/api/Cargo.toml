@@ -1,0 +1,15 @@
+[package]
+name = "nd-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The HTTP API: endpoints, their parameters, access and answers"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-http = { workspace = true }
+nd-text = { workspace = true }

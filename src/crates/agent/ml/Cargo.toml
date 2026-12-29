@@ -1,0 +1,13 @@
+[package]
+name = "nd-ml"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Machine learning: models of each metric, and which samples are anomalous"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }

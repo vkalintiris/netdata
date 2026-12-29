@@ -54,6 +54,7 @@ members = [
     "alert-rules",
 
     # The Netdata daemon.
+    "agent/api",
     "agent/base",
     "agent/cloud",
     "agent/cloud-proto",
@@ -68,6 +69,7 @@ members = [
     "agent/memdb",
     "agent/metadata",
     "agent/ml-core",
+    "agent/ml",
     "agent/model",
     "agent/mqtt",
     "agent/plugin-proto",
@@ -140,6 +142,7 @@ netdata-alert-rules = { path = "alert-rules" }
 netdata-promql-engine = { path = "promql-engine" }
 
 # Internal crates: the Netdata daemon.
+nd-api = { path = "agent/api" }
 nd-base = { path = "agent/base" }
 nd-cloud = { path = "agent/cloud" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
@@ -154,6 +157,7 @@ nd-log = { path = "agent/log" }
 nd-memdb = { path = "agent/memdb" }
 nd-metadata = { path = "agent/metadata" }
 nd-ml-core = { path = "agent/ml-core" }
+nd-ml = { path = "agent/ml" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
