@@ -150,11 +150,20 @@ impl Daemon {
     }
 
     pub fn child(&self, host: Arc<Host>, ml_models: bool) -> Session<Noted> {
+        self.child_with(host, ml_models, Replication::default())
+    }
+
+    pub fn child_with(
+        &self,
+        host: Arc<Host>,
+        ml_models: bool,
+        replication: Replication,
+    ) -> Session<Noted> {
         let child = Child {
             update_every: 1,
             float_baseline: true,
             ml_models,
-            replication: Replication::default(),
+            replication,
         };
         let mut session = Session::child(self.hosts.clone(), host, child, Noted::default());
         session.set_clock(self.clock());

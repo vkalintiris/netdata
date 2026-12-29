@@ -113,7 +113,12 @@ fn a_lost_connection_ends_replications() {
 fn points_of_a_group_that_does_not_end_stay() {
     let daemon = Daemon::new();
     let host = daemon.child_host();
-    let mut session = daemon.child(host.clone(), false);
+    // nobody will send them again
+    let off = nd_ingest::Replication {
+        enabled: false,
+        ..Default::default()
+    };
+    let mut session = daemon.child_with(host.clone(), false, off);
     define(&mut session);
     let lines = format!(
         "BEGIN2 t.c 1 {NOW} #\nSET2 a 7 # A\nBEGIN2 t.c 1 {} #\nSET2 a 8 # A\n",

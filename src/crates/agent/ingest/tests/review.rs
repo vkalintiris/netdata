@@ -208,3 +208,24 @@ fn a_begin_keeps_an_obsolete_chart_from_the_cleanup() {
     feed(&mut session, "SET a = 1\nEND\n").unwrap();
     assert!(!chart.flags().contains(ChartFlags::OBSOLETE));
 }
+
+#[test]
+fn a_row_cut_by_a_lost_connection_is_not_stored() {
+    let define = "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\nDIMENSION b\n";
+    let live = format!("BEGIN2 t.c 1 {NOW} #\nSET2 a 6 # A\n");
+    let replayed = format!("RBEGIN t.c {} {NOW} {}\nRSET a 6 A\n", NOW - 1, NOW + 10);
+    for cut in [live, replayed] {
+        let daemon = Daemon::new();
+        let host = daemon.child_host();
+        let mut session = daemon.child(host.clone(), false);
+        later(&daemon, 0);
+        let whole = format!(
+            "{define}BEGIN2 t.c 1 {} #\nSET2 a 5 # A\nSET2 b 5 # A\nEND2\n",
+            NOW - 1
+        );
+        feed(&mut session, &whole).unwrap();
+        feed(&mut session, &cut).unwrap();
+        session.close();
+        assert_eq!(points(&host, "t.c", "a"), [(NOW - 1, 5.0)], "{cut}");
+    }
+}

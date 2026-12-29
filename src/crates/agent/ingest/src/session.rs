@@ -476,6 +476,10 @@ impl<O: Outward> Session<O> {
     /// The connection is over. A plugin's virtual nodes go offline and its local charts become obsolete; a child's
     /// replications end.
     pub fn close(mut self) {
+        if matches!(&self.peer, Peer::Child(child) if child.replication.enabled) {
+            // Values may be missing. Stored, it would count as received, and the rest would never be asked for again.
+            self.open = Open::Nothing;
+        }
         self.leave_chart();
         match self.peer {
             Peer::Plugin { .. } => {
