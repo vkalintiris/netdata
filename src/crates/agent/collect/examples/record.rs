@@ -2,7 +2,7 @@
 //! `record SECONDS [SECTION NAME VALUE]...` runs all modules on this host and prints what they collected, as JSON: the
 //! charts, for each dimension the points that the data model stored of it, and the tables of the Functions as they were at
 //! each of the last [`SNAPSHOTS`] seconds. `tools/compare_charts.py` compares it with the C daemon. `record cost` measures
-//! the layer and the modules, with the options given.
+//! the layer and the modules, with the options given. `NETDATA_HOST_PREFIX` makes the modules read a tree of files.
 
 use std::{
     hint::black_box,
@@ -40,7 +40,8 @@ fn main() {
         return;
     }
     let seconds: u64 = first.parse().expect("seconds");
-    let setup = Setup::new(options.clone(), PathBuf::new(), 1);
+    let prefix = std::env::var_os("NETDATA_HOST_PREFIX").map_or_else(PathBuf::new, PathBuf::from);
+    let setup = Setup::new(options.clone(), prefix, 1);
     let recorder = Recorder::new();
     let started = now_seconds();
     let (_hosts, host) = model(seconds, started);

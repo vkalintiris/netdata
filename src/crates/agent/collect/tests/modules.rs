@@ -118,6 +118,16 @@ fn wireless_devices_come_and_go() {
     assert_eq!(rig.recorder.live().len(), 10);
 }
 
+#[test]
+fn the_status_of_a_wireless_device_is_in_hexadecimal() {
+    let text = WIRELESS.replace("wlan0: 0000", "wlan0: 001a");
+    let host = host(&[("proc/net/wireless", &text)]);
+    let mut rig = Rig::start(module("/proc/net/wireless"), host.path(), []).unwrap();
+    rig.collect().unwrap();
+    let status = rig.recorder.chart("wireless.wlan0_status").unwrap();
+    assert_eq!(status.value("status"), Some(26));
+}
+
 const HEADER: &str = "\
 Inter-|   Receive                                                |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed

@@ -197,6 +197,22 @@ fn pagetypes_that_are_empty_or_hidden_have_no_chart() {
     );
 }
 
+/// The kernel stops at 100000 blocks and writes `>100000`. C reads zero there.
+#[test]
+fn a_long_list_of_free_pages_is_not_empty() {
+    let orders: String = (0..11).map(|o| format!("{o:>6} ")).collect();
+    let text = format!(
+        "Page block order: 9\nPages per block:  512\n\n\
+         Free pages count per migrate type at order       {orders}\n\
+         Node    0, zone   Normal, type      Movable >100000      2{}\n",
+        "      0".repeat(9)
+    );
+    let host = host(&[("proc/pagetypeinfo", &text)]);
+    let rig = start("/proc/pagetypeinfo", &host, &[]);
+    let global = values(&rig, "mem.pagetype_global");
+    assert_eq!(global[..3], owned(&[("0", 100_000), ("1", 4), ("2", 0)]));
+}
+
 #[test]
 fn the_cache_of_zfs_that_shrinks_is_not_used_memory() {
     let host = host(&[(

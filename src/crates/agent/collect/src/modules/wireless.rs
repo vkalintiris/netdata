@@ -3,7 +3,7 @@
 
 use crate::{
     ChartDef, Charts, Cx, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Switch, Table, Toggle, Value, decimal, dim, number,
+    Start, Switch, Table, Toggle, Value, decimal, dim, hex, number,
 };
 
 pub(super) const MODULE: ModuleDef =
@@ -134,7 +134,8 @@ impl Module for Wireless {
                 charts.update(
                     cx,
                     &Link {
-                        status: number(status),
+                        // the kernel prints it in hexadecimal; the other numbers are decimal
+                        status: hex(status),
                         quality: decimal(quality),
                         level: decimal(level),
                         noise: decimal(noise),

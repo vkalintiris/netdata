@@ -231,7 +231,10 @@ impl State {
                 complete = false;
                 continue;
             }
-            let free = words(line).skip(6).map(number);
+            // the kernel stops to count a long list, and marks the number with `>`
+            let free = words(line)
+                .skip(6)
+                .map(|n| number(n.strip_prefix('>').unwrap_or(n)));
             for (order, ((slot, sum), blocks)) in entry
                 .free
                 .iter_mut()
