@@ -267,7 +267,7 @@ async fn a_fetch_ends_at_a_store_that_hangs() {
     // how many are asked for and how long it takes.
     for (at_once, one_answers, asked, seconds) in [
         (Some(4), false, 4, 31),
-        (Some(4), true, 10, 93),
+        (Some(4), true, 5, 31),
         (None, false, 10, 310),
     ] {
         let mut storage = storage_with(&objects);
@@ -292,7 +292,8 @@ async fn a_fetch_ends_at_a_store_that_hangs() {
         assert_eq!(took, Duration::from_secs(seconds), "{case}");
         assert_eq!(reads.load(Ordering::Relaxed), asked, "{case}");
         assert_eq!(fetched.downloads.made, asked, "{case}");
-        assert_eq!(fetched.downloads.hung(), !one_answers, "{case}");
+        assert!(fetched.downloads.hung(), "{case}");
+        assert_eq!(fetched.downloads.stopped, at_once.is_some(), "{case}");
         assert_eq!(fetched.failed.len(), 10 - usize::from(one_answers));
         assert_eq!(progress, 10, "{case}");
     }

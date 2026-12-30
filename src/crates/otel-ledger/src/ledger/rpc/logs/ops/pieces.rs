@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chunk_file::Held;
+use file_lifecycle::remote_read::Downloads;
 use futures::StreamExt;
 use otel_catalog::CatalogEntry;
 use sfsq::logs::{FetchPieces, Fetched, Lacking};
@@ -69,6 +70,16 @@ impl State {
         } else {
             self.unanswered += files;
         }
+    }
+
+    fn note_downloads(&mut self, downloads: Downloads) {
+        let Downloads {
+            made,
+            timed_out,
+            stopped,
+        } = downloads;
+        // What came before the store hung says nothing about it now.
+        self.note(if stopped { timed_out } else { made }, timed_out);
     }
 
     /// The store does not answer: it is asked for nothing more. One file
@@ -161,7 +172,7 @@ impl RemotePieces {
         let mut state = self.state();
         state.entries.extend(opened.by_pieces.drain(..));
         state.pins = std::mem::take(&mut opened.pins);
-        state.note(opened.downloads.made, opened.downloads.timed_out);
+        state.note_downloads(opened.downloads);
     }
 
     /// How the call opens its next files when it asked for `remote`.
@@ -277,7 +288,7 @@ impl RemotePieces {
                 }
                 state.unread.extend(opened.unread);
                 state.pins = opened.pins;
-                state.note(opened.downloads.made, opened.downloads.timed_out);
+                state.note_downloads(opened.downloads);
             }
             Err(e) => state.error = Some(e),
         }

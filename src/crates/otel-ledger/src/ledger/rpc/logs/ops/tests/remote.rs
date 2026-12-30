@@ -878,6 +878,10 @@ async fn a_catalog_that_cannot_be_read_is_named_by_every_call() {
         ids.insert(of, row["id"].clone());
     }
 
+    let mut body = ask("rows");
+    body["anchor"] = json!({"id": ids["remote"]});
+    bodies.push(body);
+
     std::fs::write(&catalog, b"damaged").unwrap();
     for body in bodies {
         let got = answer(&handler, body.clone()).await.unwrap();

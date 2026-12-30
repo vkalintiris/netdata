@@ -56,7 +56,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use file_cache::{CacheError, CachedFile, FileCache, Want};
@@ -111,12 +111,14 @@ pub struct Downloads {
     pub made: usize,
     /// Of `made`, those that ran out of their time.
     pub timed_out: usize,
+    /// The store hung, and the fetch did not ask for the rest.
+    pub stopped: bool,
 }
 
 impl Downloads {
-    /// Every download ran out of its time: the same again would too.
+    /// The store hung at the end: the same again would too.
     pub fn hung(&self) -> bool {
-        self.made > 0 && self.timed_out == self.made
+        self.stopped || self.made > 0 && self.timed_out == self.made
     }
 }
 
@@ -160,8 +162,8 @@ impl<S: Storage> RemoteRead<S> {
     /// written, so the limit is on all of them and not per fetch.
     ///
     /// A fetch of such a handle stops at a store that hangs: once as many of
-    /// its downloads as may run at once ran out of their time, and none ended
-    /// otherwise, it fails the rest without asking for them.
+    /// its downloads in a row as may run at once ran out of their time, it
+    /// fails the rest without asking for them.
     pub fn with_downloads_at_once(mut self, at_once: usize) -> Self {
         let at_once = at_once.max(1);
         self.downloads = Some((Arc::new(Semaphore::new(at_once)), at_once));
@@ -267,6 +269,9 @@ impl<S: Storage> RemoteRead<S> {
             None => (Arc::new(Semaphore::new(1)), usize::MAX),
         };
         let (made, timed_out) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // Time-outs since a download last ended otherwise.
+        let in_a_row = AtomicUsize::new(0);
+        let stopped = AtomicBool::new(false);
         let pins = self
             .cache
             .acquire_with(
@@ -278,12 +283,10 @@ impl<S: Storage> RemoteRead<S> {
                     // bound, and the future lives only for this call.
                     let (storage, progress) = (&self.storage, &progress);
                     let (made, timed_out) = (&made, &timed_out);
+                    let (in_a_row, stopped) = (&in_a_row, &stopped);
                     async move {
-                        let so_far = Downloads {
-                            made: made.load(Ordering::Relaxed),
-                            timed_out: timed_out.load(Ordering::Relaxed),
-                        };
-                        if so_far.hung() && so_far.made >= stop_after {
+                        if in_a_row.load(Ordering::Relaxed) >= stop_after {
+                            stopped.store(true, Ordering::Relaxed);
                             progress.fetch_add(1, Ordering::Relaxed);
                             return Err(anyhow::anyhow!("not asked for: the store hangs"));
                         }
@@ -291,7 +294,9 @@ impl<S: Storage> RemoteRead<S> {
                         // for names this call planned, and all of them are in
                         // `objects`.
                         let result = match object {
-                            Some((key, size)) => download(storage, key, size, timed_out).await,
+                            Some((key, size)) => {
+                                download(storage, key, size, timed_out, in_a_row).await
+                            }
                             None => Err(anyhow::anyhow!("no remote key for cache entry")),
                         };
                         made.fetch_add(1, Ordering::Relaxed);
@@ -327,6 +332,7 @@ impl<S: Storage> RemoteRead<S> {
             downloads: Downloads {
                 made: made.into_inner(),
                 timed_out: timed_out.into_inner(),
+                stopped: stopped.into_inner(),
             },
         })
     }
@@ -335,18 +341,22 @@ impl<S: Storage> RemoteRead<S> {
 /// Download one object under its deadline. `size` is the catalog's declared
 /// size and only sets the deadline — the cache separately checks the
 /// returned byte count against `Want::size`. One that runs out of its time is
-/// counted in `timed_out`.
+/// counted in `timed_out` and in `in_a_row`, which any other end sets to 0.
 async fn download<S: Storage>(
     storage: &S,
     key: &str,
     size: u64,
     timed_out: &AtomicUsize,
+    in_a_row: &AtomicUsize,
 ) -> anyhow::Result<Vec<u8>> {
     let deadline = download_deadline(size);
     match tokio::time::timeout(deadline, storage.read(key)).await {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(e)) => Err(read_error_to_anyhow(key, e)),
+        Ok(read) => {
+            in_a_row.store(0, Ordering::Relaxed);
+            read.map_err(|e| read_error_to_anyhow(key, e))
+        }
         Err(_) => {
+            in_a_row.fetch_add(1, Ordering::Relaxed);
             timed_out.fetch_add(1, Ordering::Relaxed);
             Err(anyhow::anyhow!(
                 "remote read of {key} timed out after {} s",

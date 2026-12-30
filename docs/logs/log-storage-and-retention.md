@@ -154,7 +154,8 @@ needs an offloaded file that is no longer local, the Agent reads it back in one 
 - **In parts.** The newer logs queries (their request carries an `op`) fetch only the parts of a file that they need and
   keep them in memory for that one request, so the next request fetches them again. They need no room in the download
   cache, and one query can use more data than the cache holds. They take a file whole, through the cache, when they need
-  most of it, and always when they search for free text; then they take the files in batches that fit the cache.
+  most of it, and always when they search for free text; then they take the files in batches that fit the cache. The queries that list
+  field names or suggest values do not read offloaded files, and say how many they left out.
 - **Whole.** The other logs queries, and trace queries, download every file they need into a download cache at
   `<base_dir>/remote-read`, bounded by `remote_storage.read_cache_max_size` (1GB) and shared by logs and traces, then
   answer from it. Repeated queries over the same files are served from the cache.

@@ -537,7 +537,8 @@ impl LogsOpsHandler {
                 detail: "the walk stopped at its budget; `next` continues it".to_string(),
             });
         }
-        if page.anchor_gone {
+        // With a catalog unread its file may be one of those not listed.
+        if page.anchor_gone && set.unreadable_catalogs == 0 {
             issues.push(Issue::AnchorGone {
                 detail: "the anchor's record no longer exists (its file is gone); the page \
                          continues from its place in the order"

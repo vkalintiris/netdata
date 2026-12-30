@@ -557,6 +557,7 @@ impl FileSets {
             downloads: Downloads {
                 made: first.downloads.made + second.downloads.made,
                 timed_out: first.downloads.timed_out + second.downloads.timed_out,
+                stopped: first.downloads.stopped || second.downloads.stopped,
             },
         })
     }
