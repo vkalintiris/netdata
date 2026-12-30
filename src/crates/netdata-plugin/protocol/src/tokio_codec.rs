@@ -159,23 +159,18 @@ impl Encoder<Message> for MessageParser {
             Message::ConfigDeclaration(cfg_decl) => {
                 // dyncfg registration, parsed by pluginsd_config
                 // (src/plugins.d/pluginsd_dyncfg.c):
-                // CONFIG <id> CREATE <status> <type> <path> <source_type>
+                // CONFIG <id> create <status> <type> <path> <source_type>
                 // <source> <cmds> <view_access> <edit_access>
                 // status/type/source_type print their lowercase vocabulary
                 // names and access flags as hex; cmds prints pipe-separated
                 // with spaces ("get | schema"), which the agent's
                 // space-splitting dyncfg_cmds2id parses by ignoring the "|"
-                // words. Caveat: the agent matches the action word
-                // case-sensitively against PLUGINSD_KEYWORD_CONFIG_ACTION_CREATE
-                // ("create", src/libnetdata/functions_evloop/functions_evloop.h),
-                // so this uppercase CREATE is logged as an unknown action and
-                // the declaration is not registered. No Rust sender exercises
-                // the message outside
-                // protocol/examples/config_declaration_encode.rs.
+                // words. The agent matches the action word case-sensitively
+                // (PLUGINSD_KEYWORD_CONFIG_ACTION_CREATE).
                 let parts = vec![
                     "CONFIG".to_string(),
                     quote_if_needed(&cfg_decl.id),
-                    "CREATE".to_string(),
+                    "create".to_string(),
                     cfg_decl.status.to_string(),
                     cfg_decl.type_.to_string(),
                     quote_if_needed(&cfg_decl.path),
@@ -335,5 +330,36 @@ impl Encoder<Message> for MessageParser {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netdata_plugin_types::{
+        ConfigDeclaration, DynCfgCmds, DynCfgSourceType, DynCfgStatus, DynCfgType, HttpAccess,
+    };
+
+    #[test]
+    fn a_configuration_is_declared_in_the_words_that_the_agent_expects() {
+        let declaration = ConfigDeclaration {
+            id: "plugin:id".to_string(),
+            status: DynCfgStatus::Running,
+            type_: DynCfgType::Single,
+            path: "/logs/plugin".to_string(),
+            source_type: DynCfgSourceType::Internal,
+            source: "internal".to_string(),
+            cmds: DynCfgCmds::GET | DynCfgCmds::UPDATE,
+            view_access: HttpAccess::empty(),
+            edit_access: HttpAccess::empty(),
+        };
+        let mut line = BytesMut::new();
+        MessageParser::output()
+            .encode(Message::ConfigDeclaration(Box::new(declaration)), &mut line)
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&line).unwrap(),
+            "CONFIG plugin:id create running single /logs/plugin internal internal 'get | update' 0x0 0x0\n"
+        );
     }
 }

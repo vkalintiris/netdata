@@ -1,0 +1,33 @@
+[package]
+name = "systemd-journal-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Cargo does not accept a dot in a binary name. The build installs it as
+# `systemd-journal.plugin`.
+[[bin]]
+name = "systemd-journal-plugin"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+journal = { workspace = true }
+journal-core = { workspace = true }
+inotify = { version = "0.11", default-features = false }
+libc = { workspace = true }
+netdata-plugin-protocol = { workspace = true }
+netdata-plugin-rt = { workspace = true }
+nix = { workspace = true, features = ["fs", "net", "socket"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+uuid = { workspace = true }

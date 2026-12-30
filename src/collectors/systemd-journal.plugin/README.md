@@ -256,16 +256,11 @@ Full-text search applies across all fields. Combine with filters for precise res
 
 ## Query performance
 
-The plugin reads journal files directly: through `libsystemd` on native packages (DEB, RPM), or through Netdata's own
-journal reader on static builds and Docker images, which do not use `libsystemd` for reading journals. Both read
-concurrently with the journal's single writer.
+The plugin reads journal files directly, with Netdata's own journal reader. It does not use `libsystemd`. It can read a
+journal file while `systemd-journald` writes to it.
 
-Two mechanisms shape how a query touches the files:
-
-- Each journal file is opened with its own journal handle and queried on its own, one file at a time, instead of merging
-  all files into a single interleaved handle.
-- In the `libsystemd` build, `fstat64()` calls are cached inside the plugin process through an interposed function, so
-  repeatedly checking the same journal files during a query does not repeat the system calls.
+The plugin opens and queries each journal file on its own, one file at a time. It does not merge all files into one
+interleaved stream.
 
 A Netdata query costs no more than the equivalent `journalctl` query on the same journal files.
 
@@ -564,7 +559,7 @@ Use the following solutions to resolve common issues with the systemd journal pl
 | Running an older Netdata version (pre-1.44) | Update Netdata to version **1.44 or later** |
 | Using Alpine-based Docker container | Use the **Debian-based Netdata container** (from 1.44+) |
 | Using the ARMv6l static build (Raspberry Pi 1 / Zero) | Switch to a package-based installation, or a source build with `--enable-plugin-systemd-journal` |
-| Missing `libsystemd` or required dependencies | Make sure `libsystemd` is installed on the host |
+| Netdata was built from source on a host without a Rust toolchain | Install Rust (for example, with `rustup`) and run the installer again with `--enable-plugin-systemd-journal` |
 
 ### How to fix slow or timing out queries
 

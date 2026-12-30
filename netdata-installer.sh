@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0023
+# Next unused error code: I0024
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -217,9 +217,8 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-nfacct    Explicitly disable the nfacct plugin.
   --enable-plugin-xenstat    Enable the xenstat plugin. Default: enable it when libxenstat and libyajl are available.
   --disable-plugin-xenstat   Explicitly disable the xenstat plugin.
-  --enable-plugin-systemd-journal Enable the systemd journal plugin. Default: enable it when libsystemd is available.
+  --enable-plugin-systemd-journal Enable the systemd journal plugin. Default: enable it when libsystemd and a suitable Rust toolchain are available.
   --disable-plugin-systemd-journal Explicitly disable the systemd journal plugin.
-  --internal-systemd-journal Enable the internal journal file reader instead of using libsystemd
   --enable-plugin-otel Enable the Netdata OpenTelemetry plugin. Default: disabled, except on macOS where it is enabled when a suitable Rust toolchain is found
   --disable-plugin-otel Explicitly disable the Netdata OpenTelemetry plugin.
   --enable-plugin-netflow    Enable the NetFlow/IPFIX/sFlow flow analysis plugin. Default: disabled.
@@ -346,7 +345,7 @@ while [ -n "${1}" ]; do
     "--disable-plugin-netflow") ENABLE_NETFLOW=0 ;;
     "--enable-plugin-systemd-journal") ENABLE_SYSTEMD_JOURNAL=1 ;;
     "--disable-plugin-systemd-journal") ENABLE_SYSTEMD_JOURNAL=0 ;;
-    "--internal-systemd-journal") USE_RUST_JOURNAL_FILE=1 ;;
+    "--internal-systemd-journal") ;; # No effect. Installations that used it still pass it when they update.
     "--enable-plugin-otel") ENABLE_OTEL=1 ;;
     "--disable-plugin-otel") ENABLE_OTEL=0 ;;
     "--enable-plugin-ibm") ENABLE_IBM=1 ;;
@@ -1083,6 +1082,11 @@ if [ "$(id -u)" -eq 0 ]; then
       # fix debugfs.plugin to be setuid to root
       run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/debugfs.plugin"
     fi
+  fi
+
+  # A plugin left by an earlier installation would keep its privileges and get no more updates.
+  if [ "${ENABLE_SYSTEMD_JOURNAL}" -eq 0 ]; then
+    run rm -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/systemd-journal.plugin"
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/systemd-journal.plugin" ]; then

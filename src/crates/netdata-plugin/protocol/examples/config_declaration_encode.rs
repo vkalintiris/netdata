@@ -1,9 +1,7 @@
 //! Example: encode a dyncfg [`ConfigDeclaration`] to stdout with
-//! [`MessageWriter::send`] — the `CONFIG <id> CREATE ...` line a plugin
+//! [`MessageWriter::send`] — the `CONFIG <id> create ...` line a plugin
 //! sends the agent to register a configuration entry (`pluginsd_config()`
-//! in src/plugins.d/pluginsd_dyncfg.c, which matches the action word
-//! case-sensitively against lowercase `create` — this uppercase CREATE is
-//! logged as an unknown action and registers nothing).
+//! in src/plugins.d/pluginsd_dyncfg.c).
 //!
 //! Run:
 //! `cargo run -p netdata-plugin-protocol --example config_declaration_encode`
@@ -11,7 +9,7 @@
 //! It prints one pluginsd line to stdout:
 //!
 //! ```text
-//! CONFIG go.d:nginx CREATE accepted template /collectors internal 'whatever internal source' 'schema | add | enable | disable' 0x0 0x0
+//! CONFIG go.d:nginx create accepted template /collectors internal 'whatever internal source' 'schema | add | enable | disable' 0x0 0x0
 //! ```
 //!
 //! This exercises only the plugin→agent encode side: the decoder never

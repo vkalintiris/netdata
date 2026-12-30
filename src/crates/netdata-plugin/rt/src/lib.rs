@@ -121,7 +121,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -133,6 +133,13 @@ pub use netdata_env::{LogFormat, LogLevel, LogMethod, NetdataEnv, SyslogFacility
 
 mod tracing_setup;
 pub use tracing_setup::init_tracing_with_identifier;
+
+/// Time left at least after the agent asks for the progress of a call; the agent uses the same
+/// (`FUNCTIONS_EXTENDED_TIME_ON_PROGRESS_UT`).
+const EXTENSION_ON_PROGRESS: Duration = Duration::from_secs(10);
+
+/// For calls that come without a timeout.
+const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Atomic progress counters shared between a handler and the runtime's ticker.
 ///
@@ -239,8 +246,77 @@ mod tests {
                 payload: Some(br#"{}"#.to_vec()),
             }),
             cancellation_token: CancellationToken::new(),
+            deadline: CallDeadline::after(Duration::from_secs(30)),
             outbound_tx,
         })
+    }
+
+    /// Reports the seconds left, after waiting for the text `wait` in the arguments to pass.
+    struct TimeLeftHandler;
+
+    #[async_trait]
+    impl ResultHandler for TimeLeftHandler {
+        async fn on_call(&self, ctx: FunctionCallContext, call: &FunctionCall) -> FunctionResult {
+            if call.args.first().is_some_and(|arg| arg == "wait") {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            let left = ctx.deadline.get().saturating_duration_since(Instant::now());
+            FunctionResult {
+                transaction: call.transaction.clone(),
+                status: 207,
+                expires: 7,
+                format: "text/plain".to_string(),
+                payload: format!("left {}", left.as_secs_f64().round()).into_bytes(),
+            }
+        }
+    }
+
+    /// Runs the runtime over the given input and returns all it wrote.
+    async fn run_with_input(input: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut agent_in, plugin_in) = tokio::io::duplex(4096);
+        let (plugin_out, mut agent_out) = tokio::io::duplex(4096);
+        let mut runtime = PluginRuntime::with_streams("test", plugin_in, plugin_out);
+        runtime.register_result_handler(FunctionDeclaration::new("left", "help"), TimeLeftHandler);
+        runtime.register_undeclared_handler("config", TimeLeftHandler);
+        agent_in.write_all(input.as_bytes()).await.unwrap();
+        let mut output = String::new();
+        let (result, read) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(runtime.run(), agent_out.read_to_string(&mut output))
+        })
+        .await
+        .expect("QUIT did not stop the runtime");
+        result.unwrap();
+        read.unwrap();
+        output
+    }
+
+    #[tokio::test]
+    async fn result_handlers_control_the_whole_result_and_quit_stops_the_plugin() {
+        let output = run_with_input("FUNCTION t1 30 \"config id get\" 0x0 \"\"\nQUIT\n").await;
+        assert!(output.contains("FUNCTION_RESULT_BEGIN t1 207 text/plain 7\nleft 30\n"));
+        assert!(output.contains("FUNCTION left "));
+        assert!(!output.contains("FUNCTION config"));
+    }
+
+    #[tokio::test]
+    async fn a_progress_request_extends_the_deadline() {
+        let output = run_with_input(
+            "FUNCTION t1 2 \"left wait\" 0x0 \"\"\nFUNCTION t2 2 \"left wait\" 0x0 \"\"\n\
+             FUNCTION_PROGRESS t1\nFUNCTION_PROGRESS unknown\nQUIT\n",
+        )
+        .await;
+        assert!(
+            output.contains("t1 207 text/plain 7\nleft 10\n"),
+            "{output}"
+        );
+        assert!(output.contains("t2 207 text/plain 7\nleft 2\n"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn unknown_functions_are_answered() {
+        let output = run_with_input("FUNCTION t1 2 \"other\" 0x0 \"\"\nQUIT\n").await;
+        assert!(output.contains("FUNCTION_RESULT_BEGIN t1 404 application/json 0\n"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -352,6 +428,8 @@ impl Default for ProgressState {
 /// (see [`ProgressState`]).
 pub struct FunctionCallContext {
     transaction: String,
+    /// When the caller stops waiting. The runtime moves it when the agent asks for progress.
+    pub deadline: CallDeadline,
     /// Progress counters sampled by the runtime's ticker; see [`ProgressState`].
     pub progress: ProgressState,
     /// Cancelled on agent cancel or runtime shutdown. Check `is_cancelled()`
@@ -367,11 +445,39 @@ impl FunctionCallContext {
     }
 }
 
+/// The time by which a call must have its result. Clones share it, so a handler that works in
+/// another thread sees the extensions too.
+#[derive(Debug, Clone)]
+pub struct CallDeadline(Arc<std::sync::Mutex<Instant>>);
+
+impl CallDeadline {
+    fn after(timeout: Duration) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Instant::now() + timeout)))
+    }
+
+    pub fn get(&self) -> Instant {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Leaves at least `remaining` until the deadline.
+    fn extend_to(&self, remaining: Duration) {
+        let mut deadline = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *deadline = (*deadline).max(Instant::now() + remaining);
+    }
+}
+
 /// An in-flight function call, held in the runtime's registry from call
 /// receipt to result delivery; its token is what [`FunctionCancel`] targets.
 struct Transaction {
     id: String,
     cancellation_token: CancellationToken,
+    deadline: CallDeadline,
 }
 
 /// Everything needed to execute one function call, shared with the spawned
@@ -379,9 +485,62 @@ struct Transaction {
 struct FunctionContext {
     function_call: Box<FunctionCall>,
     cancellation_token: CancellationToken,
+    deadline: CallDeadline,
     /// Feeds the writer task; the per-call progress ticker pushes through it
     /// while the call is still running.
     outbound_tx: mpsc::UnboundedSender<Message>,
+}
+
+impl FunctionContext {
+    fn call_context(&self) -> FunctionCallContext {
+        FunctionCallContext {
+            transaction: self.function_call.transaction.clone(),
+            deadline: self.deadline.clone(),
+            progress: ProgressState::new(),
+            cancellation: self.cancellation_token.clone(),
+        }
+    }
+
+    fn report_progress(&self, progress: &ProgressState) -> AbortOnDropHandle<()> {
+        // Progress ticker: samples the counters once a second (missed ticks
+        // are skipped, not bursted) and pushes FUNCTION_PROGRESS while the
+        // call runs; the caller drops it as soon as the call completes. Dropping the
+        // handle aborts it, so a handler that panics past the select stops it
+        // too.
+        let progress = progress.clone();
+        let ticker_tx = self.outbound_tx.clone();
+        let ticker_transaction = self.function_call.transaction.clone();
+
+        AbortOnDropHandle::new(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let (done, total) = progress.load();
+                if total > 0 {
+                    let msg =
+                        Message::FunctionProgressResponse(Box::new(FunctionProgressResponse {
+                            transaction: ticker_transaction.clone(),
+                            done,
+                            all: total,
+                        }));
+                    tracing::trace!(
+                        "[{}] progress {}/{}",
+                        ticker_transaction.clone(),
+                        done,
+                        total
+                    );
+                    if ticker_tx.send(msg).is_err() {
+                        tracing::error!(
+                            "[{}] outbound channel closed, stopping progress ticker",
+                            ticker_transaction
+                        );
+                        break;
+                    }
+                }
+            }
+        }))
+    }
 }
 
 /// One running function call; resolves to `(transaction_id, result)` so the
@@ -525,7 +684,7 @@ trait RawFunctionHandler: Send + Sync {
     /// Run one call and return the result to send back to the agent.
     async fn handle_raw(&self, ctx: Arc<FunctionContext>) -> FunctionResult;
 
-    fn declaration(&self) -> FunctionDeclaration;
+    fn declaration(&self) -> Option<FunctionDeclaration>;
 }
 
 /// Wraps a typed [`FunctionHandler`] so the runtime can dispatch on
@@ -533,6 +692,34 @@ trait RawFunctionHandler: Send + Sync {
 /// response, and reports progress from a per-call ticker.
 struct HandlerAdapter<H: FunctionHandler> {
     handler: Arc<H>,
+}
+
+/// A handler that makes the complete result of a call: its status, expiry, content type and body.
+///
+/// Use it where [`FunctionHandler`] says too little: for responses with a status of their own, and
+/// for calls that the agent makes without a declaration, such as `config`. The handler must return
+/// soon after `ctx.cancellation` is cancelled.
+#[async_trait]
+pub trait ResultHandler: Send + Sync + 'static {
+    async fn on_call(&self, ctx: FunctionCallContext, call: &FunctionCall) -> FunctionResult;
+}
+
+struct ResultHandlerAdapter<H: ResultHandler> {
+    handler: H,
+    declaration: Option<FunctionDeclaration>,
+}
+
+#[async_trait]
+impl<H: ResultHandler> RawFunctionHandler for ResultHandlerAdapter<H> {
+    async fn handle_raw(&self, ctx: Arc<FunctionContext>) -> FunctionResult {
+        let call_ctx = ctx.call_context();
+        let _ticker = ctx.report_progress(&call_ctx.progress);
+        self.handler.on_call(call_ctx, &ctx.function_call).await
+    }
+
+    fn declaration(&self) -> Option<FunctionDeclaration> {
+        self.declaration.clone()
+    }
 }
 
 #[async_trait]
@@ -545,50 +732,9 @@ impl<H: FunctionHandler> RawFunctionHandler for HandlerAdapter<H> {
             Err(result) => return result,
         };
 
-        let call_ctx = FunctionCallContext {
-            transaction: transaction.clone(),
-            progress: ProgressState::new(),
-            cancellation: ctx.cancellation_token.clone(),
-        };
+        let call_ctx = ctx.call_context();
 
-        // Progress ticker: samples the counters once a second (missed ticks
-        // are skipped, not bursted) and pushes FUNCTION_PROGRESS while the
-        // call runs; aborted below as soon as it completes. Dropping the
-        // handle aborts it, so a handler that panics past the select stops it
-        // too.
-        let progress = call_ctx.progress.clone();
-        let ticker_tx = ctx.outbound_tx.clone();
-        let ticker_transaction = transaction.clone();
-
-        let ticker = AbortOnDropHandle::new(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let (done, total) = progress.load();
-                if total > 0 {
-                    let msg =
-                        Message::FunctionProgressResponse(Box::new(FunctionProgressResponse {
-                            transaction: ticker_transaction.clone(),
-                            done,
-                            all: total,
-                        }));
-                    tracing::trace!(
-                        "[{}] progress {}/{}",
-                        ticker_transaction.clone(),
-                        done,
-                        total
-                    );
-                    if ticker_tx.send(msg).is_err() {
-                        tracing::error!(
-                            "[{}] outbound channel closed, stopping progress ticker",
-                            ticker_transaction
-                        );
-                        break;
-                    }
-                }
-            }
-        }));
+        let ticker = ctx.report_progress(&call_ctx.progress);
 
         let handler = self.handler.clone();
 
@@ -663,8 +809,8 @@ impl<H: FunctionHandler> RawFunctionHandler for HandlerAdapter<H> {
         }
     }
 
-    fn declaration(&self) -> FunctionDeclaration {
-        self.handler.declaration()
+    fn declaration(&self) -> Option<FunctionDeclaration> {
+        Some(self.handler.declaration())
     }
 }
 
@@ -803,14 +949,41 @@ where
     /// agent when `run()` starts, and its `declaration().name` becomes the
     /// dispatch key for incoming calls. Names must be unique: registering a
     /// second handler with the name of an existing one silently replaces the
-    /// first. A call for a name that was never registered is logged and
-    /// dropped without a result.
+    /// first. A call for a name that was never registered is answered
+    /// with status 404.
     pub fn register_handler<H: FunctionHandler + 'static>(&mut self, handler: H) {
         let adapter = HandlerAdapter {
             handler: Arc::new(handler),
         };
-        let name = adapter.declaration().name.clone();
+        let name = adapter.handler.declaration().name;
         self.function_handlers.insert(name, Arc::new(adapter));
+    }
+
+    /// Registers a handler that makes complete results, for a declared function.
+    pub fn register_result_handler<H: ResultHandler>(
+        &mut self,
+        declaration: FunctionDeclaration,
+        handler: H,
+    ) {
+        self.function_handlers.insert(
+            declaration.name.clone(),
+            Arc::new(ResultHandlerAdapter {
+                handler,
+                declaration: Some(declaration),
+            }),
+        );
+    }
+
+    /// Registers a handler for calls that need no declaration, such as `config`, which the agent
+    /// sends for the configurations that the plugin declared.
+    pub fn register_undeclared_handler<H: ResultHandler>(&mut self, name: &str, handler: H) {
+        self.function_handlers.insert(
+            name.to_string(),
+            Arc::new(ResultHandlerAdapter {
+                handler,
+                declaration: None,
+            }),
+        );
     }
 
     /// Start the plugin runtime and process messages until shutdown.
@@ -944,9 +1117,12 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> PluginRuntime<R,
         let mut writer = self.writer.lock().await;
 
         for (name, handler) in self.function_handlers.iter() {
+            let Some(declaration) = handler.declaration() else {
+                continue;
+            };
             info!("declaring function: {}", name);
 
-            let message = Message::FunctionDeclaration(Box::new(handler.declaration()));
+            let message = Message::FunctionDeclaration(Box::new(declaration));
             if let Err(e) = writer.send(message).await {
                 error!("failed to declare function {}: {}", name, e);
                 return Err(e);
@@ -999,7 +1175,15 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> PluginRuntime<R,
                 self.handle_function_cancel(function_cancel.as_ref());
             }
             Some(Ok(Message::FunctionProgressRequest(req))) => {
-                trace!(transaction = %req.transaction, "ignoring inbound progress request");
+                // The agent extends its own deadline of the call in the same way.
+                if let Some(transaction) = self.transaction_registry.get(&req.transaction) {
+                    transaction.deadline.extend_to(EXTENSION_ON_PROGRESS);
+                }
+            }
+            Some(Ok(Message::Quit)) => {
+                info!("the agent asked the plugin to quit");
+                self.shutdown_token.cancel();
+                return Ok(true);
             }
             Some(Ok(msg)) => {
                 trace!("received message: {:?}", msg);
@@ -1072,14 +1256,38 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> PluginRuntime<R,
 
         let Some(handler) = self.function_handlers.get(&function_call.name).cloned() else {
             error!("could not find function {:#?}", function_call.name);
+            let result = FunctionResult {
+                transaction: function_call.transaction.clone(),
+                status: 404,
+                expires: 0,
+                format: "application/json".to_string(),
+                payload: json!({
+                    "status": 404,
+                    "errorMessage": "No function with this name found",
+                })
+                .to_string()
+                .into_bytes(),
+            };
+            if self
+                .outbound_tx
+                .send(Message::FunctionResult(Box::new(result)))
+                .is_err()
+            {
+                error!("outbound channel closed, cannot send the result of an unknown function");
+            }
             return;
         };
 
         let cancellation_token = CancellationToken::new();
+        let deadline = CallDeadline::after(match function_call.timeout {
+            0 => DEFAULT_CALL_TIMEOUT,
+            seconds => Duration::from_secs(seconds.into()),
+        });
 
         let function_context = Arc::new(FunctionContext {
             function_call,
             cancellation_token: cancellation_token.clone(),
+            deadline: deadline.clone(),
             outbound_tx: self.outbound_tx.clone(),
         });
 
@@ -1087,6 +1295,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> PluginRuntime<R,
         let transaction = Arc::new(Transaction {
             id,
             cancellation_token,
+            deadline,
         });
         self.transaction_registry
             .insert(transaction.id.clone(), transaction.clone());

@@ -14,13 +14,6 @@
 //! (`dyncfg_cmds2buffer`) identically. The bit layout mirrors the agent's
 //! `DYNCFG_CMDS` enum (src/libnetdata/inicfg/dyncfg.h) bit-for-bit, so the
 //! u32 conversions interoperate.
-//!
-//! Registration caveat, outside this type: the CONFIG encoder sends the
-//! action word uppercase ("CREATE"), while the agent matches it
-//! case-sensitively against lowercase "create" (pluginsd_config,
-//! src/plugins.d/pluginsd_dyncfg.c), so those declarations are logged as an
-//! unknown action and never registered — see the protocol crate's encoder
-//! (tokio_codec).
 
 use bitflags::bitflags;
 use std::fmt;

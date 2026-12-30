@@ -28,13 +28,12 @@ impl IngestService {
         );
         let machine_id = journal_host.machine_id();
         let boot_id = journal_host.boot_id();
-        let lifecycle_observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver> =
+        let lifecycle_observer: Arc<dyn journal_log_writer::LogLifecycleObserver> =
             Arc::new(FacetLifecycleObserver {
                 runtime: Arc::clone(&facet_runtime),
                 metrics: Arc::clone(&metrics),
             });
-        let artifact_sizer: Arc<dyn journal_sdk_log_writer::LogArtifactSizer> =
-            facet_runtime.clone();
+        let artifact_sizer: Arc<dyn journal_log_writer::LogArtifactSizer> = facet_runtime.clone();
         let build_journal_cfg = |tier: TierKind| {
             let origin = Origin {
                 machine_id: Some(machine_id),
@@ -76,14 +75,6 @@ impl IngestService {
             Arc::clone(&lifecycle_observer),
             Arc::clone(&artifact_sizer),
         )?;
-        Self::register_open_active_journal(&facet_runtime, &raw_journal)?;
-        for writer in [
-            &tier_writers.minute_1,
-            &tier_writers.minute_5,
-            &tier_writers.hour_1,
-        ] {
-            Self::register_open_active_journal(&facet_runtime, writer)?;
-        }
         let tier_accumulators = Self::build_tier_accumulators();
         let (decoders, routing_runtime, network_sources_runtime) = Self::build_decoder_stack(&cfg)?;
         let decoder_state_dir = cfg.journal.decoder_state_dir();
@@ -127,31 +118,14 @@ impl IngestService {
         self.network_sources_runtime.clone()
     }
 
-    fn register_open_active_journal(
-        facet_runtime: &crate::facet_runtime::FacetRuntime,
-        journal: &Log,
-    ) -> Result<()> {
-        let Some(active_file) = journal.active_file() else {
-            return Ok(());
-        };
-        facet_runtime
-            .observe_active_path_created(Path::new(active_file.path()))
-            .with_context(|| {
-                format!(
-                    "failed to register reopened active journal {}",
-                    active_file.path()
-                )
-            })
-    }
-
     fn build_raw_journal(
         cfg: &PluginConfig,
         build_journal_cfg: &impl Fn(TierKind) -> Config,
-        lifecycle_observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver>,
-        artifact_sizer: Arc<dyn journal_sdk_log_writer::LogArtifactSizer>,
-    ) -> Result<Log> {
+        lifecycle_observer: Arc<dyn journal_log_writer::LogLifecycleObserver>,
+        artifact_sizer: Arc<dyn journal_log_writer::LogArtifactSizer>,
+    ) -> Result<FlowLog> {
         let raw_dir = cfg.journal.raw_tier_dir();
-        Log::new_with_hooks(
+        FlowLog::open(
             &raw_dir,
             build_journal_cfg(TierKind::Raw),
             Some(lifecycle_observer),
@@ -168,15 +142,15 @@ impl IngestService {
     fn build_materialized_tier_writers(
         cfg: &PluginConfig,
         build_journal_cfg: &impl Fn(TierKind) -> Config,
-        lifecycle_observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver>,
-        artifact_sizer: Arc<dyn journal_sdk_log_writer::LogArtifactSizer>,
+        lifecycle_observer: Arc<dyn journal_log_writer::LogLifecycleObserver>,
+        artifact_sizer: Arc<dyn journal_log_writer::LogArtifactSizer>,
     ) -> Result<MaterializedTierWriters> {
         let minute_1_dir = cfg.journal.minute_1_tier_dir();
         let minute_5_dir = cfg.journal.minute_5_tier_dir();
         let hour_1_dir = cfg.journal.hour_1_tier_dir();
 
         Ok(MaterializedTierWriters {
-            minute_1: Log::new_with_hooks(
+            minute_1: FlowLog::open(
                 &minute_1_dir,
                 build_journal_cfg(TierKind::Minute1),
                 Some(Arc::clone(&lifecycle_observer)),
@@ -188,7 +162,7 @@ impl IngestService {
                     minute_1_dir.display()
                 )
             })?,
-            minute_5: Log::new_with_hooks(
+            minute_5: FlowLog::open(
                 &minute_5_dir,
                 build_journal_cfg(TierKind::Minute5),
                 Some(Arc::clone(&lifecycle_observer)),
@@ -200,7 +174,7 @@ impl IngestService {
                     minute_5_dir.display()
                 )
             })?,
-            hour_1: Log::new_with_hooks(
+            hour_1: FlowLog::open(
                 &hour_1_dir,
                 build_journal_cfg(TierKind::Hour1),
                 Some(Arc::clone(&lifecycle_observer)),
@@ -294,10 +268,10 @@ mod tests {
         archived_path: Arc<Mutex<Option<PathBuf>>>,
     }
 
-    impl journal_sdk_log_writer::LogLifecycleObserver for InflatingLifecycleObserver {
-        fn on_event(&self, event: &journal_sdk_log_writer::LogLifecycleEvent) {
+    impl journal_log_writer::LogLifecycleObserver for InflatingLifecycleObserver {
+        fn on_event(&self, event: &journal_log_writer::LogLifecycleEvent) {
             self.inner.on_event(event);
-            if let journal_sdk_log_writer::LogLifecycleEvent::Rotated { archived, .. } = event {
+            if let journal_log_writer::LogLifecycleEvent::Rotated { archived, .. } = event {
                 let archived_path = PathBuf::from(archived.path());
                 let sidecar =
                     crate::facet_runtime::sidecar_path(&archived_path, self.sidecar_field);
@@ -339,12 +313,10 @@ mod tests {
 
     fn committed_journal_size(path: &Path) -> u64 {
         let repository_file =
-            journal_sdk_core::repository::File::from_path(path).expect("parse journal path");
-        let journal = journal_sdk_core::JournalFile::<journal_sdk_core::file::Mmap>::open(
-            &repository_file,
-            4096,
-        )
-        .expect("open journal");
+            journal_core::repository::File::from_path(path).expect("parse journal path");
+        let journal =
+            journal_core::JournalFile::<journal_core::file::Mmap>::open(&repository_file, 4096)
+                .expect("open journal");
         let tail_offset = journal
             .journal_header_ref()
             .tail_object_offset
@@ -385,83 +357,10 @@ mod tests {
         .with_live_publish_every_entries(0);
 
         if eager {
-            config.with_open_mode(journal_sdk_log_writer::LogOpenMode::Eager)
+            config.with_open_mode(journal_log_writer::LogOpenMode::Eager)
         } else {
             config
         }
-    }
-
-    #[test]
-    fn reopened_non_strict_active_journal_is_registered_for_facets() {
-        let tmp = tempfile::tempdir().expect("create temp dir");
-        let machine_id = uuid::Uuid::from_bytes([1; 16]);
-        let boot_id = uuid::Uuid::from_bytes([2; 16]);
-        let config = || {
-            Config::new(
-                Origin {
-                    machine_id: Some(machine_id),
-                    namespace: None,
-                    source: Source::System,
-                },
-                RotationPolicy::default().with_size_of_journal_file(5_000_000),
-                RetentionPolicy::default(),
-            )
-            .with_boot_id(boot_id)
-            .with_compact(true)
-            .with_compression(Compression::None)
-            .with_live_publish_every_entries(0)
-        };
-
-        let active_path = {
-            let mut journal = Log::new(tmp.path(), config()).expect("create journal");
-            journal
-                .write_entry_with_timestamps(
-                    &[b"MESSAGE=test"],
-                    EntryTimestamps::default()
-                        .with_entry_realtime_usec(1_000_000)
-                        .with_entry_monotonic_usec(1),
-                )
-                .expect("write journal entry");
-            journal.sync().expect("sync journal");
-            journal
-                .active_file()
-                .expect("active journal")
-                .path()
-                .to_string()
-        };
-
-        // A clean drop archives the journal. Restore the Online state left by
-        // an unclean shutdown so startup exercises the reopen path.
-        // Write the header state byte directly: `open_for_append` refuses archived files.
-        let mut journal = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&active_path)
-            .expect("open journal for state update");
-        std::io::Seek::seek(&mut journal, std::io::SeekFrom::Start(16))
-            .expect("seek to header state");
-        std::io::Write::write_all(
-            &mut journal,
-            &[journal_sdk_core::file::JournalState::Online as u8],
-        )
-        .expect("write journal state");
-        journal.sync_all().expect("persist journal state");
-        drop(journal);
-
-        let reopened = Log::new(tmp.path(), config()).expect("reopen journal");
-        assert_eq!(
-            reopened.active_file().expect("reopened active").path(),
-            active_path
-        );
-        let facet_runtime = crate::facet_runtime::FacetRuntime::new(tmp.path());
-        IngestService::register_open_active_journal(&facet_runtime, &reopened)
-            .expect("register reopened journal");
-
-        assert!(
-            facet_runtime
-                .build_reconcile_plan(&[])
-                .current_active_paths
-                .contains(&active_path)
-        );
     }
 
     #[test]
@@ -522,13 +421,12 @@ mod tests {
         let facet_runtime = Arc::new(crate::facet_runtime::FacetRuntime::new(
             &cfg.journal.base_dir(),
         ));
-        let observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver> =
+        let observer: Arc<dyn journal_log_writer::LogLifecycleObserver> =
             Arc::new(FacetLifecycleObserver {
                 runtime: Arc::clone(&facet_runtime),
                 metrics: Arc::new(IngestMetrics::default()),
             });
-        let artifact_sizer: Arc<dyn journal_sdk_log_writer::LogArtifactSizer> =
-            facet_runtime.clone();
+        let artifact_sizer: Arc<dyn journal_log_writer::LogArtifactSizer> = facet_runtime.clone();
         let build_config =
             |tier| writer_config(machine_id, boot_id, Some(retained_sizes[&tier]), false);
 
@@ -547,7 +445,7 @@ mod tests {
         )
         .expect("open artifact-aware materialized writers");
 
-        // Production uses the SDK's lazy open mode. The first write creates the
+        // Production uses the lazy open mode. The first write creates the
         // protected active journal and runs retention with both hooks installed.
         for (index, writer) in [
             &mut raw,
@@ -592,7 +490,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("create temp dir");
         let facet_runtime = Arc::new(crate::facet_runtime::FacetRuntime::new(tmp.path()));
         let archived_path = Arc::new(Mutex::new(None));
-        let observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver> =
+        let observer: Arc<dyn journal_log_writer::LogLifecycleObserver> =
             Arc::new(InflatingLifecycleObserver {
                 inner: FacetLifecycleObserver {
                     runtime: Arc::clone(&facet_runtime),
@@ -602,8 +500,7 @@ mod tests {
                 sidecar_bytes: SIDECAR_BYTES,
                 archived_path: Arc::clone(&archived_path),
             });
-        let artifact_sizer: Arc<dyn journal_sdk_log_writer::LogArtifactSizer> =
-            facet_runtime.clone();
+        let artifact_sizer: Arc<dyn journal_log_writer::LogArtifactSizer> = facet_runtime.clone();
         let mut journal = Log::new_with_hooks(
             tmp.path(),
             writer_config(
@@ -668,7 +565,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("create temp dir");
         let facet_runtime = Arc::new(crate::facet_runtime::FacetRuntime::new(tmp.path()));
         let metrics = Arc::new(IngestMetrics::default());
-        let observer: Arc<dyn journal_sdk_log_writer::LogLifecycleObserver> =
+        let observer: Arc<dyn journal_log_writer::LogLifecycleObserver> =
             Arc::new(FacetLifecycleObserver {
                 runtime: Arc::clone(&facet_runtime),
                 metrics: Arc::clone(&metrics),

@@ -101,8 +101,8 @@ The OS-native sources and the OpenTelemetry log store use different query engine
 
 ### systemd journal
 
-- Netdata reads the journal files directly, one file at a time — with cached file metadata lookups on builds that use
-  `libsystemd` — so a query costs no more than the equivalent `journalctl` query on the same files.
+- Netdata reads the journal files directly, one file at a time, so a query costs no more than the equivalent
+  `journalctl` query on the same files.
 - Each query fully evaluates the newest 500,000 entries, distributes the rest of its 1,000,000-entry budget across
   the queried files, and samples beyond it. Beyond the budget:
   - the rows shown are always real entries;

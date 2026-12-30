@@ -48,6 +48,8 @@ SCRIPT_SOURCE="$(
 )"
 REPO_ROOT="$(dirname "${SCRIPT_SOURCE}")/../.."
 
+# functions.sh looks here for the Rust version that the plugins need.
+NETDATA_SOURCE_DIR="${REPO_ROOT}"
 . "${REPO_ROOT}/packaging/installer/functions.sh"
 
 JOBS=$(find_processors)

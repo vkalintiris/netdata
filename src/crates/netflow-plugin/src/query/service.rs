@@ -229,10 +229,8 @@ impl FlowQueryService {
             let tier_dir = tier_dir
                 .to_str()
                 .context("netflow tier directory contains invalid UTF-8")?;
-            let discovered = journal_sdk_registry::repository::file::scan_journal_files(tier_dir)
-                .with_context(|| {
-                format!("failed to rescan netflow tier directory {tier_dir}")
-            })?;
+            let discovered = journal_registry::repository::file::scan_journal_files(tier_dir)
+                .with_context(|| format!("failed to rescan netflow tier directory {tier_dir}"))?;
             files.extend(discovered.into_iter().map(|file| FileInfo {
                 file,
                 time_range: TimeRange::Unknown,
@@ -388,7 +386,7 @@ fn journal_registry_event(mut event: Event) -> Option<Event> {
 
 fn is_journal_notify_path(path: &Path) -> bool {
     path.to_str()
-        .is_some_and(journal_sdk_registry::repository::File::is_journal_file)
+        .is_some_and(journal_registry::repository::File::is_journal_file)
 }
 
 #[cfg(test)]
@@ -514,9 +512,9 @@ mod tests {
 
     fn file_info(path: &str) -> FileInfo {
         FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(Path::new(path))
+            file: journal_registry::repository::File::from_path(Path::new(path))
                 .expect("valid journal path"),
-            time_range: journal_sdk_registry::TimeRange::Unknown,
+            time_range: journal_registry::TimeRange::Unknown,
         }
     }
 
@@ -628,14 +626,25 @@ mod tests {
         }
     }
 
+    fn offline_inventory(tier: &Path) -> Vec<FileInfo> {
+        journal_registry::repository::file::scan_journal_files(tier.to_str().unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|file| FileInfo {
+                file,
+                time_range: TimeRange::Unknown,
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn startup_reconcile_recovers_cached_archived_journal_reopened_as_active() {
+    async fn startup_reconcile_recovers_cached_archived_journal_that_a_crash_left_open() {
         use crate::facet_runtime::FacetRuntime;
-        use journal_sdk_log_writer::{
+        use journal_log_writer::{
             Compression, Config, EntryTimestamps, Log, RetentionPolicy, RotationPolicy,
         };
 
-        use journal_sdk_registry::{Origin, Source};
+        use journal_registry::{Origin, Source};
 
         let tmp = tempfile::tempdir().expect("create backend");
         for tier in ["raw", "1m", "5m", "1h"] {
@@ -701,18 +710,34 @@ mod tests {
             .expect("seek to header state");
         std::io::Write::write_all(
             &mut journal,
-            &[journal_sdk_core::file::JournalState::Online as u8],
+            &[journal_core::file::JournalState::Online as u8],
         )
         .expect("write journal state");
         journal.sync_all().expect("persist journal state");
         drop(journal);
 
-        let reopened = Log::new(&tmp.path().join("raw"), writer_config()).expect("reopen writer");
-        assert_eq!(reopened.active_file().unwrap().path(), path);
+        struct Observer(Arc<FacetRuntime>);
+        impl journal_log_writer::LogLifecycleObserver for Observer {
+            fn on_event(&self, event: &journal_log_writer::LogLifecycleEvent) {
+                let journal_log_writer::LogLifecycleEvent::Archived { archived, .. } = event else {
+                    panic!("unexpected event {event:?}");
+                };
+                self.0.observe_archived(Path::new(archived.path())).unwrap();
+            }
+        }
         let runtime = Arc::new(FacetRuntime::new(tmp.path()));
-        runtime
-            .observe_active_path_created(Path::new(&path))
-            .expect("register reopened writer");
+        let reopened = Log::new_with_lifecycle_observer(
+            &tmp.path().join("raw"),
+            writer_config(),
+            Arc::new(Observer(Arc::clone(&runtime))),
+        )
+        .expect("reopen writer");
+        assert!(reopened.active_file().is_none());
+        // This process can end before it scans the file. The next one finds the file closed.
+        let plan = FacetRuntime::new(tmp.path())
+            .build_reconcile_plan(&offline_inventory(&tmp.path().join("raw")));
+        assert_eq!(plan.archived_files_to_scan.len(), 1);
+        assert!(!plan.rebuild_archived, "the other files stay indexed");
         let startup = facet_test_service(tmp.path(), runtime);
         startup
             .initialize_facets_before_ingest()
@@ -727,10 +752,10 @@ mod tests {
             .build_reconcile_plan(&startup.enumerate_facet_files_from_disk().unwrap());
         assert!(
             !plan.rebuild_archived,
-            "the stale archived membership must be removed"
+            "the stale archived membership must be replaced"
         );
-        assert!(plan.current_active_paths.contains(&path));
-        assert!(!plan.current_archived_paths.contains(&path));
+        assert!(plan.current_archived_paths.contains(&path));
+        assert!(plan.archived_files_to_scan.is_empty());
         let persisted = FacetRuntime::new(tmp.path());
         let mut persisted_values = persisted.snapshot().fields["PROTOCOL"].values.clone();
         persisted_values.sort();
@@ -758,7 +783,7 @@ mod tests {
     #[tokio::test]
     async fn incomplete_targeted_scan_preserves_cached_facets() {
         use crate::facet_runtime::FacetRuntime;
-        use journal_sdk_core::{JournalFile, JournalFileOptions, JournalWriter};
+        use journal_core::{JournalFile, JournalFileOptions, JournalWriter};
         for reopened_active in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             for tier in ["raw", "1m", "5m", "1h"] {
@@ -770,7 +795,7 @@ mod tests {
                 ))
             });
             for path in &paths {
-                let file = journal_sdk_core::repository::File::from_path(path).unwrap();
+                let file = journal_core::repository::File::from_path(path).unwrap();
                 let mut journal = JournalFile::create(
                     &file,
                     JournalFileOptions::new(
@@ -805,7 +830,7 @@ mod tests {
             );
             drop(initial);
             let cached = fs::read(tmp.path().join("facet-state.bin")).unwrap();
-            // Damage an SDK-written ENTRY, leaving its field/DATA chains readable.
+            // Damage a written ENTRY, leaving its field/DATA chains readable.
             let mut bytes = fs::read(&paths[0]).unwrap();
             let mut offset = u64::from_le_bytes(bytes[88..96].try_into().unwrap()) as usize;
             loop {

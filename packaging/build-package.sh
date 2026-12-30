@@ -253,6 +253,7 @@ case "${PKG_TYPE}" in
         if ! command -v rustc >/dev/null 2>&1; then
             add_cmake_option ENABLE_PLUGIN_NETFLOW Off
             add_cmake_option ENABLE_PLUGIN_OTEL Off
+            add_cmake_option ENABLE_PLUGIN_SYSTEMD_JOURNAL Off
         fi
         ;;
     *) echo "Unrecognized package type ${PKG_TYPE}." ; exit 1 ;;

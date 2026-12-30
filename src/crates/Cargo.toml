@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["jf"]
 members = [
     # Shared Rust plugin SDK: the pluginsd protocol, the plugin runtime,
     # derived-metrics charts and the value types any Netdata Rust plugin builds
@@ -40,6 +39,19 @@ members = [
     # OTel tools: OTLP load generators and a standalone OTLP-to-WAL receiver.
     "ng-ingest",
     "otel-streams",
+
+    # systemd journal files: format, reader, writer, directory registry, index
+    # and the Logs query engine.
+    "journal/journal",
+    "journal/common",
+    "journal/core",
+    "journal/host",
+    "journal/index",
+    "journal/log-writer",
+    "journal/registry",
+
+    # systemd journal plugin.
+    "systemd-journal-plugin",
 
     # NetFlow plugin.
     "netflow-plugin",
@@ -119,6 +131,15 @@ netdata-plugin-metrics = { path = "netdata-plugin/metrics" }
 netdata-plugin-protocol = { path = "netdata-plugin/protocol" }
 netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
+
+# Internal crates: systemd journal files.
+journal = { path = "journal/journal" }
+journal-common = { path = "journal/common" }
+journal-core = { path = "journal/core" }
+journal-host = { path = "journal/host" }
+journal-index = { path = "journal/index" }
+journal-log-writer = { path = "journal/log-writer" }
+journal-registry = { path = "journal/registry" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }
@@ -308,16 +329,21 @@ tower = "0.5"
 url = "2"
 zstd = "0.13"
 
-# External crates: NetFlow only.
+# External crates: systemd journal files only.
+hex = "0.4"
+hmac = "0.13"
+lzma-rust2 = { version = "0.18", default-features = false, features = ["std", "xz", "encoder"] }
+num-bigint = "0.5"
+ouroboros = "0.18"
+parking_lot = "0.12"
+ruzstd = "0.9"
+sha2 = "0.11"
+siphasher = "1"
+static_assertions = "1.1"
+walkdir = "2.5"
+windows-sys = { version = "0.61", default-features = false }
 
-# Published systemd-journal-sdk crates. Keys use the journal-sdk-* prefix;
-# in-code idents are journal_sdk_*.
-journal-sdk-common = { package = "systemd-journal-sdk-common", version = "0.12.1" }
-journal-sdk-core = { package = "systemd-journal-sdk-core", version = "0.12.1" }
-journal-sdk-host = { package = "systemd-journal-sdk-host", version = "0.12.1" }
-journal-sdk-index = { package = "systemd-journal-sdk-index", version = "0.12.1" }
-journal-sdk-log-writer = { package = "systemd-journal-sdk-log-writer", version = "0.12.1" }
-journal-sdk-registry = { package = "systemd-journal-sdk-registry", version = "0.12.1" }
+# External crates: NetFlow only.
 
 bitvec = "1.0.1"
 etherparse = "0.20.1"

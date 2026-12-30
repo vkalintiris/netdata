@@ -313,14 +313,14 @@ impl IngestService {
             timestamps = timestamps.with_source_realtime_usec(source_realtime_usec);
         }
 
-        if let Err(err) =
+        let written = self.raw_journal.write(|journal| {
             self.encode_buf
-                .encode_record_and_write(record, &mut self.raw_journal, timestamps)
-        {
+                .encode_record_and_write(record, journal, timestamps)
+        });
+        if !written {
             self.metrics
                 .journal_write_errors
                 .fetch_add(1, Ordering::Relaxed);
-            tracing::warn!("journal write failed: {}", err);
             return Err(());
         }
 

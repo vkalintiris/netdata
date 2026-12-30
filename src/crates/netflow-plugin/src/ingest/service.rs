@@ -1,14 +1,14 @@
 use super::*;
-use journal_sdk_log_writer::{LogLifecycleEvent, LogLifecycleObserver};
+use journal_log_writer::{LogLifecycleEvent, LogLifecycleObserver};
 
 mod init;
 mod runtime;
 mod tiers;
 
 struct MaterializedTierWriters {
-    minute_1: Log,
-    minute_5: Log,
-    hour_1: Log,
+    minute_1: FlowLog,
+    minute_5: FlowLog,
+    hour_1: FlowLog,
 }
 
 #[derive(Clone)]
@@ -41,7 +41,6 @@ impl LogLifecycleObserver for FacetLifecycleObserver {
                     tracing::warn!("facet runtime rotation update failed: {}", err);
                 }
             }
-            // Rotation could not create the next file. Created follows once it can.
             LogLifecycleEvent::Archived { archived, .. } => {
                 if let Err(err) = self.runtime.observe_archived(Path::new(archived.path())) {
                     self.metrics
@@ -64,7 +63,7 @@ impl LogLifecycleObserver for FacetLifecycleObserver {
 }
 
 impl MaterializedTierWriters {
-    fn get_mut(&mut self, tier: TierKind) -> &mut Log {
+    fn get_mut(&mut self, tier: TierKind) -> &mut FlowLog {
         match tier {
             TierKind::Minute1 => &mut self.minute_1,
             TierKind::Minute5 => &mut self.minute_5,
@@ -118,7 +117,7 @@ pub(crate) struct IngestService {
     pub(super) decoder_state_dir: PathBuf,
     pub(super) protected_decoder_state_namespaces: HashSet<DecoderStateNamespaceKey>,
     pub(super) last_decoder_state_persist_usec: u64,
-    pub(super) raw_journal: Log,
+    pub(super) raw_journal: FlowLog,
     pub(super) journal_host: Arc<LocalJournalProvider>,
     /// `Some` until the commit workers spawn (the rebuild's inline flush path
     /// uses it); the workers own the tier `Log`s afterwards.

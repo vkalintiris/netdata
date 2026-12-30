@@ -1,0 +1,25 @@
+[package]
+name = "journal-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Index structures and query helpers for systemd journal files"
+
+[lints]
+workspace = true
+
+[dependencies]
+regex = { workspace = true }
+roaring = { version = "0.11.4", features = ["serde"] }
+serde = { workspace = true, features = ["derive"] }
+static_assertions = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+journal-core = { workspace = true }
+journal-common = { workspace = true }
+journal-registry = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+uuid = { workspace = true }

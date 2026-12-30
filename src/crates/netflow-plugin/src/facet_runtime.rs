@@ -15,8 +15,8 @@ use crate::query::{
 };
 use anyhow::{Context, Result, bail};
 use ipnet::IpNet;
-use journal_sdk_core::file::JournalFileMap;
-use journal_sdk_registry::FileInfo;
+use journal_core::file::JournalFileMap;
+use journal_registry::FileInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -93,6 +93,8 @@ struct PersistedFacetState {
 #[derive(Debug, Clone, allocative::Allocative)]
 struct FacetState {
     indexed_archived_paths: BTreeSet<String>,
+    /// Files whose values are in `archived_fields`, but which need a new scan.
+    outdated_archived_paths: BTreeSet<String>,
     archived_fields: BTreeMap<String, FacetStore>,
     active_contributions: BTreeMap<String, FacetFileContribution>,
     published: FacetPublishedSnapshot,
@@ -154,8 +156,8 @@ pub(crate) struct FacetRuntime {
     persistence: FacetPersistence,
 }
 
-impl journal_sdk_log_writer::LogArtifactSizer for FacetRuntime {
-    fn journal_artifact_size(&self, journal_path: &Path) -> journal_sdk_log_writer::Result<u64> {
+impl journal_log_writer::LogArtifactSizer for FacetRuntime {
+    fn journal_artifact_size(&self, journal_path: &Path) -> journal_log_writer::Result<u64> {
         sidecar::journal_sidecar_bytes(journal_path)
     }
 }
@@ -377,10 +379,12 @@ impl FacetRuntime {
             if plan.rebuild_archived {
                 state.archived_fields = empty_field_stores();
                 state.indexed_archived_paths.clear();
+                state.outdated_archived_paths.clear();
                 mark_dirty(&mut state);
             }
 
             for (path, contribution) in archived_scans {
+                state.outdated_archived_paths.remove(&path);
                 merge_global_contribution(&mut state.archived_fields, &contribution);
                 if self.persistence.writes_enabled() {
                     sidecar_writes.push((PathBuf::from(&path), contribution.clone()));
@@ -507,16 +511,67 @@ impl FacetRuntime {
     }
 
     pub(crate) fn observe_rotation(&self, archived_path: &Path, active_path: &Path) -> Result<()> {
-        self.finalize_active_path(archived_path, Some(active_path))
+        self.observe_finished_file(archived_path, Some(active_path))
     }
 
-    /// The writer finalized a file but has no successor yet, for example on a
-    /// full disk. A later `observe_active_path_created` reports the next file.
+    /// The writer closed a file and has no successor for it yet.
     pub(crate) fn observe_archived(&self, archived_path: &Path) -> Result<()> {
-        self.finalize_active_path(archived_path, None)
+        let path = archived_path.to_string_lossy();
+        let was_active = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?
+            .active_contributions
+            .contains_key(path.as_ref());
+        if was_active {
+            return self.observe_finished_file(archived_path, None);
+        }
+        // An earlier process left the file open. An index made before that process ended can
+        // miss its last flows, so scan the file again. The values it has are still true. The
+        // stored state must know this too: this process can end before the scan.
+        let persist_snapshot = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
+            if !state.indexed_archived_paths.remove(path.as_ref()) {
+                return Ok(());
+            }
+            state.outdated_archived_paths.insert(path.to_string());
+            mark_topology_changed(&mut state);
+            mark_dirty(&mut state);
+            self.prepare_persist_snapshot_locked(&mut state)
+        };
+        let stored = persist_snapshot.and_then(|snapshot| self.write_snapshot(snapshot));
+        if matches!(stored, Ok(true)) {
+            return Ok(());
+        }
+        // The stored state still says that the file needs no scan.
+        self.remove_stored_state()
     }
 
-    fn finalize_active_path(&self, archived_path: &Path, active_path: Option<&Path>) -> Result<()> {
+    /// Without a stored state, the next start scans all the files.
+    fn remove_stored_state(&self) -> Result<()> {
+        if !self.persistence.writes_enabled() {
+            return Ok(());
+        }
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("facet persistence lock poisoned"))?;
+        match fs::remove_file(&self.state_path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("failed to remove {}", self.state_path.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn observe_finished_file(
+        &self,
+        archived_path: &Path,
+        active_path: Option<&Path>,
+    ) -> Result<()> {
         let archived_path_str = archived_path.to_string_lossy().to_string();
         let active_path_str = active_path.map(|path| path.to_string_lossy().to_string());
         let (sidecar_write, persist_snapshot) = {
@@ -526,10 +581,11 @@ impl FacetRuntime {
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
             mark_topology_changed(&mut state);
 
-            let mut contribution = state.active_contributions.remove(&archived_path_str);
+            let contribution = state
+                .active_contributions
+                .remove(&archived_path_str)
+                .or_else(|| state.active_contributions.remove(active_path_str.as_ref()?));
             if let Some(active_path_str) = &active_path_str {
-                contribution =
-                    contribution.or_else(|| state.active_contributions.remove(active_path_str));
                 ensure_active_contribution_entry(&mut state, active_path_str);
             }
             if let Some(contribution) = contribution {
@@ -558,12 +614,13 @@ impl FacetRuntime {
     }
 
     pub(crate) fn observe_deleted_paths(&self, deleted_paths: &[PathBuf]) -> Result<()> {
-        let (sidecar_deletes, persist_snapshot) = {
+        let (sidecar_deletes, persist_snapshot, stored_values_are_wrong) = {
             let mut state = self
                 .state
                 .lock()
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
             let mut changed = false;
+            let mut stored_values_are_wrong = false;
             let mut sidecar_deletes = Vec::new();
             if !deleted_paths.is_empty() {
                 mark_topology_changed(&mut state);
@@ -576,7 +633,11 @@ impl FacetRuntime {
                 if state.active_contributions.remove(path_str).is_some() {
                     changed = true;
                 }
-                if state.indexed_archived_paths.remove(path_str) {
+                // The stored state has the values of an outdated file, but not its path, so the
+                // next start would not notice that the file is gone.
+                let was_outdated = state.outdated_archived_paths.remove(path_str);
+                stored_values_are_wrong |= was_outdated;
+                if state.indexed_archived_paths.remove(path_str) || was_outdated {
                     state.rebuild_archived = true;
                     changed = true;
                 }
@@ -595,9 +656,12 @@ impl FacetRuntime {
             } else {
                 None
             };
-            (sidecar_deletes, persist_snapshot)
+            (sidecar_deletes, persist_snapshot, stored_values_are_wrong)
         };
 
+        if stored_values_are_wrong && let Err(err) = self.remove_stored_state() {
+            tracing::warn!("{err:#}");
+        }
         for path in sidecar_deletes {
             before_facet_disk_write_for_test(&path);
             delete_sidecar_files(&path);
@@ -853,8 +917,13 @@ impl FacetRuntime {
     }
 
     fn persist_snapshot(&self, snapshot: Option<FacetPersistSnapshot>) -> Result<()> {
+        self.write_snapshot(snapshot).map(|_| ())
+    }
+
+    /// Returns whether the snapshot is stored.
+    fn write_snapshot(&self, snapshot: Option<FacetPersistSnapshot>) -> Result<bool> {
         let Some(snapshot) = snapshot else {
-            return Ok(());
+            return Ok(false);
         };
 
         let _persist_guard = self
@@ -866,8 +935,12 @@ impl FacetRuntime {
                 .state
                 .lock()
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
-            if !state.dirty || state.dirty_generation != snapshot.generation {
-                return Ok(());
+            if !state.dirty {
+                // Another thread stored the same state.
+                return Ok(true);
+            }
+            if state.dirty_generation != snapshot.generation {
+                return Ok(false);
             }
         }
 
@@ -879,7 +952,7 @@ impl FacetRuntime {
         if state.dirty && state.dirty_generation == snapshot.generation {
             state.dirty = false;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -888,6 +961,7 @@ impl FacetState {
         let archived_fields = empty_field_stores();
         Self {
             indexed_archived_paths: BTreeSet::new(),
+            outdated_archived_paths: BTreeSet::new(),
             published: published_snapshot_from_archived_and_active_contributions(
                 &archived_fields,
                 &BTreeMap::new(),
@@ -978,6 +1052,7 @@ impl FacetState {
 
         Self {
             indexed_archived_paths,
+            outdated_archived_paths: BTreeSet::new(),
             published,
             archived_fields,
             active_contributions: BTreeMap::new(),
@@ -1790,10 +1865,10 @@ mod tests {
     use super::*;
     use crate::flow::{FlowDirection, FlowFields};
     use allocative::size_of_unique_allocated_data;
-    use journal_sdk_core::file::{JournalState, Mmap};
-    use journal_sdk_core::repository::File as JournalRepositoryFile;
-    use journal_sdk_core::{JournalFile, JournalFileOptions, JournalWriter};
-    use journal_sdk_registry::TimeRange;
+    use journal_core::file::{JournalState, Mmap};
+    use journal_core::repository::File as JournalRepositoryFile;
+    use journal_core::{JournalFile, JournalFileOptions, JournalWriter};
+    use journal_registry::TimeRange;
     use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::MutexGuard;
@@ -1883,7 +1958,7 @@ mod tests {
         drop(journal_file);
 
         FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(&path)
+            file: journal_registry::repository::File::from_path(&path)
                 .expect("parse archived registry path"),
             time_range: TimeRange::Unknown,
         }
@@ -1941,7 +2016,7 @@ mod tests {
         drop(journal_file);
 
         FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(&path)
+            file: journal_registry::repository::File::from_path(&path)
                 .expect("parse archived registry path"),
             time_range: TimeRange::Unknown,
         }
@@ -2237,8 +2312,8 @@ mod tests {
                 .unwrap();
             runtime.observe_active_path_created(&active_path).unwrap();
             let inventory = [FileInfo {
-                file: journal_sdk_registry::repository::File::from_path(&other_path).unwrap(),
-                time_range: journal_sdk_registry::TimeRange::Unknown,
+                file: journal_registry::repository::File::from_path(&other_path).unwrap(),
+                time_range: journal_registry::TimeRange::Unknown,
             }];
             let plan = runtime.build_reconcile_plan(&inventory);
             assert!(plan.rebuild_archived);
@@ -2339,7 +2414,7 @@ mod tests {
             .observe_active_path_created(&active_path)
             .expect("observe writer active path");
         let file_info = FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(&active_path)
+            file: journal_registry::repository::File::from_path(&active_path)
                 .expect("parse non-strict writer path"),
             time_range: TimeRange::Unknown,
         };
@@ -2876,6 +2951,56 @@ mod tests {
             persisted.indexed_archived_paths.contains(&fresh_path),
             "older persistence snapshots must not overwrite newer state"
         );
+    }
+
+    /// A runtime whose stored state says that this file needs no scan.
+    fn runtime_with_indexed_archive(base_dir: &Path) -> (FacetRuntime, FileInfo) {
+        let file_info = write_archived_direction_journal(base_dir, &[FlowDirection::Ingress]);
+        let runtime = FacetRuntime::new(base_dir);
+        let files = std::slice::from_ref(&file_info);
+        let scans = BTreeMap::from([(
+            file_info.file.path().to_string(),
+            FacetFileContribution::default(),
+        )]);
+        let applied = runtime
+            .apply_reconcile_plan(runtime.build_reconcile_plan(files), scans, BTreeMap::new())
+            .expect("apply plan");
+        assert_eq!(applied, FacetReconcileOutcome::Applied);
+        let plan = FacetRuntime::new(base_dir).build_reconcile_plan(files);
+        assert!(plan.archived_files_to_scan.is_empty());
+        (runtime, file_info)
+    }
+
+    #[test]
+    fn a_file_left_open_is_scanned_even_if_the_state_cannot_be_stored() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let (runtime, file_info) = runtime_with_indexed_archive(tmp.path());
+        // The temporary file of the state cannot be written.
+        let blocker = tmp
+            .path()
+            .join(FACET_STATE_FILE_NAME)
+            .with_extension("bin.tmp");
+        fs::create_dir(&blocker).expect("block the state file");
+        runtime
+            .observe_archived(Path::new(file_info.file.path()))
+            .expect("observe the file");
+        drop(runtime);
+        let plan = FacetRuntime::new(tmp.path()).build_reconcile_plan(&[file_info]);
+        assert_eq!(plan.archived_files_to_scan.len(), 1);
+    }
+
+    #[test]
+    fn values_of_a_file_deleted_before_its_new_scan_are_removed() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let (runtime, file_info) = runtime_with_indexed_archive(tmp.path());
+        let path = PathBuf::from(file_info.file.path());
+        runtime.observe_archived(&path).expect("observe the file");
+        assert!(!runtime.build_reconcile_plan(&[]).rebuild_archived);
+        runtime
+            .observe_deleted_paths(&[path])
+            .expect("observe the deletion");
+        assert!(runtime.build_reconcile_plan(&[]).rebuild_archived);
+        assert!(load_persisted_state(&runtime.state_path).is_none());
     }
 
     #[test]
