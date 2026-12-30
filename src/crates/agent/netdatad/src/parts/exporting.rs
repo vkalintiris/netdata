@@ -12,7 +12,8 @@ use std::sync::{Arc, mpsc};
 use nd_collect::HostSink;
 use nd_config::Config as File;
 use nd_exporting::{
-    Config, Environment, Instance, ModelSource, Report, Section, run, tls_without_verification,
+    Config, CpuTime, Environment, Instance, ModelSource, Report, Section, run,
+    tls_without_verification,
 };
 use nd_model::Host;
 use nd_pulse::ExportingCharts;
@@ -42,21 +43,32 @@ pub fn configuration(user: &Path, stock: &Path, hostname: &str) -> Config {
     Config::from_sections(&sections, hostname)
 }
 
+enum Told {
+    Instance(Report),
+    /// The time of what is done for all instances together.
+    Cpu(CpuTime),
+}
+
 /// Makes the charts of the exporters until there are no more reports.
-fn chart(reports: &mpsc::Receiver<Report>, localhost: Arc<Host>) {
+fn chart(reports: &mpsc::Receiver<Told>, localhost: Arc<Host>) {
+    let update_every = localhost.info().update_every;
     let sink = HostSink::new(localhost);
     let mut charts = ExportingCharts::default();
     for report in reports {
-        charts.update(&sink, &report);
+        match report {
+            Told::Instance(report) => charts.update(&sink, &report),
+            Told::Cpu(time) => charts.update_main(&sink, time, update_every),
+        }
     }
 }
 
-/// Starts the exporters that are configured.
+/// Starts the exporters that are configured. Without `netdata pulse` of `[plugins]` they have no charts of their own.
 pub fn start(
     parts: &mut Parts,
     instances: Vec<Instance>,
     source: Arc<ModelSource>,
     localhost: &Arc<Host>,
+    has_charts: bool,
 ) {
     if instances.is_empty() {
         return;
@@ -69,13 +81,19 @@ pub fn start(
         }
     };
     let (tell, reports) = mpsc::channel();
+    // without charts nobody listens
+    let tell = move |told| {
+        if has_charts {
+            // the charts end after the exporters
+            let _ = tell.send(told);
+        }
+    };
+    let tell_cpu = tell.clone();
     let environment = Environment {
         update_every: localhost.info().update_every,
         tls,
-        report: Arc::new(move |report| {
-            // the charts end after the exporters
-            let _ = tell.send(report);
-        }),
+        report: Arc::new(move |report| tell(Told::Instance(report))),
+        report_cpu: Arc::new(move |time| tell_cpu(Told::Cpu(time))),
     };
     let localhost = localhost.clone();
     parts.task(

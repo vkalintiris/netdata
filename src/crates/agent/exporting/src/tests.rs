@@ -881,6 +881,7 @@ async fn run_exports_at_each_interval() {
         report: Arc::new(move |report: Report| {
             let _ = sender.send(report);
         }),
+        report_cpu: Arc::new(drop),
     };
     let mock = Arc::new(source(|_| (7.0, 1_000_000_000, 7.0)));
     let engine = tokio::spawn(run(vec![graphite], mock, environment));

@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use crate::commands::{Command, Commands, Socket};
 use crate::environment::{self, Found, Variables};
 use crate::frame::Parts;
+use crate::memory::Trimmer;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
     alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model,
@@ -561,7 +562,13 @@ pub async fn run(ground: Ground) -> bool {
     if let Some(ml) = &ml {
         ml::start(&mut parts, ml, &model.hosts, &model.localhost);
     }
-    exporting::start(&mut parts, exporting.instances, source, &model.localhost);
+    exporting::start(
+        &mut parts,
+        exporting.instances,
+        source,
+        &model.localhost,
+        settings.plugins.pulse,
+    );
     let watched = cloud::Watched {
         hosts: model.hosts.clone(),
         health: health.clone(),
@@ -584,6 +591,13 @@ pub async fn run(ground: Ground) -> bool {
         runtime: tokio::runtime::Handle::current(),
     };
     pulse::start(&mut parts, &settings, pulse, &model.localhost, sources);
+    let mut trimmer = Trimmer::default();
+    parts.every_blocking(
+        Step::Maintenance,
+        "unused memory",
+        Trimmer::EVERY,
+        move || trimmer.look(),
+    );
     let mut watch = Watch::new(status.clone());
     parts.every_blocking(Step::Maintenance, "status file", Watch::EVERY, move || {
         watch.look();

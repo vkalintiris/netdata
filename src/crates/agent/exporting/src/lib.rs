@@ -8,6 +8,7 @@
 //! - [`Report`] carries the statistics of the self-monitoring charts described by [`CHARTS`].
 
 mod config;
+mod cpu;
 mod encode;
 mod engine;
 mod model;
@@ -24,6 +25,7 @@ mod value;
 pub use config::{
     Config, Connector, DataSource, Instance, LabelOptions, PullConfig, Section, Transport,
 };
+pub use cpu::CpuTime;
 pub use encode::{Batch, format_batch};
 pub use engine::{Environment, run};
 pub use model::{Alerts, ChartView, DimensionView, HostView, ModelSource};
@@ -33,7 +35,7 @@ pub use source::{
     Alert, Chart, ChartInfo, Collected, Dimension, DimensionInfo, Host, HostInfo, Label, Latest,
     Source,
 };
-pub use stats::{CHARTS, ChartSpec, Report, Stats};
+pub use stats::{CHARTS, ChartSpec, Report, Stats, chart_id};
 pub use value::Window;
 
 #[cfg(test)]

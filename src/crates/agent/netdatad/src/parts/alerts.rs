@@ -6,7 +6,7 @@
 //!   tables from which Cloud gets both kinds.
 //! - Gives: [`Rules`] to the API; and to `nd-health` its [`OtherAlerts`](nd_health::OtherAlerts), so that everything that
 //!   shows alerts shows both kinds.
-//! - Runs: [`Alerts::run`] on a thread of its own. The scripts are child processes.
+//! - Runs: [`Alerts::run`] on a thread of its own, and [`Alerts::run_slow`] on two for queries that take long. The scripts are child processes.
 //! - Start: after health has read its files, whose names the rules must not have. Stop: [`Step::ExportersHealthWeb`].
 //! - Commands: `reload-alerts`; `reload-health` reads these files too.
 //! - With `[health] enabled = no` nothing is read and nothing runs.
@@ -16,6 +16,7 @@ mod page;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use nd_alerts::{
     Alerts, Change, Chart, Clocks, CloudTables, Daemon, Held, Node, Options, OtherAlerts,
@@ -41,6 +42,11 @@ use crate::frame::Parts;
 use crate::protocol::Answer;
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
+
+/// A rule whose query takes longer than this does not hold up the others any more.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// How many of such queries run at once.
+const SLOW_THREADS: usize = 2;
 
 /// The alerts of `alerts.d`.
 pub type Rules = Alerts<Agent>;
@@ -348,7 +354,7 @@ pub fn open(needs: &Needs<'_>) -> Arc<Rules> {
             queries: needs.queries.clone(),
             started: needs.started,
         };
-        Alerts::new(agent, options)
+        Alerts::new(agent, options).run_slow_apart(PATIENCE)
     });
     if health.is_on {
         needs
@@ -404,4 +410,14 @@ pub async fn start(parts: &mut Parts, rules: &Arc<Rules>, commands: &Commands) {
         },
         move || running.run(),
     );
+    for number in 0..SLOW_THREADS {
+        let (running, stopped) = (rules.clone(), rules.clone());
+        parts.thread(
+            Step::ExportersHealthWeb,
+            "slow alert rules",
+            &format!("HEALTH[SLOW{number}]"),
+            move || stopped.stop_slow(),
+            move || running.run_slow(),
+        );
+    }
 }

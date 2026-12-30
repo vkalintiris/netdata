@@ -412,3 +412,47 @@ fn what_arrived_is_not_sent_again_after_a_crash() {
     sim.run(30, &[]);
     assert_eq!(sim.messages().len(), 200);
 }
+
+#[test]
+fn a_query_that_takes_long_runs_apart_from_the_others() {
+    let mut sim = Sim::new(&usage());
+    // every query takes too long
+    let alerts = std::mem::replace(&mut sim.alerts, Sim::new("groups: []").alerts);
+    sim.alerts = alerts.run_slow_apart(Duration::ZERO);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    let values = [(LOCAL, "disk.root", 95.0)];
+    sim.run(10, &values);
+    let error = |sim: &Sim| {
+        let listing = sim.alerts.respond(Endpoint::Rules, None, "").1;
+        listing.contains("runs apart from the others")
+    };
+    assert!(error(&sim));
+    assert_eq!(statuses(&sim), [""; 0]);
+    // the answer comes, and the next run of the rule uses it
+    assert!(sim.alerts.answer_slow());
+    sim.run(10, &values);
+    assert!(!error(&sim));
+    assert_eq!(statuses(&sim), ["CRITICAL"]);
+    // what is well again is told too, by the answer after that
+    let values = [(LOCAL, "disk.root", 10.0)];
+    sim.run(5, &values);
+    assert!(sim.alerts.answer_slow());
+    sim.run(10, &values);
+    assert_eq!(statuses(&sim), ["CRITICAL", "CLEAR"]);
+    sim.alerts.stop();
+    assert!(!sim.alerts.answer_slow());
+}
+
+#[test]
+fn a_rule_that_runs_seldom_waits_for_a_query_that_takes_long() {
+    let mut sim = Sim::new(&usage().replace("interval: 10s", "interval: 10m"));
+    // every query takes too long
+    let alerts = std::mem::replace(&mut sim.alerts, Sim::new("groups: []").alerts);
+    sim.alerts = alerts.run_slow_apart(Duration::ZERO);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    sim.run(601, &[(LOCAL, "disk.root", 95.0)]);
+    // at its first run, without the other threads
+    assert_eq!(statuses(&sim), ["CRITICAL"]);
+}

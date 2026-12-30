@@ -187,3 +187,54 @@ fn the_allocator_has_a_chart_when_pulse_is_extended() {
     });
     assert!(running.stop(Signal::SIGTERM).success());
 }
+
+/// The ids of the charts of exporting, once an exporter has sent for a while.
+fn charts_of_exporting(pulse: &str) -> Vec<String> {
+    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
+    let agent = Agent::new();
+    agent.configure(&format!("[plugins]\n netdata pulse = {pulse}\n"));
+    let conf = format!(
+        "[exporting:global]\n enabled = yes\n[json:mine]\n enabled = yes\n update every = 1\n destination = {}\n",
+        receiver.local_addr().unwrap()
+    );
+    fs::write(agent.at("etc/exporting.conf"), conf).unwrap();
+    let running = agent.start();
+    let (mut sent, _) = receiver.accept().unwrap();
+    sent.set_read_timeout(Some(PATIENCE)).unwrap();
+    // two rounds, and the charts of the first are there at the second
+    let (mut text, mut buffer) = (Vec::new(), [0; 65536]);
+    let lines = |text: &[u8]| {
+        let times = String::from_utf8_lossy(text);
+        let times = times
+            .lines()
+            .filter_map(|line| line.split("\"timestamp\":").nth(1));
+        times
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    while lines(&text) < 4 {
+        let read = sent.read(&mut buffer).unwrap();
+        assert!(read > 0);
+        text.extend(&buffer[..read]);
+    }
+    let charts = agent.json("/api/v1/charts");
+    let ids = charts["charts"].as_object().unwrap().keys();
+    let ids = ids.filter(|id| id.starts_with("netdata.exporting_"));
+    let ids = ids.cloned().collect();
+    assert!(running.stop(Signal::SIGTERM).success());
+    ids
+}
+
+#[test]
+fn exporters_have_charts_of_their_own_only_with_pulse() {
+    let ids = [
+        "netdata.exporting_main_thread_cpu",
+        "netdata.exporting_mine_metrics",
+        "netdata.exporting_mine_bytes",
+        "netdata.exporting_mine_ops",
+        "netdata.exporting_mine_thread_cpu",
+    ];
+    assert_eq!(charts_of_exporting("yes"), ids);
+    assert_eq!(charts_of_exporting("no"), [""; 0]);
+}

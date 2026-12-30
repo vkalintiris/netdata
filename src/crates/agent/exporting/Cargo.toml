@@ -19,6 +19,7 @@ nd-base = { workspace = true }
 nd-model = { workspace = true }
 nd-storage = { workspace = true }
 nd-text = { workspace = true }
+nix = { workspace = true, features = ["resource", "time"] }
 prost = { workspace = true }
 rustls = { workspace = true, features = ["std", "tls12"] }
 serde_json = { workspace = true, optional = true }

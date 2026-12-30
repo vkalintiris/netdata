@@ -3,6 +3,8 @@
 
 use nd_base::ChartType;
 
+use crate::cpu::CpuTime;
+
 /// Counts since the previous report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -28,6 +30,8 @@ pub struct Report {
     pub instance: String,
     pub update_every: u32,
     pub stats: Stats,
+    /// What sending took since the start.
+    pub cpu: CpuTime,
 }
 
 /// A chart of every instance, of type `netdata`, plugin `exporting` and family `exporting`. The dimensions are
@@ -45,11 +49,15 @@ pub struct ChartSpec {
     values: fn(&Stats) -> [u64; 5],
 }
 
+/// The id of a chart of an instance without its type: `exporting_<instance>_<what>`.
+pub fn chart_id(instance: &str, what: &str) -> String {
+    let id = format!("exporting_{instance}_{what}");
+    String::from_utf8_lossy(&nd_text::sanitize::fix_chart_name(id)).into_owned()
+}
+
 impl ChartSpec {
-    /// The id of the chart without its type: `exporting_<instance>_<what>`.
     pub fn id(&self, instance: &str) -> String {
-        let id = format!("exporting_{instance}_{}", self.id_suffix);
-        String::from_utf8_lossy(&nd_text::sanitize::fix_chart_name(id)).into_owned()
+        chart_id(instance, self.id_suffix)
     }
 
     /// The dimensions with their values.

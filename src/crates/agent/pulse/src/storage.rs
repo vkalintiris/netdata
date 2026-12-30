@@ -65,22 +65,36 @@ fn total(d: &Dbengine, of: fn(&nd_dbengine::engine::IoStatistics) -> u64) -> u64
     d.engine.tiers.iter().map(of).sum()
 }
 
-static ERRORS: [ChartDef<Dbengine>; 1] = [netdata(ChartDef {
-    id: "dbengine_global_errors",
-    family: "dbengine io",
-    title: "Netdata DB engine errors",
-    units: "errors/s",
-    priority: 135404,
-    dims: &[
-        counter("io_errors", |d: &Dbengine| {
-            total(d, |t| t.write_errors + t.read_errors).into()
-        }),
-        counter("fs_errors", |d: &Dbengine| {
-            total(d, |t| t.open_errors).into()
-        }),
-    ],
-    ..ChartDef::LINE
-})];
+static ERRORS: [ChartDef<Dbengine>; 2] = [
+    netdata(ChartDef {
+        id: "dbengine_global_errors",
+        family: "dbengine io",
+        title: "Netdata DB engine errors",
+        units: "errors/s",
+        priority: 135404,
+        dims: &[
+            counter("io_errors", |d: &Dbengine| {
+                total(d, |t| t.write_errors + t.read_errors).into()
+            }),
+            counter("fs_errors", |d: &Dbengine| {
+                total(d, |t| t.open_errors).into()
+            }),
+        ],
+        ..ChartDef::LINE
+    }),
+    // C has no such chart: there collection never waits for the disk
+    netdata(ChartDef {
+        id: "dbengine_collection_waits",
+        family: "dbengine io",
+        title: "Netdata DB engine samples that waited for a slow disk",
+        units: "samples/s",
+        priority: 135405,
+        dims: &[counter("waited", |d: &Dbengine| {
+            total(d, |t| t.collection_waits).into()
+        })],
+        ..ChartDef::LINE
+    }),
+];
 
 static ENGINE: [ChartDef<Dbengine>; 4] = [
     netdata(ChartDef {

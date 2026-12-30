@@ -20,6 +20,7 @@ use crate::{
     published::{Published, refusal},
     readers::Shelf,
     schedule::{Look, Schedule, next_second_ms, until_next_look},
+    slow,
     store::{News, Past, State as Stored, Store},
     transition::{Origin, Shown, Transition},
     trial::Trial,
@@ -54,7 +55,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// The longest time of one query. All rules wait for it.
+/// The longest time of one query. All rules wait for it, unless [`Alerts::run_slow_apart`] was called and its rule runs often.
 const QUERY_TIME: Duration = Duration::from_secs(30);
 /// How long the end of the daemon waits for messages on their way. Those that need longer are sent again after the start.
 const LAST_MESSAGES: Duration = Duration::from_secs(1);
@@ -97,6 +98,9 @@ pub struct Alerts<D: Daemon> {
     wake: (Mutex<()>, Condvar),
     /// The dynamic configuration has given back what it saved.
     is_replayed: AtomicBool,
+    slow: slow::Queries,
+    /// How long the rules wait for one of their queries before it runs apart. None: until its end.
+    patience: Option<Duration>,
     /// Since when the rules wait for that, by the uptime, until the log has said so.
     waits_since: Mutex<Option<u64>>,
     pub(crate) counters: Counters,
@@ -194,9 +198,44 @@ impl<D: Daemon> Alerts<D> {
             stopping: Cancellation::default(),
             wake: Default::default(),
             is_replayed: AtomicBool::new(false),
+            slow: slow::Queries::default(),
+            patience: None,
             waits_since: Mutex::default(),
             counters: Counters::default(),
         }
+    }
+
+    /// A query of a rule that takes longer than this runs apart from the others from then on: threads have to call
+    /// [`run_slow`](Self::run_slow). Its rule uses the last answer, which is some seconds old, and has none at first.
+    pub fn run_slow_apart(self, patience: Duration) -> Self {
+        Self {
+            patience: Some(patience),
+            ..self
+        }
+    }
+
+    /// Runs the queries that take long, until the end of the daemon. For a few threads.
+    pub fn run_slow(&self) {
+        while self.answer_slow() {}
+    }
+
+    /// Waits for the next of these queries, and runs it. False when the daemon ends.
+    pub fn answer_slow(&self) -> bool {
+        self.slow.answer_next(|text, offset_ms| {
+            let time_ms = self.now_ms();
+            let Some(nodes) = self.read_nodes(time_ms) else {
+                return Err("the daemon ends".into());
+            };
+            let query = Query::new(text, self.engine_options())?;
+            let reads = |guid: &[u8]| nodes.runs(guid);
+            World::new(self, &reads, &nodes).ask(&query, time_ms - offset_ms, QUERY_TIME)
+        })
+    }
+
+    /// Ends [`run_slow`](Self::run_slow), without a wait for it.
+    pub fn stop_slow(&self) {
+        self.stopping.cancel();
+        self.slow.stop();
     }
 
     pub fn daemon(&self) -> &D {
@@ -651,7 +690,7 @@ impl<D: Daemon> Alerts<D> {
 
     /// Stops the queries, then stores what there is. No run comes after it.
     fn end(&self) {
-        self.stopping.cancel();
+        self.stop_slow();
         {
             let (mutex, wake) = &self.wake;
             let _guard = lock(mutex);
@@ -828,6 +867,9 @@ impl<D: Daemon> Alerts<D> {
     /// Runs the rules that are due. None when the daemon stops.
     fn evaluate(&self, state: &mut State, time_ms: i64, nodes: &Nodes) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
+        if state.has_new_rules {
+            self.slow.clear();
+        }
         // for a rule that panics halfway
         let before = state.engine.save();
         let uptime = self.uptime();
@@ -837,7 +879,8 @@ impl<D: Daemon> Alerts<D> {
             }
         }
         let (world, mut messages) = loop {
-            let world = World::new(self, &reads, nodes).guard(&state.engine, &state.defective);
+            let mut world = World::new(self, &reads, nodes).guard(&state.engine, &state.defective);
+            world.run_ms = Some(time_ms);
             let run = catch_unwind(AssertUnwindSafe(|| state.engine.run(time_ms, &world)));
             let panic = match run {
                 Ok(messages) => break (world, messages),
@@ -1245,6 +1288,8 @@ struct World<'a, D: Daemon> {
     options: EngineOptions,
     /// When all queries have to be done.
     end: Option<Instant>,
+    /// When the rules run. None for a trial, and for a query that runs apart.
+    run_ms: Option<i64>,
     /// The answers of queries that ask only for labels, which alerts of one rule share.
     answers: RefCell<HashMap<String, Rc<Vec<Row>>>>,
     /// The series of the selectors of a query, indexed once: of the first for places, and of all with what is gone.
@@ -1252,6 +1297,8 @@ struct World<'a, D: Daemon> {
     watched: Indexes,
     /// The queries of the engine's rules by their addresses, with the rule of each.
     rules: HashMap<usize, (String, String)>,
+    /// How often the rules of these queries run.
+    intervals: HashMap<usize, i64>,
     /// Those of rules that do not run.
     blocked: HashSet<usize>,
     /// The last query of a rule that the engine asked for: that rule is at work.
@@ -1275,10 +1322,12 @@ impl<'a, D: Daemon> World<'a, D> {
             nodes,
             options: alerts.engine_options(),
             end: None,
+            run_ms: None,
             answers: RefCell::default(),
             selected: RefCell::default(),
             watched: RefCell::default(),
             rules: HashMap::new(),
+            intervals: HashMap::new(),
             blocked: HashSet::new(),
             last: Cell::new(0),
         }
@@ -1286,7 +1335,12 @@ impl<'a, D: Daemon> World<'a, D> {
 
     /// Notes the rules of the engine, which is about to run, and leaves out the defective ones.
     fn guard(mut self, engine: &Engine, defective: &BTreeSet<(String, String)>) -> Self {
-        for (rule, ..) in engine.alerts() {
+        let intervals = engine
+            .groups()
+            .iter()
+            .flat_map(|group| group.rules.iter().map(|_| group.interval_ms));
+        for ((rule, ..), interval_ms) in engine.alerts().zip(intervals) {
+            let every_ms = rule.every_ms.unwrap_or(interval_ms);
             let name = (rule.name.clone(), rule.query.text.clone());
             let is_blocked = defective.contains(&name);
             for query in [Some(&rule.query), rule.when.as_ref()]
@@ -1298,6 +1352,7 @@ impl<'a, D: Daemon> World<'a, D> {
                     self.blocked.insert(address);
                 }
                 self.rules.insert(address, name.clone());
+                self.intervals.insert(address, every_ms);
             }
         }
         self
@@ -1313,7 +1368,7 @@ impl<'a, D: Daemon> World<'a, D> {
             let first = query.selector_texts().into_iter().next();
             Series::new(
                 first
-                    .map(|one| self.series(&one, time_ms))
+                    .map(|one| self.series(&one, time_ms, Self::ask_now))
                     .into_iter()
                     .collect(),
             )
@@ -1324,8 +1379,11 @@ impl<'a, D: Daemon> World<'a, D> {
     fn watched(&self, query: &Query, time_ms: i64) -> Rc<Series> {
         let series = |_: &str| {
             let selectors = query.selector_texts().into_iter();
-            let parts = selectors
-                .map(|one| self.series(&format!("last_over_time({one}[{LOOK_BACK}])"), time_ms));
+            // when there is no answer, nothing counts as gone
+            let parts = selectors.map(|one| {
+                let text = format!("last_over_time({one}[{LOOK_BACK}])");
+                self.series(&text, time_ms, Self::rows)
+            });
             Series::new(parts.collect())
         };
         Self::indexed(&self.watched, query, series)
@@ -1343,29 +1401,29 @@ impl<'a, D: Daemon> World<'a, D> {
     }
 
     /// Whom a selector finds. Nobody when that fails: the query of the rule then says why.
-    fn series(&self, text: &str, time_ms: i64) -> Rc<Vec<Row>> {
+    fn series(
+        &self,
+        text: &str,
+        time_ms: i64,
+        ask: impl Fn(&Self, &Query, i64) -> Result<Vec<Row>, String>,
+    ) -> Rc<Vec<Row>> {
         if let Some(rows) = self.answers.borrow().get(text) {
             return rows.clone();
         }
         let query = Query::new(text, self.options);
-        let rows = query.and_then(|query| self.rows(&query, time_ms));
+        let rows = query.and_then(|query| ask(self, &query, time_ms));
         let rows = Rc::new(rows.unwrap_or_default());
         self.answers.borrow_mut().insert(text.into(), rows.clone());
         rows
     }
-}
 
-impl<D: Daemon> Data for World<'_, D> {
-    fn rows(&self, query: &Query, time_ms: i64) -> Result<Vec<Row>, String> {
-        let address = std::ptr::from_ref(query) as usize;
-        if self.rules.contains_key(&address) {
-            self.last.set(address);
-            // an error leaves the alerts of the rule as they are
-            if self.blocked.contains(&address) {
-                return Err("a defect stopped this rule, see the log".into());
-            }
-        }
-        let end = Instant::now() + QUERY_TIME;
+    /// The place of an alert stays what it was at first, so this waits for the answer.
+    fn ask_now(&self, query: &Query, time_ms: i64) -> Result<Vec<Row>, String> {
+        self.ask(query, time_ms, QUERY_TIME)
+    }
+
+    fn ask(&self, query: &Query, time_ms: i64, limit: Duration) -> Result<Vec<Row>, String> {
+        let end = Instant::now() + limit;
         let control = Control {
             cancellation: self.alerts.stopping.clone(),
             deadline: Some(self.end.map_or(end, |all| end.min(all))),
@@ -1381,6 +1439,40 @@ impl<D: Daemon> Data for World<'_, D> {
             row.value = without_noise(row.value);
         }
         Ok(rows)
+    }
+}
+
+impl<D: Daemon> Data for World<'_, D> {
+    fn rows(&self, query: &Query, time_ms: i64) -> Result<Vec<Row>, String> {
+        let address = std::ptr::from_ref(query) as usize;
+        if self.rules.contains_key(&address) {
+            self.last.set(address);
+            // an error leaves the alerts of the rule as they are
+            if self.blocked.contains(&address) {
+                return Err("a defect stopped this rule, see the log".into());
+            }
+        }
+        let (Some(patience), Some(run_ms)) = (self.alerts.patience, self.run_ms) else {
+            return self.ask_now(query, time_ms);
+        };
+        let (slow, offset_ms) = (&self.alerts.slow, run_ms - time_ms);
+        let every_ms = self.intervals.get(&self.last.get()).copied();
+        let every_ms = every_ms.unwrap_or(DEFAULT_INTERVAL_MS).max(1);
+        if Duration::from_millis(every_ms.unsigned_abs()) > slow::OFTEN {
+            return self.ask_now(query, time_ms);
+        }
+        let next_due = every_ms - run_ms.rem_euclid(every_ms);
+        let next_due = Duration::from_millis(next_due.unsigned_abs());
+        if let Some(answer) = slow.take(&query.text, offset_ms, next_due, patience) {
+            return answer;
+        }
+        let start = Instant::now();
+        let answer = self.ask(query, time_ms, patience);
+        if answer.is_err() && start.elapsed() >= patience {
+            slow.add(&query.text, offset_ms);
+            return Err(slow::NO_ANSWER.into());
+        }
+        answer
     }
 
     fn removed(&self, rule: &Rule, labels: &Labels, time_ms: i64) -> bool {

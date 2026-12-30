@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::config::{Connector, Instance};
+use crate::cpu::{CpuTime, Meter};
 use crate::encode::{Batch, format_all};
 use crate::send::{Connection, request_header};
 use crate::source::Source;
@@ -34,6 +35,8 @@ pub struct Environment {
     pub tls: Arc<ClientConfig>,
     /// Receives the statistics of each instance after each of its batches.
     pub report: Arc<dyn Fn(Report) + Send + Sync>,
+    /// Receives what the reading and formatting for all instances took since the start, at each tick.
+    pub report_cpu: Arc<dyn Fn(CpuTime) + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -48,6 +51,7 @@ pub(crate) struct Queue {
     capacity: usize,
     state: Mutex<State>,
     pub ready: Notify,
+    cpu: Meter,
 }
 
 impl Queue {
@@ -62,6 +66,7 @@ impl Queue {
             capacity,
             state: Mutex::new(State::default()),
             ready: Notify::new(),
+            cpu: Meter::default(),
         }
     }
 
@@ -111,6 +116,7 @@ impl Queue {
             instance: self.instance.name.clone(),
             update_every: self.instance.update_every,
             stats,
+            cpu: self.cpu.time(),
         });
     }
 }
@@ -375,12 +381,18 @@ fn is_due(now: Seconds, update_every: u32, tick: u32) -> bool {
     now % every >= every - Seconds::from(tick)
 }
 
+/// The time of `sender` counts for its instance.
+async fn measured(queue: Arc<Queue>, sender: impl Future<Output = ()>) {
+    queue.cpu.measure_all(sender).await;
+}
+
 /// Exports to every instance until the future is dropped. It returns at once when there is no instance.
 pub async fn run<S: Source>(instances: Vec<Instance>, source: Arc<S>, environment: Environment) {
     if instances.is_empty() {
         return;
     }
     let tick = environment.update_every.max(1);
+    let cpu = Arc::new(Meter::default());
     let mut tasks = JoinSet::new();
     let queues: Vec<Arc<Queue>> = instances
         .into_iter()
@@ -388,10 +400,12 @@ pub async fn run<S: Source>(instances: Vec<Instance>, source: Arc<S>, environmen
             let queue = Arc::new(Queue::new(instance));
             #[cfg(feature = "mongodb")]
             if matches!(queue.instance.connector, Connector::MongoDb { .. }) {
-                tasks.spawn(crate::mongo::sender(queue.clone(), environment.clone()));
+                let sender = crate::mongo::sender(queue.clone(), environment.clone());
+                tasks.spawn(measured(queue.clone(), sender));
                 return queue;
             }
-            tasks.spawn(sender(queue.clone(), environment.clone()));
+            let sender = sender(queue.clone(), environment.clone());
+            tasks.spawn(measured(queue.clone(), sender));
             queue
         })
         .collect();
@@ -418,16 +432,18 @@ pub async fn run<S: Source>(instances: Vec<Instance>, source: Arc<S>, environmen
             }
         }
         if due.is_empty() {
+            (environment.report_cpu)(cpu.time());
             continue;
         }
 
-        let source = source.clone();
+        let (source, meter) = (source.clone(), cpu.clone());
         let walk = tokio::task::spawn_blocking(move || {
             let jobs: Vec<(&Instance, Window)> = due
                 .iter()
                 .map(|(queue, window)| (&queue.instance, *window))
                 .collect();
-            let batches = format_all(source.as_ref(), &jobs, (now_us / 1000) as i64);
+            let batches =
+                meter.measure(|| format_all(source.as_ref(), &jobs, (now_us / 1000) as i64));
             for ((queue, _), batch) in due.iter().zip(batches) {
                 queue.push(batch);
             }
@@ -435,6 +451,7 @@ pub async fn run<S: Source>(instances: Vec<Instance>, source: Arc<S>, environmen
         if let Err(error) = walk.await {
             tracing::error!("EXPORTING: cannot format metrics: {error}");
         }
+        (environment.report_cpu)(cpu.time());
     }
 }
 
@@ -470,6 +487,7 @@ mod tests {
             report: Arc::new(move |report: Report| {
                 let _ = sender.send(report.stats);
             }),
+            report_cpu: Arc::new(drop),
         };
         (environment, reports)
     }

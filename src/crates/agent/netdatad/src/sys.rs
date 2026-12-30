@@ -147,6 +147,25 @@ pub fn allocator() -> Option<Allocator> {
     None
 }
 
+/// Gives back the free pages of all arenas, also those between used ones.
+pub fn trim_malloc() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: always safe to call; it takes the locks of the arenas itself.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Bytes in memory that belong to no file.
+pub fn anonymous_memory() -> Option<usize> {
+    let pages = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let mut pages = pages.split_whitespace().skip(1).map(str::parse::<usize>);
+    let (resident, shared) = (pages.next()?.ok()?, pages.next()?.ok()?);
+    // SAFETY: always safe to call.
+    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    Some(resident.saturating_sub(shared) * size)
+}
+
 fn check(result: c_int) -> io::Result<c_int> {
     if result == -1 {
         Err(io::Error::last_os_error())

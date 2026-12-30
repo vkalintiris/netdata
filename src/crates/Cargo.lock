@@ -2978,6 +2978,7 @@ dependencies = [
  "nd-storage",
  "nd-system-info",
  "nd-text",
+ "nix",
  "prost",
  "rcgen",
  "rustls",

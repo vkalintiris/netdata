@@ -368,6 +368,24 @@ fn only_extended_charts_are_left_out_without_it() {
 }
 
 #[test]
+fn waits_for_a_slow_disk_are_shown() {
+    let mut daemon = daemon(false);
+    let mut figures = figures();
+    let tier = nd_dbengine::engine::IoStatistics {
+        collection_waits: 3,
+        ..Default::default()
+    };
+    if let Some(dbengine) = &mut figures.dbengine {
+        dbengine.engine.tiers = vec![tier, tier];
+    }
+    daemon.collect(0, &figures, None);
+    assert_eq!(
+        daemon.value("netdata.dbengine_collection_waits", "waited"),
+        6
+    );
+}
+
+#[test]
 fn web_figures_stay_between_requests() {
     let mut daemon = daemon(true);
     let counters = daemon.pulse.counters().clone();
@@ -603,11 +621,19 @@ fn exporting_charts() {
             sent_bytes: 90,
             ..Default::default()
         },
+        cpu: nd_exporting::CpuTime {
+            user: 2000,
+            system: 1000,
+        },
     };
     charts.update(&*recorder, &report);
     report.stats.buffered_bytes = 200;
     charts.update(&*recorder, &report);
-    let all = recorder.charts();
+    let mut all = recorder.charts();
+    let cpu = all.shift_remove("netdata.exporting_graphite:main_thread_cpu");
+    let cpu = cpu.unwrap();
+    assert_eq!(cpu.context, "netdata.exporting_instance");
+    assert_eq!(cpu.value("user"), Some(2000));
     assert_eq!(all.len(), nd_exporting::CHARTS.len());
     for (def, chart) in nd_exporting::CHARTS.iter().zip(all.values()) {
         assert_eq!(chart.context, def.context);
@@ -620,6 +646,12 @@ fn exporting_charts() {
         .unwrap();
     assert_eq!(size.value("buffered"), Some(200));
     assert_eq!(size.value("sent"), Some(90));
+
+    charts.update_main(&*recorder, report.cpu, 1);
+    let all = recorder.charts();
+    let main = all.get("netdata.exporting_main_thread_cpu").unwrap();
+    assert_eq!(main.context, "netdata.exporting_cpu_usage");
+    assert_eq!((main.update_every, main.value("system")), (1, Some(1000)));
 }
 
 #[test]

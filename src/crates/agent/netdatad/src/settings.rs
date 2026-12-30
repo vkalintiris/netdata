@@ -108,6 +108,22 @@ fn quarter_of_open_files() -> i64 {
         .unwrap_or(256)
 }
 
+/// C has as few arenas for the daemon as for the plugins, one or four: its queries take their memory in large pieces. Ours take
+/// it from the allocator, and with one arena the threads of the web server mostly wait for each other. Unused memory goes
+/// back in any case, see [`memory`](crate::memory). Small devices keep what C has.
+fn default_arenas(config: &Config, facts: &Facts, profile: Profile) {
+    const MOST: usize = 16;
+    if matches!(profile, Profile::Standalone | Profile::Parent) {
+        let arenas = i64::try_from(facts.system_cpus.min(MOST)).unwrap_or(1);
+        // the first who asks gives the default
+        config.get_number(
+            "global",
+            "glibc malloc arena max for netdata",
+            arenas.max(1),
+        );
+    }
+}
+
 impl Settings {
     /// `cloud` has what the command line set for cloud.conf.
     pub fn load(config: Arc<Config>, cloud: Arc<Config>, facts: Facts, startup: Startup) -> Self {
@@ -118,6 +134,7 @@ impl Settings {
         let profile = profile::detect(&config, &facts);
         let defaults = profile.defaults();
         let host = global::host(&config, &facts, &LinuxHost);
+        default_arenas(&config, &facts, profile);
         let malloc = global::malloc(&config, &facts, &defaults);
         let db = db::load(&config, &defaults);
         let extended_pulse = pulse::extended(&config);
@@ -439,6 +456,27 @@ mod tests {
         assert!(!telemetry(dir.path(), Some("1".as_ref())));
         std::fs::write(dir.path().join(".opt-out-from-anonymous-statistics"), "").unwrap();
         assert!(!telemetry(dir.path(), None));
+    }
+
+    #[test]
+    fn the_daemon_has_an_arena_for_each_thread_that_works() {
+        let arenas = |setting: Option<&str>, profile: Profile| {
+            let config = Config::new();
+            if let Some(setting) = setting {
+                config.set("global", "glibc malloc arena max for netdata", setting);
+            }
+            let facts = Facts {
+                system_cpus: 8,
+                ..nd_config::linux::gather(built::paths())
+            };
+            default_arenas(&config, &facts, profile);
+            let malloc = global::malloc(&config, &facts, &profile.defaults());
+            (malloc.arena_max, malloc.arena_max_for_plugins)
+        };
+        assert_eq!(arenas(None, Profile::Standalone), (8, 1));
+        assert_eq!(arenas(None, Profile::Parent), (8, 4));
+        assert_eq!(arenas(None, Profile::Iot), (1, 1));
+        assert_eq!(arenas(Some("2"), Profile::Parent), (2, 4));
     }
 
     #[test]

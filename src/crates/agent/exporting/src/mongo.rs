@@ -141,6 +141,7 @@ mod tests {
             report: Arc::new(move |report: crate::Report| {
                 let _ = sent.send(report.stats.failures);
             }),
+            report_cpu: Arc::new(drop),
         };
         for _ in 0..2 {
             queue.push(Batch {

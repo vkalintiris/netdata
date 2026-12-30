@@ -8,7 +8,8 @@ use netdata_alert_rules::{
 use netdata_promql_engine::EngineOptions;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
 };
 
@@ -31,6 +32,8 @@ struct Loaded {
 
 /// As deep as the Agent looks for its other configuration.
 const DEEPEST: usize = 4;
+/// All rules of the package together have some hundred KiB.
+const LARGEST: u64 = 16 << 20;
 
 impl Files {
     /// The files as an earlier Agent used them, by their names. Before the first [`Files::load`], which needs only those that are
@@ -109,7 +112,7 @@ impl Files {
         }
         let mut before = std::mem::take(&mut self.0);
         for (name, path) in found {
-            let content = fs::read(&path)
+            let content = read(&path)
                 .map_err(|error| vec![error.to_string()])
                 .and_then(|bytes| {
                     String::from_utf8(bytes).map_err(|_| vec!["the text is not UTF-8".into()])
@@ -206,6 +209,23 @@ impl Files {
                 .map(|rule| (&*rule.name, &*loaded.path))
         })
     }
+}
+
+/// The bytes of a regular file, or of one that a link leads to. Anything else can block for ever, or has no end.
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    // before it is opened: that alone can block
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    let read = fs::File::open(path)?
+        .take(LARGEST + 1)
+        .read_to_end(&mut bytes)?;
+    if read as u64 > LARGEST {
+        let limit = LARGEST >> 20;
+        return Err(io::Error::other(format!("larger than {limit} MiB")));
+    }
+    Ok(bytes)
 }
 
 /// Adds the rule files below `directory`, by their path below `root`.
@@ -316,6 +336,29 @@ mod tests {
         fs::remove_file(user.0.join("new.yaml")).expect("a file");
         let problems = files.load(&user.0, None, Default::default());
         assert_eq!((names(&files), problems.len()), (vec!["c"], 0));
+    }
+
+    #[test]
+    fn only_regular_files_of_a_sensible_size_are_read() {
+        let user = Directory::new("special");
+        user.write("a.yaml", &rule("a"));
+        user.write("b.text", &rule("b"));
+        std::os::unix::fs::symlink("b.text", user.0.join("b.yaml")).expect("a link");
+        std::os::unix::fs::symlink("/dev/zero", user.0.join("endless.yaml")).expect("a link");
+        // to open it blocks until somebody writes
+        let made = std::process::Command::new("mkfifo")
+            .arg(user.0.join("pipe.yaml"))
+            .status();
+        assert!(made.expect("mkfifo").success());
+        let large = fs::File::create(user.0.join("large.yaml")).expect("a file");
+        large.set_len(LARGEST + 1).expect("a hole");
+        let mut files = Files::default();
+        let problems = files.load(&user.0, None, Default::default());
+        assert_eq!(names(&files), ["a", "b"]);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].contains("endless.yaml:not a regular file"));
+        assert!(problems[1].contains("large.yaml:larger than 16 MiB"));
+        assert!(problems[2].contains("pipe.yaml:not a regular file"));
     }
 
     #[test]

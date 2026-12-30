@@ -2,6 +2,7 @@
 //! What the scenarios of [`player`](crate::player) do not reach.
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -401,6 +402,22 @@ fn silencers_are_kept_in_their_file() {
     assert_eq!(daemon.status(), Some(Status::Uninitialized));
     health.manage(b"cmd=RESET");
     daemon.run(3, 15);
+    assert_eq!(daemon.told().len(), 1);
+}
+
+#[test]
+fn a_pipe_in_place_of_a_file_does_not_block() {
+    let directory = directory(RAISED);
+    let settings = Daemon::of(directory.path()).stage.health.settings().clone();
+    let silencers = Path::new(std::ffi::OsStr::from_bytes(&settings.silencers_file));
+    for pipe in [silencers, &directory.path().join("health.d/b.conf")] {
+        std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(pipe).status();
+        assert!(made.unwrap().success());
+    }
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    assert_eq!(daemon.status(), Some(Status::Warning));
     assert_eq!(daemon.told().len(), 1);
 }
 

@@ -18,6 +18,11 @@
 //! After that minute the rules run without the database, and what it has is kept apart. Alerts that were told as raised
 //! and ended meanwhile are never cleared at the receiver.
 //!
+//! # Queries that take long
+//!
+//! The rules run one after the other. After [`Alerts::run_slow_apart`], a query that takes longer than that time runs on the
+//! threads that call [`Alerts::run_slow`], and the others go on.
+//!
 //! # What the daemon connects
 //!
 //! - [`Daemon::page`]: the dynamic configuration; what users do there goes to [`Alerts::configure`].
@@ -54,6 +59,7 @@ mod published;
 mod readers;
 mod schedule;
 mod script;
+mod slow;
 mod store;
 mod transition;
 mod trial;

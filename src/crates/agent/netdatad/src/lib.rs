@@ -27,6 +27,7 @@ pub mod frame;
 mod help;
 mod init;
 mod logind;
+mod memory;
 pub mod parts;
 pub mod privileges;
 pub mod report;
