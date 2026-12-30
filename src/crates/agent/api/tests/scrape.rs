@@ -185,7 +185,7 @@ impl Dimension for Charts {
 
 fn endpoint(source: Charts) -> AllMetricsEndpoint<Charts> {
     let metrics = AllMetrics::new(
-        Config::from_sections(&[], "fxhost").prometheus,
+        Config::load("/nonexistent".as_ref(), "/nonexistent".as_ref(), "fxhost").prometheus,
         "/nonexistent",
     );
     AllMetricsEndpoint {

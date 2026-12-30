@@ -900,7 +900,11 @@ fn site(
         daemon: stubs.clone(),
         single,
     };
-    let exporting = nd_exporting::Config::from_sections(&[], &setup.hostname);
+    let exporting = nd_exporting::Config::load(
+        "/nonexistent".as_ref(),
+        "/nonexistent".as_ref(),
+        &setup.hostname,
+    );
     let source = nd_exporting::ModelSource::new(hosts.clone(), facts.exporting());
     let rules: Arc<dyn RuleAnswers> = alerts.clone();
     let router = Router::new()
