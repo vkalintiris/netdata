@@ -12,7 +12,10 @@
 //!
 //! All children are read as they come, also the hundreds that come back when a parent restarts. The C daemon lets one
 //! child start every 100 ms in each thread, while it is not busy. Without such a pace all are back 5 to 20 times sooner,
-//! and the highest use of memory is up to a quarter above that of C.
+//! and the highest use of memory is up to a quarter above that of C (decision 41, measured with up to 500 children).
+//! What bounds the work: the few threads that read; a task reads on only when it has stored what it read, so the rest waits
+//! in the socket; and the limit of what waits for a child in its outbox. Who wants a pace sets `[web] accept a streaming
+//! request every` in `netdata.conf`.
 
 mod accept;
 mod backfill;
@@ -49,7 +52,7 @@ use crate::{
     Environment, News,
     send::{Reasons, Sender},
 };
-use backfill::Backfill;
+use backfill::RunningBackfills;
 pub use daemon::{Daemon, Departure, Health};
 use live::{Live, Received, live};
 pub use settings::Settings;
@@ -72,7 +75,7 @@ struct Shared {
     environment: Arc<dyn Environment>,
     daemon: Arc<dyn Daemon>,
     runtime: Handle,
-    backfill: Backfill,
+    backfill: RunningBackfills,
     /// By address, because an attachment is unique only for its host.
     connections: Mutex<HashMap<usize, Arc<Live>>>,
     last_accepted: Mutex<Option<Instant>>,
@@ -213,7 +216,7 @@ impl Receivers {
                 environment,
                 daemon,
                 runtime: runtime.handle().clone(),
-                backfill: Backfill::default(),
+                backfill: RunningBackfills::default(),
                 connections: Mutex::default(),
                 last_accepted: Mutex::default(),
                 reasons: Reasons::default(),

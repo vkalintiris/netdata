@@ -277,8 +277,8 @@ impl Hooks for ModelHooks {
             ml.received(dimension, is_anomalous);
         }
     }
-    // Machine learning heard of each value before it was stored. Contexts lock nothing but parts of this chart, and the list of what
-    // changed.
+    // Only contexts need it: machine learning saw each value in `collect_is_anomalous`. They lock nothing but parts of this
+    // chart, and the list of what changed.
     fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {
         nd_contexts::model::collect_stored(chart, dimensions);
     }

@@ -775,18 +775,24 @@ fn encrypted() {
     );
 }
 
-/// More of them than there are threads, and all but one say nothing: it is read all the same.
+/// Many that connected before it say nothing, and it is read all the same. Would each of them have a turn of a second, a few
+/// at a time, it took longer than this waits.
 #[test]
 fn no_child_waits_for_another() {
+    const SILENT: usize = 60;
     let parent = Parent::new(Options::default());
-    let _silent = [0x3000, 0x3001, 0x3002]
-        .map(|id| RawChild::accepted(&parent, &Uuid::from_u128(id).to_string()));
+    let started = Instant::now();
+    let _silent: Vec<_> = (0..SILENT as u128)
+        .map(|n| RawChild::accepted(&parent, &Uuid::from_u128(0x3000 + n).to_string()))
+        .collect();
     let mut child = RawChild::accepted(&parent, RAW);
     let now = wall();
     child.send(CHART);
     child.send(&format!("CHART_DEFINITION_END {} {now} {now}\n", now - 50));
     child.expect("REPLAY_CHART");
-    assert_eq!(parent.receivers.connected(), 4);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(parent.receivers.connected(), SILENT + 1);
 }
 
 /// They come and go at the same time.
