@@ -77,7 +77,7 @@ fn a_queued_dimension_is_trained_and_judges() {
 
     feed(&trainer, &chart, &handle, &wave(20, 1));
     assert_eq!((chart.counts().variable, chart.counts().untrained), (1, 1));
-    trainer.step(&mut worker).unwrap();
+    trainer.step_at(&mut worker, after(60)).unwrap();
     let models = handle.metric.state.models();
     assert_eq!(models.len(), 1);
     assert_eq!((models[0].after, models[0].before), (1000, 2999));
@@ -463,4 +463,140 @@ fn the_host_rate_threshold_decides_what_is_an_event() {
     };
     assert!(events("1"));
     assert!(!events("10"));
+}
+
+/// Forty dimensions that start together, in line in the order of their keys: after forty trainings' time all have
+/// a model, whatever the order of the passes.
+fn all_have_a_model_after_one_turn_each(page_full_in: impl Fn(u64) -> Option<i64>) {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let handles: Vec<_> = (0..40)
+        .map(|key| {
+            let handle = daemon.add(key, &host, wave(2000, key as u64));
+            *handle.metric.series.1.lock().unwrap() = page_full_in(key as u64);
+            feed(
+                &trainer,
+                &MlChart::default(),
+                &handle,
+                &wave(20, key as u64),
+            );
+            trainer.enqueue(key, &handle.metric.state);
+            handle
+        })
+        .collect();
+    let mut worker = Worker::new(0);
+    for _ in 0..handles.len() {
+        trainer.step_at(&mut worker, after(60)).unwrap();
+    }
+    let trained = |h: &&common::Handle| !h.metric.state.models().is_empty();
+    assert_eq!(handles.iter().filter(trained).count(), handles.len());
+}
+
+#[test]
+fn a_fresh_start_is_not_slower_than_the_passes_alone() {
+    all_have_a_model_after_one_turn_each(|_| None);
+    all_have_a_model_after_one_turn_each(|key| Some((key * 17 % 40) as i64 + 1));
+}
+
+#[test]
+fn a_pass_leaves_out_what_the_line_has_trained() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    let chart = MlChart::default();
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    trainer.enqueue(0, &handle.metric.state);
+    let mut worker = Worker::new(0);
+    trainer.step_at(&mut worker, after(60)).unwrap();
+    assert_eq!(handle.metric.state.models().len(), 1);
+    feed(&trainer, &chart, &handle, &wave(20, 2));
+    // its turn is taken: nothing is done, and no share of time goes by
+    trainer.step_at(&mut worker, after(60)).unwrap();
+    let stats = trainer.worker_stats()[0];
+    assert_eq!((stats.ok, trainer.queue().size), (1, 1));
+    // the next pass trains it again
+    trainer.step_at(&mut worker, after(120)).unwrap();
+    assert_eq!(trainer.worker_stats()[0].ok, 2);
+}
+
+#[test]
+fn a_model_of_a_child_that_arrives_at_the_claim_leaves_one_place_in_the_passes() {
+    let daemon = Daemon::default();
+    let trainer = Arc::new(Trainer::new(config(&[]), daemon.clone(), None));
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    // ahead in the passes, so that they are not at the other one yet
+    let other = daemon.add(1, &host, vec![1.0; 2000]);
+    trainer.enqueue(1, &other.metric.state);
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    let chart = MlChart::default();
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    trainer.enqueue(0, &handle.metric.state);
+    let (receiver, target) = (trainer.clone(), handle.clone());
+    *handle.metric.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        receiver.model_received(GUID, &payload(&model(100, 200)), |_, _| {
+            Lookup::Found(target)
+        });
+    }));
+    trainer.step_at(&mut Worker::new(0), after(60)).unwrap();
+    assert_eq!(handle.metric.state.models().len(), 1);
+
+    host.stop(|| handle.metric.state.reset());
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    assert_eq!(trainer.queue().size, 2, "one place each");
+}
+
+#[test]
+fn stored_models_are_read_before_the_first_training() {
+    let daemon = Daemon::default();
+    let store = Arc::new(MemoryStore::default());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    let stored = [model(now - 300, now - 200), model(now - 200, now - 100)];
+    *store.rows.lock().unwrap() = stored.iter().map(Into::into).collect();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), Some(store));
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    feed(&trainer, &MlChart::default(), &handle, &wave(20, 1));
+    // nobody has read ml.db for it yet
+    trainer.enqueue(0, &handle.metric.state);
+    trainer.step_at(&mut Worker::new(0), after(60)).unwrap();
+    // then the pass has its turn, and adds to them
+    assert_eq!(handle.metric.state.models()[..2], stored);
+}
+
+#[test]
+fn a_host_that_comes_back_starts_anew_in_the_line() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let mut gappy = wave(900, 3);
+    gappy[10] = f64::NAN;
+    let handle = daemon.add(0, &host, gappy);
+    let chart = MlChart::default();
+    let enqueue = || trainer.enqueue(0, &handle.metric.state);
+    let mut worker = Worker::new(0);
+    host.start(enqueue);
+    let mut step = |seconds| {
+        feed(&trainer, &chart, &handle, &wave(20, seconds));
+        trainer.step_at(&mut worker, after(seconds)).unwrap();
+        trainer.worker_stats()[0].not_enough_values
+    };
+    // the pauses grow
+    let before = [1, 40, 120, 300, 600].map(&mut step)[4];
+    assert_eq!(before, 5);
+    host.stop(|| {
+        handle.metric.state.reset();
+        chart.reset();
+    });
+    host.start(enqueue);
+    assert_eq!(step(601), before + 1, "it is looked at at once");
+    assert_eq!(step(640), before + 2, "and after the first pause again");
 }

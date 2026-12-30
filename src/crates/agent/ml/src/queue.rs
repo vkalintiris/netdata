@@ -5,7 +5,8 @@
 //! trainings that follow each other read the same extents.
 //!
 //! A pass takes `train every`, however long the queue is. A dimension without a model does not wait for it: it is
-//! in a second line too, by the time at which it is looked at next. C has only the passes.
+//! in a second line too, by the time at which it is looked at next. That line goes before the passes, and a pass
+//! takes no time for what is its work. C has only the passes.
 //!
 //! C: `ml/ml_queue.cc`.
 
@@ -42,8 +43,17 @@ pub(crate) enum Popped<K> {
     /// Models are waiting to be written.
     Flush,
     Train(K, Option<PassTiming>),
-    /// The passes are empty: only dimensions without a model wait.
+    /// The passes have nothing to do for now.
     Idle,
+}
+
+/// A place in the line of dimensions without a model.
+pub(crate) struct Waiting<K> {
+    pub key: K,
+    /// Trainings that gave none.
+    pub attempts: u32,
+    /// Of the dimension when it got in line: a reset ends the place.
+    pub generation: u32,
 }
 
 struct State<K> {
@@ -52,8 +62,11 @@ struct State<K> {
     /// Entries a worker is sorting.
     sorting: usize,
     /// Dimensions without a model, by when to look, and then by arrival.
-    first: BTreeMap<(Instant, u64), (K, u32)>,
+    first: BTreeMap<(Instant, u64), Waiting<K>>,
     arrivals: u64,
+    /// Entries of this pass that were left to the line, and when it began.
+    skipped: u64,
+    began: Option<Instant>,
     flush: bool,
     snapshot: QueueSnapshot,
 }
@@ -75,6 +88,8 @@ impl<K> Default for Queue<K> {
                 sorting: 0,
                 first: BTreeMap::new(),
                 arrivals: 0,
+                skipped: 0,
+                began: None,
                 flush: false,
                 snapshot: QueueSnapshot::default(),
             }),
@@ -93,17 +108,23 @@ impl<K> Queue<K> {
         self.changed.notify_one();
     }
 
-    /// Has a dimension without a model looked at when `due`; `attempts` trainings of it gave none.
-    pub fn push_first(&self, key: K, due: Instant, attempts: u32) {
+    /// Keeps an entry for the next pass that this one had nothing to do for.
+    pub fn skip(&self, key: K) {
+        self.state.lock().skipped += 1;
+        self.push(key);
+    }
+
+    /// Has a dimension without a model looked at when `due`.
+    pub fn push_first(&self, waiting: Waiting<K>, due: Instant) {
         let mut state = self.state.lock();
         state.arrivals += 1;
         let arrival = state.arrivals;
-        state.first.insert((due, arrival), (key, attempts));
+        state.first.insert((due, arrival), waiting);
         self.changed.notify_one();
     }
 
-    /// The dimension without a model that waits longest among those that are due, with its failed trainings.
-    pub fn pop_first(&self, now: Instant) -> Option<(K, u32)> {
+    /// The dimension without a model that waits longest among those that are due.
+    pub fn pop_first(&self, now: Instant) -> Option<Waiting<K>> {
         let mut state = self.state.lock();
         let entry = state.first.first_entry()?;
         (entry.key().0 <= now).then(|| entry.remove())
@@ -157,8 +178,9 @@ impl<K> Queue<K> {
         }
     }
 
-    /// The next thing to do; waits when there is none. `key_of` says when a dimension's page will be full.
-    pub fn pop(&self, key_of: impl Fn(&K) -> Seconds) -> Popped<K> {
+    /// The next thing to do; waits when there is none. `key_of` says when a dimension's page will be full. A pass
+    /// that was all skipped is not followed by another before `rest` has gone since it began.
+    pub fn pop(&self, now: Instant, rest: Duration, key_of: impl Fn(&K) -> Seconds) -> Popped<K> {
         let mut timing = None;
         let mut state = self.state.lock();
         loop {
@@ -173,10 +195,18 @@ impl<K> Queue<K> {
                 return Popped::Train(key, timing);
             }
             if !state.next.is_empty() && state.sorting == 0 {
+                let entries = state.snapshot.pass_entries;
+                let in_vain = entries > 0 && state.skipped >= entries;
+                if in_vain && state.began.is_some_and(|began| now < began + rest) {
+                    return Popped::Idle;
+                }
+                state.skipped = 0;
+                state.began = Some(now);
                 timing = Some(self.start_pass(&mut state, &key_of));
                 continue;
             }
-            if !state.first.is_empty() && state.next.is_empty() {
+            // while another sorts, its end wakes this one
+            if !state.first.is_empty() && state.next.is_empty() && state.sorting == 0 {
                 return Popped::Idle;
             }
             self.changed.wait(&mut state);
@@ -225,7 +255,7 @@ mod tests {
     use super::*;
 
     fn take(queue: &Queue<i64>) -> Option<i64> {
-        match queue.pop(|&k| k % 100) {
+        match queue.pop(Instant::now(), Duration::ZERO, |&k| k % 100) {
             Popped::Train(k, _) => Some(k),
             _ => None,
         }
@@ -249,8 +279,49 @@ mod tests {
             (5, 5, 2)
         );
         queue.want_flush();
-        assert!(matches!(queue.pop(|_| 0), Popped::Flush));
+        let pop = || queue.pop(Instant::now(), Duration::ZERO, |_| 0);
+        assert!(matches!(pop(), Popped::Flush));
         queue.stop();
-        assert!(matches!(queue.pop(|_| 0), Popped::Stop));
+        assert!(matches!(pop(), Popped::Stop));
+    }
+
+    #[test]
+    fn a_worker_waits_while_another_sorts() {
+        let queue = Queue::default();
+        queue.push(1);
+        queue.push_first(
+            Waiting {
+                key: 1,
+                attempts: 0,
+                generation: 0,
+            },
+            Instant::now() + Duration::from_secs(60),
+        );
+        let (sorting, started) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let returned = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                queue.pop(Instant::now(), Duration::ZERO, |_| {
+                    let _ = sorting.send(());
+                    let _ = wait.lock().recv();
+                    0
+                })
+            });
+            started.recv().unwrap();
+            let other = scope.spawn(|| {
+                let popped = queue.pop(Instant::now(), Duration::ZERO, |_| 0);
+                returned.store(true, Relaxed);
+                popped
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let early = returned.load(Relaxed);
+            go.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            queue.stop();
+            let _ = other.join();
+            assert!(!early);
+        });
     }
 }

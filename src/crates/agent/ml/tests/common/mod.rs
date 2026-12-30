@@ -34,9 +34,13 @@ pub fn config(options: &[(&str, &str)]) -> Arc<MlConfig> {
 }
 
 /// A series that starts at second 1000; NaN is a gap.
-pub struct Series(pub Vec<f64>);
+/// The second number: seconds until its page is full.
+pub struct Series(pub Vec<f64>, pub Mutex<Option<Seconds>>);
 
 impl SampleSource for Series {
+    fn page_time_to_close(&self) -> Option<Seconds> {
+        *self.1.lock().unwrap()
+    }
     fn retention(&self) -> Option<Retention> {
         (!self.0.is_empty()).then(|| Retention {
             first: 1000,
@@ -70,7 +74,11 @@ pub struct Metric {
     pub state: MlDimension,
     pub series: Series,
     pub sent: Mutex<Vec<Model>>,
+    /// Runs once, when somebody asks whether it replicates.
+    pub meanwhile: Mutex<Option<Meanwhile>>,
 }
+
+pub type Meanwhile = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
 pub struct Handle {
@@ -92,6 +100,10 @@ impl Target for Handle {
         1
     }
     fn is_replicating(&self) -> bool {
+        let meanwhile = self.metric.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
         false
     }
     fn source(&self) -> &dyn SampleSource {
@@ -113,7 +125,8 @@ impl Daemon {
             metric: Arc::new(Metric {
                 uuid: Uuid::from_u128(key as u128 + 1),
                 state: MlDimension::new(true),
-                series: Series(values),
+                series: Series(values, Mutex::default()),
+                meanwhile: Mutex::default(),
                 sent: Mutex::default(),
             }),
         };

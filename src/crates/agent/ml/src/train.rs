@@ -25,15 +25,20 @@ use uuid::Uuid;
 use crate::{
     Batch, MlConfig, MlDimension, MlHost, ModelStore, NewModel, Prune, QueueSnapshot, StoreError,
     dimension::Claim,
-    queue::{PassTiming, Popped, Queue},
+    queue::{PassTiming, Popped, Queue, Waiting},
 };
 
 /// Every so many transactions, old rows of any dimension are pruned too.
 const PRUNE_EVERY: u64 = 64;
-/// How often a dimension without a model is looked at, and the first pause after a training that gave none.
+/// How often a dimension without a model is looked at, and the first pause after a training that gave none. Also
+/// the rest after a pass that had nothing to do.
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// The longest a worker sleeps while dimensions without a model wait: a new one may be due sooner.
 const IDLE: Duration = Duration::from_secs(1);
+/// So many places in the line are looked at in one step, and this is the pause before the next: they come due
+/// together, and a stop must not wait for all of them.
+const LOOKS: usize = 256;
+const LOOKS_PAUSE: Duration = Duration::from_millis(10);
 
 /// The stored samples of one dimension, from the database tier with the highest resolution.
 pub trait SampleSource {
@@ -92,6 +97,16 @@ pub enum Resolved<T> {
     /// Its host is orphan or archived, or its chart obsolete: it may come back, so it stays queued.
     Unavailable,
     Found(T),
+}
+
+impl<T> Resolved<T> {
+    fn map<U>(self, change: impl FnOnce(T) -> U) -> Resolved<U> {
+        match self {
+            Self::Gone => Resolved::Gone,
+            Self::Unavailable => Resolved::Unavailable,
+            Self::Found(found) => Resolved::Found(change(found)),
+        }
+    }
 }
 
 /// How the workers reach the dimensions of the daemon.
@@ -175,8 +190,6 @@ pub struct WorkerStats {
 #[derive(Debug, Default)]
 pub struct Worker {
     pub(crate) index: usize,
-    /// The last training was of a dimension without a model: the passes have the next.
-    took_first: bool,
     values: Vec<f64>,
     samples: Vec<Sample>,
 }
@@ -274,9 +287,13 @@ impl<R: Registry> Trainer<R> {
     /// Puts a dimension into the training queue, unless it is there or needs none. For each new dimension of a
     /// running host, and for all of a host that starts.
     pub fn enqueue(&self, key: R::Key, dimension: &MlDimension) {
-        if dimension.claim_first() {
-            self.queue
-                .push_first(key.clone(), Instant::now() + LOOK_AGAIN, 0);
+        if let Some(generation) = dimension.claim_first() {
+            let waiting = Waiting {
+                key: key.clone(),
+                attempts: 0,
+                generation,
+            };
+            self.queue.push_first(waiting, Instant::now());
         }
         if dimension.claim_for_queue() {
             self.queue.push(key);
@@ -438,7 +455,7 @@ impl<R: Registry> Trainer<R> {
         let limit = self.config.models_per_dimension;
         let after = storage::load_after_cutoff(now(), limit, self.config.train_every);
         let rows = store.load(&target.uuid(), after, limit);
-        dimension.load_failed(rows == Err(StoreError::Failed));
+        dimension.asked(rows == Err(StoreError::Failed));
         let rows = match rows {
             Ok(rows) => rows,
             Err(error) => return error == StoreError::Failed,
@@ -536,46 +553,54 @@ impl<R: Registry> Trainer<R> {
         }
     }
 
-    /// Trains the first dimension without a model that can be trained, if one is due. Returns what is left of its
-    /// share of time; None when there is none, and then no time has passed.
+    /// Trains the first dimension without a model that can be trained, if one is due. Returns the sleep before the
+    /// next step: what is left of its share of time, or a short pause when there are more to look at. None when no
+    /// one in line can be trained, and then no time has passed.
     fn train_first(&self, worker: &mut Worker, now: Instant) -> Option<Duration> {
-        while let Some((key, attempts)) = self.queue.pop_first(now) {
-            let target = match self.registry.resolve(&key) {
+        for _ in 0..LOOKS {
+            if self.queue.stopped() {
+                return None;
+            }
+            let mut waiting = self.queue.pop_first(now)?;
+            let target = match self.registry.resolve(&waiting.key) {
                 Resolved::Gone => continue,
                 Resolved::Unavailable => {
-                    self.queue.push_first(key, now + LOOK_AGAIN, attempts);
+                    self.queue.push_first(waiting, now + LOOK_AGAIN);
                     continue;
                 }
                 Resolved::Found(target) => target,
             };
             let dimension = target.dimension();
-            if dimension.wants_load_again() {
+            if dimension.wants_load() {
                 self.load_models(&target);
             }
-            if !dimension.wants_first_model() {
+            if !dimension.stays_in_line(waiting.generation) {
                 continue;
             }
             // what cannot be trained yet costs no query and no share of time
             let missing = self.seconds_missing(&target);
             if missing > 0 {
                 let wait = Duration::from_secs(missing.unsigned_abs()).max(LOOK_AGAIN);
-                self.queue.push_first(key, now + wait, attempts);
+                self.queue.push_first(waiting, now + wait);
                 continue;
             }
-            let Claim::Train(generation) = dimension.claim_for_training() else {
-                self.queue.push_first(key, now + LOOK_AGAIN, attempts);
+            let Some(generation) = dimension.claim_from_line() else {
+                self.queue.push_first(waiting, now + LOOK_AGAIN);
                 continue;
             };
             let allotted = self.allotment();
             let start = Instant::now();
             let result = self.train(&target, generation, worker);
-            if dimension.wants_first_model() {
+            if dimension.stays_in_line(waiting.generation) {
                 // twice as long each time, or a series with too many gaps is read over and over
                 let longest = Duration::from_secs(self.config.train_every.into());
                 let wait = LOOK_AGAIN
-                    .saturating_mul(1 << attempts.min(16))
+                    .saturating_mul(1 << waiting.attempts.min(16))
                     .min(longest);
-                self.queue.push_first(key, now + wait, attempts + 1);
+                waiting.attempts += 1;
+                self.queue.push_first(waiting, now + wait);
+            } else if result == TrainResult::Ok {
+                dimension.trained_from_line();
             }
             let consumed = start.elapsed();
             let remaining = allotted.saturating_sub(consumed);
@@ -583,7 +608,7 @@ impl<R: Registry> Trainer<R> {
             self.account(worker.index, result, false, None, times);
             return Some(remaining);
         }
-        None
+        Some(LOOKS_PAUSE)
     }
 
     /// How many seconds of samples the dimension lacks for a training. 0 when that cannot be told.
@@ -609,51 +634,61 @@ impl<R: Registry> Trainer<R> {
         if self.queue.stopped() {
             return None;
         }
-        // they take turns with the passes when both have work
-        if !(worker.took_first && self.queue.len() > 0)
-            && let Some(sleep) = self.train_first(worker, now)
-        {
-            worker.took_first = true;
+        // the line goes first: its training is the dimension's turn, which the passes then leave out
+        if let Some(sleep) = self.train_first(worker, now) {
             return Some(self.after_training(sleep));
         }
-        worker.took_first = false;
+        let idle = |due: Instant| due.saturating_duration_since(now).min(IDLE);
         if self.queue.len() == 0
             && let Some(due) = self.queue.first_due()
         {
-            return Some(due.saturating_duration_since(now).min(IDLE));
+            return Some(idle(due));
         }
-        let (key, pass) = match self.queue.pop(|key| self.page_close_time(key)) {
-            Popped::Stop => return None,
-            Popped::Flush => {
-                self.flush();
-                return Some(Duration::ZERO);
+        let (key, pass, target) = loop {
+            let key_of = |key: &R::Key| self.page_close_time(key);
+            let (key, pass) = match self.queue.pop(now, LOOK_AGAIN, key_of) {
+                Popped::Stop => return None,
+                Popped::Flush => {
+                    self.flush();
+                    return Some(Duration::ZERO);
+                }
+                Popped::Idle => return Some(self.queue.first_due().map_or(IDLE, idle)),
+                Popped::Train(key, pass) => (key, pass),
+            };
+            let target = self.registry.resolve(&key);
+            let claim = match &target {
+                Resolved::Found(target) => {
+                    if target.dimension().wants_load() {
+                        self.load_models(target);
+                    }
+                    Some(target.dimension().claim_for_training())
+                }
+                Resolved::Gone | Resolved::Unavailable => None,
+            };
+            if matches!(claim, Some(Claim::Skip)) {
+                self.queue.skip(key);
+                continue;
             }
-            Popped::Idle => return Some(Duration::ZERO),
-            Popped::Train(key, pass) => (key, pass),
+            break (key, pass, target.map(|found| (found, claim)));
         };
         let allotted = self.allotment();
         let start = Instant::now();
         let mut unavailable = false;
         let mut result = TrainResult::Ok;
-        match self.registry.resolve(&key) {
+        match target {
             Resolved::Gone => unavailable = true,
             Resolved::Unavailable => {
                 unavailable = true;
                 self.queue.push(key);
             }
-            Resolved::Found(target) => {
-                if target.dimension().wants_load_again() {
-                    self.load_models(&target);
+            Resolved::Found((target, claim)) => match claim {
+                Some(Claim::Drop) | None => {}
+                Some(Claim::Keep | Claim::Skip) => self.queue.push(key),
+                Some(Claim::Train(generation)) => {
+                    result = self.train(&target, generation, worker);
+                    self.queue.push(key);
                 }
-                match target.dimension().claim_for_training() {
-                    Claim::Drop => {}
-                    Claim::Keep => self.queue.push(key),
-                    Claim::Train(generation) => {
-                        result = self.train(&target, generation, worker);
-                        self.queue.push(key);
-                    }
-                }
-            }
+            },
         }
         let consumed = start.elapsed();
         let remaining = allotted.saturating_sub(consumed);
@@ -757,5 +792,97 @@ impl<R: Registry> Drop for Workers<R> {
             }
         }
         self.trainer.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{OnceLock, atomic::AtomicUsize};
+
+    use super::*;
+
+    /// No dimension is ever found.
+    enum Nothing {}
+
+    impl Target for Nothing {
+        fn dimension(&self) -> &MlDimension {
+            match *self {}
+        }
+        fn host(&self) -> &MlHost {
+            match *self {}
+        }
+        fn uuid(&self) -> Uuid {
+            match *self {}
+        }
+        fn update_every(&self) -> u32 {
+            match *self {}
+        }
+        fn is_replicating(&self) -> bool {
+            match *self {}
+        }
+        fn source(&self) -> &dyn SampleSource {
+            match *self {}
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Looks {
+        count: Arc<AtomicUsize>,
+        stop: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl Registry for Looks {
+        type Key = usize;
+        type Target = Nothing;
+        fn resolve(&self, _: &usize) -> Resolved<Nothing> {
+            self.count.fetch_add(1, Relaxed);
+            if let Some(stop) = self.stop.get() {
+                stop();
+            }
+            Resolved::Unavailable
+        }
+    }
+
+    fn line_of(looks: &Looks, length: usize) -> Arc<Trainer<Looks>> {
+        let settings = MlConfig::load(
+            &nd_config::Config::new(),
+            &crate::Environment {
+                update_every: 1,
+                ml: nd_config::OnDemand::Auto,
+                is_parent: false,
+                cpus: 4,
+                dbengine: true,
+            },
+        );
+        let trainer = Arc::new(Trainer::new(Arc::new(settings), looks.clone(), None));
+        for key in 0..length {
+            trainer.enqueue(key, &MlDimension::new(true));
+        }
+        trainer
+    }
+
+    #[test]
+    fn a_step_looks_at_a_part_of_a_long_line() {
+        let looks = Looks::default();
+        let trainer = line_of(&looks, 1000);
+        let later = Instant::now() + Duration::from_secs(60);
+        let sleep = trainer.train_first(&mut Worker::new(0), later);
+        assert_eq!(sleep, Some(LOOKS_PAUSE));
+        assert_eq!(looks.count.load(Relaxed), LOOKS);
+    }
+
+    #[test]
+    fn a_stop_ends_the_looking() {
+        let looks = Looks::default();
+        let trainer = line_of(&looks, 1000);
+        let stopped = Arc::downgrade(&trainer);
+        let _ = looks.stop.set(Box::new(move || {
+            if let Some(trainer) = stopped.upgrade() {
+                trainer.queue.stop();
+            }
+        }));
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(trainer.train_first(&mut Worker::new(0), later), None);
+        assert_eq!(looks.count.load(Relaxed), 1);
     }
 }

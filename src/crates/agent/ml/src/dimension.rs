@@ -44,6 +44,10 @@ struct State {
     queued: bool,
     /// The line of dimensions without a model holds this one.
     awaiting: bool,
+    /// The line trained it: the next turn of the passes is taken.
+    line_trained: bool,
+    /// ml.db was asked for the models.
+    asked: bool,
     /// ml.db could not be asked for the models.
     load_failed: bool,
 }
@@ -60,6 +64,8 @@ pub(crate) enum Claim {
     Drop,
     /// Nothing to do now: keep it queued.
     Keep,
+    /// The line of those without a model has it: keep it queued, and take no time.
+    Skip,
 }
 
 impl State {
@@ -262,7 +268,8 @@ impl MlDimension {
         *state = State {
             enabled: state.enabled,
             queued: state.queued,
-            awaiting: state.awaiting,
+            // what is stored is not read again; the place in line and its pauses end here
+            asked: state.asked,
             training: state.training,
             generation: state.generation.wrapping_add(1),
             ..State::default()
@@ -278,19 +285,36 @@ impl MlDimension {
         claim
     }
 
-    /// Whether to put the dimension into the line of those without a model now.
-    pub(crate) fn claim_first(&self) -> bool {
+    /// Puts the dimension into the line of those without a model, unless it is there or has one. The generation
+    /// names the place.
+    pub(crate) fn claim_first(&self) -> Option<u32> {
         let mut state = self.0.lock();
         let claim = state.enabled && state.models.is_empty() && !state.awaiting;
         state.awaiting |= claim;
-        claim
+        claim.then_some(state.generation)
     }
 
-    /// Whether the dimension stays in that line: it leaves it when it has a model.
-    pub(crate) fn wants_first_model(&self) -> bool {
+    /// Whether the place of `generation` stays in that line: it ends with a model, and with a reset.
+    pub(crate) fn stays_in_line(&self, generation: u32) -> bool {
         let mut state = self.0.lock();
+        if state.generation != generation {
+            return false;
+        }
         state.awaiting = state.enabled && state.models.is_empty();
         state.awaiting
+    }
+
+    /// The claim of the line. It leaves the place in the passes alone.
+    pub(crate) fn claim_from_line(&self) -> Option<u32> {
+        let mut state = self.0.lock();
+        let claim = !state.downstream && state.variable && !state.training;
+        state.training |= claim;
+        claim.then_some(state.generation)
+    }
+
+    /// The line has given it a model.
+    pub(crate) fn trained_from_line(&self) {
+        self.0.lock().line_trained = true;
     }
 
     pub(crate) fn claim_for_training(&self) -> Claim {
@@ -298,6 +322,10 @@ impl MlDimension {
         if state.downstream {
             state.queued = false;
             return Claim::Drop;
+        }
+        let of_line = state.awaiting && state.models.is_empty() && state.variable;
+        if std::mem::take(&mut state.line_trained) || of_line {
+            return Claim::Skip;
         }
         if !state.variable || state.training {
             return Claim::Keep;
@@ -377,14 +405,18 @@ impl MlDimension {
         state.enabled && state.models.is_empty()
     }
 
-    pub(crate) fn load_failed(&self, failed: bool) {
-        self.0.lock().load_failed = failed;
+    /// ml.db was asked, and whether it failed to answer.
+    pub(crate) fn asked(&self, failed: bool) {
+        let mut state = self.0.lock();
+        state.asked = true;
+        state.load_failed = failed;
     }
 
-    /// Whether to ask ml.db once more: not when a model was installed meanwhile.
-    pub(crate) fn wants_load_again(&self) -> bool {
+    /// Whether to ask ml.db before a training: it was not asked yet, or did not answer. Not when a model was
+    /// installed meanwhile.
+    pub(crate) fn wants_load(&self) -> bool {
         let state = self.0.lock();
-        state.load_failed && state.models.is_empty()
+        (!state.asked || state.load_failed) && state.models.is_empty()
     }
 
     /// Takes what ml.db holds, oldest first, unless a model was installed while it was asked.
