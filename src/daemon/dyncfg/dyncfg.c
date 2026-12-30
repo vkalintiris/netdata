@@ -335,6 +335,19 @@ bool dyncfg_is_user_disabled(const char *id) {
     return ret;
 }
 
+bool dyncfg_job_is_user_disabled(const char *id) {
+    CLEAN_CHAR_P *template = strdupz(id);
+    char *colon = strrchr(template, ':');
+    if(colon)
+        *colon = '\0';
+
+    // the guard of a job covers its template too
+    CLEAN_DYNCFG_GUARD guard = dyncfg_lock(id);
+    DYNCFG *job = dyncfg_lookup(id);
+    DYNCFG *parent = colon ? dyncfg_lookup(template) : NULL;
+    return (job && job->dyncfg.user_disabled) || (parent && parent->dyncfg.user_disabled);
+}
+
 bool dyncfg_job_has_registered_template(const char *id) {
     CLEAN_CHAR_P *buf = strdupz(id);
     char *colon = strrchr(buf, ':');
@@ -397,10 +410,10 @@ bool dyncfg_add_low_level(const struct dyncfg_add_spec *spec) {
     struct dyncfg_add_spec s = *spec;
 
     if(s.view_access == HTTP_ACCESS_NONE)
-        s.view_access = HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_VIEW_AGENT_CONFIG;
+        s.view_access = DYNCFG_DEFAULT_VIEW_ACCESS;
 
     if(s.edit_access == HTTP_ACCESS_NONE)
-        s.edit_access = HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_EDIT_AGENT_CONFIG | HTTP_ACCESS_COMMERCIAL_SPACE;
+        s.edit_access = DYNCFG_DEFAULT_EDIT_ACCESS;
 
     if(!dyncfg_is_valid_id(s.id)) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: id '%s' is invalid. Ignoring dynamic configuration for it.", s.id);

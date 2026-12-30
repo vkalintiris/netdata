@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	mssqlDriver "github.com/microsoft/go-mssqldb"
 
@@ -138,7 +137,12 @@ type queryStoreReader struct {
 }
 
 // newQueryStoreReader returns a reader for a Function with this name in the dashboard.
-func newQueryStoreReader(ctx context.Context, store *queryStore, function string, selected *queryStoreStatement) (*queryStoreReader, error) {
+func newQueryStoreReader(
+	ctx context.Context,
+	store *queryStore,
+	function string,
+	selected *queryStoreStatement,
+) (*queryStoreReader, error) {
 	supported, err := store.supported(ctx)
 	if err != nil {
 		return nil, err
@@ -175,6 +179,35 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 			r.noAccess = restrictedConnect(first.login)
 		}
 	}
+	if err := r.classifyDatabases(ctx, states, serverPermission, selected); err != nil {
+		return nil, err
+	}
+	// A saved link describes one database. Its absence, disabled store or denial
+	// takes precedence over failures in the rest of the catalog.
+	if selected != nil {
+		if _, err := r.database(selected.database); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case len(r.databases) > 0:
+		return r, nil
+	case len(r.missing) > 0:
+		return nil, &unreadableError{
+			missing: r.missing,
+		}
+	default:
+		return nil, errQueryStoreNotEnabled
+	}
+}
+
+// classifyDatabases keeps the databases that can be read, and the names of the others with the reason.
+func (r *queryStoreReader) classifyDatabases(
+	ctx context.Context,
+	states []databaseState,
+	serverPermission string,
+	selected *queryStoreStatement,
+) error {
 	for _, d := range states {
 		switch {
 		case !d.on:
@@ -198,32 +231,19 @@ func newQueryStoreReader(ctx context.Context, store *queryStore, function string
 				r.missing.add(d.missingPermission(), d.name)
 				continue
 			}
-			reason, err := d.denial(ctx, store.deps.DB())
+			reason, err := d.denial(ctx, r.store.deps.DB())
 			if err != nil {
-				return nil, err
+				return err
 			}
 			r.missing.add(reason, d.name)
 		default:
-			r.databases = append(r.databases, queryStoreDatabase{name: d.name, prefix: databasePrefix(d.name)})
+			r.databases = append(r.databases, queryStoreDatabase{
+				name:   d.name,
+				prefix: databasePrefix(d.name),
+			})
 		}
 	}
-	// A saved link describes one database. Its absence, disabled store or denial
-	// takes precedence over failures in the rest of the catalog.
-	if selected != nil {
-		if _, err := r.database(selected.database); err != nil {
-			return nil, err
-		}
-	}
-	switch {
-	case len(r.databases) > 0:
-		return r, nil
-	case len(r.missing) > 0:
-		return nil, &unreadableError{
-			missing: r.missing,
-		}
-	default:
-		return nil, errQueryStoreNotEnabled
-	}
+	return nil
 }
 
 // Finish the catalog read before looking up a database user on the single-connection pool.
@@ -244,7 +264,8 @@ func readDatabaseStates(ctx context.Context, db Queryer, serverPermission string
 	return states, rows.Err()
 }
 
-// offText names the databases whose plans Netdata cannot show because their Query Store is off.
+// offText names the databases whose queries are missing because their Query Store is off. It belongs into the help text
+// and not into a warning row, because it is a setting and not a failed read.
 func (r *queryStoreReader) offText() string {
 	const most = 20
 	if len(r.off) == 0 {
@@ -254,7 +275,7 @@ func (r *queryStoreReader) offText() string {
 	if len(r.off) > most {
 		names += fmt.Sprintf(" and %d more", len(r.off)-most)
 	}
-	return "There are no plans from databases where Query Store is off: " + names + "."
+	return "No data from databases where Query Store is off: " + names + "."
 }
 
 // database returns the database of a requested query.
@@ -388,35 +409,10 @@ func (e *unreadableError) Error() string {
 	return text.String()
 }
 
-// requestedTimeRange returns the timeframe of a request. Without before it ends now, and without after it is as long
-// as defaultRange.
-func requestedTimeRange(
-	params funcapi.RawParams,
-	now time.Time,
-	defaultRange time.Duration,
-) (after, before time.Time, err error) {
-	requestedAfter, requestedBefore, err := params.TimeRange(now)
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-	before = now
-	if requestedBefore != nil {
-		before = time.Unix(*requestedBefore, 0)
-	}
-	after = before.Add(-defaultRange)
-	if requestedAfter != nil {
-		after = time.Unix(*requestedAfter, 0)
-	}
-	if after.After(before) {
-		return time.Time{}, time.Time{}, errors.New("after must not be in the future")
-	}
-	return after, before, nil
-}
-
 // queryStoreErrorResponse is the answer of a Function that reads Query Store with a queryStoreReader.
 func (r *router) queryStoreErrorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	err error,
 ) *funcapi.FunctionResponse {
 	if response := timeout.contextError(ctx, err); response != nil {

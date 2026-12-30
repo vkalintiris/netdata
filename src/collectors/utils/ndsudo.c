@@ -44,6 +44,18 @@ struct command {
     // '-' is legitimate there (an interface or jail name, a relative path, an lvs column removal).
     const char *dash_ok[MAX_DASH_OK];
 } allowed_commands[] = {
+#ifdef NDSUDO_JAVA_HELPER
+    {
+        .name = "java-attach-v2",
+        .params = "attach",
+        .search = {NDSUDO_JAVA_HELPER, NULL},
+    },
+    {
+        .name = "java-check-v2",
+        .params = "check",
+        .search = {NDSUDO_JAVA_HELPER, NULL},
+    },
+#endif
     {
         .name = "ethtool-module-info",
         .params = "-m {{devname}}",
@@ -737,11 +749,51 @@ static bool check_varnishstat_instance_name(const char *cmd, int argc, char **ar
     return true;
 }
 
+#ifdef NDSUDO_JAVA_HELPER
+// A source install may have a custom prefix. Check it from the root down
+// before executing the Java helper as root.
+static bool trusted_java_helper(void) {
+    char path[] = NDSUDO_JAVA_HELPER;
+    if (path[0] != '/')
+        return false;
+
+    for (char *p = path; ; p++) {
+        if (*p != '/' && *p != '\0')
+            continue;
+        bool last = *p == '\0';
+        if (!last)
+            *p = '\0';
+        const char *component = p == path ? "/" : path;
+        struct stat st;
+        bool on_fuse;
+        if (lstat(component, &st) != 0 || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) ||
+            !(last ? S_ISREG(st.st_mode) : S_ISDIR(st.st_mode)) ||
+            !path_is_on_fuse(component, &on_fuse) || on_fuse)
+            return false;
+        if (last)
+            return true;
+        *p = '/';
+    }
+}
+#endif
+
 // Upper bound for powermetrics sample intervals accepted by the setuid helper,
 // to keep privileged powermetrics invocations bounded when ndsudo is invoked directly.
 #define NDSUDO_POWERMETRICS_INTERVAL_MS_MAX 60000UL
 
 bool check_command_specific_params(const char *cmd, int argc, char **argv, char *err, size_t err_size) {
+#ifdef NDSUDO_JAVA_HELPER
+    if (strcmp(cmd, "java-attach-v2") == 0 || strcmp(cmd, "java-check-v2") == 0) {
+        if (argc != (strcmp(argv[1], "--test") == 0 ? 3 : 2)) {
+            snprintf(err, err_size, "%s takes no arguments", cmd);
+            return false;
+        }
+        if (!trusted_java_helper()) {
+            snprintf(err, err_size, "missing or untrusted Java helper");
+            return false;
+        }
+    }
+#endif
     if (strcmp(cmd, "powermetrics-thermal-smc-gpu") == 0 ||
         strcmp(cmd, "powermetrics-thermal-gpu") == 0 ||
         strcmp(cmd, "powermetrics-thermal-smc") == 0 ||
@@ -885,7 +937,7 @@ void show_help() {
 #ifdef __linux__
     fprintf(stdout, "Linux private supervised command: tegrastats (fixed /usr/bin/tegrastats --interval 1000; requires control/status pipes).\n\n");
 #endif
-    fprintf(stdout, "The commands listed above use the system path except private supervised commands.\n");
+    fprintf(stdout, "Only executable names without absolute paths use the system path.\n");
     fprintf(stdout, "\n");
     fprintf(stdout, "Variables given as {{variable}} are expected on the command line as:\n");
     fprintf(stdout, "  --variable VALUE\n");
@@ -904,6 +956,9 @@ void show_help() {
 }
 
 int main(int argc, char *argv[]) {
+    // The commands start with a fixed umask, not the caller's. Set here to cover the supervised command too.
+    umask(022);
+
 #ifdef __linux__
     // This command never enters the legacy exec/PATH path, including --test.
     if (argc >= 2 && strcmp(argv[1], "tegrastats") == 0)
@@ -1017,6 +1072,13 @@ int main(int argc, char *argv[]) {
         exit(0);
     }
     else {
+        // Like the environment, the working directory of the command does not depend on the caller:
+        // some tools read or create files in it.
+        if (chdir("/") != 0) {
+            fprintf(stderr, "ndsudo: failed to change the working directory to '/': %s\n", strerror(errno));
+            return 8;
+        }
+
         // Restore default signal dispositions before exec. SIG_IGN survives execve(), so an ignored
         // signal in our caller would be inherited by the command we run. netdata ignores SIGPIPE,
         // and a command that gets EPIPE instead of dying keeps running after netdata closes its

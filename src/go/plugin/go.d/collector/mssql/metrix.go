@@ -25,24 +25,34 @@ type metrics struct {
 }
 
 type instanceMetrics struct {
-	userConnections      metrix.SnapshotGauge
-	userSessions         metrix.SnapshotGauge
-	internalSessions     metrix.SnapshotGauge
-	blockedProcesses     metrix.SnapshotGauge
-	longestBlockDuration metrix.SnapshotGauge
-	oldestTransactionAge metrix.SnapshotGauge
-	batchRequests        metrix.SnapshotCounter
-	compilations         metrix.SnapshotCounter
-	recompilations       metrix.SnapshotCounter
-	autoParamAttempts    metrix.SnapshotCounter
-	autoParamSafe        metrix.SnapshotCounter
-	autoParamFailed      metrix.SnapshotCounter
-	sqlErrors            metrix.SnapshotCounter
-	pageSplits           metrix.SnapshotCounter
-	osMemoryUsed         metrix.SnapshotGauge
-	osMemoryAvailable    metrix.SnapshotGauge
-	osPagefileUsed       metrix.SnapshotGauge
-	osPagefileAvailable  metrix.SnapshotGauge
+	userConnections       metrix.SnapshotGauge
+	userSessions          metrix.SnapshotGauge
+	internalSessions      metrix.SnapshotGauge
+	batchRequests         metrix.SnapshotCounter
+	compilations          metrix.SnapshotCounter
+	recompilations        metrix.SnapshotCounter
+	autoParamAttempts     metrix.SnapshotCounter
+	autoParamSafe         metrix.SnapshotCounter
+	autoParamFailed       metrix.SnapshotCounter
+	userErrors            metrix.SnapshotCounter
+	infoErrors            metrix.SnapshotCounter
+	databaseOfflineErrors metrix.SnapshotCounter
+	killConnectionErrors  metrix.SnapshotCounter
+	pageSplits            metrix.SnapshotCounter
+
+	// Gauges of queries that can fail while the cycle goes on are measure sets, even those with one field, because
+	// only measure sets can publish a gap. The metric name is the name of the set and of the field.
+	blocked           metrix.SnapshotMeasureSetGauge
+	longestBlock      metrix.SnapshotMeasureSetGauge
+	oldestTransaction metrix.SnapshotMeasureSetGauge
+	processMemory     metrix.SnapshotMeasureSetGauge
+	osMemory          metrix.SnapshotMeasureSetGauge
+	osPagefile        metrix.SnapshotMeasureSetGauge
+	bufferCacheHit    metrix.SnapshotMeasureSetGauge
+	bufferPageLife    metrix.SnapshotMeasureSetGauge
+	memory            metrix.SnapshotMeasureSetGauge
+	memoryPending     metrix.SnapshotMeasureSetGauge
+	memoryExternal    metrix.SnapshotMeasureSetGauge
 
 	activeSessions metrix.SnapshotMeasureSetGauge
 	cpuUser        metrix.SnapshotCounter
@@ -51,23 +61,13 @@ type instanceMetrics struct {
 	workers        metrix.SnapshotMeasureSetGauge
 	tempdbSpace    metrix.SnapshotMeasureSetGauge
 
-	bufferCacheHitRatio      metrix.SnapshotGauge
-	bufferPageLifeExpectancy metrix.SnapshotGauge
-	bufferPageReads          metrix.SnapshotCounter
-	bufferPageWrites         metrix.SnapshotCounter
-	bufferPageLookups        metrix.SnapshotCounter
-	bufferCheckpointPages    metrix.SnapshotCounter
-	bufferLazyWrites         metrix.SnapshotCounter
+	bufferPageReads       metrix.SnapshotCounter
+	bufferPageWrites      metrix.SnapshotCounter
+	bufferPageLookups     metrix.SnapshotCounter
+	bufferCheckpointPages metrix.SnapshotCounter
+	bufferLazyWrites      metrix.SnapshotCounter
 
-	memoryTotal           metrix.SnapshotGauge
-	memoryConnection      metrix.SnapshotGauge
-	memoryPendingGrants   metrix.SnapshotGauge
-	memoryExternalBenefit metrix.SnapshotGauge
-
-	processMemoryResident    metrix.SnapshotGauge
-	processMemoryVirtual     metrix.SnapshotGauge
-	processMemoryUtilization metrix.SnapshotGauge
-	processPageFaults        metrix.SnapshotCounter
+	processPageFaults metrix.SnapshotCounter
 }
 
 type databaseMetrics struct {
@@ -105,7 +105,7 @@ type lockMetrics struct {
 	waits     metrix.SnapshotCounter
 	timeouts  metrix.SnapshotCounter
 	requests  metrix.SnapshotCounter
-	current   metrix.SnapshotGauge
+	current   *metrix.Rows[string]
 }
 
 type waitMetrics struct {
@@ -178,29 +178,44 @@ func newMetrics(store metrix.CollectorStore) *metrics {
 }
 
 func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
-	var activeSessions [len(activities)]metrix.MeasureFieldSpec
-	for i, a := range activities {
-		activeSessions[i].Name = a.dimension
+	var activeSessions [len(activityDimensions)]metrix.MeasureFieldSpec
+	for i, dimension := range activityDimensions {
+		activeSessions[i].Name = dimension
 	}
 	return instanceMetrics{
-		userConnections:      meter.Gauge("user_connections"),
-		userSessions:         meter.Gauge("session_connections_user"),
-		internalSessions:     meter.Gauge("session_connections_internal"),
-		blockedProcesses:     meter.Gauge("blocked_processes"),
-		longestBlockDuration: meter.Gauge("longest_block_duration", metrix.WithFloat(true)),
-		oldestTransactionAge: meter.Gauge("oldest_transaction_age"),
-		batchRequests:        meter.Counter("batch_requests"),
-		compilations:         meter.Counter("sql_compilations"),
-		recompilations:       meter.Counter("sql_recompilations"),
-		autoParamAttempts:    meter.Counter("auto_param_attempts"),
-		autoParamSafe:        meter.Counter("auto_param_safe"),
-		autoParamFailed:      meter.Counter("auto_param_failed"),
-		sqlErrors:            meter.Counter("sql_errors_total"),
-		pageSplits:           meter.Counter("page_splits"),
-		osMemoryUsed:         meter.Gauge("os_memory_used"),
-		osMemoryAvailable:    meter.Gauge("os_memory_available"),
-		osPagefileUsed:       meter.Gauge("os_pagefile_used"),
-		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
+		userConnections:       meter.Gauge("user_connections"),
+		userSessions:          meter.Gauge("session_connections_user"),
+		internalSessions:      meter.Gauge("session_connections_internal"),
+		batchRequests:         meter.Counter("batch_requests"),
+		compilations:          meter.Counter("sql_compilations"),
+		recompilations:        meter.Counter("sql_recompilations"),
+		autoParamAttempts:     meter.Counter("auto_param_attempts"),
+		autoParamSafe:         meter.Counter("auto_param_safe"),
+		autoParamFailed:       meter.Counter("auto_param_failed"),
+		userErrors:            meter.Counter("sql_errors_user"),
+		infoErrors:            meter.Counter("sql_errors_info"),
+		databaseOfflineErrors: meter.Counter("sql_errors_database_offline"),
+		killConnectionErrors:  meter.Counter("sql_errors_kill_connection"),
+		pageSplits:            meter.Counter("page_splits"),
+
+		blocked:           measureSet(meter, "blocked", metrix.MeasureFieldSpec{Name: "processes"}),
+		longestBlock:      measureSet(meter, "longest_block", metrix.MeasureFieldSpec{Name: "duration", Float: true}),
+		oldestTransaction: measureSet(meter, "oldest_transaction", metrix.MeasureFieldSpec{Name: "age"}),
+		processMemory: measureSet(meter, "process_memory",
+			metrix.MeasureFieldSpec{Name: "resident"},
+			metrix.MeasureFieldSpec{Name: "virtual"},
+			metrix.MeasureFieldSpec{Name: "utilization"},
+		),
+		osMemory: measureSet(meter, "os_memory",
+			metrix.MeasureFieldSpec{Name: "used"}, metrix.MeasureFieldSpec{Name: "available"}),
+		osPagefile: measureSet(meter, "os_pagefile",
+			metrix.MeasureFieldSpec{Name: "used"}, metrix.MeasureFieldSpec{Name: "available"}),
+		bufferCacheHit: measureSet(meter, "buffer_cache_hit", metrix.MeasureFieldSpec{Name: "ratio"}),
+		bufferPageLife: measureSet(meter, "buffer_page_life", metrix.MeasureFieldSpec{Name: "expectancy"}),
+		memory: measureSet(meter, "memory",
+			metrix.MeasureFieldSpec{Name: "total"}, metrix.MeasureFieldSpec{Name: "connection"}),
+		memoryPending:  measureSet(meter, "memory_pending", metrix.MeasureFieldSpec{Name: "grants"}),
+		memoryExternal: measureSet(meter, "memory_external", metrix.MeasureFieldSpec{Name: "benefit"}),
 
 		activeSessions: meter.MeasureSetGauge("active_sessions", metrix.WithMeasureSetFields(activeSessions[:]...)),
 		// Float counters keep the Agent from treating a reset as integer wraparound.
@@ -209,10 +224,10 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		tasksWaiting: meter.MeasureSetGauge("tasks_waiting", metrix.WithMeasureSetFields(
 			metrix.MeasureFieldSpec{Name: "cpu"},
 			metrix.MeasureFieldSpec{Name: "worker_thread"},
+			metrix.MeasureFieldSpec{Name: "busiest_scheduler"},
 		)),
 		workers: meter.MeasureSetGauge("worker_threads", metrix.WithMeasureSetFields(
 			metrix.MeasureFieldSpec{Name: "active"},
-			metrix.MeasureFieldSpec{Name: "limit"},
 			metrix.MeasureFieldSpec{Name: "utilization", Float: true},
 		)),
 		tempdbSpace: meter.MeasureSetGauge("tempdb_space", metrix.WithMeasureSetFields(
@@ -223,23 +238,28 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 			metrix.MeasureFieldSpec{Name: "free"},
 		)),
 
-		bufferCacheHitRatio:      meter.Gauge("buffer_cache_hit_ratio"),
-		bufferPageLifeExpectancy: meter.Gauge("buffer_page_life_expectancy"),
-		bufferPageReads:          meter.Counter("buffer_page_reads"),
-		bufferPageWrites:         meter.Counter("buffer_page_writes"),
-		bufferPageLookups:        meter.Counter("buffer_page_lookups"),
-		bufferCheckpointPages:    meter.Counter("buffer_checkpoint_pages"),
-		bufferLazyWrites:         meter.Counter("buffer_lazy_writes"),
+		bufferPageReads:       meter.Counter("buffer_page_reads"),
+		bufferPageWrites:      meter.Counter("buffer_page_writes"),
+		bufferPageLookups:     meter.Counter("buffer_page_lookups"),
+		bufferCheckpointPages: meter.Counter("buffer_checkpoint_pages"),
+		bufferLazyWrites:      meter.Counter("buffer_lazy_writes"),
 
-		memoryTotal:           meter.Gauge("memory_total"),
-		memoryConnection:      meter.Gauge("memory_connection"),
-		memoryPendingGrants:   meter.Gauge("memory_pending_grants"),
-		memoryExternalBenefit: meter.Gauge("memory_external_benefit"),
+		processPageFaults: meter.Counter("process_page_faults"),
+	}
+}
 
-		processMemoryResident:    meter.Gauge("process_memory_resident"),
-		processMemoryVirtual:     meter.Gauge("process_memory_virtual"),
-		processMemoryUtilization: meter.Gauge("process_memory_utilization"),
-		processPageFaults:        meter.Counter("process_page_faults"),
+func measureSet(
+	meter metrix.SnapshotMeter, name string, fields ...metrix.MeasureFieldSpec,
+) metrix.SnapshotMeasureSetGauge {
+	return meter.MeasureSetGauge(name, metrix.WithMeasureSetFields(fields...))
+}
+
+// gaps returns a function that marks the values of the measure sets as missing.
+func gaps(sets ...metrix.SnapshotMeasureSetGauge) func() {
+	return func() {
+		for _, set := range sets {
+			set.ObserveOptional(nil)
+		}
 	}
 }
 
@@ -297,7 +317,7 @@ func newLockMetrics(meter metrix.SnapshotMeter) lockMetrics {
 		waits:     meter.Counter("lock_stats_waits"),
 		timeouts:  meter.Counter("lock_stats_timeouts"),
 		requests:  meter.Counter("lock_stats_requests"),
-		current:   meter.Gauge("locks_count"),
+		current:   metrix.NewRows[string](meter, "locks", "count"),
 	}
 }
 

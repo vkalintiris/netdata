@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 )
 
 // queryPlanStatements is how many queries the selector offers. Rows of other Functions open any query.
@@ -23,7 +22,7 @@ type queryPlanReader struct {
 // listedStatement is a query that the selector offers.
 type listedStatement struct {
 	queryStoreStatement
-	text     string
+	text     planQueryText
 	runs     int64
 	duration float64 // of all runs together, in milliseconds
 }
@@ -62,7 +61,7 @@ func (r *queryPlanReader) listDatabase(ctx context.Context, db queryStoreDatabas
 	// Text IDs differ for the same text in some cases. The first one stands for them, so that the ranking carries
 	// numbers instead of texts.
 	query := fmt.Sprintf(`
-SELECT q.query_id, LEFT(t.query_sql_text, %[2]d), q.runs, q.duration / 1000.0
+SELECT q.query_id, %[2]s, q.runs, q.duration / 1000.0
 FROM (
   SELECT TOP %[3]d MIN(q.query_id) AS query_id, q.text_id, SUM(p.runs) AS runs, SUM(p.duration) AS duration
   FROM (
@@ -80,7 +79,7 @@ FROM (
   ORDER BY duration DESC
 ) AS q
 JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.text_id
-ORDER BY q.duration DESC;`, db.prefix, maxQueryTextLength+1, queryPlanStatements)
+ORDER BY q.duration DESC;`, db.prefix, queryTextSQL("t.query_sql_text"), queryPlanStatements)
 	rows, err := r.store.deps.DB().QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -120,12 +119,12 @@ func (r *queryPlanReader) statement(ctx context.Context, id queryStoreStatement)
 		queryStoreStatement: id,
 	}
 	err = r.store.deps.DB().QueryRowContext(ctx, fmt.Sprintf(`
-SELECT LEFT(t.query_sql_text, %[2]d), CONVERT(VARCHAR(18), q.query_hash, 1),
+SELECT %[2]s, CONVERT(VARCHAR(18), q.query_hash, 1),
   CASE WHEN RIGHT(t.query_sql_text, 400) LIKE N'%%PLAN PER VALUE(%%' THEN 1 ELSE 0 END,
   COALESCE(s.name + N'.' + o.name, N'')
 FROM %[1]ssys.query_store_query q
 JOIN %[1]ssys.query_store_query_text t ON t.query_text_id = q.query_text_id%[3]s
-WHERE q.query_id = @query;`, db.prefix, maxQueryTextLength+1, fmt.Sprintf(queryStoreProcedures, db.prefix)),
+WHERE q.query_id = @query;`, db.prefix, queryTextSQL("t.query_sql_text"), fmt.Sprintf(queryStoreProcedures, db.prefix)),
 		sql.Named("query", id.queryID),
 	).Scan(&statement.text, &statement.hash, &statement.variant, &statement.procedure)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -226,12 +225,4 @@ func (r *queryPlanReader) planText(ctx context.Context, database string, planID 
 		return "", r.databaseError(ctx, db, err)
 	}
 	return text.String, nil
-}
-
-// halfOfTimeLeft bounds additional work, so that it cannot cost the request what it already has.
-func halfOfTimeLeft(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Deadline(); ok {
-		limit = min(limit, time.Until(deadline)/2)
-	}
-	return context.WithTimeout(ctx, limit)
 }

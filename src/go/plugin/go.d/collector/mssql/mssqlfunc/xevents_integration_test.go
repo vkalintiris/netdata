@@ -18,9 +18,7 @@ import (
 // Execute the production query with controlled file rows. Prefix overlap must not let
 // another session displace the selected session's latest event. No server objects are created.
 func TestIntegration_XEventFileIsolation(t *testing.T) {
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	defer db.Close()
+	db := openAdmin(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -30,7 +28,7 @@ func TestIntegration_XEventFileIsolation(t *testing.T) {
 		"Azure blob": "https://storage.example/container/audit_1.xel",
 	} {
 		t.Run(pathName, func(t *testing.T) {
-			target := eventFileReadTarget(path)
+			target := newEventFileTarget(path)
 			prefix := strings.TrimSuffix(path, ".xel")
 			query := strings.Replace(
 				queryErrorEvents,

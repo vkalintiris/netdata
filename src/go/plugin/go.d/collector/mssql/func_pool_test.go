@@ -20,7 +20,7 @@ import (
 )
 
 func TestMSSQLFunctions_CanceledBeforeFirstConnection(t *testing.T) {
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		t.Run(method, func(t *testing.T) {
 			c := New()
 			c.DSN = "sqlserver://127.0.0.1:0"
@@ -70,7 +70,7 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 	for name, db := range pools {
 		assert.ErrorContains(t, db.PingContext(context.Background()), "database is closed", name)
 	}
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		response := callFunction(context.Background(), c.funcRouter, method)
 		assert.Equal(t, 500, response.Status, response.Message)
 		assert.Contains(t, response.Message, "database is closed")
@@ -80,32 +80,13 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 	}
 }
 
-func TestCollector_CleanupClosesEveryPool(t *testing.T) {
-	c := New()
-	for _, pool := range []**sql.DB{&c.db, &c.functionDB, &c.sessionDB} {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
-		mock.ExpectClose()
-		*pool = db
-		defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
-	}
-	c.Cleanup(context.Background())
-	c.Cleanup(context.Background())
-	assert.Nil(t, c.db)
-}
-
 // Query History can run until its timeout. Running Queries has its own connection, for its server
 // check too, so it answers while the connection of the other Functions is busy.
 func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T) {
 	c := New()
-	functions, functionsMock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer functions.Close()
+	functions, _ := newMockDB(t)
 	functions.SetMaxOpenConns(1)
-	sessions, sessionsMock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer sessions.Close()
+	sessions, sessionsMock := newMockDB(t)
 	c.functionDB, c.sessionDB = functions, sessions
 	handler := mssqlfunc.NewRouter(functionDeps{
 		collector: c,
@@ -132,8 +113,6 @@ func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T)
 
 	cancel()
 	assert.Equal(t, 499, (<-history).Status)
-	require.NoError(t, sessionsMock.ExpectationsWereMet())
-	require.NoError(t, functionsMock.ExpectationsWereMet())
 }
 
 func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
@@ -161,7 +140,7 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 		"managed instance uses named zones despite its version": {
 			metricsVersion: "15.0",
 			sessionVersion: "12.0",
-			edition:        engineEditionAzureSQLManagedInstance,
+			edition:        8, // Azure SQL Managed Instance
 			zoneSQL:        "CURRENT_TIMEZONE_ID",
 			permission:     "VIEW SERVER STATE",
 		},
@@ -169,19 +148,16 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := New()
-			metrics, metricsMock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			defer metrics.Close()
-			sessions, sessionsMock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer sessions.Close()
+			metrics, metricsMock := newMatchingMockDB(t, sqlmock.QueryMatcherEqual)
+			sessions, sessionsMock := newMockDB(t)
 			sessions.SetMaxOpenConns(1)
 			c.db, c.sessionDB = metrics, sessions
 			handler := mssqlfunc.NewRouter(functionDeps{
 				collector: c,
 			}, c.Logger, c.Functions)
-			metricsMock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 15, 26, test.metricsVersion, 3))
-			require.NoError(t, runCycle(t, c, t.Context(), c.collectSessions))
+			expectSessions(metricsMock, sqlServer{version: test.metricsVersion, started: serverStart})
+			onlyParts(t, c)
+			require.NoError(t, collectCycle(t, c, t.Context()))
 			snapshot := c.currentServerInfo()
 			require.Equal(t, test.metricsVersion, snapshot.version)
 
@@ -192,7 +168,8 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			expectProbe()
 			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(sqlmock.NewRows(nil))
 			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_exec_requests").WillReturnRows(sqlmock.NewRows(nil))
-			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_tran_session_transactions").WillReturnRows(sqlmock.NewRows(nil))
+			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_tran_session_transactions").
+				WillReturnRows(sqlmock.NewRows(nil))
 			response := callFunction(t.Context(), handler, "running-queries")
 			require.Equal(t, 200, response.Status, response.Message)
 			require.Zero(t, sessions.Stats().InUse)
@@ -207,8 +184,6 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 			assert.Contains(t, response.Message, "GRANT "+test.permission+" TO")
 			assert.Zero(t, sessions.Stats().InUse)
 			assert.Equal(t, snapshot, c.currentServerInfo())
-			require.NoError(t, metricsMock.ExpectationsWereMet())
-			require.NoError(t, sessionsMock.ExpectationsWereMet())
 		})
 	}
 }
@@ -218,7 +193,7 @@ func TestMSSQLFunctions_BeforeInit(t *testing.T) {
 	r := mssqlfunc.NewRouter(functionDeps{
 		collector: c,
 	}, c.Logger, c.Functions)
-	for _, method := range []string{"top-queries", "deadlock-info", "error-info", "running-queries"} {
+	for _, method := range functionIDs() {
 		response := callFunction(context.Background(), r, method)
 		assert.Equal(t, 503, response.Status)
 	}
@@ -234,18 +209,17 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 		message         string
 	}{
 		"permissions follow the function connection": {3, 403, "GRANT VIEW SERVER STATE"},
-		"edition follows the function connection":    {engineEditionAzureSQLDatabase, 503, "Azure SQL Database"},
+		"edition follows the function connection":    {5, 503, "Azure SQL Database"}, // the edition with this name
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			db.SetMaxOpenConns(1)
 			c := New()
 			c.functionDB = db
 			c.refreshServerInfo("16.0", 3)
 			metrics := c.currentServerInfo()
-			mock.ExpectQuery("SERVERPROPERTY").WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
+			mock.ExpectQuery("SERVERPROPERTY").
+				WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow("15.0", tc.edition))
 			if tc.edition == 3 {
 				mock.ExpectQuery("FROM sys.server_event_sessions").WillReturnError(errors.New("permission denied"))
 				mock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs("VIEW SERVER STATE").
@@ -257,15 +231,12 @@ func TestMSSQLFunctions_DeadlockInfoUsesFunctionServer(t *testing.T) {
 			assert.Contains(t, resp.Message, tc.message)
 			assert.Equal(t, metrics, c.currentServerInfo())
 			assert.Zero(t, db.Stats().InUse)
-			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
 
 func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	db.SetMaxOpenConns(1)
 	c := New()
 	c.functionDB = db
@@ -280,7 +251,6 @@ func TestMSSQLFunctions_DeadlockInfoDoesNotReconnectDuringRead(t *testing.T) {
 	assert.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, driver.ErrBadConn.Error())
 	assert.Zero(t, db.Stats().InUse)
-	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
@@ -308,9 +278,7 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			db.SetMaxOpenConns(1)
 			c := New()
 			c.functionDB = db
@@ -353,7 +321,6 @@ func TestMSSQLFunctions_PlanHistoryConnections(t *testing.T) {
 				assert.Contains(t, fmt.Sprint(resp.Data), broken.Message)
 			}
 			assert.Zero(t, db.Stats().InUse)
-			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }

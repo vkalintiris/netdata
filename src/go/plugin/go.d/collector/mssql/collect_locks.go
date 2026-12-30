@@ -3,42 +3,73 @@
 package mssql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collectLocks(ctx context.Context) error {
-	return runInOrder(ctx, c.collectLockStats, c.collectCurrentLocks)
-}
-
-// collectLockStats reads the lock activity counters of each lock resource type.
-func (c *Collector) collectLockStats(ctx context.Context) error {
-	m := &c.metrics.lock
-	return c.queryInstanceCounters(ctx, queryLockStats, "lock stats",
-		func(resource, counter string, value int64) {
-			labels := c.metrics.lockResourceLabels(resource)
-			switch counter {
-			case "Number of Deadlocks/sec":
-				m.deadlocks.ObserveTotal(float64(value), labels)
-			case "Lock Waits/sec":
-				m.waits.ObserveTotal(float64(value), labels)
-			case "Lock Timeouts/sec":
-				m.timeouts.ObserveTotal(float64(value), labels)
-			case "Lock Requests/sec":
-				m.requests.ObserveTotal(float64(value), labels)
-			}
-		})
-}
+const (
+	// SQL Server needs about 2.5 seconds of CPU time to list a million locks. The limit keeps the query from
+	// becoming a load of its own and from delaying the metrics, and the pause keeps it from trying in every cycle.
+	currentLocksTimeout    = time.Second
+	currentLocksRetryDelay = time.Minute
+)
 
 // collectCurrentLocks counts the locks that are granted or waited for right now.
 func (c *Collector) collectCurrentLocks(ctx context.Context) error {
-	return c.queryRows(ctx, queryLocksByResource, "locks by resource", func(rows *sql.Rows) error {
+	if time.Now().Before(c.currentLocksRetryAt) {
+		c.missCurrentLocks()
+		return nil
+	}
+
+	limit := min(currentLocksTimeout, c.Timeout.Duration())
+	queryCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	started := time.Now()
+	counts, err := c.readCurrentLocks(queryCtx)
+	if err != nil {
+		// Measure the time. The error does not name the deadline when the server is slow to cancel the query, and the
+		// deadline of the query itself can pass before that of queryCtx.
+		if time.Since(started) < limit {
+			return err
+		}
+		c.currentLocksRetryAt = time.Now().Add(currentLocksRetryDelay)
+		return fmt.Errorf(
+			"counting the current locks took longer than %s, next attempt in %s",
+			limit,
+			currentLocksRetryDelay,
+		)
+	}
+
+	current := c.metrics.lock.current
+	for resource, count := range counts {
+		current.Add(resource, map[string]float64{"count": count}, metrix.Label{Key: "resource", Value: resource})
+	}
+	// Send one blank before retirement so silence cannot bridge a later failed poll.
+	current.EndPoll(2)
+	return nil
+}
+
+func (c *Collector) missCurrentLocks() { c.metrics.lock.current.EndListing(false) }
+
+// Unlike the other parts, this one needs every row: a part of the groups would look like fewer locks.
+func (c *Collector) readCurrentLocks(ctx context.Context) (map[string]float64, error) {
+	counts := make(map[string]float64)
+	var scanErr error
+	err := c.queryRows(ctx, queryLocksByResource, "locks by resource", func(rows *sql.Rows) error {
 		var resource string
 		var count int64
 		if err := rows.Scan(&resource, &count); err != nil {
+			scanErr = fmt.Errorf("locks by resource query failed: %w", err)
 			return err
 		}
-		c.metrics.lock.current.Observe(float64(count), c.metrics.lockResourceLabels(resource))
+		counts[strings.TrimSpace(resource)] = float64(count)
 		return nil
 	})
+	return counts, cmp.Or(err, scanErr)
 }

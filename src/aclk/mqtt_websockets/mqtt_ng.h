@@ -80,6 +80,7 @@ int mqtt_ng_source_unittest(void);
 
 struct mqtt_sub {
     char *topic;
+    // Pass NULL. Rollback may free the topic before a generation retry.
     free_fnc_t topic_free;
     uint8_t options;
 };

@@ -4664,9 +4664,9 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-common"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "736a54910ca932bd7c9830d1e6921823818e1ec1a30d6be1434788c978106132"
+checksum = "992922ee07311a3f297060421e882ebd119e25c9d83d3a3637e323ae9803b2bf"
 dependencies = [
  "libc",
  "rustc-hash",
@@ -4676,9 +4676,9 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-core"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "496450238e436ab3f1b258bc5dab2ff020bb18bc5fda76da87aa6d6fd6c5cd44"
+checksum = "88d21d8ca7161cf6b244b7aca465731b3b1997114d14c95869874e90a67c9904"
 dependencies = [
  "hmac",
  "libc",
@@ -4705,9 +4705,9 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-host"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b476843c0ce1847d40bc1c5c7e4999d79c7015a0b28df27572f999e1c4b79e2"
+checksum = "82006f222f9ee58e37b175c7ba2e81fada40c8ac4c11b72bd57bbea24ab137ec"
 dependencies = [
  "libc",
  "systemd-journal-sdk-common",
@@ -4717,9 +4717,9 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-index"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "192d6ac41a227756baf64003e478afa57e77aef69da375b34c389986312eb04f"
+checksum = "eb9a6cfc0462e331c66d78fb5126c53e6e7837117d8add0dc6e8a6232b738ca2"
 dependencies = [
  "regex",
  "roaring 0.11.5",
@@ -4734,9 +4734,9 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-log-writer"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6667c63ed21fd46f63d3812427f34eea45c3d49802ed010acf873c07ccbf1a14"
+checksum = "6c5271382267f200e2fa937d3f09be79d4f101e2ae472f730985316e77d78cb9"
 dependencies = [
  "itoa",
  "systemd-journal-sdk-common",
@@ -4749,9 +4749,9 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-registry"
-version = "0.11.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "207172dffa4955d80f414f7fa6a704d84e6e500ed746f8001286e6f835eb3e4a"
+checksum = "43b951e754fb042fb1f3b71de275babbcfc42f12be8cd7ace9e97f740ba8606b"
 dependencies = [
  "notify",
  "parking_lot",

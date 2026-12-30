@@ -128,6 +128,7 @@ static void rrdset_collection_reset(RRDSET *st, struct timeval now) {
         // the part of the last increase not yet stored, and the last stored value, belong before the gap
         rd->collector.last_calculated_value = 0;
         rd->collector.last_stored_value = NAN;
+        rrddim_option_clear(rd, RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING);
 
         // the gap stores no points, so tell ML about it: its prediction window must not span the gap
         (void) ml_dimension_is_anomalous(rd, now.tv_sec, 0, false);
@@ -415,6 +416,7 @@ static inline size_t rrdset_done_interpolate(
                 storage_flags |= SN_FLAG_RESET;
 
             NETDATA_DOUBLE new_value;
+            bool missing_point = false;
 
             switch(rd->algorithm) {
                 case RRD_ALGORITHM_INCREMENTAL:
@@ -441,26 +443,21 @@ static inline size_t rrdset_done_interpolate(
                 case RRD_ALGORITHM_PCENT_OVER_ROW_TOTAL:
                 case RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL:
                 default:
-                    if(iterations == 1) {
-                        // this is the last iteration
-                        // do not interpolate
-                        // just show the calculated value
+                    new_value = rd->collector.calculated_value;
+                    if(iterations == 1)
+                        break;
 
-                        new_value = rd->collector.calculated_value;
+                    if(unlikely(rrddim_option_check(rd, RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING))) {
+                        // No reading at last_collect_ut to interpolate from. Keep only the last due point.
+                        // At an exact boundary iterations includes an extra count for the gap threshold.
+                        missing_point = loop_iterations > 1;
+                        break;
                     }
-                    else {
-                        // we have missed an update
-                        // interpolate in the middle values
 
-                        new_value = (NETDATA_DOUBLE)
-                            (   (     (rd->collector.calculated_value - rd->collector.last_calculated_value)
-                              * (NETDATA_DOUBLE)(next_store_ut - last_collect_ut)
-                              / (NETDATA_DOUBLE)(now_collect_ut - last_collect_ut)
-                                  )
-                             +  rd->collector.last_calculated_value
-                            );
-
-                    }
+                    new_value = (rd->collector.calculated_value - rd->collector.last_calculated_value)
+                                * (NETDATA_DOUBLE)(next_store_ut - last_collect_ut)
+                                / (NETDATA_DOUBLE)(now_collect_ut - last_collect_ut)
+                                + rd->collector.last_calculated_value;
                     break;
             }
 
@@ -476,7 +473,8 @@ static inline size_t rrdset_done_interpolate(
                 continue;
             }
 
-            if(likely(rrddim_check_updated(rd) && rd->collector.counter > 1 && iterations < gap_when_lost_iterations_above)) {
+            if(likely(!missing_point && rrddim_check_updated(rd) && rd->collector.counter > 1 &&
+                      iterations < gap_when_lost_iterations_above)) {
                 uint32_t dim_storage_flags = storage_flags;
 
                 if (ml_dimension_is_anomalous(rd, current_time_s, new_value, true)) {
@@ -767,6 +765,17 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
         if(rd_dfe.counter >= rda_slots)
             break;
 
+        if(unlikely(rrddim_check_updated(rd) && rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE))) {
+            netdata_log_error("Dimension %s in chart '%s' has the OBSOLETE flag set, but it is collected.", rrddim_name(rd), rrdset_id(st));
+
+            // the reaper sweeps the dimensions under the write lock of this index, so it cannot be freeing this one
+            if(unlikely(!rrddim_revive_obsolete___safe_from_collector_thread(st, rd))) {
+                internal_fatal(true, "RRDSET: dimension '%s' of chart '%s' is being deleted while it is collected.",
+                               rrddim_id(rd), rrdset_id(st));
+                continue;
+            }
+        }
+
         rda = &rda_base[dimensions++];
 
         // store the dimension in the array
@@ -793,15 +802,6 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             if(rd->collector.counter > 1) {
                 incremental_collected_total += rrddim_collected_as_double(rd);
                 incremental_last_collected_total += rrddim_last_collected_as_double(rd);
-            }
-
-            if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE))) {
-                netdata_log_error("Dimension %s in chart '%s' has the OBSOLETE flag set, but it is collected.", rrddim_name(rd), rrdset_id(st));
-                if(!spinlock_trylock(&rd->destroy_lock))
-                    fatal("RRDSET: dimension '%s' of chart '%s' of host '%s' is being collected while is being destroyed.", rrddim_id(rd), rrdset_id(st), rrdhost_hostname(st->rrdhost));
-
-                rrddim_isnot_obsolete___safe_from_collector_thread(st, rd);
-                spinlock_unlock(&rd->destroy_lock);
             }
         }
     }
@@ -951,9 +951,11 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
         rd = rda->rd;
         if(unlikely(!rd)) continue;
 
-        if(unlikely(!rrddim_check_updated(rd)))
+        // An accepted update advances the chart clock even when no storage slot was due.
+        if(unlikely(!rrddim_check_updated(rd))) {
+            rrddim_option_set(rd, RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING);
             continue;
-
+        }
 
         if(rrddim_is_float(rd))
             rrddim_set_last_collected_float(rd, rrddim_collected_as_double(rd));
@@ -981,8 +983,7 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             rrddim_set_collected_float(rd, 0.0);
         else
             rrddim_set_collected_int(rd, 0);
-        rrddim_clear_updated(rd);
-
+        rrddim_option_clear(rd, RRDDIM_OPTION_UPDATED | RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING);
     }
 
     spinlock_unlock(&st->data_collection_lock);

@@ -20,8 +20,7 @@ const (
 	queryPlanName     = "Query Plan"
 	queryPlanFunction = "mssql:" + queryPlanMethodID
 	queryPlanHelp     = "The execution plans of a query that Query Store recorded, one row per operator. " +
-		"Costs and rows of operators are estimates from when SQL Server compiled the plan. " +
-		"WARNING: Query text may contain unmasked literals (potential PII)."
+		"Costs and rows of operators are estimates from when SQL Server compiled the plan. " + queryTextWarning
 
 	paramStatement = "statement"
 	paramPlan      = "plan"
@@ -42,7 +41,7 @@ func queryPlanFunctionConfig() funcapi.FunctionConfig {
 		RequireCloud:   true,
 		RawRequest:     true,
 		ManagedInfo:    true,
-		RequiredParams: queryPlanParams(nil, planOptions(nil, 0)),
+		RequiredParams: queryPlanParams(nil, planOptions(nil, 0, time.Time{})),
 	}
 }
 
@@ -77,6 +76,7 @@ func queryPlanParams(statements, plans []funcapi.ParamOption) []funcapi.ParamCon
 
 // funcQueryPlan shows a plan of one query.
 type funcQueryPlan struct {
+	rawFunction
 	router *router
 }
 
@@ -87,17 +87,6 @@ func newFuncQueryPlan(r *router) *funcQueryPlan {
 }
 
 var _ funcapi.RawMethodHandler = (*funcQueryPlan)(nil)
-
-// MethodParams and Handle serve structured requests only; HandleRaw answers for this method.
-func (f *funcQueryPlan) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcQueryPlan) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (f *funcQueryPlan) Cleanup(context.Context) {}
 
 func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
@@ -173,7 +162,7 @@ func (f *funcQueryPlan) respond(
 	if info {
 		return &funcapi.FunctionResponse{
 			Status:         200,
-			RequiredParams: queryPlanParams(statementOptions(listed, nil), planOptions(nil, 0)),
+			RequiredParams: queryPlanParams(statementOptions(listed, nil), planOptions(nil, 0, time.Time{})),
 		}, nil
 	}
 	if request.statement == nil {
@@ -217,12 +206,12 @@ func (f *funcQueryPlan) respond(
 	return &funcapi.FunctionResponse{
 		Status:            200,
 		Help:              f.help(statement, shape, selected, reader.queryStoreReader, note),
-		Columns:           queryPlanColumnSet().BuildColumns(),
+		Columns:           queryPlanColumnSet(plan, queryPlanOperators).BuildColumns(),
 		Data:              queryPlanData(plan, queryPlanOperators),
 		DefaultSortColumn: queryPlanOrderColumn,
 		RequiredParams: queryPlanParams(
 			statementOptions(listed, statement),
-			planOptions(statement.plans, request.planID),
+			planOptions(statement.plans, request.planID, time.Now()),
 		),
 	}, nil
 }
@@ -320,7 +309,7 @@ func (s *plannedStatement) runsHelp(shape queryPlanShape) string {
 	}
 	runs := float64(shape.runs)
 	text := fmt.Sprintf(
-		"%s with this plan (%s). Averages per run: %s duration, %s CPU, %.0f logical reads, %.0f rows.",
+		"%s with this plan in all that Query Store keeps (%s). Averages per run: %s duration, %s CPU, %.0f logical reads, %.0f rows.",
 		formatCount(shape.runs, "run", "runs"), formatPeriod(shape.first, shape.last),
 		formatMilliseconds(shape.duration/runs), formatMilliseconds(shape.cpu/runs), shape.reads/runs, shape.rows/runs,
 	)
@@ -404,7 +393,7 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 		}
 		options = append(options, funcapi.ParamOption{
 			ID:      displayed.optionID(),
-			Name:    statementLabel(displayed.text.display(), displayed.database, runs, displayed.duration(), 0),
+			Name:    statementLabel(displayed.text, displayed.database, runs, displayed.duration(), 0),
 			Default: true,
 		})
 	}
@@ -412,8 +401,8 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 }
 
 // statementLabel starts with the text, because a selector cuts the end of a long label.
-func statementLabel(text, database string, runs int64, duration, total float64) string {
-	parts := []string{oneLine(text, queryPlanLabelLength)}
+func statementLabel(text planQueryText, database string, runs int64, duration, total float64) string {
+	parts := []string{oneLine(tableQueryText(string(text)), queryPlanLabelLength)}
 	if total > 0 {
 		parts = append(parts, formatShare(duration/total)+" of time")
 	}
@@ -424,7 +413,7 @@ func statementLabel(text, database string, runs int64, duration, total float64) 
 }
 
 // planOptions returns the choices of the plan selector. As for the query, the displayed plan has the requested ID.
-func planOptions(plans []queryPlanShape, selected int64) []funcapi.ParamOption {
+func planOptions(plans []queryPlanShape, selected int64, now time.Time) []funcapi.ParamOption {
 	total := 0.0
 	for _, plan := range plans {
 		total += plan.duration
@@ -440,7 +429,7 @@ func planOptions(plans []queryPlanShape, selected int64) []funcapi.ParamOption {
 		stored, displayed := plan.displayPlan(selected)
 		options = append(options, funcapi.ParamOption{
 			ID:      strconv.FormatInt(stored.id, 10),
-			Name:    plan.label(total, stored),
+			Name:    plan.label(total, stored, now),
 			Default: displayed,
 		})
 	}

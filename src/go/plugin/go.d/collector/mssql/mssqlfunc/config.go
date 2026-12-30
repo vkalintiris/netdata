@@ -54,7 +54,8 @@ type RunningQueriesConfig struct {
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
-// SessionHistoryConfig belongs to two Functions, Blocking History and Session History, which read what the job stores.
+// SessionHistoryConfig belongs to the Functions Query Waits, Blocking History and Session History, which read what the
+// job stores.
 type SessionHistoryConfig struct {
 	Enabled          bool                          `yaml:"enabled"                      json:"enabled"`
 	EventSessionName string                        `yaml:"event_session_name,omitempty" json:"event_session_name"`
@@ -68,8 +69,8 @@ type SessionHistoryRetentionConfig struct {
 
 const defaultBlockedProcessSessionName = "netdata_blocked_processes"
 
-// DefaultSessionHistoryConfig returns the options of a job that does not set them.
-func DefaultSessionHistoryConfig() SessionHistoryConfig {
+// defaultSessionHistoryConfig returns the options of a job that does not set them.
+func defaultSessionHistoryConfig() SessionHistoryConfig {
 	return SessionHistoryConfig{
 		EventSessionName: defaultBlockedProcessSessionName,
 		Retention: SessionHistoryRetentionConfig{
@@ -123,25 +124,45 @@ type ErrorInfoConfig struct {
 
 // Function timeouts default independently of the metrics timeout: a slow diagnostic query
 // must not inherit a budget tuned for lightweight metric collection.
-const defaultMSSQLFunctionTimeout = 30 * time.Second
+const defaultFunctionTimeout = 30 * time.Second
 
-const defaultQueryLimit = 500
+const (
+	defaultQueryLimit           = 500
+	defaultTopQueriesWindowDays = 7
+)
 
-func newMSSQLFunctionTimeout(option string, configured confopt.Duration) mssqlFunctionTimeout {
+// DefaultFunctionsConfig returns the values that a new job starts with. The configuration form shows them.
+func DefaultFunctionsConfig() FunctionsConfig {
+	return FunctionsConfig{
+		TopQueries: TopQueriesConfig{
+			Limit:          defaultQueryLimit,
+			TimeWindowDays: defaultTopQueriesWindowDays,
+		},
+		QueryHistory: QueryHistoryConfig{
+			Limit: defaultQueryLimit,
+		},
+		PlanHistory: PlanHistoryConfig{
+			Limit: defaultQueryLimit,
+		},
+		SessionHistory: defaultSessionHistoryConfig(),
+	}
+}
+
+func newFunctionTimeout(option string, configured confopt.Duration) functionTimeout {
 	if configured == 0 {
-		return mssqlFunctionTimeout{
+		return functionTimeout{
 			option: option,
-			value:  defaultMSSQLFunctionTimeout,
+			value:  defaultFunctionTimeout,
 		}
 	}
-	return mssqlFunctionTimeout{
+	return functionTimeout{
 		option: option,
 		value:  configured.Duration(),
 	}
 }
 
-func (c FunctionsConfig) topQueriesTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("top_queries", c.TopQueries.Timeout)
+func (c FunctionsConfig) topQueriesTimeout() functionTimeout {
+	return newFunctionTimeout("top_queries", c.TopQueries.Timeout)
 }
 
 func (c FunctionsConfig) topQueriesLimit() int {
@@ -151,27 +172,18 @@ func (c FunctionsConfig) topQueriesLimit() int {
 	return c.TopQueries.Limit
 }
 
-func (c FunctionsConfig) queryHistoryTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("query_history", c.QueryHistory.Timeout)
-}
-
-func (c FunctionsConfig) queryPlanTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("query_plan", c.QueryPlan.Timeout)
-}
-
-func (c FunctionsConfig) planHistoryTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("plan_history", c.PlanHistory.Timeout)
-}
-
-func (c FunctionsConfig) planHistoryLimit() int {
-	if c.PlanHistory.Limit <= 0 {
-		return defaultQueryLimit
+func (c FunctionsConfig) topQueriesTimeWindowDays() int {
+	if c.TopQueries.TimeWindowDays == -1 {
+		return 0 // -1 means "query all history"
 	}
-	return c.PlanHistory.Limit
+	if c.TopQueries.TimeWindowDays <= 0 {
+		return defaultTopQueriesWindowDays
+	}
+	return c.TopQueries.TimeWindowDays
 }
 
-func (c FunctionsConfig) runningQueriesTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("running_queries", c.RunningQueries.Timeout)
+func (c FunctionsConfig) queryHistoryTimeout() functionTimeout {
+	return newFunctionTimeout("query_history", c.QueryHistory.Timeout)
 }
 
 func (c FunctionsConfig) queryHistoryLimit() int {
@@ -181,31 +193,37 @@ func (c FunctionsConfig) queryHistoryLimit() int {
 	return c.QueryHistory.Limit
 }
 
-func (c FunctionsConfig) topQueriesTimeWindowDays() int {
-	if c.TopQueries.TimeWindowDays == -1 {
-		return 0 // -1 means "query all history"
-	}
-	if c.TopQueries.TimeWindowDays <= 0 {
-		return 7
-	}
-	return c.TopQueries.TimeWindowDays
+func (c FunctionsConfig) queryPlanTimeout() functionTimeout {
+	return newFunctionTimeout("query_plan", c.QueryPlan.Timeout)
 }
 
-func (c FunctionsConfig) deadlockInfoTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("deadlock_info", c.DeadlockInfo.Timeout)
+func (c FunctionsConfig) planHistoryTimeout() functionTimeout {
+	return newFunctionTimeout("plan_history", c.PlanHistory.Timeout)
+}
+
+func (c FunctionsConfig) planHistoryLimit() int {
+	if c.PlanHistory.Limit <= 0 {
+		return defaultQueryLimit
+	}
+	return c.PlanHistory.Limit
+}
+
+func (c FunctionsConfig) runningQueriesTimeout() functionTimeout {
+	return newFunctionTimeout("running_queries", c.RunningQueries.Timeout)
+}
+
+func (c FunctionsConfig) deadlockInfoTimeout() functionTimeout {
+	return newFunctionTimeout("deadlock_info", c.DeadlockInfo.Timeout)
 }
 
 func (c FunctionsConfig) deadlockInfoSessionName() string {
 	return cmp.Or(strings.TrimSpace(c.DeadlockInfo.SessionName), "netdata_deadlocks")
 }
 
-func (c FunctionsConfig) errorInfoTimeout() mssqlFunctionTimeout {
-	return newMSSQLFunctionTimeout("error_info", c.ErrorInfo.Timeout)
+func (c FunctionsConfig) errorInfoTimeout() functionTimeout {
+	return newFunctionTimeout("error_info", c.ErrorInfo.Timeout)
 }
 
 func (c FunctionsConfig) errorInfoSessionName() string {
-	if strings.TrimSpace(c.ErrorInfo.SessionName) == "" {
-		return "netdata_errors"
-	}
-	return c.ErrorInfo.SessionName
+	return cmp.Or(strings.TrimSpace(c.ErrorInfo.SessionName), "netdata_errors")
 }

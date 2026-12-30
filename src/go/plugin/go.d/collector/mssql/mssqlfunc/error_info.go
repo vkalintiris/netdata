@@ -4,7 +4,6 @@ package mssqlfunc
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ func errorInfoFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             errorInfoMethodID,
 		Name:           "Error Info",
-		UpdateEvery:    10,
+		UpdateEvery:    60, // the read can be expensive
 		Help:           errorInfoHelp,
 		RequireCloud:   true,
 		RawRequest:     true,
@@ -36,6 +35,7 @@ func errorInfoFunctionConfig() funcapi.FunctionConfig {
 
 // funcErrorInfo shows the errors that SQL Server recorded.
 type funcErrorInfo struct {
+	rawFunction
 	router *router
 }
 
@@ -46,17 +46,6 @@ func newFuncErrorInfo(r *router) *funcErrorInfo {
 }
 
 var _ funcapi.RawMethodHandler = (*funcErrorInfo)(nil)
-
-// MethodParams and Handle serve structured requests only; HandleRaw answers for this method.
-func (f *funcErrorInfo) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcErrorInfo) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (f *funcErrorInfo) Cleanup(context.Context) {}
 
 func (f *funcErrorInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
@@ -113,7 +102,7 @@ func errorInfoResponse(history *errorHistory) *funcapi.FunctionResponse {
 		if row.notice != nil {
 			return row.notice.severity()
 		}
-		return deadlockDefaultSeverity
+		return severityNormal
 	})
 	response := &funcapi.FunctionResponse{
 		Status:  200,
@@ -131,19 +120,13 @@ func errorInfoResponse(history *errorHistory) *funcapi.FunctionResponse {
 
 func (f *funcErrorInfo) errorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	db Queryer,
 	server ServerInfo,
 	err error,
 ) *funcapi.FunctionResponse {
-	if response := timeout.contextError(ctx, err); response != nil {
+	if response := timeout.eventReadResponse(ctx, db, server, f.router.cfg.errorInfoPermission(server), err); response != nil {
 		return response
-	}
-	if _, ok := errors.AsType[eventsUnavailable](err); ok {
-		return funcapi.UnavailableResponse(err.Error())
-	}
-	if isPermissionError(err) {
-		return timeout.refusedResponse(ctx, db, server, f.router.cfg.errorInfoPermission(server), err)
 	}
 	f.router.log.Warningf("error-info: query failed: %v", err)
 	return funcapi.ErrorResponse(500, "error-info query failed: %v", err)
@@ -159,7 +142,7 @@ func (c FunctionsConfig) errorInfoPermission(server ServerInfo) string {
 // errorInfoRow is an error, or a notice.
 type errorInfoRow struct {
 	*reportedError
-	notice *historyNotice
+	notice *listNotice
 }
 
 func (h *errorHistory) rows() []*errorInfoRow {
@@ -179,16 +162,18 @@ func (h *errorHistory) rows() []*errorInfoRow {
 }
 
 // notices are what the reader of the list must know. They come first.
-func (h *errorHistory) notices() []historyNotice {
-	var notices []historyNotice
+func (h *errorHistory) notices() []listNotice {
+	var notices []listNotice
 	if h.health {
-		notices = append(notices, historyNotice{
-			text: strings.TrimSpace(h.fallback + " This result comes from system_health, which records only errors of " +
-				"severity 20 and higher and a few others."),
+		notices = append(notices, listNotice{
+			text: strings.TrimSpace(
+				h.fallback + " This result comes from system_health, which records only errors of " +
+					"severity 20 and higher and a few others.",
+			),
 		})
 	}
 	if len(h.missing) > 0 {
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			text: "This event session does not record " + joinNames(h.missing) + ". Run the upgrade command on the " +
 				"integration page.",
 			info: true,
@@ -196,8 +181,8 @@ func (h *errorHistory) notices() []historyNotice {
 	}
 	notices = append(notices, gapNotices(h.gaps)...)
 	if h.unreadable > 0 {
-		notices = append(notices, historyNotice{
-			name: "May be incomplete",
+		notices = append(notices, listNotice{
+			name: noticeIncomplete,
 			text: fmt.Sprintf("Netdata could not read %s.", counted(h.unreadable, "error record")),
 		})
 	}
@@ -212,22 +197,13 @@ func (h *errorHistory) notices() []historyNotice {
 			hint = "These errors fill the list in one second. Other errors in that second cannot be shown. " +
 				"End the next timeframe at this time to see earlier seconds."
 		}
-		notices = append(notices, historyNotice{
+		notices = append(notices, listNotice{
 			name: "More errors",
 			at:   before,
 			text: fmt.Sprintf("The list shows the newest %s. %s", counted(len(h.errors), "error"), hint),
 		})
 	}
 	return notices
-}
-
-// joinNames returns a list such as "a, b and c".
-func joinNames(names []string) string {
-	if len(names) < 2 {
-		return strings.Join(names, "")
-	}
-	last := len(names) - 1
-	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
 var errorInfoGroupBy = func() map[string]funcapi.GroupByConfig {
@@ -254,12 +230,10 @@ var errorInfoColumns = func() []valueColumn[*errorInfoRow] {
 	}
 	message := textColumnMeta("Message", "The text of the error, or a notice about the list")
 	message.Filter = funcapi.FieldFilterNone
-	message.FullWidth, message.Wrap = true, true
+	message.FullWidth = true
 	number := countColumnMeta("Error", "SQL Server error number")
 	number.Filter = funcapi.FieldFilterMultiselect
 	number.Summary = funcapi.FieldSummaryCount
-	query := queryColumnMeta("Query", "The text that the client sent, as SQL Server recorded it with the error")
-	query.Wrap = true
 
 	visible := []column{
 		{
@@ -312,8 +286,11 @@ var errorInfoColumns = func() []valueColumn[*errorInfoRow] {
 			value:      ofError(func(e *reportedError) any { return optional(e.database) }),
 		},
 		{
-			ColumnMeta: query,
-			value:      ofError(func(e *reportedError) any { return optional(e.query) }),
+			ColumnMeta: queryColumnMeta(
+				"Query",
+				"The text that the client sent, as SQL Server recorded it with the error",
+			),
+			value: ofError(func(e *reportedError) any { return optional(e.query) }),
 		},
 	}
 	for i := range visible {
