@@ -19,6 +19,10 @@
 //! `SQLITE_BUSY`. The lock is not reentrant: pass the [`Conn`] down. Threads that only read at startup open their own
 //! connection with [`Database::open_reader`].
 //!
+//! Who writes much takes the connection with [`Database::lock_last`] and gives it back when [`Database::is_turn_over`], so
+//! that others never wait long. A commit does not wait for the disk when somebody copies the log apart
+//! ([`Database::checkpoint_apart`]).
+//!
 //! A writer gives free pages back with [`Vacuum`]. The page cache statistics of the writing connection,
 //! [`Database::cache_stat`], do not wait for the lock.
 //!

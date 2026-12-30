@@ -539,3 +539,59 @@ fn free_pages_are_returned_a_tenth_at_a_time() {
     vacuum.run(&conn, "ML", start + Duration::from_secs(60));
     assert_eq!(free(), before - before / 10);
 }
+
+/// How many pages the log has, and how many of them are in the database.
+fn log_pages(database: &Database) -> (i64, i64) {
+    let db = database.lock().unwrap();
+    db.query_first("PRAGMA wal_checkpoint(NOOP)", [], |row| {
+        (row.get(1).unwrap(), row.get(2).unwrap())
+    })
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn commits_leave_the_log_to_the_connection_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = open_meta(&config(dir.path())).unwrap();
+    database.checkpoint().unwrap();
+    database.checkpoint_apart().unwrap();
+    // far more than SQLite waits for by itself
+    let fill = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
+                INSERT INTO agent_event_log (version) SELECT hex(randomblob(2000)) FROM n";
+    for _ in 0..2 {
+        database.lock().unwrap().execute_batch(fill).unwrap();
+    }
+    let (pages, copied) = log_pages(&database);
+    assert!(pages > 2000 && copied < pages, "{copied} of {pages}");
+
+    // it needs nothing from who holds the database
+    let held = database.lock().unwrap();
+    database.checkpoint().unwrap();
+    drop(held);
+    let (pages, copied) = log_pages(&database);
+    assert_eq!(copied, pages);
+    close(database);
+    assert!(!dir.path().join("netdata-meta.db-wal").exists());
+}
+
+#[test]
+fn who_waits_goes_before_who_can_wait() {
+    let database = open_meta(&Config::new(Location::Memory, Settings::default())).unwrap();
+    let order = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        let held = database.lock_last().unwrap();
+        assert!(!database.is_wanted());
+        scope.spawn(|| {
+            let _guard = database.lock().unwrap();
+            order.lock().unwrap().push("urgent");
+        });
+        while !database.is_wanted() {
+            std::thread::yield_now();
+        }
+        drop(held);
+        let _guard = database.lock_last().unwrap();
+        order.lock().unwrap().push("last");
+    });
+    assert_eq!(order.into_inner().unwrap(), ["urgent", "last"]);
+}

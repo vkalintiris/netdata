@@ -24,13 +24,13 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::built;
-use crate::frame::Parts;
+use crate::frame::{FOR_THE_REST, Parts};
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
 use crate::status::StatusFile;
 
-/// How long the writer has for what waits. The watcher of the shutdown is there for a disk that hangs.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// For a disk that takes nothing at the stop. One that gets on has all the time there is, as in [`super::storage`].
+const PATIENCE: Duration = Duration::from_secs(30);
 /// Changes that may wait. [`pending`] stays far below it, so there is always room for what the others submit.
 const CAPACITY: usize = 1 << 20;
 const CLOSE_PATIENCE: Duration = Duration::from_secs(5);
@@ -54,6 +54,19 @@ struct Opened {
     has_files: bool,
 }
 
+/// Contexts that are forgotten at the end.
+fn in_memory(config: &Config) -> Option<Database> {
+    let config = Config {
+        location: Location::Memory,
+        settings: config.settings.clone(),
+        counters: config.counters.clone(),
+    };
+    let opened = open_context(&config);
+    opened
+        .inspect_err(|e| tracing::error!("Cannot keep the contexts in memory: {e}"))
+        .ok()
+}
+
 fn open(config: &Config, needed: bool) -> Option<Opened> {
     if let Err(e) = nd_sqlite::init_library() {
         fatal!("Cannot set up SQLite: {e}");
@@ -73,7 +86,11 @@ fn open(config: &Config, needed: bool) -> Option<Opened> {
         Ok(context) => context,
         Err(e) => {
             tracing::error!("Failed to initialize context metadata database: {e}");
-            *e.database?
+            match e.database {
+                Some(context) => *context,
+                // only the contexts are missing then: they are made again from the charts
+                None => in_memory(config)?,
+            }
         }
     };
     Some(Opened {
@@ -152,8 +169,8 @@ pub async fn start(
         }
     });
     let writer = joined.writer.clone();
-    parts.on_stop_blocking(Step::Metadata, "metadata", move || {
-        let ended = writer.shutdown(PATIENCE);
+    parts.on_stop_with_time(Step::Metadata, "metadata", move |left| {
+        let ended = writer.shutdown_while_writing(PATIENCE, left.saturating_sub(FOR_THE_REST));
         if ended.dropped > 0 {
             tracing::error!("METADATA: {} changes were not stored", ended.dropped);
         }
@@ -175,9 +192,14 @@ impl Metadata {
         &self.database
     }
 
-    /// How many batches wait for the writer.
+    /// How many changes wait for the writer.
     pub fn waiting(&self) -> usize {
         self.writer.waiting()
+    }
+
+    /// The writer, for who has to know how far it is.
+    fn writer(&self) -> &Writer {
+        &self.writer
     }
 
     /// Other databases of the daemon count here too.

@@ -2,9 +2,16 @@
 //! The two open databases and how a batch is stored in them.
 
 use crate::{read::Reader, write::Write};
-use nd_sqlite::{Database, ReaderError, Unavailable, rusqlite};
-use std::{fmt, sync::Arc};
+use nd_sqlite::{Conn, Database, ReaderError, Unavailable, rusqlite};
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
+
+/// So long a transaction gets at most: what it holds is lost when the daemon is killed.
+const LONGEST_TURN: Duration = Duration::from_secs(1);
 
 /// What the storage engine says about the data of a dimension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +42,7 @@ pub enum Error {
     Sqlite(rusqlite::Error),
     /// The writer stopped before it got to the batch.
     Shutdown,
-    /// The batch has a dimension of a chart that is not stored. Nothing of it is in `netdata-meta.db`.
+    /// The batch has a dimension of a chart that is not stored. It and what follows it in the batch is not stored.
     MissingChart {
         chart: Uuid,
         dimension: Uuid,
@@ -95,31 +102,64 @@ impl Store {
 
     /// Connections of its own for loading, which do not keep the writer waiting. Not for databases in memory.
     pub fn reader(&self) -> Result<Reader, Error> {
-        Ok(Reader::new(
-            self.meta.open_reader()?,
-            self.context.open_reader()?,
-        ))
+        let meta = self.meta.open_reader()?;
+        let context = match self.context.open_reader() {
+            Ok(context) => Some(context),
+            Err(ReaderError::Unavailable(Unavailable::InMemory)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Reader::new(meta, context))
     }
 
-    /// Stores a batch, in one transaction for each database, in the order given. An error can leave the part for
-    /// `context-meta.db` stored; see [`Write`] for what can be applied again. Waits for the disk.
+    /// Stores a batch in the order given, what is for `context-meta.db` first. It takes as few transactions as others
+    /// allow: after a moment it commits and lets those who wait for the database go first. So an error can leave the beginning of
+    /// the batch stored; see [`Write`] for what can be applied again. Waits for the disk.
     pub fn apply(&self, batch: &[Write], data: &dyn DimensionData) -> Result<(), Error> {
+        self.apply_while(batch, data, &|| true)
+    }
+
+    /// [`Self::apply`] that asks `go_on` after each change, and ends with [`Error::Shutdown`] when it says no before the
+    /// last one. The changes until then are stored.
+    pub(crate) fn apply_while(
+        &self,
+        batch: &[Write],
+        data: &dyn DimensionData,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
         // the context database first: what follows it can be repeated, an agent event cannot
         if batch.iter().any(Write::is_for_context_db) {
             let db = self.context.lock()?;
             db.transaction(|db| batch.iter().try_for_each(|write| write.apply_context(db)))?;
         }
-        if batch
-            .iter()
-            .any(|write| !matches!(write, Write::Context { .. }))
-        {
-            let db = self.meta.lock()?;
+        let done = self.in_turns(batch, go_on, |db, write| write.apply_meta(db, data))?;
+        if done { Ok(()) } else { Err(Error::Shutdown) }
+    }
+
+    /// Does `work` in `netdata-meta.db` for each item, in transactions that end after a moment when somebody else waits. `false` when
+    /// `go_on` said no before the last item.
+    pub(crate) fn in_turns<T>(
+        &self,
+        items: impl IntoIterator<Item = T>,
+        go_on: &dyn Fn() -> bool,
+        mut work: impl FnMut(&Conn, T) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let mut items = items.into_iter().peekable();
+        let mut goes_on = true;
+        while goes_on && items.peek().is_some() {
+            let db = self.meta.lock_last()?;
+            let begun = Instant::now();
             db.transaction(|db| {
-                batch
-                    .iter()
-                    .try_for_each(|write| write.apply_meta(db, data))
+                for item in items.by_ref() {
+                    work(db, item)?;
+                    goes_on = go_on();
+                    if !goes_on || self.meta.is_turn_over(begun) || begun.elapsed() >= LONGEST_TURN
+                    {
+                        break;
+                    }
+                }
+                Ok::<_, Error>(())
             })?;
         }
-        Ok(())
+        Ok(items.peek().is_none())
     }
 }

@@ -8,15 +8,20 @@ use crate::{
 };
 use std::{
     any::Any,
+    cell::Cell,
     collections::VecDeque,
     fmt, io,
     panic::{self, AssertUnwindSafe},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-/// A batch that was not stored, or of which only the part for `context-meta.db` was. Later batches may be stored
+/// A batch that was not stored, or of which only the beginning was. Later batches may be stored
 /// already, so do not submit it again as it is: mark what it holds as still to be stored, and make those writes
 /// again from what the daemon holds then. See [`Write`] for the writes that are safe to send again.
 #[derive(Debug)]
@@ -76,12 +81,21 @@ impl WriterOptions {
     pub const CAPACITY: usize = 32768;
 }
 
+/// How often [`Writer::shutdown_while_writing`] looks whether changes are made.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// After so many changes their pages are copied from the log into the database.
+const CHECKPOINT_EVERY: usize = 1000;
+
 type Done = Box<dyn FnOnce(Result<(), Failed>) + Send>;
 
 #[derive(Default)]
 struct Queue {
+    /// Batches of which every write [comes first](Write::comes_first).
+    first: VecDeque<(Vec<Write>, Done)>,
     batches: VecDeque<(Vec<Write>, Done)>,
-    /// The changes in `batches`.
+    /// The changes in `first`.
+    waiting_first: usize,
+    /// All changes that wait.
     waiting: usize,
     /// Set by shutdown; no batch is started after it.
     deadline: Option<Instant>,
@@ -90,6 +104,8 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    /// The changes that were made since the start.
+    made: AtomicU64,
 }
 
 impl Shared {
@@ -112,7 +128,12 @@ impl Writer {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             wake: Condvar::new(),
+            made: AtomicU64::new(0),
         });
+        // this thread waits for the disk, so that no one else has to
+        if let Err(e) = store.meta.checkpoint_apart() {
+            tracing::warn!("METADATA: those who write also do the checkpoints: {e}");
+        }
         let (ends, ended) = mpsc::channel();
         let WriterOptions {
             capacity,
@@ -135,7 +156,7 @@ impl Writer {
 
     /// Queues a batch and returns at once. `done` is called on the writing thread when the batch is stored or has
     /// failed; it must not block. A panic in it, or in [`DimensionData`], is logged and the thread goes on.
-    /// Batches are stored in the order of submission.
+    /// Batches are stored in the order of submission, but for those that overtake the others: see [`Write`].
     pub fn submit(
         &self,
         batch: Vec<Write>,
@@ -144,7 +165,7 @@ impl Writer {
         let mut queue = self.shared.queue();
         let reason = if queue.deadline.is_some() {
             Some(RejectReason::Closed)
-        } else if !queue.batches.is_empty() && queue.waiting + batch.len() > self.capacity {
+        } else if queue.waiting > 0 && queue.waiting + batch.len() > self.capacity {
             Some(RejectReason::Full)
         } else {
             None
@@ -153,7 +174,12 @@ impl Writer {
             return Err(Rejected { batch, reason });
         }
         queue.waiting += batch.len();
-        queue.batches.push_back((batch, Box::new(done)));
+        if !batch.is_empty() && batch.iter().all(Write::comes_first) {
+            queue.waiting_first += batch.len();
+            queue.first.push_back((batch, Box::new(done)));
+        } else {
+            queue.batches.push_back((batch, Box::new(done)));
+        }
         drop(queue);
         self.shared.wake.notify_one();
         Ok(())
@@ -164,14 +190,44 @@ impl Writer {
         self.shared.queue().waiting
     }
 
-    /// Takes no more batches, stores those that wait until `patience` is over, and fails the rest with
+    /// Those of them that overtake the others.
+    pub fn waiting_first(&self) -> usize {
+        self.shared.queue().waiting_first
+    }
+
+    /// The changes that were made since the start. While some wait and this does not grow, the disk takes nothing.
+    pub fn made(&self) -> u64 {
+        self.shared.made.load(Ordering::Relaxed)
+    }
+
+    /// Takes no more batches, stores those that wait until `limit` is over, and fails the rest with
     /// [`Error::Shutdown`]. Call it before the databases are closed.
-    pub fn shutdown(&self, patience: Duration) -> Shutdown {
-        let until = Instant::now() + patience;
+    pub fn shutdown(&self, limit: Duration) -> Shutdown {
+        self.shutdown_while_writing(limit, limit)
+    }
+
+    /// As [`shutdown`](Self::shutdown), but it gives up earlier on a disk that takes nothing for `patience`. So `limit` can be
+    /// all the time there is.
+    pub fn shutdown_while_writing(&self, patience: Duration, limit: Duration) -> Shutdown {
+        let until = Instant::now() + limit;
         self.shared.queue().deadline.get_or_insert(until);
         self.shared.wake.notify_one();
         let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
-        match ended.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        let mut made = self.made();
+        let mut gives_up = Instant::now() + patience;
+        let result = loop {
+            let now = Instant::now();
+            if self.made() != made {
+                made = self.made();
+                gives_up = now + patience;
+            }
+            let left = until.min(gives_up).saturating_duration_since(now);
+            let result = ended.recv_timeout(left.min(LOOK_EVERY));
+            if left.is_zero() || !matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+                break result;
+            }
+        };
+        match result {
             Ok(dropped) => Shutdown {
                 finished: true,
                 dropped,
@@ -182,6 +238,8 @@ impl Writer {
                 dropped: 0,
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                // it may still get on, and must not begin anything more
+                self.shared.queue().deadline = Some(Instant::now());
                 tracing::warn!("METADATA: the writer did not end in time");
                 Shutdown {
                     finished: false,
@@ -229,6 +287,7 @@ fn run(
         .as_ref()
         .map(|m| Instant::now() + m.limits().pass_every);
     let mut dropped = 0;
+    let mut in_log = 0;
     let mut queue = shared.queue();
     loop {
         let now = Instant::now();
@@ -249,28 +308,48 @@ fn run(
             continue;
         }
 
-        if let Some((batch, done)) = queue.batches.pop_front() {
+        let next = match queue.first.pop_front() {
+            Some(first) => {
+                queue.waiting_first -= first.0.len();
+                Some(first)
+            }
+            None => queue.batches.pop_front(),
+        };
+        if let Some((batch, done)) = next {
             queue.waiting -= batch.len();
             drop(queue);
+            let made = Cell::new(0);
+            let go_on = || {
+                made.set(made.get() + 1);
+                shared.made.fetch_add(1, Ordering::Relaxed);
+                let deadline = shared.queue().deadline;
+                deadline.is_none_or(|deadline| Instant::now() < deadline)
+            };
             let result = if stopping.is_some_and(|deadline| deadline <= now) {
-                dropped += batch.len();
-                Err(Failed {
-                    batch,
-                    error: Error::Shutdown,
-                })
+                Err(Error::Shutdown)
             } else {
                 // a panic rolls its transaction back, and the writer goes on with the next batch
-                guarded("storing a batch", || store.apply(&batch, data))
-                    .unwrap_or(Err(Error::Panicked))
-                    .map_err(|error| {
-                        tracing::error!(
-                            "METADATA: failed to store {} changes: {error}",
-                            batch.len()
-                        );
-                        Failed { batch, error }
-                    })
+                guarded("storing a batch", || {
+                    store.apply_while(&batch, data, &go_on)
+                })
+                .unwrap_or(Err(Error::Panicked))
             };
+            in_log += made.get();
+            let result = result.map_err(|error| {
+                if matches!(error, Error::Shutdown) {
+                    dropped += batch.len().saturating_sub(made.get());
+                } else {
+                    tracing::error!("METADATA: failed to store {} changes: {error}", batch.len());
+                }
+                Failed { batch, error }
+            });
             guarded("a done callback", || done(result));
+            // at the end it is done when the database closes, if there is time
+            if in_log >= CHECKPOINT_EVERY && stopping.is_none() {
+                in_log = 0;
+                // it logs what fails
+                let _ = store.meta.checkpoint();
+            }
             queue = shared.queue();
             continue;
         }

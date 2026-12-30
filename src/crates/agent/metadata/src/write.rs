@@ -15,10 +15,16 @@ pub(crate) const LABEL_SOURCE_MASK: u32 = (1 << 29) - 1;
 ///
 /// # Trying again
 ///
-/// A batch that was not stored, or a part of it, can be applied again as long as nothing was stored after it.
-/// When later batches may be stored already, only [`Write::ScheduleContextCleanup`], [`Write::PruneAgentEvents`]
-/// and [`Write::AgentEvent`] are safe to send again (a failed batch added no event). Every other write sets or
+/// A batch that was not stored, or only its beginning, can be applied again as long as nothing was stored after it; an
+/// [`Write::AgentEvent`] may then be there twice. When later batches may be stored already, only
+/// [`Write::ScheduleContextCleanup`] and [`Write::PruneAgentEvents`] are safe to send again. Every other write sets or
 /// removes a state and could undo a newer one: make it again from what the daemon holds now.
+///
+/// # What comes first
+///
+/// The samples of a dimension are found again only by its row and that of its chart and host. These writes, and those
+/// that change the same rows, overtake all others in the [`Writer`](crate::Writer) when they are in a batch of their own.
+/// Among themselves they keep the order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     Host(Box<Host>),
@@ -65,7 +71,7 @@ pub enum Write {
         chart: Uuid,
         labels: Vec<Label>,
     },
-    /// Its chart must be stored, or come earlier in the batch. If it is not, the whole batch is refused with
+    /// Its chart must be stored, or come earlier in the batch. If it is not, the rest of the batch is refused with
     /// [`Error::MissingChart`]: send the chart and its labels before the dimension.
     Dimension(Box<Dimension>),
     /// Removes the dimension when no data is left for it. Its chart and chart labels go with the last one.
@@ -95,6 +101,19 @@ pub enum Write {
 }
 
 impl Write {
+    /// Whether it is one of those that overtake the others.
+    pub(crate) fn comes_first(&self) -> bool {
+        matches!(
+            self,
+            Self::Host(_)
+                | Self::UnregisterNode(_)
+                | Self::MachineGuidChanged(_)
+                | Self::Chart(_)
+                | Self::Dimension(_)
+                | Self::DeleteDimension(_)
+        )
+    }
+
     /// Whether it changes `context-meta.db`.
     pub(crate) fn is_for_context_db(&self) -> bool {
         matches!(self, Self::Context { .. } | Self::DeleteContext { .. })

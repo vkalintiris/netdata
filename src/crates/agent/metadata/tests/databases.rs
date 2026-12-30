@@ -988,3 +988,117 @@ fn damage_that_a_reader_sees_requests_a_recovery() {
     assert!(matches!(read, Err(Error::Sqlite(_))), "{read:?}");
     assert!(marker.exists());
 }
+
+/// `dimensions` rows of new charts, each with ten of them.
+fn new_charts(dimensions: u128) -> Vec<Write> {
+    let of = |id: u128| {
+        let chart = 1_000_000 + id / 10;
+        let row = id.is_multiple_of(10).then(|| stored_chart(chart, CHILD));
+        row.into_iter().chain([stored_dimension(id + 1, chart)])
+    };
+    (0..dimensions).flat_map(of).collect()
+}
+
+#[test]
+fn a_large_batch_lets_others_have_the_database() {
+    let daemon = empty();
+    let writer = writer(&daemon, 1 << 20);
+    // it has to take much longer than one turn
+    let batch = new_charts(100_000);
+    let changes = batch.len() as u64;
+    writer.submit(batch, |_| ()).unwrap();
+    while writer.made() == 0 {
+        std::thread::yield_now();
+    }
+    // as health does for an event
+    daemon
+        .meta
+        .lock()
+        .unwrap()
+        .execute_batch("INSERT INTO health_log (health_log_id) VALUES (1)")
+        .unwrap();
+    assert!(writer.made() < changes, "it waited for the whole batch");
+    let ended = writer.shutdown(Duration::from_secs(60));
+    assert!(ended.finished && ended.dropped == 0);
+    assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 100_000);
+    assert_eq!(daemon.count("SELECT count(*) FROM health_log"), 1);
+}
+
+#[test]
+fn the_rows_of_new_dimensions_overtake_what_describes_them() {
+    let daemon = empty();
+    let writer = writer(&daemon, 1000);
+    let (tell, told) = mpsc::channel();
+    let submit = |name: &'static str, batch: Vec<Write>| {
+        let tell = tell.clone();
+        writer
+            .submit(batch, move |_| tell.send(name).unwrap())
+            .unwrap();
+    };
+    let held = daemon.meta.lock().unwrap();
+    submit("under way", vec![stored_chart(1, CHILD)]);
+    while writer.waiting() != 0 {
+        std::thread::yield_now();
+    }
+    let labels = Write::ChartLabels {
+        chart: Uuid::from_u128(2),
+        labels: vec![label("a", "1")],
+    };
+    submit("labels", vec![labels]);
+    submit("rows", vec![stored_chart(2, CHILD), stored_dimension(3, 2)]);
+    submit("deletion", vec![Write::DeleteDimension(Uuid::from_u128(4))]);
+    assert_eq!((writer.waiting(), writer.waiting_first()), (4, 3));
+    drop(held);
+    let ended = writer.shutdown(Duration::from_secs(30));
+    assert!(ended.finished && ended.dropped == 0);
+    let order: Vec<_> = told.try_iter().collect();
+    assert_eq!(order, ["under way", "rows", "deletion", "labels"]);
+}
+
+/// An engine whose answers take as long as a slow disk.
+struct Unhurried(Duration);
+
+impl DimensionData for Unhurried {
+    fn retention(&self, _: Uuid) -> DimensionRetention {
+        std::thread::sleep(self.0);
+        DimensionRetention::Stored
+    }
+}
+
+#[test]
+fn a_shutdown_waits_while_changes_are_made() {
+    let slow = |changes: u128| -> Vec<Write> {
+        (0..changes)
+            .map(|id| Write::DeleteDimension(Uuid::from_u128(id)))
+            .collect()
+    };
+    let start = |daemon: &Daemon| {
+        let options = WriterOptions {
+            capacity: 1000,
+            data: Arc::new(Unhurried(Duration::from_millis(20))),
+            maintenance: None,
+        };
+        Writer::start(Arc::clone(&daemon.store), options).unwrap()
+    };
+    let daemon = empty();
+    let writer = start(&daemon);
+    writer.submit(slow(100), |_| ()).unwrap();
+    // all of it takes two seconds, one change far less than the patience
+    let ended = writer.shutdown_while_writing(Duration::from_secs(1), Duration::from_secs(60));
+    assert!(ended.finished && ended.dropped == 0, "{ended:?}");
+
+    // the limit counts all the same, and what was made until then stays
+    let daemon = empty();
+    let writer = start(&daemon);
+    let mut batch = vec![stored_chart(1, CHILD), stored_dimension(2, 1)];
+    batch.extend(slow(500));
+    let (tell, told) = mpsc::channel();
+    writer
+        .submit(batch, move |result| tell.send(result.is_ok()).unwrap())
+        .unwrap();
+    let limit = Duration::from_millis(500);
+    let ended = writer.shutdown_while_writing(Duration::from_secs(30), limit);
+    assert!(!ended.finished || ended.dropped > 0, "{ended:?}");
+    assert!(!told.recv().unwrap());
+    assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 1);
+}

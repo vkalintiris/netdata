@@ -6,7 +6,8 @@
 //! - Gives: `Arc<Health>` to the hooks, to the API, to the exporters and to the metadata.
 //! - Runs: [`Health::run`] on a thread of its own. The scripts are child processes.
 //! - Start: [`open`] before the model, [`start`] after the hosts are loaded, so that no alert is evaluated for half a host.
-//! - Stop: [`Step::ExportersHealthWeb`]. The log is written before that ends.
+//! - Stop: [`Step::ExportersHealthWeb`]. On a slow disk the log is written until [`Step::Metadata`], also what others did to
+//!   the alerts meanwhile.
 //! - Command: `reload-health`, also the signal USR2.
 //! - [`cloud`](super::cloud) sends the alerts to Cloud.
 //! - [`alerts`](super::alerts) are those of `alerts.d`.
@@ -100,9 +101,15 @@ pub async fn start(
         Answer::silent()
     });
 
+    // what others did to the alerts after the thread ended
+    let last = health.clone();
+    parts.on_stop_blocking(Step::Metadata, "last events of the alerts", move || {
+        last.save_waiting();
+    });
     let (running, stopped) = (health.clone(), health.clone());
-    parts.thread(
+    parts.thread_that_stores(
         Step::ExportersHealthWeb,
+        Step::Metadata,
         "health",
         "HEALTH",
         move || stopped.stop(),

@@ -36,7 +36,8 @@ pub struct Loaded {
 /// Read-only connections to the two databases, for one thread.
 pub struct Reader {
     meta: Conn,
-    context: Conn,
+    /// `None`: the contexts are in memory, so none are stored.
+    context: Option<Conn>,
 }
 
 fn text(row: &Row<'_>, at: usize) -> String {
@@ -94,7 +95,7 @@ fn each(
 }
 
 impl Reader {
-    pub(crate) fn new(meta: Conn, context: Conn) -> Self {
+    pub(crate) fn new(meta: Conn, context: Option<Conn>) -> Self {
         Self { meta, context }
     }
 
@@ -246,7 +247,10 @@ impl Reader {
         host: Uuid,
         mut context: impl FnMut(Context) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        self.context.query(
+        let Some(db) = &self.context else {
+            return Ok(());
+        };
+        db.query(
             "SELECT id, version, title, chart_type, unit, priority, first_time_t, last_time_t, deleted, family \
              FROM context WHERE host_id = ?1",
             [host.as_bytes()],

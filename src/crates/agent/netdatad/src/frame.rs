@@ -3,8 +3,8 @@
 //!
 //! A part is started by a function that gets what it needs as arguments and returns what others need of it; the order
 //! of these calls in [`crate::daemon`] is the order of the start. While it starts, it says with [`Parts::on_stop`] how it
-//! is stopped. The stops run in the order of [`Step`], which is the one of C, and within a step in the reverse order of
-//! the start. So nothing global is needed: [`Parts`] owns the ends, the daemon owns the rest.
+//! is stopped. The stops run in the order of [`Step`], which is the one of C, and within a step at the same time
+//! ([`Step::is_together`]) or in the reverse order of the start. So nothing global is needed: [`Parts`] owns the ends, the daemon owns the rest.
 //!
 //! Where work runs:
 //!
@@ -31,6 +31,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::shutdown::{Step, Timeline};
 use crate::status::now_ut;
+
+/// What the steps after the storing need of the time that the daemon has at its end.
+pub const FOR_THE_REST: Duration = Duration::from_secs(10);
+
+/// A part that still does not stop so long before the watcher ends the daemon is given up like any other: what is stored is
+/// safe, and the watcher would report a crash.
+const FOR_THE_EXIT: Duration = Duration::from_secs(5);
 
 type Ending = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -212,6 +219,60 @@ impl Parts {
         });
     }
 
+    /// [`Self::thread`] for one that stores what it knows when it ends. `step` tells it to end and gives it a moment, but the
+    /// shutdown goes on without it; `last` waits for it as long as there is time.
+    pub fn thread_that_stores(
+        &mut self,
+        step: Step,
+        last: Step,
+        part: &'static str,
+        name: &str,
+        stop: impl FnOnce() + Send + 'static,
+        work: impl FnOnce() + Send + 'static,
+    ) {
+        let ended = CancellationToken::new();
+        let guard = ended.clone().drop_guard();
+        let moment = step.limit() / 2;
+        // the stop of the last step is the one that waits
+        self.stops.push(Stop {
+            step: last,
+            part,
+            run: Box::new({
+                let ended = ended.clone();
+                move |left| {
+                    Box::pin(async move {
+                        let time = left.saturating_sub(FOR_THE_REST);
+                        if tokio::time::timeout(time, ended.cancelled()).await.is_err() {
+                            tracing::error!("'{part}' could not store everything in time");
+                        }
+                    })
+                }
+            }),
+        });
+        let guarded = move || {
+            // the hook has logged it
+            if catch_unwind(AssertUnwindSafe(work)).is_err() {
+                fatal!("'{part}' panicked");
+            }
+            drop(guard);
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(guarded)
+        {
+            fatal!("cannot start the thread of '{part}': {e}");
+        }
+        self.on_stop(step, part, move || async move {
+            unless_panicked(part, tokio::task::spawn_blocking(stop)).await;
+            if tokio::time::timeout(moment, ended.cancelled())
+                .await
+                .is_err()
+            {
+                tracing::info!("'{part}' still stores, the shutdown goes on meanwhile");
+            }
+        });
+    }
+
     /// Calls `work` on a thread of its own at each multiple of `every` on the wall clock, until `step`. It gets how late it
     /// is. Calls that are missed because one takes too long are skipped.
     pub fn ticking(
@@ -248,15 +309,31 @@ impl Parts {
         stops.sort_by_key(|s| s.step);
         for &step in Step::ALL {
             let begun = timeline.step_begins(step);
-            let deadline = Instant::now() + step.limit();
+            let left = timeline.left().saturating_sub(FOR_THE_EXIT);
+            let deadline = Instant::now() + step.limit().min(left);
             let later = stops.split_off(stops.partition_point(|s| s.step <= step));
-            for stop in std::mem::replace(&mut stops, later).into_iter().rev() {
-                if timeout_at(deadline, (stop.run)(timeline.left()))
-                    .await
-                    .is_err()
-                {
+            let now = std::mem::replace(&mut stops, later).into_iter().rev();
+            // those of one step begin here all at once, or each when it is its turn
+            let mut begun_now = Vec::new();
+            for stop in now {
+                let ending = timeout_at(deadline, (stop.run)(timeline.left()));
+                if step.is_together() {
+                    begun_now.push((stop.part, tokio::spawn(ending)));
+                } else if ending.await.is_err() {
                     timeline.gave_up(step, stop.part);
                     complete = false;
+                }
+            }
+            for (part, ending) in begun_now {
+                match ending.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        timeline.gave_up(step, part);
+                        complete = false;
+                    }
+                    Err(e) if e.is_panic() => fatal!("the stop of '{part}' panicked"),
+                    // only the end of the runtime does this
+                    Err(_) => complete = false,
                 }
             }
             timeline.step_ends(step, begun);
@@ -308,6 +385,64 @@ mod tests {
         assert!(!parts.stop(&timeline).await);
         timeline.end();
         told.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_part_that_does_not_stop_takes_nothing_from_the_others_of_its_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parts = Parts::default();
+        let ended = Arc::new(Mutex::new(false));
+        let done = ended.clone();
+        parts.on_stop(Step::ExportersHealthWeb, "slow", move || async move {
+            tokio::time::sleep(Step::ExportersHealthWeb.limit() / 2).await;
+            *done.lock().unwrap() = true;
+        });
+        // the others are told first, as they were started later
+        parts.on_stop(
+            Step::ExportersHealthWeb,
+            "stuck",
+            std::future::pending::<()>,
+        );
+        parts.on_stop(Step::ExportersHealthWeb, "web", || {
+            tokio::time::sleep(Step::ExportersHealthWeb.limit() * 3 / 4)
+        });
+        let timeline = Timeline::begin(status_in(dir.path()));
+        assert!(!parts.stop(&timeline).await);
+        timeline.end();
+        assert!(*ended.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_thread_that_stores_is_waited_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut parts = Parts::default();
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        let (stores, after) = (order.clone(), order.clone());
+        parts.on_stop(Step::Metadata, "after", move || async move {
+            after.lock().unwrap().push("after");
+        });
+        parts.thread_that_stores(
+            Step::ExportersHealthWeb,
+            Step::Metadata,
+            "health",
+            "HEALTH",
+            || {},
+            move || {
+                // it cannot end before a later step has begun
+                let _ = told.recv();
+                stores.lock().unwrap().push("stored");
+            },
+        );
+        let between = order.clone();
+        parts.on_stop(Step::Workers, "between", move || async move {
+            between.lock().unwrap().push("between");
+            drop(tell);
+        });
+        let timeline = Timeline::begin(status_in(dir.path()));
+        assert!(parts.stop(&timeline).await);
+        timeline.end();
+        assert_eq!(*order.lock().unwrap(), ["between", "stored", "after"]);
     }
 
     #[tokio::test]

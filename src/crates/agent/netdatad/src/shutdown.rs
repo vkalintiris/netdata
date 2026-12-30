@@ -73,6 +73,15 @@ steps! {
 }
 
 impl Step {
+    /// Its parts do not need each other to stop, so they stop at the same time, and one that is slow takes nothing from the
+    /// others. In the other steps a part stops after those that were started later.
+    pub fn is_together(self) -> bool {
+        matches!(
+            self,
+            Self::RefuseWork | Self::Maintenance | Self::ExportersHealthWeb
+        )
+    }
+
     fn number(self) -> usize {
         self as usize + 1
     }

@@ -59,11 +59,14 @@ impl Default for Limits {
 
 /// The C daemon removes these when a host is deleted: the rows of health for hosts that `host` no longer has.
 const ALERT_ORPHANS: [&str; 4] = [
-    "DELETE FROM health_log WHERE host_id NOT IN (SELECT host_id FROM host)",
-    "DELETE FROM health_log_detail WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)",
-    "DELETE FROM alert_version WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)",
-    "DELETE FROM alert_queue WHERE host_id NOT IN (SELECT host_id FROM host)",
+    "health_log WHERE host_id NOT IN (SELECT host_id FROM host)",
+    "health_log_detail WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)",
+    "alert_version WHERE health_log_id NOT IN (SELECT health_log_id FROM health_log)",
+    "alert_queue WHERE host_id NOT IN (SELECT host_id FROM host)",
 ];
+
+/// For so long a statement may keep the others from the database.
+const MOMENT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug)]
 enum Table {
@@ -88,6 +91,8 @@ struct Sweep {
     next: Instant,
     /// The last row looked at, and the last row to look at. None between two walks.
     walk: Option<(i64, i64)>,
+    /// How many rows the next statement looks at: as many as the disk gives in a moment, as others wait for it.
+    rows: u32,
     done: bool,
 }
 
@@ -97,6 +102,7 @@ impl Sweep {
             table,
             next,
             walk: None,
+            rows: u32::MAX,
             done: false,
         }
     }
@@ -120,7 +126,7 @@ impl Sweep {
                 let sql = format!("SELECT max(rowid) FROM {name}");
                 let max = store
                     .meta
-                    .lock()?
+                    .lock_last()?
                     .query_first(&sql, [], |row| column::int64(row, 0))?;
                 (0, max.unwrap_or(0))
             }
@@ -128,18 +134,27 @@ impl Sweep {
 
         let started = Instant::now();
         while last < end && started.elapsed() < limits.slice && !stop() {
-            let db = store.meta.lock()?;
+            let rows = self.rows.min(limits.rows_per_step).max(1);
+            let db = store.meta.lock_last()?;
+            let begun = Instant::now();
             let sql = format!(
                 "SELECT max(rowid) FROM (SELECT rowid FROM {name} WHERE rowid > ?1 AND rowid <= ?2 \
                  ORDER BY rowid LIMIT ?3)"
             );
             let upto = db
-                .query_first(&sql, params![last, end, limits.rows_per_step], |row| {
-                    column::int64(row, 0)
-                })?
+                .query_first(&sql, params![last, end, rows], |row| column::int64(row, 0))?
                 .filter(|&upto| upto > last)
                 .unwrap_or(end);
-            self.clean(&db, data, last, upto)?;
+            let gone = self.clean(&db, data, last, upto)?;
+            self.rows = if begun.elapsed() > MOMENT {
+                rows / 2
+            } else {
+                rows.saturating_mul(2)
+            };
+            drop(db);
+            if !store.in_turns(gone, &|| !stop(), |db, id| Ok(delete_dimension(db, id)?))? {
+                break;
+            }
             last = upto;
         }
 
@@ -161,18 +176,18 @@ impl Sweep {
         Ok(false)
     }
 
-    /// Looks at the rows after `after` up to `upto`.
+    /// Looks at the rows after `after` up to `upto`, and returns the dimensions to delete.
     fn clean(
         &self,
         db: &Conn,
         data: &dyn DimensionData,
         after: i64,
         upto: i64,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Uuid>, Error> {
         let range = params![after, upto];
+        let mut gone = Vec::new();
         match self.table {
             Table::Dimension => {
-                let mut gone = Vec::new();
                 db.query(
                     "SELECT dim_id FROM dimension WHERE rowid > ?1 AND rowid <= ?2",
                     range,
@@ -184,7 +199,6 @@ impl Sweep {
                         ControlFlow::Continue(())
                     },
                 )?;
-                db.transaction(|db| gone.into_iter().try_for_each(|id| delete_dimension(db, id)))?;
             }
             Table::Chart => {
                 db.execute(
@@ -201,7 +215,7 @@ impl Sweep {
                 )?;
             }
         }
-        Ok(())
+        Ok(gone)
     }
 }
 
@@ -275,23 +289,32 @@ impl Maintenance {
 
         if self.alerts_next <= now && !stop() {
             self.alerts_next = now + self.limits.alert_orphans_every;
-            let db = store.meta.lock()?;
-            for sql in ALERT_ORPHANS {
+            // these read whole tables, most often for nothing: that is seen without keeping health waiting
+            let reader = store.meta.open_reader().ok();
+            for rows in ALERT_ORPHANS {
                 if stop() {
                     break;
                 }
-                db.execute(sql, [])?;
+                let is_there = match &reader {
+                    Some(reader) => reader
+                        .query_first(&format!("SELECT 1 FROM {rows} LIMIT 1"), [], |_| ())?
+                        .is_some(),
+                    None => true,
+                };
+                if is_there {
+                    store
+                        .meta
+                        .lock_last()?
+                        .execute(&format!("DELETE FROM {rows}"), [])?;
+                }
             }
         }
 
         if stop() {
             return Ok(());
         }
-        let db = store.meta.lock()?;
-        self.vacuum.run(&db, "METADATA", now);
-        db.query("PRAGMA wal_checkpoint(PASSIVE)", [], |_| {
-            ControlFlow::Continue(())
-        })?;
+        self.vacuum.run(&*store.meta.lock_last()?, "METADATA", now);
+        store.meta.checkpoint()?;
         Ok(())
     }
 
@@ -331,15 +354,15 @@ impl Maintenance {
             let some = walk
                 .dimensions
                 .split_off(walk.dimensions.len().saturating_sub(step));
-            let db = store.meta.lock()?;
             // as C: only what the engine says is gone, so nothing without an engine
-            db.transaction(|db| {
-                some.iter()
-                    .filter(|&&id| data.retention(id) == DimensionRetention::Gone)
-                    .try_for_each(|&id| delete_dimension(db, id))
+            store.in_turns(some, &|| true, |db, id| {
+                if data.retention(id) == DimensionRetention::Gone {
+                    delete_dimension(db, id)?;
+                }
+                Ok(())
             })?;
         }
-        store.meta.lock()?.execute(
+        store.meta.lock_last()?.execute(
             "DELETE FROM ctx_metadata_cleanup WHERE host_id = ?1 AND id <= ?2",
             params![walk.host.as_bytes(), walk.last_queued],
         )?;
@@ -348,7 +371,15 @@ impl Maintenance {
 
     /// The walk over the next host that has queued contexts; None at the end of a round over the hosts.
     fn next_context_walk(&mut self, store: &Store) -> Result<Option<ContextWalk>, Error> {
-        let db = store.meta.lock()?;
+        // the walk can be long, so health does not wait for it when there is a second connection
+        let reader = store.meta.open_reader().ok();
+        let writer = match reader {
+            Some(_) => None,
+            None => Some(store.meta.lock_last()?),
+        };
+        let Some(db) = reader.as_ref().or(writer.as_deref()) else {
+            return Ok(None);
+        };
         // blobs sort by their bytes, and every one sorts after the empty one
         let after = self
             .context_host

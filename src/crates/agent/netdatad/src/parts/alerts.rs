@@ -7,7 +7,8 @@
 //! - Gives: [`Rules`] to the API; and to `nd-health` its [`OtherAlerts`](nd_health::OtherAlerts), so that everything that
 //!   shows alerts shows both kinds.
 //! - Runs: [`Alerts::run`] on a thread of its own, and [`Alerts::run_slow`] on two for queries that take long. The scripts are child processes.
-//! - Start: after health has read its files, whose names the rules must not have. Stop: [`Step::ExportersHealthWeb`].
+//! - Start: after health has read its files, whose names the rules must not have. Stop: [`Step::ExportersHealthWeb`], and
+//!   [`Step::Metadata`] for what is stored then.
 //! - Commands: `reload-alerts`; `reload-health` reads these files too.
 //! - With `[health] enabled = no` nothing is read and nothing runs.
 
@@ -384,8 +385,7 @@ pub async fn start(parts: &mut Parts, rules: &Arc<Rules>, commands: &Commands) {
             Answer::failed(problems.join("\n"))
         }
     });
-    let health = rules.daemon().health.clone();
-    if !health.settings().is_on {
+    if !rules.daemon().health.settings().is_on {
         return;
     }
     let loading = rules.clone();
@@ -398,13 +398,12 @@ pub async fn start(parts: &mut Parts, rules: &Arc<Rules>, commands: &Commands) {
         nd_log::fatal!("the start of the alert rules panicked");
     }
     let (running, stopped) = (rules.clone(), rules.clone());
-    parts.thread(
+    parts.thread_that_stores(
         Step::ExportersHealthWeb,
+        Step::Metadata,
         "alert rules",
         "HEALTH[PROMQL]",
         move || {
-            // both give their last messages a moment, so it must be the same one
-            health.stop();
             stopped.stopper().interrupt();
             stopped.stop();
         },

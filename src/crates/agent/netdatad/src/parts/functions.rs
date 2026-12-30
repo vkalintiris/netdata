@@ -76,7 +76,7 @@ pub fn dyncfg(
             host: guid.uuid,
         },
         functions.localhost.clone(),
-        runtime.clone(),
+        runtime,
         move || Agent {
             node_id: cloud.local_node_id(),
             ..agent.clone()
@@ -85,20 +85,23 @@ pub fn dyncfg(
 
     let calls = functions.calls.clone();
     let localhost = functions.localhost.clone();
-    commands.on(Command::DyncfgTree, move |_| {
-        let request = Request {
-            command: b"config tree '/' ''",
-            source: b"netdatacli",
-            access: member(),
-            timeout_s: 60,
-            ..Request::default()
-        };
-        let reply = runtime.block_on(calls.call(&localhost, request, &()));
-        let text = String::from_utf8_lossy(&reply.body);
-        if reply.status == status::OK {
-            Answer::ok(text)
-        } else {
-            Answer::failed(text)
+    commands.on_waiting(Command::DyncfgTree, move |_| {
+        let (calls, localhost) = (calls.clone(), localhost.clone());
+        async move {
+            let request = Request {
+                command: b"config tree '/' ''",
+                source: b"netdatacli",
+                access: member(),
+                timeout_s: 60,
+                ..Request::default()
+            };
+            let reply = calls.call(&localhost, request, &()).await;
+            let text = String::from_utf8_lossy(&reply.body);
+            if reply.status == status::OK {
+                Answer::ok(text)
+            } else {
+                Answer::failed(text)
+            }
         }
     });
     dyncfg

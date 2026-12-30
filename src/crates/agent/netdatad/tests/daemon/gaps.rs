@@ -274,3 +274,80 @@ fn alerts_of_charts_that_are_gone_are_cleaned_up() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// Without its row in the database a dimension gets another id at the next start, and what was stored of it is lost.
+#[test]
+fn new_charts_have_their_samples_after_a_stop_on_a_slow_disk() {
+    const DIMENSIONS: i64 = 3000;
+    let agent = Agent::new();
+    let go = agent.at("go");
+    let plugin = agent.program(
+        "test.plugin",
+        &format!(
+            "while [ ! -e '{}' ]; do sleep 0.1; done\n\
+             awk 'BEGIN {{ for (c = 0; c < 300; c++) {{ \
+               printf \"CHART many.c%d \\x27\\x27 title things family many.charts line 100 1\\n\", c; \
+               for (d = 0; d < 10; d++) printf \"DIMENSION d%d\\n\", d }} }}'\n\
+             while :; do awk 'BEGIN {{ for (c = 0; c < 300; c++) {{ printf \"BEGIN many.c%d\\n\", c; \
+               for (d = 0; d < 10; d++) printf \"SET d%d = 1\\n\", d; print \"END\" }} }}'; sleep 1; done",
+            go.display()
+        ),
+    );
+    // each dimension has the value 1
+    let count = || {
+        let path = "/api/v2/data?contexts=many.charts&group_by=selected&aggregation=sum&after=-300&points=1\
+                    &time_group=max&options=unaligned&format=json2";
+        let answer = agent.json(path);
+        answer["result"]["data"][0][1][0].as_f64()
+    };
+
+    let running = agent.start();
+    // while somebody else writes, nothing gets into the database: it is as slow as a disk can be
+    let db = database(&agent);
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    fs::write(&go, "").unwrap();
+    wait_for("the new charts", || {
+        count().filter(|&n| n == DIMENSIONS as f64)
+    });
+    running.signal(Signal::SIGTERM);
+    std::thread::sleep(Duration::from_millis(1500));
+    db.execute_batch("COMMIT").unwrap();
+    assert!(running.wait().success());
+    let stored = db.query_row(
+        "SELECT count(*) FROM dimension d JOIN chart c USING (chart_id) WHERE c.context = 'many.charts'",
+        [],
+        |row| row.get(0),
+    );
+    assert_eq!(stored, Ok(DIMENSIONS));
+
+    fs::remove_file(&plugin).unwrap();
+    let running = agent.start();
+    wait_for("the stored samples", || {
+        count().filter(|&n| n == DIMENSIONS as f64)
+    });
+    assert!(running.stop(Signal::SIGTERM).success());
+}
+
+#[test]
+fn history_stays_when_only_the_contexts_cannot_be_opened() {
+    let agent = Agent::new();
+    let plugin = agent.program(
+        "test.plugin",
+        "echo \"CHART test.chart '' 'A title' things family test.context line 100 1\"\n\
+         echo 'DIMENSION one'\n\
+         while echo BEGIN test.chart && echo SET one = 7 && echo END; do sleep 1; done",
+    );
+    let running = agent.start();
+    wait_for("samples", || Some(samples(&agent)).filter(|s| s.len() > 2));
+    assert!(running.stop(Signal::SIGTERM).success());
+
+    fs::remove_file(&plugin).unwrap();
+    let file = agent.at("cache/context-meta.db");
+    fs::rename(&file, agent.at("kept")).unwrap();
+    fs::create_dir(&file).unwrap();
+    let running = agent.start();
+    wait_for("the stored samples", || {
+        Some(samples(&agent)).filter(|s| s.len() > 2)
+    });
+    assert!(running.stop(Signal::SIGTERM).success());
+}

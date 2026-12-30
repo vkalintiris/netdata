@@ -6,11 +6,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::runtime::Handle;
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -87,8 +90,18 @@ fn parse(line: &str) -> Option<(Command, &str)> {
     })
 }
 
-/// One call at a time: nothing gains from two reloads at once.
-type Run = Arc<Mutex<dyn FnMut(&str) -> Answer + Send>>;
+type Answering = Pin<Box<dyn Future<Output = Answer> + Send>>;
+
+enum Work {
+    /// On a thread that may block.
+    Blocks(Box<dyn FnMut(&str) -> Answer + Send>),
+    /// As a task.
+    Waits(Box<dyn FnMut(&str) -> Answering + Send>),
+}
+
+/// One call at a time: nothing gains from two reloads at once. The clients of the socket wait for their turn as tasks:
+/// there are few threads that may block, and the command that runs can need one of them itself.
+type Run = Arc<Mutex<Work>>;
 
 #[derive(Default)]
 pub struct Commands {
@@ -99,10 +112,24 @@ pub struct Commands {
 impl Commands {
     /// `run` gets the arguments, on a thread that may block.
     pub fn on(&self, command: Command, run: impl FnMut(&str) -> Answer + Send + 'static) {
+        self.add(command, Work::Blocks(Box::new(run)));
+    }
+
+    /// [`Self::on`] for a command that only waits for others.
+    pub fn on_waiting<F: Future<Output = Answer> + Send + 'static>(
+        &self,
+        command: Command,
+        mut run: impl FnMut(&str) -> F + Send + 'static,
+    ) {
+        let run = move |arguments: &str| -> Answering { Box::pin(run(arguments)) };
+        self.add(command, Work::Waits(Box::new(run)));
+    }
+
+    fn add(&self, command: Command, work: Work) {
         self.known
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(command, Arc::new(Mutex::new(run)));
+            .insert(command, Arc::new(Mutex::new(work)));
     }
 
     /// The daemon is up: from now on every command is accepted.
@@ -110,42 +137,69 @@ impl Commands {
         self.ready.store(true, Ordering::Release);
     }
 
-    fn execute(&self, line: &str) -> Answer {
+    /// `None` when the daemon ends before the turn of the command.
+    async fn execute(&self, line: &str, stopping: &CancellationToken) -> Option<Answer> {
+        let (run, arguments) = match self.find(line) {
+            Ok(found) => found,
+            Err(answer) => return Some(answer),
+        };
+        let mut work = tokio::select! {
+            work = run.lock_owned() => work,
+            () = stopping.cancelled() => return None,
+        };
+        if let Work::Waits(run) = &mut *work {
+            let answering = run(arguments);
+            return Some(answering.await);
+        }
+        let arguments = arguments.to_owned();
+        let answer = tokio::task::spawn_blocking(move || match &mut *work {
+            Work::Blocks(run) => run(&arguments),
+            Work::Waits(run) => Handle::current().block_on(run(&arguments)),
+        });
+        // a panic is logged
+        answer.await.ok()
+    }
+
+    /// What is to run for a line, or the answer that needs nothing to run.
+    fn find<'a>(&self, line: &'a str) -> Result<(Run, &'a str), Answer> {
         let Some((command, arguments)) = parse(line) else {
-            return Answer::failed("Illegal command. Please type \"help\" for instructions.");
+            return Err(Answer::failed(
+                "Illegal command. Please type \"help\" for instructions.",
+            ));
         };
         let ready = self.ready.load(Ordering::Acquire);
         match command {
-            Command::Help => return Answer::ok(help()),
-            Command::Version => return Answer::ok(format!("netdata {}", built::VERSION)),
+            Command::Help => return Err(Answer::ok(help())),
+            Command::Version => return Err(Answer::ok(format!("netdata {}", built::VERSION))),
             Command::Ping => {
-                return Answer {
+                return Err(Answer {
                     code: u8::from(!ready),
                     ..Answer::ok("pong")
-                };
+                });
             }
             // its readers parse stdout, and must see from the code that this is not it
-            Command::DyncfgTree if !ready => return Answer::failed("Agent is initializing"),
-            _ if !ready => return Answer::ok("Agent is initializing"),
+            Command::DyncfgTree if !ready => return Err(Answer::failed("Agent is initializing")),
+            _ if !ready => return Err(Answer::ok("Agent is initializing")),
             _ => {}
         }
-        self.run(command, arguments)
+        Ok((self.known(command)?, arguments))
     }
 
-    /// Runs a command, whether the daemon is ready or not.
+    fn known(&self, command: Command) -> Result<Run, Answer> {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        known.get(&command).cloned().ok_or_else(|| {
+            Answer::failed("This agent runs without the part that executes this command.")
+        })
+    }
+
+    /// Runs a command, whether the daemon is ready or not. On a thread of the runtime that may block.
     pub fn run(&self, command: Command, arguments: &str) -> Answer {
-        let run = self
-            .known
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&command)
-            .cloned();
-        match run {
-            Some(run) => {
-                let mut run = run.lock().unwrap_or_else(PoisonError::into_inner);
-                run(arguments)
-            }
-            None => Answer::failed("This agent runs without the part that executes this command."),
+        match self.known(command) {
+            Ok(run) => match &mut *run.blocking_lock() {
+                Work::Blocks(run) => run(arguments),
+                Work::Waits(run) => Handle::current().block_on(run(arguments)),
+            },
+            Err(answer) => answer,
         }
     }
 }
@@ -227,7 +281,7 @@ async fn serve_client(
         return;
     }
     let line = String::from_utf8_lossy(&line).into_owned();
-    let Ok(answer) = tokio::task::spawn_blocking(move || commands.execute(&line)).await else {
+    let Some(answer) = commands.execute(&line, &stopping).await else {
         return;
     };
     // a client that went away needs no answer
@@ -251,24 +305,85 @@ mod tests {
         assert_eq!(parse("pin"), None);
     }
 
-    #[test]
-    fn a_daemon_that_starts_answers_only_a_few() {
+    async fn answer(commands: &Commands, line: &str) -> Answer {
+        let running = CancellationToken::new();
+        commands.execute(line, &running).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_starts_answers_only_a_few() {
         let commands = Commands::default();
         commands.on(Command::ReopenLogs, |_| Answer::silent());
-        assert_eq!(commands.execute("ping").code, 1);
-        assert_eq!(commands.execute("ping").text.unwrap(), "pong");
+        assert_eq!(answer(&commands, "ping").await.code, 1);
+        assert_eq!(answer(&commands, "ping").await.text.unwrap(), "pong");
         assert_eq!(
-            commands.execute("reopen-logs"),
+            answer(&commands, "reopen-logs").await,
             Answer::ok("Agent is initializing")
         );
-        assert_eq!(commands.execute("dyncfg-tree").code, 1);
-        assert_eq!(commands.execute("version").code, 0);
+        assert_eq!(answer(&commands, "dyncfg-tree").await.code, 1);
+        assert_eq!(answer(&commands, "version").await.code, 0);
 
         commands.set_ready();
-        assert_eq!(commands.execute("ping"), Answer::ok("pong"));
-        assert_eq!(commands.execute("reopen-logs"), Answer::silent());
-        assert_eq!(commands.execute("reload-health").code, 1);
-        assert_eq!(commands.execute("nothing").code, 1);
+        assert_eq!(answer(&commands, "ping").await, Answer::ok("pong"));
+        assert_eq!(answer(&commands, "reopen-logs").await, Answer::silent());
+        assert_eq!(answer(&commands, "reload-health").await.code, 1);
+        assert_eq!(answer(&commands, "nothing").await.code, 1);
+    }
+
+    #[test]
+    fn many_clients_of_one_command_leave_the_threads_to_others() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let commands = Arc::new(Commands::default());
+            commands.set_ready();
+            // as the functions work: the command waits for a thread of the pool
+            commands.on_waiting(Command::DyncfgTree, |_| async {
+                let done = tokio::task::spawn_blocking(|| ());
+                done.await.unwrap();
+                Answer::silent()
+            });
+            commands.on(Command::ReloadLabels, |_| {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                Answer::silent()
+            });
+            let mut clients = JoinSet::new();
+            for number in 0..50 {
+                let commands = commands.clone();
+                let line = ["dyncfg-tree", "reload-labels"][number % 2];
+                clients.spawn(async move { answer(&commands, line).await });
+            }
+            let all = tokio::time::timeout(std::time::Duration::from_secs(30), clients.join_all());
+            assert_eq!(all.await.unwrap().len(), 50);
+        });
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_daemon_does_not_wait_for_commands_that_wait() {
+        let commands = Arc::new(Commands::default());
+        commands.set_ready();
+        commands.on_waiting(Command::DyncfgTree, |_| std::future::pending());
+        let stopping = CancellationToken::new();
+        let first = {
+            let (commands, stopping) = (commands.clone(), stopping.clone());
+            tokio::spawn(async move { commands.execute("dyncfg-tree", &stopping).await })
+        };
+        while commands
+            .known(Command::DyncfgTree)
+            .unwrap()
+            .try_lock()
+            .is_ok()
+        {
+            tokio::task::yield_now().await;
+        }
+        let second = commands.execute("dyncfg-tree", &stopping);
+        stopping.cancel();
+        assert_eq!(second.await, None);
+        first.abort();
     }
 
     #[tokio::test]
