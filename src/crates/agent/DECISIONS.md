@@ -6,7 +6,8 @@ change it. Comments in the code refer to them by number. The numbers never chang
 ## What "the same as C" means
 
 **6. Counters have page types of their own.** dbengine reads and writes the page types 3 to 5 for counters, for PromQL. A C daemon
-that does not know them reads these pages as empty, so the history of counters is missing after a return to such a version.
+that does not know them shows gaps for these counters, and can lose gauges that lie in the same extent. When it builds the index
+of a file, they stay lost after another upgrade: keep a copy of the database before going back (from the code of C, not tried).
 Code: `dbengine/src/page`.
 
 **7. Database files have equal values, not equal bytes.** Each daemon must read what the other wrote. C has no fixed bytes: two
@@ -51,6 +52,10 @@ daemon use `nd_cloud::system_certificates`, so that they trust the same.
 large queries wait for each other, because we take memory in smaller pieces. Small devices keep the values of C. Code:
 `malloc` in `netdatad/src/settings/global.rs`, `netdatad/src/memory.rs`.
 
+**42. Free memory at the end of an arena is kept up to 1 MiB.** C gives it back from 32 to 128 KiB on. An answer of some 100 KB then
+went back after each request, and the next one got it again page by page. Small devices keep the value of C. Code:
+`TRIM_THRESHOLD` in `netdatad/src/settings/global.rs`.
+
 **30. A daemon that cannot become the configured user goes on as root, wholly.** It logs that at level `critical`. To refuse the
 start would stop containers that run this way today. Never half: user and groups change together or not at all. Code:
 `netdatad/src/privileges.rs`.
@@ -67,6 +72,10 @@ requests. Cost: more memory at the peak, about twice. Builds with glibc keep its
 **16. TLS is rustls.** No C library reads untrusted input, and there is nothing to ship. Cost: no TLS below 1.2; `tls ciphers`
 only gives a warning; a certificate that is verified needs a name in SAN and version 3 of X.509. Code: `http`, `mqtt`,
 `streaming`.
+
+**41. Children that connect start at once.** C lets one start every 100 ms in each thread while it is not busy. Without a pace 500
+children are back in 1 s instead of 13. Cost: the highest use of memory is up to a quarter above that of C, and for this moment
+a small request can wait half a second. Not measured with more than 500. Code: `streaming/src/receive`.
 
 **17. Exporting does not verify certificates.** As C: receivers with a certificate of their own would stop working after the
 update. Code: `tls_without_verification` in `netdatad/src/parts/exporting.rs`.
