@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use nd_alerts::{Alerts, Clocks, Daemon, Node, OtherAlerts, Sender};
 use nd_api::endpoints::*;
@@ -124,7 +124,7 @@ impl nd_alerts::page::Page for NoPage {
 
 /// The contexts keep nothing over a restart here.
 struct Nothing {
-    hosts: Arc<OnceLock<Arc<Hosts>>>,
+    hosts: Arc<Hosts>,
 }
 
 impl Backend for Nothing {
@@ -145,7 +145,7 @@ impl Backend for Nothing {
         Ok(Labels::default())
     }
     fn stored(&self, host: &Uuid, metric: &Uuid) -> Option<Stored> {
-        let host = self.hosts.get()?.by_guid(host)?;
+        let host = self.hosts.by_guid(host)?;
         nd_contexts::model::stored(&host.tiers, metric)
     }
     fn forget_samples(&self, _: &Uuid, _: &Uuid) {}
@@ -569,8 +569,10 @@ impl Agent {
             },
         );
         let told = Arc::new(Told::default());
+        let hosts = Hosts::unconnected(nd_model::Settings::default());
         let health = Health::new(nd_health::Parts {
             settings,
+            hosts: hosts.clone(),
             clock: Arc::new(Clock(time.clone())),
             database: database(&setup.state),
             scripts: told.clone(),
@@ -578,18 +580,15 @@ impl Agent {
             cloud: Arc::new(()),
         });
 
-        let filled = Arc::new(OnceLock::new());
         let backend = Box::new(Nothing {
-            hosts: filled.clone(),
+            hosts: hosts.clone(),
         });
         let contexts = Arc::new(Catalogue::new(ContextSettings::default(), backend, started));
         let hooks = Arc::new(Wiring {
             contexts: contexts.clone(),
             health: health.clone(),
         });
-        let hosts = Hosts::new(nd_model::Settings::default(), hooks);
-        let _ = filled.set(hosts.clone());
-        health.set_hosts(&hosts);
+        hosts.connect(hooks).unwrap();
 
         let engine_directory = setup.state.join("dbengine");
         std::fs::create_dir_all(&engine_directory).unwrap();

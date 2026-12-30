@@ -5,7 +5,7 @@
 //!   children for the notification script, and the model, of which it hears through the hooks.
 //! - Gives: `Arc<Health>` to the hooks, to the API, to the exporters and to the metadata.
 //! - Runs: [`Health::run`] on a thread of its own. The scripts are child processes.
-//! - Start: [`open`] before the model, [`start`] after the hosts are loaded, so that no alert is evaluated for half a host.
+//! - Start: [`open`] before the first host, [`start`] after the hosts are loaded, so that no alert is evaluated for half a host.
 //! - Stop: [`Step::ExportersHealthWeb`]. On a slow disk the log is written until [`Step::Metadata`], also what others did to
 //!   the alerts meanwhile.
 //! - Command: `reload-health`, also the signal USR2.
@@ -39,6 +39,7 @@ const HALF_AN_HOUR: Duration = Duration::from_secs(1800);
 
 pub struct Needs<'a> {
     pub settings: &'a Settings,
+    pub hosts: &'a Arc<Hosts>,
     pub database: Arc<Database>,
     pub dyncfg: &'a Arc<DynCfg>,
     pub spawner: &'a Spawner,
@@ -58,10 +59,10 @@ pub fn open(needs: &Needs<'_>) -> Arc<Health> {
             lib: &dirs.lib,
         },
     );
-    let page = Arc::new(page::Dashboard::new(needs.dyncfg.clone()));
     let environment = needs.variables.to_vec();
-    let health = Health::new(nd_health::Parts {
+    Health::new_cyclic(|me| nd_health::Parts {
         settings,
+        hosts: needs.hosts.clone(),
         clock: Arc::new(SystemClock::default()),
         database: needs.database.clone(),
         scripts: Arc::new(Processes::new(
@@ -69,22 +70,18 @@ pub fn open(needs: &Needs<'_>) -> Arc<Health> {
             Handle::current(),
             environment,
         )),
-        page: page.clone(),
+        page: Arc::new(page::Dashboard::new(needs.dyncfg.clone(), me.clone())),
         cloud: needs.cloud.clone(),
-    });
-    page.connect(&health);
-    health
+    })
 }
 
 /// Reads the rules, and evaluates them from now on.
 pub async fn start(
     parts: &mut Parts,
     health: &Arc<Health>,
-    hosts: &Arc<Hosts>,
     rules: &Arc<Rules>,
     commands: &Commands,
 ) {
-    health.set_hosts(hosts);
     let loading = health.clone();
     if tokio::task::spawn_blocking(move || loading.load())
         .await

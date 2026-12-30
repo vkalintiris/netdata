@@ -225,40 +225,23 @@ fn arguments(line: &[u8]) -> Vec<String> {
 }
 
 /// What the daemon connects.
-#[derive(Default)]
-pub(crate) struct Daemon(OnceLock<Arc<Health>>);
-
-impl Daemon {
-    fn health(&self) -> Option<&Arc<Health>> {
-        self.0.get()
-    }
-}
+struct Daemon(Arc<Health>);
 
 impl Hooks for Daemon {
     fn host_changed(&self, host: &Arc<Host>) {
-        if let Some(health) = self.health() {
-            health.host_changed(host);
-        }
+        self.0.host_changed(host);
     }
     fn host_archiving(&self, host: &Arc<Host>) {
-        if let Some(health) = self.health() {
-            health.host_archiving(host);
-        }
+        self.0.host_archiving(host);
     }
     fn host_revived(&self, host: &Arc<Host>) {
-        if let Some(health) = self.health() {
-            health.host_revived(host);
-        }
+        self.0.host_revived(host);
     }
     fn chart_changed(&self, chart: &Arc<Chart>) {
-        if let Some(health) = self.health() {
-            health.chart_changed(chart);
-        }
+        self.0.chart_changed(chart);
     }
     fn chart_removed(&self, chart: &Arc<Chart>) {
-        if let Some(health) = self.health() {
-            health.chart_removed(chart);
-        }
+        self.0.chart_removed(chart);
     }
     /// As the contexts of the daemon would say it.
     fn host_data(&self, host: &Host) -> HostData {
@@ -375,25 +358,23 @@ impl Stage {
         );
         settings.scripts_at_once = scripts_at_once;
         let scripts = Arc::new(Written::default());
+        let hosts = Hosts::unconnected(nd_model::Settings {
+            cleanup_obsolete_charts_after: 1 << 30,
+            cleanup_orphan_hosts_after: cleanup_hosts_after,
+            ..nd_model::Settings::default()
+        });
         let health = Health::new(Parts {
             settings,
             clock: clock.clone(),
+            hosts: hosts.clone(),
             database: database.clone(),
             scripts: scripts.clone(),
             page,
             cloud,
         });
-        let hooks = Arc::new(Daemon::default());
-        assert!(hooks.0.set(health.clone()).is_ok());
-        let hosts = Hosts::new(
-            nd_model::Settings {
-                cleanup_obsolete_charts_after: 1 << 30,
-                cleanup_orphan_hosts_after: cleanup_hosts_after,
-                ..nd_model::Settings::default()
-            },
-            hooks,
-        );
-        health.set_hosts(&hosts);
+        hosts
+            .connect(Arc::new(Daemon(health.clone())))
+            .expect("the first hooks");
         let spec = host_spec("00000000-0000-4000-8000-000000000000", "unittest", history);
         let local = hosts
             .define_localhost(&spec, health.clock())

@@ -32,6 +32,8 @@ pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Parts {
     pub settings: Settings,
     pub clock: Arc<dyn Clock>,
+    /// Kept as a `Weak`, because their hooks have the alerts.
+    pub hosts: Arc<Hosts>,
     /// `netdata-meta.db`.
     pub database: Arc<Database>,
     pub scripts: Arc<dyn Scripts>,
@@ -43,8 +45,8 @@ pub struct Parts {
 /// The alerts of `health.d` of all hosts.
 ///
 /// The daemon makes one, tells it of the hosts and charts from the hooks of the model (the methods with their names), calls
-/// [`set_hosts`](Self::set_hosts) and [`load`](Self::load), and gives [`run`](Self::run) a thread. Any thread may ask for the
-/// alerts: no reader waits for an evaluation.
+/// [`load`](Self::load), and gives [`run`](Self::run) a thread. Any thread may ask for the alerts: no reader waits for an
+/// evaluation.
 ///
 /// The order of the locks: the configuration, then the engine of a host, then the others, of which nobody holds two but the
 /// queue of the messages and the database. The lock of a chart comes after the engine: who has it only tries the engine.
@@ -57,7 +59,7 @@ pub struct Health {
     pub(crate) page: Arc<dyn Page>,
     pub(crate) cloud: Arc<dyn Cloud>,
     others: OnceLock<Arc<dyn OtherAlerts>>,
-    hosts: OnceLock<Weak<Hosts>>,
+    hosts: Weak<Hosts>,
     /// When the daemon did, in seconds since 1970.
     pub(crate) started: i64,
 
@@ -82,15 +84,25 @@ pub struct Health {
 
 impl Health {
     pub fn new(parts: Parts) -> Arc<Self> {
+        Self::new_cyclic(|_| parts)
+    }
+
+    /// For a [`Page`] that calls the alerts back. `parts` gets them before they can be used.
+    pub fn new_cyclic(parts: impl FnOnce(&Weak<Self>) -> Parts) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self::with(parts(me)))
+    }
+
+    fn with(parts: Parts) -> Self {
         let Parts {
             settings,
             clock,
+            hosts,
             database,
             scripts,
             page,
             cloud,
         } = parts;
-        Arc::new(Self {
+        Self {
             settings,
             started: (clock.realtime_us() / 1_000_000) as i64,
             busy: Busy::new(clock.clone()),
@@ -100,7 +112,7 @@ impl Health {
             page,
             cloud,
             others: OnceLock::new(),
-            hosts: OnceLock::new(),
+            hosts: Arc::downgrade(&hosts),
             configuration: Mutex::default(),
             rules: Mutex::default(),
             definitions: Definitions::default(),
@@ -115,15 +127,10 @@ impl Health {
             probe: crate::player::Probe::default(),
             has_ended: AtomicBool::new(false),
             end: (Mutex::new(()), Condvar::new()),
-        })
+        }
     }
 
-    /// The hosts are made with hooks that have this value already. Only the first call counts.
-    pub fn set_hosts(&self, hosts: &Arc<Hosts>) {
-        self.hosts.get_or_init(|| Arc::downgrade(hosts));
-    }
-
-    /// Connects the alerts of `alerts.d`. Only the first call counts.
+    /// Connects the alerts of `alerts.d`. Only the first call counts. It is late because they need these alerts.
     pub fn set_others(&self, others: Arc<dyn OtherAlerts>) {
         self.others.get_or_init(|| others);
     }
@@ -132,10 +139,12 @@ impl Health {
         &self.settings
     }
 
+    /// `None` when the model is gone.
     pub(crate) fn hosts(&self) -> Option<Arc<Hosts>> {
-        self.hosts.get()?.upgrade()
+        self.hosts.upgrade()
     }
 
+    /// `None` when `alerts.d` is off, or not open yet.
     pub(crate) fn others(&self) -> Option<&dyn OtherAlerts> {
         self.others.get().map(|others| &**others)
     }

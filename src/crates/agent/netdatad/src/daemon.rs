@@ -399,6 +399,7 @@ pub async fn run(ground: Ground) -> bool {
     steps.next("health");
     let health = health::open(&health::Needs {
         settings: &settings,
+        hosts: &hosts,
         database: metadata.database().clone(),
         dyncfg: &dyncfg,
         spawner: &spawner,
@@ -494,7 +495,7 @@ pub async fn run(ground: Ground) -> bool {
         queries: &queries,
         started,
     });
-    health::start(&mut parts, &health, &model.hosts, &rules, &commands).await;
+    health::start(&mut parts, &health, &rules, &commands).await;
     alerts::start(&mut parts, &rules, &commands).await;
 
     let pulse = pulse::open(&settings, &model.hosts);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The alerts on the page of the dynamic configuration.
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use nd_dyncfg::{
     Action, Cmds, ConfigType, Configurable, Declaration, DynCfg, Request, SourceType, Status,
@@ -14,7 +14,7 @@ use nd_health::page::{self, Command, Form, Item, Origin, Page};
 pub struct Dashboard {
     dyncfg: Arc<DynCfg>,
     /// It owns the page.
-    health: OnceLock<Weak<Health>>,
+    health: Weak<Health>,
 }
 
 /// Answers for the alerts that are on the page.
@@ -83,16 +83,8 @@ fn commands_of(item: &Item<'_>) -> Cmds {
 }
 
 impl Dashboard {
-    pub fn new(dyncfg: Arc<DynCfg>) -> Self {
-        Self {
-            dyncfg,
-            health: OnceLock::new(),
-        }
-    }
-
-    pub fn connect(&self, health: &Arc<Health>) {
-        // there is one
-        let _ = self.health.set(Arc::downgrade(health));
+    pub fn new(dyncfg: Arc<DynCfg>, health: Weak<Health>) -> Self {
+        Self { dyncfg, health }
     }
 }
 
@@ -118,9 +110,10 @@ impl Page for Dashboard {
             view_access: Access::default(),
             edit_access: Access::default(),
         };
-        let health = self.health.get().cloned().unwrap_or_default();
         // an id that is refused is logged there
-        let _ = self.dyncfg.add(&declaration, Arc::new(Alerts(health)));
+        let _ = self
+            .dyncfg
+            .add(&declaration, Arc::new(Alerts(self.health.clone())));
     }
 
     fn unlist(&self, id: &str) {

@@ -8,7 +8,7 @@
 //!
 //! # Use
 //!
-//! 1. [`Health::new`], then [`Health::set_hosts`].
+//! 1. [`Health::new`], with the hosts of the model, of which there is none yet: their hooks need this value.
 //! 2. Forward the events of the model ([`Health::host_changed`] and the methods next to it) and of the receiver
 //!    ([`Health::child_connected`], [`Health::child_disconnected`]). Some wait for an evaluation; their docs say so.
 //! 3. [`Health::load`] once. It blocks.
