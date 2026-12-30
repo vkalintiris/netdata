@@ -96,6 +96,29 @@ impl DimensionCollection {
         any
     }
 
+    /// The collection goes back to `time`. Stores what the higher tiers have of windows that end after that of `time`, each
+    /// point with the end of its window. A window that `time` is in goes on: an engine takes only one point with its end.
+    pub(super) fn close_windows(&mut self, storing: &mut Storing, time: Seconds) {
+        for (index, tier) in self.tiers.iter_mut().enumerate().skip(1) {
+            let every = tier_update_every(storing.update_every, tier.grouping);
+            if every.is_some_and(|every| end_of_window(time, every) == tier.next_end_time) {
+                continue;
+            }
+            if tier.store_completed() {
+                storing.count(index);
+            }
+            if tier.next_end_time != 0 && tier.building.end_time != 0 {
+                tier.completed = tier.building;
+                tier.completed.end_time = tier.next_end_time;
+                if tier.store_completed() {
+                    storing.count(index);
+                }
+            }
+            tier.building = StoragePoint::UNSET;
+            tier.next_end_time = 0;
+        }
+    }
+
     pub(super) fn flush(&mut self) {
         for collector in self
             .tiers
@@ -125,8 +148,7 @@ impl TierCollection {
             storing.count(index);
         }
 
-        let every = Seconds::from(every);
-        let end_of_window = point.end_time - point.end_time.rem_euclid(every) + every;
+        let end_of_window = end_of_window(point.end_time, every);
         if self.next_end_time == 0 {
             self.next_end_time = end_of_window;
         }
@@ -179,6 +201,11 @@ impl TierCollection {
         }
         true
     }
+}
+
+fn end_of_window(time: Seconds, every: u32) -> Seconds {
+    let every = Seconds::from(every);
+    time - time.rem_euclid(every) + every
 }
 
 /// Points of a mix of sources are kept as ordinary ones.

@@ -5,7 +5,7 @@ use std::{
     cell::Cell,
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
 };
 
@@ -19,6 +19,8 @@ pub(crate) struct Shared {
     pub gap_when_lost: u32,
     pub backfill: Backfill,
     pub stored: StoredPoints,
+    /// When it was last told that the clock was set back, in seconds since boot; zero before the first time.
+    pub clock_told: AtomicI64,
 }
 
 /// Points for each tier.

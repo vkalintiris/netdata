@@ -90,8 +90,8 @@ pub trait Hooks: Send + Sync {
 
     /// After the update, with the chart unlocked.
     fn chart_collected(&self, chart: &Arc<Chart>) {}
-    /// After an answer to a replication request was taken in, with the chart unlocked: samples of the past may have been
-    /// added, which no other hook tells.
+    /// With the chart unlocked, when the retention of its metrics changed in a way that no other hook tells: an answer to
+    /// a replication request may have added samples of the past, or the chart started again after a clock was set back.
     fn chart_replicated(&self, chart: &Arc<Chart>) {}
 }
 

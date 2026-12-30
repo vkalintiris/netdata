@@ -48,6 +48,9 @@ pub use raw::{Timing, Update};
 pub use replication::{ReplicatedState, Replication};
 
 const SECOND: Microseconds = 1_000_000;
+/// Seconds. A chart more than this ahead of the clock shows that the clock was set back.
+const MAX_AHEAD: u64 = 60;
+const UPDATES_UNTIL_RETENTION: u8 = 3;
 /// No time goes past this one, so that intervals can be added to it.
 const LATEST: Microseconds = i64::MAX.cast_unsigned();
 
@@ -105,6 +108,34 @@ impl std::fmt::Display for UnknownDimension {
     }
 }
 impl std::error::Error for UnknownDimension {}
+
+/// One line for a step of a clock, not one for each chart: a chart that was not collected since the last line has the
+/// same step before it.
+fn tell_of_set_back(chart: &Chart, seconds: u64, now: Now) {
+    let told = &chart.shared.clock_told;
+    let before = told.load(Ordering::Relaxed);
+    if (before != 0 && chart.last_arrival() <= before)
+        || told
+            .compare_exchange(
+                before,
+                now.since_boot.max(1),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_err()
+    {
+        return;
+    }
+    let host = chart
+        .host
+        .upgrade()
+        .map(|host| host.info().hostname.to_string());
+    tracing::warn!(
+        host = host.unwrap_or_default(),
+        chart = %&*chart.id,
+        "the clock was set back by {seconds} seconds: charts start again at it, and what they stored keeps its times"
+    );
+}
 
 /// What runs after the chart was unlocked. Updates keep it in a field after the one with the lock: fields are dropped in
 /// order.
@@ -177,6 +208,50 @@ impl Chart {
 }
 
 impl ChartCollection {
+    /// Whether the chart is more than a minute ahead of the clock and the sample at `time` is at least a minute before
+    /// its last one: then the clock, ours or that of whoever stamps the samples, was set back. With less, the chart waits.
+    /// The storage engine has the same rule, so both go on with the same sample. A collector whose own times go back while
+    /// its chart is not ahead of our clock is not a clock that was set back.
+    #[inline]
+    fn is_set_back(&self, time: Microseconds, now: Now) -> bool {
+        // with a right clock no chart is ahead, and this is all that an update pays
+        if self.last_updated <= now.wall.saturating_add(MAX_AHEAD * SECOND) {
+            return false;
+        }
+        // in whole seconds, as the engine counts
+        let (last, time) = (self.last_updated / SECOND, time / SECOND);
+        last > (now.wall / SECOND).saturating_add(MAX_AHEAD)
+            && last.saturating_sub(time) >= MAX_AHEAD
+    }
+
+    /// The chart starts again at `time`, like a new one. What it stored keeps its times.
+    #[cold]
+    #[inline(never)]
+    fn set_back(&mut self, chart: &Chart, time: Microseconds, now: Now, storing: &mut Storing) {
+        tell_of_set_back(chart, self.last_updated.saturating_sub(time) / SECOND, now);
+        for state in &mut self.dimensions {
+            state.close_windows(storing, seconds(time));
+        }
+        self.restart(chart, time, &*chart.shared.hooks);
+        for state in &mut self.dimensions {
+            state.last_collected_time = 0;
+        }
+        self.last_collected = 0;
+        self.last_updated = 0;
+        self.since_last_update = 0;
+        self.restart_rates = false;
+        self.retention_due = UPDATES_UNTIL_RETENTION;
+    }
+
+    /// The storage has the new times only once samples with them were stored, so this is told a few updates later.
+    #[inline]
+    fn count_retention_due(&mut self, after: &mut AfterUnlock) {
+        if self.retention_due != 0 {
+            self.retention_due -= 1;
+            after.replicated |= self.retention_due == 0;
+        }
+    }
+
     fn known(
         &mut self,
         dimension: &Dimension,

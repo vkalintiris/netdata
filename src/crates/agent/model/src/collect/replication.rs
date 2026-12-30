@@ -15,6 +15,9 @@ pub struct Replication {
     collection: OwnedCollectionGuard,
     /// The end of the point that is being received. None before the first one, and after one with invalid times.
     end: Option<Seconds>,
+    /// The point is so far before the chart that a clock was set back, if it has a sample that its dimension lacks. A child
+    /// that stays ahead of us sends again what we have, and that must not move the chart.
+    may_be_set_back: bool,
     now: Now,
     after: AfterUnlock,
 }
@@ -38,6 +41,7 @@ impl Chart {
         Ok(Replication {
             collection,
             end: None,
+            may_be_set_back: false,
             now,
             after,
         })
@@ -65,7 +69,10 @@ impl Replication {
             return Err(Refused::InvalidTime);
         }
         self.change_update_every(end - start);
-        self.collection.point_at(&self.after.chart, end);
+        self.may_be_set_back = self.collection.is_set_back(microseconds(end), self.now);
+        if !self.may_be_set_back {
+            self.collection.point_at(&self.after.chart, end);
+        }
         Ok(())
     }
 
@@ -79,7 +86,17 @@ impl Replication {
         let Some(end) = self.end else {
             return Ok(());
         };
-        let state = self.collection.known(dimension)?;
+        let mut state = self.collection.known(dimension)?;
+        let time = microseconds(end);
+        // a new dimension has nothing that is ahead
+        if self.may_be_set_back && state.last_collected_time > time {
+            self.may_be_set_back = false;
+            let chart = &self.after.chart;
+            self.collection
+                .set_back(chart, time, self.now, &mut self.after.storing);
+            self.collection.point_at(chart, end);
+            state = self.collection.known(dimension)?;
+        }
         let (value, flags) = if value.is_finite() {
             (value, SnFlags(flags.0 & SnFlags::USER.0))
         } else {
@@ -87,7 +104,7 @@ impl Replication {
         };
         let is_counter = dimension.info().algorithm == Algorithm::Incremental;
         state.store(&mut self.after.storing, is_counter, end, value, flags);
-        state.last_collected_time = microseconds(end);
+        state.last_collected_time = time;
         state.counter = state.counter.saturating_add(1);
         state.publish();
         self.after.collected = true;

@@ -124,6 +124,8 @@ pub struct ChartCollection {
     pub entries: u32,
     /// The clock stepped back while samples were ignored, so rates start again.
     pub restart_rates: bool,
+    /// After a clock that was set back: so many updates from now, what keeps the retention of the metrics reads it again.
+    pub retention_due: u8,
     /// Spreads the writes of the higher tiers over time.
     pub modulo: u16,
 }

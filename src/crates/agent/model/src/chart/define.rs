@@ -261,6 +261,7 @@ impl Host {
                 self.history
             },
             restart_rates: false,
+            retention_due: 0,
             modulo: next_modulo(),
         };
         Arc::new(Chart {

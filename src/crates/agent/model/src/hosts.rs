@@ -7,7 +7,10 @@ pub use clean::CleanupReport;
 pub use define::{HostError, HostSpec, machine_guid};
 pub use report::{Counts, TierLimits, TierReport};
 
-use std::sync::{Arc, OnceLock, atomic::AtomicBool};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, AtomicI64},
+};
 
 use indexmap::IndexMap;
 use nd_base::Seconds;
@@ -62,6 +65,7 @@ impl Hosts {
                 gap_when_lost: settings.gap_when_lost,
                 backfill: settings.backfill,
                 stored: StoredPoints::default(),
+                clock_told: AtomicI64::new(0),
             }),
             settings,
             hooks,

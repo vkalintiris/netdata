@@ -166,7 +166,8 @@ fn a_clock_that_stepped_back_refuses() {
         let mut session = daemon.plugin();
         feed(&mut session, DEFINE);
         feed(&mut session, "BEGIN t.c\nSET a = 1\nEND\n");
-        daemon.set_time((NOW as u64 - 100) * 1_000_000);
+        // no more than a minute: beyond that the chart starts again at the clock
+        daemon.set_time((NOW as u64 - 50) * 1_000_000);
         feed(&mut session, "BEGIN t.c\nSET a = 1\nEND\n");
         assert_eq!(session.refused().clock_back, 1);
     });

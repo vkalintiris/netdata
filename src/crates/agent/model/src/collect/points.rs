@@ -66,6 +66,10 @@ impl Chart {
         self.revive_collected(now.wall_seconds(), &mut after.told);
         after.storing.update_every = self.update_every();
 
+        let time = microseconds(end);
+        if collection.is_set_back(time, now) {
+            collection.set_back(self, time, now, &mut after.storing);
+        }
         after.hooks().collect_point_begin(self);
         collection.since_last_update = microseconds(end).saturating_sub(collection.last_collected);
         collection.point_at(self, end);
@@ -159,5 +163,6 @@ impl PointUpdate {
             stream.collected(&self.after.chart, &self.locked.collection, false);
         }
         self.after.collected = true;
+        self.locked.collection.count_retention_due(&mut self.after);
     }
 }

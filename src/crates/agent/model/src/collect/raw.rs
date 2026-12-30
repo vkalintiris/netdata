@@ -114,6 +114,14 @@ impl Update {
             Timing::After { at, .. } => at.unwrap_or(self.now.wall),
         }
         .min(LATEST);
+        // The first update stores nothing, so the engine decides at the next one, and must not refuse it.
+        let next = Now {
+            wall: self.now.wall.saturating_add(step),
+            ..self.now
+        };
+        if collection.is_set_back(now.saturating_add(step), next) {
+            collection.set_back(chart, now, self.now, &mut after.storing);
+        }
         match timing {
             Timing::Now | Timing::At(_) => {
                 if collection.last_collected != 0 && now <= collection.last_collected {
@@ -195,6 +203,7 @@ impl Update {
 
         self.pending.any = false;
         after.collected = true;
+        collection.count_retention_due(after);
         true
     }
 }
@@ -300,6 +309,11 @@ impl ChartCollection {
         }
         let first = reset || self.counter_done == 0 || from == 0;
         if reset {
+            tracing::debug!(
+                chart = %&*chart.id,
+                seconds = self.since_last_update / SECOND,
+                "the chart was not updated for too long: its collection starts again"
+            );
             self.restart(chart, now, hooks);
         }
         if first {
@@ -326,12 +340,7 @@ impl ChartCollection {
     }
 
     /// Drops what the collection carries from one update to the next. The samples of this update become the first ones.
-    fn restart(&mut self, chart: &Chart, now: Microseconds, hooks: &dyn Hooks) {
-        tracing::debug!(
-            chart = %&*chart.id,
-            seconds = self.since_last_update / SECOND,
-            "the chart was not updated for too long: its collection starts again"
-        );
+    pub(super) fn restart(&mut self, chart: &Chart, now: Microseconds, hooks: &dyn Hooks) {
         self.counter = 0;
         self.counter_done = 0;
         self.current_entry = 0;

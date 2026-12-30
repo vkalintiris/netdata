@@ -568,6 +568,9 @@ const COMPARED: [&str; 13] = [
     "saved", "freed", "switched",
 ];
 
+/// The record of a clock that was set back so far that charts do not wait for it, as they do in C.
+const SET_BACK: &str = "set back";
+
 type Defined = (Arc<Chart>, Vec<Arc<Dimension>>);
 
 struct Player {
@@ -828,6 +831,10 @@ impl Player {
                 let seconds = step.get("seconds").map_or(0, integer);
                 self.set_back += u64::from(seconds < 0);
                 self.set += seconds;
+                if seconds <= -60 {
+                    // charts start again at it
+                    self.trace.push(json!({"r": SET_BACK}));
+                }
                 let now = self.now.wrapping_add_signed(seconds * SECOND_US as i64);
                 let monotonic = self.stage.clock.monotonic_us();
                 self.set_clocks(now, monotonic);
@@ -1218,12 +1225,17 @@ fn play_scenario(name: &str, repeated_clear: usize) -> usize {
     let dropped = drop_repeated_clear(&mut expected, before.told);
 
     let (mut count, mut differences) = (0, String::new());
+    // C ignores all samples from then on until the clock is there again, so its data and values say nothing about ours
+    let before_set_back = |kind: &str| {
+        let before = played.iter().take_while(|record| record["r"] != SET_BACK);
+        before.filter(|record| record["r"] == kind).count()
+    };
     for kind in COMPARED {
         let of = |trace: &[Value]| -> Vec<Value> {
             let of_kind = trace.iter().filter(|record| record["r"] == kind);
             of_kind.cloned().collect()
         };
-        let (mut expected, played) = (of(&expected), of(&played));
+        let (mut expected, mut played) = (of(&expected), of(&played));
         match kind {
             // the trace has the texts from before they are arguments of the script
             "message" => expected.iter_mut().for_each(as_arguments),
@@ -1246,6 +1258,19 @@ fn play_scenario(name: &str, repeated_clear: usize) -> usize {
                     let is_late = times.any(|of| of[2].as_f64() < updates.0.as_f64());
                     !is_late || before.is_none_or(|before| before != updates)
                 });
+                let same = before_set_back(kind);
+                if same < played.len() {
+                    expected.truncate(same);
+                    played.truncate(same);
+                }
+            }
+            "state" => {
+                let same = before_set_back(kind);
+                let expected = expected.iter_mut().skip(same);
+                for record in expected.chain(played.iter_mut().skip(same)) {
+                    let record = record.as_object_mut().expect("a record");
+                    record.retain(|name, _| !matches!(name.as_str(), "value" | "old_value"));
+                }
             }
             _ => {}
         }

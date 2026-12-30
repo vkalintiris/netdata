@@ -24,6 +24,10 @@ const MAX_STUCK: u8 = 3;
 /// filled, and one that waited to be written. A dimension that is further behind was not collected any more.
 const LOST_AT_MOST: Seconds = 2048;
 
+/// As the model: stored samples more than this ahead of the clock, and as much ahead of the child's clock, show that the
+/// clock was set back.
+const MAX_AHEAD: Seconds = 60;
+
 /// What we know when we decide what to ask a child for.
 pub(crate) struct Ask {
     pub child_first: Seconds,
@@ -84,11 +88,27 @@ pub(crate) fn window(
 
 /// The first and the last sample that all dimensions have.
 ///
+/// When the last one is of before the clock was set back, what is stored with those times says nothing about what we
+/// lack. The last one before them does, looked for in `period`.
+///
 /// While we collect a chart, its last update says that. Before the first one after a start of the daemon, only the engine
 /// knows, and when the daemon was killed the dimensions end at different times. The history from the oldest of these ends is
 /// asked for again.
-fn history(chart: &Chart, now: Seconds) -> Option<(Seconds, Seconds)> {
+fn history(
+    chart: &Chart,
+    now: Seconds,
+    child_wall: Seconds,
+    period: Seconds,
+) -> Option<(Seconds, Seconds)> {
     let all = chart.retention(Some(0), now)?;
+    let is_stale = |at: Seconds| {
+        at > now.saturating_add(MAX_AHEAD) && at.saturating_sub(child_wall) >= MAX_AHEAD
+    };
+    // the retention above ends at `now` at the latest
+    if is_stale(chart.retention(Some(0), Seconds::MAX)?.last) {
+        let after = all.first.max(now.saturating_sub(period));
+        return Some((all.first, chart.last_sample(after, now)?));
+    }
     if chart.last_updated() != 0 {
         return Some((all.first, all.last));
     }
@@ -120,7 +140,8 @@ impl<O: Outward> Session<O> {
 
     fn request(&mut self, chart: &Chart, ask: &Ask, reply: &mut Vec<u8>) {
         let (_, now) = self.now();
-        let local = history(chart, now);
+        let period = self.replication().period;
+        let local = history(chart, now, ask.child_wall, period);
         let has_dimensions = !chart.dimensions().is_empty();
         let history = window(ask, local, has_dimensions, self.replication(), now);
         replay_chart(reply, chart.id.as_bytes(), history);
@@ -302,6 +323,7 @@ impl<O: Outward> Session<O> {
         line: ReplayEnd,
         reply: &mut Vec<u8>,
     ) -> Result<Outcome, Stop> {
+        let period = self.replication().period;
         // as C: an answer with data starts the count of those without anew
         let accepted = matches!(self.open, Open::Replay { .. });
         self.apply_replay_point();
@@ -332,7 +354,8 @@ impl<O: Outward> Session<O> {
                 replication.finish();
             }
             // a child that splits its answers can make us ask for what we have, over and over
-            let local_last = history(&chart, today).map_or(0, |(_, last)| last);
+            let local_last =
+                history(&chart, today, ask.child_wall, period).map_or(0, |(_, last)| last);
             let suspicious = ask.previous != Echoed::Nothing && local_last >= line.last_entry;
             state.stuck = if suspicious { state.stuck + 1 } else { 0 };
             if state.stuck >= MAX_STUCK {

@@ -12,6 +12,7 @@ use super::*;
 use crate::{Collected, DimensionFlags, DimensionSpec};
 use world::{Event, Shape, World, spec};
 
+mod clock;
 mod memory;
 mod script;
 mod world;
@@ -281,7 +282,8 @@ fn counters_start_again_when_the_clock_stepped_back() {
 #[test]
 fn a_measured_time_does_not_hide_that_the_clock_stepped_back() {
     // seconds that the clock steps back, and a collector that did not measure
-    for (step, elapsed) in [(100, SECOND), (2, SECOND), (100, 0)] {
+    // no more than a minute: beyond that the chart starts again at the clock
+    for (step, elapsed) in [(60, SECOND), (2, SECOND), (60, 0)] {
         let (world, dimension) = world(Algorithm::Incremental);
         let send = |second: Seconds, value: i64, trusted| {
             let mut update = world.chart.begin_update(at(second)).unwrap();

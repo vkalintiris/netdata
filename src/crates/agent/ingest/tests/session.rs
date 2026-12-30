@@ -262,3 +262,60 @@ fn ids_that_read_alike_are_one_dimension() {
     let chart = daemon.localhost.chart_by_id("t.c").unwrap();
     assert_eq!(chart.dimensions().len(), 1);
 }
+
+/// A child that was an hour ahead is right again: what it collected meanwhile is asked for, from the last sample that is
+/// not of the future.
+#[test]
+fn after_a_child_was_ahead_its_history_is_asked_for() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    let stored = |at: i64| format!("BEGIN2 t.c 1 {at} #\nSET2 a 1 # A\nEND2\n");
+    for at in [NOW - 30, NOW - 29, NOW + 900, NOW + 901] {
+        feed(&mut session, &stored(at)).unwrap();
+    }
+    // it connects again
+    define(&mut session);
+    let ended = format!("CHART_DEFINITION_END {} {NOW} {NOW}\n", NOW - 100);
+    assert_eq!(
+        feed(&mut session, &ended).unwrap(),
+        format!("REPLAY_CHART \"t.c\" \"true\" {} {NOW}\n", NOW - 29)
+    );
+    session.close();
+}
+
+/// The clock of a child stays an hour ahead. By our clock it lacks the last hour each time it connects, so it is asked for
+/// that, and what it sends again must not start its charts again.
+#[test]
+fn a_child_that_stays_ahead_keeps_its_history_when_it_connects_again() {
+    const AHEAD: i64 = NOW + 3600;
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    for at in AHEAD - 100..=AHEAD - 5 {
+        let live = format!("BEGIN2 t.c 1 {at} #\nSET2 a 1 # A\nEND2\n");
+        feed(&mut session, &live).unwrap();
+    }
+    session.close();
+
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    let first = NOW - 5000;
+    let ended = format!("CHART_DEFINITION_END {first} {AHEAD} {AHEAD}\n");
+    let asked = feed(&mut session, &ended).unwrap();
+    assert_eq!(
+        asked,
+        format!("REPLAY_CHART \"t.c\" \"true\" {NOW} {NOW}\n")
+    );
+    let mut answer = String::from("RBEGIN t.c\n");
+    for at in NOW + 1..=AHEAD {
+        answer += &format!("RBEGIN '' {} {at} {AHEAD}\nRSET a 1 A\n", at - 1);
+    }
+    answer += &format!("REND 1 {first} {AHEAD} true {NOW} {AHEAD} {AHEAD}\n");
+    feed(&mut session, &answer).unwrap();
+    session.close();
+    let ends: Vec<_> = points(&host, "t.c", "a").iter().map(|p| p.0).collect();
+    assert_eq!(ends, (AHEAD - 100..=AHEAD).collect::<Vec<_>>());
+}
