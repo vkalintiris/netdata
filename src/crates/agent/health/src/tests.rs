@@ -1979,3 +1979,29 @@ fn an_event_that_the_database_refuses_does_not_keep_others_of_its_batch_out() {
     daemon.run(2, 15);
     assert_eq!(daemon.count(ends), 1);
 }
+
+/// The trigger rolls the whole transaction back, as SQLite does by itself on a full disk.
+#[test]
+fn a_transaction_that_the_database_rolls_back_stores_no_event_twice() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::new(Setup {
+        cloud: Arc::new(Server::default()),
+        ..Setup::new(directory.path())
+    });
+    daemon.stage.local.node_id.store(Some(Arc::new(NODE)));
+    daemon.run(3, 15);
+    let health = daemon.stage.health.clone();
+    run_sql(
+        &daemon.stage.database,
+        "CREATE TEMP TRIGGER full BEFORE INSERT ON alert_queue WHEN new.status = -2 \
+         BEGIN SELECT RAISE(ROLLBACK, 'full'); END",
+    );
+    health.reload();
+    health.save_waiting();
+    run_sql(&daemon.stage.database, "DROP TRIGGER full");
+    daemon.run(2, 15);
+    let twice = "SELECT COUNT(*) - COUNT(DISTINCT unique_id) FROM health_log_detail";
+    assert_eq!(daemon.count(twice), 0);
+    let ends = "SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2";
+    assert_eq!(daemon.count(ends), 1);
+}

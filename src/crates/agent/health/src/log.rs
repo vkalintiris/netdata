@@ -58,7 +58,8 @@ const SET_LATEST: &str = "UPDATE health_log SET last_transition_id = @transition
      AND IFNULL((SELECT hld.unique_id FROM health_log_detail hld \
      WHERE hld.transition_id = health_log.last_transition_id), 0) <= @unique_id";
 
-/// The exit code of a script that the end of the daemon cut off, once its row is loaded. No script has it.
+/// The exit code of a script that the end of the daemon cut off, once its row is loaded. A script that another signal ended has
+/// it too: nobody knows either whether it told anyone.
 const CUT_OFF: i32 = -1;
 
 /// Whether a script had to tell people that an alert is over, and was cut off by the end of the daemon. Until the row is loaded it
@@ -414,8 +415,7 @@ impl NodeLog {
             status: Status::Removed as i32,
             when: now,
         };
-        queues::queue(conn, node, &queued);
-        Ok(())
+        queues::queue(conn, node, &queued)
     }
 
     pub(crate) fn find(&self, health: &Health, who: &Who<'_>) -> Found {
@@ -619,7 +619,7 @@ impl NodeLog {
                 status: event.status as i32,
                 when: event.when,
             };
-            queues::queue(conn, node, &queued);
+            queues::queue(conn, node, &queued)?;
         }
         Ok(true)
     }

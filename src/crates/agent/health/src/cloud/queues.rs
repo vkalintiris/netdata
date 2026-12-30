@@ -138,9 +138,12 @@ pub(super) struct Sent {
 }
 
 /// Cloud hears of the event later, if the alert has not changed again meanwhile.
-pub(crate) fn queue(conn: Db<'_>, node: Pinned<'_>, event: &Event) {
+///
+/// The error has to reach the transaction of the caller: where SQLite rolls back by itself, as on a full disk, what follows would
+/// be committed statement by statement, and saved a second time.
+pub(crate) fn queue(conn: Db<'_>, node: Pinned<'_>, event: &Event) -> Result<(), Refused> {
     if !node.is_in_cloud() {
-        return;
+        return Ok(());
     }
     let due = event
         .when
@@ -155,9 +158,9 @@ pub(crate) fn queue(conn: Db<'_>, node: Pinned<'_>, event: &Event) {
         Value::Id(&event.transition),
     ];
     // also if it is not the latest event: then somebody looks once for nothing
-    if run(conn, QUEUE, &values).is_ok() {
-        node.of.cloud.lower_due(due);
-    }
+    run(conn, QUEUE, &values)?;
+    node.of.cloud.lower_due(due);
+    Ok(())
 }
 
 impl Pinned<'_> {

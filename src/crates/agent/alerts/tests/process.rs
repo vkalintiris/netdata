@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The notification script as a real process of nd-process, with a script of the test.
 
-use nd_alerts::{Processes, STOPPED, Script, Scripts};
+use nd_alerts::{Processes, Script, Scripts};
 use nd_process::{Spawner, StderrLimits, TracingLog};
 use std::{
     fs,
@@ -45,11 +45,17 @@ fn a_script_gets_its_arguments_and_gives_its_code() {
     let mut script = processes.start(line.into_bytes()).expect("a script");
     assert_eq!(wait(&mut *script), 3);
     assert_eq!(fs::read_to_string(out).unwrap(), "a b|$c|of the daemon|");
+}
 
-    let mut script = processes
-        .start(b"kill -TERM $$".to_vec())
-        .expect("a script");
-    assert_eq!(wait(&mut *script), STOPPED);
+#[test]
+fn a_script_that_a_signal_ends_has_the_code_that_it_has_for_health_d() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let processes = processes(&runtime);
+    for (signal, code) in [("TERM", 0), ("PIPE", 0), ("KILL", -1)] {
+        let line = format!("kill -{signal} $$");
+        let mut script = processes.start(line.into_bytes()).expect("a script");
+        assert_eq!(wait(&mut *script), code, "{signal}");
+    }
 }
 
 #[test]

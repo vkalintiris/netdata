@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The processes that tell people of alerts: the notification script, run by the shell.
 
-use nd_process::{Command, Grace, Spawner, Stderr};
+use nd_process::{Command, Grace, Signal, Spawner, Stderr};
 use std::{
     ffi::OsString,
     os::unix::{ffi::OsStringExt, process::ExitStatusExt},
+    process::ExitStatus,
     time::Duration,
 };
 use tokio::{runtime::Handle, sync::oneshot};
@@ -22,7 +23,7 @@ pub trait Scripts {
 
 /// A script that was started. Dropping it stops the script, and does not wait for that.
 pub trait Script: Send {
-    /// The exit code, once it ended; [`STOPPED`] when a signal ended it. It does not wait.
+    /// The exit code, once it ended, as [`code_of`] reads it. It does not wait.
     fn result(&mut self) -> Option<i32>;
 }
 
@@ -49,6 +50,19 @@ struct Running {
     ended: oneshot::Receiver<i32>,
     /// Dropped with the script, and then it is stopped.
     _stop: oneshot::Sender<()>,
+}
+
+/// As for the alerts of `health.d`, and as C stores it: a script that ends on SIGTERM or on a closed pipe has not failed.
+fn code_of(status: Option<ExitStatus>) -> i32 {
+    const NEITHER: i32 = -1;
+    let Some(status) = status else {
+        return STOPPED;
+    };
+    match status.signal() {
+        Some(signal) if [Signal::SIGTERM as i32, Signal::SIGPIPE as i32].contains(&signal) => 0,
+        Some(_) => NEITHER,
+        None => status.code().unwrap_or(NEITHER),
+    }
 }
 
 impl Script for Running {
@@ -83,11 +97,7 @@ impl Scripts for Processes {
         self.runtime.spawn(async move {
             tokio::select! {
                 ended = child.wait() => {
-                    let code = ended.status.and_then(|status| {
-                        // a signal gives no code
-                        status.signal().is_none().then(|| status.code()).flatten()
-                    });
-                    let _ = tell.send(code.unwrap_or(STOPPED));
+                    let _ = tell.send(code_of(ended.status));
                 }
                 _ = stopped => {
                     child.stop(Grace { eof: Duration::ZERO, term: TERM_GRACE }).await;

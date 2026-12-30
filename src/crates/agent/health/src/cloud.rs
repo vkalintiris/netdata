@@ -368,10 +368,7 @@ impl Health {
                 return;
             };
             // the log of the daemon has what went wrong
-            let _ = self.with_database(|conn| {
-                queues::queue(conn, node, &event);
-                Ok(())
-            });
+            let _ = self.with_database(|conn| queues::queue(conn, node, &event));
         });
     }
 
