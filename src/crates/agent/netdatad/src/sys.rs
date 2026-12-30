@@ -147,6 +147,13 @@ pub fn allocator() -> Option<Allocator> {
     None
 }
 
+/// Bytes that SQLite has allocated and not freed, for all databases of the process.
+pub fn sqlite_memory() -> u64 {
+    // SAFETY: a counter of the library, which may be read at any time.
+    let used = unsafe { libsqlite3_sys::sqlite3_memory_used() };
+    u64::try_from(used).unwrap_or(0)
+}
+
 /// Gives back the free pages of all arenas, also those between used ones.
 pub fn trim_malloc() {
     #[cfg(target_env = "gnu")]

@@ -33,9 +33,11 @@ use crate::frame::Parts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
 use crate::status::StatusFile;
+use crate::sys;
 
 /// Whom the charts are about.
 pub struct Sources {
+    pub hosts: Arc<Hosts>,
     pub storage: Arc<storage::Joined>,
     pub metadata: Arc<Metadata>,
     pub registry: Arc<Registry>,
@@ -80,6 +82,14 @@ impl Sources {
         queues
     }
 
+    /// Bytes that wait to be sent to a parent, over all hosts.
+    fn send_buffers(&self) -> Option<u64> {
+        let sender = self.streaming.sender()?;
+        let hosts = self.hosts.all();
+        let waiting = hosts.iter().filter_map(|host| sender.status(host));
+        count(waiting.map(|status| status.buffer.0).sum())
+    }
+
     fn figures(&self) -> Figures {
         let (logs, shown) = self.health.memory();
         let engine = self.storage.engine.as_ref();
@@ -92,7 +102,10 @@ impl Sources {
             memory: Memory {
                 ml: self.ml.as_ref().map(|ml| ml.bytes()),
                 health: count(logs + shown),
-                ..Memory::default()
+                sqlite3: Some(sys::sqlite_memory()),
+                streaming: self.send_buffers(),
+                // the samples are in the engine, and the model is not counted
+                rrd: None,
             },
             memory_available: self
                 .memory

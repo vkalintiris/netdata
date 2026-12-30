@@ -405,3 +405,28 @@ fn zfs_datasets_without_a_quota() {
     assert!(!live.contains(&"disk_space./tank/all".into()));
     assert!(live.contains(&"disk_space./tank/quota".into()));
 }
+
+/// Without the heuristic the user names what is left out; it has a say for datasets only.
+#[test]
+fn zfs_datasets_named_by_the_user() {
+    let lines = [
+        ("0:50", "/", "/tank", "rw", "zfs", "tank"),
+        ("0:51", "/", "/tank/all", "rw", "zfs", "tank/all"),
+        ("0:52", "/", "/tank/scratch", "rw", "zfs", "tank/scratch"),
+    ];
+    let section = "plugin:proc:diskspace";
+    let options = [
+        (section, "zfs datasets heuristic", "no"),
+        (
+            section,
+            "exclude zfs datasets on paths",
+            "/tank /tank/scratch",
+        ),
+    ];
+    let mut host = host(&lines, options);
+    host.after(0);
+    let live = host.live();
+    assert!(live.contains(&"disk_space./tank".into()));
+    assert!(live.contains(&"disk_space./tank/all".into()));
+    assert!(!live.contains(&"disk_space./tank/scratch".into()));
+}

@@ -114,6 +114,11 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
             settings.threads.cpus.to_string().into(),
         ),
         ("NETDATA_PIPENAME".to_owned(), found.socket.into()),
+        // plugins that run libuv size their pool by it
+        (
+            "UV_THREADPOOL_SIZE".to_owned(),
+            settings.threads.worker_threads.to_string().into(),
+        ),
     ];
     (env, more)
 }

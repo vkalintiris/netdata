@@ -3710,6 +3710,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "libc",
+ "libsqlite3-sys",
  "nd-alerts",
  "nd-api",
  "nd-base",

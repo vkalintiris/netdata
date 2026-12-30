@@ -1181,6 +1181,25 @@ fn answers() {
     assert!(!is_found(b"nothing"));
 }
 
+/// A laptop that was closed must not raise alerts on the gap before new samples are there.
+#[test]
+fn alerts_wait_after_the_computer_has_slept() {
+    let directory = directory(RAISED);
+    let conf = directory.path().join("netdata.conf");
+    let settings = std::fs::read_to_string(&conf).unwrap();
+    let option = "postpone alarms during hibernation for = 20s\n";
+    std::fs::write(conf, settings + option).unwrap();
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(5, 1);
+    // the time of day goes on, the other clock does not
+    let clock = daemon.stage.clock.clone();
+    clock.realtime.fetch_add(3_600_000_000, Ordering::Relaxed);
+    daemon.run(15, 15);
+    assert_eq!(daemon.status(), Some(Status::Clear));
+    daemon.run(10, 15);
+    assert_eq!(daemon.status(), Some(Status::Warning));
+}
+
 #[test]
 fn old_entries_are_deleted() {
     let directory = directory(RAISED);
@@ -1622,6 +1641,55 @@ fn old_entries_of_a_child_that_is_away_are_deleted() {
     daemon.stage.clock.pass(10 * 86_400);
     daemon.stage.health.clean_logs();
     assert_eq!(daemon.count(count), 1);
+}
+
+/// `health log retention` of `stream.conf`: the daemon itself keeps its log for five days.
+#[test]
+fn the_log_of_a_child_has_its_own_retention() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 1);
+    daemon.run(3, 15);
+    daemon.run(3, 1);
+    let health = daemon.stage.health.clone();
+    let spec = crate::player::host_spec(CHILD, "child", 3600);
+    let child = daemon
+        .stage
+        .hosts
+        .define_host(&spec, health.clock())
+        .unwrap();
+    child.attach(health.clock()).unwrap();
+    let on = Child {
+        is_on: true,
+        delay: 0,
+        log_retention: 86_400,
+    };
+    health.child_connected(&child, &on);
+    let chart = daemon.stage.chart(&child, &chart("test.child"));
+    for value in [15, 1] {
+        for _ in 0..3 {
+            daemon.stage.clock.pass(1);
+            daemon.stage.collect(&chart, &[("value", value)]);
+            daemon.round();
+        }
+    }
+    let of = |daemon: &Daemon, host: &Uuid| {
+        let conn = daemon.stage.database.lock().unwrap();
+        let sql = "SELECT COUNT(*) FROM health_log_detail d, health_log l \
+                   WHERE d.health_log_id = l.health_log_id AND l.host_id = @host_id";
+        let id = host.as_bytes();
+        number(Db::patient(&conn), sql, &[crate::sql::Value::Id(id)])
+            .unwrap()
+            .unwrap_or_default()
+    };
+    let own = daemon.stage.local.machine_guid;
+    let theirs = Uuid::parse_str(CHILD).unwrap();
+    let before = (of(&daemon, &own), of(&daemon, &theirs));
+    // more than the retention of the child, less than that of the daemon
+    daemon.stage.clock.pass(2 * 86_400);
+    health.clean_logs();
+    assert_eq!(of(&daemon, &own), before.0);
+    assert!(of(&daemon, &theirs) < before.1, "{before:?}");
 }
 
 #[test]

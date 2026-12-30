@@ -579,6 +579,7 @@ pub async fn run(ground: Ground) -> bool {
     };
     cloud::start(&mut parts, ready, watched);
     let sources = pulse::Sources {
+        hosts: model.hosts.clone(),
         cloud,
         memory: storage.leaves_memory.then(|| status.clone()),
         storage,
