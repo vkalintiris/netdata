@@ -41,7 +41,13 @@ fn main() {
     }
     let seconds: u64 = first.parse().expect("seconds");
     let prefix = std::env::var_os("NETDATA_HOST_PREFIX").map_or_else(PathBuf::new, PathBuf::from);
-    let setup = Setup::new(options.clone(), prefix, 1);
+    let setup = Setup::new(
+        options.clone(),
+        prefix,
+        1,
+        String::new(),
+        Default::default(),
+    );
     let recorder = Recorder::new();
     let started = now_seconds();
     let (_hosts, host) = model(seconds, started);
@@ -306,7 +312,13 @@ fn measure(what: &str, per: u32, mut work: impl FnMut()) {
 }
 
 fn cost(options: Arc<MemoryOptions>) {
-    let setup = Setup::new(options, PathBuf::new(), 1);
+    let setup = Setup::new(
+        options,
+        PathBuf::new(),
+        1,
+        String::new(),
+        Default::default(),
+    );
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let cx = Cx {
         sink: &*sink,

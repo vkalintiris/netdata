@@ -294,9 +294,11 @@ fn helpers_have_the_environment_of_all_children() {
     let text = "#!/bin/sh\necho \"$NETDATA_USER_CONFIG_DIR $NETDATA_HOST_PREFIX $NETDATA_CGROUP_NAME_TIMEOUT_MS\"\n";
     fs::write(&script, text).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let setup = Setup::with_lxc(MemoryOptions::new([]), "/host".into(), 1, false);
+    let mut setup = Setup::with_lxc(MemoryOptions::new([]), "/host".into(), 1, false);
     let variables = [("NETDATA_USER_CONFIG_DIR".to_owned(), "/etc/x".into())];
-    assert!(setup.shared.child_environment.set(variables.into()).is_ok());
+    std::sync::Arc::get_mut(&mut setup)
+        .unwrap()
+        .child_environment = variables.into();
     let env = setup.env(&MODULE);
     let context = Context {
         env: &env,

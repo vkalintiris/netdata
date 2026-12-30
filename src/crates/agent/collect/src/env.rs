@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
@@ -28,6 +28,11 @@ pub struct Setup {
     pub update_every: u32,
     /// The files of `/proc` come from lxcfs.
     pub in_lxc: bool,
+    /// The label `_virtualization` of the host; empty when it has none. `/sys/devices/pci` looks at root ports by default
+    /// only on `none`.
+    pub virtualization: String,
+    /// The variables of every program that the daemon starts.
+    pub child_environment: Arc<[(String, OsString)]>,
     pub shared: Shared,
     pub(crate) threads: Threads,
 }
@@ -45,11 +50,6 @@ pub struct Shared {
     pub zfs_shrinkable: Number,
     /// The rows of the Functions `containers-vms` and `systemd-services`: written by the cgroups module.
     pub(crate) cgroup_rows: Published<cgroups::Row>,
-    /// The label `_virtualization` of the host, which the daemon sets before it starts the collectors. `/sys/devices/pci`
-    /// looks at root ports by default only on `none`.
-    pub virtualization: OnceLock<String>,
-    /// The variables of every program that the daemon starts, which it sets before it starts the collectors.
-    pub child_environment: OnceLock<Arc<[(String, OsString)]>>,
     /// The disks and the mount points of the Functions `block-devices` and `mount-points`.
     pub(crate) block_devices: Published<diskstats::Source>,
     pub(crate) mount_points: Published<diskspace::Source>,
@@ -70,35 +70,54 @@ impl Number {
 
 impl Setup {
     /// Of this host.
-    pub fn new(options: Arc<dyn Options>, host_prefix: PathBuf, update_every: u32) -> Arc<Self> {
+    pub fn new(
+        options: Arc<dyn Options>,
+        host_prefix: PathBuf,
+        update_every: u32,
+        virtualization: String,
+        child_environment: Arc<[(String, OsString)]>,
+    ) -> Arc<Self> {
         let mounts = file::read_once(Path::new("/proc/self/mounts")).unwrap_or_default();
         let is_lxcfs = |line| {
             file::Separators::SPACE
                 .first::<2>(line)
                 .is_some_and(|[source, point]| source == "lxcfs" && point.starts_with("/proc"))
         };
-        Self::with_lxc(
+        let mut setup = Self::bare(
             options,
             host_prefix,
             update_every,
             mounts.lines().any(is_lxcfs),
-        )
+        );
+        setup.virtualization = virtualization;
+        setup.child_environment = child_environment;
+        Arc::new(setup)
     }
-    /// Reads nothing from the host, for tests.
+    /// Reads nothing from the host, for tests: of no known virtualization, and without variables for programs.
     pub fn with_lxc(
         options: Arc<dyn Options>,
         host_prefix: PathBuf,
         update_every: u32,
         in_lxc: bool,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::bare(options, host_prefix, update_every, in_lxc))
+    }
+    fn bare(
+        options: Arc<dyn Options>,
+        host_prefix: PathBuf,
+        update_every: u32,
+        in_lxc: bool,
+    ) -> Self {
+        Self {
             options,
             host_prefix,
             update_every: update_every.max(1),
             in_lxc,
+            virtualization: String::new(),
+            child_environment: Arc::default(),
             shared: Shared::default(),
             threads: Threads::default(),
-        })
+        }
     }
     pub fn env(self: &Arc<Self>, module: &ModuleDef) -> Env {
         Env {
@@ -127,9 +146,8 @@ impl Env {
     /// A helper program, with the environment that all children of the daemon get.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
-        if let Some(variables) = self.setup.shared.child_environment.get() {
-            command.envs(variables.iter().map(|(name, value)| (name, value)));
-        }
+        let variables = self.setup.child_environment.iter();
+        command.envs(variables.map(|(name, value)| (name, value)));
         command
     }
 

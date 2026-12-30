@@ -155,15 +155,15 @@ fn modules_of_this_host(parts: &mut Parts, agent: &Agent) {
     let config = &settings.config;
     let prefix = PathBuf::from(&settings.host.access_prefix);
     let every = localhost.info().update_every;
-    let setup = Setup::new(Arc::new(Conf(config.clone())), prefix, every);
-    if let Some(kind) = localhost.labels().get("_virtualization") {
-        // nobody set it before
-        let _ = setup.shared.virtualization.set(kind.to_string());
-    }
-    let _ = setup
-        .shared
-        .child_environment
-        .set(agent.scripts.variables.clone());
+    let labels = localhost.labels();
+    let virtualization = labels.get("_virtualization").map(|kind| kind.to_string());
+    let setup = Setup::new(
+        Arc::new(Conf(config.clone())),
+        prefix,
+        every,
+        virtualization.unwrap_or_default(),
+        agent.scripts.variables.clone(),
+    );
     let hostname = localhost.info().hostname.to_string();
     let sink = Arc::new(HostSink::new(localhost.clone()));
     let running = nd_collect::start(modules::ALL, &setup, sink);

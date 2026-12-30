@@ -206,8 +206,7 @@ fn source(base: &Path, path: PathBuf, kind: &'static Kind, table: &DynTable) -> 
 
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     // only hardware has these errors
-    let virtualization = env.setup.shared.virtualization.get();
-    let bare_metal = virtualization.is_some_and(|name| name == "none");
+    let bare_metal = env.setup.virtualization == "none";
     let switches = env.section(SWITCHES);
     let root_ports = switches.boolean("enable root ports", bare_metal);
     let slots = switches.boolean("enable pci slots", false);
