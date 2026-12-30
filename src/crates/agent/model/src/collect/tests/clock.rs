@@ -280,9 +280,7 @@ fn set_back_and_forward_again() {
     assert!(stored.windows(2).all(|p| p[0].0 < p[1].0));
 }
 
-/// The ring of the modes ram and alloc takes only what is newer than what it has, so it starts again.
-#[test]
-fn a_ring_in_memory_shows_what_came_after_the_step() {
+fn chart_in_memory() -> (Arc<Hosts>, Arc<Chart>) {
     let hosts = Hosts::new(settings(), Arc::new(()));
     let engine: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
     let host = hosts
@@ -307,6 +305,13 @@ fn a_ring_in_memory_shows_what_came_after_the_step() {
         ..ChartSpec::default()
     };
     let chart = host.define_chart(&spec, START).unwrap();
+    (hosts, chart)
+}
+
+/// The ring of the modes ram and alloc takes only what is newer than what it has, so it starts again.
+#[test]
+fn a_ring_in_memory_shows_what_came_after_the_step() {
+    let (_hosts, chart) = chart_in_memory();
     let dimension = DimensionSpec {
         id: "d",
         ..DimensionSpec::default()
@@ -323,6 +328,46 @@ fn a_ring_in_memory_shows_what_came_after_the_step() {
     let mut points = metric.query(has.first, has.last, Priority::Normal);
     let found = std::iter::from_fn(|| points.next()).filter(|p| !p.sum.is_nan());
     assert_eq!(found.count(), 2);
+}
+
+/// What a ring has from before the new time does not stand in the way of new samples.
+#[test]
+fn a_ring_that_ended_before_the_step_is_kept() {
+    let (_hosts, chart) = chart_in_memory();
+    let define = |id| {
+        let spec = DimensionSpec {
+            id,
+            ..DimensionSpec::default()
+        };
+        chart.define_dimension(&spec, START).unwrap()
+    };
+    let (ahead, ended) = (define("ahead"), define("ended"));
+    let point = |dimension: &Dimension, wall: Seconds, end: Seconds| {
+        let points = chart.begin_points(at(wall), 1, end, end, Anomalies::Here);
+        let mut points = points.unwrap();
+        points
+            .store(dimension, 1.into(), 1.0, SnFlags::DEFAULT)
+            .unwrap();
+        points.finish();
+    };
+    for second in START..START + 10 {
+        point(&ended, second, second);
+    }
+    point(&ahead, START + 10, START + HOUR);
+    // the clock of the child is right again
+    point(&ahead, START + 11, START + 11);
+    point(&ended, START + 12, START + 12);
+    let values = |dimension: &Dimension| {
+        let metric = &dimension.metrics[0];
+        let has = metric.retention().unwrap();
+        let mut points = metric.query(has.first, has.last, Priority::Normal);
+        std::iter::from_fn(|| points.next())
+            .filter(|point| !point.sum.is_nan())
+            .map(|point| point.end_time - START)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(&ahead), [11]);
+    assert_eq!(values(&ended), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12]);
 }
 
 #[test]
@@ -409,6 +454,15 @@ fn retention_is_read_again_with_the_first_values_after_the_step() {
         .map(|n| collect(START + n, &[&gauge, &late]))
         .collect();
     assert_eq!(asked.last(), Some(&2), "{asked:?}");
+    // an obsolete one is not waited for
+    let waits = || {
+        let collection = world.chart.lock_collection();
+        collection.stored_since_restart.is_some()
+    };
+    assert!(waits());
+    world.chart.set_dimension_obsolete(&never);
+    assert_eq!(collect(START + 8, &[&gauge, &late]), 2);
+    assert!(!waits());
 }
 
 /// The child goes back in steps that are each too small to start again. The chart still knows where its storage ends.

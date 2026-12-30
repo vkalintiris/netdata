@@ -127,7 +127,8 @@ pub struct ChartCollection {
     pub entries: u32,
     /// The clock stepped back while samples were ignored, so rates start again.
     pub restart_rates: bool,
-    /// After a clock that was set back: how many dimensions had a value since then. None once all have.
+    /// After a clock that was set back: how many dimensions had a value since then. None once all have
+    /// that are not obsolete.
     pub(crate) stored_since_restart: Option<usize>,
     /// Spreads the writes of the higher tiers over time.
     pub modulo: u16,

@@ -98,7 +98,7 @@ impl DimensionCollection {
 
     /// The collection goes back to `time`, in all tiers. Stores what the higher ones have of windows that end after that of
     /// `time`, each point with the end of its window. A window that `time` is in goes on, because there can be only one
-    /// point with its end: its tier has stored nothing after `time` yet.
+    /// point with its end. Its tier needs no restart: the last point that it stored ends where this window starts, or before.
     pub(super) fn restart_storage(&mut self, storing: &mut Storing, time: Seconds) {
         let mut tiers = self.tiers.iter_mut();
         if let Some(collector) = tiers.next().and_then(|tier| tier.collector.as_mut()) {

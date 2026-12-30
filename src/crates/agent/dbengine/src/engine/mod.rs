@@ -25,6 +25,8 @@ mod live;
 mod maintenance;
 mod memory;
 #[cfg(test)]
+mod model_random_tests;
+#[cfg(test)]
 mod model_tests;
 mod notifier;
 mod open;

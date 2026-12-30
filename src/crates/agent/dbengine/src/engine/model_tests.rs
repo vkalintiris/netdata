@@ -8,24 +8,26 @@ use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use nd_base::{DbMode, Seconds, SnFlags, StoragePoint};
 use nd_model::collect::{Anomalies, Now, Timing};
 use nd_model::{
-    Backfill, Chart, ChartSpec, Dimension, DimensionSpec, HostSpec, HostTier, Hosts, Settings,
+    Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostSpec, HostTier, Hosts,
+    Settings,
 };
 use nd_storage::Priority;
 use nd_system_info::SystemInfo;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use super::{Engine, EngineConfig, TierConfig};
 
 /// A day starts here, so that windows of all tiers do.
-const START: Seconds = 20_833 * 86_400;
+pub const START: Seconds = 20_833 * 86_400;
 /// So many intervals of a chart are in a point of each tier.
-const GROUPINGS: [u32; 3] = [1, 60, 240];
+pub const GROUPINGS: [u32; 3] = [1, 60, 240];
 const BEFORE: f64 = 1.0;
 const AFTER: f64 = 2.0;
 
 /// How the samples come.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Source {
+pub enum Source {
     /// From a collector here: our clock is ahead, and is set back.
     Own,
     /// From a child whose clock is ahead, and is set back. Ours is right.
@@ -34,20 +36,55 @@ enum Source {
     History,
 }
 
-struct World {
-    chart: Arc<Chart>,
-    /// The second one is collected only before the step, up to some intervals before it, and again after it.
-    dimensions: [Arc<Dimension>; 2],
+/// The same after a restart of the daemon.
+fn identity(id: &str) -> Option<Uuid> {
+    let mut bytes = [7; 16];
+    bytes
+        .iter_mut()
+        .zip(id.bytes())
+        .for_each(|(to, from)| *to = from);
+    Some(Uuid::from_bytes(bytes))
+}
+
+struct Known;
+
+impl Hooks for Known {
+    fn known_chart(&self, _: &Host, id: &str, _: &str) -> Option<Uuid> {
+        identity(id)
+    }
+    fn known_dimension(&self, _: &Chart, id: &str) -> Option<Uuid> {
+        identity(id)
+    }
+}
+
+/// A daemon with one chart, which can start again with what it stored.
+pub struct World {
+    pub chart: Arc<Chart>,
+    /// The second one is not always collected.
+    pub dimensions: [Arc<Dimension>; 2],
+    every: u32,
+    host: Arc<Host>,
     _hosts: Arc<Hosts>,
     _engine: Engine,
-    clock: Arc<AtomicI64>,
-    _dir: TempDir,
+    /// Our clock.
+    pub clock: Arc<AtomicI64>,
+    dir: Arc<TempDir>,
 }
 
 impl World {
-    fn new(every: u32) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let clock = Arc::new(AtomicI64::new(START));
+    pub fn new(every: u32) -> Self {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        Self::start(every, dir, Arc::new(AtomicI64::new(START)))
+    }
+
+    pub fn restart(self) -> Self {
+        let (every, dir, clock) = (self.every, self.dir.clone(), self.clock.clone());
+        // the engine ends before another one takes its files
+        drop(self);
+        Self::start(every, dir, clock)
+    }
+
+    fn start(every: u32, dir: Arc<TempDir>, clock: Arc<AtomicI64>) -> Self {
         let engine = Engine::open(EngineConfig {
             direct_io: false,
             available_memory: || None,
@@ -63,7 +100,7 @@ impl World {
             cleanup_orphan_hosts_after: 3600,
             cleanup_ephemeral_hosts_after: 3600,
         };
-        let hosts = Hosts::new(settings, Arc::new(()));
+        let hosts = Hosts::new(settings, Arc::new(Known));
         let tier = |(tier, grouping)| HostTier {
             engine: engine.tier(tier).unwrap(),
             grouping,
@@ -85,33 +122,37 @@ impl World {
             history: 3600,
             tiers: (0..).zip(GROUPINGS).map(tier).collect(),
         };
-        let host = hosts.define_localhost(&spec, START).unwrap();
-        let spec = ChartSpec {
-            type_id: "a",
-            id: "b",
-            update_every: every,
-            ..ChartSpec::default()
-        };
-        let chart = host.define_chart(&spec, START).unwrap();
-        let dimensions = ["always", "sometimes"].map(|id| {
-            let spec = DimensionSpec {
-                id,
-                ..DimensionSpec::default()
-            };
-            chart.define_dimension(&spec, START).unwrap()
-        });
+        let host = hosts.define_localhost(&spec, clock.load(Relaxed)).unwrap();
+        let (chart, dimensions) = define(&host, every, clock.load(Relaxed));
         Self {
             chart,
             dimensions,
+            every,
+            host,
             _hosts: hosts,
             _engine: engine,
             clock,
-            _dir: dir,
+            dir,
         }
     }
 
+    /// The chart is removed and comes again, with the same identity.
+    pub fn define_again(&mut self) {
+        self.chart.remove();
+        let now = self.clock.load(Relaxed);
+        (self.chart, self.dimensions) = define(&self.host, self.every, now);
+    }
+
     /// Collects a value at `time`, by the clock of whoever collects. `ours` is our clock.
-    fn collect(&self, source: Source, ours: Seconds, time: Seconds, value: f64, both: bool) {
+    /// False when an own chart waits for the clock.
+    pub fn collect(
+        &self,
+        source: Source,
+        ours: Seconds,
+        time: Seconds,
+        value: f64,
+        both: bool,
+    ) -> bool {
         self.clock.store(ours, Relaxed);
         let now = Now {
             wall: ours as u64 * 1_000_000,
@@ -125,7 +166,7 @@ impl World {
                 for dimension in dimensions {
                     update.set(dimension, value).unwrap();
                 }
-                update.finish(Timing::Now);
+                return update.finish(Timing::Now);
             }
             Source::Points => {
                 let mut points = self
@@ -151,14 +192,41 @@ impl World {
                 history.finish();
             }
         }
+        true
     }
 
-    fn points(&self, dimension: usize, tier: usize, last: Seconds) -> Vec<StoragePoint> {
+    /// The points that end from `first` to `last`, without gaps.
+    pub fn points(
+        &self,
+        dimension: usize,
+        tier: usize,
+        first: Seconds,
+        last: Seconds,
+    ) -> Vec<StoragePoint> {
         let metric = &self.dimensions[dimension].metrics[tier];
-        let mut cursor = metric.query(1, last, Priority::Normal);
-        let points = std::iter::from_fn(|| cursor.next());
-        points.filter(|point| !point.sum.is_nan()).collect()
+        let mut cursor = metric.query(first, last, Priority::Normal);
+        std::iter::from_fn(|| cursor.next())
+            .filter(|point| !point.sum.is_nan() && (first..=last).contains(&point.end_time))
+            .collect()
     }
+}
+
+fn define(host: &Arc<Host>, every: u32, now: Seconds) -> (Arc<Chart>, [Arc<Dimension>; 2]) {
+    let spec = ChartSpec {
+        type_id: "a",
+        id: "b",
+        update_every: every,
+        ..ChartSpec::default()
+    };
+    let chart = host.define_chart(&spec, now).unwrap();
+    let dimensions = ["always", "sometimes"].map(|id| {
+        let spec = DimensionSpec {
+            id,
+            ..DimensionSpec::default()
+        };
+        chart.define_dimension(&spec, now).unwrap()
+    });
+    (chart, dimensions)
 }
 
 /// Collects up to a step back of `back` seconds, which comes `phase` intervals into a window of tier 1, and then until all
@@ -200,7 +268,7 @@ fn check(source: Source, every: u32, back: Seconds, phase: Seconds) {
             false => first.max(ahead_until - lacks * every + every),
         };
         let expected: Vec<_> = (goes_on..=last).step_by(every as usize).collect();
-        let points = world.points(dimension, 0, last);
+        let points = world.points(dimension, 0, 1, last);
         assert!(
             points
                 .windows(2)
@@ -221,7 +289,7 @@ fn check(source: Source, every: u32, back: Seconds, phase: Seconds) {
                 true => goes_on.div_euclid(window) * window + window,
                 false => (ahead_until + window - 1).div_euclid(window) * window,
             };
-            let points = world.points(dimension, tier, last);
+            let points = world.points(dimension, tier, 1, last);
             let after: Vec<_> = points
                 .iter()
                 .filter(|point| point.end_time > with_step)

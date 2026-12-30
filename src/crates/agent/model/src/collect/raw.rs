@@ -312,6 +312,7 @@ impl ChartCollection {
                 "the chart was not updated for too long: its collection starts again"
             );
             self.restart(chart, now, hooks);
+            self.dimensions.iter_mut().for_each(|state| state.flush());
         }
         if first {
             if reset || from == 0 {
@@ -336,7 +337,8 @@ impl ChartCollection {
         (span, first, reset)
     }
 
-    /// Drops what the collection carries from one update to the next. The samples of this update become the first ones.
+    /// Drops what the collection carries from one update to the next. The samples of this update become the first ones. What
+    /// is stored is left to the caller: an engine without pages forgets all of it with a flush.
     pub(super) fn restart(&mut self, chart: &Chart, now: Microseconds, hooks: &dyn Hooks) {
         self.counter = 0;
         self.counter_done = 0;
@@ -352,7 +354,6 @@ impl ChartCollection {
             state.last_stored = f64::NAN;
             // nothing is stored for the time in between, so this is how others learn of it
             hooks.collect_is_anomalous(&state.dimension, seconds(now), 0.0, false);
-            state.flush();
         }
         hooks.collect_point_end(chart);
     }

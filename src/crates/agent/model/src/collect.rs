@@ -250,15 +250,22 @@ impl ChartCollection {
 
     /// What keeps the retention of the metrics reads it again when a dimension has its first value after a restart:
     /// before that, the storage has nothing with the new times. The values of a counter start one update later than others.
+    /// It does not wait for obsolete dimensions: when one is collected again, that is told by itself.
     #[inline]
     fn tell_of_new_times(&mut self, after: &mut AfterUnlock) {
         let Some(before) = self.stored_since_restart else {
             return;
         };
-        let has_value = |state: &&DimensionCollection| state.last_stored.is_finite();
-        let count = self.dimensions.iter().filter(has_value).count();
+        let (mut count, mut is_done) = (0, true);
+        for state in &self.dimensions {
+            if state.last_stored.is_finite() {
+                count += 1;
+            } else if !state.dimension.flags().contains(DimensionFlags::OBSOLETE) {
+                is_done = false;
+            }
+        }
         after.replicated |= count > before;
-        self.stored_since_restart = (count < self.dimensions.len()).then_some(before.max(count));
+        self.stored_since_restart = (!is_done).then_some(before.max(count));
     }
 
     fn known(
