@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use nd_http::{
     Completed, Config, Handler, Lane, Later, Limits, Load, Message, Protocol, Request, Response,
-    Sender, Server, Session,
+    Room, Sender, Server, Session,
 };
 
 const MIB: usize = 1024 * 1024;
@@ -35,10 +35,14 @@ impl Drop for Pending {
     }
 }
 
-struct Silent;
+/// Asks for room for each answer that a message wants, and says whether it got it.
+struct Asks(Room);
 
-impl Session for Silent {
-    fn on_message(&mut self, _: &Sender, _: Message) {}
+impl Session for Asks {
+    fn on_message(&mut self, ws: &Sender, _: Message) {
+        let reply = if self.0.grow(MIB) { "yes" } else { "no" };
+        ws.send(Message::Text(reply.into()));
+    }
 }
 
 impl Handler for App {
@@ -131,8 +135,8 @@ impl Handler for App {
         }
     }
 
-    fn websocket(&self, _: &Request, _: Protocol) -> Option<Box<dyn Session>> {
-        Some(Box::new(Silent))
+    fn websocket(&self, req: &Request, _: Protocol) -> Option<Box<dyn Session>> {
+        Some(Box::new(Asks(req.room())))
     }
 
     fn completed(&self, _: &Request, done: &Completed) {
@@ -608,6 +612,43 @@ fn a_websocket_keeps_its_place_among_the_connections() {
     next.set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();
     assert!(read(next).ends_with("me"));
+}
+
+#[test]
+fn a_websocket_that_was_refused_room_gets_it_when_there_is_some() {
+    let server = start(narrow());
+    let mut ws = TcpStream::connect(server.address).unwrap();
+    ws.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let handshake = "GET /echo HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                     Sec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    ws.write_all(handshake.as_bytes()).unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        ws.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let ask = |ws: &mut TcpStream| {
+        // a text frame with a mask that changes nothing
+        ws.write_all(&[0x81, 0x81, 0, 0, 0, 0, b'?']).unwrap();
+        let mut frame = [0; 2];
+        ws.read_exact(&mut frame).unwrap();
+        let mut text = vec![0; usize::from(frame[1])];
+        ws.read_exact(&mut text).unwrap();
+        String::from_utf8(text).unwrap()
+    };
+
+    // two answers that nobody reads fill the memory, the second one beyond the limit
+    let silent: Vec<_> = (0..2).map(|_| server.ask("/big")).collect();
+    wait("the memory is full", || {
+        server.load.figures().answer_bytes > 8 * MIB
+    });
+    assert_eq!(ask(&mut ws), "no");
+    drop(silent);
+    wait("the memory comes back", || {
+        server.load.figures().answer_bytes < MIB
+    });
+    assert_eq!(ask(&mut ws), "yes");
 }
 
 #[test]

@@ -388,6 +388,7 @@ pub(crate) async fn serve<S>(
         let _ = writer.shutdown().await;
         return;
     }
+    share.answers_many();
     let id = clients.insert(sender);
     let Some(mut engine) = callbacks.run(engine, Engine::connect).await else {
         clients.remove(id);
@@ -398,16 +399,26 @@ pub(crate) async fn serve<S>(
     // whether the client gets nothing more of what waits for it
     let mut lost = false;
     let mut unflushed = false;
+    // until when what was read is worked on, once the client sends no more
+    let mut ended: Option<Instant> = None;
     let mut activity = Instant::now();
     let mut tick = tokio::time::interval_at(activity + timers.tick, timers.tick);
     while !engine.remove {
         let pending = engine.sent < engine.out.len();
         tokio::select! {
-            read = reader.read(&mut buf), if engine.reads() => {
-                let Ok(n @ 1..) = read else { break };
-                activity = Instant::now();
-                engine.push(&buf[..n]);
-                share.progress(n);
+            read = reader.read(&mut buf), if ended.is_none() && engine.reads() => match read {
+                Ok(n @ 1..) => {
+                    activity = Instant::now();
+                    engine.push(&buf[..n]);
+                    share.progress(n);
+                }
+                // it may still read what it is answered
+                Ok(0) => ended = Some(Instant::now() + timers.closing_wait),
+                Err(_) => break,
+            },
+            () = tokio::time::sleep_until(ended.unwrap_or(activity)), if ended.is_some() => {
+                lost = true;
+                break;
             }
             // Writing has no deadline: a slow client is dropped only when its backlog overflows, it goes quiet, or
             // others need the memory.
@@ -479,6 +490,10 @@ pub(crate) async fn serve<S>(
             lost = true;
             break;
         }
+        // all that was read is worked on
+        if ended.is_some() && !engine.full() {
+            break;
+        }
     }
 
     clients.remove(id);
@@ -489,10 +504,11 @@ pub(crate) async fn serve<S>(
         share.charge(0);
     }
     // a client that closed gets all of its answers, anyone else what goes out at once
-    let limit = if engine.state == State::ClosingClient {
-        timers.closing_wait
-    } else {
-        Duration::from_millis(100)
+    let at_once = Duration::from_millis(100);
+    let limit = match ended {
+        _ if engine.state == State::ClosingClient => timers.closing_wait,
+        Some(end) => end.saturating_duration_since(Instant::now()).max(at_once),
+        None => at_once,
     };
     if let Some(engine) = callbacks.run(engine, Engine::disconnect).await
         && !lost

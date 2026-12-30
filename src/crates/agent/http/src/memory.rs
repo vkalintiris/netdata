@@ -187,6 +187,7 @@ impl Memory {
             memory: self.clone(),
             id,
             refused: AtomicBool::new(false),
+            many: AtomicBool::new(false),
             notify,
         })
     }
@@ -221,6 +222,8 @@ pub(crate) struct Share {
     memory: Arc<Memory>,
     id: u64,
     refused: AtomicBool,
+    /// Set for a connection that gives one answer after another: a refusal is then for the one that asked only.
+    many: AtomicBool,
     notify: Arc<Notify>,
 }
 
@@ -258,6 +261,11 @@ impl Share {
         !self.refused() && self.hold(self.request() + RESERVED)
     }
 
+    /// From now on the share is for many answers.
+    pub fn answers_many(&self) {
+        self.many.store(true, Ordering::Relaxed);
+    }
+
     /// The answer has `bytes` bytes by now, or had more. Once refused, it is given up.
     pub fn grow(&self, bytes: usize) -> bool {
         if self.refused() {
@@ -272,7 +280,9 @@ impl Share {
             return true;
         }
         if bytes > SMALL && !self.memory.fits(&mut state, self.id, all, false) {
-            self.refused.store(true, Ordering::Relaxed);
+            if !self.many.load(Ordering::Relaxed) {
+                self.refused.store(true, Ordering::Relaxed);
+            }
             return false;
         }
         state.set(self.id, all, waiting);
@@ -367,7 +377,8 @@ pub struct Room(pub(crate) Weak<Share>);
 impl Room {
     /// Says that the answer has `bytes` bytes by now. `false` when there is no memory for it: the handler should give
     /// up, and the server answers 503 whatever it returns. So a request that changes something asks before it does, or
-    /// not at all. The answer of a [`Later`](crate::Later) is sent as it is.
+    /// not at all. The answer of a [`Later`](crate::Later) is sent as it is. A WebSocket has no 503: only the answer
+    /// that asked is refused, and the next one asks anew.
     pub fn grow(&self, bytes: usize) -> bool {
         self.0.upgrade().is_none_or(|share| share.grow(bytes))
     }

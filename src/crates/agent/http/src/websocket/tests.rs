@@ -583,3 +583,39 @@ fn a_client_that_does_not_take_its_answers_gets_no_more_worked_on() {
     engine.discard();
     assert_eq!((engine.held(), engine.out.capacity()), (0, 0));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_ends_its_sending_while_behind_gets_all_its_answers() {
+    let worked = Arc::new(AtomicUsize::new(0));
+    let (mut client, server) = tokio::io::duplex(1024);
+    let limits = Limits {
+        max_outbound_frame: 1 << 20,
+        max_inbound_message: 1 << 20,
+    };
+    let (engine, sender) = Engine::new(None, limits, Some(Box::new(Large(worked.clone()))));
+    let accepted = Accepted {
+        response: Vec::new(),
+        engine,
+        sender,
+    };
+    let (_stop, stopped) = watch::channel(false);
+    tokio::spawn(serve(
+        server,
+        accepted,
+        Clients::default(),
+        stopped,
+        Timers::default(),
+        Callbacks::Runtime,
+        crate::memory::Memory::new(1 << 30).share(&"a".into()),
+    ));
+    for _ in 0..10 {
+        client.write_all(&frame(0x81, b"more")).await.unwrap();
+    }
+    client.shutdown().await.unwrap();
+
+    let mut got = Vec::new();
+    client.read_to_end(&mut got).await.unwrap();
+    // ten binary frames of 256 KiB, each with a header of 10 bytes, and the close frame
+    assert!(got.len() > 10 * (256 * 1024 + 10), "{}", got.len());
+    assert_eq!(worked.load(Ordering::Relaxed), 10);
+}
