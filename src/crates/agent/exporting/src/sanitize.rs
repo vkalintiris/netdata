@@ -85,7 +85,8 @@ pub(crate) fn json_value(text: &str) -> String {
 /// A Prometheus metric or label name.
 pub(crate) fn prometheus_name(text: &str) -> String {
     let name = nd_text::sanitize::prometheus_label_name(text, ELEMENT_MAX + 1);
-    String::from_utf8_lossy(&name).into_owned()
+    // the bytes become the string without a copy, as they almost always can
+    String::from_utf8(name).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// The name of a label that comes from the data. One that starts with a digit, which C sends as it is, makes a receiver

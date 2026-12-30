@@ -671,6 +671,10 @@ pub(crate) fn run(
 
     column.status = DimFlags::QUERIED;
     column.plan = plan;
+    // each row adds a point: room for all at once, not in steps
+    column.values.reserve_exact(window.points);
+    column.anomaly.reserve_exact(window.points);
+    column.flags.reserve_exact(window.points);
     for entry in plan.entries() {
         if let Some(queries) = column.queries.get_mut(entry.tier) {
             *queries += 1;

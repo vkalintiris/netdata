@@ -44,12 +44,13 @@ fn write_chart(
     json.member_add_string("type", &*chart.type_id);
     json.member_add_string("family", &*info.family);
     json.member_add_string("context", &*info.context);
-    json.member_add_string("title", format!("{} ({})", info.title, info.name));
+    // `concat` allocates once, `format!` grows: this is done for every chart
+    json.member_add_string("title", [&*info.title, " (", &info.name, ")"].concat());
     json.member_add_int64("priority", info.priority.into());
     json.member_add_string("plugin", &*info.plugin);
     json.member_add_string("module", &*info.module);
     json.member_add_string("units", &*info.units);
-    json.member_add_string("data_url", format!("/api/v1/data?chart={}", info.name));
+    json.member_add_string("data_url", ["/api/v1/data?chart=", &info.name].concat());
     json.member_add_string("chart_type", info.chart_type.name());
     json.member_add_int64("duration", last - first + update_every);
     json.member_add_int64("first_entry", first);

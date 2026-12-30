@@ -15,17 +15,35 @@ pub const RELATIVE_TIME_MAX: i64 = 3 * 365 * 86_400;
 /// Longest quoting string (`BUFFER_QUOTE_MAX_SIZE`).
 const QUOTE_MAX: usize = 7;
 
+fn needs_escape(c: u8) -> bool {
+    c < 0x20 || c == b'"' || c == b'\\'
+}
+
+/// How many bytes at the start go as they are.
+fn plain_len(text: &[u8]) -> usize {
+    // eight at a time, which the compiler does with one instruction for each test
+    let skipped = text
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .take_while(|chunk| !chunk.iter().fold(false, |any, &c| any | needs_escape(c)))
+        .count()
+        * 8;
+    let rest = text.get(skipped..).unwrap_or_default();
+    skipped
+        + rest
+            .iter()
+            .position(|&c| needs_escape(c))
+            .unwrap_or(rest.len())
+}
+
 /// Appends `text` escaped for the inside of a JSON string: `"`, `\` and control characters. Other bytes, UTF-8 or
 /// not, are copied as they are.
 pub fn escape_into(out: &mut Vec<u8>, text: impl AsRef<[u8]>) {
     let mut rest = text.as_ref();
     loop {
         // most bytes need nothing, and go in runs: answers are mostly strings
-        let plain = rest
-            .iter()
-            .position(|&c| c < 0x20 || c == b'"' || c == b'\\')
-            .unwrap_or(rest.len());
-        let (run, others) = rest.split_at(plain);
+        let (run, others) = rest.split_at(plain_len(rest));
         out.extend_from_slice(run);
         let Some((&c, after)) = others.split_first() else {
             return;

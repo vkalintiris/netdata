@@ -161,6 +161,14 @@ fn strings_are_escaped_byte_for_byte() {
             [b"a", &alone[..], &alone, b"b"].concat()
         );
     }
+    // and at every place of a text that is looked at in blocks
+    for at in 0..24 {
+        let mut text = vec![b'a'; 24];
+        text.insert(at, b'"');
+        let mut expected = vec![b'a'; 24];
+        expected.splice(at..at, *b"\\\"");
+        assert_eq!(escaped(&text), expected, "{at}");
+    }
     assert_eq!(escaped(b""), b"");
     // a NUL ends the text
     assert_eq!(escaped(b"a\"\0b\""), b"a\\\"");

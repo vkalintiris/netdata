@@ -39,16 +39,22 @@ fn label(out: &mut String, prefix: &str, name: &str, value: &str) {
     out.push('"');
 }
 
-/// Appends `,name="value"` for each label that does not repeat one of `taken`, which would make the text invalid.
+/// Appends `,name="value"` for each label that repeats neither another nor `prefix` with one of `reserved`, which would
+/// make the text invalid.
 fn extra_labels(
     out: &mut String,
-    mut taken: Vec<String>,
+    prefix: &str,
+    reserved: &[&str],
     labels: impl FnOnce(&mut dyn FnMut(&str, &str)),
 ) {
+    let mut taken: Vec<String> = Vec::new();
     labels(&mut |name, value| {
         let name = prometheus_label(name);
         let value = prometheus_value(value);
-        if !name.is_empty() && !value.is_empty() && !taken.contains(&name) {
+        let is_reserved = name
+            .strip_prefix(prefix)
+            .is_some_and(|own| reserved.contains(&own));
+        if !name.is_empty() && !value.is_empty() && !is_reserved && !taken.contains(&name) {
             out.push(',');
             label(out, "", &name, value);
             taken.push(name);
@@ -131,7 +137,7 @@ impl<'a> Text<'a> {
         };
         self.out.push_str("netdata_os_info{");
         label(&mut self.out, "", "instance", hostname);
-        extra_labels(&mut self.out, vec!["instance".into()], |visit| {
+        extra_labels(&mut self.out, "", &["instance"], |visit| {
             for (key, value) in os_labels(&file) {
                 visit(&key, &value);
             }
@@ -150,8 +156,8 @@ impl<'a> Text<'a> {
         label(&mut self.out, ",", "application", info.program_name);
         label(&mut self.out, ",", "version", info.program_version);
         if labels.any() {
-            let taken = ["instance", "application", "version"].map(String::from);
-            extra_labels(&mut self.out, taken.to_vec(), |visit| {
+            let reserved = ["instance", "application", "version"];
+            extra_labels(&mut self.out, "", &reserved, |visit| {
                 host.labels(&mut |l| {
                     if labels.accepts(&l) {
                         visit(l.name, l.value);
@@ -252,8 +258,8 @@ impl<'a> Text<'a> {
         };
 
         let mut chart_labels = String::new();
-        let taken = ["chart", "dimension", "family", "instance"].map(|name| format!("{lp}{name}"));
-        extra_labels(&mut chart_labels, taken.to_vec(), |visit| {
+        let reserved = ["chart", "dimension", "family", "instance"];
+        extra_labels(&mut chart_labels, lp, &reserved, |visit| {
             chart.labels(&mut |l| {
                 if !l.name.starts_with('_') {
                     visit(l.name, l.value);
@@ -333,10 +339,12 @@ impl<'a> Text<'a> {
             label(&mut self.out, lp, "chart", prometheus_value(chart_name));
             if in_name.is_none() {
                 let value = prometheus_value(dimension_name);
-                label(&mut self.out, &format!(",{lp}"), "dimension", value);
+                self.out.push(',');
+                label(&mut self.out, lp, "dimension", value);
             }
             let family = prometheus_value(info.family);
-            label(&mut self.out, &format!(",{lp}"), "family", family);
+            self.out.push(',');
+            label(&mut self.out, lp, "family", family);
             self.out.push_str(&chart_labels);
             self.out.push_str(instance);
             self.out.push_str("} ");

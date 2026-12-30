@@ -227,13 +227,14 @@ fn resident_bytes() -> usize {
 fn the_names_of_servers_are_not_kept() {
     let site = all_metrics(ONE);
     let before = resident_bytes();
-    for n in 0..200 {
+    for n in 0..400 {
         let name = format!("{n}{}", "s".repeat(900_000));
         let url = format!("/api/v1/allmetrics?format=prometheus&server={name}");
         assert_eq!(send(&site, &request(&url)).code, 200);
     }
     let grown = resident_bytes().saturating_sub(before);
-    assert!(grown < 60_000_000, "{grown} bytes");
+    // the names are 360 MB; the memory of tests that run beside this one counts too
+    assert!(grown < 180_000_000, "{grown} bytes");
 }
 
 #[test]

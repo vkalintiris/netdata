@@ -102,6 +102,10 @@ impl Data {
         };
         let asked = Timeframe::new(engine.after, engine.before, engine.now);
         let picked = self.0.select(&selector(asked), &control)?;
+        // a v1 request that selects nothing has no answer: the run would only cost
+        if v1 && engine.check().is_ok() && picked.metrics.iter().all(|m| m.role == Role::Excluded) {
+            return Err(nothing_matched());
+        }
         let prepared = Instant::now();
         let failed = if v1 {
             "Cannot generate output with these parameters on this chart."
@@ -154,6 +158,10 @@ impl Data {
     }
 }
 
+fn nothing_matched() -> ApiError {
+    ApiError::not_found("No metrics where matched to query.")
+}
+
 impl Operation for Data {
     type Request = DataRequest;
 
@@ -176,7 +184,7 @@ impl Operation for Data {
         table.db.tier_count = table.db.tier_count.max(self.0.tier_count());
         table.options = echoed(&engine, table.options);
         if v1 && table.metrics.iter().all(|m| m.role == Role::Excluded) {
-            return Err(ApiError::not_found("No metrics where matched to query."));
+            return Err(nothing_matched());
         }
         let agent = self.0.agents.localhost();
         let watch = Watch::new(caller);
