@@ -5,7 +5,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use nd_api::endpoints::{AgentFacts, DaemonFacts, NodeFunctions, RegistryFacts, StreamFacts};
+use nd_api::endpoints::{
+    AgentFacts, DaemonFacts, Detections, NodeFunctions, RegistryFacts, ScrapeFormat, Scrapes,
+    StreamFacts,
+};
 use nd_api::{Host, Hosts};
 use nd_base::Seconds;
 use nd_functions::HostFunctions;
@@ -14,6 +17,7 @@ use nd_streaming::receive::Daemon;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
+use crate::parts::ml::Ml;
 use crate::parts::model::functions_of;
 use crate::parts::streaming::Streaming;
 use crate::settings::Settings;
@@ -67,6 +71,14 @@ impl NodeFunctions for Nodes {
     }
 }
 
+impl Detections for Nodes {
+    fn write_detection(&self, host: &Host, json: &mut JsonWriter) {
+        if let Some(host) = self.0.by_guid(&host.machine_guid) {
+            Ml::write_detection(&host, json);
+        }
+    }
+}
+
 /// How often each was asked for. Only counted when the user allows telemetry.
 #[derive(Default)]
 pub struct Hits {
@@ -77,7 +89,7 @@ pub struct Hits {
 }
 
 pub struct Facts {
-    nodes: Arc<Nodes>,
+    pub nodes: Arc<Nodes>,
     pub nodes_version: Arc<AtomicU64>,
     pub hits: Arc<Hits>,
     settings: Arc<Settings>,
@@ -131,6 +143,16 @@ impl Facts {
         if self.telemetry {
             counter.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+impl Scrapes for Facts {
+    fn scraped(&self, format: ScrapeFormat) {
+        self.hit(match format {
+            ScrapeFormat::Shell => &self.hits.shell,
+            ScrapeFormat::Json => &self.hits.json,
+            ScrapeFormat::Prometheus => &self.hits.prometheus,
+        });
     }
 }
 

@@ -62,7 +62,8 @@ impl TokenRequest {
 }
 
 pub struct BearerProtection {
-    pub agent: Arc<Host>,
+    /// The request must name the agent. Its node id changes with a claim, so it is asked for at each call.
+    pub agents: Arc<dyn Hosts>,
     pub cloud: Arc<dyn Cloud>,
     pub tokens: Arc<BearerTokens>,
 }
@@ -72,7 +73,7 @@ impl Operation for BearerProtection {
     type Request = Option<bool>;
 
     fn parse(&self, call: &Call<'_>) -> Result<Option<bool>, ApiError> {
-        TokenRequest::parse(&call.params).check(&*self.cloud, &self.agent)?;
+        TokenRequest::parse(&call.params).check(&*self.cloud, &self.agents.localhost())?;
         let is = |value: &str, names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(value));
         let mut protection = None;
         for value in call.params.all(&["bearer_protection"]) {
@@ -183,6 +184,8 @@ fn parse_payload(payload: &[u8]) -> Result<(TokenRequest, Auth), (u16, String)> 
     Ok((request, user))
 }
 
+/// Both an endpoint and, for parents, a function: a clone is registered as that.
+#[derive(Clone)]
 pub struct BearerGetToken {
     pub cloud: Arc<dyn Cloud>,
     pub tokens: Arc<BearerTokens>,
@@ -191,7 +194,7 @@ pub struct BearerGetToken {
 
 impl BearerGetToken {
     /// Registers the function `bearer_get_token` on the functions of the agent itself. `false` when they are closed.
-    pub fn register(self: Arc<Self>, functions: &HostFunctions, agents: Arc<dyn Hosts>) -> bool {
+    pub fn register(self, functions: &HostFunctions, agents: Arc<dyn Hosts>) -> bool {
         let definition = Definition {
             name: GET_TOKEN.as_bytes(),
             help: b"Get a bearer token for authenticated direct access to the agent",

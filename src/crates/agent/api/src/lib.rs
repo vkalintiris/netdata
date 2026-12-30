@@ -10,7 +10,8 @@
 //! 1. The path, its access rule and the [`Endpoint`] are in `table.rs` already. Several paths can share an endpoint;
 //!    [`Caller::version`] tells the versions apart. Only a new path needs a change there.
 //! 2. Make `src/endpoints/<name>.rs` with a struct that holds what the endpoint needs, and add it to
-//!    `src/endpoints/mod.rs`. No globals: the daemon gives everything when it builds the router with [`Router::on`].
+//!    `src/endpoints/mod.rs`. No globals: the daemon gives everything when it builds the router with [`Router::on`], in
+//!    `netdatad/src/parts/web.rs`, where `site()` has one function for each group of endpoints.
 //! 3. For what the crate cannot depend on, define a small trait next to the endpoint, in the words of the endpoint. The
 //!    daemon implements it. Look at `endpoints/stream_info.rs`.
 //! 4. Implement [`Operation`]: `parse` makes a typed request from the [`Params`], `run` answers it. MCP and other code

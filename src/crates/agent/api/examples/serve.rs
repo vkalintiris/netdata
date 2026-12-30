@@ -185,7 +185,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .on(
             Endpoint::BearerProtection,
             BearerProtection {
-                agent,
+                agents: hosts.clone(),
                 cloud: nothing.clone(),
                 tokens: tokens.clone(),
             },

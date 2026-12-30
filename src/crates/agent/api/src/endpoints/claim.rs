@@ -9,7 +9,7 @@ use nd_http::route::ApiVersion;
 use tokio::runtime::Handle;
 
 use super::{agent_member, pretty};
-use crate::host::Host;
+use crate::host::Hosts;
 use crate::{ApiError, Call, Caller, Operation, Reply};
 
 /// The parameters. Without a key it only asks for the state.
@@ -22,7 +22,8 @@ pub struct ClaimRequest {
 }
 
 pub struct ClaimEndpoint {
-    pub agent: Arc<Host>,
+    /// The answer says who the agent is. A claim changes its node id, so it is asked for at each call.
+    pub agents: Arc<dyn Hosts>,
     pub cloud: Cloud,
     /// A runtime with worker threads: a claim asks Cloud and then waits for the connection.
     pub runtime: Handle,
@@ -44,6 +45,8 @@ impl Operation for ClaimEndpoint {
     }
 
     fn run(&self, caller: &Caller<'_>, request: &ClaimRequest) -> Result<Reply, ApiError> {
+        // before the claim: the answer names the agent as it was asked
+        let agent = self.agents.localhost();
         let version = if caller.version == ApiVersion::V3 {
             3
         } else {
@@ -65,7 +68,7 @@ impl Operation for ClaimEndpoint {
                 let mut json = pretty();
                 self.cloud
                     .write_claim_api(&mut json, success, &message, self.docker, caller.now);
-                agent_member(&mut json, &self.agent, caller.now);
+                agent_member(&mut json, &agent, caller.now);
                 Ok(Reply::json(json.finalize()).code(http_code))
             }
         }

@@ -1,7 +1,7 @@
 //! `allmetrics`, the Prometheus API, `claim`, the stream path and the bearer token of the registry, with the real
 //! crates behind a whole site.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nd_api::endpoints::*;
@@ -183,16 +183,46 @@ impl Dimension for Charts {
     }
 }
 
-fn all_metrics(source: Charts) -> Site {
+fn endpoint(source: Charts) -> AllMetricsEndpoint<Charts> {
     let metrics = AllMetrics::new(
         Config::from_sections(&[], "fxhost").prometheus,
         "/nonexistent",
     );
-    let endpoint = AllMetricsEndpoint {
+    AllMetricsEndpoint {
         metrics,
         source: Arc::new(source),
+    }
+}
+
+fn all_metrics(source: Charts) -> Site {
+    site(Router::new().on(Endpoint::AllMetrics, endpoint(source)))
+}
+
+#[derive(Default)]
+struct Scraped(Mutex<Vec<ScrapeFormat>>);
+
+impl Scrapes for Scraped {
+    fn scraped(&self, format: ScrapeFormat) {
+        self.0.lock().unwrap().push(format);
+    }
+}
+
+#[test]
+fn each_scrape_is_counted_by_its_format() {
+    let scraped = Arc::new(Scraped::default());
+    let counted = CountedAllMetrics {
+        metrics: endpoint(Charts {
+            count: 1,
+            pause: Duration::ZERO,
+        }),
+        scrapes: scraped.clone(),
     };
-    site(Router::new().on(Endpoint::AllMetrics, endpoint))
+    let site = site(Router::new().on(Endpoint::AllMetrics, counted));
+    for query in ["", "?format=shell", "?format=json", "?format=nope"] {
+        send(&site, &request(&format!("/api/v1/allmetrics{query}")));
+    }
+    use ScrapeFormat::{Json, Prometheus, Shell};
+    assert_eq!(*scraped.0.lock().unwrap(), [Shell, Shell, Json, Prometheus]);
 }
 
 #[test]
@@ -434,7 +464,7 @@ fn claiming_needs_the_key_of_the_file() {
     std::fs::create_dir_all(dir.path().join("lib")).unwrap();
     let (cloud, _commands) = nd_cloud::Cloud::new(config, Arc::new(Agent), Arc::new(NoQueries));
     let endpoint = ClaimEndpoint {
-        agent: agent(),
+        agents: Arc::new(Nodes(agent())),
         cloud,
         runtime: runtime.handle().clone(),
         docker: false,

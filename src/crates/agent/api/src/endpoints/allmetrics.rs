@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::allmetrics_source::{Read, Reading};
 use crate::limits::watched;
 use crate::transactions::now;
-use crate::{ApiError, Call, Caller, Operation, Reply};
+use crate::{ApiError, Call, Caller, Handler, Operation, Reply};
 
 pub struct AllMetricsEndpoint<S> {
     /// It remembers when each server last asked, so there is one for the daemon.
@@ -78,5 +78,38 @@ impl<S: Source> Operation for AllMetricsEndpoint<S> {
             Format::Prometheus => ContentType::Prometheus,
         };
         Ok(Reply::new(content_type, answer.body).code(answer.status))
+    }
+}
+
+/// The format that a request of `allmetrics` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrapeFormat {
+    /// Also when none is named.
+    Shell,
+    Json,
+    /// Every other name.
+    Prometheus,
+}
+
+/// Told of each request of `allmetrics`: the daemon says in `info` how often each format was asked for.
+pub trait Scrapes: Send + Sync + 'static {
+    fn scraped(&self, format: ScrapeFormat);
+}
+
+/// [`AllMetricsEndpoint`], with what is asked for counted.
+pub struct CountedAllMetrics<S> {
+    pub metrics: AllMetricsEndpoint<S>,
+    pub scrapes: Arc<dyn Scrapes>,
+}
+
+impl<S: Source> Handler for CountedAllMetrics<S> {
+    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
+        // counted also when the answer is an error
+        self.scrapes.scraped(match call.params.get("format") {
+            None | Some("shell") => ScrapeFormat::Shell,
+            Some("json") => ScrapeFormat::Json,
+            Some(_) => ScrapeFormat::Prometheus,
+        });
+        self.metrics.handle(call)
     }
 }

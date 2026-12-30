@@ -78,8 +78,9 @@ PromQL:        promql -> promql-store -> contexts, dbengine::engine::series
 from Cloud:    cloud/src/query.rs -> cloud-nodes/src/queries.rs -> api::Site
 ```
 
-Each endpoint is made in `site()` of `parts/web.rs`, which gives it what it needs. Endpoints that need something of the daemon
-itself are in `netdatad`. Heavy requests wait for one of a few threads, by turns of the clients; light ones have their own.
+The endpoints are in `nd-api`. `site()` of `parts/web.rs` makes them, with one function for each group, and gives them what
+they need; what comes from the daemon itself is behind small traits (`parts/web/facts.rs`). Heavy requests wait for one of a
+few threads, by turns of the clients; light ones have their own.
 
 ## The way of an alert
 

@@ -141,7 +141,6 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let world = World::new();
-        let agent = world.localhost();
         let tokens = Arc::new(BearerTokens::open(dir.path(), AGENT, false));
         let transactions = Transactions::new();
         let key = ManagementKey::open(&dir.path().join("netdata.api.key"));
@@ -165,7 +164,7 @@ impl Fixture {
             .on(
                 Endpoint::BearerProtection,
                 BearerProtection {
-                    agent,
+                    agents: world.clone(),
                     cloud: world.clone(),
                     tokens: tokens.clone(),
                 },

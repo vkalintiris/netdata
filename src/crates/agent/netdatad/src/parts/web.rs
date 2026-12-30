@@ -19,15 +19,16 @@ use std::time::Duration;
 
 use nd_api::endpoints::{
     Aclk, AgentView, AllMetricsEndpoint, Badge, BearerGetToken, BearerProtection, ChartV1,
-    ChartsV1, ClaimEndpoint, ConfigEndpoint, ContextV1, Data, Describe, FunctionCalls,
-    FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1, Manage, ManagementKey,
-    Me, MetricWeights, ModelAlerts, ProgressEndpoint, RegistryEndpoint, RuleAnswers,
-    Settings as SettingsFile, StreamInfo, WeightsShape, What, register_api_calls,
+    ChartsV1, ClaimEndpoint, ConfigEndpoint, ContextV1, CountedAllMetrics, Data, Describe,
+    FunctionCalls, FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1, Manage,
+    ManagementKey, Me, MetricWeights, MlInfo, ModelAlerts, ProgressEndpoint, RegistryEndpoint,
+    RuleAnswers, Scrapes, Settings as SettingsFile, StreamInfo, WeightsShape, What,
+    register_api_calls,
 };
 use nd_api::selection::QueryData;
 use nd_api::{
-    ApiError, BearerTokens, Call, Control, Endpoint, Hosts as _, QueryCounter, QuerySource, Reply,
-    Router, Site, Transactions,
+    ApiError, BearerTokens, Call, Control, Endpoint, QueryCounter, QuerySource, Reply, Router,
+    Site, Transactions,
 };
 use nd_cloud_nodes::Serve;
 use nd_config::Config;
@@ -47,7 +48,6 @@ use nd_query::Smoothing;
 use nd_registry::Registry;
 use nd_status_file::ExitReason;
 use nd_system_info::{BuildInfo, SystemField};
-use nd_text::{JsonOptions, JsonWriter};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
@@ -318,84 +318,6 @@ impl QueryCounter for Costs {
     }
 }
 
-/// `/api/v1/ml_info`
-struct MlInfo(Arc<Hosts>);
-
-impl nd_api::Handler for MlInfo {
-    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
-        let mut json = JsonWriter::new(JsonOptions::default());
-        if let Some(host) = self.0.by_guid(&call.caller.host.machine_guid) {
-            Ml::write_detection(&host, &mut json);
-        }
-        Ok(Reply::json(json.finalize()))
-    }
-}
-
-/// `/api/v3/claim`. The node id of this agent changes with a claim, so its endpoint is made for each call.
-struct Claim {
-    nodes: Arc<Nodes>,
-    cloud: nd_cloud::Cloud,
-    runtime: Handle,
-    is_docker: bool,
-}
-
-impl nd_api::Handler for Claim {
-    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
-        let endpoint = ClaimEndpoint {
-            agent: self.nodes.localhost(),
-            cloud: self.cloud.clone(),
-            runtime: self.runtime.clone(),
-            docker: self.is_docker,
-        };
-        endpoint.handle(call)
-    }
-}
-
-/// `/api/v3/bearer_protection`, as [`Claim`].
-struct Protection {
-    nodes: Arc<Nodes>,
-    cloud: Arc<dyn nd_api::Cloud>,
-    tokens: Arc<BearerTokens>,
-}
-
-impl nd_api::Handler for Protection {
-    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
-        let endpoint = BearerProtection {
-            agent: self.nodes.localhost(),
-            cloud: self.cloud.clone(),
-            tokens: self.tokens.clone(),
-        };
-        endpoint.handle(call)
-    }
-}
-
-/// The endpoint that is also a function for parents.
-struct SharedToken(Arc<BearerGetToken>);
-
-impl nd_api::Handler for SharedToken {
-    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
-        self.0.handle(call)
-    }
-}
-
-/// Counts what is asked for, by the format of the answer.
-struct Counted {
-    metrics: AllMetricsEndpoint<ModelSource>,
-    facts: Arc<Facts>,
-}
-
-impl nd_api::Handler for Counted {
-    fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
-        let hits = &self.facts.hits;
-        self.facts.hit(match call.params.get("format") {
-            None | Some("shell") => &hits.shell,
-            Some("json") => &hits.json,
-            Some(_) => &hits.prometheus,
-        });
-        self.metrics.handle(call)
-    }
-}
-
 /// The key that opens MCP while the agent is claimed. It is made once.
 fn preview_key(lib: &Path, cloud: nd_cloud::Cloud) -> Option<Arc<PreviewKey>> {
     match PreviewKey::open(lib, move || cloud.claim_id().is_some()) {
@@ -421,6 +343,231 @@ fn promql(needs: &Needs) -> Promql {
     Arc::new(Api::new(contexts, samples, options))
 }
 
+/// Data, weights and badges of queries, and the latest values for scrapers.
+fn metric_values(
+    router: Router,
+    data: &Arc<QueryData>,
+    transactions: &Arc<Transactions>,
+    running: &Arc<AtomicUsize>,
+    all_metrics: AllMetricsEndpoint<ModelSource>,
+    scrapes: Arc<dyn Scrapes>,
+) -> Router {
+    let samples = || Querying {
+        handler: Data(data.clone()),
+        running: running.clone(),
+    };
+    let weights = |shape| Querying {
+        handler: MetricWeights {
+            data: data.clone(),
+            shape,
+            transactions: transactions.clone(),
+        },
+        running: running.clone(),
+    };
+    router
+        .on(Endpoint::DataV1, samples())
+        .on(Endpoint::Data, samples())
+        .on(Endpoint::WeightsV1, weights(WeightsShape::Contexts))
+        .on(
+            Endpoint::MetricCorrelations,
+            weights(WeightsShape::Correlations),
+        )
+        .on(Endpoint::Weights, weights(WeightsShape::Multinode))
+        .on(Endpoint::Badge, Badge(data.clone()))
+        .on(
+            Endpoint::AllMetrics,
+            CountedAllMetrics {
+                metrics: all_metrics,
+                scrapes,
+            },
+        )
+}
+
+/// What there is to query: contexts and charts.
+fn catalogue(router: Router, view: &Arc<AgentView>, facts: &Arc<Facts>) -> Router {
+    let describe = |what| Describe {
+        what,
+        view: view.clone(),
+    };
+    let context = |single| ContextV1 {
+        view: view.clone(),
+        daemon: facts.clone(),
+        single,
+    };
+    router
+        .on(Endpoint::Contexts, describe(What::Contexts))
+        .on(Endpoint::Search, describe(What::Search))
+        .on(Endpoint::ContextV1, context(true))
+        .on(Endpoint::ContextsV1, context(false))
+        .on(
+            Endpoint::Charts,
+            ChartsV1 {
+                view: view.clone(),
+                daemon: facts.clone(),
+            },
+        )
+        .on(Endpoint::Chart, ChartV1(view.clone()))
+}
+
+/// The agent, its nodes and how their samples come.
+fn nodes_and_agent(
+    router: Router,
+    view: &Arc<AgentView>,
+    facts: &Arc<Facts>,
+    streaming: &Arc<Streaming>,
+) -> Router {
+    let nodes = &facts.nodes;
+    let describe = |what| Describe {
+        what,
+        view: view.clone(),
+    };
+    router
+        .on(Endpoint::Info, describe(What::Info))
+        .on(
+            Endpoint::InfoV1,
+            InfoV1 {
+                view: view.clone(),
+                daemon: facts.clone(),
+            },
+        )
+        .on(Endpoint::Versions, describe(What::Versions))
+        .on(Endpoint::Nodes, describe(What::Nodes))
+        .on(Endpoint::NodeInstances, describe(What::NodeInstances))
+        .on(Endpoint::StreamPath, describe(What::StreamPath))
+        .on(
+            Endpoint::StreamInfo,
+            StreamInfo {
+                hosts: nodes.clone(),
+                streams: streaming.clone(),
+            },
+        )
+        .on(Endpoint::MlInfo, MlInfo(nodes.clone()))
+}
+
+/// Functions and what is made of them: configuration, progress, and the table of the requests to this API.
+fn function_calls(
+    router: Router,
+    calls: &FunctionCalls,
+    view: &Arc<AgentView>,
+    nodes: &Arc<Nodes>,
+) -> Router {
+    if let Some(localhost) = view.hosts.localhost()
+        && let Some(own) = functions_of(&localhost)
+    {
+        let hostname = localhost.info().hostname.to_string();
+        register_api_calls(&own, hostname, calls.transactions.clone());
+    }
+    let functions = calls.functions.clone();
+    router
+        .on(Endpoint::Function, FunctionEndpoint(calls.clone()))
+        .on(Endpoint::FunctionsV1, FunctionsV1(nodes.clone()))
+        .on(
+            Endpoint::Functions,
+            FunctionsEndpoint::new(view.clone(), nodes.clone()),
+        )
+        .on(Endpoint::Config, ConfigEndpoint(calls.clone()))
+        .on(
+            Endpoint::Progress,
+            ProgressEndpoint {
+                transactions: calls.transactions.clone(),
+                ask_function: Box::new(move |transaction| {
+                    functions.request_progress(transaction);
+                }),
+            },
+        )
+}
+
+/// Alerts, their rules, and the commands that silence them.
+fn alerting(
+    router: Router,
+    alerts: Arc<HealthFacts>,
+    view: &Arc<AgentView>,
+    rules: Arc<Rules>,
+    settings: &Settings,
+) -> Router {
+    let key = settings.config.get_filename(
+        "registry",
+        "netdata management api key file",
+        &settings.directories.lib.join("netdata.api.key"),
+    );
+    let rules: Arc<dyn RuleAnswers> = rules;
+    router.alerts(&alerts.health, view).alert_rules(&rules).on(
+        Endpoint::Manage,
+        Manage {
+            key: ManagementKey::open(&key),
+            health: alerts,
+        },
+    )
+}
+
+/// The connection to Cloud, claiming, and the bearer tokens that Cloud gets for its users.
+fn cloud_access(
+    router: Router,
+    calls: &FunctionCalls,
+    view: &Arc<AgentView>,
+    facts: &Arc<Facts>,
+    tokens: &Arc<BearerTokens>,
+    cloud: nd_cloud::Cloud,
+) -> Router {
+    let nodes = &facts.nodes;
+    let localhost = view.hosts.localhost();
+    let docker = localhost
+        .as_ref()
+        .is_some_and(|host| host.info().system.get(SystemField::Container) == Some("docker"));
+    let get_token = BearerGetToken {
+        cloud: view.cloud.clone(),
+        tokens: tokens.clone(),
+        children: Arc::new(calls.clone()),
+    };
+    // a parent asks by a function, so that the request reaches a child
+    if let Some(own) = localhost.and_then(|host| functions_of(&host)) {
+        get_token.clone().register(&own, nodes.clone());
+    }
+    router
+        .on(Endpoint::Aclk, Aclk(facts.clone()))
+        .on(
+            Endpoint::Claim,
+            ClaimEndpoint {
+                agents: nodes.clone(),
+                cloud,
+                runtime: calls.runtime.clone(),
+                docker,
+            },
+        )
+        .on(
+            Endpoint::BearerProtection,
+            BearerProtection {
+                agents: nodes.clone(),
+                cloud: view.cloud.clone(),
+                tokens: tokens.clone(),
+            },
+        )
+        .on(Endpoint::BearerGetToken, get_token)
+}
+
+/// What the dashboard asks for itself.
+fn dashboard(
+    router: Router,
+    facts: &Arc<Facts>,
+    registry: Arc<Registry>,
+    tokens: &Arc<BearerTokens>,
+    lib: &Path,
+) -> Router {
+    router
+        .on(Endpoint::Me, Me)
+        .on(Endpoint::Settings, SettingsFile::new(lib))
+        .on(
+            Endpoint::Registry,
+            RegistryEndpoint {
+                registry,
+                hosts: facts.nodes.clone(),
+                tokens: tokens.clone(),
+                facts: facts.clone(),
+            },
+        )
+}
+
+/// Joins the engines to the endpoints of `nd-api`.
 fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
     let Needs {
         settings,
@@ -451,7 +598,6 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
     let started = known.started;
     let streaming = known.streaming.clone();
     let cloud = known.cloud.clone();
-    let as_cloud: Arc<dyn nd_api::Cloud> = Arc::new(cloud.clone());
     let facts = Arc::new(Facts::new(&settings, known));
     let nodes_version = facts.nodes_version.clone();
     let data = Arc::new(QueryData {
@@ -466,10 +612,10 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         transactions: transactions.clone(),
     });
     let view = Arc::new(AgentView {
-        hosts: hosts.clone(),
+        hosts,
         contexts,
         build,
-        cloud: as_cloud.clone(),
+        cloud: Arc::new(cloud.clone()),
         bearer: tokens.clone(),
         alerts: alerts.clone(),
         streams: streaming.clone(),
@@ -480,176 +626,45 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         }),
         agent: facts.clone(),
     });
-    let describe = |what| Describe {
-        what,
-        view: view.clone(),
-    };
-    let context = |single| ContextV1 {
-        view: view.clone(),
-        daemon: facts.clone(),
-        single,
-    };
-    let weights = |shape| Querying {
-        handler: MetricWeights {
-            data: data.clone(),
-            shape,
-            transactions: transactions.clone(),
-        },
-        running: queries.clone(),
-    };
-    let samples = || Querying {
-        handler: Data(data.clone()),
-        running: queries.clone(),
-    };
-    let calls = || FunctionCalls {
-        functions: functions.clone(),
+    let calls = FunctionCalls {
+        functions,
         nodes: nodes.clone(),
-        runtime: runtime.clone(),
+        runtime,
         transactions: transactions.clone(),
     };
-    let get_token = Arc::new(BearerGetToken {
-        cloud: as_cloud.clone(),
-        tokens: tokens.clone(),
-        children: Arc::new(calls()),
-    });
-    let mut is_docker = false;
-    if let Some(localhost) = hosts.localhost() {
-        let info = localhost.info();
-        is_docker = info.system.get(SystemField::Container) == Some("docker");
-        if let Some(own) = functions_of(&localhost) {
-            register_api_calls(&own, info.hostname.to_string(), transactions.clone());
-            get_token.clone().register(&own, nodes.clone());
-        }
-    }
-
-    let key = settings.config.get_filename(
-        "registry",
-        "netdata management api key file",
-        &lib.join("netdata.api.key"),
-    );
-    let manage = Manage {
-        key: ManagementKey::open(&key),
-        health: alerts,
-    };
-
     let costs: Arc<dyn QueryCounter> = Arc::new(Costs(counters));
-    let preview_key = preview_key(lib, cloud.clone());
+
+    let tiers = u32::try_from(storage.tiers.len()).unwrap_or(1);
+    let router = Router::new()
+        .count_queries(costs.clone())
+        .promql(promql, tiers);
+    let router = metric_values(
+        router,
+        &data,
+        &transactions,
+        &queries,
+        all_metrics,
+        facts.clone(),
+    );
+    let router = catalogue(router, &view, &facts);
+    let router = nodes_and_agent(router, &view, &facts, &streaming);
+    let router = function_calls(router, &calls, &view, &nodes);
+    let router = cloud_access(router, &calls, &view, &facts, &tokens, cloud.clone());
+    let router = alerting(router, alerts, &view, rules, &settings);
+    let router = dashboard(router, &facts, registry, &tokens, lib);
+
+    let preview_key = preview_key(lib, cloud);
     let protected = tokens.clone();
     let mcp = nd_mcp::Server::new(nd_mcp::Deps {
-        data: data.clone(),
+        data,
         view: view.clone(),
-        functions: calls(),
+        functions: calls,
         alerts: Arc::new(ModelAlerts::new(&health, &view)),
         version: crate::built::VERSION.to_owned(),
         preview_key: preview_key.clone(),
         bearer_protected: Box::new(move || protected.is_protected()),
-        counter: Some(costs.clone()),
+        counter: Some(costs),
     });
-    let rules: Arc<dyn RuleAnswers> = rules;
-
-    let state = facts.clone();
-    let mut router = Router::new()
-        .on(Endpoint::Me, Me)
-        .on(Endpoint::Settings, SettingsFile::new(lib))
-        .on(Endpoint::DataV1, samples())
-        .on(Endpoint::Data, samples())
-        .on(Endpoint::WeightsV1, weights(WeightsShape::Contexts))
-        .on(
-            Endpoint::MetricCorrelations,
-            weights(WeightsShape::Correlations),
-        )
-        .on(Endpoint::Weights, weights(WeightsShape::Multinode))
-        .on(Endpoint::Badge, Badge(data.clone()))
-        .on(Endpoint::Contexts, describe(What::Contexts))
-        .on(Endpoint::Search, describe(What::Search))
-        .on(Endpoint::Nodes, describe(What::Nodes))
-        .on(Endpoint::NodeInstances, describe(What::NodeInstances))
-        .on(Endpoint::Info, describe(What::Info))
-        .on(Endpoint::Versions, describe(What::Versions))
-        .on(
-            Endpoint::StreamInfo,
-            StreamInfo {
-                hosts: nodes.clone(),
-                streams: streaming.clone(),
-            },
-        )
-        .on(Endpoint::StreamPath, describe(What::StreamPath))
-        .on(Endpoint::ContextV1, context(true))
-        .on(Endpoint::ContextsV1, context(false))
-        .on(
-            Endpoint::Charts,
-            ChartsV1 {
-                view: view.clone(),
-                daemon: facts.clone(),
-            },
-        )
-        .on(Endpoint::Chart, ChartV1(view.clone()))
-        .on(
-            Endpoint::InfoV1,
-            InfoV1 {
-                view: view.clone(),
-                daemon: facts.clone(),
-            },
-        )
-        .on(
-            Endpoint::AllMetrics,
-            Counted {
-                metrics: all_metrics,
-                facts: facts.clone(),
-            },
-        )
-        .on(Endpoint::Function, FunctionEndpoint(calls()))
-        .on(Endpoint::FunctionsV1, FunctionsV1(nodes.clone()))
-        .on(
-            Endpoint::Functions,
-            FunctionsEndpoint::new(view.clone(), nodes.clone()),
-        )
-        .on(Endpoint::Config, ConfigEndpoint(calls()))
-        .on(
-            Endpoint::Registry,
-            RegistryEndpoint {
-                registry,
-                hosts: nodes.clone(),
-                tokens: tokens.clone(),
-                facts,
-            },
-        );
-    router = router
-        .on(Endpoint::Aclk, Aclk(state))
-        .on(
-            Endpoint::Claim,
-            Claim {
-                nodes: nodes.clone(),
-                cloud,
-                runtime: runtime.clone(),
-                is_docker,
-            },
-        )
-        .on(
-            Endpoint::BearerProtection,
-            Protection {
-                nodes: nodes.clone(),
-                cloud: as_cloud,
-                tokens: tokens.clone(),
-            },
-        )
-        .on(Endpoint::BearerGetToken, SharedToken(get_token));
-    router = router.on(
-        Endpoint::Progress,
-        ProgressEndpoint {
-            transactions: transactions.clone(),
-            ask_function: Box::new(move |transaction| {
-                functions.request_progress(transaction);
-            }),
-        },
-    );
-    router = router
-        .promql(promql, u32::try_from(storage.tiers.len()).unwrap_or(1))
-        .alerts(&health, &view)
-        .alert_rules(&rules)
-        .on(Endpoint::Manage, manage)
-        .on(Endpoint::MlInfo, MlInfo(hosts))
-        .count_queries(costs);
     let files = StaticFiles::new(settings.directories.web.clone());
     Web {
         site: Site {

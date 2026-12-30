@@ -85,11 +85,11 @@ fn a_parent_gets_the_token_of_a_child_for_the_user_of_cloud() {
         transactions: Transactions::new(),
     };
     let tokens = Arc::new(BearerTokens::open(dir.path(), CHILD, true));
-    let get_token = Arc::new(BearerGetToken {
+    let get_token = BearerGetToken {
         cloud: Arc::new(Claimed),
         tokens: tokens.clone(),
         children: Arc::new(calls.clone()),
-    });
+    };
     assert!(get_token.register(&of_child, Arc::new(Itself)));
     // no client of the API can call it
     let everything = Access(access::ALL);

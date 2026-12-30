@@ -32,7 +32,7 @@ mod weights;
 
 pub use aclk::Aclk;
 pub use alerts::{AlertsQuestion, HealthFacts, ModelAlerts, RuleAnswers, TransitionsQuestion};
-pub use allmetrics::AllMetricsEndpoint;
+pub use allmetrics::{AllMetricsEndpoint, CountedAllMetrics, ScrapeFormat, Scrapes};
 pub use api_calls::register_api_calls;
 pub use badge::{Badge, BadgeRequest, BadgeSource, BadgeValue, Look, Refresh, render};
 pub use bearer::{BearerGetToken, BearerProtection, ChildTokens, TokenRequest};
@@ -50,7 +50,7 @@ pub use functions::FunctionsEndpoint;
 pub use info_v1::InfoV1;
 pub use manage::{HealthCommands, Manage, ManagementKey};
 pub use me::Me;
-pub use ml_info::{Detection, Detections, MlInfo};
+pub use ml_info::{Detections, MlInfo};
 pub use progress::ProgressEndpoint;
 pub use promql::Promql;
 pub use registry::{RegistryEndpoint, RegistryFacts};
