@@ -381,7 +381,14 @@ pub async fn run(ground: Ground) -> bool {
     files.commands(&commands);
 
     steps.next("dyncfg");
-    let dyncfg = functions::dyncfg(&settings, &functions, &guid, &commands, cloud.nodes.clone());
+    let dyncfg = functions::dyncfg(
+        &mut parts,
+        &settings,
+        &functions,
+        &guid,
+        &commands,
+        cloud.nodes.clone(),
+    );
 
     steps.next("registry");
     let registry = registry::start(&settings).await;

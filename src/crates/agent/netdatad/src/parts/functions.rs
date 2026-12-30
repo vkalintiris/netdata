@@ -5,10 +5,12 @@
 //! - Gives: [`Functions`], which runs the calls of the API, of Cloud and of parents; the [`HostFunctions`] of the local
 //!   host, for plugins and collectors; [`DynCfg`], for plugins, collectors and health.
 //! - Start: before everything that registers a function. Stop: [`Step::RefuseWork`], which ends the running calls; so
-//!   nobody waits for a plugin that is stopped later.
+//!   nobody waits for a plugin that is stopped later. Then [`Step::Workers`], after all who change configurations, which
+//!   waits for the disk to take what they saved.
 //! - The model makes one [`HostFunctions`] for each host. Its [`Announcer`] tells the parent and Cloud of changes.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use nd_cloud::Agent as _;
 use nd_cloud_nodes::Nodes;
@@ -22,6 +24,9 @@ use crate::protocol::Answer;
 use crate::settings::Settings;
 use crate::shutdown::Step;
 use crate::status::Guid;
+
+/// Less than the limit of its step, so that it can say what is lost.
+const SAVE_PATIENCE: Duration = Duration::from_secs(15);
 
 pub struct Joined {
     pub calls: Arc<Functions>,
@@ -55,6 +60,7 @@ fn member() -> Access {
 }
 
 pub fn dyncfg(
+    parts: &mut Parts,
     settings: &Settings,
     functions: &Joined,
     guid: &Guid,
@@ -82,6 +88,16 @@ pub fn dyncfg(
             ..agent.clone()
         },
     );
+
+    let saving = dyncfg.clone();
+    parts.on_stop_blocking(Step::Workers, "saved configurations", move || {
+        let lost = saving.wait_for_writes(SAVE_PATIENCE);
+        if lost > 0 {
+            tracing::error!(
+                "DYNCFG: the disk is too slow, {lost} changes of configurations are not saved"
+            );
+        }
+    });
 
     let calls = functions.calls.clone();
     let localhost = functions.localhost.clone();

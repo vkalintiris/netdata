@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What happens to a configuration while the file of an earlier command waits for the disk.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -97,10 +98,20 @@ impl Rig {
         assert!(self.dyncfg.config(&c, &connection));
     }
 
-    /// Sends a user's command, and returns when it had the time to come as far as it can.
+    /// What waits: for the disk, for the command before it, for a plugin.
+    fn waiting(&self) -> (usize, usize) {
+        let state = lock(&self.dyncfg.state);
+        let turns: usize = state.writing.values().map(VecDeque::len).sum();
+        let writes = state.writer.left() + state.writing.len() + turns;
+        drop(state);
+        (writes, lock(&self.dyncfg.in_flight).len())
+    }
+
+    /// Sends a user's command, and returns when it is answered or waits for something.
     async fn send(&self, command: &str, payload: Option<&str>) -> JoinHandle<Reply> {
         let (functions, host) = (self.functions.clone(), self.host.clone());
         let (command, payload) = (command.to_string(), payload.map(|p| p.as_bytes().to_vec()));
+        let before = self.waiting();
         let call = tokio::spawn(async move {
             let request = Request {
                 command: command.as_bytes(),
@@ -111,8 +122,17 @@ impl Rig {
             };
             functions.call(&host, request, &()).await
         });
-        settled().await;
-        call
+        // a plugin that answers at once has the call for a moment only
+        let mut asked = 0;
+        for _ in 0..2000 {
+            let now = self.waiting();
+            asked = if now.1 > before.1 { asked + 1 } else { 0 };
+            if call.is_finished() || now.0 > before.0 || asked > 5 {
+                return call;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the command neither ends nor waits")
     }
 
     async fn ask(&self, command: &str, payload: Option<&str>) -> u16 {
@@ -148,6 +168,28 @@ impl Rig {
 
 async fn settled() {
     tokio::time::sleep(Duration::from_millis(60)).await;
+}
+
+/// A daemon that stops waits for what a slow disk has not taken yet, but not for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_the_writes() {
+    let rig = Rig::new();
+    assert_eq!(rig.dyncfg.wait_for_writes(Duration::ZERO), 0);
+    let plugin = Plugin::new();
+    rig.line(&plugin, SINGLE);
+    let hold = rig.hang();
+    let update = rig.send("config test:single update", Some("{}")).await;
+    // the one that hangs, and the one behind it
+    assert_eq!(rig.dyncfg.wait_for_writes(Duration::from_millis(20)), 2);
+
+    let dyncfg = rig.dyncfg.clone();
+    let stop = tokio::task::spawn_blocking(move || dyncfg.wait_for_writes(Duration::from_secs(10)));
+    settled().await;
+    assert!(!stop.is_finished());
+    hold.send(()).unwrap();
+    assert_eq!(stop.await.unwrap(), 0);
+    assert!(rig.file("test:single").is_some());
+    assert_eq!(update.await.unwrap().status, 200);
 }
 
 /// The first of two commands on one id cannot be saved: the file of the second must not say that it was.

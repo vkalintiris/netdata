@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nd_functions::{
     Access, HostFunctions, Invocation, Origin, Provider, Responder, validate_payload,
@@ -644,6 +644,13 @@ impl DynCfg {
         let method = Method::new(Arc::downgrade(&dyncfg), None, true);
         functions.register(Origin::Daemon, definition, Arc::new(method));
         dyncfg
+    }
+
+    /// For the stop of the daemon, when no new commands come: waits until what was saved is on the disk, at most for
+    /// `limit`. Returns how many changes are not. It blocks.
+    pub fn wait_for_writes(&self, limit: Duration) -> usize {
+        let writes = lock(&self.state).writer.shared();
+        writes.wait(limit)
     }
 
     /// Runs `f` under the lock, then does outside it what `f` changed.

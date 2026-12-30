@@ -4,7 +4,8 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::runtime::Handle;
 
@@ -29,13 +30,41 @@ struct Queue {
     jobs: VecDeque<Job>,
     /// A thread takes them.
     running: bool,
+    /// Those that wait and the one that is being written.
+    left: usize,
 }
 
-/// It uses a blocking thread of the runtime while there is something to write, so that a daemon that stops gives a
-/// write the time it gives all such threads.
+#[derive(Default)]
+pub(crate) struct Shared {
+    queue: Mutex<Queue>,
+    /// Nothing is left to write.
+    idle: Condvar,
+}
+
+impl Shared {
+    fn one_less(&self) {
+        let mut queue = lock(&self.queue);
+        queue.left -= 1;
+        if queue.left == 0 {
+            self.idle.notify_all();
+        }
+    }
+
+    /// Waits until all is written, at most for `limit`. Returns how many changes are not.
+    pub(crate) fn wait(&self, limit: Duration) -> usize {
+        let (queue, _) = self
+            .idle
+            .wait_timeout_while(lock(&self.queue), limit, |queue| queue.left > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        queue.left
+    }
+}
+
+/// It uses a blocking thread of the runtime while there is something to write. A runtime that ends does not wait long
+/// for such a thread, so a daemon that stops calls [`Shared::wait`] first.
 pub(crate) struct Writer {
     runtime: Handle,
-    queue: Arc<Mutex<Queue>>,
+    shared: Arc<Shared>,
 }
 
 /// A panic must not end what comes after it: a command that waits would never be answered.
@@ -45,10 +74,10 @@ pub(crate) fn attempt<T>(work: impl FnOnce() -> T) -> Option<T> {
         .ok()
 }
 
-fn drain(queue: &Mutex<Queue>) {
+fn drain(shared: &Shared) {
     loop {
         let job = {
-            let mut queue = lock(queue);
+            let mut queue = lock(&shared.queue);
             let job = queue.jobs.pop_front();
             queue.running = job.is_some();
             job
@@ -57,6 +86,7 @@ fn drain(queue: &Mutex<Queue>) {
             return;
         };
         job.run();
+        shared.one_less();
     }
 }
 
@@ -64,16 +94,22 @@ impl Writer {
     pub(crate) fn new(runtime: Handle) -> Self {
         Self {
             runtime,
-            queue: Arc::default(),
+            shared: Arc::default(),
         }
     }
 
+    /// To wait without the lock of the state, which the writes need.
+    pub(crate) fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
     fn push(&self, job: Job) {
-        let mut queue = lock(&self.queue);
+        let mut queue = lock(&self.shared.queue);
         queue.jobs.push_back(job);
+        queue.left += 1;
         if !std::mem::replace(&mut queue.running, true) {
-            let queue = self.queue.clone();
-            self.runtime.spawn_blocking(move || drain(&queue));
+            let shared = self.shared.clone();
+            self.runtime.spawn_blocking(move || drain(&shared));
         }
     }
 
@@ -95,23 +131,31 @@ impl Writer {
         release
     }
 
+    /// How many changes are not done.
+    #[cfg(test)]
+    pub(crate) fn left(&self) -> usize {
+        lock(&self.shared.queue).left
+    }
+
     /// Writes only when [`Self::step`] is called.
     #[cfg(test)]
     pub(crate) fn by_hand(&self) {
-        lock(&self.queue).running = true;
+        lock(&self.shared.queue).running = true;
     }
 
     /// What [`Self::by_hand`] left to do, first one first: call it without the lock of the state. The disk takes
     /// the change, or it does not.
     #[cfg(test)]
     pub(crate) fn step(&self) -> Option<impl FnOnce(bool) + use<>> {
-        let job = lock(&self.queue).jobs.pop_front()?;
+        let job = lock(&self.shared.queue).jobs.pop_front()?;
+        let shared = self.shared();
         Some(move |works: bool| {
             if works {
                 job.run();
             } else {
                 (job.done)(false);
             }
+            shared.one_less();
         })
     }
 }
