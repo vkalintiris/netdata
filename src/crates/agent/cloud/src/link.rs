@@ -160,6 +160,18 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
     }
 }
 
+/// The session that a panic dropped is over, without a word to Cloud.
+pub(crate) fn after_panic(shared: &Shared) {
+    let session = {
+        let state = lock(&shared.state);
+        (!state.topics.is_empty()).then_some(state.session_id)
+    };
+    if let Some(session_id) = session {
+        on_disconnect(shared, session_id);
+    }
+    shared.set_status(AclkStatus::OFFLINE);
+}
+
 async fn wait(control: &mut watch::Receiver<Control>, limit: Duration) {
     let _ = tokio::time::timeout(limit, control.changed()).await;
 }

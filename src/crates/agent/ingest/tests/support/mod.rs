@@ -142,6 +142,13 @@ impl Daemon {
         session
     }
 
+    /// A host that a child may feed.
+    pub fn define_child(&self, guid: &str, hostname: &str) -> nd_model::HostPin {
+        self.hosts
+            .define_host(&spec(guid, hostname, tiers()), 1)
+            .unwrap()
+    }
+
     pub fn child_host(&self) -> Arc<Host> {
         self.child_host_with(tiers())
     }

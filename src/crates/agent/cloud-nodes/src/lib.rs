@@ -36,7 +36,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nd_base::Seconds;
-use nd_cloud::Cloud;
+use nd_cloud::{Cloud, Restarts};
 use nd_metadata::Write;
 use nd_model::{Host, Hosts, LabelSource};
 use parking_lot::{Mutex, RwLock};
@@ -115,6 +115,8 @@ pub struct Nodes {
     board: Mutex<Board>,
     /// There is something to do earlier than expected.
     news: Notify,
+    /// The pauses after panics of the thread.
+    restarts: Mutex<Restarts>,
     has_ended: AtomicBool,
     clock: Box<dyn Fn() -> Duration + Send + Sync>,
 }
@@ -144,6 +146,7 @@ impl Nodes {
             line: RwLock::default(),
             board: Mutex::default(),
             news: Notify::new(),
+            restarts: Mutex::new(Restarts::new(Duration::from_secs(1))),
             has_ended: AtomicBool::new(false),
             clock,
         }

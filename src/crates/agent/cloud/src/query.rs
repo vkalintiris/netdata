@@ -3,11 +3,13 @@
 //! `aclk_tx_msgs.c`).
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::agent::{HttpReply, QueryControl, QueryExecutor};
@@ -23,6 +25,7 @@ const TOO_BIG: (u16, u32, &str) = (
 );
 const SEND_FAILED: (u16, u32, &str) = (500, 6, "Timeout sending binpacked message");
 const EXPIRED: (u16, u32, &str) = (503, 6, "Timeout sending binpacked message");
+const FAILED: (u16, u32, &str) = (500, 6, "The query failed unexpectedly");
 
 /// Where replies go.
 pub(crate) trait Replier: Send + Sync + 'static {
@@ -41,6 +44,8 @@ pub(crate) struct Limits {
     pub bytes: usize,
     /// No query starts while so many bytes wait to be sent.
     pub backlog: usize,
+    /// Of each thread that runs a query.
+    pub stack_size: usize,
 }
 
 /// How often to look whether answers were sent.
@@ -149,6 +154,9 @@ pub(crate) struct Queries {
     limits: Limits,
     scope: Scope,
     pending: Mutex<Pending>,
+    /// Not the threads of blocking work of the daemon: a query that waits for a Function needs one of those, and would
+    /// wait in vain when queries held them all. Only for `spawn_blocking`; none when it cannot be made.
+    threads: Option<Runtime>,
     /// Bounded by `limits`. Started with the first query, which is inside the runtime.
     queue: OnceLock<mpsc::UnboundedSender<Job>>,
 }
@@ -159,7 +167,15 @@ impl Queries {
             workers: limits.workers.max(1),
             ..limits
         };
+        let threads = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(limits.workers)
+            .thread_stack_size(limits.stack_size)
+            .thread_name("ACLKQRY")
+            .build()
+            .map_err(|e| tracing::error!("ACLK: cannot set up the threads of the queries: {e}"))
+            .ok();
         Arc::new(Self {
+            threads,
             executor,
             workers: Arc::new(Semaphore::new(limits.workers)),
             count: AtomicUsize::new(0),
@@ -251,15 +267,23 @@ impl Queries {
         };
         let executor = self.executor.clone();
         let request = command.request.clone();
-        let reply = tokio::task::spawn_blocking(move || executor.execute(&request, &control))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!("ACLK: a query failed: {e}");
-                HttpReply {
-                    code: 500,
-                    ..HttpReply::default()
-                }
-            });
+        let daemon = Handle::current();
+        let work = move || {
+            // what the query starts belongs to the daemon
+            let _daemon = daemon.enter();
+            executor.execute(&request, &control)
+        };
+        let running = match &self.threads {
+            Some(threads) => threads.spawn_blocking(work),
+            None => tokio::task::spawn_blocking(work),
+        };
+        let reply = running.await.unwrap_or_else(|e| {
+            tracing::error!("ACLK: a query failed: {e}");
+            HttpReply {
+                code: 500,
+                ..HttpReply::default()
+            }
+        });
 
         let mut header = envelope(&command.msg_id, replier.session_id());
         header.insert(
@@ -334,10 +358,46 @@ async fn dispatch(
             return;
         };
         tokio::spawn(async move {
-            queries.wait_for_room(&job).await;
-            queries.run(&job, permit).await;
-            queries.forget(&job);
+            let mut accepted = Accepted {
+                queries,
+                job,
+                is_answered: false,
+            };
+            let Accepted { queries, job, .. } = &accepted;
+            queries.wait_for_room(job).await;
+            queries.run(job, permit).await;
+            accepted.is_answered = true;
         });
+    }
+}
+
+/// A query that has a worker. It is forgotten when its task ends, also by a panic; then Cloud hears of the failure.
+struct Accepted {
+    queries: Arc<Queries>,
+    job: Job,
+    is_answered: bool,
+}
+
+impl Drop for Accepted {
+    fn drop(&mut self) {
+        let Job {
+            command, replier, ..
+        } = &self.job;
+        if !self.is_answered {
+            tracing::error!("ACLK: the query {} failed", command.msg_id);
+            // a second panic here would end the daemon
+            let _ = catch_unwind(AssertUnwindSafe(|| send_error(&**replier, command, FAILED)));
+        }
+        self.queries.forget(&self.job);
+    }
+}
+
+impl Drop for Queries {
+    fn drop(&mut self) {
+        // the last owner may be a task, which must not wait for threads
+        if let Some(threads) = self.threads.take() {
+            threads.shutdown_background();
+        }
     }
 }
 
@@ -422,7 +482,81 @@ mod tests {
         workers: 2,
         bytes: 10_000,
         backlog: 5000,
+        stack_size: 1024 * 1024,
     };
+
+    /// Fails once in the task of a query, outside the executor.
+    #[derive(Default)]
+    struct Faulty {
+        slow: Slow,
+        failed: AtomicBool,
+    }
+
+    impl Replier for Faulty {
+        fn session_id(&self) -> u64 {
+            1
+        }
+        fn publish_reply(&self, topic: &str, message: Vec<u8>) -> Result<(), SendError> {
+            self.slow.publish_reply(topic, message)
+        }
+        fn backlog(&self) -> usize {
+            assert!(
+                self.failed.swap(true, Ordering::Relaxed),
+                "a fault on purpose"
+            );
+            0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_whose_task_panics_is_answered_and_forgotten() {
+        let queries = Queries::new(Arc::new(Quick), LIMITS, Scope::Full);
+        let faulty = Arc::new(Faulty::default());
+        queries.submit(command("fails", 1, None), faulty.clone());
+        assert_eq!(codes(&faulty.slow, 1).await, [500]);
+        assert_eq!(queries.count.load(Ordering::Relaxed), 0);
+        assert_eq!(queries.bytes.load(Ordering::Relaxed), 0);
+        assert!(!queries.cancel("fails"));
+        queries.submit(command("next", 1, None), faulty.clone());
+        assert_eq!(codes(&faulty.slow, 1).await, [200]);
+    }
+
+    /// As a Function: it needs another thread for blocking work and waits for it.
+    struct Nested;
+
+    impl QueryExecutor for Nested {
+        fn execute(&self, _: &[u8], _: &QueryControl) -> HttpReply {
+            // both queries hold their threads by now
+            std::thread::sleep(Duration::from_millis(100));
+            let runtime = tokio::runtime::Handle::current();
+            let done = runtime.block_on(async {
+                let other = tokio::task::spawn_blocking(|| ());
+                tokio::time::timeout(Duration::from_secs(2), other).await
+            });
+            HttpReply {
+                code: if done.is_ok() { 200 } else { 504 },
+                data: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn queries_leave_the_threads_of_blocking_work_to_others() {
+        // as many query threads as the daemon has threads for blocking work
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let queries = Queries::new(Arc::new(Nested), LIMITS, Scope::Full);
+            let slow: Arc<Slow> = Arc::default();
+            queries.submit(command("a", 1, None), slow.clone());
+            queries.submit(command("b", 1, None), slow.clone());
+            assert_eq!(codes(&slow, 2).await, [200, 200]);
+        });
+    }
 
     #[tokio::test]
     async fn no_query_starts_while_cloud_does_not_read() {

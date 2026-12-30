@@ -637,10 +637,16 @@ pub struct FakeAgent {
     pub acked: AtomicUsize,
     pub node_id: Mutex<Option<Uuid>>,
     pub parent: Mutex<Parent>,
+    /// The next question for the capabilities panics.
+    pub fails_once: std::sync::atomic::AtomicBool,
 }
 
 impl Agent for FakeAgent {
     fn capabilities(&self) -> AgentCapabilities {
+        assert!(
+            !self.fails_once.swap(false, Ordering::SeqCst),
+            "a fault on purpose"
+        );
         AgentCapabilities {
             ml_capable: true,
             ml_enabled: true,
@@ -769,6 +775,7 @@ pub fn config(dir: &std::path::Path, fake: &FakeCloud) -> Config {
         claim_retry: Duration::from_millis(3),
         https: Duration::from_secs(5),
         reload_wait: Duration::from_secs(10),
+        restart: Duration::from_millis(50),
     };
     config
 }

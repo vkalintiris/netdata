@@ -77,6 +77,7 @@ fn configuration(settings: &Settings, guid: &Guid) -> nd_cloud::Config {
             Scope::Full
         },
         query_workers: settings.cloud_query_threads(),
+        query_stack_size: usize::try_from(settings.threads.stack_size).unwrap_or(1 << 20),
         conversation_log: settings.logs.cloud_conversation.is_some(),
         ..nd_cloud::Config::new(
             dirs.lib.clone(),

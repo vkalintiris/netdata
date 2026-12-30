@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The thread that tells Cloud what the marks say.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nd_base::Seconds;
 use nd_cloud::{Commands, Inbound, Outbound, SendError};
@@ -42,24 +43,44 @@ impl Nodes {
     /// `runtime` must have a timer.
     pub fn run(&self, runtime: &Handle, mut commands: Commands) {
         while !self.has_ended() {
-            let wake = self.look();
-            let sleep = wake.map(|at| at.saturating_sub(self.now()));
-            let next = runtime.block_on(async {
-                tokio::select! {
-                    biased;
-                    command = commands.recv() => command.map_or(Wakeup::End, Wakeup::Command),
-                    () = self.news.notified() => Wakeup::Look,
-                    () = until(sleep) => Wakeup::Look,
+            let turn = AssertUnwindSafe(|| self.turn(runtime, &mut commands));
+            match catch_unwind(turn) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => {
+                    let pause = self.restarts.lock().pause();
+                    tracing::error!(
+                        "ACLK: the thread of the nodes panicked, it goes on in {pause:?}"
+                    );
+                    let since = Instant::now();
+                    while !self.has_ended() && since.elapsed() < pause {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                 }
-            });
-            match next {
-                Wakeup::Command(command) => self.obey(command),
-                Wakeup::Look => {}
-                Wakeup::End => break,
             }
         }
         // the connection has us, and we have it
         *self.line.write() = None;
+    }
+
+    /// Looks, waits for the next thing to do, and does it. False at the end.
+    fn turn(&self, runtime: &Handle, commands: &mut Commands) -> bool {
+        let wake = self.look();
+        let sleep = wake.map(|at| at.saturating_sub(self.now()));
+        let next = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                command = commands.recv() => command.map_or(Wakeup::End, Wakeup::Command),
+                () = self.news.notified() => Wakeup::Look,
+                () = until(sleep) => Wakeup::Look,
+            }
+        });
+        match next {
+            Wakeup::Command(command) => self.obey(command),
+            Wakeup::Look => {}
+            Wakeup::End => return false,
+        }
+        true
     }
 
     /// Sends what is due. Returns when to look again.
@@ -122,7 +143,8 @@ impl Nodes {
         };
         let farewells = std::mem::take(&mut self.board.lock().farewells);
         for farewell in farewells {
-            if self.send_farewell(&farewell).is_err() {
+            let sent = catch_unwind(AssertUnwindSafe(|| self.send_farewell(&farewell)));
+            if !matches!(sent, Ok(Ok(()))) {
                 self.board.lock().farewells.push(farewell);
             }
         }
@@ -132,12 +154,29 @@ impl Nodes {
                 self.board.lock().remove(&guid);
                 continue;
             };
-            let sent = match what {
+            // one node that fails does not take the others of this pass with it
+            let sent = catch_unwind(AssertUnwindSafe(|| match what {
                 What::State => self.send_state(&host),
                 What::Info => self.send_info_when_ready(&host),
                 What::Collectors => self.send_collectors(&host),
                 What::Manifest => self.send_manifest(&host),
                 What::Check => self.check_contexts(&host),
+            }));
+            let Ok(sent) = sent else {
+                let pause = self.restarts.lock().pause();
+                let hostname = &host.info().hostname;
+                tracing::error!(
+                    "ACLK: telling Cloud the {what:?} of '{hostname}' panicked, again in {pause:?}"
+                );
+                self.mark(|board, now| {
+                    let node = board.node(guid);
+                    if what == What::Manifest {
+                        // it was noted as sent before it went
+                        node.manifest_sent = None;
+                    }
+                    node.arm(what, now + pause);
+                });
+                continue;
             };
             match sent {
                 Ok(()) => {}

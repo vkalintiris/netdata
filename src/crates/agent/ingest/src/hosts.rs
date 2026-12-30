@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use nd_base::Seconds;
 use nd_model::{Host, HostError, LabelSource, Labels};
+use nd_plugin_proto::Words;
 use nd_plugin_proto::command::{DefineLabel, HostLabel, MachineGuid};
 use nd_system_info::SYSTEM_FIELDS;
 use rustc_hash::FxHashMap;
@@ -81,6 +82,24 @@ fn is_true(value: &str) -> bool {
 }
 
 impl<O: Outward> Session<O> {
+    /// Whether this line of a plugin may have to wait until a child lets a host go. That takes seconds, so such a line is
+    /// not for a worker of the runtime.
+    pub(crate) fn may_wait(&self, line: &[u8]) -> bool {
+        // this is asked for every line, and nearly all are samples
+        if !line.trim_ascii_start().starts_with(b"HOST") || self.parser.deferred().is_some() {
+            return false;
+        }
+        let mut words = Words::pluginsd(line);
+        let guid = match words.next() {
+            Some(b"HOST_DEFINE_END") => self.definition.as_ref().map(|d| d.guid),
+            Some(b"HOST") => words.next().and_then(MachineGuid::parse),
+            _ => None,
+        };
+        // a virtual node has no child
+        guid.and_then(|guid| self.hosts.by_guid(&Uuid::from_bytes(guid.0)))
+            .is_some_and(|host| !host.is_localhost && !host.is_virtual())
+    }
+
     pub(crate) fn host_define(&mut self, guid: MachineGuid, hostname: &[u8]) -> Result<(), Stop> {
         if self.definition.is_some() {
             return Err(broken("HOST_DEFINE inside HOST_DEFINE"));

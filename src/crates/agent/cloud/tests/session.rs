@@ -933,3 +933,17 @@ async fn a_burst_of_queries_is_answered_whole() {
         assert_eq!(head["http-code"], 200, "{n}");
     }
 }
+
+/// A part of the connection that panics is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_in_the_session_is_not_the_end_of_the_connection() {
+    let fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |_| {});
+    // at the first connection update
+    daemon.agent.fails_once.store(true, Ordering::SeqCst);
+    daemon.claim_and_run(&fake).await;
+    daemon.online(true).await;
+    assert!(!daemon.agent.fails_once.load(Ordering::SeqCst));
+    assert!(!daemon.task.as_ref().unwrap().is_finished());
+    daemon.stop().await;
+}

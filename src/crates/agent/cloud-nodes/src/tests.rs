@@ -65,6 +65,8 @@ struct Wire {
     is_backed_up: AtomicBool,
     has_proxy: AtomicBool,
     refuses: Mutex<Option<SendError>>,
+    /// The next message panics.
+    fails_once: AtomicBool,
     sent: Mutex<Vec<Sent>>,
 }
 
@@ -93,6 +95,7 @@ impl Line for Wire {
         }
     }
     fn send(&self, message: Outbound<'_>) -> Result<(), SendError> {
+        assert!(!self.fails_once.swap(false, SeqCst), "a fault on purpose");
         if !self.link.lock().online {
             return Err(SendError::Offline);
         }
@@ -1123,4 +1126,47 @@ fn a_claim_changes_the_label_of_the_proxy() {
     // the same claim, loaded again
     world.nodes.claim_id_changed(Some(claim(1)));
     assert_eq!(label().as_deref(), Some("HTTP"));
+}
+
+struct NoQueries;
+
+impl nd_cloud::QueryExecutor for NoQueries {
+    fn execute(&self, _: &[u8], _: &nd_cloud::QueryControl) -> nd_cloud::HttpReply {
+        nd_cloud::HttpReply::default()
+    }
+}
+
+#[test]
+fn a_panic_over_one_message_does_not_end_the_thread() {
+    let world = World::known(claim(1));
+    let directory = tempfile::tempdir().unwrap();
+    let config = nd_cloud::Config::new(
+        directory.path().join("lib"),
+        directory.path().join("etc"),
+        LOCAL.to_string(),
+        "testhost".into(),
+        "v2.1.0".into(),
+    );
+    let (_cloud, commands) = nd_cloud::Cloud::new(config, world.nodes.clone(), Arc::new(NoQueries));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    world.wire.fails_once.store(true, SeqCst);
+    let child = world.child(5);
+    let thread = std::thread::spawn({
+        let nodes = world.nodes.clone();
+        move || nodes.run(runtime.handle(), commands)
+    });
+    let wanted = Sent::Create(child.machine_guid);
+    let started = std::time::Instant::now();
+    while !world.wire.sent.lock().contains(&wanted) {
+        assert!(!thread.is_finished(), "the thread ended");
+        assert!(started.elapsed() < Duration::from_secs(20), "never sent");
+        world.millis.fetch_add(1000, SeqCst);
+        world.nodes.news.notify_one();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    world.nodes.stop();
+    thread.join().unwrap();
 }

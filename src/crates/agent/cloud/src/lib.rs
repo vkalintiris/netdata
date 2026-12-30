@@ -19,6 +19,7 @@ mod link;
 mod messages;
 mod query;
 mod report;
+mod restart;
 mod status;
 
 use std::path::PathBuf;
@@ -42,6 +43,7 @@ pub use conf::DEFAULT_URL;
 pub use messages::{Commands, Inbound, Outbound, SendError};
 pub use nd_cloud_proto as proto;
 pub use nd_mqtt::{Stats, tls::Roots};
+pub use restart::Restarts;
 pub use status::{AclkStatus, CloudStatus};
 
 use auth::Topics;
@@ -70,6 +72,8 @@ pub struct Timing {
     pub https: Duration,
     /// How long a reload of the claim waits to be online.
     pub reload_wait: Duration,
+    /// After the first panic of the connection; it grows from there.
+    pub restart: Duration,
 }
 
 impl Default for Timing {
@@ -81,6 +85,7 @@ impl Default for Timing {
             claim_retry: Duration::from_millis(300),
             https: Duration::from_secs(30),
             reload_wait: Duration::from_secs(10),
+            restart: Duration::from_secs(1),
         }
     }
 }
@@ -101,8 +106,10 @@ pub struct Config {
     /// `[cloud] proxy`, only when `netdata.conf` sets it: it wins over `cloud.conf`.
     pub proxy: Option<String>,
     pub scope: Scope,
-    /// `[cloud] query threads`: queries running at once.
+    /// `[cloud] query threads`: queries running at once. They have threads of their own.
     pub query_workers: usize,
+    /// Of each of these threads.
+    pub query_stack_size: usize,
     /// Bytes of memory of the queries waiting for a worker or running; the next one is refused.
     /// There is no limit in number, as in C: Cloud asks for a big space in bursts of thousands.
     pub query_bytes: usize,
@@ -140,6 +147,7 @@ impl Config {
             proxy: None,
             scope: Scope::Full,
             query_workers: cpus.clamp(6, 256),
+            query_stack_size: 8 * 1024 * 1024,
             query_bytes: 64 * 1024 * 1024,
             send_backlog: 64 * 1024 * 1024,
             inbound_limit: 64 * 1024 * 1024,
@@ -357,6 +365,7 @@ impl Cloud {
                 workers: config.query_workers,
                 bytes: config.query_bytes,
                 backlog: config.send_backlog,
+                stack_size: config.query_stack_size,
             },
             config.scope,
         );
@@ -409,7 +418,20 @@ impl Cloud {
     /// Keeps the Agent connected while it is claimed. Returns after [`stop`](Self::stop), when
     /// Cloud has been told. Call once.
     pub async fn run(&self) {
-        link::run(&self.0).await;
+        let shared = &self.0;
+        let mut restarts = Restarts::new(shared.config.timing.restart);
+        let mut control = shared.control.subscribe();
+        while restart::unless_panicked(link::run(shared)).await.is_none() {
+            link::after_panic(shared);
+            let pause = restarts.pause();
+            tracing::error!(
+                "ACLK: the connection to Netdata Cloud panicked, it is started again in {pause:?}"
+            );
+            let stopped = control.wait_for(|control| control.stop);
+            if tokio::time::timeout(pause, stopped).await.is_ok() {
+                return;
+            }
+        }
     }
 
     /// Ends [`run`](Self::run) with an orderly disconnect (up to 6 s).
