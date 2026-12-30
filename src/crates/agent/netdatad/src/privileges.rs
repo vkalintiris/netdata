@@ -4,16 +4,16 @@
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown, lchown};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use nd_config::Config;
 use nd_config::sections::directories::Directories;
+use nd_log::files::{self, Owner};
 use nd_log::{Logger, fatal};
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::stat::{Mode, umask};
-use nix::unistd::{ForkResult, Gid, Uid, User, setgroups, setresgid, setresuid, setsid};
+use nix::unistd::{ForkResult, Uid, User, setgroups, setresgid, setresuid, setsid};
 
 use crate::sys;
 
@@ -61,15 +61,30 @@ pub fn detach(mut step: impl FnMut(&str)) {
     }
 }
 
-/// Writes the pid file. An error is logged only: nothing in the daemon reads it.
-pub fn write_pid_file(path: &Path) -> Option<File> {
+/// The id of a user, if there is one with that name.
+pub fn uid_of(name: &str) -> Option<u32> {
+    User::from_name(name).ok()?.map(|user| user.uid.as_raw())
+}
+
+/// Where a crash may be told of. A handler opens the file by its path: as root only where nobody else decides what is
+/// there.
+pub fn crash_log(file: Option<&Path>) -> Option<&Path> {
+    file.filter(|file| !Uid::effective().is_root() || files::is_for_root_alone(file))
+}
+
+/// Writes the pid file. An error is logged only: nothing in the daemon reads it. `user` is who the daemon will run as.
+pub fn write_pid_file(path: &Path, user: Option<u32>) -> Option<File> {
     let shown = path.display();
-    let opened = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o644)
-        .open(path);
+    let opened = if Uid::effective().is_root() {
+        files::open_pid_file(path, user)
+    } else {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .open(path)
+    };
     let mut file = match opened {
         Ok(file) => file,
         Err(e) => {
@@ -277,78 +292,10 @@ pub fn set_scheduling(config: &Config) {
     }
 }
 
-/// Whether nobody but root can replace what is in a directory: neither its entries nor the directory itself. `dir` has
-/// no links in it.
-fn is_only_for_root(dir: &Path) -> bool {
-    dir.ancestors().all(|dir| {
-        fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
-    })
-}
-
-/// Where the links lead that a path ends with. `Err` has a link that somebody else could have made: root must not give away
-/// what it names. The owner of a link says nothing, as an earlier run may have changed it.
-fn follow(path: &Path) -> Result<PathBuf, PathBuf> {
-    // as many as the kernel follows
-    const MOST_LINKS: usize = 40;
-    // without a slash at the end, which alone makes system calls follow the link
-    let mut path: PathBuf = path.components().collect();
-    for _ in 0..MOST_LINKS {
-        let Ok(target) = fs::read_link(&path) else {
-            return Ok(path);
-        };
-        let holder = path.parent().and_then(|dir| fs::canonicalize(dir).ok());
-        match holder {
-            Some(holder) if is_only_for_root(&holder) => {
-                path = holder.join(target).components().collect();
-            }
-            _ => return Err(path),
-        }
-    }
-    Err(path)
-}
-
-fn change_owner(path: &Path, owner: (u32, u32)) {
-    let (uid, gid) = owner;
-    let same = fs::symlink_metadata(path).is_ok_and(|m| (m.uid(), m.gid()) == owner);
-    if !same && let Err(e) = lchown(path, Some(uid), Some(gid)) {
-        tracing::error!("Cannot chown '{}' to {uid}:{gid}: {e}", path.display());
-    }
-}
-
-/// Gives a directory of the daemon to its user, with the files in it. The directory may be a link, usually to another disk.
-fn give(dir: &Path, owner: (u32, u32), recursive: bool) {
-    match follow(dir) {
-        Ok(target) => {
-            change_owner(&target, owner);
-            give_content(&target, owner, recursive);
-        }
-        Err(link) => {
-            if !fs::metadata(dir).is_ok_and(|m| (m.uid(), m.gid()) == owner) {
-                tracing::error!(
-                    "'{}' is not given to {}:{}: '{}' is a link in a directory that others than root can write",
-                    dir.display(),
-                    owner.0,
-                    owner.1,
-                    link.display()
-                );
-            }
-        }
-    }
-}
-
-/// Links in it are changed, not followed.
-fn give_content(dir: &Path, owner: (u32, u32), recursive: bool) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() && recursive {
-            change_owner(&path, owner);
-            give_content(&path, owner, true);
-        } else if kind.is_file() || recursive {
-            change_owner(&path, owner);
-        }
+/// Gives a directory of the daemon to its user, with the files in it.
+fn give_dir(dir: &Path, owner: Owner, recursive: bool) {
+    for problem in files::give_dir(dir, owner, recursive) {
+        tracing::error!("{problem}");
     }
 }
 
@@ -363,38 +310,28 @@ pub struct Owned<'a> {
 }
 
 impl Owned<'_> {
-    fn give_to(&self, uid: Uid, gid: Gid) {
-        let owner = (uid.as_raw(), gid.as_raw());
+    fn give_to(&self, owner: Owner) {
         let dirs = self.directories;
-        give(self.run_dir, owner, false);
-        give(&dirs.cache, owner, true);
-        give(&dirs.lib, owner, false);
-        give(&dirs.log, owner, false);
-        give(&dirs.cloud, owner, false);
+        give_dir(self.run_dir, owner, false);
+        give_dir(&dirs.cache, owner, true);
+        give_dir(&dirs.lib, owner, false);
+        give_dir(&dirs.log, owner, false);
+        give_dir(&dirs.cloud, owner, false);
         for dir in self.others.iter().filter(|dir| dir.exists()) {
-            give(dir, owner, false);
+            give_dir(dir, owner, false);
         }
-        self.logger.chown(owner.0, owner.1);
+        self.logger.chown(owner);
+        let Owner { uid, gid } = owner;
         if let Some(file) = self.pid_file
-            && let Err(e) = fchown(file, Some(owner.0), Some(owner.1))
+            && let Err(e) = files::give(file, owner)
         {
             tracing::error!("Cannot chown the pid file to {uid}:{gid}: {e}");
         }
         // a file that root opened for what the daemon writes there
-        if let Err(e) = give_open(std::io::stderr(), owner) {
+        if let Err(e) = files::give(std::io::stderr(), owner) {
             tracing::error!("Cannot chown the file of stderr to {uid}:{gid}: {e}");
         }
     }
-}
-
-/// Gives the file behind a descriptor away, if it is a file: a terminal or a pipe stays whose it is.
-fn give_open(open: impl AsFd, (uid, gid): (u32, u32)) -> std::io::Result<()> {
-    let file = File::from(open.as_fd().try_clone_to_owned()?);
-    let has = file.metadata()?;
-    if has.is_file() && (has.uid(), has.gid()) != (uid, gid) {
-        fchown(&file, Some(uid), Some(gid))?;
-    }
-    Ok(())
 }
 
 fn switch_to(user: &User) -> Result<(), String> {
@@ -419,7 +356,10 @@ fn switch_to(user: &User) -> Result<(), String> {
 pub fn become_user(name: &str, owned: &Owned<'_>) {
     let result = match User::from_name(name) {
         Ok(Some(user)) => {
-            owned.give_to(user.uid, user.gid);
+            owned.give_to(Owner {
+                uid: user.uid.as_raw(),
+                gid: user.gid.as_raw(),
+            });
             switch_to(&user)
         }
         Ok(None) => Err("it is not present".to_owned()),
@@ -440,8 +380,6 @@ pub fn home_of_user() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     #[test]
@@ -460,42 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn links_are_followed_where_only_root_can_make_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
-        fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(follow(&target), Ok(target.clone()));
-        assert_eq!(follow(Path::new("/none/at/all")), Ok("/none/at/all".into()));
-        // also when root runs the tests
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(follow(&link), Err(link.clone()));
-        assert_eq!(follow(&link.join("")), Err(link));
-        assert!(!is_only_for_root(dir.path()));
-        assert!(!is_only_for_root(&target.join("none")));
-    }
-
-    #[test]
-    fn only_a_file_of_another_owner_is_given_away() {
-        let file = tempfile::tempfile().unwrap();
-        let has = file.metadata().unwrap();
-        assert!(give_open(&file, (has.uid(), has.gid())).is_ok());
-        let other = (has.uid().wrapping_add(1), has.gid());
-        // only root can do it, and it is tried
-        let tried = give_open(&file, other);
-        assert_eq!(tried.is_ok(), Uid::effective().is_root());
-        let pipe = std::io::pipe().unwrap().0;
-        assert!(give_open(&pipe, other).is_ok());
-    }
-
-    #[test]
     fn the_pid_file_has_the_pid_and_a_line_end() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("netdata.pid");
         fs::write(&path, "a much longer old content").unwrap();
-        assert!(write_pid_file(&path).is_some());
+        assert!(write_pid_file(&path, None).is_some());
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text, format!("{}\n", std::process::id()));
-        assert!(write_pid_file(&dir.path().join("none/x")).is_none());
+        assert!(write_pid_file(&dir.path().join("none/x"), None).is_none());
     }
 }

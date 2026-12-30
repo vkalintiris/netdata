@@ -188,8 +188,14 @@ fn prepare(
     let settings = Settings::load(launch.config, launch.cloud, launch.facts, launch.startup);
     logger.set_flood_protection_enabled(false);
     let logs = settings.log_settings();
+    let user = privileges::uid_of(&settings.run_as_user);
+    if let Some(user) = user {
+        logger.will_run_as(user);
+    }
     logger.configure(&logs);
-    sys::log_crashes_to(log_file(&logs.daemon));
+    if !nix::unistd::geteuid().is_root() {
+        sys::log_crashes_to(log_file(&logs.daemon));
+    }
 
     let dirs = &settings.directories;
     let mut lock = directories::lock(&dirs.lib);
@@ -284,7 +290,7 @@ fn prepare(
     }
     let pid_file = launch.pid_file.as_deref().and_then(|path| {
         status.startup_step("become daemon - write pid");
-        let file = privileges::write_pid_file(path)?;
+        let file = privileges::write_pid_file(path, user)?;
         leftovers.add(path);
         Some(file)
     });
@@ -309,6 +315,8 @@ fn prepare(
             logger: &logger,
         },
     );
+    // until here a crash is told of on stderr
+    sys::log_crashes_to(privileges::crash_log(log_file(&logs.daemon)));
     tracing::info!("netdata started on pid {}.", std::process::id());
 
     steps.next("home");

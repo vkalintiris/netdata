@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
-use crate::sys;
+use crate::{files, sys};
 
 #[derive(Default)]
 pub(crate) struct StreamState {
@@ -129,14 +129,19 @@ pub(crate) struct LogFile {
 }
 
 impl LogFile {
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+    /// `user` is who the daemon will run as. It matters as long as this process is root.
+    pub(crate) fn open(path: &Path, user: Option<u32>) -> io::Result<Self> {
         // a FIFO without a reader must not block the daemon
-        let file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o664)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(path)?;
+        let file = if nix::unistd::geteuid().is_root() {
+            files::open_log(path, user)?
+        } else {
+            OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o664)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open(path)?
+        };
         // only the open must not block: children inherit this file, and expect it to
         fcntl(&file, FcntlArg::F_SETFL(OFlag::O_APPEND))?;
         Ok(Self {

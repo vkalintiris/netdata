@@ -22,6 +22,7 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::config::{Config, Output, Settings};
 use crate::fatal::{self, Fatal};
 use crate::field::{Collect, Field, Record, UNLIMITED, Value};
+use crate::files::{self, Owner};
 use crate::flood::Window;
 use crate::queue::{OF_PROCESS, Queue, Queues, Work};
 use crate::sink::{self, Datagrams, LogFile, StreamState, find_journal};
@@ -59,7 +60,7 @@ impl State {
     }
 
     /// Opens the outputs. A file that cannot be opened is replaced by stderr, and reported.
-    fn open(config: Config) -> (Self, Vec<String>) {
+    fn open(config: Config, user: Option<u32>) -> (Self, Vec<String>) {
         let mut errors = Vec::new();
         let mut journal: Option<Option<Arc<Datagrams>>> = None;
         let mut syslog: Option<Option<Arc<Datagrams>>> = None;
@@ -67,11 +68,11 @@ impl State {
             Output::Off => Sink::Off,
             Output::Stderr => Sink::Stderr,
             Output::Stdout => Sink::Stdout,
-            Output::File(path) => match LogFile::open(path) {
+            Output::File(path) => match LogFile::open(path, user) {
                 Ok(file) => Sink::File(Arc::new(file)),
-                Err(_) => {
+                Err(e) => {
                     errors.push(format!(
-                        "Cannot open log file '{}'. Falling back to stderr.",
+                        "Cannot open log file '{}': {e}. Falling back to stderr.",
                         path.display()
                     ));
                     Sink::Stderr
@@ -114,6 +115,8 @@ struct Inner {
     stderr: Mutex<StreamState>,
     stdout: Mutex<StreamState>,
     hook: OnceLock<Hook>,
+    /// Who the process will run as, while it is root.
+    user: OnceLock<u32>,
     /// Until there are writers, the threads that log write.
     queues: OnceLock<Arc<Queues>>,
 }
@@ -209,7 +212,7 @@ impl Logger {
     ///
     /// `program` is the `comm` field; [`crate::invocation_id`] gives the second argument.
     pub fn new(program: &str, invocation_id: Uuid) -> Self {
-        let (state, _) = State::open(Config::early());
+        let (state, _) = State::open(Config::early(), None);
         Self(Arc::new(Inner {
             program: program.to_owned(),
             invocation_id: unparse_lower_compact(&invocation_id),
@@ -220,6 +223,7 @@ impl Logger {
             stderr: Mutex::default(),
             stdout: Mutex::default(),
             hook: OnceLock::new(),
+            user: OnceLock::new(),
             queues: OnceLock::new(),
         }))
     }
@@ -284,6 +288,12 @@ impl Logger {
     pub fn set_fatal_hook(&self, hook: impl Fn(&Fatal) + Send + Sync + 'static) {
         // a second hook is ignored, as the documentation says
         let _ = self.0.hook.set(Box::new(hook));
+    }
+
+    /// Tells a process of root the user that it will run as: a link to a log file may lead to a file of that user. To be
+    /// called once, before [`Logger::configure`].
+    pub fn will_run_as(&self, uid: u32) {
+        let _ = self.0.user.set(uid);
     }
 
     /// Applies the `[logs]` settings and reports what is wrong with them in the new logs.
@@ -359,15 +369,13 @@ impl Logger {
     }
 
     /// Gives the log files to the user the daemon is about to become.
-    pub fn chown(&self, uid: u32, gid: u32) {
+    pub fn chown(&self, owner: Owner) {
         let state = self.state();
         for source in Source::ALL {
             let Sink::File(file) = state.sink(source) else {
                 continue;
             };
-            let regular = file.file().metadata().is_ok_and(|m| m.is_file());
-            if regular && let Err(e) = std::os::unix::fs::fchown(file.file(), Some(uid), Some(gid))
-            {
+            if let Err(e) = files::give(file.file(), owner) {
                 self.report(vec![format!(
                     "Cannot change the owner of the {} log: {e}",
                     source.name()
@@ -385,7 +393,7 @@ impl Logger {
     }
 
     fn open(&self, config: Config) -> Vec<String> {
-        let (state, errors) = State::open(config);
+        let (state, errors) = State::open(config, self.0.user.get().copied());
         let most_verbose = Source::ALL
             .iter()
             .map(|s| state.config.source(*s).level.number())
