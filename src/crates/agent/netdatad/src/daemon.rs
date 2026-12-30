@@ -2,36 +2,30 @@
 //! The daemon once it has threads: the order in which the parts start, and what it does until it stops.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use nd_api::endpoints::{AllMetricsEndpoint, HealthFacts};
 use nd_exporting::{AllMetrics, ModelSource};
 use nd_log::{Logger, fatal};
-use nd_process::{Command as Program, Spawner, Stderr, StderrLimits, TracingLog};
+use nd_process::{Spawner, StderrLimits, TracingLog};
 use nd_status_file::ExitReason;
-use nd_system_info::{InstallType, SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
+use nd_system_info::{InstallType, SystemInfo};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::commands::{Command, Commands, Socket};
-use crate::environment::{self, Found, Variables};
+use crate::environment::Found;
 use crate::frame::Parts;
-use crate::memory::Trimmer;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
     alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model,
     profile, pulse, registry, statsd, storage, streaming, web,
 };
 use crate::protocol::Answer;
-use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::shutdown::{Step, Timeline};
 use crate::start::Ground;
-use crate::status::{StatusFile, now_s};
-use crate::{logind, sys, system, tools};
-
-/// The version of the metric correlations, which Cloud and parents get to know (`metric_correlations_version`).
-const METRIC_CORRELATIONS: i32 = 1;
+use crate::status::now_s;
+use crate::{logind, memory, status, sys, system, tools};
 
 fn listen(kind: SignalKind) -> Signal {
     match signal(kind) {
@@ -184,38 +178,6 @@ fn reopen(logger: &Logger) {
     logger.set_flood_protection_enabled(true);
 }
 
-/// Runs `system-info.sh`, which finds what the machine is. Without it the agent works, and knows less.
-async fn system_info(
-    spawner: &Spawner,
-    script: std::path::PathBuf,
-    variables: &Variables,
-) -> (SystemInfo, Vec<(String, String)>) {
-    let mut info = SystemInfo::default();
-    let mut command = Program::new(&script);
-    command
-        .arg("--bounded")
-        .envs(variables.iter().cloned())
-        .stderr(Stderr::Log("system-info.sh".into()));
-    let limits = nd_process::Limits {
-        timeout: SCRIPT_TIMEOUT,
-        max_output: SCRIPT_OUTPUT_MAX,
-    };
-    let answer = match spawner.run(command, limits).await {
-        Ok(output) => info.apply_startup(&output.stdout),
-        Err(e) => {
-            tracing::error!("SYSTEM INFO: cannot run '{}': {e:?}", script.display());
-            Default::default()
-        }
-    };
-    if answer.discarded > 0 {
-        tracing::warn!(
-            "SYSTEM INFO: {} of its lines were not understood",
-            answer.discarded
-        );
-    }
-    (info, answer.applied)
-}
-
 /// The line that users look for in the journal.
 fn log_exit(reasons: ExitReason) {
     let names = reasons.names().collect::<Vec<_>>().join(", ");
@@ -232,52 +194,6 @@ fn log_exit(reasons: ExitReason) {
             priority = "critical",
             "NETDATA SHUTDOWN: initializing shutdown with code due to: {names}"
         );
-    }
-}
-
-/// Saves the status file every 15 minutes, and when memory becomes short: that may be the last chance to tell.
-struct Watch {
-    status: Arc<StatusFile>,
-    /// The levels of free memory, in percent, and whether it is below them.
-    levels: [(f64, bool); 3],
-    rounds: u32,
-}
-
-impl Watch {
-    const EVERY: Duration = Duration::from_secs(13);
-    const SAVE_EVERY: Duration = Duration::from_secs(15 * 60);
-
-    fn new(status: Arc<StatusFile>) -> Self {
-        Self {
-            status,
-            levels: [(10.0, false), (5.0, false), (1.0, false)],
-            rounds: 0,
-        }
-    }
-
-    /// Whether free memory fell below a level. It must rise one percent above it before that counts again.
-    fn fell(&mut self, free: f64) -> bool {
-        let mut fell = false;
-        for (level, below) in &mut self.levels {
-            if free < *level {
-                fell |= !std::mem::replace(below, true);
-            } else if free >= *level + 1.0 {
-                *below = false;
-            }
-        }
-        fell
-    }
-
-    fn look(&mut self) {
-        self.rounds += 1;
-        let fell = self
-            .status
-            .free_memory()
-            .is_some_and(|free| self.fell(free));
-        if fell || Self::EVERY * self.rounds >= Self::SAVE_EVERY {
-            self.rounds = 0;
-            self.status.save(None);
-        }
     }
 }
 
@@ -333,32 +249,16 @@ pub async fn run(ground: Ground) -> bool {
     };
 
     steps.next("system info");
-    let (mut env, more) = environment::of_children(
-        &settings,
-        Found {
-            guid: &guid.text,
-            run_dir: &run_dir,
-            home,
-            tz: tz.clone(),
-            socket: &socket,
-            log: logger.child_env(),
-        },
-    );
-    let directory = env.directories.plugins.clone();
-    let script = directory.join("system-info.sh");
-    let (mut info, found) =
-        system_info(&spawner, script, &environment::variables(&env, &more)).await;
-    env.system_info = found;
-    let variables = environment::variables(&env, &more);
-    status.describe_hardware(&mut info);
-    info.mc_version = METRIC_CORRELATIONS;
-    let info = Arc::new(info);
-    status.tell(|now| now.system_info = Some(info.clone()));
-    let scripts = Scripts {
-        spawner: spawner.clone(),
-        directory,
-        variables: variables.clone(),
+    let found = Found {
+        guid: &guid.text,
+        run_dir: &run_dir,
+        home,
+        tz: tz.clone(),
+        socket: &socket,
+        log: logger.child_env(),
     };
+    let (scripts, info) = system::describe(&settings, found, &spawner, &status).await;
+    let variables = scripts.variables.clone();
 
     steps.next("dbengine");
     let storage = Arc::new(storage::start(&mut parts, &settings, &status).await);
@@ -607,17 +507,8 @@ pub async fn run(ground: Ground) -> bool {
         runtime: tokio::runtime::Handle::current(),
     };
     pulse::start(&mut parts, &settings, pulse, &model.localhost, sources);
-    let mut trimmer = Trimmer::default();
-    parts.every_blocking(
-        Step::Maintenance,
-        "unused memory",
-        Trimmer::EVERY,
-        move || trimmer.look(),
-    );
-    let mut watch = Watch::new(status.clone());
-    parts.every_blocking(Step::Maintenance, "status file", Watch::EVERY, move || {
-        watch.look();
-    });
+    memory::start(&mut parts);
+    status::watch::start(&mut parts, &status);
     logger.set_flood_protection_enabled(true);
 
     steps.next("agent start timings");
@@ -673,29 +564,4 @@ pub async fn run(ground: Ground) -> bool {
     drop(spawner);
     timeline.end();
     complete
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::status::tests::status_in;
-
-    #[test]
-    fn a_level_of_memory_counts_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut watch = Watch::new(status_in(dir.path()));
-        for (free, fell) in [
-            (50.0, false),
-            (9.0, true),
-            (9.0, false),
-            (10.5, false),
-            (9.9, false),
-            (11.0, false),
-            (9.0, true),
-            (0.5, true),
-            (0.5, false),
-        ] {
-            assert_eq!(watch.fell(free), fell, "{free}");
-        }
-    }
 }

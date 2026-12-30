@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::frame::Parts;
+use crate::shutdown::Step;
 use crate::sys;
 
 /// So much more than after the last time is worth the work: less comes and goes all the time.
@@ -18,7 +20,7 @@ const LOOKS: usize = 3;
 const SHARE: u32 = 100;
 
 #[derive(Default)]
-pub struct Trimmer {
+struct Trimmer {
     /// Bytes that are resident and not in use, at the last looks.
     seen: VecDeque<usize>,
     /// What stayed after the last time: stacks, mapped files, free pieces smaller than a page.
@@ -35,9 +37,9 @@ fn unused() -> Option<usize> {
 }
 
 impl Trimmer {
-    pub const EVERY: Duration = Duration::from_secs(1);
+    const EVERY: Duration = Duration::from_secs(1);
 
-    pub fn look(&mut self) {
+    fn look(&mut self) {
         let start = Instant::now();
         if self.pause_until.is_some_and(|until| start < until) {
             return;
@@ -65,6 +67,16 @@ impl Trimmer {
         self.left = Some(left);
         self.seen.clear();
     }
+}
+
+pub fn start(parts: &mut Parts) {
+    let mut trimmer = Trimmer::default();
+    parts.every_blocking(
+        Step::Maintenance,
+        "unused memory",
+        Trimmer::EVERY,
+        move || trimmer.look(),
+    );
 }
 
 #[cfg(test)]

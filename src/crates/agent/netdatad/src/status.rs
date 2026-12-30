@@ -2,6 +2,8 @@
 //! The status file, with what the daemon knows of itself. Every save tells the whole state, so that the next start can
 //! say how this run ended, whatever ends it.
 
+pub mod watch;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
