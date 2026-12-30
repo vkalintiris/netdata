@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "database/rrd.h"
-#include "sqlite_aclk.h"
+#include "aclk-sync.h"
 
 void sanity_check(void) {
     // make sure the compiler will stop on misconfigurations
     BUILD_BUG_ON(WORKER_UTILIZATION_MAX_JOB_TYPES < ACLK_MAX_ENUMERATIONS_DEFINED);
 }
 
-#include "sqlite_aclk_node.h"
-#include "aclk/aclk_query_queue.h"
-#include "aclk/aclk_query.h"
-#include "aclk/aclk_tx_msgs.h"
-#include "netdata-health-engine.h"
+#include "aclk-node-info.h"
+#include "aclk_query_queue.h"
+#include "aclk_query.h"
+#include "aclk_tx_msgs.h"
 #include "netdata-health-engine.h"
 #include "daemon/rust-bytes.h"
 #include "netdata-database.h"
@@ -1510,7 +1509,7 @@ void aclk_arm_node_manifest(RRDHOST *host)
     // step 1 bounds it - but the index links the host without owning it, so the walk's reference
     // does not stop rrdhost_free_unlinked() from freeing a host it already unlinked. That caller
     // therefore carries the same pre-existing teardown exposure as the alert-push scan, which
-    // dereferences hosts from the same index (see build_node_manifest() in sqlite_aclk_node.c).
+    // dereferences hosts from the same index (see build_node_manifest() in aclk-node-info.c).
     struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
     if (!aclk_host_config)
         return;

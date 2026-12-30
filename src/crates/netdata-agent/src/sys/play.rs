@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a test has other parts of the Agent do: collectors, children that connect, METASYNC, Cloud, and who asks the API. Only for
 //! builds with the feature `agent-tests`: `src/daemon/play-rust-test.c`, and functions of `src/aclk/aclk.c`, `src/claim/claim_id.c`,
-//! `src/database/contexts/rrdcontext-worker.c`, `src/database/sqlite/sqlite_metadata.c`, `src/libnetdata/clocks/clocks.c` and
+//! `src/database/contexts/rrdcontext-worker.c`, `src/database/metadata-sync.c`, `src/libnetdata/clocks/clocks.c` and
 //! `src/streaming/stream-control.c`.
 //!
 //! All texts that are no `Bytes` end with a NUL. Functions without a word about it take any lock that the Agent has, and are called

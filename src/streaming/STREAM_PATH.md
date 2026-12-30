@@ -108,7 +108,7 @@ write:
   `rrdcontext-worker.c:109` calls `stream_path_retention_updated(host)`
   only when `host->retention.first_time_s` changes. This is sparse — once
   per DB rotation / archive event.
-- **node_id update** — `sqlite_metadata.c:134` (when persisted) and
+- **node_id update** — `metadata-sync.c:134` (when persisted) and
   `command-nodeid.c:161` (when the sender receives a NODE_ID command from
   its parent) call `stream_path_node_id_updated(host)`.
 - **Parent disconnect** — every running sender leaves the dispatcher

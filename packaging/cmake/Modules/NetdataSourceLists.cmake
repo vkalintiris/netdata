@@ -427,14 +427,14 @@ set(RRD_PLUGIN_FILES
         src/database/storage-engine.h
         src/database/ram/rrddim_mem.c
         src/database/ram/rrddim_mem.h
-        src/database/sqlite/sqlite_metadata.c
-        src/database/sqlite/sqlite_metadata.h
-        src/database/sqlite/sqlite_functions.c
-        src/database/sqlite/sqlite_functions.h
-        src/database/sqlite/sqlite_aclk.c
-        src/database/sqlite/sqlite_aclk.h
-        src/database/sqlite/sqlite_aclk_node.c
-        src/database/sqlite/sqlite_aclk_node.h
+        src/database/metadata-sync.c
+        src/database/metadata-sync.h
+        src/database/databases.c
+        src/database/databases.h
+        src/aclk/aclk-sync.c
+        src/aclk/aclk-sync.h
+        src/aclk/aclk-node-info.c
+        src/aclk/aclk-node-info.h
         src/web/api/queries/KolmogorovSmirnovDist.c
         src/web/api/queries/KolmogorovSmirnovDist.h
         src/database/rrd-database-mode.h

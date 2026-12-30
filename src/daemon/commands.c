@@ -451,7 +451,7 @@ static int remove_ephemeral_host(BUFFER *wb, const char *machine_guid, bool repo
         return 0;
     }
 
-    // the context-load workers (sqlite_metadata.c) hold raw RRDHOST pointers to
+    // the context-load workers (metadata-sync.c) hold raw RRDHOST pointers to
     // every host carrying this flag; freeing such a host is a use-after-free
     // (marking ephemeral without unregistering does not free it, so it may proceed)
     if (unregister && rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD)) {

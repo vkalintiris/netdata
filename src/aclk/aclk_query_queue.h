@@ -133,7 +133,7 @@ int aclk_send_bin_msg_of_job(char *msg, size_t msg_len, enum aclk_topics topic, 
 
 // Applies the outcome of a manifest publication to the host config. A message that went out needs
 // nothing - it was recorded when it was enqueued; a dropped one has that record invalidated and its
-// request re-armed. Implemented on the sqlite side (sqlite_aclk_node.c), which owns that state - same
+// request re-armed. Implemented in aclk-node-info.c, which owns that state - same
 // split as aclk_execute_query() above.
 void aclk_node_manifest_publish_result(const struct aclk_manifest_publication *publication);
 

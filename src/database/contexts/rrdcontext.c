@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-internal.h"
-#include "../sqlite/sqlite_aclk.h"
+#include "aclk/aclk-sync.h"
 
 // ----------------------------------------------------------------------------
 // visualizing flags

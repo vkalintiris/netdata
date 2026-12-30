@@ -1282,7 +1282,7 @@ void rrdhost_cleanup_data_collection_and_health(RRDHOST *host) {
     // - it MUST be destroyed BEFORE destroy_aclk_config() in
     //   rrdhost_free_unlinked() - the disarm is what guarantees the
     //   component cannot arm the manifest after the config is freed; the
-    //   full ACLK teardown contract is documented in sqlite_aclk.c
+    //   full ACLK teardown contract is documented in aclk-sync.c
     //   (aclk_arm_node_manifest).
     nrpc_registry_destroy(rrdhost_nrpc_owner(host));
 

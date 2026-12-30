@@ -15,7 +15,6 @@ area/ACLK:
       - changed-files:
           - any-glob-to-any-file:
               - src/aclk/**
-              - src/database/sqlite/sqlite_aclk*
               - src/aclk/mqtt_websockets
 
 area/claim:

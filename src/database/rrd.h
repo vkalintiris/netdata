@@ -112,10 +112,10 @@ long align_entries_to_pagesize(RRD_DB_MODE mode, long entries);
 #ifdef ENABLE_DBENGINE
 #include "database/engine/rrdengineapi.h"
 #endif
-#include "sqlite/sqlite_functions.h"
-#include "sqlite/sqlite_metadata.h"
-#include "sqlite/sqlite_aclk.h"
-#include "sqlite/sqlite_aclk_node.h"
+#include "databases.h"
+#include "metadata-sync.h"
+#include "aclk/aclk-sync.h"
+#include "aclk/aclk-node-info.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 

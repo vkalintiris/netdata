@@ -4,7 +4,7 @@
 #include "body.h"
 #include "operations.h"
 #include "database/contexts/rrdcontext-stored-test.h"
-#include "database/sqlite/sqlite_metadata.h"
+#include "database/metadata-sync.h"
 
 typedef struct {
     const char *guid;

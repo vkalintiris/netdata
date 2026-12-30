@@ -143,7 +143,7 @@ extern "C" int ml_store_unittest(const char *directory)
 {
     netdata_configured_cache_dir = directory;
     spinlock_init(&Cfg.pending_models_spinlock);
-    if (sqlite_library_init())
+    if (databases_start())
         return 1;
 
     std::string line;

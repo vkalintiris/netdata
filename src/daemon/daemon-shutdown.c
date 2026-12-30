@@ -415,7 +415,7 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     if(abnormal)
         netdata_exit_leaves_database_open("the shutdown is abnormal, so the metadata subsystem was never stopped");
     else
-        sqlite_close_databases();
+        databases_close();
     watcher_step_complete(WATCHER_STEP_ID_CLOSE_SQL_DATABASES);
 
     // unlink the pid

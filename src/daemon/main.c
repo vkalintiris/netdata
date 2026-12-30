@@ -331,7 +331,7 @@ int unittest_prepare_rrd(const char **user) {
 static int unittest_libs_init(void) {
     unittest_running = true;
 
-    if(sqlite_library_init())
+    if(databases_start())
         return 1;
     rrdlabels_aral_init(false);
 
@@ -339,7 +339,7 @@ static int unittest_libs_init(void) {
 }
 
 static void unittest_libs_shutdown(void) {
-    sqlite_close_databases();
+    databases_close();
     rrdlabels_aral_destroy(false);
 }
 
@@ -377,7 +377,7 @@ static void fatal_status_file_save(void) {
 }
 
 static bool care_for_database(netdata_database_care_t care) {
-    return !sqlite_library_init() && netdata_database_care_for_meta(nd_bytes_of_text(netdata_configured_cache_dir), care);
+    return !databases_start() && netdata_database_care_for_meta(nd_bytes_of_text(netdata_configured_cache_dir), care);
 }
 
 int netdata_main(int argc, char **argv) {
@@ -510,7 +510,7 @@ int netdata_main(int argc, char **argv) {
                         if(strcmp(optarg, "sqlite-alert-cleanup") == 0) {
                             errno_clear();
                             netdata_database_trouble_t trouble = { 0 };
-                            if(sqlite_library_init() || !sql_init_meta_database(false, &trouble))
+                            if(databases_start() || !sql_init_meta_database(false, &trouble))
                                 netdata_log_error("Failed to open database: %s", trouble.reason);
                             else
                                 netdata_health_end_deleted_charts();
@@ -566,7 +566,7 @@ int netdata_main(int argc, char **argv) {
                             default_rrdeng_disk_quota_mb = default_multidb_disk_quota_mb = 256;
 #endif
 
-                            if (sqlite_library_init())
+                            if (databases_start())
                                 return 1;
                             rrdlabels_aral_init(false);
 
@@ -693,7 +693,7 @@ int netdata_main(int argc, char **argv) {
                             if (cached_sid_username_unittest()) return 1;
                             if (netdata_registry_unittest()) return 1;
 #endif
-                            sqlite_close_databases();
+                            databases_close();
                             rrdlabels_aral_destroy(false);
                             fprintf(stderr, "\n\nALL TESTS PASSED\n\n");
                             return 0;
@@ -1452,7 +1452,7 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("sqlite");
 
-    if (sqlite_library_init())
+    if (databases_start())
         fatal("Failed to initialize sqlite library");
 
     // ----------------------------------------------------------------------------------------------------------------

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "database/rrd.h"
-#include "sqlite_aclk_node.h"
+#include "aclk-node-info.h"
 
-#include "../../aclk/aclk_contexts_api.h"
-#include "../../aclk/aclk_capas.h"
-#include "../../aclk/aclk_query_queue.h"
+#include "aclk_contexts_api.h"
+#include "aclk_capas.h"
+#include "aclk_query_queue.h"
 
 DICTIONARY *collectors_from_charts(RRDHOST *host, DICTIONARY *dict) {
     RRDSET *st;
@@ -373,7 +373,7 @@ static inline void hostname_snapshot_update(STRING **snapshot, RRDHOST *host)
 }
 
 // The manifest pacing state (budget + earliest-deadline-first cutoff) lives in
-// sqlite_aclk_node.h so it can be unit tested; see MANIFEST_PACER there for why it exists.
+// aclk-node-info.h so it can be unit tested; see MANIFEST_PACER there for why it exists.
 //
 // Only the alert-push worker reaches this, serialized by alert_push_running, and libuv's threadpool
 // hand-off gives each pass a happens-before edge on the previous one, so the pacer itself needs no

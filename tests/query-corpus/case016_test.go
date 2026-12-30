@@ -3,7 +3,7 @@
 // CASE-016 — a child that first connects shortly before a GRACEFUL parent
 // restart is entirely forgotten: host metadata persistence is asynchronous
 // (a scan cycle every METADATA_HOST_CHECK_INTERVAL=5s,
-// sqlite_metadata.c) and the metasync shutdown path flushes pending alerts
+// metadata-sync.c) and the metasync shutdown path flushes pending alerts
 // and SQL statements but never runs a final host scan — the host record
 // never reaches sqlite, and on the next boot the host 404s while its
 // dbengine files sit orphaned on disk.

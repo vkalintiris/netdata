@@ -5,8 +5,8 @@
 
 #include "health_internals.h"
 #include "health-unittest.h"
-#include "database/sqlite/sqlite_functions.h"
-#include "database/sqlite/sqlite_metadata.h"
+#include "database/databases.h"
+#include "database/metadata-sync.h"
 #include "netdata-database.h"
 
 #ifdef NETDATA_RUST_AGENT_TESTS
@@ -54,7 +54,7 @@ static void host_free(RRDHOST *host) {
 }
 
 int health_cloud_unittest(void) {
-    if(sqlite_library_init())
+    if(databases_start())
         return 1;
 
     // in memory, so the tests can change all rows

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "sqlite_metadata.h"
+#include "metadata-sync.h"
 #include "health/health_internals.h"
 #include "netdata-health-engine.h"
 #include "netdata-database.h"
@@ -648,7 +648,7 @@ static void ctx_hosts_load(uv_work_t *req)
     size_t async_exec = 0;
 
     // vnodes first: ACLK initialization blocks up to 60s until every vnode
-    // context is loaded (sqlite_aclk.c), so they must not wait behind the
+    // context is loaded (aclk-sync.c), so they must not wait behind the
     // (potentially large) set of archived children.
     dfe_start_reentrant(rrdhost_root_index, host) {
         if (!IS_VIRTUAL_HOST_OS(host))
@@ -669,7 +669,7 @@ static void ctx_hosts_load(uv_work_t *req)
     // (most recent first), dispatched to the thread pool in this one pass.
     //
     // The sort key is the last_connected timestamp loaded from the metadata DB
-    // (sqlite_aclk.c). A live child cannot refresh it here: while a host carries
+    // (aclk-sync.c). A live child cannot refresh it here: while a host carries
     // RRDHOST_FLAG_PENDING_CONTEXT_LOAD its streaming reconnects are rejected
     // (stream-receiver-connection.c) and rrdhost_find_or_create() skips
     // rrdhost_update() (rrdhost.c), so the reconnect does not refresh the host

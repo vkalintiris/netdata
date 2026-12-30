@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#ifndef NETDATA_SQLITE_METADATA_H
-#define NETDATA_SQLITE_METADATA_H
+#ifndef NETDATA_METADATA_SYNC_H
+#define NETDATA_METADATA_SYNC_H
 
 #include "database/rrd.h"
 
@@ -41,4 +41,4 @@ int metadata_unittest(void);
 // Saves what waits now, and returns when that is done.
 void metadata_scan_for_scenario(void);
 #endif
-#endif //NETDATA_SQLITE_METADATA_H
+#endif //NETDATA_METADATA_SYNC_H

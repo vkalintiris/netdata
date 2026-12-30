@@ -3,7 +3,7 @@
 #include "database/rrd.h"
 #include "nrpc-internals.h"
 #include "daemon/dyncfg/dyncfg.h"
-#include "database/sqlite/sqlite_aclk_node.h"
+#include "aclk/aclk-node-info.h"
 #include "aclk/aclk_query_queue.h"
 
 // ----------------------------------------------------------------------------

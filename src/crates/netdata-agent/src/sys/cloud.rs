@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Netdata Cloud: `src/aclk/aclk-rust.c`, `src/aclk/aclk.c`, `src/aclk/aclk_query_queue.c` and
-//! `src/database/sqlite/sqlite_aclk.c`. The caller may hold locks of its own component.
+//! `src/aclk/aclk-sync.c`. The caller may hold locks of its own component.
 use super::*;
 use hosts::RRDHOST;
 

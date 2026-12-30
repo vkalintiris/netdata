@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Agent as a whole, for its threads: `src/daemon/daemon-service-rust.c`, and functions of
 //! `src/libnetdata/worker_utilization/worker_utilization.c`, `src/streaming/stream-control.c` and
-//! `src/database/sqlite/sqlite_metadata.c`. The caller may hold locks of its own component: none of them waits for one.
+//! `src/database/metadata-sync.c`. The caller may hold locks of its own component: none of them waits for one.
 use super::*;
 
 /// What a thread works for. The Agent stops one after the other when it ends, and waits for their threads.

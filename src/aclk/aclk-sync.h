@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#ifndef NETDATA_SQLITE_ACLK_H
-#define NETDATA_SQLITE_ACLK_H
+#ifndef NETDATA_ACLK_SYNC_H
+#define NETDATA_ACLK_SYNC_H
 
 static inline int uuid_parse_fix(char *in, nd_uuid_t uuid)
 {
@@ -179,4 +179,4 @@ void aclk_queue_node_info(RRDHOST *host, bool immediate);
 void aclk_arm_node_manifest(RRDHOST *host);
 void aclk_arm_node_manifest_all_hosts(void);
 
-#endif //NETDATA_SQLITE_ACLK_H
+#endif //NETDATA_ACLK_SYNC_H

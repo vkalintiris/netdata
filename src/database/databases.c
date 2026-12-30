@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "sqlite_functions.h"
+#include "databases.h"
 #include "daemon/common.h"
 #include "daemon/rust-bytes.h"
 #include "netdata-database.h"
@@ -33,13 +33,13 @@ static netdata_database_settings_t sqlite_settings(void) {
     };
 }
 
-int sqlite_library_init(void)
+int databases_start(void)
 {
     netdata_database_settings_t settings = sqlite_settings();
     return netdata_database_start(&settings) ? 0 : 1;
 }
 
-void sqlite_close_databases(void)
+void databases_close(void)
 {
     if (!netdata_database_close_contexts())
         netdata_exit_leaves_database_open("context-meta.db was still in use");
