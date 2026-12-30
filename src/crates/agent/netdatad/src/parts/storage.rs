@@ -11,7 +11,6 @@
 //!   A disk that does not answer is given up after a minute, so that the metadata still has its time.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -61,7 +60,6 @@ pub struct Joined {
     /// The caches leave memory for others.
     pub leaves_memory: bool,
     listener: Listener,
-    keeps_rows: AtomicBool,
     groupings: Vec<u32>,
     /// Those of children, which can want other rings than this daemon. All that want the same share one engine.
     rings: Mutex<Vec<(Ring, Arc<dyn Tier>)>>,
@@ -77,10 +75,20 @@ fn memory_mode(mode: DbMode) -> Option<MemoryMode> {
     }
 }
 
-/// What is stored of a dimension, for the clean-up of the metadata.
-struct Retained {
+/// What is stored of a dimension, for the clean-up of the metadata, and what follows from it for the contexts.
+pub struct Retained {
     tiers: Box<[HostTier]>,
     otherwise: DimensionRetention,
+    /// Contexts must remember what a chart without samples was: its rows may stay, or no dbengine tier can tell that a
+    /// chart which comes late had none.
+    pub keeps_identities: bool,
+}
+
+impl Retained {
+    /// Whether the clean-up keeps what has no samples.
+    pub fn keeps_rows(&self) -> bool {
+        self.otherwise == DimensionRetention::Stored
+    }
 }
 
 impl DimensionData for Retained {
@@ -123,13 +131,14 @@ impl Joined {
             .is_some_and(|engine| engine.hides_history())
     }
 
-    /// For the clean-up of the metadata.
-    pub fn retained(&self, cache: &Path) -> Arc<dyn DimensionData> {
+    /// Looks for files in the cache directory that no engine of this run serves.
+    pub fn retained(&self, cache: &Path) -> Arc<Retained> {
         let has_engine = |tier: &HostTier| tier.engine.mode() == DbMode::DbEngine;
+        let is_on_disk = self.tiers.iter().any(has_engine);
         let otherwise = if self.hides_history() {
             // the engine cannot tell what is gone, so nothing is
             DimensionRetention::Stored
-        } else if self.tiers.iter().any(has_engine) {
+        } else if is_on_disk {
             DimensionRetention::Gone
         } else if cache.join("dbengine").exists() {
             // the daemon may run with dbengine again
@@ -143,24 +152,11 @@ impl Joined {
             engine,
             grouping: 1,
         });
-        let keeps = otherwise == DimensionRetention::Stored;
-        self.keeps_rows.store(keeps, Ordering::Relaxed);
         Arc::new(Retained {
             tiers: self.tiers.iter().cloned().chain(finest).collect(),
             otherwise,
+            keeps_identities: otherwise == DimensionRetention::Stored || !is_on_disk,
         })
-    }
-
-    /// Whether the clean-up keeps what has no samples. As [`retained`](Self::retained) found it.
-    pub fn keeps_rows(&self) -> bool {
-        self.keeps_rows.load(Ordering::Relaxed)
-    }
-
-    /// Whether the contexts must remember what a chart without samples was: its rows may stay, or no dbengine tier can
-    /// tell that a chart which comes late had none.
-    pub fn keeps_identities(&self) -> bool {
-        let has_engine = |tier: &HostTier| tier.engine.mode() == DbMode::DbEngine;
-        self.keeps_rows() || !self.tiers.iter().any(has_engine)
     }
 
     /// Tells the contexts when old samples were dropped.
@@ -314,7 +310,6 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
         engine,
         disk_quota,
         listener,
-        keeps_rows: AtomicBool::new(false),
         groupings,
         rings: Mutex::default(),
     }
@@ -345,7 +340,6 @@ mod tests {
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
-            keeps_rows: AtomicBool::new(false),
             groupings: Vec::new(),
             rings: Mutex::default(),
         };
@@ -369,7 +363,6 @@ mod tests {
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
-            keeps_rows: AtomicBool::new(false),
             groupings: Vec::new(),
             rings: Mutex::default(),
         };
@@ -381,7 +374,7 @@ mod tests {
         drop(held);
         assert_eq!(answer(id), DimensionRetention::NoEngine);
         // a chart that comes later than the others still finds what it was
-        assert!(joined.keeps_identities());
+        assert!(joined.retained(dir.path()).keeps_identities);
         std::fs::create_dir(dir.path().join("dbengine")).unwrap();
         assert_eq!(answer(id), DimensionRetention::Stored);
     }

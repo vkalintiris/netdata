@@ -365,7 +365,8 @@ pub async fn run(ground: Ground) -> bool {
 
     steps.next("sqlite");
     let retained = storage.retained(&settings.directories.cache);
-    let metadata = metadata::start(&mut parts, &settings, &status, guid.uuid, retained).await;
+    let metadata =
+        metadata::start(&mut parts, &settings, &status, guid.uuid, retained.clone()).await;
 
     // the engines keep it from here on. Its first host comes when all of them are there: `model::open`.
     let hosts = model::hosts(&settings, &storage);
@@ -443,6 +444,7 @@ pub async fn run(ground: Ground) -> bool {
     let contexts = contexts::open(
         &settings.config,
         &storage,
+        &retained,
         &metadata,
         &hosts,
         &sending,

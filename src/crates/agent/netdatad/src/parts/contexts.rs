@@ -257,6 +257,7 @@ fn settings(config: &Config, has_higher_tiers: bool) -> Settings {
 pub fn open(
     config: &Config,
     storage: &storage::Joined,
+    retained: &storage::Retained,
     metadata: &Arc<Metadata>,
     hosts: &Arc<Hosts>,
     streaming: &Sending,
@@ -268,8 +269,8 @@ pub fn open(
         streaming: streaming.clone(),
         cloud: cloud.clone(),
         tiers: storage.tiers.clone(),
-        keeps_rows: storage.keeps_rows(),
-        keeps_identities: storage.keeps_identities(),
+        keeps_rows: retained.keeps_rows(),
+        keeps_identities: retained.keeps_identities,
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
     let contexts = Arc::new(Catalogue::new(
