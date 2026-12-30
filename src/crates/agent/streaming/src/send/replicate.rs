@@ -10,13 +10,12 @@ use std::{
 };
 
 use nd_base::Seconds;
-use nd_stream_proto::{handshake::HandshakeReason, replication::ResponseWriter};
+use nd_stream_proto::handshake::HandshakeReason;
 use parking_lot::{Condvar, Mutex};
 
 use super::{
     answer,
-    host::{HostStream, Session, wall_seconds},
-    outbox::Traffic,
+    host::{HostStream, Session},
     turns::{SLOT, Turn, Turns},
 };
 
@@ -129,11 +128,7 @@ impl Replicator {
             .is_some_and(|host| host.chart_by_id(chart).is_some());
         if !is_known {
             // also a bound: requests in the queue are for charts that exist
-            let mut answer = ResponseWriter::new(session.capabilities);
-            answer.unknown_chart(chart, wall_seconds());
-            let text = answer.into_text();
-            let outbox = &host.outbox;
-            let _ = outbox.commit(session.id, Traffic::Replication, text.as_bytes());
+            answer::send_unknown(chart, host, &session);
             host.replication.answers.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -231,13 +226,7 @@ impl Job {
         if let Some(chart) = host.chart_by_id(&self.chart) {
             answer::send(&chart, &self.host, &self.session, self.range);
         } else {
-            let mut answer = ResponseWriter::new(self.session.capabilities);
-            answer.unknown_chart(&self.chart, wall_seconds());
-            let text = answer.into_text().into_bytes();
-            let _ = self
-                .host
-                .outbox
-                .commit_long(self.session.id, Traffic::Replication, text);
+            answer::send_unknown(&self.chart, &self.host, &self.session);
         }
         self.host
             .replication
@@ -251,6 +240,7 @@ mod tests {
     use nd_stream_proto::Capabilities;
 
     use super::super::{
+        outbox::Traffic,
         tests::child::{Child, chart, conf},
         turns::EMPTY_IN_A_ROW,
     };

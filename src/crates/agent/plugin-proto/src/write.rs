@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The lines the daemon writes, byte for byte as C writes them. Each function appends to a buffer.
+//! The lines the daemon writes, byte for byte as C writes them. Each function appends to a buffer; an answer with
+//! history is made by a [`ReplayWriter`].
 //!
 //! Nothing is escaped: ids, names and texts must already be sanitized, as the C daemon does when they enter it.
 //! A quote or newline in one would end its word or its line.
@@ -10,6 +11,10 @@ use nd_base::{Algorithm, ChartType, SnFlags};
 
 use crate::command::{Access, ChartOptions, EMPTY_SLOT, JsonKind, ValueType};
 use crate::number::{self, Encoding};
+
+mod replay;
+
+pub use replay::{ReplayEndLine, ReplayFormat, ReplayWriter};
 
 /// The number encodings of a stream, from what the peer can parse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,18 +34,6 @@ impl Encodings {
         } else {
             Self {
                 integers: Encoding::Hex,
-                doubles: Encoding::Decimal,
-            }
-        }
-    }
-
-    /// For replication replies, which fall back to decimal for everything.
-    pub const fn replication(ieee754: bool) -> Self {
-        if ieee754 {
-            Self::metrics(true)
-        } else {
-            Self {
-                integers: Encoding::Decimal,
                 doubles: Encoding::Decimal,
             }
         }
@@ -361,111 +354,6 @@ pub fn set(out: &mut Vec<u8>, id: &[u8], v: SetValue) {
 /// `END`.
 pub fn end(out: &mut Vec<u8>) {
     out.extend_from_slice(b"END\n");
-}
-
-/// The `RBEGIN` that opens a replication reply by naming the chart.
-pub fn replay_begin_chart(out: &mut Vec<u8>, encodings: Encodings, slot: Option<u32>, id: &[u8]) {
-    head(out, "RBEGIN", encodings, slot, id, b'\'');
-    out.push(b'\n');
-}
-
-/// The `RBEGIN` of one point in time.
-pub fn replay_begin(
-    out: &mut Vec<u8>,
-    encodings: Encodings,
-    slot: Option<u32>,
-    start: i64,
-    end: i64,
-    now: i64,
-) {
-    head(out, "RBEGIN", encodings, slot, b"", b'\'');
-    for time in [start, end, now] {
-        spaced(out, encodings, Value::Unsigned(time as u64));
-    }
-    out.push(b'\n');
-}
-
-/// `RSET`. The anomaly bit is written only to peers with interpolated data.
-pub fn replay_set(
-    out: &mut Vec<u8>,
-    encodings: Encodings,
-    slot: Option<u32>,
-    id: &[u8],
-    v: f64,
-    flags: SnFlags,
-    send_anomaly_bit: bool,
-) {
-    head(out, "RSET", encodings, slot, id, b'"');
-    spaced(out, encodings, Value::Double(v));
-    out.push(b' ');
-    sn_flags(out, flags, send_anomaly_bit);
-    out.push(b'\n');
-}
-
-/// `RDSTATE`. Like the other replication lines, it takes [`Encodings::replication`].
-#[allow(clippy::too_many_arguments)]
-pub fn replay_dimension_state(
-    out: &mut Vec<u8>,
-    encodings: Encodings,
-    slot: Option<u32>,
-    id: &[u8],
-    last_collected_ut: u64,
-    last_collected: SetValue,
-    last_calculated: f64,
-    last_stored: f64,
-) {
-    head(out, "RDSTATE", encodings, slot, id, b'\'');
-    spaced(out, encodings, Value::Unsigned(last_collected_ut));
-    let baseline = match last_collected {
-        SetValue::Int(n) => Value::Signed(n),
-        SetValue::Float(n) => Value::Double(n),
-    };
-    spaced(out, encodings, baseline);
-    spaced(out, encodings, Value::Double(last_calculated));
-    spaced(out, encodings, Value::Double(last_stored));
-    out.push(b'\n');
-}
-
-/// `RSSTATE`.
-pub fn replay_chart_state(
-    out: &mut Vec<u8>,
-    encodings: Encodings,
-    last_collected_ut: u64,
-    last_updated_ut: u64,
-) {
-    out.extend_from_slice(b"RSSTATE");
-    spaced(out, encodings, Value::Unsigned(last_collected_ut));
-    spaced(out, encodings, Value::Unsigned(last_updated_ut));
-    out.push(b'\n');
-}
-
-/// The contents of a `REND`.
-#[derive(Clone, Copy, Debug)]
-pub struct ReplayEndLine {
-    pub update_every: i64,
-    pub first_entry: i64,
-    pub last_entry: i64,
-    pub start_streaming: bool,
-    pub after: i64,
-    pub before: i64,
-    pub now: i64,
-}
-
-/// `REND`.
-pub fn replay_end(out: &mut Vec<u8>, encodings: Encodings, r: &ReplayEndLine) {
-    out.extend_from_slice(b"REND");
-    spaced(out, encodings, Value::Signed(r.update_every));
-    spaced(out, encodings, Value::Unsigned(r.first_entry as u64));
-    spaced(out, encodings, Value::Unsigned(r.last_entry as u64));
-    out.extend_from_slice(if r.start_streaming {
-        b" true  "
-    } else {
-        b" false "
-    });
-    value(out, encodings, Value::Unsigned(r.after as u64));
-    spaced(out, encodings, Value::Unsigned(r.before as u64));
-    spaced(out, encodings, Value::Unsigned(r.now as u64));
-    out.push(b'\n');
 }
 
 /// `REPLAY_CHART`, the request of a parent.

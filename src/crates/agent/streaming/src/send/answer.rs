@@ -9,11 +9,9 @@ use std::sync::Arc;
 
 use nd_base::{Seconds, StoragePoint};
 use nd_model::{Chart, ChartCollection, Lane};
+use nd_plugin_proto::write::{ReplayEndLine, ReplayFormat, ReplayWriter, SetValue};
 use nd_storage::{Cursor, Priority};
-use nd_stream_proto::{
-    Capabilities,
-    replication::{Collected, ResponseEnd, ResponseWriter},
-};
+use nd_stream_proto::Capabilities;
 
 use super::{
     chart::{ChartStream, DimensionStream},
@@ -33,15 +31,28 @@ const PART_OF_BUFFER: usize = 4;
 /// How many points a storage engine may return that are older than asked for.
 const OLD_POINTS: u32 = 1000;
 
+/// The parent asks for a chart that is not there. Without an answer it would wait for one.
+pub(crate) fn send_unknown(chart: &str, host: &HostStream, session: &Session) {
+    let mut writer = writer_for(session);
+    writer.unknown_chart(chart.as_bytes(), wall_seconds());
+    // a short text, which needs no chunk of its own
+    let _ = host
+        .outbox
+        .commit(session.id, Traffic::Replication, writer.text());
+}
+
+fn writer_for(session: &Session) -> ReplayWriter {
+    ReplayWriter::new(ReplayFormat {
+        slots: session.has(Capabilities::SLOTS),
+        ieee754: session.has(Capabilities::IEEE754),
+        anomaly_bit: session.has(Capabilities::INTERPOLATED),
+    })
+}
+
 pub(crate) fn send(chart: &Arc<Chart>, host: &HostStream, session: &Session, asked: Range) {
     let Some(stream) = ChartStream::of(chart) else {
         // The parent knows it from an earlier definition only, so it was replaced. Its successor is defined by itself.
-        let mut answer = ResponseWriter::new(session.capabilities);
-        answer.unknown_chart(&chart.id, wall_seconds());
-        let text = answer.into_text().into_bytes();
-        let _ = host
-            .outbox
-            .commit_long(session.id, Traffic::Replication, text);
+        send_unknown(&chart.id, host, session);
         return;
     };
     let wall_clock = wall_seconds();
@@ -56,8 +67,8 @@ pub(crate) fn send(chart: &Arc<Chart>, host: &HostStream, session: &Session, ask
         range.after = if first == 0 { 0 } else { told_last.max(first) };
         range.before = chart.last_updated().min(wall_clock);
     }
-    let mut writer = ResponseWriter::new(session.capabilities);
-    writer.begin_chart(stream.slot, &chart.id);
+    let mut writer = writer_for(session);
+    writer.begin_chart(stream.slot, chart.id.as_bytes());
     let limit = host.outbox.max() / PART_OF_BUFFER;
     let mut rows = Rows {
         slot: stream.slot,
@@ -237,12 +248,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn write(
-        &mut self,
-        out: &mut ResponseWriter,
-        dimensions: &mut [Column],
-        before: Seconds,
-    ) -> End {
+    fn write(&mut self, out: &mut ReplayWriter, dimensions: &mut [Column], before: Seconds) -> End {
         while self.now <= before {
             let Some((start, end)) = self.next_row(dimensions) else {
                 break;
@@ -273,7 +279,8 @@ impl Rows {
                 let point = &dimension.point;
                 let is_there = point.start_time <= end && point.end_time >= end;
                 if is_there && point.count > 0 && !point.sum.is_nan() {
-                    out.set(dimension.slot, &dimension.id, point.sum, point.flags);
+                    let id = dimension.id.as_bytes();
+                    out.set(dimension.slot, id, point.sum, point.flags);
                 }
             }
             self.now = end + 1;
@@ -338,21 +345,21 @@ struct Row {
 }
 
 /// Where collection stands, so that the parent can go on with interpolating and with incremental dimensions.
-fn state(out: &mut ResponseWriter, collection: &ChartCollection, session: &Session) {
+fn state(out: &mut ReplayWriter, collection: &ChartCollection, session: &Session) {
     for dimension in collection.dimensions() {
         let Some(slot) = DimensionStream::slot(&dimension.dimension, session.id) else {
             continue;
         };
         let last = match dimension.lane {
-            Lane::Integer { last, .. } => Collected::Integer(last),
+            Lane::Integer { last, .. } => SetValue::Int(last),
             Lane::Float { last, .. } if session.has(Capabilities::FLOAT_BASELINE) => {
-                Collected::Float(last)
+                SetValue::Float(last)
             }
-            Lane::Float { last, .. } => Collected::Integer(last as i64),
+            Lane::Float { last, .. } => SetValue::Int(last as i64),
         };
         out.dimension_state(
             slot,
-            &dimension.dimension.id,
+            dimension.dimension.id.as_bytes(),
             dimension.last_collected_time,
             last,
             dimension.last_calculated,
@@ -366,21 +373,21 @@ fn finish(
     chart: &Chart,
     host: &HostStream,
     session: &Session,
-    mut out: ResponseWriter,
+    mut out: ReplayWriter,
     range: Range,
 ) -> bool {
     let now = wall_seconds();
     let retention = chart.retention(Some(0), now);
-    out.end(&ResponseEnd {
+    out.end(&ReplayEndLine {
         update_every: Seconds::from(chart.update_every()),
-        db_first_entry: retention.map_or(0, |has| has.first),
-        db_last_entry: retention.map_or(0, |has| has.last),
+        first_entry: retention.map_or(0, |has| has.first),
+        last_entry: retention.map_or(0, |has| has.last),
         start_streaming: range.start_streaming,
         after: range.after,
         before: range.before,
-        wall_clock: now,
+        now,
     });
-    let text = out.into_text().into_bytes();
+    let text = out.into_text();
     host.outbox
         .commit_long(session.id, Traffic::Replication, text)
         .is_ok()
@@ -391,7 +398,7 @@ fn finish_part(
     chart: &Chart,
     stream: &ChartStream,
     session: &Session,
-    out: ResponseWriter,
+    out: ReplayWriter,
     range: Range,
 ) {
     if let Some(mut known) = stream.known(session.id) {

@@ -3,7 +3,9 @@
 //! replication: once with all of its capabilities, once without `IEEE754` and `SLOTS`. Parsing a line and writing
 //! it back must give the same bytes.
 
-use nd_plugin_proto::write::{self, Encodings, ReplayEndLine, SetValue, Value};
+use nd_plugin_proto::write::{
+    self, Encodings, ReplayEndLine, ReplayFormat, ReplayWriter, SetValue, Value,
+};
 use nd_plugin_proto::{Command, Event, Parser, Repertoire};
 
 const BINARY: &[&str] = &[
@@ -39,7 +41,6 @@ fn rewrite(line: &str, ieee754: bool) -> Vec<u8> {
         panic!("{line:?}: {parsed:?}");
     };
     let e = Encodings::metrics(ieee754);
-    let r = Encodings::replication(ieee754);
     let slot = |s: Option<std::num::NonZeroU32>| s.map(std::num::NonZeroU32::get);
     let mut out = Vec::new();
     match command {
@@ -66,24 +67,39 @@ fn rewrite(line: &str, ieee754: bool) -> Vec<u8> {
             s.sample(false).flags,
         ),
         Command::End2 => write::end2(&mut out),
-        Command::ReplayBegin(b) => match b.window {
-            Some((start, end)) => {
-                write::replay_begin(&mut out, r, slot(b.slot), start, end, b.child_now.unwrap())
-            }
-            None => write::replay_begin_chart(&mut out, r, slot(b.slot), b.id.unwrap()),
-        },
-        Command::ReplaySet(s) => write::replay_set(
+        Command::ChartDefinitionEnd(d) => write::chart_definition_end(
             &mut out,
-            r,
-            slot(s.slot),
-            s.dimension.unwrap(),
-            s.value.as_f64(),
-            s.flags,
-            true,
+            d.first_entry,
+            d.last_entry,
+            d.wall_clock_time.unwrap(),
         ),
-        Command::ReplayDimensionState(s) => write::replay_dimension_state(
-            &mut out,
-            r,
+        replay => return rewrite_replay(replay, ieee754),
+    }
+    out
+}
+
+/// The child without `IEEE754` had no `SLOTS` either.
+fn rewrite_replay(command: Command<'_>, ieee754: bool) -> Vec<u8> {
+    let mut out = ReplayWriter::new(ReplayFormat {
+        slots: ieee754,
+        ieee754,
+        anomaly_bit: true,
+    });
+    let slot = |s: Option<std::num::NonZeroU32>| s.map_or(0, std::num::NonZeroU32::get);
+    match command {
+        Command::ReplayBegin(b) => match b.window {
+            Some((start, end)) => out.begin_point(slot(b.slot), start, end, b.child_now.unwrap()),
+            None => out.begin_chart(slot(b.slot), b.id.unwrap()),
+        },
+        Command::ReplaySet(s) => {
+            out.set(
+                slot(s.slot),
+                s.dimension.unwrap(),
+                s.value.as_f64(),
+                s.flags,
+            );
+        }
+        Command::ReplayDimensionState(s) => out.dimension_state(
             slot(s.slot),
             s.dimension.unwrap(),
             s.last_collected_ut,
@@ -91,31 +107,19 @@ fn rewrite(line: &str, ieee754: bool) -> Vec<u8> {
             s.last_calculated_value,
             s.last_stored_value,
         ),
-        Command::ReplayChartState(s) => {
-            write::replay_chart_state(&mut out, r, s.last_collected_ut, s.last_updated_ut)
-        }
-        Command::ReplayEnd(x) => write::replay_end(
-            &mut out,
-            r,
-            &ReplayEndLine {
-                update_every: x.update_every,
-                first_entry: x.first_entry,
-                last_entry: x.last_entry,
-                start_streaming: x.start_streaming,
-                after: x.first_requested,
-                before: x.last_requested,
-                now: x.child_world_time.unwrap(),
-            },
-        ),
-        Command::ChartDefinitionEnd(d) => write::chart_definition_end(
-            &mut out,
-            d.first_entry,
-            d.last_entry,
-            d.wall_clock_time.unwrap(),
-        ),
-        other => panic!("{line:?}: {other:?}"),
+        Command::ReplayChartState(s) => out.chart_state(s.last_collected_ut, s.last_updated_ut),
+        Command::ReplayEnd(x) => out.end(&ReplayEndLine {
+            update_every: x.update_every,
+            first_entry: x.first_entry,
+            last_entry: x.last_entry,
+            start_streaming: x.start_streaming,
+            after: x.first_requested,
+            before: x.last_requested,
+            now: x.child_world_time.unwrap(),
+        }),
+        other => panic!("{other:?}"),
     }
-    out
+    out.into_text()
 }
 
 #[test]

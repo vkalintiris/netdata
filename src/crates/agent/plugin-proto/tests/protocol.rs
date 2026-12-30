@@ -2,11 +2,15 @@
 //! Keyword behaviour read from `pluginsd_parser.c`, `pluginsd_replication.c`, `pluginsd_functions.c`,
 //! `pluginsd_dyncfg.c` and `stream-sender-execute.c`; written lines from the format strings of the senders.
 
+use std::num::NonZeroU32;
+
 use nd_base::{Algorithm, ChartType, SnFlags};
 use nd_plugin_proto::command::*;
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
 use nd_plugin_proto::parent::{Call, ParentCommand, ParentEvent, ReplayRequest};
-use nd_plugin_proto::write::{self, Encodings, Value};
+use nd_plugin_proto::write::{
+    self, Encodings, ReplayEndLine, ReplayFormat, ReplayWriter, SetValue, Value,
+};
 use nd_plugin_proto::{
     BodyKind, Command, Encoded, Error, Event, LineBuffer, ParentParser, Parser, Repertoire,
 };
@@ -378,6 +382,13 @@ fn replication() {
         panic!()
     };
     assert_eq!((s.dimension, s.sample().1), (None, SnFlags::NONE));
+    for line in ["RSET d 1 AE\n", "RSET d null\n", "RSET d nan A\n"] {
+        let Command::ReplaySet(s) = child(line) else {
+            panic!()
+        };
+        let (value, flags) = s.sample();
+        assert!(value.is_nan() && flags == EMPTY_SLOT, "{line}");
+    }
     let Command::ReplayDimensionState(s) = child("RDSTATE d #B 5 @D/wAAAAAAAA\n") else {
         panic!()
     };
@@ -404,6 +415,10 @@ fn replication() {
         ),
         (1, 5, true, None)
     );
+    let Command::ReplayEnd(r) = child("REND #B 2 3 x 4 5\n") else {
+        panic!()
+    };
+    assert_eq!((r.update_every, r.start_streaming), (1, false));
     assert!(rejected("REND 1 2 3 true 4\n"));
 }
 
@@ -616,17 +631,25 @@ fn parent_commands() {
         parser.parse(&line).unwrap(),
         Some(ParentEvent::Command(ParentCommand::ReplayChart(replay)))
     );
-    let Some(ParentEvent::Command(ParentCommand::ReplayChart(r))) =
-        parser.parse(b"REPLAY_CHART c false 1 -2\n").unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!((r.after, r.before, r.start_streaming), (0, 0, false));
+    // one time that is not valid makes both zero
+    for line in [
+        "REPLAY_CHART c false 1 -2\n",
+        "REPLAY_CHART c yes 10 2x\n",
+        "REPLAY_CHART c yes 1 9223372036854775808\n",
+    ] {
+        let Some(ParentEvent::Command(ParentCommand::ReplayChart(r))) =
+            parser.parse(line.as_bytes()).unwrap()
+        else {
+            panic!("{line}")
+        };
+        assert_eq!((r.after, r.before, r.start_streaming), (0, 0, false));
+    }
 
     for line in [
         &b"QUIT\n"[..],
         b"FUNCTION a 1\n",
         b"FUNCTION_CANCEL\n",
+        b"REPLAY_CHART c true 1\n",
         b"\n",
     ] {
         assert_eq!(parser.parse(line).unwrap(), Some(ParentEvent::Ignored));
@@ -815,38 +838,19 @@ fn data_written() {
     assert_eq!(written(write::end), "END\n");
 }
 
-#[test]
-fn replication_written() {
-    let decimal = Encodings::replication(false);
-    assert_eq!(
-        written(|o| write::replay_begin_chart(o, decimal, Some(2), b"c")),
-        "RBEGIN SLOT:2 'c'\n"
-    );
-    assert_eq!(
-        written(|o| write::replay_begin(o, decimal, None, 1, 2, 3)),
-        "RBEGIN '' 1 2 3\n"
-    );
-    let line =
-        written(|o| write::replay_set(o, decimal, None, b"d", 1.0, SnFlags::NOT_ANOMALOUS, false));
-    assert_eq!(line, "RSET \"d\" 1 ''\n");
-    let line = written(|o| {
-        write::replay_dimension_state(
-            o,
-            decimal,
-            None,
-            b"d",
-            5,
-            write::SetValue::Int(-2),
-            1.5,
-            f64::NAN,
-        );
-    });
-    assert_eq!(line, "RDSTATE 'd' 5 -2 1.5 null\n");
-    assert_eq!(
-        written(|o| write::replay_chart_state(o, decimal, 1, 2)),
-        "RSSTATE 1 2\n"
-    );
-    let mut end = write::ReplayEndLine {
+/// One answer with every kind of line.
+fn answer(format: ReplayFormat) -> String {
+    let mut out = ReplayWriter::new(format);
+    out.begin_chart(5, b"system.cpu");
+    out.begin_point(5, 1000, 1001, 1002);
+    let both = SnFlags::NOT_ANOMALOUS.with(SnFlags::RESET);
+    out.set(1, b"user", 1.5, both);
+    out.set(2, b"system", f64::NAN, EMPTY_SLOT);
+    out.set(3, b"idle", -2.0, SnFlags::NONE);
+    out.dimension_state(1, b"user", 1_000_000, SetValue::Int(-3), 1.5, 2.0);
+    out.dimension_state(4, b"load", 1_000_000, SetValue::Float(0.5), 1.5, f64::NAN);
+    out.chart_state(1_000_000, 2_000_000);
+    out.end(&ReplayEndLine {
         update_every: 1,
         first_entry: 2,
         last_entry: 3,
@@ -854,16 +858,133 @@ fn replication_written() {
         after: 4,
         before: 5,
         now: 6,
-    };
+    });
+    String::from_utf8(out.into_text()).unwrap()
+}
+
+const ALL: ReplayFormat = ReplayFormat {
+    slots: true,
+    ieee754: true,
+    anomaly_bit: true,
+};
+
+#[test]
+fn replication_written() {
     assert_eq!(
-        written(|o| write::replay_end(o, decimal, &end)),
-        "REND 1 2 3 true  4 5 6\n"
+        answer(ReplayFormat::default()),
+        "RBEGIN 'system.cpu'\n\
+         RBEGIN '' 1000 1001 1002\n\
+         RSET \"user\" 1.5 R\n\
+         RSET \"system\" null E\n\
+         RSET \"idle\" -2 ''\n\
+         RDSTATE 'user' 1000000 -3 1.5 2\n\
+         RDSTATE 'load' 1000000 0.5 1.5 null\n\
+         RSSTATE 1000000 2000000\n\
+         REND 1 2 3 true  4 5 6\n"
     );
-    end.start_streaming = false;
+    let encoded = answer(ALL);
+    assert!(encoded.starts_with(
+        "RBEGIN SLOT:#F 'system.cpu'\nRBEGIN SLOT:#F '' #Po #Pp #Pq\nRSET SLOT:#B \"user\" @"
+    ));
+    assert!(encoded.contains(" AR\n") && encoded.contains("RDSTATE SLOT:#B 'user' #D0JA -#D "));
+    assert!(encoded.ends_with("REND #B #C #D true  #E #F #G\n"));
+
+    let mut out = ReplayWriter::new(ReplayFormat {
+        slots: true,
+        ..ReplayFormat::default()
+    });
+    out.begin_chart(2, b"c");
+    out.end(&ReplayEndLine::default());
+    out.unknown_chart(b"no.chart", 77);
     assert_eq!(
-        written(|o| write::replay_end(o, decimal, &end)),
-        "REND 1 2 3 false 4 5 6\n"
+        String::from_utf8_lossy(out.text()),
+        "RBEGIN SLOT:2 'c'\nREND 0 0 0 false 0 0 0\n\
+         RBEGIN SLOT:0 'no.chart'\nREND 0 0 0 true  0 0 77\n"
     );
+}
+
+/// The parent reads what the child writes, whatever they agreed on.
+#[test]
+fn replication_read_again() {
+    for number in 0..8 {
+        let format = ReplayFormat {
+            slots: number & 1 != 0,
+            ieee754: number & 2 != 0,
+            anomaly_bit: number & 4 != 0,
+        };
+        let slot = |slot| NonZeroU32::new(slot).filter(|_| format.slots);
+        let text = answer(format);
+        let commands: Vec<_> = text.split_inclusive('\n').map(child).collect();
+        let [
+            Command::ReplayBegin(chart),
+            Command::ReplayBegin(point),
+            sets @ ..,
+            Command::ReplayDimensionState(user),
+            Command::ReplayDimensionState(load),
+            Command::ReplayChartState(state),
+            Command::ReplayEnd(end),
+        ] = commands.as_slice()
+        else {
+            panic!("{text}")
+        };
+        assert_eq!(
+            (chart.slot, chart.id, chart.window),
+            (slot(5), Some(&b"system.cpu"[..]), None)
+        );
+        assert_eq!(
+            (point.slot, point.id, point.window, point.child_now),
+            (slot(5), None, Some((1000, 1001)), Some(1002))
+        );
+
+        let sets: Vec<_> = sets
+            .iter()
+            .map(|set| match set {
+                Command::ReplaySet(set) => (set.slot, set.dimension.unwrap(), set.sample()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let anomaly = if format.anomaly_bit {
+            SnFlags::NOT_ANOMALOUS
+        } else {
+            SnFlags::NONE
+        };
+        assert_eq!(
+            [sets[0], sets[2]],
+            [
+                (slot(1), &b"user"[..], (1.5, anomaly.with(SnFlags::RESET))),
+                (slot(3), &b"idle"[..], (-2.0, SnFlags::NONE)),
+            ]
+        );
+        assert_eq!(sets.len(), 3);
+        assert_eq!((sets[1].0, sets[1].1), (slot(2), &b"system"[..]));
+        assert!(sets[1].2.0.is_nan() && sets[1].2.1 == EMPTY_SLOT);
+
+        assert_eq!(
+            (user.slot, user.dimension, user.last_collected_ut),
+            (slot(1), Some(&b"user"[..]), 1_000_000)
+        );
+        assert_eq!(user.last_collected_value.as_i64(), -3);
+        assert_eq!(
+            (user.last_calculated_value, user.last_stored_value),
+            (1.5, 2.0)
+        );
+        assert_eq!(load.last_collected_value.as_f64(), 0.5);
+        assert!(load.last_stored_value.is_nan());
+        assert_eq!(
+            (state.last_collected_ut, state.last_updated_ut),
+            (1_000_000, 2_000_000)
+        );
+        let expected = ReplayEnd {
+            update_every: 1,
+            first_entry: 2,
+            last_entry: 3,
+            start_streaming: true,
+            first_requested: 4,
+            last_requested: 5,
+            child_world_time: Some(6),
+        };
+        assert_eq!(*end, expected);
+    }
 }
 
 #[test]
