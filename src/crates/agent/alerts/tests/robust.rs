@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{BEGIN, BY_NODE, LOCAL, Sim, usage};
+use common::{BEGIN, BY_NODE, LOCAL, Sim, WEB, usage};
 use nd_alerts::{Endpoint, OtherAlerts, page};
 use nd_sqlite::rusqlite::Connection;
 use std::{
@@ -454,5 +454,70 @@ fn a_rule_that_runs_seldom_waits_for_a_query_that_takes_long() {
     sim.load();
     sim.run(601, &[(LOCAL, "disk.root", 95.0)]);
     // at its first run, without the other threads
+    assert_eq!(statuses(&sim), ["CRITICAL"]);
+}
+
+/// A simulation in which every query takes too long, loaded, and run until its queries are apart.
+fn all_slow(rules: &str) -> Sim {
+    let mut sim = Sim::new(rules);
+    let alerts = std::mem::replace(&mut sim.alerts, Sim::new("groups: []").alerts);
+    sim.alerts = alerts.run_slow_apart(Duration::ZERO);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    sim
+}
+
+/// The fault: each run judged the last answer again, so one value that was too high for a moment satisfied `for`.
+#[test]
+fn an_answer_that_is_read_again_does_not_count_for_for() {
+    let mut sim = all_slow(&usage().replace("        unit:", "        for: 60s\n        unit:"));
+    sim.run(10, &[(LOCAL, "disk.root", 95.0)]);
+    assert!(sim.alerts.answer_slow());
+    // the threads are busy with other queries
+    sim.run(90, &[(LOCAL, "disk.root", 10.0)]);
+    assert_eq!(statuses(&sim), [""; 0]);
+    let listing = sim.alerts.respond(Endpoint::Rules, None, "").1;
+    assert!(!listing.contains("new answer"), "{listing}");
+}
+
+#[test]
+fn an_answer_raises_nothing_for_a_node_that_has_stopped_since() {
+    let mut sim = Sim::new(&usage());
+    let alerts = std::mem::replace(&mut sim.alerts, Sim::new("groups: []").alerts);
+    sim.alerts = alerts.run_slow_apart(Duration::ZERO);
+    sim.add_node(WEB, "web");
+    sim.chart(WEB, "disk.root", "/");
+    sim.load();
+    sim.run(10, &[(WEB, "disk.root", 95.0)]);
+    assert!(sim.alerts.answer_slow());
+    sim.state.borrow_mut().nodes[1].runs = false;
+    sim.run(10, &[]);
+    assert_eq!(statuses(&sim), [""; 0]);
+}
+
+#[test]
+fn a_value_has_the_time_of_its_query() {
+    let mut sim = all_slow(&usage());
+    let values = [(LOCAL, "disk.root", 95.0)];
+    sim.run(10, &values);
+    let asked = sim.state.borrow().now;
+    assert!(sim.alerts.answer_slow());
+    sim.run(10, &values);
+    let mut updated = Vec::new();
+    let node = uuid::Uuid::parse_str(LOCAL).unwrap();
+    OtherAlerts::alerts(&sim.alerts, node.as_bytes(), &mut |alert| {
+        updated.push(alert.updated);
+    });
+    assert_eq!(updated, [asked]);
+}
+
+#[test]
+fn answers_are_kept_when_the_files_are_loaded_again() {
+    let mut sim = all_slow(&usage());
+    let values = [(LOCAL, "disk.root", 95.0)];
+    sim.run(10, &values);
+    assert!(sim.alerts.answer_slow());
+    sim.load();
+    sim.run(10, &values);
     assert_eq!(statuses(&sim), ["CRITICAL"]);
 }

@@ -22,6 +22,8 @@
 //!
 //! The rules run one after the other. After [`Alerts::run_slow_apart`], a query that takes longer than that time runs on the
 //! threads that call [`Alerts::run_slow`], and the others go on.
+//! Its rule judges each answer once; between two answers its alerts stay as they are, and the rows of nodes that stopped
+//! meanwhile do not count.
 //!
 //! # What the daemon connects
 //!

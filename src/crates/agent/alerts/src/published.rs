@@ -83,7 +83,11 @@ impl Published {
         refused: &BTreeSet<String>,
         shown: &HashMap<u32, Shown>,
         default_recipient: &str,
+        errors: Vec<Option<String>>,
+        asked: &HashMap<u32, (i64, i64)>,
     ) -> Self {
+        // of the rules that run, in their order
+        let mut errors = errors.into_iter();
         let groups = files
             .groups()
             .zip(engine.groups())
@@ -97,8 +101,15 @@ impl Published {
                     let one = |alert: &Alert| {
                         let settings = engine.settings(rule, alert);
                         let shown = shown.get(&alert.id)?;
+                        let mut shown_alert = alert.clone();
+                        if let Some(&(run_ms, at_ms)) = asked.get(&alert.id)
+                            && alert.value_ms == Some(run_ms)
+                        {
+                            // the time of the value is that of its query
+                            shown_alert.value_ms = Some(at_ms);
+                        }
                         Some(Arc::new(One {
-                            alert: alert.clone(),
+                            alert: shown_alert,
                             shown: shown.clone(),
                             source: shown.origin.source(),
                             summary_text: text_of(&rule.annotation_texts, "summary").to_owned(),
@@ -124,7 +135,7 @@ impl Published {
                         annotations: rule.annotation_texts.clone(),
                         last_run_ms: state.and_then(|state| state.last_run_ms),
                         error: match state {
-                            Some(state) => state.error.clone(),
+                            Some(_) => errors.next().flatten(),
                             None => Some(refusal(&rule.name)),
                         },
                         alerts: alerts.filter_map(one).collect(),

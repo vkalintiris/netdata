@@ -9,10 +9,10 @@ use crate::{
     database,
     definition::{Definition, text_of},
     figures::Counters,
-    files::Files,
+    files::{Files, Found},
     log::{self, OtherAlerts, Sums, Which, status_of},
     mail::Mails,
-    nodes::{Node, Nodes},
+    nodes::{Named, Node, Nodes},
     page::{self, ACCEPTED_BUT_OFF, BUSY, Form, OK, REFUSED, ROOT},
     place::{self, LOOK_BACK, Place, Series},
     post::{self, Raised, Script},
@@ -90,6 +90,8 @@ pub struct Alerts<D: Daemon> {
     config: Mutex<Config>,
     shelf: Shelf,
     schedule: Schedule,
+    /// One load at a time, so that what was read last is used last.
+    reading: Mutex<()>,
     /// One trial of a change at a time.
     trying: Mutex<()>,
     /// The daemon ends: queries are stopped.
@@ -119,6 +121,10 @@ struct State {
     problems: BTreeSet<String>,
     /// The rules are other ones than at the last run.
     has_new_rules: bool,
+    /// The last error of each rule whose query runs apart, for the runs that have no new answer.
+    errors: HashMap<slow::Reader, String>,
+    /// By the number of an alert whose value is of a query that ran apart: the run that judged it, and when it was asked.
+    asked: HashMap<u32, (i64, i64)>,
     /// The changes of the dashboard that are in use, without their rules, which are in `files`.
     changes: Changes,
     /// The alerts as the last run left them.
@@ -194,6 +200,7 @@ impl<D: Daemon> Alerts<D> {
             config: Mutex::new(Config::new()),
             shelf: Shelf::default(),
             schedule: Schedule::new(),
+            reading: Mutex::default(),
             trying: Mutex::default(),
             stopping: Cancellation::default(),
             wake: Default::default(),
@@ -206,7 +213,7 @@ impl<D: Daemon> Alerts<D> {
     }
 
     /// A query of a rule that takes longer than this runs apart from the others from then on: threads have to call
-    /// [`run_slow`](Self::run_slow). Its rule uses the last answer, which is some seconds old, and has none at first.
+    /// [`run_slow`](Self::run_slow). Its rule judges each answer of these once, and its alerts stay as they are between them.
     pub fn run_slow_apart(self, patience: Duration) -> Self {
         Self {
             patience: Some(patience),
@@ -223,12 +230,15 @@ impl<D: Daemon> Alerts<D> {
     pub fn answer_slow(&self) -> bool {
         self.slow.answer_next(|text, offset_ms| {
             let time_ms = self.now_ms();
-            let Some(nodes) = self.read_nodes(time_ms) else {
-                return Err("the daemon ends".into());
+            let ask = || {
+                let Some(nodes) = self.read_nodes(time_ms) else {
+                    return Err("the daemon ends".into());
+                };
+                let query = Query::new(text, self.engine_options())?;
+                let reads = |guid: &[u8]| nodes.runs(guid);
+                World::new(self, &reads, &nodes).ask(&query, time_ms - offset_ms, QUERY_TIME)
             };
-            let query = Query::new(text, self.engine_options())?;
-            let reads = |guid: &[u8]| nodes.runs(guid);
-            World::new(self, &reads, &nodes).ask(&query, time_ms - offset_ms, QUERY_TIME)
+            (ask(), time_ms)
         })
     }
 
@@ -313,6 +323,9 @@ impl<D: Daemon> Alerts<D> {
             tell_problem(text);
             Vec::push(&mut problems.borrow_mut(), text.to_owned());
         };
+        let _reading = lock(&self.reading);
+        // not under the lock of the state: a slow disk would hold up all rules
+        let found = self.find_files();
         let is_done = self.contain(|current| {
             let (mut state, saved) = match current.take() {
                 Some(mut state) => {
@@ -334,7 +347,7 @@ impl<D: Daemon> Alerts<D> {
                     (state, saved)
                 }
             };
-            self.read_files(&mut state, saved, tell);
+            self.take_files(&mut state, found, saved, tell);
             *current = Some(state);
         });
         lock(&self.waits_since).get_or_insert_with(|| self.uptime());
@@ -346,16 +359,17 @@ impl<D: Daemon> Alerts<D> {
         problems
     }
 
-    fn read_files(&self, state: &mut State, saved: Saved, tell: impl Fn(&str)) {
+    fn find_files(&self) -> Found {
+        let stock = self.options.stock_directory.as_deref();
+        Found::read(&self.options.user_directory, stock, self.engine_options())
+    }
+
+    fn take_files(&self, state: &mut State, found: Found, saved: Saved, tell: impl Fn(&str)) {
         let options = self.engine_options();
         state.store.retention_ms =
             i64::try_from(self.options.log_retention.as_millis()).unwrap_or(i64::MAX);
         state.store.has_files = false;
-        let stock = self.options.stock_directory.as_deref();
-        for problem in state
-            .files
-            .load(&self.options.user_directory, stock, options)
-        {
+        for problem in state.files.take(found) {
             tell(&problem);
         }
         self.list_all(&state.files, options);
@@ -388,6 +402,8 @@ impl<D: Daemon> Alerts<D> {
             shown: past.shown,
             problems: BTreeSet::new(),
             has_new_rules: true,
+            errors: HashMap::new(),
+            asked: HashMap::new(),
             changes: Changes::default(),
             published: Arc::default(),
             cloud: Cloud::default(),
@@ -414,7 +430,7 @@ impl<D: Daemon> Alerts<D> {
             Some(past) => {
                 let store = std::mem::replace(&mut state.store, Store::new(self.database.clone()));
                 let (mut read, saved) = self.restore(store, past);
-                self.read_files(&mut read, saved, tell_problem);
+                self.take_files(&mut read, self.find_files(), saved, tell_problem);
                 if state.was_away {
                     read.engine.after_outage(self.now_ms());
                 }
@@ -767,6 +783,8 @@ impl<D: Daemon> Alerts<D> {
             &state.refused,
             &state.shown,
             &self.options.default_recipient,
+            state.errors_of_rules(),
+            &state.asked,
         ));
         self.shelf.publish(state.published.clone());
     }
@@ -867,9 +885,6 @@ impl<D: Daemon> Alerts<D> {
     /// Runs the rules that are due. None when the daemon stops.
     fn evaluate(&self, state: &mut State, time_ms: i64, nodes: &Nodes) -> Option<Vec<Transition>> {
         let reads = |guid: &[u8]| nodes.runs(guid);
-        if state.has_new_rules {
-            self.slow.clear();
-        }
         // for a rule that panics halfway
         let before = state.engine.save();
         let uptime = self.uptime();
@@ -931,6 +946,8 @@ impl<D: Daemon> Alerts<D> {
         }
         let alive: HashSet<u32> = alerts(&state.engine).map(|(_, alert)| alert.id).collect();
         state.shown.retain(|number, _| alive.contains(number));
+        state.note_slow(time_ms, &world);
+        state.asked.retain(|number, _| alive.contains(number));
         Some(transitions)
     }
 
@@ -1169,11 +1186,49 @@ impl State {
     }
 
     /// Tells each problem of a rule once, as long as it lasts.
+    /// The readers of [`Engine::alerts`], in its order.
+    fn readers(&self) -> impl Iterator<Item = slow::Reader> {
+        let rules = self.engine.alerts();
+        slow::readers(rules.map(|(rule, ..)| (rule.name.as_str(), rule.query.text.as_str())))
+    }
+
+    /// What is wrong with each rule, in the order of [`Engine::alerts`]. A run without a new answer says nothing about that.
+    fn errors_of_rules(&self) -> Vec<Option<String>> {
+        let errors = self.engine.alerts().zip(self.readers());
+        errors
+            .map(|((.., error), reader)| match error {
+                Some(slow::NOT_NEW) => self.errors.get(&reader).cloned(),
+                error => error.map(str::to_owned),
+            })
+            .collect()
+    }
+
+    /// Keeps what the runs without a new answer need, and notes when the values of this run were asked.
+    fn note_slow<D: Daemon>(&mut self, time_ms: i64, world: &World<'_, D>) {
+        let answered = world.answered.borrow();
+        let readers: Vec<_> = self.readers().collect();
+        for ((_, alerts, error), reader) in self.engine.alerts().zip(readers) {
+            if let Some(&at_ms) = answered.get(&reader) {
+                for alert in alerts.values() {
+                    if alert.value_ms == Some(time_ms) {
+                        self.asked.insert(alert.id, (time_ms, at_ms));
+                    }
+                }
+            }
+            match error {
+                Some(slow::NOT_NEW) => {}
+                Some(error) => _ = self.errors.insert(reader, error.to_owned()),
+                None => _ = self.errors.remove(&reader),
+            }
+        }
+    }
+
     fn tell_problems(&mut self) {
-        let problem = |(rule, _, error): (&Rule, _, Option<&str>)| {
+        let problems = self.engine.alerts().zip(self.errors_of_rules());
+        let problem = |((rule, ..), error): ((&Rule, _, _), Option<String>)| {
             Some(format!("the alert {}: {}", rule.name, error?))
         };
-        let problems: BTreeSet<_> = self.engine.alerts().filter_map(problem).collect();
+        let problems: BTreeSet<_> = problems.filter_map(problem).collect();
         for problem in problems.difference(&self.problems) {
             tell_problem(problem);
         }
@@ -1297,6 +1352,12 @@ struct World<'a, D: Daemon> {
     watched: Indexes,
     /// The queries of the engine's rules by their addresses, with the rule of each.
     rules: HashMap<usize, (String, String)>,
+    /// The queries of which a rule judges each answer once, those of `expr`, by their addresses.
+    readers: HashMap<usize, slow::Reader>,
+    /// When the answers that rules got of queries that run apart were asked.
+    answered: RefCell<HashMap<slow::Reader, i64>>,
+    /// How long this run has waited for queries that turned out to take long.
+    waited: Cell<Duration>,
     /// How often the rules of these queries run.
     intervals: HashMap<usize, i64>,
     /// Those of rules that do not run.
@@ -1327,6 +1388,9 @@ impl<'a, D: Daemon> World<'a, D> {
             selected: RefCell::default(),
             watched: RefCell::default(),
             rules: HashMap::new(),
+            readers: HashMap::new(),
+            answered: RefCell::default(),
+            waited: Cell::default(),
             intervals: HashMap::new(),
             blocked: HashSet::new(),
             last: Cell::new(0),
@@ -1339,7 +1403,11 @@ impl<'a, D: Daemon> World<'a, D> {
             .groups()
             .iter()
             .flat_map(|group| group.rules.iter().map(|_| group.interval_ms));
-        for ((rule, ..), interval_ms) in engine.alerts().zip(intervals) {
+        let names = engine.alerts();
+        let readers = slow::readers(names.map(|(rule, ..)| (&*rule.name, &*rule.query.text)));
+        for (((rule, ..), interval_ms), reader) in engine.alerts().zip(intervals).zip(readers) {
+            let main = std::ptr::from_ref(&rule.query) as usize;
+            self.readers.insert(main, reader);
             let every_ms = rule.every_ms.unwrap_or(interval_ms);
             let name = (rule.name.clone(), rule.query.text.clone());
             let is_blocked = defective.contains(&name);
@@ -1417,6 +1485,16 @@ impl<'a, D: Daemon> World<'a, D> {
         rows
     }
 
+    /// Without the rows of nodes that are gone or do not run since the query was asked.
+    fn still_there(&self, mut rows: Vec<Row>) -> Vec<Row> {
+        rows.retain(|row| match self.nodes.named(&row.labels) {
+            Named::Node(node) => node.runs,
+            Named::Gone => false,
+            Named::Unclear | Named::Nobody => true,
+        });
+        rows
+    }
+
     /// The place of an alert stays what it was at first, so this waits for the answer.
     fn ask_now(&self, query: &Query, time_ms: i64) -> Result<Vec<Row>, String> {
         self.ask(query, time_ms, QUERY_TIME)
@@ -1463,12 +1541,29 @@ impl<D: Daemon> Data for World<'_, D> {
         }
         let next_due = every_ms - run_ms.rem_euclid(every_ms);
         let next_due = Duration::from_millis(next_due.unsigned_abs());
-        if let Some(answer) = slow.take(&query.text, offset_ms, next_due, patience) {
-            return answer;
+        let reader = self.readers.get(&address);
+        let taken = slow.take(&query.text, offset_ms, reader, run_ms, next_due, patience);
+        match taken {
+            Some(slow::Taken::Waiting) => return Err(slow::NO_ANSWER.into()),
+            Some(slow::Taken::Old) => return Err(slow::NOT_NEW.into()),
+            Some(slow::Taken::Answer(answer, at_ms)) => {
+                if let Some(reader) = reader {
+                    self.answered.borrow_mut().insert(reader.clone(), at_ms);
+                }
+                return answer.map(|rows| self.still_there(rows));
+            }
+            None => {}
         }
+        // after a start, many queries may take long: they do not each cost the whole patience
+        let limit = if self.waited.get() < patience {
+            patience
+        } else {
+            patience / 10
+        };
         let start = Instant::now();
-        let answer = self.ask(query, time_ms, patience);
-        if answer.is_err() && start.elapsed() >= patience {
+        let answer = self.ask(query, time_ms, limit);
+        if answer.is_err() && start.elapsed() >= limit {
+            self.waited.set(self.waited.get() + start.elapsed());
             slow.add(&query.text, offset_ms);
             return Err(slow::NO_ANSWER.into());
         }

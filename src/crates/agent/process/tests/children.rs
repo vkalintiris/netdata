@@ -315,6 +315,32 @@ async fn a_flood_on_stderr_is_slowed_down_and_kept() {
     assert!(took >= Duration::from_millis(500), "{took:?}");
 }
 
+/// The fault: lines of which nothing is logged were read as fast as they came.
+#[tokio::test]
+async fn empty_lines_and_binary_output_are_slowed_down_too() {
+    let writes = [
+        // 200,000 empty lines
+        (10_000, "head -c 200000 /dev/zero | tr '\\0' '\\n' >&2"),
+        // 1 MiB without a line end
+        (100, "head -c 1048576 /dev/zero >&2"),
+    ];
+    for (lines, script) in writes {
+        let (spawner, log) = spawner_with(StderrLimits {
+            lines,
+            period: Duration::from_millis(100),
+            ..StderrLimits::default()
+        });
+        let mut c = Command::shell(script);
+        c.stderr(nd_process::Stderr::Log("blank".into()));
+        let started = Instant::now();
+        let mut child = spawner.spawn(&c).unwrap();
+        assert!(child.wait().await.success());
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(500), "{script}: {took:?}");
+        assert!(log.0.lock().unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn an_endless_stderr_line_and_one_that_never_stops() {
     let (spawner, log) = spawner_with(StderrLimits {

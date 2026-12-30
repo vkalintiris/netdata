@@ -35,6 +35,56 @@ const DEEPEST: usize = 4;
 /// All rules of the package together have some hundred KiB.
 const LARGEST: u64 = 16 << 20;
 
+/// The path of a file below its directory and as a whole, whether it is of the package, and its text with the content or
+/// what is wrong with it.
+type FoundFile = (String, PathBuf, bool, Result<(String, File), Vec<String>>);
+
+/// What a look at the directories found. It waits for the disk, [`Files::take`] does not.
+pub(crate) struct Found {
+    files: Vec<FoundFile>,
+    problems: Vec<String>,
+    is_complete: bool,
+    is_user_complete: bool,
+}
+
+impl Found {
+    pub(crate) fn read(user: &Path, stock: Option<&Path>, options: EngineOptions) -> Self {
+        let (mut found, mut problems) = (BTreeMap::new(), Vec::new());
+        let (mut is_complete, mut is_user_complete) = (true, true);
+        for directory in stock.into_iter().chain([user]) {
+            if let Err((path, error)) = find(directory, directory, 1, &mut found)
+                && !(path == directory && error.kind() == io::ErrorKind::NotFound)
+            {
+                problems.push(format!("cannot read {}: {error}", path.display()));
+                is_complete = false;
+                is_user_complete = directory != user;
+            }
+        }
+        let files = found.into_iter().map(|(name, path)| {
+            let content = read(&path)
+                .map_err(|error| vec![error.to_string()])
+                .and_then(|bytes| {
+                    String::from_utf8(bytes).map_err(|_| vec!["the text is not UTF-8".into()])
+                })
+                .and_then(|text| {
+                    let texts = |problems: Vec<netdata_alert_rules::Problem>| {
+                        problems.iter().map(ToString::to_string).collect::<Vec<_>>()
+                    };
+                    let content = file::parse(&text, options).map_err(texts)?;
+                    Ok((text, content))
+                });
+            let is_stock = !path.starts_with(user);
+            (name, path, is_stock, content)
+        });
+        Self {
+            files: files.collect(),
+            problems,
+            is_complete,
+            is_user_complete,
+        }
+    }
+}
+
 impl Files {
     /// The files as an earlier Agent used them, by their names. Before the first [`Files::load`], which needs only those that are
     /// broken now.
@@ -91,41 +141,18 @@ impl Files {
         }));
     }
 
-    /// Reads all files again. A file of the user hides that of the package with the same path in the directory. One that
+    /// Takes the files that were read in place of those before. A file of the user hides that of the package with the same path in the directory. One that
     /// cannot be used now stays as it was, and so do all of a directory that cannot be read. The problems tell which.
-    pub(crate) fn load(
-        &mut self,
-        user: &Path,
-        stock: Option<&Path>,
-        options: EngineOptions,
-    ) -> Vec<String> {
-        let (mut found, mut problems) = (BTreeMap::new(), Vec::new());
-        let (mut is_complete, mut is_user_complete) = (true, true);
-        for directory in stock.into_iter().chain([user]) {
-            if let Err((path, error)) = find(directory, directory, 1, &mut found)
-                && !(path == directory && error.kind() == io::ErrorKind::NotFound)
-            {
-                problems.push(format!("cannot read {}: {error}", path.display()));
-                is_complete = false;
-                is_user_complete = directory != user;
-            }
-        }
+    pub(crate) fn take(&mut self, found: Found) -> Vec<String> {
+        let Found {
+            files,
+            mut problems,
+            is_complete,
+            is_user_complete,
+        } = found;
         let mut before = std::mem::take(&mut self.0);
-        for (name, path) in found {
-            let content = read(&path)
-                .map_err(|error| vec![error.to_string()])
-                .and_then(|bytes| {
-                    String::from_utf8(bytes).map_err(|_| vec!["the text is not UTF-8".into()])
-                })
-                .and_then(|text| {
-                    let texts = |problems: Vec<netdata_alert_rules::Problem>| {
-                        problems.iter().map(ToString::to_string).collect::<Vec<_>>()
-                    };
-                    let content = file::parse(&text, options).map_err(texts)?;
-                    Ok((text, content))
-                });
+        for (name, path, is_stock, content) in files {
             let last = before.remove(&name);
-            let is_stock = !path.starts_with(user);
             // The user can have a file here that hides this one and cannot be seen now.
             if is_stock
                 && !is_user_complete
@@ -257,6 +284,17 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Files {
+        fn load(
+            &mut self,
+            user: &Path,
+            stock: Option<&Path>,
+            options: EngineOptions,
+        ) -> Vec<String> {
+            self.take(Found::read(user, stock, options))
+        }
+    }
 
     struct Directory(PathBuf);
 

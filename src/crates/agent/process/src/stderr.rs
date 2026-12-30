@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What children write to stderr, line by line into the log.
 //!
-//! No line is dropped here: who runs a plugin with debug output needs all of it. A child that writes without end is
-//! slowed down instead, by a pipe that is read no faster than the limits allow, so that it can neither fill the memory
-//! of the logger nor keep a processor busy.
+//! All that is read goes to the logger: who runs a plugin with debug output needs all of it. A child that writes
+//! without end is slowed down, by a pipe that is read no faster than the limits allow, so that it can neither fill the
+//! memory of the logger nor keep a processor busy. The logger can still lose lines when its output cannot keep up, and
+//! then it says how many.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use tokio::time::Instant;
 pub struct StderrLimits {
     /// A longer line is logged in pieces of this many bytes.
     pub line_max: usize,
-    /// After this many lines in a period, nothing is read until it ends. A long line counts once for each KiB.
+    /// How many lines are read in a period, on average. Each line counts, also an empty one, and once more for each KiB.
     pub lines: u32,
     pub period: Duration,
 }
@@ -118,22 +119,27 @@ struct Lines {
 }
 
 impl Lines {
-    /// Until when nothing is to be read, if the child wrote too much in this period.
+    /// Until when nothing is to be read, if the child wrote too much. What one read took over the limit is owed by
+    /// the periods that follow.
     fn pause(&mut self) -> Option<Instant> {
-        if self.window.elapsed() >= self.limits.period {
+        let lines = self.limits.lines.max(1);
+        let periods = self.window.elapsed().as_nanos() / self.limits.period.as_nanos().max(1);
+        if periods > 0 {
             self.window = Instant::now();
-            self.logged = 0;
+            let allowed = lines.saturating_mul(u32::try_from(periods).unwrap_or(u32::MAX));
+            self.logged = self.logged.saturating_sub(allowed);
         }
-        (self.logged >= self.limits.lines.max(1)).then(|| self.window + self.limits.period)
+        (self.logged >= lines).then(|| self.window + self.limits.period)
     }
 
     /// Logs what `partial` holds as one line.
     fn flush(&mut self) {
         let mut line = std::mem::take(&mut self.partial);
+        // by what was read, also when nothing of it is logged
+        let cost = u32::try_from(1 + line.len() / 1024).unwrap_or(u32::MAX);
+        self.logged = self.logged.saturating_add(cost);
         line.retain(|&c| c == b'\t' || !c.is_ascii_control());
         if !line.iter().all(u8::is_ascii_whitespace) {
-            let cost = u32::try_from(1 + line.len() / 1024).unwrap_or(u32::MAX);
-            self.logged = self.logged.saturating_add(cost);
             let text = String::from_utf8_lossy(&line);
             let kind = if is_structured(&text) {
                 StderrKind::Structured
@@ -227,11 +233,16 @@ pub(crate) fn forward(
                 if after >= DRAIN_BYTES {
                     break;
                 }
-            } else if let Some(until) = lines.pause() {
+                continue;
+            }
+            while let Some(until) = lines.pause() {
                 tokio::select! {
                     () = tokio::time::sleep_until(until) => {}
                     // the rest is bounded, and somebody waits for it
-                    _ = &mut ended => deadline = Some(Instant::now() + DRAIN_TIME),
+                    _ = &mut ended => {
+                        deadline = Some(Instant::now() + DRAIN_TIME);
+                        break;
+                    }
                 }
             }
         }
