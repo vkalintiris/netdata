@@ -13,6 +13,7 @@ use std::{
 };
 
 use nd_base::Seconds;
+use nd_plugin_proto::parent::HistoryRequest;
 use nd_plugin_proto::{Command, Event, LineBuffer, Parser, Repertoire, write};
 use nd_stream_proto::{Capabilities, compression::StreamDecoder, handshake::accept_reply};
 use parking_lot::Mutex;
@@ -395,9 +396,14 @@ impl Session {
 fn ask(id: &str, chart: &KnownChart, first: Seconds, last: Seconds, out: &mut Vec<u8>) {
     // like C, which asks for nothing when it has all that was there at the definition
     if last == 0 || chart.last >= last {
-        return write::replay_chart(out, id.as_bytes(), true, 0, 0);
+        return write::replay_chart(out, id.as_bytes(), HistoryRequest::GoLive);
     }
     let after = if chart.last == 0 { first } else { chart.last };
     let before = last.min(after + STEP);
-    write::replay_chart(out, id.as_bytes(), before >= last, after, before);
+    let history = HistoryRequest::Range {
+        after,
+        before,
+        then_live: before >= last,
+    };
+    write::replay_chart(out, id.as_bytes(), history);
 }

@@ -76,6 +76,7 @@ fn hosts() -> (Arc<Hosts>, Arc<Host>, Arc<Host>) {
 struct Fake {
     session: Option<ChildSession>,
     bytes: u64,
+    refused: Refused,
 }
 
 impl Streaming for Fake {
@@ -89,6 +90,7 @@ impl Streaming for Fake {
         (&*host.machine_guid_text.to_string() == CHILD).then_some(Child {
             bytes_in: self.bytes,
             bytes_out: self.bytes / 10,
+            refused: self.refused,
             session: self.session,
         })
     }
@@ -120,6 +122,7 @@ fn running() -> Fake {
             replicating: Replicating { now: 0, started: 1 },
         }),
         bytes: 1000,
+        refused: Refused::default(),
     }
 }
 
@@ -593,6 +596,7 @@ fn states_of_nodes() {
             replicating: Replicating { now, started },
         }),
         bytes: 1000,
+        refused: Refused::default(),
     };
 
     daemon.collect(0, &Figures::default(), Some(&session(0, 0)));
@@ -617,6 +621,7 @@ fn states_of_nodes() {
     let gone = Fake {
         session: None,
         bytes: 1500,
+        refused: Refused::default(),
     };
     daemon.collect(6, &Figures::default(), Some(&gone));
     assert_eq!(daemon.value(permanent, "stale disconnected"), 1);
@@ -626,6 +631,26 @@ fn states_of_nodes() {
     let traffic = daemon.chart("netdata.network_streaming");
     assert_eq!(traffic.value("in"), Some(1500));
     assert_eq!(traffic.value("out"), Some(650));
+}
+
+#[test]
+fn refused_samples_of_a_child_are_charted() {
+    let mut daemon = daemon(false);
+    let id = format!("netdata.streaming.in.refused.{CHILD}");
+    attach(&daemon.hosts);
+    daemon.collect(0, &Figures::default(), Some(&running()));
+    assert!(daemon.recorder.chart(&id).is_none());
+
+    let mut child = running();
+    child.refused.invalid_time = 3;
+    child.refused.dimension_gone = 1;
+    daemon.collect(1, &Figures::default(), Some(&child));
+    let chart = daemon.chart(&id);
+    assert_eq!(chart.context, "netdata.streaming.in.refused");
+    assert_eq!(chart.label("hostname"), Some("there"));
+    assert_eq!(chart.value("invalid time"), Some(3));
+    assert_eq!(chart.value("dimension gone"), Some(1));
+    assert_eq!(chart.value("clock back"), Some(0));
 }
 
 #[test]

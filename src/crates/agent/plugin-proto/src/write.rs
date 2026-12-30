@@ -11,6 +11,7 @@ use nd_base::{Algorithm, ChartType, SnFlags};
 
 use crate::command::{Access, ChartOptions, EMPTY_SLOT, JsonKind, ValueType};
 use crate::number::{self, Encoding};
+use crate::parent::HistoryRequest;
 
 mod replay;
 
@@ -357,7 +358,15 @@ pub fn end(out: &mut Vec<u8>) {
 }
 
 /// `REPLAY_CHART`, the request of a parent.
-pub fn replay_chart(out: &mut Vec<u8>, id: &[u8], start_streaming: bool, after: i64, before: i64) {
+pub fn replay_chart(out: &mut Vec<u8>, id: &[u8], history: HistoryRequest) {
+    let (start_streaming, after, before) = match history {
+        HistoryRequest::GoLive => (true, 0, 0),
+        HistoryRequest::Range {
+            after,
+            before,
+            then_live,
+        } => (then_live, after, before),
+    };
     out.extend_from_slice(b"REPLAY_CHART");
     quoted(out, &[id, if start_streaming { b"true" } else { b"false" }]);
     append!(out, " {} {}\n", after as u64, before as u64);

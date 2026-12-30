@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use nd_base::{Seconds, StoragePoint};
 use nd_model::{Chart, ChartCollection, Lane};
+use nd_plugin_proto::parent::HistoryRequest;
 use nd_plugin_proto::write::{ReplayEndLine, ReplayFormat, ReplayWriter, SetValue};
 use nd_storage::{Cursor, Priority};
 use nd_stream_proto::Capabilities;
@@ -17,7 +18,6 @@ use super::{
     chart::{ChartStream, DimensionStream},
     host::{HostStream, Session, wall_seconds},
     outbox::Traffic,
-    replicate::Range,
 };
 
 /// A request that ends this many points before now ends now.
@@ -30,6 +30,14 @@ const POINTS_EXTRA: Seconds = 1024;
 const PART_OF_BUFFER: usize = 4;
 /// How many points a storage engine may return that are older than asked for.
 const OLD_POINTS: u32 = 1000;
+
+/// What an answer covers, as its `REND` says it: a chart without a stored sample has zeros for times.
+#[derive(Clone, Copy)]
+struct Range {
+    after: Seconds,
+    before: Seconds,
+    start_streaming: bool,
+}
 
 /// The parent asks for a chart that is not there. Without an answer it would wait for one.
 pub(crate) fn send_unknown(chart: &str, host: &HostStream, session: &Session) {
@@ -49,24 +57,42 @@ fn writer_for(session: &Session) -> ReplayWriter {
     })
 }
 
-pub(crate) fn send(chart: &Arc<Chart>, host: &HostStream, session: &Session, asked: Range) {
+pub(crate) fn send(
+    chart: &Arc<Chart>,
+    host: &HostStream,
+    session: &Session,
+    asked: HistoryRequest,
+) {
     let Some(stream) = ChartStream::of(chart) else {
         // The parent knows it from an earlier definition only, so it was replaced. Its successor is defined by itself.
         send_unknown(&chart.id, host, session);
         return;
     };
     let wall_clock = wall_seconds();
-    let mut range = prepare(chart, asked, wall_clock);
-    if range.after == 0 {
+    let mut range = match prepare(chart, asked, wall_clock) {
+        HistoryRequest::Range {
+            after,
+            before,
+            then_live,
+        } => Range {
+            after,
+            before,
+            start_streaming: then_live,
+        },
         // The parent has all that there was when the chart was defined, or wants no history. In both cases the samples
         // since then, which were not sent because it had not answered yet, are missing.
-        let told_last = stream.known(session.id).map_or(0, |known| known.told_last);
-        let first = chart
-            .retention(Some(0), wall_clock)
-            .map_or(0, |has| has.first);
-        range.after = if first == 0 { 0 } else { told_last.max(first) };
-        range.before = chart.last_updated().min(wall_clock);
-    }
+        HistoryRequest::GoLive => {
+            let told_last = stream.known(session.id).map_or(0, |known| known.told_last);
+            let first = chart
+                .retention(Some(0), wall_clock)
+                .map_or(0, |has| has.first);
+            Range {
+                after: if first == 0 { 0 } else { told_last.max(first) },
+                before: chart.last_updated().min(wall_clock),
+                start_streaming: true,
+            }
+        }
+    };
     let mut writer = writer_for(session);
     writer.begin_chart(stream.slot, chart.id.as_bytes());
     let limit = host.outbox.max() / PART_OF_BUFFER;
@@ -141,36 +167,41 @@ pub(crate) fn send(chart: &Arc<Chart>, host: &HostStream, session: &Session, ask
 }
 
 /// Turns what the parent asked for into what we have.
-fn prepare(chart: &Chart, asked: Range, now: Seconds) -> Range {
-    let (mut after, mut before) = (asked.after.min(asked.before), asked.after.max(asked.before));
-    let every = Seconds::from(chart.update_every());
-    if after == 0 || before == 0 || after > now {
-        return Range {
-            after: 0,
-            before: 0,
-            start_streaming: true,
-        };
+fn prepare(chart: &Chart, asked: HistoryRequest, now: Seconds) -> HistoryRequest {
+    let HistoryRequest::Range {
+        after,
+        before,
+        then_live,
+    } = asked
+    else {
+        return HistoryRequest::GoLive;
+    };
+    let (mut after, mut before) = (after.min(before), after.max(before));
+    if after > now {
+        return HistoryRequest::GoLive;
     }
-    let mut start_streaming = asked.start_streaming;
+    let Some(has) = chart.retention(Some(0), now) else {
+        return HistoryRequest::GoLive;
+    };
+    let every = Seconds::from(chart.update_every());
+    let mut then_live = then_live;
     if before >= now - every * NEARLY_NOW {
         before = now;
-        start_streaming = true;
+        then_live = true;
     }
-    let retention = chart.retention(Some(0), now);
-    let (first, last) = retention.map_or((0, 0), |has| (has.first, has.last));
-    after = after.max(first);
-    before = before.min(last);
+    after = after.max(has.first);
+    before = before.min(has.last);
     if after > before {
         std::mem::swap(&mut after, &mut before);
     }
-    if start_streaming || before >= last {
-        before = last;
-        start_streaming = true;
+    if then_live || before >= has.last {
+        before = has.last;
+        then_live = true;
     }
-    Range {
+    HistoryRequest::Range {
         after,
         before,
-        start_streaming,
+        then_live,
     }
 }
 

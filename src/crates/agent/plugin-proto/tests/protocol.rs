@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use nd_base::{Algorithm, ChartType, SnFlags};
 use nd_plugin_proto::command::*;
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
-use nd_plugin_proto::parent::{Call, ParentCommand, ParentEvent, ReplayRequest};
+use nd_plugin_proto::parent::{Call, HistoryRequest, ParentCommand, ParentEvent, ReplayRequest};
 use nd_plugin_proto::write::{
     self, Encodings, ReplayEndLine, ReplayFormat, ReplayWriter, SetValue, Value,
 };
@@ -618,21 +618,36 @@ fn parent_commands() {
     assert_eq!(header.call().map(|c| c.access), Some(Access::ANY));
     assert_eq!(header.content_type(), Some(&b"application/json"[..]));
 
-    let replay = ReplayRequest {
-        chart: b"a.b",
-        start_streaming: true,
+    let range = |then_live| HistoryRequest::Range {
         after: 1,
         before: 2,
+        then_live,
     };
-    let mut line = Vec::new();
-    write::replay_chart(&mut line, b"a.b", true, 1, 2);
-    assert_eq!(line, b"REPLAY_CHART \"a.b\" \"true\" 1 2\n");
-    assert_eq!(
-        parser.parse(&line).unwrap(),
-        Some(ParentEvent::Command(ParentCommand::ReplayChart(replay)))
-    );
-    // one time that is not valid makes both zero
+    for (history, text) in [
+        (range(true), "REPLAY_CHART \"a.b\" \"true\" 1 2\n"),
+        (range(false), "REPLAY_CHART \"a.b\" \"false\" 1 2\n"),
+        (
+            HistoryRequest::GoLive,
+            "REPLAY_CHART \"a.b\" \"true\" 0 0\n",
+        ),
+    ] {
+        let mut line = Vec::new();
+        write::replay_chart(&mut line, b"a.b", history);
+        assert_eq!(line, text.as_bytes());
+        let request = ReplayRequest {
+            chart: b"a.b",
+            history,
+        };
+        assert_eq!(
+            parser.parse(&line).unwrap(),
+            Some(ParentEvent::Command(ParentCommand::ReplayChart(request)))
+        );
+    }
+    // without two times that are valid and not zero there is no range
     for line in [
+        "REPLAY_CHART c false 0 0\n",
+        "REPLAY_CHART c false 5 0\n",
+        "REPLAY_CHART c false 0 5\n",
         "REPLAY_CHART c false 1 -2\n",
         "REPLAY_CHART c yes 10 2x\n",
         "REPLAY_CHART c yes 1 9223372036854775808\n",
@@ -642,7 +657,7 @@ fn parent_commands() {
         else {
             panic!("{line}")
         };
-        assert_eq!((r.after, r.before, r.start_streaming), (0, 0, false));
+        assert_eq!(r.history, HistoryRequest::GoLive, "{line}");
     }
 
     for line in [

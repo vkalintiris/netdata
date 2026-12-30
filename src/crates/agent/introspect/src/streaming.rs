@@ -183,6 +183,13 @@ fn columns<'a>() -> Vec<Column<Row<'a>>> {
                 .node_id()
                 .map_or(Cell::Null, |id| Cell::text(id.to_string()))
         }),
+        // C has no such column. It is the last one, so that the others keep their places.
+        Column::number(
+            "InRefused",
+            "Samples of this child that were refused",
+            |r: &Row<'a>| r.node.inbound.refused.map_or(Cell::Null, Cell::Uint),
+        )
+        .units("samples"),
     ]);
     all
 }

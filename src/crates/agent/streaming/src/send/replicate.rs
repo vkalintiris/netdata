@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_base::Seconds;
+use nd_plugin_proto::parent::HistoryRequest;
 use nd_stream_proto::handshake::HandshakeReason;
 use parking_lot::{Condvar, Mutex};
 
@@ -22,19 +22,11 @@ use super::{
 /// How often to look whether more urgent queries are done.
 const PAUSE: Duration = Duration::from_millis(50);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Range {
-    pub after: Seconds,
-    pub before: Seconds,
-    /// The parent wants the live samples after this answer.
-    pub start_streaming: bool,
-}
-
 struct Job {
     host: Arc<HostStream>,
     session: Session,
     chart: String,
-    range: Range,
+    history: HistoryRequest,
     turn: Turn,
 }
 
@@ -81,7 +73,12 @@ impl Queue {
             self.jobs.remove(queued);
         }
         let earlier = queued.or(parked.map(|parked| parked.turn));
-        job.turn = self.jobs.turn(slot, job.range.after, earlier);
+        // 0 is how the turns know a request without a range
+        let after = match job.history {
+            HistoryRequest::GoLive => 0,
+            HistoryRequest::Range { after, .. } => after,
+        };
+        job.turn = self.jobs.turn(slot, after, earlier);
         self.queue(job);
     }
     fn queue(&mut self, job: Job) {
@@ -109,9 +106,15 @@ impl Queue {
 
 impl Replicator {
     /// A later request for a chart takes the place of one that waits.
-    pub fn add(&self, host: &Arc<HostStream>, session: Session, chart: &str, range: Range) {
+    pub fn add(
+        &self,
+        host: &Arc<HostStream>,
+        session: Session,
+        chart: &str,
+        history: HistoryRequest,
+    ) {
         let slot = self.started.elapsed().as_secs() / SLOT.as_secs();
-        self.add_in_slot(slot, host, session, chart, range);
+        self.add_in_slot(slot, host, session, chart, history);
     }
     fn add_in_slot(
         &self,
@@ -119,7 +122,7 @@ impl Replicator {
         host: &Arc<HostStream>,
         session: Session,
         chart: &str,
-        range: Range,
+        history: HistoryRequest,
     ) {
         host.replication.requests.fetch_add(1, Ordering::Relaxed);
         let is_known = host
@@ -139,7 +142,7 @@ impl Replicator {
                 host: host.clone(),
                 session,
                 chart: chart.to_string(),
-                range,
+                history,
                 turn: Turn::default(),
             },
         );
@@ -224,7 +227,7 @@ impl Job {
             return;
         };
         if let Some(chart) = host.chart_by_id(&self.chart) {
-            answer::send(&chart, &self.host, &self.session, self.range);
+            answer::send(&chart, &self.host, &self.session, self.history);
         } else {
             answer::send_unknown(&self.chart, &self.host, &self.session);
         }
@@ -237,6 +240,7 @@ impl Job {
 
 #[cfg(test)]
 mod tests {
+    use nd_base::Seconds;
     use nd_stream_proto::Capabilities;
 
     use super::super::{
@@ -266,13 +270,16 @@ mod tests {
             }
         }
         fn ask(&self, slot: u64, id: u64, after: Seconds) {
-            let range = Range {
-                after,
-                before: after + 1,
-                start_streaming: true,
+            let history = match after {
+                0 => HistoryRequest::GoLive,
+                after => HistoryRequest::Range {
+                    after,
+                    before: after + 1,
+                    then_live: true,
+                },
             };
             self.replicator
-                .add_in_slot(slot, &self.host, session(id), "system.a", range);
+                .add_in_slot(slot, &self.host, session(id), "system.a", history);
         }
         fn next(&self) -> Option<u64> {
             self.replicator

@@ -14,7 +14,6 @@ use uuid::Uuid;
 use super::{
     host::{HostStream, Session},
     outbox::Traffic,
-    replicate::Range,
 };
 use crate::{HostCalls, News};
 
@@ -75,12 +74,8 @@ fn execute(
             let Ok(chart) = std::str::from_utf8(request.chart) else {
                 return;
             };
-            let range = Range {
-                after: request.after,
-                before: request.before,
-                start_streaming: request.start_streaming,
-            };
-            host.shared.replicator.add(host, session, chart, range);
+            let replicator = &host.shared.replicator;
+            replicator.add(host, session, chart, request.history);
         }
         ParentEvent::Command(ParentCommand::Function(call)) => {
             start(host, session, calls, &call, None);

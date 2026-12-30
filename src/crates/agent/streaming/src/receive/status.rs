@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nd_base::Seconds;
+use nd_ingest::Refused;
 use nd_model::Replicating;
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason};
 
@@ -16,6 +17,8 @@ pub struct Status {
     /// Bytes in all connections since the daemon started, compressed as they were.
     pub bytes_in: u64,
     pub bytes_out: u64,
+    /// Samples of all connections since the daemon started that did not go into their charts, by reason.
+    pub refused: Refused,
 }
 
 #[derive(Clone, Debug)]

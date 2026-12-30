@@ -181,6 +181,13 @@ impl nd_pulse::Streaming for Streaming {
         Some(Child {
             bytes_in: status.bytes_in,
             bytes_out: status.bytes_out,
+            refused: nd_pulse::Refused {
+                invalid_time: status.refused.invalid_time,
+                clock_back: status.refused.clock_back,
+                chart_removed: status.refused.chart_removed,
+                collection_ended: status.refused.collection_ended,
+                dimension_gone: status.refused.dimension_gone,
+            },
             session: status.connection.map(|child| ChildSession {
                 replicates: child.capabilities.contains(Capabilities::REPLICATION),
                 replicating: child.replicating,

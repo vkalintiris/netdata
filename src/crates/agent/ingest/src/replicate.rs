@@ -5,15 +5,17 @@ use nd_base::Seconds;
 use nd_model::collect::ReplicatedState;
 use nd_model::{Chart, ChartFlags, DimensionFlags};
 use nd_plugin_proto::command::{
-    DefinitionEnd, ReplayBegin, ReplayChartState, ReplayDimensionState, ReplayEnd, ReplaySet,
+    DefinitionEnd, Echoed, ReplayBegin, ReplayChartState, ReplayDimensionState, ReplayEnd,
+    ReplaySet,
 };
+use nd_plugin_proto::parent::HistoryRequest;
 use nd_plugin_proto::write::replay_chart;
 
 use crate::Outward;
 use crate::cache::Point;
 use crate::collect::collected;
 use crate::refusals::Reason;
-use crate::session::{Open, Peer, Replication, Session, Stop, broken};
+use crate::session::{Open, Outcome, Peer, Replication, Session, Stop, broken};
 
 /// Answers in a row that bring nothing new before we stop asking.
 const MAX_STUCK: u8 = 3;
@@ -27,19 +29,18 @@ pub(crate) struct Ask {
     pub child_first: Seconds,
     pub child_last: Seconds,
     pub child_wall: Seconds,
-    /// The request before; zeros for the first one.
-    pub previous: (Seconds, Seconds),
+    /// The request before.
+    pub previous: Echoed,
 }
 
-/// The answer of `replicate_chart_request()`: `(after, before, start_streaming)`.
+/// What `replicate_chart_request()` asks for.
 pub(crate) fn window(
     ask: &Ask,
     local: Option<(Seconds, Seconds)>,
     has_dimensions: bool,
     conf: Replication,
     now: Seconds,
-) -> (Seconds, Seconds, bool) {
-    const NOTHING: (Seconds, Seconds, bool) = (0, 0, true);
+) -> HistoryRequest {
     let Ask {
         child_first,
         child_wall,
@@ -55,15 +56,12 @@ pub(crate) fn window(
         || child_first > child_last
         || local_last >= child_last
     {
-        return NOTHING;
+        return HistoryRequest::GoLive;
     }
-    let (prev_after, prev_before) = ask.previous;
-    let from = if prev_after != 0 && prev_before != 0 {
-        prev_before
-    } else if local_last != 0 {
-        local_last
-    } else {
-        now.saturating_sub(conf.period).max(0)
+    let from = match ask.previous {
+        Echoed::Until(before) => before,
+        _ if local_last != 0 => local_last,
+        _ => now.saturating_sub(conf.period).max(0),
     };
     let after = child_first.max(from);
     let before = if now.saturating_sub(after) > conf.step {
@@ -73,11 +71,15 @@ pub(crate) fn window(
     }
     .min(child_last);
     if after > before {
-        return NOTHING;
+        return HistoryRequest::GoLive;
     }
-    let start_streaming =
+    let then_live =
         now - after <= conf.step || before >= child_last || before >= child_wall || before >= now;
-    (after, before, start_streaming)
+    HistoryRequest::Range {
+        after,
+        before,
+        then_live,
+    }
 }
 
 /// The first and the last sample that all dimensions have.
@@ -120,26 +122,24 @@ impl<O: Outward> Session<O> {
         let (_, now) = self.now();
         let local = history(chart, now);
         let has_dimensions = !chart.dimensions().is_empty();
-        let (after, before, start) = window(ask, local, has_dimensions, self.replication(), now);
-        self.asked.requests += 1;
-        replay_chart(reply, chart.id.as_bytes(), start, after, before);
+        let history = window(ask, local, has_dimensions, self.replication(), now);
+        replay_chart(reply, chart.id.as_bytes(), history);
     }
 
     pub(crate) fn definition_end(
         &mut self,
         line: DefinitionEnd,
         reply: &mut Vec<u8>,
-    ) -> Result<(), Stop> {
+    ) -> Result<Outcome, Stop> {
         let (_, now) = self.now();
         let chart = self.chart_state()?.chart.clone();
-        self.asked.definitions += 1;
         let before = chart.update_flags(
             ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS,
             ChartFlags::RECEIVER_REPLICATION_FINISHED,
         );
         // the child sends this again when it adds dimensions
         if before.contains(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS) {
-            return Ok(());
+            return Ok(Outcome::Defined { asked: false });
         }
         if !chart
             .set_flags(ChartFlags::BACKFILLED_HIGH_TIERS)
@@ -151,10 +151,10 @@ impl<O: Outward> Session<O> {
             child_first: line.first_entry,
             child_last: line.last_entry,
             child_wall: line.wall_clock_time.unwrap_or(now),
-            previous: (0, 0),
+            previous: Echoed::Nothing,
         };
         self.request(&chart, &ask, reply);
-        Ok(())
+        Ok(Outcome::Defined { asked: true })
     }
 
     pub(crate) fn replay_begin(&mut self, line: &ReplayBegin<'_>) -> Result<(), Stop> {
@@ -297,8 +297,11 @@ impl<O: Outward> Session<O> {
         }
     }
 
-    pub(crate) fn replay_end(&mut self, line: ReplayEnd, reply: &mut Vec<u8>) -> Result<(), Stop> {
-        self.asked.answers += 1;
+    pub(crate) fn replay_end(
+        &mut self,
+        line: ReplayEnd,
+        reply: &mut Vec<u8>,
+    ) -> Result<Outcome, Stop> {
         // as C: an answer with data starts the count of those without anew
         let accepted = matches!(self.open, Open::Replay { .. });
         self.apply_replay_point();
@@ -310,12 +313,13 @@ impl<O: Outward> Session<O> {
             child_first: line.first_entry,
             child_last: line.last_entry,
             child_wall: line.child_world_time.unwrap_or(today),
-            previous: (line.first_requested, line.last_requested),
+            previous: line.echoed(),
         };
         let replication = chart.begin_replication(now);
         if accepted {
             state.stuck = 0;
         }
+        let asked = !line.start_streaming;
         if line.start_streaming {
             state.stuck = 0;
             if let Ok(replication) = replication {
@@ -329,20 +333,20 @@ impl<O: Outward> Session<O> {
             }
             // a child that splits its answers can make us ask for what we have, over and over
             let local_last = history(&chart, today).map_or(0, |(_, last)| last);
-            let suspicious = ask.previous != (0, 0) && local_last >= line.last_entry;
+            let suspicious = ask.previous != Echoed::Nothing && local_last >= line.last_entry;
             state.stuck = if suspicious { state.stuck + 1 } else { 0 };
             if state.stuck >= MAX_STUCK {
                 state.stuck = 0;
                 tracing::warn!(chart = %&*chart.id, "replication brings nothing new: we stop asking");
                 release(&chart);
-                ask.previous = (0, 0);
+                ask.previous = Echoed::Nothing;
             }
             self.request(&chart, &ask, reply);
         }
         self.collections += 1;
         self.leave_chart();
         self.sweep(today);
-        Ok(())
+        Ok(Outcome::Answered { asked })
     }
 }
 

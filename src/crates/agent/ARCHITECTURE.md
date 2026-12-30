@@ -61,7 +61,8 @@ When a chart is empty, look in this order:
 1. **Did it arrive?** `process/src/plugins/supervisor.rs` logs starts and ends of plugins, `streaming/src/receive/` those of
    children. An unknown or broken line ends the session, with a line in the log.
 2. **Was it refused?** The log has a warning with the chart and the reason for the first refused sample of a connection, then a
-   sum by reason at most once a minute (`ingest/src/refusals.rs`).
+   sum by reason at most once a minute (`ingest/src/refusals.rs`). For the children of a parent the Function
+   `netdata-streaming` has them in the column `InRefused`, and `netdata.streaming.in.refused` shows them by reason.
 3. **Was it stored?** The engine logs lost pages (`dbengine/src/engine/queue.rs`) and samples of a clock that went back
    (`collect.rs`).
 4. **Is it listed?** `/api/v1/contexts` shows what the catalogue has. Queries see nothing else.

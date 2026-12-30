@@ -11,6 +11,7 @@ use std::{
 
 use nd_base::Seconds;
 use nd_functions::Link as FunctionLink;
+use nd_ingest::Refused as RefusedSamples;
 use nd_model::{Host, Replicating, SlotId};
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason};
 use parking_lot::{Condvar, Mutex};
@@ -66,6 +67,8 @@ pub(super) struct Live {
     pub ends: OnceLock<Ends>,
     pub outbox: Outbox,
     pub replication: Replication,
+    /// As the session of the connection last counted them.
+    pub refused: Mutex<RefusedSamples>,
     /// The child had to wait for its turn, and that is over.
     pub has_started: AtomicBool,
     pub bytes_in: AtomicU64,
@@ -96,6 +99,7 @@ impl Live {
             ends: OnceLock::new(),
             outbox: Outbox::default(),
             replication: Replication::default(),
+            refused: Mutex::default(),
             has_started: AtomicBool::new(false),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
@@ -177,6 +181,7 @@ pub(super) struct Received {
     /// Of connections that ended.
     pub bytes_in: AtomicU64,
     pub bytes_out: AtomicU64,
+    pub refused: Mutex<RefusedSamples>,
 }
 
 impl Received {

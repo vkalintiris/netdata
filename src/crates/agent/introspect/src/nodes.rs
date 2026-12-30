@@ -27,6 +27,8 @@ pub(crate) struct Inbound {
     pub replicating: u32,
     /// In percent; zero without a connection.
     pub completion: f64,
+    /// Samples refused since the daemon started; none for a host that no child sent.
+    pub refused: Option<u64>,
 }
 
 /// How a host is sent to a parent.
@@ -154,6 +156,7 @@ impl Introspection {
             capabilities: Capabilities::empty(),
             replicating: 0,
             completion: 0.0,
+            refused: received.as_ref().map(|r| r.refused.total()),
         };
         if let Some(live) = received.and_then(|r| r.connection) {
             inbound.peers = Peers {

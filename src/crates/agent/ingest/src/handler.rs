@@ -13,7 +13,7 @@ use nd_process::plugins::{End, Handler, Lines, Plugin, Report};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::{Definers, Outward, Session, Stop};
+use crate::{Definers, Outcome, Outward, Session, Stop};
 
 /// How much may wait for a plugin to read it. A plugin that reads gets thousands of calls at once when its jobs are set
 /// up, so both are wide; one that does not read must not keep every call.
@@ -108,7 +108,7 @@ struct Run<O: Outward> {
 impl<O: Outward + 'static> Run<O> {
     /// Feeds a line on a thread for blocking work, so that only this plugin waits. A panic there closes the run and goes
     /// on here. `None` when the runtime ends.
-    async fn feed_off_worker(mut self, line: Vec<u8>) -> Option<(Self, Result<(), Stop>)> {
+    async fn feed_off_worker(mut self, line: Vec<u8>) -> Option<(Self, Result<Outcome, Stop>)> {
         let task = tokio::task::spawn_blocking(move || {
             let fed = self.session.feed(&line, &mut Vec::new());
             (self, fed)

@@ -32,8 +32,20 @@ pub struct Child {
     /// Since the daemon started.
     pub bytes_in: u64,
     pub bytes_out: u64,
+    /// Since the daemon started.
+    pub refused: Refused,
     /// None while it is not connected.
     pub session: Option<ChildSession>,
+}
+
+/// Samples of a child that did not go into their charts, by reason: `nd_ingest::Refused`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refused {
+    pub invalid_time: u64,
+    pub clock_back: u64,
+    pub chart_removed: u64,
+    pub collection_ended: u64,
+    pub dimension_gone: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,6 +156,7 @@ struct Sample {
     state: Inbound,
     connections: u64,
     age: u64,
+    refused: Refused,
 }
 
 const fn child_chart(
@@ -172,7 +185,7 @@ const fn is<const N: usize>(id: &'static str) -> Dim<Sample> {
     number(id, |s: &Sample| Value::from(s.state as usize == N))
 }
 
-static CHILD: [ChartDef<Sample>; 4] = [
+static CHILD: [ChartDef<Sample>; 5] = [
     child_chart(
         "streaming.in.traffic.{}",
         "netdata.streaming.in.traffic",
@@ -221,6 +234,30 @@ static CHILD: [ChartDef<Sample>; 4] = [
         ChartType::Line,
         &[number("age", |s: &Sample| s.age.into())],
     ),
+    // C has no such chart, so only a child that had a sample refused gets it. The counts themselves, not a rate: a chart
+    // that begins with the first refusal would show none for it.
+    ChartDef {
+        when: Some(|s: &Sample| s.refused != Refused::default()),
+        ..child_chart(
+            "streaming.in.refused.{}",
+            "netdata.streaming.in.refused",
+            "Inbound Streaming Refused Samples",
+            "samples",
+            130164,
+            ChartType::Line,
+            &[
+                number("invalid time", |s: &Sample| s.refused.invalid_time.into()),
+                number("clock back", |s: &Sample| s.refused.clock_back.into()),
+                number("chart removed", |s: &Sample| s.refused.chart_removed.into()),
+                number("collection ended", |s: &Sample| {
+                    s.refused.collection_ended.into()
+                }),
+                number("dimension gone", |s: &Sample| {
+                    s.refused.dimension_gone.into()
+                }),
+            ],
+        )
+    },
 ];
 
 /// What the labels of a child's charts were made of.
@@ -254,6 +291,7 @@ struct Node {
     bytes_in: u64,
     bytes_out: u64,
     bytes_sent: u64,
+    refused: Refused,
 }
 
 /// Why connections ended, as the dimensions of C: a reason, `info`, `connect` and `other`.
@@ -484,6 +522,7 @@ impl Charts {
                         .checked_sub(node.bytes_out)
                         .unwrap_or(link.bytes_out);
                     (node.bytes_in, node.bytes_out) = (link.bytes_in, link.bytes_out);
+                    node.refused = link.refused;
                 }
                 if let Some(parent) = streaming.parent(&host) {
                     if let Some(count) = parent
@@ -513,6 +552,7 @@ impl Charts {
                         state,
                         connections,
                         age: u64::try_from(now.saturating_sub(node.changed)).unwrap_or(0),
+                        refused: node.refused,
                     };
                     kid.charts.update(cx, &sample);
                 }

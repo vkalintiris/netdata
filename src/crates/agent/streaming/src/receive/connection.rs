@@ -10,7 +10,7 @@ use std::{
 
 use nd_functions::Remote;
 use nd_http::Connection;
-use nd_ingest::{Child, Replication, Session};
+use nd_ingest::{Child, Outcome, Replication, Session};
 use nd_model::{ChartFlags, Host};
 use nd_plugin_proto::LineBuffer;
 use nd_stream_proto::{
@@ -76,9 +76,7 @@ impl Drop for Attached {
         let reason = self.live.reason();
         let turn = self.received.turn.lock();
         self.live.outbox.close();
-        if let Some(session) = self.session.take() {
-            session.close();
-        }
+        let refused = self.session.take().map(Session::close);
         self.remote.close();
         let restart = self
             .link
@@ -102,6 +100,7 @@ impl Drop for Attached {
             let mut current = received.current.lock();
             received.bytes_in.fetch_add(bytes_in, Relaxed);
             received.bytes_out.fetch_add(bytes_out, Relaxed);
+            *received.refused.lock() += refused.unwrap_or_default();
             *current = None;
         }
         self.shared.reasons.count(reason);
@@ -400,6 +399,10 @@ impl Attached {
                     }
                 }
             }
+            // for those who look; the end of the connection has the last count
+            if let Some(session) = &self.session {
+                *self.live.refused.lock() = session.refused();
+            }
             if !feeder.reply.is_empty() {
                 self.live.send(&feeder.reply);
                 feeder.reply.clear();
@@ -476,28 +479,28 @@ fn feed(
     turn: &mut Turn,
     progress: &mut Instant,
 ) -> Result<(), nd_ingest::Stop> {
-    let before = session.asked();
-    session.feed(line, reply)?;
-    let after = session.asked();
-    if after == before {
-        return Ok(());
-    }
-    *progress = Instant::now();
-    let is_asked = after.requests != before.requests;
+    let outcome = session.feed(line, reply)?;
     let replication = &live.replication;
+    let is_asked = match outcome {
+        Outcome::Nothing => return Ok(()),
+        Outcome::Defined { asked } => {
+            turn.defined();
+            if asked {
+                replication.begin();
+            }
+            asked
+        }
+        Outcome::Answered { asked } => {
+            replication.answers.fetch_add(1, Relaxed);
+            if !asked {
+                replication.finish();
+            }
+            asked
+        }
+    };
+    *progress = Instant::now();
     if is_asked {
         replication.requests.fetch_add(1, Relaxed);
-    }
-    if after.definitions != before.definitions {
-        turn.defined();
-        if is_asked {
-            replication.begin();
-        }
-    } else {
-        replication.answers.fetch_add(1, Relaxed);
-        if !is_asked {
-            replication.finish();
-        }
     }
     Ok(())
 }

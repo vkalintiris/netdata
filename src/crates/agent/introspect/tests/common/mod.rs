@@ -351,12 +351,17 @@ impl World {
             (VNODE, Some(connected), HandshakeReason(1)),
             (GONE, None, HandshakeReason::CLOSED_BY_REMOTE),
         ] {
-            let status = receive::Status {
+            let mut status = receive::Status {
                 connection,
                 reason,
                 bytes_in: 0,
                 bytes_out: 0,
+                refused: Default::default(),
             };
+            if host == CHILD {
+                status.refused.invalid_time = 4;
+                status.refused.clock_back = 3;
+            }
             canned.inbound.insert(at(host), status);
         }
         let us = entry("parent", PARENT, 1);

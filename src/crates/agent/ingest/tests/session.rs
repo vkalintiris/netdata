@@ -6,7 +6,7 @@
 
 mod support;
 
-use nd_ingest::{Asked, Session, Stop};
+use nd_ingest::{Outcome, Session, Stop};
 use nd_model::ChartFlags;
 use support::{Daemon, Noted, points};
 
@@ -70,6 +70,14 @@ fn no_more_is_asked_for_than_the_host_can_hold() {
     session.close();
 }
 
+/// What the lines that did something for replication did, in their order.
+fn outcomes(session: &mut Session<Noted>, lines: &str) -> Vec<Outcome> {
+    let mut reply = Vec::new();
+    let lines = lines.split_inclusive('\n');
+    let all = lines.map(|line| session.feed(line.as_bytes(), &mut reply).unwrap());
+    all.filter(|outcome| *outcome != Outcome::Nothing).collect()
+}
+
 /// A line of a result can look like a line of the protocol.
 #[test]
 fn only_lines_that_were_applied_count() {
@@ -79,21 +87,27 @@ fn only_lines_that_were_applied_count() {
     let body = "FUNCTION_RESULT_BEGIN 00000000-0000-0000-0000-000000000001 200 text/plain 0\n\
                 REND 1 1 1 true 1 1 1\nCHART_DEFINITION_END 1 1 1\nFUNCTION_RESULT_END\n\
                 JSON STREAM_PATH\nREND\nCHART_DEFINITION_END\nJSON_PAYLOAD_END\n";
-    feed(&mut session, body).unwrap();
+    assert_eq!(outcomes(&mut session, body), []);
     assert_eq!(session.outward().0.len(), 2);
-    assert_eq!(session.asked(), Asked::default());
     let ended = format!("CHART_DEFINITION_END {} {NOW} {NOW}\n", NOW - 10);
-    feed(&mut session, &ended).unwrap();
-    let mut asked = Asked {
-        definitions: 1,
-        requests: 1,
-        answers: 0,
-    };
-    assert_eq!(session.asked(), asked);
-    let answer = format!("RBEGIN t.c\nREND 1 1 1 true 1 {NOW} {NOW}\n");
-    feed(&mut session, &answer).unwrap();
-    asked.answers = 1;
-    assert_eq!(session.asked(), asked);
+    assert_eq!(
+        outcomes(&mut session, &ended),
+        [Outcome::Defined { asked: true }]
+    );
+    // the child repeats it when it adds a dimension
+    assert_eq!(
+        outcomes(&mut session, &ended),
+        [Outcome::Defined { asked: false }]
+    );
+    let answer = |live| format!("RBEGIN t.c\nREND 1 1 1 {live} 1 {NOW} {NOW}\n");
+    assert_eq!(
+        outcomes(&mut session, &answer(false)),
+        [Outcome::Answered { asked: true }]
+    );
+    assert_eq!(
+        outcomes(&mut session, &answer(true)),
+        [Outcome::Answered { asked: false }]
+    );
     session.close();
 }
 

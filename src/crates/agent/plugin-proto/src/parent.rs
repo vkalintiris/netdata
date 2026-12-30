@@ -3,6 +3,8 @@
 //! the other direction: words are separated by white space only, the end of a payload must be a line of its own,
 //! and what the child does not understand is ignored.
 
+use nd_base::Seconds;
+
 use crate::Words;
 use crate::command::{Access, JsonKind};
 use crate::number;
@@ -19,14 +21,26 @@ pub struct Call<'a> {
     pub source: Option<&'a [u8]>,
 }
 
+/// What a parent wants of the history of a chart. On the wire "no history" is two times of zero, which only the parser
+/// here and [`write::replay_chart`](crate::write::replay_chart) know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryRequest {
+    /// Live samples follow without any history.
+    GoLive,
+    /// The samples from `after` to `before`, neither of them zero.
+    Range {
+        after: Seconds,
+        before: Seconds,
+        /// Live samples follow the answer.
+        then_live: bool,
+    },
+}
+
 /// A replication request.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReplayRequest<'a> {
     pub chart: &'a [u8],
-    pub start_streaming: bool,
-    /// Both zero unless both are valid.
-    pub after: i64,
-    pub before: i64,
+    pub history: HistoryRequest,
 }
 
 /// One command of a parent.
@@ -195,16 +209,18 @@ impl ParentParser {
             Some(b"REPLAY_CHART") => match (words.next(), words.next(), words.next(), words.next())
             {
                 (Some(chart), Some(start), Some(after), Some(before)) => {
-                    let (after, before) = replay_endpoint(after)
+                    let history = replay_endpoint(after)
                         .zip(replay_endpoint(before))
-                        .unwrap_or((0, 0));
-                    let start_streaming = start == b"true";
-                    Some(ParentCommand::ReplayChart(ReplayRequest {
-                        chart,
-                        start_streaming,
-                        after,
-                        before,
-                    }))
+                        // one time that is zero or not a time: there is no range
+                        .filter(|&(after, before)| after != 0 && before != 0)
+                        .map_or(HistoryRequest::GoLive, |(after, before)| {
+                            HistoryRequest::Range {
+                                after,
+                                before,
+                                then_live: start == b"true",
+                            }
+                        });
+                    Some(ParentCommand::ReplayChart(ReplayRequest { chart, history }))
                 }
                 _ => None,
             },

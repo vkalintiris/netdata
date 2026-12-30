@@ -60,7 +60,7 @@ impl Refused {
             + self.dimension_gone
     }
 
-    fn add(&mut self, reason: Reason, samples: u64) {
+    fn count(&mut self, reason: Reason, samples: u64) {
         let count = match reason {
             Reason::InvalidTime => &mut self.invalid_time,
             Reason::ClockBack => &mut self.clock_back,
@@ -79,6 +79,16 @@ impl Refused {
             collection_ended: self.collection_ended - before.collection_ended,
             dimension_gone: self.dimension_gone - before.dimension_gone,
         }
+    }
+}
+
+impl std::ops::AddAssign for Refused {
+    fn add_assign(&mut self, more: Self) {
+        self.invalid_time += more.invalid_time;
+        self.clock_back += more.clock_back;
+        self.chart_removed += more.chart_removed;
+        self.collection_ended += more.collection_ended;
+        self.dimension_gone += more.dimension_gone;
     }
 }
 
@@ -108,7 +118,7 @@ impl<O: Outward> Session<O> {
 
     #[cold]
     fn count_refused(&mut self, reason: Reason, samples: u64) {
-        self.refusals.all.add(reason, samples);
+        self.refusals.all.count(reason, samples);
         if self.refusals.said_at.is_some() {
             self.report_refused(false);
             return;

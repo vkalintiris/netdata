@@ -320,6 +320,30 @@ fn a_silent_child_is_disconnected() {
 const CHART: &str = "CHART 'app.x' '' 'Title' 'units' 'fam' 'ctx' line 10 1 '' 'plug' 'mod'\nDIMENSION 'd' '' absolute 1 1\n";
 
 #[test]
+fn refused_samples_are_counted_over_connections() {
+    let parent = Parent::new(Options::default());
+    // a point without a time
+    let bad = "BEGIN2 app.x 1 0 #\nSET2 d 1 # A\nEND2\n";
+    let refused = || {
+        let host = parent.host(RAW)?;
+        Some(parent.receivers.status(&host)?.refused)
+    };
+    let count = || refused().map_or(0, |refused| refused.invalid_time);
+    for connection in 1..=2 {
+        let mut child = RawChild::accepted(&parent, RAW);
+        child.send(CHART);
+        child.send(bad);
+        eventually("it is counted while the child is there", || {
+            count() == connection
+        });
+        drop(child);
+        eventually("the child is gone", || parent.receivers.connected() == 0);
+        assert_eq!(count(), connection);
+    }
+    assert_eq!(refused().map(|refused| refused.total()), Some(2));
+}
+
+#[test]
 fn history_that_does_not_come_ends_the_connection() {
     let parent = Parent::new(Options {
         times: Times {

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::cache::{ChartState, HostCache};
 use crate::definers::Definers;
 use crate::hosts::{Definition, Vnodes};
-use crate::refusals::Refusals;
+use crate::refusals::{Refusals, Refused};
 use crate::{Outward, revive};
 
 /// Labels of one group that a peer may send before it ends the group.
@@ -82,13 +82,15 @@ pub struct Child {
     pub replication: Replication,
 }
 
-/// What a child and we said about its history since the connection began.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Asked {
-    /// Charts that the child finished to define, each time that it did.
-    pub definitions: u64,
-    pub requests: u64,
-    pub answers: u64,
+/// What a line did to the history that a child sends, for those who watch a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing of the kind, as nearly all lines.
+    Nothing,
+    /// The child finished to define a chart. `asked`: a request for its history was made; none when one is on its way.
+    Defined { asked: bool },
+    /// An answer to a request ended. `asked`: the rest was asked for; if not, the chart is live.
+    Answered { asked: bool },
 }
 
 pub(crate) enum Peer {
@@ -164,7 +166,6 @@ pub struct Session<O> {
     pub(crate) trust_durations: bool,
     result: Option<ResultInFlight>,
     pub(crate) collections: u64,
-    pub(crate) asked: Asked,
     pub(crate) refusals: Refusals,
     definers: Definers,
     /// Our number in `definers`.
@@ -206,7 +207,6 @@ impl<O: Outward> Session<O> {
             trust_durations,
             result: None,
             collections: 0,
-            asked: Asked::default(),
             refusals: Refusals::default(),
         }
     }
@@ -275,11 +275,6 @@ impl<O: Outward> Session<O> {
         self.collections
     }
 
-    /// Only of a child.
-    pub fn asked(&self) -> Asked {
-        self.asked
-    }
-
     pub fn outward(&mut self) -> &mut O {
         &mut self.out
     }
@@ -324,23 +319,25 @@ impl<O: Outward> Session<O> {
 
     /// Applies one line, with its newline. Appends to `reply` what has to be sent to the peer. After an error, call
     /// nothing but [`Session::close`].
-    pub fn feed(&mut self, line: &[u8], reply: &mut Vec<u8>) -> Result<(), Stop> {
+    pub fn feed(&mut self, line: &[u8], reply: &mut Vec<u8>) -> Result<Outcome, Stop> {
         match self.parser.parse(line) {
-            Ok(None) => Ok(()),
+            Ok(None) => Ok(Outcome::Nothing),
             Ok(Some(Event::Command(command))) => self.command(command, reply),
             Ok(Some(Event::Body(body))) => {
                 match body.kind {
                     BodyKind::FunctionResult { .. } => self.result_end(body.data),
                     BodyKind::Json(kind) => self.json(kind, &body.data),
                 }
-                Ok(())
+                Ok(Outcome::Nothing)
             }
             Err(error) => Err(Stop::Protocol(error.to_string().into())),
         }
     }
 
-    fn command(&mut self, command: Command<'_>, reply: &mut Vec<u8>) -> Result<(), Stop> {
+    fn command(&mut self, command: Command<'_>, reply: &mut Vec<u8>) -> Result<Outcome, Stop> {
         match command {
+            Command::ReplayEnd(line) => return self.replay_end(line, reply),
+            Command::ChartDefinitionEnd(line) => return self.definition_end(line, reply),
             Command::Begin2(line) => self.begin2(&line),
             Command::Set2(line) => self.set2(&line),
             Command::End2 => self.end2(),
@@ -351,8 +348,6 @@ impl<O: Outward> Session<O> {
             Command::ReplaySet(line) => self.replay_set(&line),
             Command::ReplayDimensionState(line) => self.replay_dimension_state(&line),
             Command::ReplayChartState(line) => self.replay_chart_state(line),
-            Command::ReplayEnd(line) => self.replay_end(line, reply),
-            Command::ChartDefinitionEnd(line) => self.definition_end(line, reply),
             Command::Chart(line) => self.define_chart(&line),
             Command::Dimension(line) => self.define_dimension(&line),
             Command::Variable(line) => self.variable(&line),
@@ -449,6 +444,7 @@ impl<O: Outward> Session<O> {
             // the body follows as an event of its own
             Command::Json(_) | Command::Keepalive | Command::Obsolete => Ok(()),
         }
+        .map(|()| Outcome::Nothing)
     }
 
     fn result_end(&mut self, body: Vec<u8>) {
@@ -479,9 +475,10 @@ impl<O: Outward> Session<O> {
     }
 
     /// The connection is over. A plugin's virtual nodes go offline and its local charts become obsolete; a child's
-    /// replications end.
-    pub fn close(mut self) {
+    /// replications end. Gives all that was refused, also by the end itself.
+    pub fn close(mut self) -> Refused {
         self.finish();
+        self.refused()
     }
 
     pub(crate) fn finish(&mut self) {

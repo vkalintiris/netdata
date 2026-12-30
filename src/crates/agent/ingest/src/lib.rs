@@ -24,4 +24,4 @@ pub use definers::Definers;
 pub use handler::{Connect, PluginHandler, StdinLink};
 pub use outward::Outward;
 pub use refusals::Refused;
-pub use session::{Asked, Child, Clock, Replication, Session, Stop};
+pub use session::{Child, Clock, Outcome, Replication, Session, Stop};

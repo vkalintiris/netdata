@@ -538,6 +538,27 @@ pub struct ReplayEnd {
     pub child_world_time: Option<i64>,
 }
 
+/// The range of the request that a `REND` answers, as the child repeats it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Echoed {
+    /// None, as for a request for no history.
+    Nothing,
+    /// It ended here.
+    Until(i64),
+    /// Only one of its times is set: it was a request, but does not say where to go on.
+    Half,
+}
+
+impl ReplayEnd {
+    pub fn echoed(&self) -> Echoed {
+        match (self.first_requested, self.last_requested) {
+            (0, 0) => Echoed::Nothing,
+            (0, _) | (_, 0) => Echoed::Half,
+            (_, before) => Echoed::Until(before),
+        }
+    }
+}
+
 /// The kinds of `JSON` payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonKind {

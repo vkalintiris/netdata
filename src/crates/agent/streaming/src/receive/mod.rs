@@ -277,6 +277,8 @@ impl Receivers {
         let current = received.current.lock();
         let live = current.as_ref();
         let bytes = |of_live: fn(&Live) -> &AtomicU64| live.map_or(0, |l| of_live(l).load(Relaxed));
+        let mut refused = *received.refused.lock();
+        refused += live.map_or_else(Default::default, |live| *live.refused.lock());
         Some(Status {
             reason: match live {
                 // C has the capabilities there; anything above zero reads as "CONNECTED"
@@ -285,6 +287,7 @@ impl Receivers {
             },
             bytes_in: received.bytes_in.load(Relaxed) + bytes(|live| &live.bytes_in),
             bytes_out: received.bytes_out.load(Relaxed) + bytes(|live| &live.bytes_out),
+            refused,
             connection: live.map(|live| Connected {
                 since: live.since,
                 is_waiting: !live.has_started.load(Relaxed),

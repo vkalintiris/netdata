@@ -88,7 +88,14 @@ fn everything_but_the_data_is_as_in_c() {
     ];
     for (function, command, c) in cases {
         let c: Value = serde_json::from_str(c).unwrap();
-        assert_eq!(shape(world.ask(function, command)), c, "{command}");
+        let mut ours = shape(world.ask(function, command));
+        if function == Function::Streaming {
+            // only ours, after all of C
+            let columns = ours["columns"].as_object_mut().unwrap();
+            let added = columns.remove("InRefused").unwrap();
+            assert_eq!(added["index"], columns.len());
+        }
+        assert_eq!(ours, c, "{command}");
     }
 }
 
@@ -127,7 +134,7 @@ fn streaming_table() {
             "rowOptions": {"severity": "normal"}, "InStatus": "online", "InReason": "LOCALHOST", "InHops": 0,
             "InLocalIP": "localhost", "OutStatus": "online", "OutReason": "CONNECTED", "OutHops": 1,
             "OutLocalIP": "192.0.2.1", "OutRemotePort": 19999, "OutCompression": "COMPRESSED",
-            "OutTrafficData": 100, "dbMetrics": 3, "dbInstances": 1, "dbContexts": 1, "MlStatus": "disabled",
+            "OutTrafficData": 100, "InRefused": null, "dbMetrics": 3, "dbInstances": 1, "dbContexts": 1, "MlStatus": "disabled",
             "MlNormal": null, "MachineGUID": PARENT, "NodeID": null,
         }),
     );
@@ -135,7 +142,7 @@ fn streaming_table() {
         &all["child"],
         json!({
             "InStatus": "online", "InReason": "CONNECTED", "InHops": 1, "InSSL": "SSL", "InConnections": 1,
-            "InReplCompletion": 100, "OutHops": 2, "CollectedMetrics": 2,
+            "InReplCompletion": 100, "OutHops": 2, "CollectedMetrics": 2, "InRefused": 7,
         }),
     );
     assert_cells(
@@ -144,7 +151,7 @@ fn streaming_table() {
             "rowOptions": {"severity": "critical"}, "InStatus": "offline",
             "InReason": "DISCONNECTED SOCKET CLOSED BY REMOTE END", "OutStatus": "offline",
             "OutLocalIP": "not connected", "OutCompression": "UNCOMPRESSED", "dbMetrics": 2,
-            "CollectedMetrics": 0,
+            "CollectedMetrics": 0, "InRefused": 0,
         }),
     );
 }

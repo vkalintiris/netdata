@@ -423,7 +423,7 @@ mod tests {
             Spawner::new(Arc::new(TracingLog::new(|_| {})), StderrLimits::default()).unwrap();
         let pids = Arc::new(Mutex::new(Vec::new()));
         let (_stop, shutdown) = watch::channel(false);
-        let mut run = {
+        let run = {
             let pids = pids.clone();
             move || {
                 let (spawner, pids) = (spawner.clone(), pids.clone());
