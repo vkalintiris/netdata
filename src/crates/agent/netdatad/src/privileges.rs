@@ -19,9 +19,8 @@ use nix::sys::stat::{Mode, umask};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Uid, User, getgrouplist, setgroups, setresgid, setresuid, setsid};
 
-use crate::sys;
+use crate::{settings, sys};
 
-const GLOBAL: &str = "global";
 const OOM_FILE: &str = "/proc/self/oom_score_adj";
 /// The daemon needs more for the connections and files of even a small host.
 const FEWEST_FILES: u64 = 1024;
@@ -157,7 +156,7 @@ pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
     };
     let current = old.to_string();
     let default = environment.filter(|v| !v.is_empty()).unwrap_or(&current);
-    let setting = config.get(GLOBAL, "OOM score", default);
+    let setting = settings::global::oom_score(config, default);
     if setting == "keep" {
         tracing::info!("Out-Of-Memory (OOM) kept as-is (running with {old})");
         return;
@@ -241,7 +240,7 @@ const POLICIES: [Policy; 6] = [
 fn apply_policy(config: &Config, policy: &Policy) -> bool {
     let mut priority = 0;
     if policy.has_priority {
-        let wanted = config.get_number(GLOBAL, "process scheduling priority", 0);
+        let wanted = settings::global::scheduling_priority(config);
         let (least, most) = sys::priorities(policy.id);
         let fitted = wanted.clamp(least.into(), most.max(least).into());
         if fitted != wanted {
@@ -273,7 +272,7 @@ fn apply_policy(config: &Config, policy: &Policy) -> bool {
 
 /// `[global] process scheduling policy`, `process scheduling priority` and `process nice level`.
 pub fn set_scheduling(config: &Config) {
-    let wanted = config.get(GLOBAL, "process scheduling policy", "keep");
+    let wanted = settings::global::scheduling_policy(config);
     if wanted != "keep" && wanted != "none" {
         let done = match POLICIES.iter().find(|p| p.name == wanted) {
             Some(policy) => apply_policy(config, policy),
@@ -283,7 +282,7 @@ pub fn set_scheduling(config: &Config) {
             }
         };
         if !done {
-            let level = config.get_number(GLOBAL, "process nice level", 0);
+            let level = settings::global::nice_level(config);
             let level = i32::try_from(level).unwrap_or(0);
             if let Err(e) = sys::nice(level) {
                 tracing::error!("Cannot set netdata CPU nice level to {level}: {e}");

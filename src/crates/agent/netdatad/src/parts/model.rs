@@ -46,7 +46,7 @@ use super::{functions, storage};
 use crate::boot::Agent;
 use crate::built;
 use crate::frame::Parts;
-use crate::settings::Settings as Options;
+use crate::settings::{Settings as Options, global};
 use crate::shutdown::Step;
 use crate::status::now_s;
 
@@ -408,9 +408,7 @@ fn load(
         program_name: "netdata",
         program_version: built::VERSION,
         update_every: u32::try_from(options.db.update_every).unwrap_or(1),
-        ephemeral: options
-            .config
-            .get_bool("global", "is ephemeral node", false),
+        ephemeral: global::is_ephemeral(&options.config),
         system: about.system.clone(),
         mode: storage.mode,
         history: storage.history,

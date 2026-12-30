@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::model::functions_of;
 use crate::boot::Agent;
 use crate::frame::Parts;
+use crate::settings::plugins;
 use crate::shutdown::Step;
 
 /// A module that hangs in a system call is given up before the limit of the step, so that its name is known.
@@ -184,7 +185,7 @@ fn modules_of_this_host(parts: &mut Parts, agent: &Agent) {
 fn plugins(parts: &mut Parts, agent: &Agent) {
     let settings = &agent.settings;
     let config = &settings.config;
-    let every = config.get_duration_seconds("plugins", "check for new plugins every", 60);
+    let every = plugins::check_every(config);
     let handler = PluginHandler::new(
         agent.hosts.clone(),
         Joints {

@@ -31,7 +31,6 @@ use nd_api::{
     Site, Transactions,
 };
 use nd_cloud_nodes::Serve;
-use nd_config::Config;
 use nd_exporting::{AllMetrics, ModelSource};
 use nd_http::{
     Bearer, Completed, Handler, Lane, Limits, Load, Protocol, Request, Response, Server,
@@ -41,7 +40,6 @@ use nd_mcp::PreviewKey;
 use nd_promql::Api;
 use nd_promql_store::{Contexts as PromqlContexts, Samples};
 use nd_pulse::Counters;
-use nd_query::Smoothing;
 use nd_registry::Registry;
 use nd_status_file::ExitReason;
 use nd_system_info::SystemField;
@@ -55,7 +53,7 @@ use super::{exporting, ml};
 use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::scripts::Scripts;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::shutdown::Step;
 use crate::tools;
 
@@ -232,23 +230,6 @@ impl Bound {
 
     pub fn front(&self) -> &Arc<Front> {
         &self.front
-    }
-}
-
-/// The windows of single and double exponential smoothing. C names both after the second.
-fn smoothing(config: &Config) -> Smoothing {
-    const USUAL: i64 = 15;
-    let window = |name| {
-        let mut value = config.get_number("web", name, USUAL);
-        if value <= 1 {
-            value = USUAL;
-            config.set_number("web", name, value);
-        }
-        value
-    };
-    Smoothing {
-        ses_max_window: window("ses max tg_des_window"),
-        des_max_window: window("des max tg_des_window"),
     }
 }
 
@@ -453,11 +434,7 @@ fn alerting(
     rules: Arc<Rules>,
     settings: &Settings,
 ) -> Router {
-    let key = settings.config.get_filename(
-        "registry",
-        "netdata management api key file",
-        &settings.directories.lib.join("netdata.api.key"),
-    );
+    let key = settings.management_key_file();
     let rules: Arc<dyn RuleAnswers> = rules;
     router.alerts(&alerts.health, view).alert_rules(&rules).on(
         Endpoint::Manage,
@@ -570,7 +547,7 @@ fn site(
         contexts: contexts.clone(),
         agents: nodes.clone(),
         health: alerts.clone(),
-        smoothing: smoothing(&settings.config),
+        smoothing: settings::web::smoothing(&settings.config),
         max_cells: MAX_CELLS,
         threads: settings.threads.cpus,
         nodes_version: Box::new(move || nodes_version.load(Ordering::Relaxed)),
@@ -748,15 +725,5 @@ mod tests {
             StreamReply::Refuse { code: 503, .. }
         ));
         assert!(front.websocket(&request, Protocol::Mcp).is_none());
-    }
-
-    #[test]
-    fn a_smoothing_window_that_smooths_nothing_is_replaced() {
-        let config = Config::new();
-        config.set("web", "ses max tg_des_window", "1");
-        config.set("web", "des max tg_des_window", "40");
-        let read = smoothing(&config);
-        assert_eq!((read.ses_max_window, read.des_max_window), (15, 40));
-        assert_eq!(config.get("web", "ses max tg_des_window", "?"), "15");
     }
 }

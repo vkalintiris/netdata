@@ -14,7 +14,6 @@
 
 mod page;
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -304,20 +303,11 @@ impl nd_health::OtherAlerts for Others {
     }
 }
 
-/// `alerts config` and `stock alerts config` of `[directories]`.
-fn directories(settings: &Settings) -> (PathBuf, PathBuf) {
-    let dirs = &settings.directories;
-    let read = |name, default: PathBuf| settings.config.get_path("directories", name, &default);
-    (
-        read("alerts config", dirs.config.join("alerts.d")),
-        read("stock alerts config", dirs.stock_config.join("alerts.d")),
-    )
-}
-
 /// Nothing is read yet.
 pub fn open(needs: &Needs<'_>) -> Arc<Rules> {
     let health = needs.health.settings();
-    let (user_directory, stock_directory) = directories(needs.settings);
+    let (user_directory, stock_directory) =
+        settings::directories::alerts(&needs.settings.config, &needs.settings.directories);
     let config = &needs.settings.config;
     let options = Options {
         user_directory,
@@ -329,7 +319,7 @@ pub fn open(needs: &Needs<'_>) -> Arc<Rules> {
         log_retention: std::time::Duration::from_secs(health.log_retention.into()),
         pause_after_sleep: i32::try_from(health.pause_after_sleep).unwrap_or(i32::MAX),
         promql: nd_promql::Settings::from_config(config, needs.settings.facts.stream_parent),
-        sqlite: settings::sqlite(config),
+        sqlite: settings::sqlite::load(config),
         sqlite_counters: needs.metadata.counters().clone(),
     };
     let rules = Arc::new_cyclic(|me| {

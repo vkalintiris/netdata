@@ -16,8 +16,7 @@ use std::time::Duration;
 use nd_cloud_nodes::Nodes;
 use nd_config::Config;
 use nd_contexts::{
-    Backend, CardinalityLimit, Catalogue, ChartRow, ContextRecord, DimensionRow, Settings, Span,
-    Stored, Unreadable,
+    Backend, Catalogue, ChartRow, ContextRecord, DimensionRow, Span, Stored, Unreadable,
 };
 use nd_metadata::{Context as ContextRow, Error, Reader, Write};
 use nd_model::{Chart, HostFlags, HostTier, Hosts, Labels};
@@ -28,6 +27,7 @@ use super::storage;
 use super::streaming::Sending;
 use crate::boot::Agent;
 use crate::frame::Parts;
+use crate::settings::db;
 use crate::shutdown::Step;
 use crate::status::now_s;
 
@@ -223,37 +223,6 @@ impl Backend for Database {
     }
 }
 
-fn settings(config: &Config, has_higher_tiers: bool) -> Settings {
-    const DB: &str = "db";
-    let usual = CardinalityLimit {
-        keep_instances: 1000,
-        min_ephemerality: 50,
-    };
-    let protects = config.get_bool(DB, "extreme cardinality protection", has_higher_tiers);
-    let number = |name: &str, default: u32, min, max| {
-        let value = config.get_number_range(DB, name, default.into(), min, max);
-        u32::try_from(value).unwrap_or(default)
-    };
-    let limit = CardinalityLimit {
-        keep_instances: number(
-            "extreme cardinality keep instances",
-            usual.keep_instances,
-            1,
-            1_000_000,
-        ),
-        min_ephemerality: number(
-            "extreme cardinality min ephemerality",
-            usual.min_ephemerality,
-            0,
-            100,
-        ),
-    };
-    Settings {
-        cardinality_limit: protects.then_some(limit),
-        ..Settings::default()
-    }
-}
-
 /// The catalogue, empty.
 pub fn open(
     config: &Config,
@@ -275,7 +244,7 @@ pub fn open(
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
     let contexts = Arc::new(Catalogue::new(
-        settings(config, has_higher_tiers),
+        db::contexts(config, has_higher_tiers),
         Box::new(backend),
         now_s(),
     ));
@@ -298,19 +267,5 @@ pub fn start(parts: &mut Parts, agent: &Agent) {
         parts.while_blocking(Step::Contexts, "retention of contexts", EVERY, move || {
             contexts.work()
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cardinality_is_limited_only_with_higher_tiers() {
-        assert_eq!(settings(&Config::new(), false).cardinality_limit, None);
-        let config = Config::new();
-        config.set("db", "extreme cardinality keep instances", "0");
-        let limit = settings(&config, true).cardinality_limit.unwrap();
-        assert_eq!((limit.keep_instances, limit.min_ephemerality), (1, 50));
     }
 }

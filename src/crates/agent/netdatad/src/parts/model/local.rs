@@ -15,7 +15,7 @@ use crate::commands::Command;
 use crate::frame::Parts;
 use crate::protocol::Answer;
 use crate::scripts::Scripts;
-use crate::settings::Settings;
+use crate::settings::{Settings, global, host_labels, stream};
 use crate::shutdown::Step;
 use crate::status::now_s;
 
@@ -72,24 +72,19 @@ impl Local {
             .map(|labels| labels.iter().map(|l| (&*l.name, &*l.value)).collect());
         let settings = &self.settings;
         let config = &settings.config;
-        settings.files.reload_section(config, "host labels");
-        let configured = config.read_section("host labels");
+        let configured = host_labels::reload(settings);
         let configured: Vec<(&str, &str)> = configured
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
         let streams = settings.facts.stream_child;
-        let parents = settings.stream.get("stream", "destination", "");
+        let parents = stream::destination(&settings.stream);
         self.host.reload_labels(
             &HostLabels {
                 configured: &configured,
                 kubernetes: kubernetes.as_deref(),
                 is_parent: self.is_parent(),
-                has_unstable_connection: config.get_bool(
-                    "global",
-                    "has unstable connection",
-                    false,
-                ),
+                has_unstable_connection: global::has_unstable_connection(config),
                 streams_to: if streams { &parents } else { "" },
             },
             |name| std::env::var(name).ok(),

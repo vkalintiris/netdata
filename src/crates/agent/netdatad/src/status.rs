@@ -21,7 +21,7 @@ use nd_status_file::{
 use nd_system_info::{SystemField, SystemInfo};
 use nix::sys::signal::Signal;
 
-use crate::settings::Settings;
+use crate::settings::{Settings, global};
 use crate::{built, report, sys};
 
 const STACK_TRACES: &str = "backtrace (a signal: unwound by its handler, named at the next start)";
@@ -392,11 +392,7 @@ impl StatusFile {
             _ => tracing::info!(msg_id = %msg_id, priority = "notice", "{log}"),
         }
 
-        let setting = settings.config.get(
-            "global",
-            "crash reports",
-            if default { "all" } else { "off" },
-        );
+        let setting = global::crash_reports(&settings.config, default);
         let mode = ReportMode::parse(&setting, default);
         let Some(report) = self.lock().report(
             &last,

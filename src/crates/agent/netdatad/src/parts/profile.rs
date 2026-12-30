@@ -16,39 +16,10 @@ use nd_model::{Chart, ChartSpec, Dimension, DimensionSpec, Host};
 
 use crate::boot::Agent;
 use crate::frame::Parts;
-use crate::settings::Settings;
+use crate::settings::plugins::{self, ProfileLoad};
 use crate::shutdown::Step;
 
-const SECTION: &str = "plugin:profile";
 const SECOND: u64 = 1_000_000;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Load {
-    update_every: u32,
-    threads: usize,
-    charts: usize,
-    dimensions: usize,
-    /// How many seconds of the past are stored first.
-    backfill: u64,
-}
-
-fn load(settings: &Settings, least: u32) -> Load {
-    let config = &settings.config;
-    let mut update_every = config.get_duration_seconds(SECTION, "update every", 1);
-    if update_every < least.into() {
-        update_every = least.into();
-        config.set_duration_seconds(SECTION, "update every", update_every);
-    }
-    let number = |name, default| config.get_number(SECTION, name, default).max(0);
-    let count = |name| usize::try_from(number(name, 2)).unwrap_or(0);
-    Load {
-        update_every: u32::try_from(update_every).unwrap_or(least).max(1),
-        threads: count("number of threads"),
-        charts: count("number of charts"),
-        dimensions: count("number of dimensions per chart"),
-        backfill: number("seconds to backfill", 600).unsigned_abs(),
-    }
-}
 
 /// Values from -16 to 16 that need not be good, only cheap (xorshift).
 struct Random(u64);
@@ -64,7 +35,7 @@ impl Random {
 
 type Defined = (Arc<Chart>, Vec<Arc<Dimension>>);
 
-fn define(host: &Arc<Host>, load: Load, first: usize, now: Now) -> Vec<Defined> {
+fn define(host: &Arc<Host>, load: ProfileLoad, first: usize, now: Now) -> Vec<Defined> {
     let seconds = Seconds::try_from(now.wall / SECOND).unwrap_or(Seconds::MAX);
     let mut charts = Vec::new();
     for index in 0..load.charts {
@@ -117,7 +88,7 @@ fn collect(charts: &[Defined], random: &mut Random, now: Now) -> bool {
     })
 }
 
-fn run(host: &Arc<Host>, load: Load, first: usize, stopped: &mpsc::Receiver<()>) {
+fn run(host: &Arc<Host>, load: ProfileLoad, first: usize, stopped: &mpsc::Receiver<()>) {
     let every = u64::from(load.update_every) * SECOND;
     let start = Now::read();
     let mut random = Random(start.wall | 1);
@@ -144,7 +115,7 @@ pub fn start(parts: &mut Parts, agent: &Agent) {
     if !settings.plugins.profile {
         return;
     }
-    let load = load(settings, localhost.info().update_every);
+    let load = plugins::profile(&settings.config, localhost.info().update_every);
     for thread in 0..load.threads {
         let host = localhost.clone();
         let (stop, stopped) = mpsc::channel::<()>();

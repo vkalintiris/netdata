@@ -14,9 +14,7 @@ use nd_process::{Directories, PluginEnv, Registry};
 use nd_system_info::timezone::{self, Sources, Timezone};
 
 use crate::built;
-use crate::settings::Settings;
-
-const SECTION: &str = "environment variables";
+use crate::settings::{Settings, environment, global, plugins, web};
 
 fn inherited(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
@@ -24,17 +22,15 @@ fn inherited(name: &str) -> Option<String> {
 
 /// `TZ` for the children: that of the daemon, else the configured one.
 pub fn tz(settings: &Settings) -> String {
-    inherited("TZ").unwrap_or_else(|| settings.config.get(SECTION, "TZ", ":/etc/localtime"))
+    inherited("TZ").unwrap_or_else(|| environment::tz(&settings.config))
 }
 
 /// The timezone of the agent. `[global] timezone` overrides what is found.
 pub fn timezone(settings: &Settings, tz: &str, now_s: i64) -> Timezone {
-    const GLOBAL: &str = "global";
     let sources = Sources::system();
     let found = timezone::detect(&sources, Some(tz), now_s);
-    let configured = settings.config.exists(GLOBAL, "timezone");
-    let name = settings.config.get(GLOBAL, "timezone", &found.name);
-    found.resolve(&sources, configured.then_some(&name), now_s)
+    let configured = global::timezone(&settings.config, &found.name);
+    found.resolve(&sources, configured.as_deref(), now_s)
 }
 
 /// What only the start knows.
@@ -57,12 +53,8 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
     };
     let path = nd_process::default_path(std::env::var("PATH").ok().as_deref());
     // a prefix that turned out to be wrong is cleared: that does not make this the host
-    let is_host = config.get("global", "host access prefix", "").is_empty();
-    let jvm = config.get_bool(
-        "plugin:apps",
-        "jvm",
-        is_host && cfg!(target_arch = "x86_64"),
-    );
+    let is_host = global::is_on_the_host(config);
+    let jvm = plugins::apps_jvm(config, is_host && cfg!(target_arch = "x86_64"));
     let env = PluginEnv {
         version: built::VERSION.to_owned(),
         hostname: settings.host.hostname.clone(),
@@ -83,7 +75,7 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
         user_plugins_dirs: user_plugins,
         host_prefix: settings.host.access_prefix.clone(),
         apps_jvm: is_host && jvm,
-        listen_port: config.get("web", "default port", "19999"),
+        listen_port: web::default_port_text(config),
         registry: Registry {
             unique_id: found.guid.to_owned(),
             hostname: settings.registry_hostname(),
@@ -91,19 +83,14 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
             cloud_base_url: settings.cloud_url(),
         },
         internals_monitoring: settings.plugins.pulse,
-        path: config.get(SECTION, "PATH", &path),
-        pythonpath: config.get(
-            SECTION,
-            "PYTHONPATH",
-            &inherited("PYTHONPATH").unwrap_or_default(),
-        ),
+        path: environment::path(config, &path),
+        pythonpath: environment::pythonpath(config, &inherited("PYTHONPATH").unwrap_or_default()),
         tz: found.tz,
         malloc_arena_max: u32::try_from(settings.malloc.arena_max_for_plugins).unwrap_or(1),
         log: found.log,
         system_info: Vec::new(),
     };
-    let (option, default) = cgroups::NAME_TIMEOUT;
-    let name_timeout = config.get_duration_seconds("plugin:cgroups", option, default);
+    let name_timeout = plugins::cgroup_name_timeout(config);
     let more = vec![
         (
             cgroups::NAME_TIMEOUT_VARIABLE.to_owned(),

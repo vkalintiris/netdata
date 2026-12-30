@@ -122,7 +122,7 @@ pub async fn start(
     guid: Uuid,
     data: Arc<dyn DimensionData>,
 ) -> Arc<Metadata> {
-    let sqlite = settings::sqlite(&settings.config);
+    let sqlite = settings::sqlite::load(&settings.config);
     let journal_size_limit = sqlite.journal_size_limit;
     let config = Config::new(
         Location::Directory(settings.directories.cache.clone()),

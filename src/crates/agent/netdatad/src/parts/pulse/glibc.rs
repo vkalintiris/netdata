@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use nd_base::{Algorithm, ChartType};
 use nd_collect::{ChartSink, ChartSpec, DimensionSpec, Sink};
-use nd_config::Config;
 
 use crate::sys;
 
@@ -39,16 +38,8 @@ pub struct Glibc {
 }
 
 impl Glibc {
-    /// `of_pulse` is how often [`collect`](Self::collect) is called: the interval is a multiple of it.
-    pub fn new(config: &Config, of_pulse: u32) -> Self {
-        const SECTION: &str = "pulse";
-        const NAME: &str = "glibc mallinfo update every";
-        let every = config.get_duration_seconds(SECTION, NAME, 30);
-        let every = u32::try_from(every.max(1)).unwrap_or(of_pulse);
-        let every = every
-            .checked_next_multiple_of(of_pulse.max(1))
-            .unwrap_or(of_pulse);
-        config.set_duration_seconds(SECTION, NAME, every.into());
+    /// `every` is a multiple of how often [`collect`](Self::collect) is called.
+    pub fn new(every: u32) -> Self {
         Self {
             every,
             last: None,
@@ -101,29 +92,6 @@ impl Glibc {
             }
             // it was removed: made again once
             self.chart = None;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_interval_is_a_multiple_of_that_of_the_charts() {
-        for (setting, of_pulse, every, shown) in [
-            (None, 1, 30, "30s"),
-            (Some("5s"), 2, 6, "6s"),
-            (Some("1s"), 10, 10, "10s"),
-            (Some("off"), 1, 1, "1s"),
-        ] {
-            let config = Config::new();
-            if let Some(setting) = setting {
-                config.set("pulse", "glibc mallinfo update every", setting);
-            }
-            assert_eq!(Glibc::new(&config, of_pulse).every, every, "{setting:?}");
-            let now = config.get("pulse", "glibc mallinfo update every", "");
-            assert_eq!(now, shown, "{setting:?}");
         }
     }
 }

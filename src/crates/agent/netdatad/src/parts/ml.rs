@@ -215,7 +215,7 @@ pub async fn open(
     sending: &Sending,
 ) -> Arc<Ml> {
     let location = nd_sqlite::Location::Directory(settings.directories.cache.clone());
-    let databases = nd_sqlite::Config::new(location, settings::sqlite(&settings.config));
+    let databases = nd_sqlite::Config::new(location, settings::sqlite::load(&settings.config));
     let opened = tokio::task::spawn_blocking(move || nd_sqlite::open_ml(&databases)).await;
     let store = match opened {
         Ok(Ok(database)) => {

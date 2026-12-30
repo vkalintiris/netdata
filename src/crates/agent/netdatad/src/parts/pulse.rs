@@ -25,6 +25,7 @@ use self::glibc::Glibc;
 use super::web::Bound;
 use crate::boot::Agent;
 use crate::frame::Parts;
+use crate::settings;
 use crate::shutdown::Step;
 use crate::sys;
 
@@ -173,7 +174,7 @@ pub fn start(
     let counters: Arc<Counters> = pulse.counters().clone();
     let mut glibc = settings
         .extended_pulse
-        .then(|| Glibc::new(&settings.config, every));
+        .then(|| Glibc::new(settings::pulse::glibc_every(&settings.config, every)));
     let mut last: Option<Duration> = None;
     parts.ticking(
         Step::Workers,

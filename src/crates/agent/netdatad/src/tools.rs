@@ -25,14 +25,14 @@ use crate::{built, privileges, settings};
 pub fn get(line: CommandLine, file: &str, section: &str, name: &str, default: &str) -> String {
     let cloud = line.cloud.clone();
     let (config, facts, startup) = line.loaded();
-    let facts = settings::with_stream_role(facts, &startup.directories);
+    let facts = settings::stream::with_stream_role(facts, &startup.directories);
     logs::load(&config, &facts, &startup.directories.log);
     let profile = profile::detect(&config, &facts).defaults();
     global::host(&config, &facts, &LinuxHost);
     global::malloc(&config, &facts, &profile);
     db::load(&config, &profile);
     if file == "cloud" {
-        settings::load_cloud(&cloud, &startup.directories);
+        settings::cloud::load_cloud(&cloud, &startup.directories);
         return cloud.get(section, name, default);
     }
     config.get(section, name, default)
@@ -124,7 +124,7 @@ pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo 
             web: text(&dirs.web),
             log: text(&dirs.log),
             lock: text(&lib.join("lock")),
-            home: text(&config.get_path("directories", "home", lib)),
+            home: text(&settings::directories::home(config, lib)),
         },
     });
     info.set_enabled(BuildSlot::ExportMongoc, cfg!(feature = "mongodb"));
@@ -149,7 +149,7 @@ pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo 
 
 pub fn build_info(line: CommandLine, json: bool) -> u8 {
     let (config, facts, startup) = line.loaded();
-    let facts = settings::with_stream_role(facts, &startup.directories);
+    let facts = settings::stream::with_stream_role(facts, &startup.directories);
     let info = describe_build(&config, &facts, &startup.directories);
 
     let mut system = SystemInfo::default();
@@ -208,7 +208,7 @@ pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
         .and_then(|()| {
             let databases = nd_sqlite::Config::new(
                 Location::Directory(cache.clone()),
-                settings::sqlite(&config),
+                settings::sqlite::load(&config),
             );
             match what {
                 Sqlite::Recover => {

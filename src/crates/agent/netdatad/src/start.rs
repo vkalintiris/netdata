@@ -365,7 +365,7 @@ fn prepare(
 
     steps.next("home");
     let home = privileges::home_of_user().unwrap_or_else(|| dirs.cache.clone());
-    let home = settings.config.get_path("directories", "home", &home);
+    let home = crate::settings::directories::home(&settings.config, &home);
 
     let socket = protocol::socket_path(variable("NETDATA_PIPENAME"), &run_dir);
     let ground = Ground {

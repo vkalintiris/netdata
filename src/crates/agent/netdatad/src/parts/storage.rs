@@ -28,7 +28,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::frame::Parts;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::shutdown::Step;
 use crate::status::StatusFile;
 
@@ -237,8 +237,8 @@ fn tiers(
 pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusFile) -> Joined {
     let mode = settings.db.mode;
     let listener = Listener::default();
-    let options =
-        (mode == DbMode::DbEngine || settings.stream.stream_needs_dbengine()).then(|| {
+    let options = (mode == DbMode::DbEngine || settings::stream::needs_dbengine(&settings.stream))
+        .then(|| {
             db::dbengine(
                 &settings.config,
                 &settings.facts,

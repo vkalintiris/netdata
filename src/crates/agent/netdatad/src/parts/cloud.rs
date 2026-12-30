@@ -37,7 +37,7 @@ use crate::built;
 use crate::commands::{Command, Commands};
 use crate::frame::Parts;
 use crate::protocol::Answer;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::shutdown::Step;
 use crate::status::{Guid, StatusFile};
 
@@ -78,12 +78,9 @@ impl Opened {
 }
 
 fn configuration(settings: &Settings, guid: &Guid) -> nd_cloud::Config {
-    const SECTION: &str = "cloud";
     let dirs = &settings.directories;
     let config = &settings.config;
-    let proxy = config
-        .exists(SECTION, "proxy")
-        .then(|| config.get(SECTION, "proxy", ""));
+    let proxy = settings::cloud::proxy(config);
     nd_cloud::Config {
         proxy,
         scope: if settings.logs.license_manager_only {
@@ -145,11 +142,7 @@ pub fn open(
     // netdata.conf shows the proxy that is used, but everybody may read that: without its password
     let proxy = line.conf_value("proxy");
     let shown = nd_mqtt::proxy::censor(proxy.as_deref().unwrap_or("env"));
-    if settings.config.exists("cloud", "proxy") {
-        settings.config.set("cloud", "proxy", &shown);
-    } else {
-        settings.config.get("cloud", "proxy", &shown);
-    }
+    settings::cloud::show_proxy(&settings.config, &shown);
     Opened {
         cloud: Cloud { nodes, line },
         facts,
