@@ -6,7 +6,10 @@ use std::sync::{Arc, atomic::Ordering};
 use nd_base::{DbMode, Microseconds, Seconds, StoragePoint};
 use nd_storage::{MetricGroup, Sample};
 
-use crate::{Chart, ChartCollection, ChartFlags, DimensionCollection, HostTier, TierCollection};
+use crate::{
+    Chart, ChartCollection, ChartFlags, DimensionCollection, HostTier, TierCollection,
+    dimension::Completed,
+};
 
 /// The longest interval of a chart, and of a tier.
 pub(crate) const MAX_UPDATE_EVERY: u32 = i32::MAX.cast_unsigned();
@@ -34,20 +37,18 @@ impl TierCollection {
             grouping: tier.grouping,
             next_end_time: 0,
             building: StoragePoint::UNSET,
-            completed_until: 0,
-            completed: (tier.grouping > 1).then(|| Box::new(StoragePoint::UNSET)),
+            completed: Completed::new(tier.grouping),
             flush_modulo: (modulo % every).saturating_add(1),
         }
     }
     /// The point that is complete but waits for its turn. True when there was one.
     pub(crate) fn store_completed(&mut self) -> bool {
-        let end = std::mem::take(&mut self.completed_until);
-        if end == 0 {
+        let Some(point) = self.completed.take() else {
             return false;
-        }
-        if let (Some(collector), Some(point)) = (&mut self.collector, &self.completed) {
+        };
+        if let Some(collector) = &mut self.collector {
             collector.store(Sample {
-                end_time: microseconds(end),
+                end_time: microseconds(point.end_time),
                 sum: point.sum,
                 min: point.min,
                 max: point.max,

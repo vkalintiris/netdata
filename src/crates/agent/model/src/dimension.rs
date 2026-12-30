@@ -187,12 +187,46 @@ pub struct TierCollection {
     pub next_end_time: Seconds,
     /// The point being built.
     pub building: StoragePoint,
-    /// When the point in `completed` ends. Zero while none waits there.
-    pub completed_until: Seconds,
-    /// Complete, and stored a little later so that charts do not all write at once. In a box because every sample reads the
-    /// rest, and seldom this. The box stays, so that samples do not allocate; the lowest tier needs none.
-    pub completed: Option<Box<StoragePoint>>,
+    pub(crate) completed: Completed,
     pub flush_modulo: u16,
+}
+
+/// The last complete point of a tier. It is stored a little later, so that charts do not all write at once.
+pub(crate) struct Completed {
+    /// The end of the point that waits. Zero while none does.
+    end: Seconds,
+    /// In a box because every sample reads what lies around it, and seldom this. The box stays, so that samples do not
+    /// allocate; the lowest tier needs none.
+    point: Option<Box<StoragePoint>>,
+}
+
+impl Completed {
+    pub fn new(grouping: u32) -> Self {
+        Self {
+            end: 0,
+            point: (grouping > 1).then(|| Box::new(StoragePoint::UNSET)),
+        }
+    }
+    /// It ends at `end`, the end of its window, and not with the last sample that is in it.
+    pub fn put(&mut self, point: StoragePoint, end: Seconds) {
+        // a higher tier has no box yet when each of its points is one of tier 0
+        let place = self
+            .point
+            .get_or_insert_with(|| Box::new(StoragePoint::UNSET));
+        **place = StoragePoint {
+            end_time: end,
+            ..point
+        };
+        self.end = end;
+    }
+    pub fn waits_since_before(&self, time: Seconds) -> bool {
+        self.end != 0 && self.end < time
+    }
+    pub fn take(&mut self) -> Option<&StoragePoint> {
+        (std::mem::take(&mut self.end) != 0)
+            .then_some(self.point.as_deref())
+            .flatten()
+    }
 }
 
 const _: () = assert!(STORAGE_TIERS <= u8::MAX as usize);

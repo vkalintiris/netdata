@@ -56,9 +56,9 @@ impl Chart {
     }
 
     /// What can be queried: over all dimensions, of one tier or of all. For a chart that is collected it ends with the
-    /// last update, which the engines may not show yet.
+    /// last update, which the engines may not show yet. `now` only limits the answer, and callers give any time there.
     pub fn retention(&self, tier: Option<usize>, now: Seconds) -> Option<Retention> {
-        // one reading for all the metrics of the chart: lists of thousands of them are asked for
+        // The engines need the real time. One reading for all metrics: lists of thousands of charts are asked for.
         let clock = clock();
         let stored = self
             .dimensions()

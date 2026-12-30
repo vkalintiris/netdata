@@ -140,11 +140,7 @@ impl TierCollection {
     /// The window of the point being built is over.
     fn complete(&mut self) {
         let built = std::mem::replace(&mut self.building, StoragePoint::UNSET);
-        match &mut self.completed {
-            Some(point) => **point = built,
-            None => self.completed = Some(Box::new(built)),
-        }
-        self.completed_until = self.next_end_time;
+        self.completed.put(built, self.next_end_time);
     }
 
     fn add(&mut self, index: usize, storing: &mut Storing, mut point: StoragePoint) {
@@ -157,10 +153,8 @@ impl TierCollection {
 
         // Some time after it was complete, at the turn of this chart. Slow collection can skip the exact second.
         let turn = Seconds::from(self.flush_modulo.max(1));
-        if self.completed_until != 0
-            && point.start_time - point.start_time.rem_euclid(turn) > self.completed_until
-            && self.store_completed()
-        {
+        let last_turn = point.start_time - point.start_time.rem_euclid(turn);
+        if self.completed.waits_since_before(last_turn) && self.store_completed() {
             storing.count(index);
         }
 

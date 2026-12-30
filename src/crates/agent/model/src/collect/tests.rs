@@ -100,6 +100,10 @@ impl Hooks for Recorder {
     fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
         self.call("received", &dimension.chart.upgrade().unwrap());
     }
+    fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {
+        assert!(dimensions.count() > 0);
+        self.call("told", chart);
+    }
     fn collect_point_end(&self, chart: &Chart) {
         self.call("end", chart);
     }
@@ -134,6 +138,7 @@ fn hooks_of_samples_run_in_order_and_only_some_under_the_lock() {
             ("begin", true),
             ("predict", true),
             ("stored", true),
+            ("told", true),
             ("end", true),
             ("finish", false),
             ("chart_changed", false),
@@ -162,6 +167,7 @@ fn hooks_of_points_run_in_order_and_only_some_under_the_lock() {
                 (hook, true),
                 ("stored", true),
                 ("collected", true),
+                ("told", true),
                 ("end", true),
                 ("finish", false),
             ]
@@ -224,6 +230,25 @@ fn replicated_points_do_not_go_to_a_parent() {
     let flags = world.chart.flags();
     assert!(!world.chart.is_replicating() && !flags.contains(ChartFlags::SYNC_CLOCK));
     assert!(flags.contains(ChartFlags::RECEIVER_REPLICATION_FINISHED));
+}
+
+/// A point of the past can start the chart again, when the clock was set back. It is no sample of now all the same.
+#[test]
+fn replication_tells_nobody_that_the_chart_is_collected() {
+    let (world, dimension, recorder) = recorded();
+    sample(&world.chart, &dimension, START + 3600, 1);
+    sample(&world.chart, &dimension, START + 3601, 2);
+    assert!(calls(&recorder).contains(&("told", true)));
+    let mut replication = world.chart.begin_replication(at(START)).unwrap();
+    replication.point(START - 1, START, Some(START)).unwrap();
+    replication
+        .store(&dimension, 1.0, SnFlags::DEFAULT)
+        .unwrap();
+    replication.finish();
+    assert_eq!(world.chart.shared.clock_told.load(Ordering::Relaxed), 100);
+    let calls = calls(&recorder);
+    assert!(calls.contains(&("begin", true)), "it did not start again");
+    assert!(!calls.contains(&("told", true)));
 }
 
 #[test]
@@ -571,6 +596,41 @@ fn a_new_type_goes_on_from_the_same_value_and_a_new_algorithm_starts_again() {
     let gaps: Vec<_> = stored.iter().map(is_gap).collect();
     assert_eq!(gaps, [true, false, true, false]);
     assert_eq!((stored[1].1, stored[3].1), (7.0, 1.0));
+}
+
+/// The storage keeps counters in pages of their own, and goes by this.
+#[test]
+fn samples_say_whether_they_are_of_a_counter_also_after_a_new_algorithm() {
+    let (world, dimension) = world(Algorithm::Absolute);
+    for (n, algorithm) in [
+        Algorithm::Absolute,
+        Algorithm::Incremental,
+        Algorithm::Absolute,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let again = DimensionSpec {
+            id: &dimension.id,
+            ..spec(algorithm)
+        };
+        world.chart.define_dimension(&again, START).unwrap();
+        let start = START + 10 * n as Seconds;
+        for second in start..start + 3 {
+            sample(&world.chart, &dimension, second, second);
+        }
+        let log = std::mem::take(&mut *world.log.lock());
+        let mut samples = 0;
+        for (_, _, event) in log {
+            if let Event::Stored(sample) = event {
+                let is_counter = sample.flags.contains(SnFlags::COUNTER_SOURCE);
+                assert_eq!(is_counter, algorithm == Algorithm::Incremental);
+                assert_ne!(is_counter, sample.flags.contains(SnFlags::ORDINARY_SOURCE));
+                samples += 1;
+            }
+        }
+        assert!(samples >= 2, "{samples}");
+    }
 }
 
 #[test]
