@@ -31,7 +31,7 @@
 //!
 //! A point can close many rows, if it is wider than they are. Without a point a row gets *nothing* and is empty.
 //!
-//! # A switch of tiers
+//! # Where tiers meet
 //!
 //! ```text
 //! rows      |------ A ------|------ B ------|------ C ------|
@@ -39,19 +39,20 @@
 //! tier 0                          |-3-|-4-|-5-|-6-|-7-|-8-|-9-|
 //! ```
 //!
-//! The first point that reaches the end of its part is the last one of tier 1, here 2. The first of tier 0, here 3, is
-//! read together with it. Where the two overlap, sums and conditions count each second once and the finer tier wins: 2
-//! is cut where 3 starts. Other values keep the coarse point as it is. It closes the rows up to the start of 3, or up to
-//! its own end if 3 starts in the first of these rows.
+//! An average of points of both tiers would be mostly that of tier 0, which has many for the same time. So a row takes one
+//! tier: [`Plan::by_rows`] moves the end of a part to that of a row, before anything is read. Each part is a **segment**
+//! of rows that is read by itself, and its rows are what they would be if there were no other tier. Here B is in both
+//! tiers, and goes to the one that has most of it.
 //!
-//! A row can get points of both tiers only if their number does not matter to its answer ([`joins_tiers`]): a sum, a
-//! share of the time, a largest value. An average would be mostly that of the finer tier, which has many points for the
-//! same time. So it takes a row from one tier, the one that has more of its seconds. The last row with data then lacks
-//! what no coarse point has yet, if it is much wider than such a point.
+//! A row can get points of both only if their number does not matter to its answer ([`joins_tiers`]): a sum, a share of
+//! the time, a largest value. These lose nothing in rows of any width, so all parts are one segment. The first point
+//! that reaches the end of its part is the last one of tier 1, here 2. The first of tier 0, here 3, is read together with
+//! it. Each second is used once, and the finer tier wins: 2 is cut where 3 starts, and not used if 3 starts with it.
 //!
 //! # Who decides what
 //!
-//! - [`Points`]: which stored points there are, in which order, and what one is worth.
+//! - [`Plan`]: which tier answers which rows.
+//! - [`Points`]: which stored points a segment has, in which order, and what one is worth.
 //! - [`fill`]: which rows a point reaches, and whether they get it whole, a share or the rest.
 //! - [`Give`]: what that is, by [`Values`] or, where the time grouping asks a question about the data, by [`Conditions`].
 //! - [`Rows`]: what else a row says: nonzero, reset, anomaly rate.
@@ -67,12 +68,12 @@ use nd_storage::Priority;
 use nd_timegroup::{Aggregator, PointMode, TierFetch, TimeGrouping};
 
 use crate::flags::{DimFlags, Options, ValueFlags};
-use crate::plan::{self, Plan, Tiers};
+use crate::plan::{self, Plan, PlanEntry, Tiers};
 use crate::request::QueryError;
 use crate::stats::Stats;
 use crate::window::Window;
 use give::{Conditions, Give, Values};
-use points::{BATCH, Points, Stream};
+use points::{BATCH, Points, Source, Stream};
 use rows::{Previous, Rows};
 
 /// How every metric of a query is read.
@@ -86,7 +87,7 @@ pub(crate) struct Settings {
     anomaly_bit: bool,
     forced_tier: Option<usize>,
     pub priority: Priority,
-    /// A row can have points of more than one tier.
+    /// A row can have points of more than one tier: all parts of the plan are one segment.
     joins_tiers: bool,
     /// `latest` can answer one row from the collector.
     latest_from_collector: bool,
@@ -188,6 +189,11 @@ pub(crate) fn prepare<'t, 'a>(
         window.points,
     ) else {
         return Prepared::NoData;
+    };
+    let plan = if settings.joins_tiers {
+        plan
+    } else {
+        plan.by_rows(tiers, window)
     };
 
     let mut streams: [Option<Stream>; STORAGE_TIERS] = Default::default();
@@ -314,7 +320,7 @@ pub(crate) fn run(
 ) -> Result<(), QueryError> {
     samples.clear();
     aggregator.reset();
-    let (plan, streams, tiers, stored_as_rate) = match prepared {
+    let (plan, mut streams, tiers, stored_as_rate) = match prepared {
         Prepared::NoData => {
             samples.status = DimFlags::FAILED;
             return Ok(());
@@ -343,43 +349,83 @@ pub(crate) fn run(
         }
     }
     // each row adds a point: room for all at once, not in steps
-    let rows = settings.window.points;
-    samples.values.reserve_exact(rows);
-    samples.anomaly.reserve_exact(rows);
-    samples.flags.reserve_exact(rows);
+    let count = settings.window.points;
+    samples.values.reserve_exact(count);
+    samples.anomaly.reserve_exact(count);
+    samples.flags.reserve_exact(count);
 
-    let mut points = Points::new(settings, plan, streams, tiers, stored_as_rate);
+    let mut rows = Rows::new(&settings.window, samples);
     let stop = Stop {
         ask: stop,
         steps: 0,
     };
+    let source = Source {
+        settings,
+        tiers,
+        stored_as_rate,
+    };
+    let parts = plan.entries();
     if settings.grouping.is_condition() {
         let give = Conditions::new(settings, aggregator);
-        fill(settings, &mut points, give, samples, stop)?;
+        read(source, parts, &mut streams, give, &mut rows, stop)?;
     } else {
         let newest = tiers[0]
             .and_then(|tier| tier.kept)
             .map_or(0, |kept| kept.last);
         let give = Values::new(settings, aggregator, newest);
-        fill(settings, &mut points, give, samples, stop)?;
+        read(source, parts, &mut streams, give, &mut rows, stop)?;
     }
-    samples.fill_empty(rows);
-    samples.points_read = points.read;
-    buffers.0.extend(points.into_buffers());
+    samples.fill_empty(settings.window.points);
+    // the cursors stay open until here, so that all buffers come back
+    for (part, stream) in parts.iter().zip(streams.into_iter().flatten()) {
+        if let Some(read) = samples.points_read.get_mut(part.tier) {
+            *read += stream.read;
+        }
+        buffers.0.push(stream.into_buffer());
+    }
     Ok(())
 }
 
-/// Which rows each point reaches, in time order.
-fn fill(
-    settings: &Settings,
-    points: &mut Points,
+/// Fills all rows, one segment after another.
+fn read(
+    source: Source,
+    parts: &[PlanEntry],
+    streams: &mut [Option<Stream>],
     mut give: impl Give,
-    samples: &mut Samples,
+    rows: &mut Rows,
     mut stop: Stop,
 ) -> Result<(), QueryError> {
-    let mut rows = Rows::new(&settings.window, samples);
+    let window = &source.settings.window;
+    let size = if source.settings.joins_tiers {
+        parts.len().max(1)
+    } else {
+        1
+    };
+    let mut segments = parts.chunks(size).zip(streams.chunks_mut(size)).peekable();
+    let mut starts = Seconds::MIN;
+    while let Some((parts, streams)) = segments.next() {
+        let more = segments.peek().is_some();
+        rows.until = match parts.last() {
+            Some(part) if more => part.before,
+            _ => window.row_time(window.points - 1),
+        };
+        let mut points = Points::new(source, parts, streams, starts);
+        fill(&mut points, &mut give, rows, more, &mut stop)?;
+        starts = rows.start;
+    }
+    Ok(())
+}
+
+/// Which rows of a segment each point reaches, in time order. `all`: also the rows long after the last point.
+fn fill(
+    points: &mut Points,
+    give: &mut impl Give,
+    rows: &mut Rows,
+    all: bool,
+    stop: &mut Stop,
+) -> Result<(), QueryError> {
     let mut previous = Previous::NONE;
-    while !rows.are_done() && (give.wants_gaps() || !points.are_over()) {
+    while !rows.are_done() && (all || give.wants_gaps() || !points.are_over()) {
         points.start_row(rows.end);
         // those that end inside the row belong to it alone
         let mut point = loop {
@@ -389,24 +435,28 @@ fn fill(
                 break point;
             }
             if point.end() > rows.start {
-                give.whole(&mut rows, &point);
+                if point.given {
+                    give.carry(rows, &point);
+                } else {
+                    give.whole(rows, &point);
+                }
                 point.given = true;
             }
             previous = Previous::of(&point);
         };
         // the next one closes this row, and those after it that it reaches the end of
-        while rows.end <= point.until && !rows.are_done() {
+        while rows.end <= point.end() && !rows.are_done() {
             stop.step()?;
             if point.start() < rows.end {
-                give.share(&mut rows, &point, &previous);
+                give.share(rows, &point, &previous);
                 point.given = true;
             } else {
-                give.nothing(&mut rows, &point);
+                give.nothing(rows, &point);
             }
-            give.close(&mut rows);
+            give.close(rows);
         }
         if point.end() > rows.start && !rows.are_done() {
-            give.carry(&mut rows, &point);
+            give.carry(rows, &point);
         }
         previous = Previous::of(&point);
     }

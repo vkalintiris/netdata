@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The rows straight from the words of the module: each row looks at every point. Of a plan of more parts only the
-//! time groupings that count seconds: each second once, by the finest tier that was read for it.
+//! The rows straight from the words of the module: each row looks at every point of its tier. Where a row can join
+//! tiers, it looks at one list of all points, in which each second is only once: from the finest tier that has it.
 
 use nd_base::{Seconds, SnFlags, StoragePoint};
 use nd_storage::{Metric, Priority};
 use nd_timegroup::{Aggregator, Point, PointMode, TierFetch, TimeGrouping};
 
 use super::random::Case;
-use crate::plan::PlanEntry;
+use crate::execute::joins_tiers;
 use crate::{Options, Plan};
 
 pub(super) struct Plain<'c> {
     case: &'c Case,
-    points: Vec<Known>,
+    /// The points for the rows up to an end.
+    segments: Vec<(Seconds, Vec<Known>)>,
     mode: PointMode,
     /// The largest value, which the errors of rounding are measured by.
     pub largest: f64,
@@ -48,91 +49,93 @@ impl Known {
     }
 }
 
+/// The seconds of a finer tier are its own from its first point on, but only a coarse point that `reached` the end of its
+/// part makes room.
+fn join(all: &mut Vec<Known>, mut points: Vec<Known>, mode: PointMode, reached: bool) {
+    let total = mode == PointMode::Total;
+    let last = all.pop_if(|_| reached);
+    let had = all.last().map_or(0, |p| p.stored.end_time);
+    points.retain(|point| point.stored.end_time > had);
+    if let Some(first) = points.first_mut() {
+        first.leave(total, had, first.stored.end_time);
+    }
+    if let Some(mut last) = last {
+        let until = points.first().map_or(Seconds::MAX, |p| p.stored.start_time);
+        if last.stored.start_time < until {
+            last.leave(total, last.stored.start_time, until);
+            all.push(last);
+        }
+    }
+    all.append(&mut points);
+}
+
 impl<'c> Plain<'c> {
-    /// None for a storage that does not advance, and for more parts if points overlap or the grouping does not count seconds.
+    /// None for a storage that does not advance, and for points that overlap where tiers are joined.
     pub fn new(case: &'c Case, plan: &Plan) -> Option<Self> {
         let anomaly_bit = case.options.contains(Options::ANOMALY_BIT);
         let mode = case.grouping.point_mode();
         let mut plain = Self {
             case,
-            points: Vec::new(),
+            segments: Vec::new(),
             mode: if anomaly_bit { PointMode::Hold } else { mode },
             largest: 100.0,
         };
-        let counts_seconds = plain.mode == PointMode::Total
-            || matches!(
-                case.grouping,
-                TimeGrouping::PercentageOfTime | TimeGrouping::NumberOfFlaps
-            );
-        let parts = plan.entries().len();
+        let parts = plan.entries();
+        let joins = parts.len() > 1 && joins_tiers(case.grouping, anomaly_bit);
         // a part between two others that has no time of its own may answer the last point of the one before
-        let is_moment = |part: &PlanEntry| part.after == part.before;
-        let moments = plan.entries().iter().skip(1).any(is_moment);
-        if parts == 0 || moments || (parts > 1 && !counts_seconds) {
+        let moments = parts.iter().skip(1).any(|part| part.after == part.before);
+        if parts.is_empty() || (joins && moments) {
             return None;
         }
+        let mut joined = Vec::new();
         let mut reached = false;
-        for (i, part) in plan.entries().iter().enumerate() {
+        for (i, part) in parts.iter().enumerate() {
             let (after, before) = plan.expanded(i, &case.tiers())?;
             let (metric, _) = case.metrics[part.tier].as_ref()?;
             let mut cursor = metric.query(after, before, Priority::Normal);
             let points: Vec<StoragePoint> = std::iter::from_fn(|| cursor.next()).collect();
-            let joined = parts > 1;
             if !points.is_sorted_by(|a, b| {
-                a.end_time < b.end_time && !(joined && b.start_time < a.end_time)
+                a.end_time < b.end_time && !(joins && b.start_time < a.end_time)
             }) {
                 return None;
             }
             // the first point that reaches the end of the part is its last
-            let ends = plan
-                .entries()
-                .get(i + 1)
-                .map(|next| next.after.min(part.before));
+            let next = parts.get(i + 1).filter(|_| joins);
+            let ends = next.map(|next| next.after.min(part.before));
             let last = ends.and_then(|ends| points.iter().position(|p| p.end_time >= ends));
             let points = &points[..last.map_or(points.len(), |last| last + 1)];
-            plain.join(part.tier, points, reached);
-            reached = last.is_some();
-        }
-        let values = plain.points.iter().map(|point| point.worth.abs());
-        plain.largest = values.fold(plain.largest, f64::max);
-        Some(plain)
-    }
-
-    /// The seconds of a finer tier are its own from its first point on, but only a coarse point that `reached` the end
-    /// of its part makes room.
-    fn join(&mut self, tier: usize, points: &[StoragePoint], reached: bool) {
-        let total = self.mode == PointMode::Total;
-        let last = self.points.pop_if(|_| reached);
-        let had = self.points.last().map_or(0, |p| p.stored.end_time);
-        let mut points: Vec<Known> = points
-            .iter()
-            .skip_while(|point| point.end_time <= had)
-            .map(|stored| Known {
+            let points = points.iter().map(|stored| Known {
                 stored: *stored,
-                tier,
-                worth: self.worth(stored),
-            })
-            .collect();
-        if let Some(first) = points.first_mut() {
-            first.leave(total, had, first.stored.end_time);
-        }
-        if let Some(mut last) = last {
-            let until = points.first().map_or(Seconds::MAX, |p| p.stored.start_time);
-            if last.stored.start_time < until {
-                last.leave(total, last.stored.start_time, until);
-                self.points.push(last);
+                tier: part.tier,
+                worth: plain.worth(stored),
+            });
+            if joins {
+                join(&mut joined, points.collect(), plain.mode, reached);
+                reached = last.is_some();
+            } else {
+                plain.segments.push((part.before, points.collect()));
             }
         }
-        self.points.append(&mut points);
+        if joins {
+            plain.segments.push((Seconds::MAX, joined));
+        }
+        let points = plain.segments.iter().flat_map(|(_, points)| points);
+        plain.largest = points.fold(plain.largest, |max, p| max.max(p.worth.abs()));
+        Some(plain)
     }
 
     /// Smoothing stops some rows after the last point.
     pub fn rows(&self) -> usize {
         let window = &self.case.window;
-        let last = self.points.last().map_or(0, |point| point.stored.end_time);
+        let last = self.segments.last().and_then(|(_, points)| points.last());
+        let last = last.map_or(0, |point| point.stored.end_time);
         let smooth = matches!(self.case.grouping, TimeGrouping::Ses | TimeGrouping::Des);
+        let before_last = self.segments.iter().rev().nth(1).map_or(0, |(end, _)| *end);
         (0..window.points)
-            .take_while(|&row| !smooth || window.row_time(row) - window.update_every < last)
+            .take_while(|&row| {
+                let start = window.row_time(row) - window.update_every;
+                !smooth || start < last.max(before_last)
+            })
             .count()
     }
 
@@ -173,7 +176,10 @@ impl<'c> Plain<'c> {
         let mut missing = end - covered;
         let (mut samples, mut anomalous, mut reset, mut counted) = (0, 0, false, 0);
         let mut previous: Option<&Known> = None;
-        for known in &self.points {
+        // the last segment has also the rows after its end
+        let segment = self.segments.iter().find(|(until, _)| *until >= end);
+        let points = &segment.or(self.segments.last()).unwrap().1;
+        for known in points {
             let (point, worth) = (&known.stored, known.worth);
             let before = previous.replace(known);
             // the first point that reaches the end of the row closes it

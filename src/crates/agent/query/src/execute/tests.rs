@@ -356,35 +356,74 @@ fn the_newest_row_has_what_only_the_finer_tier_has_yet() {
 }
 
 #[test]
-fn an_average_takes_a_row_from_the_tier_that_has_more_of_it() {
+fn an_average_takes_a_row_from_the_tier_that_has_most_of_it() {
     // in an average of both, the nine points of tier 0 would weigh more than the five of tier 1
-    let (fine, coarse) = (steady(5, 0, 75, 1.0), steady(10, 0, 60, 7.0));
+    let average = |(count, width), start| {
+        let tiers = [steady(5, start, 75, 1.0), steady(10, 0, 60, 7.0)];
+        explain(TimeGrouping::Average, "", (count, width), &tiers)
+    };
+    let all_fine = average((1, 75), 0);
+    assert!(all_fine.starts_with("row 0-75: 1\n"), "{all_fine}");
+    assert!(!all_fine.contains("tier 1"), "{all_fine}");
+    // tier 0 has less of the first row, tier 1 nothing of the last
     check(
-        explain(TimeGrouping::Average, "", (1, 75), &[fine, coarse]),
-        "row 0-75: 7
+        average((3, 30), 45),
+        "row 0-30: 7
            tier 1 0-10: 7
            tier 1 10-20: 7
            tier 1 20-30: 7
-           tier 1 30-40: 7
-           tier 1 40-50: 7
-           tier 1 50-60: 7",
-    );
-    // the first row ends with the last point of tier 1, of the second one it has nothing
-    let (fine, coarse) = (steady(5, 0, 75, 1.0), steady(10, 0, 60, 7.0));
-    check(
-        explain(TimeGrouping::Average, "", (2, 60), &[fine, coarse]),
-        "row 0-60: 7
-           tier 1 0-10: 7
-           tier 1 10-20: 7
-           tier 1 20-30: 7
+         row 30-60: 7
            tier 1 30-40: 7
            tier 1 40-50: 7
            tier 1 50-60: 7
-         row 60-120: 1
+         row 60-90: 1
            tier 0 60-65: 1
            tier 0 65-70: 1
            tier 0 70-75: 1",
     );
+}
+
+#[test]
+fn a_point_over_the_start_of_a_segment_is_used_as_in_its_own_tier() {
+    // of 14-21 an average had the end of the row before, and a question about time has the seconds after 15
+    let explained = |grouping, condition| {
+        let tiers = [steady(7, 14, 56, 1.0), steady(15, 0, 30, 7.0)];
+        explain(grouping, condition, (4, 15), &tiers)
+    };
+    let average = explained(TimeGrouping::Average, "");
+    let rows =
+        "row 0-15: 7\n  tier 1 0-15: 7\nrow 15-30: 1\n  tier 0 21-28: 1\n  tier 0 28-35: 1\nrow";
+    assert!(average.starts_with(rows), "{average}");
+    let samples = explained(TimeGrouping::PercentageOfSamples, "<5");
+    let row = "row 15-30: 100\n  tier 0 14-21: 1\n  tier 0 21-28: 1\n  tier 0 28-35: 1\nrow";
+    assert!(
+        samples.contains("row 0-15: 0\n") && samples.contains(row),
+        "{samples}"
+    );
+}
+
+#[test]
+fn the_first_sample_of_the_finer_tier_is_not_lost_after_a_gap() {
+    // the second row ends with it, and of tier 1 only a point goes into that row, which the first one used
+    let (fine, coarse) = (steady(1, 29, 45, 1.0), steady(10, 0, 20, 7.0));
+    check(
+        explain(TimeGrouping::Average, "", (2, 15), &[fine, coarse]),
+        "row 0-15: 7
+           tier 1 0-10: 7
+           tier 1 10-20: 7
+         row 15-30: 1
+           tier 0 29-30: 1",
+    );
+}
+
+#[test]
+fn a_row_that_costs_too_much_of_the_finer_tier_stays_with_the_coarser() {
+    let average = |width| {
+        let tiers = [steady(1, 0, width, 1.0), steady(60, 0, width - 61, 7.0)];
+        explain(TimeGrouping::Average, "", (1, width), &tiers)
+    };
+    assert!(average(1500).contains(": 1\n  tier 0"));
+    assert!(average(1561).contains(": 7\n  tier 1"));
 }
 
 #[test]
@@ -404,17 +443,6 @@ fn values_that_do_not_weigh_points_come_from_both_tiers() {
         assert!(text.starts_with(&row), "{grouping:?}\n{text}");
         assert!(text.contains("tier 1 0-10: 1\n"), "{grouping:?}\n{text}");
     }
-}
-
-#[test]
-fn an_average_takes_the_finer_tier_if_both_have_as_much_of_a_row() {
-    // tier 0 is read from 35 on, five points before the end of tier 1
-    let average = |end| {
-        let tiers = [steady(5, 0, end, 1.0), steady(10, 0, 60, 7.0)];
-        explain(TimeGrouping::Average, "", (1, end), &tiers)
-    };
-    assert!(average(90).starts_with("row 0-90: 7\n"), "{}", average(90));
-    assert!(average(95).starts_with("row 0-95: 1\n"), "{}", average(95));
 }
 
 #[test]
@@ -462,6 +490,29 @@ fn a_finer_point_that_starts_in_a_used_coarse_one_has_only_the_rest() {
            tier 0 40-42: 2
            tier 0 42-49: 7
            tier 0 49-56: 7",
+    );
+}
+
+#[test]
+fn a_part_of_one_point_is_joined_with_the_parts_on_both_sides() {
+    // the point of tier 1 is wider than its interval: it replaces 80-100, and is cut where tier 0 starts
+    let tiers = [
+        steady(10, 100, 140, 1.0),
+        tier(10, &[(80, 120, 1.0)]),
+        steady(20, 0, 100, 1.0),
+    ];
+    check(
+        explain(TimeGrouping::Sum, "", (1, 140), &tiers),
+        "row 0-140: 140
+           tier 2 0-20: 20
+           tier 2 20-40: 20
+           tier 2 40-60: 20
+           tier 2 60-80: 20
+           tier 1 80-100: 20
+           tier 0 100-110: 10
+           tier 0 110-120: 10
+           tier 0 120-130: 10
+           tier 0 130-140: 10",
     );
 }
 

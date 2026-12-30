@@ -4,10 +4,16 @@
 use nd_base::{STORAGE_TIERS, Seconds};
 use nd_storage::{Metric, Retention};
 
+use crate::window::Window;
+
 /// Stored points added around a plan, so that the edges can be interpolated.
 const EXPAND_POINTS: i64 = 5;
 /// Tiers are chosen for at least this many rows.
 const MIN_POINTS: usize = 10;
+/// Where tiers meet, a row is read from a finer one only if that costs no more points. It is enough for a day in
+/// minutes. A coarser tier is then used only for rows of which it lacks little: it is behind by two of its points at
+/// most, and those are 120 points of the finer one.
+const MAX_ROW_POINTS: Seconds = 1500;
 
 /// What one tier has of one metric, as seen when the query started.
 #[derive(Clone, Copy)]
@@ -69,11 +75,22 @@ pub struct PlanEntry {
     pub before: Seconds,
 }
 
+impl PlanEntry {
+    /// Where the time of the part begins. `after` is the end of the first point, if the tier has nothing older.
+    fn begins(&self, tiers: &Tiers) -> Seconds {
+        usable(tiers, self.tier)
+            .filter(|tier| tier.first == self.after)
+            .map_or(self.after, |tier| self.after - tier.update_every)
+    }
+}
+
 /// The parts in time order. There is one per tier at most.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     entries: [PlanEntry; STORAGE_TIERS],
     used: usize,
+    /// The parts meet between two rows, so that each row has one tier.
+    by_rows: bool,
 }
 
 impl Plan {
@@ -88,12 +105,76 @@ impl Plan {
         }
     }
 
-    /// The range to read for entry `i`: a few points more, more still where resolutions meet.
+    /// Moves the ends of the parts to those of rows. A row in which parts meet goes to the one that has most of it.
+    pub(crate) fn by_rows(&self, tiers: &Tiers, window: &Window) -> Self {
+        let parts = self.entries();
+        if parts.len() < 2 {
+            return *self;
+        }
+        let width = window.update_every;
+        let first_row = window.row_time(0) - width;
+        let mut plan = Self {
+            by_rows: true,
+            ..Self::default()
+        };
+        let mut after = window.after;
+        for (i, part) in parts.iter().enumerate() {
+            let before = match parts.get(i + 1) {
+                None => part.before,
+                Some(next) => {
+                    let meet = next
+                        .begins(tiers)
+                        .clamp(first_row, part.before.max(first_row));
+                    let start = meet - (meet - first_row).rem_euclid(width);
+                    let is_later = self.part_for_row(tiers, start, width) > i;
+                    if is_later { start } else { start + width }
+                }
+            };
+            // the storage can answer the time before its first point with empty ones, which would be read for nothing
+            let from = if i == 0 { part.after } else { after };
+            if after < before && from <= before {
+                plan.push(PlanEntry {
+                    after: from,
+                    before,
+                    ..*part
+                });
+                after = before;
+            }
+        }
+        plan
+    }
+
+    /// Of the parts that meet in a row the one whose tier has most of it, the coarser if two have the same.
+    fn part_for_row(&self, tiers: &Tiers, start: Seconds, width: Seconds) -> usize {
+        let end = start + width;
+        let mut best: Option<(usize, Seconds)> = None;
+        for (i, part) in self.entries().iter().enumerate() {
+            let Some(tier) = usable(tiers, part.tier) else {
+                continue;
+            };
+            if part.begins(tiers) >= end || part.before <= start {
+                continue;
+            }
+            let mut has = tier.last.min(end) - (tier.first - tier.update_every).max(start);
+            if tier.last < end && has < tier.update_every {
+                // its last point began in the row before, which used it
+                has = 0;
+            }
+            let is_cheap = has / tier.update_every <= MAX_ROW_POINTS;
+            if best.is_none_or(|(_, most)| has > most && is_cheap) {
+                best = Some((i, has));
+            }
+        }
+        best.map_or(self.used, |(i, _)| i)
+    }
+
+    /// The range to read for entry `i`: a few points more, more still where resolutions meet inside a row.
     pub(crate) fn expanded(&self, i: usize, tiers: &Tiers) -> Option<(Seconds, Seconds)> {
         let interval = |i: usize| {
             let entry = self.entries().get(i)?;
             Some(usable(tiers, entry.tier)?.update_every)
         };
+        let neighbour = |i: usize| interval(i).filter(|_| !self.by_rows);
         let entry = self.entries().get(i)?;
         let own = interval(i)?;
         let points = |other: i64| {
@@ -104,12 +185,12 @@ impl Plan {
                 (delta + own - 1) / own
             }
         };
-        let head = match i.checked_sub(1).and_then(interval) {
+        let head = match i.checked_sub(1).and_then(neighbour) {
             Some(previous) => points(previous),
-            None if entry.tier == 0 => 0,
+            None if entry.tier == 0 && i == 0 => 0,
             None => EXPAND_POINTS,
         };
-        let tail = interval(i + 1).map_or(EXPAND_POINTS, points);
+        let tail = neighbour(i + 1).map_or(EXPAND_POINTS, points);
         Some((
             entry.after.saturating_sub(own.saturating_mul(head)),
             entry.before.saturating_add(own.saturating_mul(tail)),
@@ -297,6 +378,54 @@ mod tests {
         assert_eq!(plan_of(&all, None, 100, 10_000, 100).unwrap()[0].0, 1);
         assert_eq!(plan_of(&all, None, 100, 10_000, 1).unwrap()[0].0, 1);
         assert_eq!(plan_of(&all, Some(2), 100, 10_000, 9000).unwrap()[0].0, 2);
+    }
+
+    #[test]
+    fn a_row_goes_to_the_tier_that_has_most_of_it_if_that_is_cheap() {
+        let cut = |kept: [(Seconds, Seconds, u32); 3], width, points| {
+            let metrics = kept.map(|k| Kept(k.0, k.1));
+            let mut tiers: Tiers = [None; STORAGE_TIERS];
+            for (slot, (metric, k)) in tiers.iter_mut().zip(metrics.iter().zip(kept)) {
+                *slot = Some(TierData::new(metric, k.2));
+            }
+            let window = Window {
+                after: 360_001,
+                before: 360_000 + width * points as Seconds,
+                points,
+                group: width as usize,
+                granularity: 1,
+                update_every: width,
+                resampling_group: 1,
+                resampling_divisor: 1.0,
+                relative: false,
+                now: 1_000_000,
+            };
+            let plan = build(&tiers, None, window.after, window.before, points).unwrap();
+            let parts = plan.by_rows(&tiers, &window);
+            let part = |e: &PlanEntry| (e.tier, e.after - 360_000, e.before - 360_000);
+            parts.entries().iter().map(part).collect::<Vec<_>>()
+        };
+        let newest = |end: Seconds| {
+            [
+                (1, 360_000 + end, 1),
+                (60, 360_000 + end / 60 * 60 - 60, 60),
+                (3600, 360_000 + end / 3600 * 3600, 3600),
+            ]
+        };
+        // the minutes end in the last row of five minutes, which costs 290 seconds
+        assert_eq!(cut(newest(5990), 300, 20), [(1, 1, 5700), (0, 5700, 5990)]);
+        // and with too many seconds in the row it stays with the minutes, although hours, minutes and seconds meet there
+        assert_eq!(
+            cut(newest(141_000), 14_400, 10),
+            [(2, 1, 129_600), (1, 129_600, 144_000)]
+        );
+        // the seconds start inside the row 400-420, and the minutes have all of it
+        let older = [
+            (360_411, 366_000, 1),
+            (60, 366_000, 60),
+            (3600, 363_600, 3600),
+        ];
+        assert_eq!(cut(older, 20, 300), [(1, 1, 420), (0, 420, 6000)]);
     }
 
     #[test]

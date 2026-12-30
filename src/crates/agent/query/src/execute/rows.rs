@@ -36,6 +36,8 @@ pub(super) struct Rows<'a> {
     /// The seconds of the row are those after `start` up to `end`.
     pub start: Seconds,
     pub end: Seconds,
+    /// The end of the last row that is asked for now.
+    pub until: Seconds,
     reset: bool,
     /// The collected samples behind its evidence, and how many of them are anomalous.
     samples: u64,
@@ -50,6 +52,7 @@ impl<'a> Rows<'a> {
             done,
             start: end - window.update_every,
             end,
+            until: end,
             reset: false,
             samples: 0,
             anomalous: 0,
@@ -57,7 +60,7 @@ impl<'a> Rows<'a> {
     }
 
     pub fn are_done(&self) -> bool {
-        self.done.values.len() >= self.window.points
+        self.start >= self.until
     }
 
     /// Whether the point ends in this row.

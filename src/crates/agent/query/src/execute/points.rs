@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The points of one metric in time order, over all parts of its plan. It knows the row that is being filled only to
+//! The points of one metric in time order, over the parts of one segment. It knows the row that is being filled only to
 //! change parts in time and to say how long nothing was stored.
 
-use nd_base::{STORAGE_TIERS, Seconds, StoragePoint};
+use nd_base::{Seconds, StoragePoint};
 use nd_storage::Cursor;
 use nd_timegroup::{PointMode, TierFetch};
 
 use super::Settings;
-use crate::plan::{Plan, PlanEntry, Tiers};
+use crate::plan::{PlanEntry, Tiers};
 
 pub(super) const BATCH: usize = 64;
 /// A storage that returns so many points in sequence that end no later than the one before is not asked further.
@@ -21,6 +21,8 @@ pub(crate) struct Stream {
     points: Box<[StoragePoint; BATCH]>,
     len: usize,
     at: usize,
+    /// How many points were taken.
+    pub read: u64,
 }
 
 impl Stream {
@@ -30,7 +32,12 @@ impl Stream {
             points: buffer,
             len: 0,
             at: 0,
+            read: 0,
         }
+    }
+
+    pub(super) fn into_buffer(self) -> Box<[StoragePoint; BATCH]> {
+        self.points
     }
 
     fn next(&mut self) -> Option<StoragePoint> {
@@ -43,8 +50,17 @@ impl Stream {
         }
         let point = self.points.get(self.at).copied();
         self.at += 1;
+        self.read += 1;
         point
     }
+}
+
+/// The metric, and what the query wants of it.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'s, 'a> {
+    pub settings: &'s Settings,
+    pub tiers: &'s Tiers<'a>,
+    pub stored_as_rate: bool,
 }
 
 /// A stored point, or the time since the last one when there are no more.
@@ -58,8 +74,7 @@ pub(super) struct Point {
     pub tier: usize,
     /// It is not a point, but time for which nothing is stored.
     pub missing: bool,
-    /// No other point is for rows that end up to here: its own end, or the start of the next if that is earlier.
-    pub until: Seconds,
+    /// A row had some of it already, maybe from another tier.
     pub given: bool,
 }
 
@@ -85,25 +100,22 @@ pub(super) fn total_in(stored: &StoragePoint, total: f64, from: Seconds, to: Sec
     }
 }
 
+/// The points of one segment: of one part, or of all parts if rows can join them.
 pub(super) struct Points<'s, 'a> {
     settings: &'s Settings,
     stored_as_rate: bool,
-    plan: Plan,
     tiers: &'s Tiers<'a>,
-    streams: [Option<Stream>; STORAGE_TIERS],
-    /// The part of the plan that is read.
+    parts: &'s [PlanEntry],
+    streams: &'s mut [Option<Stream>],
+    /// The rows up to here are of the segment before. This tier would have used a point that goes over it for them.
+    starts: Seconds,
+    /// The part that is read.
     part: usize,
     tier: usize,
     /// A point that ends here or later is the last one of its part.
     part_ends: Seconds,
-    /// The row ends after the part, but the next one does not answer it.
-    keeps_row: bool,
-    /// The last search for a later part found one.
-    more_parts: bool,
     /// The first point of the next part, which is read with the last one of the part before.
     ahead: Option<Point>,
-    /// Points since a later part was looked for. Only the first may end before the last one of the part before.
-    since_switch: usize,
     row_end: Seconds,
     /// The end of the last point.
     end: Seconds,
@@ -112,93 +124,45 @@ pub(super) struct Points<'s, 'a> {
     missing_from: Option<Seconds>,
     /// Rows in sequence that found nothing to read.
     ended: usize,
-    pub read: [u64; STORAGE_TIERS],
 }
 
 impl<'s, 'a> Points<'s, 'a> {
     pub fn new(
-        settings: &'s Settings,
-        plan: Plan,
-        streams: [Option<Stream>; STORAGE_TIERS],
-        tiers: &'s Tiers<'a>,
-        stored_as_rate: bool,
+        source: Source<'s, 'a>,
+        parts: &'s [PlanEntry],
+        streams: &'s mut [Option<Stream>],
+        starts: Seconds,
     ) -> Self {
         let mut points = Self {
-            settings,
-            stored_as_rate,
-            plan,
-            tiers,
+            settings: source.settings,
+            stored_as_rate: source.stored_as_rate,
+            tiers: source.tiers,
+            parts,
             streams,
+            starts,
             part: 0,
             tier: 0,
             part_ends: 0,
-            keeps_row: false,
-            more_parts: true,
             ahead: None,
-            since_switch: 0,
             row_end: 0,
             end: 0,
             cadence: 0,
             missing_from: None,
             ended: 0,
-            read: [0; STORAGE_TIERS],
         };
         points.open(0);
         points
     }
 
-    pub fn into_buffers(self) -> impl Iterator<Item = Box<[StoragePoint; BATCH]>> {
-        // the cursors stay open until the metric ends, so that all buffers come back
-        self.streams.into_iter().flatten().map(|s| s.points)
-    }
-
-    /// Nothing was left to read for some rows, and no later part can change that.
+    /// Nothing was left to read for some rows.
     pub fn are_over(&self) -> bool {
-        self.ended > MAX_ENDED && !(self.more_parts && self.part + 1 < self.plan.entries().len())
+        self.ended > MAX_ENDED
     }
 
     /// The rows go on to the one that ends at `end`.
     #[inline]
     pub fn start_row(&mut self, end: Seconds) {
         self.row_end = end;
-        if !self.settings.joins_tiers && end >= self.part_ends {
-            self.choose_part();
-        }
-    }
-
-    /// The row takes one tier and does not end before the part does: goes to a later part if that has more of the row.
-    #[inline(never)]
-    fn choose_part(&mut self) {
-        while self.row_end >= self.part_ends {
-            // the row before had the last point already, although it may end in this one
-            let left = self.seconds_of_row(self.part, self.end);
-            let later = self.later_part();
-            self.keeps_row = later.is_some_and(|(part, _)| self.seconds_of_row(part, 0) < left);
-            if self.keeps_row {
-                return;
-            }
-            self.since_switch = 0;
-            self.more_parts = self.switch();
-            if !self.more_parts {
-                return;
-            }
-        }
-    }
-
-    /// How much of the row after `from` the tier of a part has, as far as the plan reads it.
-    fn seconds_of_row(&self, part: usize, from: Seconds) -> Seconds {
-        let entry = self.plan.entries().get(part);
-        let tier = entry.and_then(|entry| self.tiers.get(entry.tier).copied().flatten());
-        let (Some(entry), Some(tier)) = (entry, tier) else {
-            return 0;
-        };
-        let (Some(kept), Some((read, _))) = (tier.kept, self.plan.expanded(part, self.tiers))
-        else {
-            return 0;
-        };
-        let first = read.max(kept.first - tier.update_every);
-        let last = entry.before.min(kept.last).min(self.row_end);
-        (last - first.max(from).max(self.row_start())).max(0)
     }
 
     /// The next point; when there is none, the time without points up to the end of the row.
@@ -213,7 +177,7 @@ impl<'s, 'a> Points<'s, 'a> {
             self.missing_from = None;
             self.cadence = point.cadence;
             self.end = point.end();
-            let advances = self.since_switch <= 1 || self.end > last_end;
+            let advances = self.end > last_end;
             if advances || repeated == MAX_REPEATED {
                 self.leave_to_rows_before(&mut point);
                 if !advances {
@@ -221,10 +185,6 @@ impl<'s, 'a> Points<'s, 'a> {
                     self.end = self.row_end;
                     point.stored.end_time = self.end;
                 }
-                point.until = match &self.ahead {
-                    Some(next) if next.start() >= self.row_end => next.start().min(self.end),
-                    _ => self.end,
-                };
                 return point;
             }
         }
@@ -248,7 +208,6 @@ impl<'s, 'a> Points<'s, 'a> {
             cadence: self.cadence,
             tier: 0,
             missing: true,
-            until: self.end,
             given: false,
         }
     }
@@ -273,8 +232,7 @@ impl<'s, 'a> Points<'s, 'a> {
         }
     }
 
-    /// Of a total that ends in the row and began before it, takes off what is older than the row: another tier
-    /// answered that.
+    /// Of a total that ends in the row and began before it, takes off what is older than the row.
     fn leave_to_rows_before(&self, point: &mut Point) {
         if self.settings.mode == PointMode::Total && point.end() < self.row_end {
             let row_start = self.row_start();
@@ -290,20 +248,14 @@ impl<'s, 'a> Points<'s, 'a> {
         let point = match self.ahead {
             Some(point) => {
                 self.ahead = None;
-                self.since_switch = 1;
                 point
             }
-            None => {
-                let point = match self.read() {
-                    Some(point) => point,
-                    None => self.read_later_part()?,
-                };
-                self.since_switch += 1;
-                point
-            }
+            None => match self.read() {
+                Some(point) => point,
+                None => self.read_later_part()?,
+            },
         };
-        let is_last = point.end() >= self.part_ends;
-        if !is_last || (self.keeps_row && point.end() <= self.row_end) {
+        if point.end() < self.part_ends {
             Some(point)
         } else {
             Some(self.join(point))
@@ -313,8 +265,7 @@ impl<'s, 'a> Points<'s, 'a> {
     /// The first point of the next part that has one, when this part ended before its time.
     #[inline(never)]
     fn read_later_part(&mut self) -> Option<Point> {
-        while self.settings.joins_tiers && self.switch() {
-            self.since_switch = 0;
+        while self.switch() {
             if let Some(point) = self.read_after_last() {
                 return Some(point);
             }
@@ -322,51 +273,46 @@ impl<'s, 'a> Points<'s, 'a> {
         None
     }
 
-    /// The next point of a part that was just opened. Where seconds are counted, without those that the last point had.
+    /// The next point of a part that was just opened, without the seconds that the last point had.
     fn read_after_last(&mut self) -> Option<Point> {
-        let mut point = self.read()?;
-        if self.counts_seconds() && point.start() < self.end {
-            while point.end() <= self.end {
-                point = self.read()?;
+        loop {
+            let mut point = self.read()?;
+            if point.end() > self.end {
+                let end = point.end();
+                self.keep(&mut point, self.end, end);
+                return Some(point);
             }
-            let end = point.end();
-            self.keep(&mut point, self.end, end);
         }
-        Some(point)
     }
 
     /// Joins the last point of a part with the first one of the next. Returns the one that comes first.
     #[inline(never)]
     fn join(&mut self, mut last: Point) -> Point {
-        self.more_parts = self.switch();
-        if !self.more_parts {
-            return last;
+        while self.switch() {
+            let Some(next) = self.read_after_last() else {
+                return last;
+            };
+            if next.start() > last.start() {
+                let start = last.start();
+                self.keep(&mut last, start, next.start());
+                self.ahead = Some(next);
+                return last;
+            }
+            // the finer one has all of its time
+            last = next;
+            if last.end() < self.part_ends {
+                return last;
+            }
         }
-        let Some(next) = self.read_after_last() else {
-            return last;
-        };
-        // where values are lines from point to point an overlap does no harm, and the coarse point stays whole
-        let counts_seconds = self.counts_seconds();
-        let overlaps = next.tier < last.tier && next.start() < last.end();
-        let replaces = overlaps && (counts_seconds || self.settings.joins_tiers);
-        if next.start() < last.start() || (replaces && next.start() == last.start()) {
-            return next;
-        }
-        if overlaps && counts_seconds {
-            let start = last.start();
-            self.keep(&mut last, start, next.start());
-        }
-        self.ahead = Some(next);
         last
-    }
-
-    fn counts_seconds(&self) -> bool {
-        self.settings.mode == PointMode::Total || self.settings.grouping.is_condition()
     }
 
     /// Leaves of a point only the seconds after `from` up to `to`.
     fn keep(&self, point: &mut Point, from: Seconds, to: Seconds) {
         let stored = &mut point.stored;
+        if from <= stored.start_time && to >= stored.end_time {
+            return;
+        }
         let whole = stored.end_time - stored.start_time;
         (stored.start_time, stored.end_time) =
             (stored.start_time.max(from), stored.end_time.min(to));
@@ -383,9 +329,6 @@ impl<'s, 'a> Points<'s, 'a> {
     fn read(&mut self) -> Option<Point> {
         let tier = self.tier;
         let mut stored = self.streams.get_mut(self.part)?.as_mut()?.next()?;
-        if let Some(read) = self.read.get_mut(tier) {
-            *read += 1;
-        }
         if self.settings.absolute {
             make_positive(&mut stored);
         }
@@ -398,8 +341,7 @@ impl<'s, 'a> Points<'s, 'a> {
             cadence: stored.end_time - stored.start_time,
             tier,
             missing: false,
-            until: stored.end_time,
-            given: false,
+            given: stored.start_time.max(self.end) < self.starts,
         })
     }
 
@@ -412,18 +354,13 @@ impl<'s, 'a> Points<'s, 'a> {
         self.row_end - self.settings.window.update_every
     }
 
-    /// The next part that has something for the row and after the last point.
-    fn later_part(&self) -> Option<(usize, &PlanEntry)> {
-        let position = self.row_start().max(self.end);
-        let mut later = self.plan.entries().iter().enumerate().skip(self.part + 1);
-        later.find(|(_, entry)| position < entry.before)
-    }
-
-    /// Goes to the next part. False when there is none.
+    /// Goes to the next part that has something for the row and after the last point. False when there is none.
     fn switch(&mut self) -> bool {
-        let later = self.later_part().map(|(part, _)| part);
+        let position = self.row_start().max(self.end);
+        let mut later = self.parts.iter().enumerate().skip(self.part + 1);
+        let later = later.find(|(_, part)| position < part.before);
         match later {
-            Some(part) => self.open(part),
+            Some((part, _)) => self.open(part),
             None => self.part_ends = self.settings.window.before,
         }
         later.is_some()
@@ -431,11 +368,9 @@ impl<'s, 'a> Points<'s, 'a> {
 
     fn open(&mut self, part: usize) {
         self.part = part;
-        let entries = self.plan.entries();
-        self.keeps_row = false;
-        if let Some(entry) = entries.get(part) {
+        if let Some(entry) = self.parts.get(part) {
             self.tier = entry.tier;
-            let next = entries.get(part + 1).map_or(entry.before, |e| e.after);
+            let next = self.parts.get(part + 1).map_or(entry.before, |e| e.after);
             self.part_ends = entry.before.min(next);
         }
     }
