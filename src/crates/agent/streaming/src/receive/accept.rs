@@ -332,10 +332,11 @@ fn attach(
         conf,
         session: None,
     };
-    // It goes before `attached` in a panic, because the end of a connection takes it.
-    let turn = turn;
-    begin(&attached, now);
-    drop(turn);
+    {
+        // In a panic too it is released before `attached` is dropped, because the end of a connection takes it.
+        let _turn = turn;
+        begin(&attached, now);
+    }
     if shared.is_stopping() {
         attached.live.end(HandshakeReason::SHUTDOWN);
     }

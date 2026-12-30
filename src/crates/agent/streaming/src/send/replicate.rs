@@ -10,7 +10,7 @@ use std::{
 };
 
 use nd_base::Seconds;
-use nd_stream_proto::replication::ResponseWriter;
+use nd_stream_proto::{handshake::HandshakeReason, replication::ResponseWriter};
 use parking_lot::{Condvar, Mutex};
 
 use super::{
@@ -210,7 +210,8 @@ impl Replicator {
                 tracing::error!(
                     "an answer with history failed by a bug: connecting to the parent again"
                 );
-                host.broken.store(session.id, Ordering::Relaxed);
+                host.outbox
+                    .give_up(session.id, HandshakeReason::INTERNAL_ERROR);
             }
         }
     }
@@ -361,7 +362,7 @@ mod tests {
     fn a_full_buffer_does_not_move_a_request_back() {
         let waiting = Waiting::new();
         let host = &waiting.host;
-        host.connect(session(1));
+        host.outbox.open(session(1), 1_000_000);
         // more than half of it, in parts that do not make it grow
         let text = vec![b' '; host.outbox.max() / 10 * 3];
         for _ in 0..2 {
@@ -372,7 +373,7 @@ mod tests {
         waiting.ask(2, 1, 700);
         assert_eq!(waiting.next(), None);
         // the buffer is empty again
-        host.connect(session(1));
+        host.outbox.open(session(1), 1_000_000);
         waiting.ask(1, 2, 100);
         waiting.replicator.resume(session(1));
         assert_eq!(waiting.next(), Some(1));

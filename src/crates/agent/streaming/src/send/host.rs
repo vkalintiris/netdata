@@ -4,29 +4,26 @@
 use std::{
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use nd_base::Seconds;
-use nd_model::{ChartFlags, Host, HostFlags, Replicating, SlotId};
+use nd_model::{ChartFlags, Host, Replicating, SlotId};
 use nd_plugin_proto::{
     command::JsonKind,
     write::{self, VariableKind},
 };
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason};
-use nd_text::SimplePattern;
 use parking_lot::Mutex;
-use tokio_util::sync::CancellationToken;
 
 use super::{
     Shared,
     chart::{ChartSlots, ChartStream, label_source},
-    connect::Ends,
     outbox::{ByTraffic, Outbox, Traffic},
-    parents::{ParentStatus, Parents},
-    settings::Route,
+    sending::{Run, Sending},
+    status::TrafficBytes,
 };
 use crate::{Link, News};
 
@@ -41,67 +38,6 @@ pub(crate) struct Session {
 impl Session {
     pub fn has(&self, capability: Capabilities) -> bool {
         self.capabilities.contains(capability)
-    }
-}
-
-/// From the start of streaming for a host to its stop.
-pub(crate) struct Run {
-    pub route: Route,
-    pub pattern: Option<SimplePattern>,
-    pub parents: Mutex<Parents>,
-    pub stop: CancellationToken,
-    reason: AtomicI32,
-}
-
-impl Run {
-    pub fn end(&self, reason: HandshakeReason) {
-        self.reason.store(reason.0, Ordering::Relaxed);
-        self.stop.cancel();
-    }
-    pub fn reason(&self) -> HandshakeReason {
-        HandshakeReason(self.reason.load(Ordering::Relaxed))
-    }
-}
-
-/// How far the host is on its way to a parent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Stage {
-    #[default]
-    Off,
-    /// Until the next try.
-    Offline,
-    /// Others connect first.
-    Pending,
-    Connecting,
-    NoDestination,
-    /// The last choice of a parent failed.
-    Failed,
-    Connected,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Report {
-    pub stage: Stage,
-    pub since: Seconds,
-    pub reason: HandshakeReason,
-    pub hops: i16,
-    pub ends: Option<Ends>,
-    pub destination: String,
-    pub tls: bool,
-    pub connections: u32,
-    /// The connection whose end is not told yet, zero when there is none.
-    pub session: u64,
-    /// The parents as they were when the stream was stopped.
-    pub stopped_parents: Vec<ParentStatus>,
-}
-
-impl Report {
-    pub fn enter(&mut self, stage: Stage, reason: HandshakeReason) {
-        if self.stage != stage {
-            self.since = wall_seconds();
-        }
-        self.stage = stage;
-        self.reason = reason;
     }
 }
 
@@ -131,10 +67,8 @@ pub(crate) struct HostStream {
     pub outbox: Outbox,
     pub slots: ChartSlots,
     pub replication: ReplicationCounters,
-    /// The session of which a bug lost an answer: it has to end, so that the parent asks again.
-    pub broken: AtomicU64,
-    pub report: Mutex<Report>,
-    /// Bytes on the wire since the host exists.
+    pub sending: Sending,
+    /// Bytes on the wire in this connection.
     pub traffic: [AtomicU64; 4],
     /// Bytes from parents since the host exists.
     pub received: AtomicU64,
@@ -142,9 +76,6 @@ pub(crate) struct HostStream {
     pub disabled: Mutex<Capabilities>,
     /// The tasks of an old and a new run do not overlap.
     pub turn: tokio::sync::Mutex<()>,
-    capabilities: AtomicU32,
-    run: Mutex<Option<Arc<Run>>>,
-    is_running: AtomicBool,
     /// Those who render the whole of something queue it with this lock, so that the parent gets the newest one last.
     order: Mutex<()>,
 }
@@ -162,134 +93,53 @@ impl HostStream {
                 outbox: Outbox::default(),
                 slots: ChartSlots::default(),
                 replication: ReplicationCounters::default(),
-                broken: AtomicU64::new(0),
-                report: Mutex::new(Report {
-                    stage: Stage::Off,
-                    since: wall_seconds(),
-                    reason: HandshakeReason::NEVER,
-                    hops: 0,
-                    ends: None,
-                    destination: String::new(),
-                    tls: false,
-                    connections: 0,
-                    session: 0,
-                    stopped_parents: Vec::new(),
-                }),
+                sending: Sending::default(),
                 traffic: Default::default(),
                 received: AtomicU64::new(0),
                 disabled: Mutex::new(Capabilities::empty()),
                 turn: tokio::sync::Mutex::new(()),
-                capabilities: AtomicU32::new(0),
-                run: Mutex::new(None),
-                is_running: AtomicBool::new(false),
                 order: Mutex::new(()),
             })
         })
     }
 
-    /// Commits of a session that ended in the meantime fail, so its capabilities cannot be mixed up with those of the next.
     #[inline]
     pub fn session(&self) -> Option<Session> {
-        let id = self.outbox.session();
-        (id != 0).then(|| Session {
-            id,
-            capabilities: Capabilities::from_bits_retain(self.capabilities.load(Ordering::Relaxed)),
-        })
-    }
-    pub fn is_running(&self) -> bool {
-        self.is_running.load(Ordering::Relaxed)
-    }
-    pub fn run(&self) -> Option<Arc<Run>> {
-        self.run.lock().clone()
+        self.outbox.session()
     }
     pub fn charts_matching(&self) -> Option<Arc<Run>> {
         self.run().filter(|run| run.pattern.is_some())
     }
 
-    /// None when it already runs with these settings, or the host is gone.
-    pub fn begin(self: &Arc<Self>, route: Route) -> Option<Arc<Run>> {
-        let mut current = self.run.lock();
-        // whoever closes says so first, and then ends each run, for which it needs the lock
-        if self.shared.is_closed.load(Ordering::Acquire) {
-            return None;
-        }
-        // It is marked before its removal is told, so either this sees the mark or `end` finds the run.
-        let host = self.host.upgrade()?;
-        if host.flags().contains(HostFlags::REMOVED) {
-            return None;
-        }
-        if let Some(run) = &*current {
-            if run.route == route {
-                return None;
-            }
-            run.end(HandshakeReason::PREPARING);
-        }
-        let run = Arc::new(Run {
-            pattern: route.pattern(),
-            parents: Mutex::new(Parents::new(route.addresses(), self.shared.waits)),
-            route,
-            stop: CancellationToken::new(),
-            reason: AtomicI32::new(HandshakeReason::NEVER.0),
-        });
-        *current = Some(run.clone());
-        self.is_running.store(true, Ordering::Relaxed);
-        self.shared.runs.fetch_add(1, Ordering::Relaxed);
-        Some(run)
-    }
-    /// Nothing is sent after it. The task tells the end of the connection, and the task of a new run waits for that.
-    pub fn end(&self, reason: HandshakeReason) {
-        // held to the end, so that a run that begins meanwhile is not taken for this one
-        let mut current = self.run.lock();
-        self.is_running.store(false, Ordering::Relaxed);
-        if let Some(run) = current.take() {
-            run.end(reason);
-            let parents = {
-                let mut parents = run.parents.lock();
-                parents.stopped(reason);
-                parents.status(&self.shared.known_parents)
-            };
-            let mut report = self.report.lock();
-            report.enter(Stage::Off, reason);
-            report.stopped_parents = parents;
-            self.outbox.close();
-        }
-    }
-
-    pub fn stage(&self, stage: Stage, reason: HandshakeReason) {
-        self.report.lock().enter(stage, reason);
-    }
-
-    /// Samples can be sent from here on.
-    pub fn connect(&self, session: Session) {
+    /// The counters of a connection begin.
+    pub fn count_from_zero(&self) {
         for bytes in &self.traffic {
             bytes.store(0, Ordering::Relaxed);
         }
         self.replication.defined.store(0, Ordering::Relaxed);
         self.replication.requests.store(0, Ordering::Relaxed);
         self.replication.answers.store(0, Ordering::Relaxed);
-        self.capabilities
-            .store(session.capabilities.bits(), Ordering::Relaxed);
-        self.outbox.open(session.id, self.shared.buffer_max());
     }
-    /// Only for the task whose turn it is. Safe to call twice.
-    pub fn disconnect(&self, reason: HandshakeReason) {
-        let was_connected = {
-            let mut report = self.report.lock();
-            if report.stage == Stage::Connected {
-                report.enter(Stage::Offline, reason);
-            }
-            report.ends = None;
-            std::mem::take(&mut report.session) != 0
-        };
-        self.outbox.close();
-        if !was_connected {
-            return;
+    pub fn traffic(&self) -> TrafficBytes {
+        let [data, metadata, functions, replication] = self
+            .traffic
+            .each_ref()
+            .map(|bytes| bytes.load(Ordering::Relaxed));
+        TrafficBytes {
+            data,
+            metadata,
+            functions,
+            replication,
         }
+    }
+
+    /// Tells all who built on the connection that it is over. Only for the task whose turn it is, once for each connection, after
+    /// the outbox was closed: nothing can be committed any more, so nobody marks a chart again.
+    pub fn tell_end(&self, reason: HandshakeReason) {
         self.shared.reasons.count(reason);
         let Some(host) = self.host.upgrade() else {
             return;
         };
-        // Nothing can be committed any more, so nobody marks a chart again.
         for chart in host.charts() {
             if let Some(stream) = ChartStream::of(&chart) {
                 stream.forget(&chart);

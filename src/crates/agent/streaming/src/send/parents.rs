@@ -77,6 +77,37 @@ pub struct ParentStatus {
     pub is_skipped: bool,
 }
 
+/// What the last selection found out about a parent.
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    /// No choice: not asked, not answered yet, refused by us, or the connection to it failed.
+    Skipped { has_info: bool },
+    /// It took the connection and did not answer. The last choice.
+    Silent,
+    /// It answered, but not what was asked. Also before the first selection.
+    NoInfo,
+    /// `last_time` is that of its newest sample of the host.
+    Info { last_time: Seconds },
+}
+
+impl Probe {
+    fn has_info(self) -> bool {
+        matches!(self, Self::Info { .. } | Self::Skipped { has_info: true })
+    }
+    fn is_skipped(self) -> bool {
+        matches!(self, Self::Skipped { .. })
+    }
+    /// Whether it is silent, and its newest sample. None for one that is no choice.
+    fn choice(self) -> Option<(bool, Seconds)> {
+        match self {
+            Self::Skipped { .. } => None,
+            Self::Silent => Some((true, 0)),
+            Self::NoInfo => Some((false, 0)),
+            Self::Info { last_time } => Some((false, last_time)),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Parent {
     id: usize,
@@ -93,11 +124,8 @@ struct Parent {
     /// Until when it is taken to be restarting if it is away, and the `reconnect delay`.
     restarting: Option<(Instant, u32)>,
     nodes: u64,
-    last_time: Seconds,
     rank: Option<Rank>,
-    has_info: bool,
-    is_silent: bool,
-    is_skipped: bool,
+    probe: Probe,
 }
 
 /// The parents of one host. Names a parent by its number, because their order changes.
@@ -189,11 +217,8 @@ impl Parents {
                 attempts: 0,
                 collects_too: 0,
                 nodes: 0,
-                last_time: 0,
                 rank: None,
-                has_info: false,
-                is_silent: false,
-                is_skipped: false,
+                probe: Probe::NoInfo,
             })
             .collect();
         Self {
@@ -232,14 +257,12 @@ impl Parents {
         let mut candidates = Vec::new();
         for parent in &mut self.list {
             parent.rank = None;
-            parent.has_info = false;
-            parent.is_skipped = true;
-            parent.last_time = 0;
+            parent.probe = Probe::Skipped { has_info: false };
             if parent.ban.is_none() && !parent.waits(now) && !blocked.has(&parent.address, now) {
                 parent.reason = HandshakeReason::CONNECTING;
-                parent.is_silent = known.silent.has(&parent.address, now);
-                parent.is_skipped = !parent.is_silent;
-                if !parent.is_silent {
+                if known.silent.has(&parent.address, now) {
+                    parent.probe = Probe::Silent;
+                } else {
                     candidates.push(parent.id);
                 }
             }
@@ -268,21 +291,21 @@ impl Parents {
             Err(ProbeError::Silent(reason)) => {
                 known.silent.mark(&parent.address, clock.seconds(SILENT));
                 parent.reason = reason;
-                parent.is_silent = true;
-                parent.is_skipped = false;
+                parent.probe = Probe::Silent;
                 return true;
             }
             Err(ProbeError::NoInfo { reason, nodes }) => {
                 parent.reason = reason;
                 parent.nodes = nodes;
-                parent.is_skipped = false;
+                parent.probe = Probe::NoInfo;
                 return true;
             }
         };
-        parent.has_info = true;
+        parent.probe = Probe::Info {
+            last_time: info.last_time,
+        };
         parent.reason = HandshakeReason::NEVER;
         parent.nodes = info.nodes;
-        parent.last_time = info.last_time;
         let collects_too = std::mem::take(&mut parent.collects_too);
         let hour = (AN_HOUR, 2 * AN_HOUR);
         let refusal = match (info.ingest_type, info.ingest_status) {
@@ -308,7 +331,6 @@ impl Parents {
             }
             _ => None,
         };
-        parent.is_skipped = refusal.is_some();
         if let Some((reason, (min, max), ban)) = refusal {
             tracing::info!(
                 parent = parent.address.text,
@@ -330,10 +352,10 @@ impl Parents {
         let mut order: Vec<_> = self
             .list
             .iter()
-            .filter(|parent| !parent.is_skipped)
-            .map(|parent| {
-                let order = (parent.is_silent, std::cmp::Reverse(parent.last_time));
-                (order, parent.since, parent.attempts, parent.id)
+            .filter_map(|parent| {
+                let (is_silent, last_time) = parent.probe.choice()?;
+                let order = (is_silent, std::cmp::Reverse(last_time));
+                Some((order, parent.since, parent.attempts, parent.id))
             })
             .collect();
         order.sort();
@@ -478,8 +500,8 @@ impl Parents {
                 ban: parent.ban,
                 is_blocked: known.blocked.has(&parent.address, now),
                 rank: parent.rank,
-                has_info: parent.has_info,
-                is_skipped: parent.is_skipped,
+                has_info: parent.probe.has_info(),
+                is_skipped: parent.probe.is_skipped(),
             })
             .collect()
     }
@@ -502,6 +524,8 @@ impl Parent {
         }
     }
     fn refuse(&mut self, reason: HandshakeReason, until: Instant) {
+        let has_info = self.probe.has_info();
+        self.probe = Probe::Skipped { has_info };
         self.reason = reason;
         self.since = Some(SystemTime::now());
         self.postponed = Some(until);
@@ -521,7 +545,6 @@ impl Parent {
             parent = self.address.text,
             "cannot connect to a parent for streaming: {error}"
         );
-        self.is_skipped = true;
         let mut until = clock.random(min, max);
         let mut block = clock.seconds(block);
         // nobody listens, which is how a restart looks

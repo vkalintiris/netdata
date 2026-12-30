@@ -238,11 +238,12 @@ fn stop_and_start_do_not_mix() {
     }
 
     // Stopped in the middle: what begins now has to wait, or the rest of the stop would end it.
-    let half_way = stream.report.lock();
+    let run = stream.run().unwrap();
+    let half_way = run.parents.lock();
     let is_started = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| child.sender.stop(&pin, HandshakeReason::RECEIVER_LEFT));
-        eventually("the stop", || !stream.is_running());
+        eventually("the stop", || run.is_stopped());
         scope.spawn(|| {
             child.sender.start(&pin, route.clone());
             is_started.store(true, Ordering::Relaxed);

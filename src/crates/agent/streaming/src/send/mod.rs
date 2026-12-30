@@ -21,6 +21,7 @@ mod outbox;
 mod parents;
 mod probe;
 mod replicate;
+mod sending;
 mod settings;
 mod status;
 mod task;
@@ -49,7 +50,7 @@ use crate::{Environment, Link};
 use chart::{ChartStream, DimensionStream, Phase};
 use connect::Connector;
 pub use connect::Ends;
-use host::{HostStream, Session, Stage};
+use host::{HostStream, Session};
 use live::Live;
 use outbox::Traffic;
 pub use parents::{Ban, ParentStatus, Rank};
@@ -79,6 +80,7 @@ pub(crate) struct Shared {
     reasons: Reasons,
     waits: Waits,
     sessions: AtomicU64,
+    /// Hosts that are sent, see [`sending`].
     runs: AtomicUsize,
     /// The daemon stops: no host starts any more.
     is_closed: AtomicBool,
@@ -315,54 +317,7 @@ impl Sender {
     }
     /// None for a host that never was sent.
     pub fn status(&self, host: &Host) -> Option<Status> {
-        let stream = HostStream::of(host)?;
-        let report = stream.report.lock().clone();
-        let replicating = stream.replication.progress();
-        let state = match report.stage {
-            Stage::Off => State::Disabled,
-            Stage::Offline => State::Offline,
-            Stage::Pending => State::Pending,
-            Stage::Connecting => State::Connecting,
-            Stage::NoDestination => State::NoDestination,
-            Stage::Failed => State::Failed,
-            Stage::Connected if replicating.started == 0 => State::Waiting,
-            Stage::Connected if replicating.now > 0 => State::Replicating,
-            Stage::Connected => State::Running,
-        };
-        // of the connection there is; without one there is nothing
-        let [data, metadata, functions, replication] = if state.is_connected() {
-            stream
-                .traffic
-                .each_ref()
-                .map(|bytes| bytes.load(Ordering::Relaxed))
-        } else {
-            [0; 4]
-        };
-        let session = stream.session();
-        let parents = stream.run().map_or(report.stopped_parents, |run| {
-            run.parents.lock().status(&self.shared.known_parents)
-        });
-        Some(Status {
-            state,
-            since: report.since,
-            reason: report.reason,
-            connections: report.connections,
-            hops: report.hops,
-            ends: report.ends,
-            destination: report.destination,
-            tls: report.tls,
-            capabilities: session.map_or(Capabilities::empty(), |session| session.capabilities),
-            replicating,
-            traffic: TrafficBytes {
-                data,
-                metadata,
-                functions,
-                replication,
-            },
-            received: stream.received.load(Ordering::Relaxed),
-            parents,
-            buffer: (stream.outbox.used(), stream.outbox.max()),
-        })
+        HostStream::of(host).map(|stream| stream.status())
     }
     /// What all hosts did together.
     pub fn counters(&self) -> Counters {

@@ -528,6 +528,14 @@ async fn cloud_hears_that_a_child_with_alerts_left() {
     let sending = block(|| child.start());
     let node = "99999999-2222-3333-4444-888888888888";
     line.name(claim, &guid(&child), node).await;
+    // an alert that is raised after Cloud asked is told as an event, and there is no snapshot
+    block(|| {
+        let child = guid(&child);
+        wait_for("the alert", || {
+            let alarms = agent.json(&format!("/host/{child}/api/v1/alarms"));
+            alarms.to_string().contains("WARNING").then_some(())
+        });
+    });
     let stream = [field_text(1, node), common::field_number(2, 0)].concat();
     line.command(claim, "StartAlarmStreaming", stream);
     line.said("alarm-snapshot-v2", "AlarmSnapshot", "WARNING")

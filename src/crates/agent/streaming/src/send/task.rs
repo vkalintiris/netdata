@@ -24,10 +24,11 @@ use super::{
     Shared,
     commands::{Commands, replication_steps},
     connect::{Connection, Stream, interface_of},
-    host::{HostStream, Run, Session, Stage, wall_seconds},
+    host::{HostStream, Session, wall_seconds},
     outbox::{ByTraffic, Chunk},
     parents::Place,
     probe,
+    sending::{Facts, Run, Step},
 };
 use crate::unwind;
 
@@ -53,41 +54,26 @@ pub(crate) fn spawn(stream: Arc<HostStream>, run: Arc<Run>) {
     let runtime = stream.shared.runtime.clone();
     runtime.spawn(async move {
         let _turn = stream.turn.lock().await;
-        let _ending = Ending {
+        let mut task = Task {
             stream: &stream,
             run: &run,
+            is_connected: false,
         };
-        let task = Task {
-            stream: &stream,
-            run: &run,
-        };
-        tokio::select! {
+        let reason = tokio::select! {
             biased;
-            () = run.stop.cancelled() => stream.disconnect(run.reason()),
-            () = task.keep_working() => {}
-        }
+            reason = run.stopped() => reason,
+            () = task.keep_working() => HandshakeReason::HOST_CLEANUP,
+        };
+        stream.retire(&run, reason);
+        task.leave(reason);
     });
-}
-
-/// What the end of a task leaves right, also when a bug ends it.
-struct Ending<'a> {
-    stream: &'a Arc<HostStream>,
-    run: &'a Run,
-}
-
-impl Drop for Ending<'_> {
-    fn drop(&mut self) {
-        // the last steps of the task may have told something else after it was stopped
-        if !self.stream.is_running() {
-            self.stream.stage(Stage::Off, self.run.reason());
-        }
-        self.stream.shared.runs.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 struct Task<'a> {
     stream: &'a Arc<HostStream>,
-    run: &'a Run,
+    run: &'a Arc<Run>,
+    /// There is a connection, or one whose end is not told yet.
+    is_connected: bool,
 }
 
 struct Refused {
@@ -102,19 +88,30 @@ struct Accepted {
     rest: Vec<u8>,
 }
 
-impl Task<'_> {
-    fn shared(&self) -> &Shared {
+impl<'a> Task<'a> {
+    fn shared(&self) -> &'a Shared {
         &self.stream.shared
     }
 
+    fn looks(&self, step: Step, reason: HandshakeReason) {
+        self.stream.looks(self.run, step, reason);
+    }
+    /// Ends the connection, if there is one.
+    fn leave(&mut self, reason: HandshakeReason) {
+        if std::mem::take(&mut self.is_connected) {
+            self.stream.lost(self.run, reason);
+            self.stream.tell_end(reason);
+        }
+    }
+
     /// [`Self::work`], again after a bug stopped it.
-    async fn keep_working(&self) {
+    async fn keep_working(&mut self) {
         let mut has_failed = false;
         loop {
             let work = async {
                 // Here, so that a bug in this is caught too. It has nothing to do the second time.
                 if has_failed {
-                    self.stream.disconnect(HandshakeReason::INTERNAL_ERROR);
+                    self.leave(HandshakeReason::INTERNAL_ERROR);
                 }
                 // it waits the usual pause before it connects
                 self.work().await;
@@ -132,19 +129,18 @@ impl Task<'_> {
     }
 
     /// Until the host is gone.
-    async fn work(&self) {
+    async fn work(&mut self) {
         let delay = self.shared().reconnect_delay();
         let parents = &self.run.parents;
         let preparing = HandshakeReason::PREPARING;
         parents.lock().reset(preparing, delay);
-        self.stream.stage(Stage::Offline, preparing);
+        self.looks(Step::Offline, preparing);
         loop {
             self.wait_for_a_parent().await;
             let Some(host) = self.stream.host.upgrade() else {
                 return;
             };
-            self.stream
-                .stage(Stage::Pending, HandshakeReason::CONNECTING);
+            self.looks(Step::Pending, HandshakeReason::CONNECTING);
             let connected = {
                 // names, probes and connections of many hosts at once would starve each other
                 let _permit = self.shared().connecting.acquire().await;
@@ -156,13 +152,13 @@ impl Task<'_> {
             match self.shake_hands(&host, connection).await {
                 Err(refused) => {
                     self.shared().reasons.count(refused.reason);
-                    self.stream.stage(Stage::Offline, refused.reason);
+                    self.looks(Step::Offline, refused.reason);
                     parents.lock().conclude(refused.reason, refused.retry_after);
                 }
                 Ok(accepted) => {
                     parents.lock().conclude(HandshakeReason::CONNECTED, delay);
                     let reason = self.serve(host, accepted, destination).await;
-                    self.stream.disconnect(reason);
+                    self.leave(reason);
                     parents.lock().lost(reason, delay);
                 }
             }
@@ -178,8 +174,7 @@ impl Task<'_> {
                 .next_check(&self.shared().known_parents);
             let Some(next) = next else {
                 // all of them are where the host comes from, or on its way here
-                self.stream
-                    .stage(Stage::NoDestination, HandshakeReason::NO_DESTINATION);
+                self.looks(Step::NoDestination, HandshakeReason::NO_DESTINATION);
                 std::future::pending::<()>().await;
                 return;
             };
@@ -197,8 +192,7 @@ impl Task<'_> {
         let known = &shared.known_parents;
         let to_ask = self.run.parents.lock().begin(known);
         let asks_nobody = to_ask.is_empty();
-        self.stream
-            .stage(Stage::Connecting, HandshakeReason::CONNECTING);
+        self.looks(Step::Connecting, HandshakeReason::CONNECTING);
         self.probe(host, to_ask).await;
 
         let ranked = self.run.parents.lock().rank();
@@ -232,7 +226,7 @@ impl Task<'_> {
         let reason = self.run.parents.lock().reason();
         let reason = reason.unwrap_or(HandshakeReason::NO_DESTINATION);
         shared.reasons.count(reason);
-        self.stream.stage(Stage::Failed, reason);
+        self.looks(Step::Failed, reason);
         None
     }
 
@@ -371,7 +365,7 @@ impl Task<'_> {
 
     /// Until the connection ends.
     async fn serve(
-        &self,
+        &mut self,
         host: Arc<Host>,
         accepted: Accepted,
         destination: String,
@@ -387,20 +381,16 @@ impl Task<'_> {
             return HandshakeReason::COMPRESSION_FAILED;
         };
         let connection = accepted.connection;
-        {
-            let mut report = self.stream.report.lock();
-            // whoever stops the host does it before this, and is seen here, or after it, and closes the session
-            if self.run.stop.is_cancelled() {
-                return self.run.reason();
-            }
-            report.enter(Stage::Connected, HandshakeReason::CONNECTED);
-            report.session = session.id;
-            report.hops = hops(&host, shared);
-            report.ends = connection.ends;
-            report.tls = connection.tls;
-            report.destination = destination;
-            report.connections = report.connections.saturating_add(1);
-            self.stream.connect(session);
+        let facts = Facts {
+            hops: hops(&host, shared),
+            ends: connection.ends,
+            destination,
+            tls: connection.tls,
+        };
+        self.is_connected = self.stream.connected(self.run, session, facts);
+        if !self.is_connected {
+            // it was stopped, so this task ends at its next pause
+            return HandshakeReason::PREPARING;
         }
         tracing::info!(
             host = &*host.info().hostname,
@@ -598,8 +588,8 @@ impl<'a> Wire<'a> {
         let mut has_text = true;
         loop {
             let outbox = &self.stream.outbox;
-            if outbox.session() != self.session.id {
-                return HandshakeReason::BUFFER_OVERFLOW;
+            if let Some(reason) = outbox.closed(self.session.id) {
+                return reason;
             }
             if has_text {
                 match self.encode() {
@@ -653,9 +643,6 @@ impl<'a> Wire<'a> {
         let shared = &self.stream.shared;
         if self.stream.host.strong_count() == 0 {
             return Err(HandshakeReason::HOST_CLEANUP);
-        }
-        if self.stream.broken.load(Ordering::Relaxed) == self.session.id {
-            return Err(HandshakeReason::INTERNAL_ERROR);
         }
         // whatever it asks for: requests that wait for room in the buffer wait for the parent
         if stuck > shared.timeout() {
