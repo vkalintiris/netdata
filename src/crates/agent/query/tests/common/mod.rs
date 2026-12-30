@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use nd_base::{Seconds, SnFlags, StoragePoint};
-use nd_query::{Context, Instance, MetricInput, Node, Role, Tier};
+use nd_query::{Context, Instance, MetricInput, Node, Role, Table, Tier};
 use nd_storage::{Collector, Cursor, Metric, MetricGroup, Priority, Retention};
 use uuid::Uuid;
 
@@ -273,4 +273,28 @@ pub fn fixture() -> Vec<MetricInput> {
         }
     }
     out
+}
+
+pub fn same(a: f64, b: f64) -> bool {
+    a == b || (a.is_nan() && b.is_nan())
+}
+
+pub fn assert_same(a: &Table, b: &Table) {
+    assert_eq!(a.rows, b.rows);
+    assert_eq!(a.columns.len(), b.columns.len());
+    for column in 0..a.columns.len() {
+        assert_eq!(a.columns[column].id, b.columns[column].id);
+        assert_eq!(a.columns[column].flags, b.columns[column].flags);
+        for row in 0..a.rows {
+            assert!(same(a.value(row, column), b.value(row, column)));
+            assert!(same(
+                a.anomaly_rate(row, column),
+                b.anomaly_rate(row, column)
+            ));
+            assert_eq!(a.flags(row, column), b.flags(row, column));
+        }
+    }
+    assert_eq!(a.points_read, b.points_read);
+    assert_eq!(a.db, b.db);
+    assert_eq!(a.summary.instances.len(), b.summary.instances.len());
 }

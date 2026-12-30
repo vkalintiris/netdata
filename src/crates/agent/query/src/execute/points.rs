@@ -144,8 +144,8 @@ impl<'a> Run<'a> {
         self.worth.of(stored)
     }
 
-    /// Where the next line starts.
-    pub fn end(&self) -> Option<Previous> {
+    /// Its last point, where the next line starts.
+    pub fn as_previous(&self) -> Option<Previous> {
         self.stored.last().map(|last| Previous {
             end: last.end_time,
             value: self.value_of(last),
@@ -280,7 +280,8 @@ impl<'s, 'a> Points<'s, 'a> {
     }
 
     /// The next points if they need no thought, as nearly all do: they start and end in the row, one after another. The
-    /// last one may end with the row. None when the next point is of another kind.
+    /// last one may end with the row. None when the next point is of another kind. [`next`](Self::next) would give the same
+    /// ones; this has fewer questions for each.
     #[inline]
     pub fn next_whole(&mut self) -> Option<Run<'_>> {
         if self.ahead.is_some() {

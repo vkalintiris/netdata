@@ -82,6 +82,7 @@ impl Give for Values<'_> {
     }
 
     fn run(&mut self, rows: &mut Rows, run: &Run) {
+        // as `whole` for each, but the aggregator has them all in one loop
         let nonzero = &mut self.nonzero;
         self.aggregator
             .extend(run.stored.iter().filter_map(|stored| {

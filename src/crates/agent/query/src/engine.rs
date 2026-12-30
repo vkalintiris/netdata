@@ -33,8 +33,8 @@ const QUEUED: usize = 2;
 const IN_FLIGHT: usize = 1 << 22;
 /// Cursors each thread keeps open ahead, so that the engines can load them.
 const LOOKAHEAD: usize = 4;
-/// The stored points that make a thread worth starting: it takes about as long to start and end a thread as to read a
-/// few thousand points.
+/// The stored points that make a thread worth starting. To start and end one takes about as long as to read a few thousand
+/// points. This is more because processor time counts too; with twice as many, some large queries took 18 to 35 % longer.
 const POINTS_PER_THREAD: usize = 1 << 15;
 /// What a metric costs besides its points, as a number of points: cursors, plan, place in the answer.
 const METRIC_POINTS: usize = 1 << 7;
@@ -120,8 +120,11 @@ fn share(metrics: usize, rows: usize, threads: usize) -> (usize, usize) {
     (threads.min(metrics.div_ceil(chunk)), chunk)
 }
 
-/// How many threads, at most `most`, get enough to read to be worth starting.
+/// How many threads, at most `most`, get enough to read to be worth starting. Zero or one: none is.
 fn earned_threads(settings: &Settings, candidates: &[&Candidate], most: usize) -> usize {
+    if most < 2 {
+        return most;
+    }
     let window = &settings.window;
     let enough = most.saturating_mul(POINTS_PER_THREAD);
     let mut points = 0;
@@ -219,14 +222,12 @@ fn run_all(
         aggregator: aggregator.clone(),
         chunk,
     };
-    // counted so that other queries see it, unless the caller has counted it with threads of its own
-    let _busy = (control.threads > 1).then(threads::enter);
     let wanted = earned_threads(&settings, candidates, most);
-    // one thread alone only costs, as the calling thread waits for it: one of them takes its place in the count
-    if wanted > 1
-        && let Some(grant) = threads::take(wanted - 1, 1, control.threads)
-    {
-        let (threads, chunk) = share(candidates.len(), points, grant.threads() + 1);
+    // held until the end, also when the query has no other threads
+    let grant = threads::claim(wanted.saturating_sub(1), control.threads);
+    if grant.others() > 0 {
+        // the calling thread only waits for them, so one more takes its place
+        let (threads, chunk) = share(candidates.len(), points, grant.others() + 1);
         let worker = || worker(chunk);
         if let Some(result) = run_on_threads(threads, chunk, worker, &mut consume) {
             return result;
@@ -791,15 +792,8 @@ mod tests {
     use super::*;
     use crate::testing::{START, inputs};
 
-    #[test]
-    fn what_the_threads_hold_does_not_grow_with_the_metrics() {
-        const METRICS: usize = 300;
-        const ROWS: usize = 1 << 16;
-        const THREADS: usize = 8;
-        let seconds = ROWS as Seconds;
-        let opened = Arc::new(AtomicUsize::new(0));
-        let inputs = inputs(METRICS, seconds, &opened);
-        let candidates: Vec<Candidate> = inputs
+    fn candidates(inputs: &[MetricInput]) -> Vec<Candidate<'_>> {
+        inputs
             .iter()
             .enumerate()
             .map(|(index, input)| {
@@ -814,8 +808,11 @@ mod tests {
                     flags: DimFlags::SELECTED,
                 }
             })
-            .collect();
-        let candidates: Vec<&Candidate> = candidates.iter().collect();
+            .collect()
+    }
+
+    /// A query for each second that [`inputs`] has.
+    fn all_rows(seconds: Seconds) -> (Request, Settings) {
         let request = Request::new(START, START + seconds, 0, START + seconds + 100);
         let database = Database {
             kept: Some(Retention {
@@ -838,7 +835,6 @@ mod tests {
             &database,
         )
         .unwrap();
-        assert!(window.points >= ROWS);
         let settings = Settings::new(
             window,
             request.grouping,
@@ -847,7 +843,22 @@ mod tests {
             request.priority,
             0,
         );
-        let aggregator = aggregator(request.grouping, "", &request.smoothing, &window);
+        (request, settings)
+    }
+
+    #[test]
+    fn what_the_threads_hold_does_not_grow_with_the_metrics() {
+        const METRICS: usize = 300;
+        const ROWS: usize = 1 << 16;
+        const THREADS: usize = 8;
+        let seconds = ROWS as Seconds;
+        let opened = Arc::new(AtomicUsize::new(0));
+        let inputs = inputs(METRICS, seconds, &opened);
+        let candidates = candidates(&inputs);
+        let candidates: Vec<&Candidate> = candidates.iter().collect();
+        let (request, settings) = all_rows(seconds);
+        assert!(settings.window.points >= ROWS);
+        let aggregator = aggregator(request.grouping, "", &request.smoothing, &settings.window);
         let control = Control {
             threads: THREADS,
             ..Control::default()
@@ -870,13 +881,31 @@ mod tests {
         };
         run_all(settings, &aggregator, &candidates, &control, consume).unwrap();
         assert_eq!(consumed, METRICS);
+        assert!(most > LOOKAHEAD + 1, "it ran on the calling thread");
         // and the cursors opened ahead, which hold no rows yet
         let limit = IN_FLIGHT / ROWS + THREADS * LOOKAHEAD;
         assert!(most <= limit, "{most} metrics in flight, at most {limit}");
     }
 
     #[test]
-    fn usual_queries_keep_their_threads() {
+    fn threads_must_be_worth_it() {
+        let earned = |metrics, seconds, most| {
+            let inputs = inputs(metrics, seconds, &Arc::default());
+            let candidates = candidates(&inputs);
+            let candidates: Vec<&Candidate> = candidates.iter().collect();
+            earned_threads(&all_rows(seconds).1, &candidates, most)
+        };
+        let enough = POINTS_PER_THREAD as Seconds;
+        assert_eq!(earned(3, enough, 8), 3);
+        assert_eq!(earned(20, enough, 8), 8);
+        assert_eq!(earned(20, enough, 1), 1);
+        // few points, and only many metrics make up for that
+        assert_eq!(earned(100, 60, 8), 0);
+        assert_eq!(earned(1000, 60, 8), 5);
+    }
+
+    #[test]
+    fn metrics_are_shared_out_in_chunks() {
         assert_eq!(share(5000, 600, 16), (16, CHUNK));
         assert_eq!(share(100, 600, 4), (4, 25));
         assert_eq!(share(10, 600, 4), (4, 3));

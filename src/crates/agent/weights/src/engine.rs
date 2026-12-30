@@ -537,23 +537,19 @@ pub fn run(
         Ok(worker)
     };
     let threads = control.threads.min(jobs.len()).max(1);
-    // the calling thread works too, and alone when there are no others
-    let _busy = (control.threads > 1).then(nd_query::threads::enter);
-    let grant = nd_query::threads::take(threads - 1, 1, control.threads);
-    let workers: Vec<Result<Worker, QueryError>> = match grant {
-        None => vec![work()],
-        Some(grant) => std::thread::scope(|scope| {
-            let others: Vec<_> = (0..grant.threads())
-                .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                .collect();
-            let mine = work();
-            others
-                .into_iter()
-                .map(|t| t.join().unwrap_or(Err(QueryError::Internal)))
-                .chain([mine])
-                .collect()
-        }),
-    };
+    let grant = nd_query::threads::claim(threads - 1, control.threads);
+    let workers: Vec<Result<Worker, QueryError>> = std::thread::scope(|scope| {
+        let others: Vec<_> = (0..grant.others())
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        // the calling thread works too
+        let mine = work();
+        others
+            .into_iter()
+            .map(|t| t.join().unwrap_or(Err(QueryError::Internal)))
+            .chain([mine])
+            .collect()
+    });
 
     let mut found = Vec::new();
     let mut statistics = Statistics::default();

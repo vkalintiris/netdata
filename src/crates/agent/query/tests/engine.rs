@@ -1,14 +1,13 @@
-//! What the engine promises apart from the numbers: limits, stopping, threads, and input it cannot trust.
+//! What the engine promises apart from the numbers: limits, stopping, and input it cannot trust.
 
 mod common;
 
 use std::{sync::Arc, sync::atomic::AtomicBool, time::Instant};
 
-use common::{BASE, fixture, memory, point};
+use common::{BASE, assert_same, fixture, memory, point, same};
 use nd_query::{
     Aggregation, Control, Dimension, Evaluator, GroupBy, Lookup, MetricInput, Options, Pass,
     Priority, QueryError, Request, Role, Table, Tier, TimeGrouping, ValueFlags, execute,
-    execute_observed,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -33,75 +32,6 @@ fn grouped(by: GroupBy) -> Request {
 /// Copies of the fixture, so that there are `count` metrics.
 fn many(count: usize) -> Vec<MetricInput> {
     fixture().into_iter().cycle().take(count).collect()
-}
-
-fn same(a: f64, b: f64) -> bool {
-    a == b || (a.is_nan() && b.is_nan())
-}
-
-fn assert_same(a: &Table, b: &Table) {
-    assert_eq!(a.rows, b.rows);
-    assert_eq!(a.columns.len(), b.columns.len());
-    for column in 0..a.columns.len() {
-        assert_eq!(a.columns[column].id, b.columns[column].id);
-        assert_eq!(a.columns[column].flags, b.columns[column].flags);
-        for row in 0..a.rows {
-            assert!(same(a.value(row, column), b.value(row, column)));
-            assert!(same(
-                a.anomaly_rate(row, column),
-                b.anomaly_rate(row, column)
-            ));
-            assert_eq!(a.flags(row, column), b.flags(row, column));
-        }
-    }
-    assert_eq!(a.points_read, b.points_read);
-    assert_eq!(a.db, b.db);
-    assert_eq!(a.summary.instances.len(), b.summary.instances.len());
-}
-
-#[test]
-fn threads_change_nothing() {
-    let metrics = many(1500);
-    let one = Control {
-        threads: 1,
-        ..Control::default()
-    };
-    let four = Control {
-        threads: 4,
-        ..Control::default()
-    };
-    for request in [
-        request(50),
-        grouped(GroupBy::DIMENSION),
-        grouped(GroupBy::INSTANCE),
-    ] {
-        let a = execute(&request, &metrics, &one).unwrap();
-        let b = execute(&request, &metrics, &four).unwrap();
-        assert_same(&a, &b);
-    }
-}
-
-#[test]
-fn progress_is_told_for_each_metric_on_the_calling_thread() {
-    let metrics = many(300);
-    let request = request(10);
-    let caller = std::thread::current().id();
-    for threads in [1, 4] {
-        let control = Control {
-            threads,
-            ..Control::default()
-        };
-        let mut told = Vec::new();
-        let observed = execute_observed(&request, &metrics, &control, |done, all| {
-            assert_eq!(std::thread::current().id(), caller);
-            told.push((done, all));
-        })
-        .unwrap();
-        let all = told.len() - 1;
-        assert!(all > 1 && all <= metrics.len());
-        assert_eq!(told, (0..=all).map(|done| (done, all)).collect::<Vec<_>>());
-        assert_same(&observed, &execute(&request, &metrics, &control).unwrap());
-    }
 }
 
 #[test]

@@ -426,9 +426,9 @@ fn fill(
             if let Some(run) = points.next_whole() {
                 stop.step(run.stored.len())?;
                 let (inside, last) = run.split_end(rows.end);
-                if let Some(end) = inside.end() {
+                if let Some(last) = inside.as_previous() {
                     give.run(rows, &inside);
-                    previous = end;
+                    previous = last;
                 }
                 match last {
                     Some(last) => break run.point(last),

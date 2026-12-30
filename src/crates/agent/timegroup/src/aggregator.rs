@@ -607,7 +607,8 @@ impl Aggregator {
         self.state.add(value);
     }
 
-    /// Adds collected values, one after another as [`add`](Self::add) does.
+    /// Adds collected values, one after another as [`add`](Self::add) does. It takes each of `values`, because the caller
+    /// counts them there.
     #[inline]
     pub fn extend(&mut self, values: impl Iterator<Item = f64>) {
         self.state.extend(values);

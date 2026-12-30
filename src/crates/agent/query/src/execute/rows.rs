@@ -77,7 +77,7 @@ impl<'a> Rows<'a> {
         self.add_evidence(point, last);
     }
 
-    /// The row got the whole of a point that is of no other row, with this value.
+    /// The same as [`count`](Self::count) for a point of a run: the row got the whole of it, and no other row gets any.
     #[inline]
     pub fn count_whole(&mut self, run: &Run, stored: &StoragePoint, value: f64) {
         self.note(&run.point(stored), value);
