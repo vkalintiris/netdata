@@ -8,6 +8,7 @@
 //! What to connect to, the credentials, the topics and the meaning of messages belong to the caller.
 //! Nothing here reconnects by itself: a [`Connection`] that reports a [`SessionError`] is finished,
 //! and [`Event::PingTimeout`] asks the caller to end it.
+//! A message from the server with more than 16 MiB of payload ends the connection.
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {

@@ -35,6 +35,7 @@ pub struct Environment {
     /// For the `https` connectors; see [`tls_without_verification`](crate::tls_without_verification).
     pub tls: Arc<ClientConfig>,
     /// Receives the statistics of each instance after each of its batches.
+    /// While a backlog drains, several reports can come within one interval.
     pub report: Arc<dyn Fn(Report) + Send + Sync>,
     /// Receives what the reading and formatting for all instances took since the start, at each tick.
     pub report_cpu: Arc<dyn Fn(CpuTime) + Send + Sync>,

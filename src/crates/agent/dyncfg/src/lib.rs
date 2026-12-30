@@ -5,6 +5,14 @@
 //! Users change them with the Function `config`, which [`DynCfg`] registers on the local host: `config tree` shows
 //! them and `config <id> <command>` goes to the owner. The daemon stores what the owner accepted in
 //! `<varlib>/config/*.dyncfg`, and repeats it when the owner registers the configuration again.
+//!
+//! # Use
+//!
+//! 1. [`DynCfg::new`] before the plugins start. The varlib directory must exist.
+//! 2. Give each `CONFIG` line of a plugin to [`DynCfg::config`]; `false` is a protocol error.
+//! 3. The daemon's own configurations: [`DynCfg::add`] with a [`Configurable`], [`DynCfg::status`],
+//!    [`DynCfg::remove`].
+//! 4. At the stop, [`DynCfg::wait_for_writes`]: files are written in the background.
 
 #![cfg_attr(
     not(test),

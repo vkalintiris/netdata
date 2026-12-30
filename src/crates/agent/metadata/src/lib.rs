@@ -11,6 +11,7 @@
 //! - [`Store::reader`] gives a [`Reader`] with connections of its own, which streams what a start needs.
 //! - Changes are [`Write`] values, applied in batches: [`Store::apply`], or [`Writer::submit`] for callers that
 //!   must not wait for the disk.
+//!   What a batch must hold, and what may be sent again after a failure, is at [`Write`].
 //! - The [`Writer`] thread also runs the [`Maintenance`] of the databases.
 //!
 //! # Start

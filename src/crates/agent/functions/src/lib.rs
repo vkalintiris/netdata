@@ -8,6 +8,9 @@
 //!   child, [`local`] makes one from a function of the daemon.
 //! - [`Functions::call`] is one future per call, so a call ends exactly once. It ends with the [`Reply`] of the
 //!   provider, or with the reason why there is none.
+//!
+//! Calls need a Tokio runtime. A plugin or a child needs one [`Remote`] for each connection, and its [`Link`] must
+//! not block. [`Limits`] bounds the calls, the functions of a host and the sizes.
 
 mod access;
 mod call;

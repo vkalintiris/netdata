@@ -197,6 +197,7 @@ impl Config {
         OnDemand::parse(&value).unwrap_or(default)
     }
 
+    /// Decimal or `0x` hex: a leading 0 does not make a number octal.
     pub fn get_number(&self, section: &str, name: &str, default: i64) -> i64 {
         self.typed(section, name, default, &NUMBER)
     }

@@ -3,6 +3,11 @@
 //!
 //! [`Server::message`] takes one JSON-RPC message with the rights of its sender and gives the answer. The
 //! transports are around it: `/mcp` and `/sse` as [`nd_api::Mcp`], and WebSocket as [`Server::websocket`].
+//!
+//! The web server must give the sender of a [`PreviewKey`] that verifies its rights (`nd_http::Bearer`).
+//!
+//! This crate turns on the feature `preserve_order` of `serde_json` for the whole build: keys of objects are not
+//! sorted.
 
 mod alerts;
 mod error;

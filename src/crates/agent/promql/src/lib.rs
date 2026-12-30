@@ -5,6 +5,13 @@
 //! - [`Data`] is the data source of the engine for other users of it, such as the alert rules.
 //! - [`catalogue`] and [`storage`] have the traits that the daemon has to implement for both.
 //!
+//! # Use
+//!
+//! - [`Api::handle`] blocks: call it on a thread that may block.
+//! - A caller that gives requests a `gone` check also calls `Operations::tick` once a second.
+//! - Call `Operations::shutdown` ([`Api::operations`]) before the storage engine closes.
+//! - A panic in a request becomes status 500 only when the build unwinds panics.
+//!
 //! # Origin of the code
 //!
 //! Most files come from the branch `sjr-health` at revision `5e09cda807`, directory `src/crates`. They keep their names,

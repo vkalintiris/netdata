@@ -5,6 +5,16 @@
 //! `nd-model`, the queries of `nd-query` and the time, and carries out what it decides: it stores the events in
 //! `netdata-meta.db`, runs the notification script, queues the events for Netdata Cloud and answers the API. The alerts of
 //! `alerts.d` are in `nd-alerts`, see [`OtherAlerts`].
+//!
+//! # Use
+//!
+//! 1. [`Health::new`], then [`Health::set_hosts`].
+//! 2. Forward the events of the model ([`Health::host_changed`] and the methods next to it) and of the receiver
+//!    ([`Health::child_connected`], [`Health::child_disconnected`]). Some wait for an evaluation; their docs say so.
+//! 3. [`Health::load`] once. It blocks.
+//! 4. [`Health::run`] on a thread of its own; [`Health::stop`] ends it.
+//! 5. [`Health::clean_logs`] each hour, or the log in the database grows without limit.
+//! 6. [`Health::tell_cloud`] from one thread, each second while Cloud is online.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)

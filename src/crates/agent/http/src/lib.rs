@@ -5,6 +5,7 @@
 //! headers. What a request does is up to the [`Handler`]; [`route::dispatch`] offers the path
 //! scheme of the agent on top of an [`route::Api`]. A STREAM request and a WebSocket upgrade take
 //! the connection over.
+//! A `udp:` entry of `bind to` is opened, but nothing serves it.
 //!
 //! # What requests may use
 //!

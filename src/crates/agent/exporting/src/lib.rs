@@ -6,6 +6,8 @@
 //! - [`run`] pushes to every configured instance until its future is dropped.
 //! - [`AllMetrics`] answers `/api/v1/allmetrics`.
 //! - [`Report`] carries the statistics of the self-monitoring charts described by [`CHARTS`].
+//!
+//! The MongoDB connector needs the cargo feature `mongodb`; without it such an instance is logged and left out.
 
 mod config;
 mod cpu;

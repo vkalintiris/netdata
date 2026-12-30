@@ -7,6 +7,13 @@
 //! sent with [`Cloud::send`], and [`Cloud::link`] tells when the connection comes and goes.
 //! Facts about the daemon are asked of its [`Agent`].
 //!
+//! # What the caller must do
+//!
+//! - Read [`Commands`] all the time: what does not fit into [`Config::inbound_limit`] bytes is dropped.
+//! - In [`QueryExecutor`], follow the [`QueryControl`]: cancel, deadline and scope.
+//! - [`Cloud::send`] never blocks. On [`SendError::Busy`] send again later; on [`SendError::TooBig`] never.
+//! - A new [`Link::connection`] is a new session, for which nothing was sent: send the states of the nodes again.
+//!
 //! `state.rs` has the states of the connection and who may change them, `link.rs` the task that does.
 
 mod agent;

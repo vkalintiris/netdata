@@ -7,6 +7,8 @@
 //! - Incoming messages: structs with a `decode` method. A text ends at its first NUL, as the C code sees it.
 //! - [`to_json`]: the JSON form of a message.
 //! - [`Topic`] and [`RxMessage`], [`TxMessage`]: the names Cloud uses.
+//!
+//! Nothing here logs: the caller reports a [`DecodeError`].
 
 mod alarm;
 mod context;

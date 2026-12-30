@@ -11,6 +11,17 @@
 //!   and ml.db through [`ModelStore`].
 //! - [`MlHost::detect`] is the step that runs once a second; [`charts`] says which charts its results make.
 //!
+//! # Use
+//!
+//! 1. [`MlConfig::load`], [`Trainer::new`], [`Workers::start`]. Only a host that [`MlConfig::host_enabled`] takes gets
+//!    an [`MlHost`]; [`MlHost::start`] and [`MlHost::stop`] follow its collection.
+//! 2. For a new dimension, [`Trainer::load_models`] and then [`Trainer::enqueue`]. The load reads the disk: not on
+//!    the thread of a collector.
+//! 3. For each point in time of a chart: [`MlChart::begin`], then [`MlChart::is_anomalous`] or [`MlChart::received`]
+//!    for each dimension, then [`MlChart::end`].
+//! 4. [`Registry::may_train`] is `false` while more urgent work runs.
+//! 5. At the stop, [`Workers::stop`] writes the models that wait.
+//!
 //! Nothing here is global. Locks are taken in this order: the lifecycle of a host, a dimension, then the list of
 //! pending models.
 

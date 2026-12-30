@@ -47,6 +47,7 @@ pub struct Plugin {
 pub trait Handler: Send + Sync + 'static {
     /// Serves one run of a plugin: reads `lines` until it gives `None` or the plugin must be disconnected, and writes
     /// to `stdin` what the plugin has to be told. `stdin` may be cloned to write from elsewhere.
+    /// At the stop of the daemon `lines` gives `None`. A handler that has not returned 5 seconds later is dropped.
     ///
     /// A panic is logged and ends the run; the plugin is started again after a pause, which grows with each.
     fn serve(

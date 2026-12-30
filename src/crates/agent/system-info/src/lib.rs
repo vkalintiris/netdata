@@ -3,6 +3,9 @@
 //!
 //! The hardware and product names of DMI belong to the status file, which hands them to
 //! [`SystemInfo::set_hardware`].
+//!
+//! Some answers change while the daemon runs. Ask again from time to time: a [`RuntimeDetection`] goes to
+//! [`SystemInfo::update`], and the timezone is detected again in [`timezone`]. Tell whoever keeps a copy.
 
 mod buildinfo;
 mod export;

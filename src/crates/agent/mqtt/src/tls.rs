@@ -18,6 +18,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verification {
+    /// A certificate needs X.509 version 3 and the name in a SAN: a common name alone is not matched.
     Full,
     /// `cloud.conf` `insecure`: also a self-signed certificate that is not trusted, and a
     /// certificate for another name. Everything else is still verified.

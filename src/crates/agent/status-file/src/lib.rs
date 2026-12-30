@@ -5,6 +5,13 @@
 //! classifies the last exit and prepares the report to post. [`CrashWriter`] saves the status from a signal
 //! handler. Everything about the machine and the daemon comes in from the caller as plain values.
 //!
+//! # Use
+//!
+//! 1. [`Session::start`]. Share the session behind a mutex.
+//! 2. Take [`Session::crash_writer`] and install the signal handlers as [`CrashWriter`] says.
+//! 3. [`Session::check_last_exit`], then [`Session::report`]. Send the report without the mutex, then call
+//!    [`Session::posted`].
+//!
 //! The status file has the members of the C daemon, so that either daemon reads what the other wrote.
 
 mod classify;
