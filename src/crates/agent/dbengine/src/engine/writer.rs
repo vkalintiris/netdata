@@ -489,8 +489,9 @@ impl Writer {
             let last = files
                 .iter()
                 .map(|file| file.last_time())
-                .find(|&last| last <= now);
-            if last.is_some_and(|last| last != 0 && last <= now - limit) {
+                // nor one without any time, of which nothing could be read
+                .find(|&last| last != 0 && last <= now);
+            if last.is_some_and(|last| last <= now - limit) {
                 return Some("it is older than the retention");
             }
         }

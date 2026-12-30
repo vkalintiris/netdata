@@ -12,7 +12,8 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct Identities {
     charts: FxHashMap<u64, Uuid>,
-    /// With the order of creation: of two rows with the same ids, the newer one has the current samples.
+    /// Under the identity of their chart, as another chart row of the same id has its own. With the order of creation:
+    /// of two rows with the same ids, the newer one has the current samples.
     dimensions: FxHashMap<u64, (i64, Uuid)>,
 }
 
@@ -28,7 +29,7 @@ impl Identities {
         self.charts.insert(key(id), uuid);
     }
 
-    pub(crate) fn add_dimension(&mut self, chart: &str, id: &str, rowid: i64, uuid: Uuid) {
+    pub(crate) fn add_dimension(&mut self, chart: Uuid, id: &str, rowid: i64, uuid: Uuid) {
         let row = self
             .dimensions
             .entry(key((chart, id)))
@@ -38,11 +39,17 @@ impl Identities {
         }
     }
 
+    /// Of a metric that was freed and whose row stays: it was the current one.
+    pub(crate) fn keep_dimension(&mut self, chart: Uuid, id: &str, uuid: Uuid) {
+        self.dimensions.insert(key((chart, id)), (i64::MAX, uuid));
+    }
+
     pub(crate) fn chart(&self, id: &str) -> Option<Uuid> {
         self.charts.get(&key(id)).copied()
     }
 
-    pub(crate) fn dimension(&self, chart: &str, id: &str) -> Option<Uuid> {
+    /// Only that of this chart: under another one it would show the samples of that.
+    pub(crate) fn dimension(&self, chart: Uuid, id: &str) -> Option<Uuid> {
         self.dimensions.get(&key((chart, id))).map(|row| row.1)
     }
 }

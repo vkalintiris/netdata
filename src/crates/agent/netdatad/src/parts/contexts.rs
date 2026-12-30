@@ -45,7 +45,7 @@ struct Database {
     cloud: Arc<Nodes>,
     /// Of hosts that are gone from the model.
     tiers: Box<[HostTier]>,
-    /// Set when dbengine hides samples: rows of metrics are not removed then.
+    /// Set when the clean-up keeps the row of a metric without samples: dbengine hides some, or may run again.
     keeps_rows: bool,
 }
 
@@ -127,6 +127,7 @@ impl Backend for Database {
                 row(DimensionRow {
                     uuid: d.id,
                     chart: &d.chart_id,
+                    chart_uuid: d.chart,
                     context: &d.context,
                     id: &d.dimension_id,
                     name: &d.name,
@@ -193,6 +194,10 @@ impl Backend for Database {
         // the writer keeps the row of a metric that somebody holds: a dimension can have it again
         self.metadata
             .submit_or_log(vec![Write::DeleteDimension(*metric)]);
+    }
+
+    fn keeps_rows(&self) -> bool {
+        self.keeps_rows
     }
 
     fn send_updates(&self, host: &Uuid, updates: Vec<ContextRecord>, version_hash: u64) {
@@ -263,7 +268,7 @@ pub fn open(
         streaming: streaming.clone(),
         cloud: cloud.clone(),
         tiers: storage.tiers.clone(),
-        keeps_rows: storage.hides_history(),
+        keeps_rows: storage.keeps_rows(),
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
     let contexts = Arc::new(Catalogue::new(

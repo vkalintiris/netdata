@@ -132,6 +132,11 @@ pub enum Event {
     JournalDamaged(u32, Damage),
     /// The journal could not be read to its end.
     JournalReadFailed(u32, io::ErrorKind),
+    /// Pages with times later than the clock were kept: it may be behind.
+    PagesAhead {
+        fileno: u32,
+        count: u64,
+    },
     /// Replay left out pages that failed validation. One event per journal keeps the list short.
     PagesRejected {
         fileno: u32,
@@ -189,8 +194,8 @@ pub struct RecoveredDatafile {
     pub samples_estimated: bool,
     /// Its journal v1 was replayed in this run.
     pub replayed: bool,
-    /// Not all of its pages are known: a journal could not be read for now, or pages are ahead of the clock. An index of
-    /// those that are known would hide the others for good.
+    /// Not all of its pages are known, because a journal could not be read for now. An index of those that are known
+    /// would hide the others for good.
     pub incomplete: bool,
     /// Times of the replayed pages, 0 when there were none.
     pub first_time_s: Seconds,
@@ -580,6 +585,7 @@ impl<R: Registry> Recovery<'_, R> {
         let registry = &mut *self.registry;
         let latest_s = latest_acceptable_time_s(self.options.now_s);
         let mut rejected = None;
+        let mut ahead = 0;
         let replayed = journal_v1::replay(
             size,
             |position, out| {
@@ -596,6 +602,7 @@ impl<R: Registry> Recovery<'_, R> {
                     registry,
                     latest_s,
                     &mut rejected,
+                    &mut ahead,
                 )
             },
         );
@@ -615,6 +622,12 @@ impl<R: Registry> Recovery<'_, R> {
                 .push(Event::JournalReadFailed(fileno, error));
         }
 
+        if ahead > 0 {
+            self.state.events.push(Event::PagesAhead {
+                fileno,
+                count: ahead,
+            });
+        }
         if let Some((count, first)) = rejected {
             self.state.events.push(Event::PagesRejected {
                 fileno,
@@ -762,7 +775,16 @@ impl<R: Registry> Recovery<'_, R> {
         let usable = fs::metadata(self.dir.file(FileKind::Journal, fileno))
             .is_ok_and(|m| m.is_file() && m.len() >= BLOCK_SIZE as u64);
         // unlike at load, a journal that cannot be replayed here moves nothing
-        if !usable || self.replay(datafile).is_err() {
+        let replayed = match usable {
+            true => self.replay(datafile),
+            false => Err(PairError::JournalInvalid),
+        };
+        if let Err(error) = replayed {
+            if let PairError::JournalUnreadable(kind) = error {
+                self.state
+                    .events
+                    .push(Event::JournalReadFailed(fileno, kind));
+            }
             datafile.journal_position = position;
             self.state.events.push(Event::NotRebuilt(fileno));
             return;
@@ -830,22 +852,23 @@ fn apply<R: Registry>(
     registry: &mut R,
     latest_s: Seconds,
     rejected: &mut Option<(u64, PageDescriptor)>,
+    ahead: &mut u64,
 ) {
     for descriptor in &transaction.descriptors {
         let known = registry.update_every_s(&descriptor.uuid);
-        let Some(valid) = validate(descriptor, known, latest_s) else {
-            // good but for its time: a clock that is right believes it
-            datafile.incomplete |= validate(descriptor, known, 0).is_some();
+        // A page that is only ahead of the clock is kept, unlike in C. Nothing tells a clock that was ahead when the page
+        // was written from one that is behind now, by any distance: a dead battery puts it decades back. What no index
+        // can hold is damage.
+        let Some(valid) = validate(descriptor, known, Seconds::from(u32::MAX)) else {
             rejected.get_or_insert((0, *descriptor)).0 += 1;
             continue;
         };
+        if valid.end_time_s > latest_s {
+            *ahead += 1;
+        }
         datafile.samples = datafile.samples.saturating_add(valid.entries);
-        registry.expand_retention(
-            &descriptor.uuid,
-            valid.start_time_s,
-            valid.end_time_s,
-            valid.update_every_s,
-        );
+        let (first, last) = clamp(valid.start_time_s, valid.end_time_s, latest_s);
+        registry.expand_retention(&descriptor.uuid, first, last, valid.update_every_s);
         open.add(IndexPage {
             uuid: descriptor.uuid,
             start_time_s: valid.start_time_s,

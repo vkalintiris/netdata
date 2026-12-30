@@ -93,6 +93,7 @@ impl Backend for Database {
                 row(DimensionRow {
                     uuid: *uuid,
                     chart: &chart.id,
+                    chart_uuid: chart.uuid,
                     context: &chart.context,
                     id,
                     name,

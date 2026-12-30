@@ -442,18 +442,102 @@ fn a_chart_without_samples_keeps_its_identity() {
     let open = run.host.open();
     assert_eq!(open.known_chart("cx.a", "a.a"), Some(instance));
     assert_eq!(open.known_chart("cx.b", "a.a"), Some(instance));
-    assert_eq!(open.known_dimension("cx.a", "a.a", "one"), Some(metric));
-    assert_eq!(open.known_dimension("cx.b", "a.a", "one"), Some(metric));
-    assert_eq!(open.known_dimension("cx.a", "a.a", "two"), None);
+    assert_eq!(
+        open.known_dimension("cx.a", "a.a", instance, "one"),
+        Some(metric)
+    );
+    assert_eq!(
+        open.known_dimension("cx.b", "a.a", instance, "one"),
+        Some(metric)
+    );
+    assert_eq!(open.known_dimension("cx.a", "a.a", instance, "two"), None);
     assert_eq!(open.known_chart("cx.a", "a.b"), None);
 
     // and for a host that is in memory now
     let memory = catalogue(&world, Settings::default(), T + 10);
     let host = memory.add_host(HOST, identity("here"), false);
     assert_eq!(
-        host.open().known_dimension("cx.a", "a.a", "one"),
+        host.open().known_dimension("cx.a", "a.a", instance, "one"),
         Some(metric)
     );
+}
+
+/// The same chart in another context is another chart, also for its dimensions that never had a sample.
+#[test]
+fn a_dimension_takes_only_an_identity_of_its_chart() {
+    let world = Arc::new(World::default());
+    let before = Run::new(&Arc::new(World::default()), T);
+    let chart = Collector::start(&before.host, "a.a", "cx.a", &["one", "two"], |_| {});
+    world.sample(chart.dimensions[0].uuid, T);
+    chart.save(&world, HOST);
+
+    let run = Run::new(&world, T + 10);
+    let moved = Collector::start(&run.host, "a.a", "cx.b", &["one", "two"], |_| {});
+    assert_ne!(moved.uuids().0, chart.uuids().0);
+    assert_ne!(moved.dimensions[1].uuid, chart.dimensions[1].uuid);
+}
+
+#[test]
+fn a_chart_that_is_freed_while_rows_are_kept_keeps_its_identity() {
+    let world = Arc::new(World::default());
+    world.keeps.store(true, Relaxed);
+    let mut run = Run::new(&world, T);
+    let chart = run.start("a.a", "cx.a", &["one"]);
+    let (uuids, one) = (chart.uuids(), chart.dimensions[0].uuid);
+    chart.remove(&run.host);
+    run.seconds(3, &[]);
+    assert!(world.deleted_metrics.lock().unwrap().contains(&one));
+    let again = run.start("a.a", "cx.a", &["one"]);
+    assert_eq!(again.uuids(), uuids);
+}
+
+#[test]
+fn identities_are_read_again_after_a_failure_but_not_for_each_chart() {
+    let world = Arc::new(World::default());
+    let before = Run::new(&Arc::new(World::default()), T);
+    let chart = Collector::start(&before.host, "a.a", "cx.a", &["one"], |_| {});
+    chart.save(&world, HOST);
+    let (instance, metric) = chart.uuids();
+
+    world.broken.store(true, Relaxed);
+    let run = Run::new(&world, T + 10);
+    let open = run.host.open();
+    assert_eq!(open.known_chart("cx.a", "a.a"), None);
+    let asked = world.asked.load(Relaxed);
+    for _ in 0..1000 {
+        assert_eq!(open.known_chart("cx.a", "a.a"), None);
+    }
+    assert_eq!(world.asked.load(Relaxed), asked);
+
+    // a host in memory reads them at its first opening, which fails too
+    let memory = catalogue(&world, Settings::default(), T + 10);
+    let host = memory.add_host(HOST, identity("here"), false);
+    let open = host.open();
+    world.broken.store(false, Relaxed);
+    assert_eq!(open.known_chart("cx.a", "a.a"), Some(instance));
+    assert_eq!(
+        open.known_dimension("cx.a", "a.a", instance, "one"),
+        Some(metric)
+    );
+}
+
+#[test]
+fn identities_are_freed_when_the_rows_are_gone() {
+    for keeps in [false, true] {
+        let world = Arc::new(World::default());
+        world.keeps.store(keeps, Relaxed);
+        let before = Run::new(&Arc::new(World::default()), T);
+        let chart = Collector::start(&before.host, "a.a", "cx.a", &["one"], |_| {});
+        chart.save(&world, HOST);
+        let all = catalogue(&world, Settings::default(), T);
+        all.tick(T, Cloud::Unclaimed);
+        let host = all.add_host(HOST, identity("here"), false);
+        let open = host.open();
+        all.tick(T + 3599, Cloud::Unclaimed);
+        assert!(open.known_chart("cx.a", "a.a").is_some());
+        all.tick(T + 3600, Cloud::Unclaimed);
+        assert_eq!(open.known_chart("cx.a", "a.a").is_some(), keeps);
+    }
 }
 
 #[test]

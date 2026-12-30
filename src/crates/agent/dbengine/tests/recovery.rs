@@ -11,6 +11,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
 use common::*;
+use nd_dbengine::format::journal_v1;
 use nd_dbengine::format::journal_v1::Damage;
 use nd_dbengine::format::journal_v2::Rejected;
 use nd_dbengine::format::recovery::{Event, PairError};
@@ -317,19 +318,24 @@ fn only_the_newest_datafile_is_lost() {
     assert!(state.datafiles[0].is_sealed());
 }
 
-/// C bounds end times by `max_acceptable_collected_time`, one second past the clock. The fixtures end at
-/// `FIRST + 108`.
+/// C bounds end times by `max_acceptable_collected_time`, one second past the clock, and drops what is later. It is kept
+/// here, and said. The fixtures end at `FIRST + 108`.
 #[test]
-fn a_sample_stamped_a_second_ahead_is_kept() {
-    for (ahead, kept) in [(1, true), (2, false)] {
+fn a_sample_stamped_a_second_ahead_is_not_ahead() {
+    for (ahead, said) in [(1, false), (2, true)] {
         let mut options = options(0);
         options.now_s = FIRST + 108 - ahead;
 
         let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
         let mut table = MetricTable::default();
         let state = nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
-        assert_eq!(table.0.contains_key(&plain()), kept);
-        assert_eq!(state.datafiles[0].open_pages.len(), usize::from(kept) * 8);
+        assert_eq!(table.0[&plain()].last_time_s, options.now_s + 1);
+        assert_eq!(state.datafiles[0].open_pages.len(), 8);
+        let found = state
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PagesAhead { .. }));
+        assert_eq!(found, said);
 
         // the last time of a journal v2 is clamped to the same bound
         let (_temp, dir) = two();
@@ -339,40 +345,61 @@ fn a_sample_stamped_a_second_ahead_is_kept() {
     }
 }
 
-/// An index is written once: pages that the clock of one start does not believe would be lost with it.
+/// Nothing tells a clock that is behind now from one that was ahead when the samples were written: they are indexed,
+/// and nothing is left out for a later start.
 #[test]
-fn pages_ahead_of_the_clock_are_left_to_a_later_start() {
+fn pages_ahead_of_the_clock_are_indexed_like_the_others() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     let mut behind = options(0);
-    behind.now_s = FIRST;
+    behind.now_s = FIRST - 100 * 365 * 86_400;
     let state = nd_dbengine::format::recover(&dir, behind, &mut MetricTable::default()).unwrap();
-    assert!(!files(&dir, 1)[2], "{:?}", state.events);
-    assert!(!state.datafiles[0].may_index());
-
-    let (state, _) = run(&dir, 0);
-    assert_eq!(state.events, [Event::JournalV2Written(1)]);
+    assert_eq!(
+        state.events,
+        [
+            Event::PagesAhead {
+                fileno: 1,
+                count: 8
+            },
+            Event::JournalV2Written(1),
+            Event::PagesAhead {
+                fileno: 2,
+                count: 8
+            },
+        ]
+    );
     assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
 }
 
+/// Damage is the same at every start: it is indexed around, so that it is seen only once.
 #[test]
-fn rejected_pages_are_reported() {
-    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
-    let mut options = options(0);
-    // before the pages of the fixture: all eight are from the future
-    options.now_s = FIRST;
-    let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default()).unwrap();
-    let [
-        Event::PagesRejected {
-            fileno,
-            count,
-            first,
-        },
-    ] = &state.events[..]
-    else {
-        panic!("{:?}", state.events)
-    };
-    assert_eq!((*fileno, *count), (1, 8));
-    assert_eq!(first.start_time_ut, FIRST as u64 * 1_000_000);
+fn rejected_pages_are_reported_and_do_not_keep_the_file_from_being_indexed() {
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    edit(&dir, V1, 1, |bytes| {
+        let mut transactions = Vec::new();
+        journal_v1::replay(
+            bytes.len() as u64,
+            |position, buffer| {
+                let rest = &bytes[position as usize..];
+                let read = rest.len().min(buffer.len());
+                buffer[..read].copy_from_slice(&rest[..read]);
+                Ok(read)
+            },
+            |transaction| transactions.push(transaction),
+        );
+        {
+            let descriptor = &mut transactions[0].descriptors[0];
+            descriptor.page_type = 99;
+        }
+        bytes.truncate(4096);
+        transactions.iter().for_each(|t| bytes.extend(t.encode()));
+    });
+    let (state, _) = run(&dir, 0);
+    assert!(
+        matches!(state.events[0], Event::PagesRejected { fileno: 1, .. }),
+        "{:?}",
+        state.events
+    );
+    assert!(files(&dir, 1)[2], "{:?}", state.events);
 }
 
 #[test]

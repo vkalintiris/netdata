@@ -71,6 +71,15 @@ impl<L: LiveChart> Place<L> {
     }
 }
 
+/// A metric of which nothing is left.
+pub(crate) struct Gone {
+    pub uuid: Uuid,
+    pub id: Text,
+    /// `type.id`.
+    pub chart: Text,
+    pub chart_uuid: Uuid,
+}
+
 /// What became of an instance that was added up.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Added {
@@ -233,17 +242,21 @@ impl<L: LiveChart> Instance<L> {
     }
 
     /// Drops the metrics of which nothing is left, and adds up the others.
-    pub(crate) fn add_up(&self, context: &Arc<Context<L>>, gone: &mut Vec<Uuid>) -> Added {
+    pub(crate) fn add_up(&self, context: &Arc<Context<L>>, gone: &mut Vec<Gone>) -> Added {
         let mut place = self.place.lock();
         if !std::ptr::eq(place.context.as_ptr(), Arc::as_ptr(context)) {
             return Added::Elsewhere;
         }
-        gone.extend(
-            self.metrics
-                .remove_if(|m| m.is_gone())
-                .iter()
-                .map(|m| m.uuid),
-        );
+        let removed = self.metrics.remove_if(|m| m.is_gone());
+        if !removed.is_empty() {
+            let chart_uuid = self.info.load().uuid;
+            gone.extend(removed.iter().map(|m| Gone {
+                uuid: m.uuid,
+                id: m.id.clone(),
+                chart: self.id.clone(),
+                chart_uuid,
+            }));
+        }
         let mut all: Option<Span> = None;
         let mut only_in_higher_tiers = true;
         let (mut with_data, mut collected) = (0, 0);

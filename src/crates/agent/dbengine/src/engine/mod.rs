@@ -408,7 +408,8 @@ impl Engine {
     /// Whether the start found samples on disk that it cannot serve. A metric that the engine does not know may then
     /// have samples all the same.
     pub fn hides_history(&self) -> bool {
-        self.shared.hidden_history.load(Relaxed)
+        // a tier that was not asked for is not missing
+        !self.missing.is_empty() || self.shared.hidden_history.load(Relaxed)
     }
 
     pub fn tier(&self, number: usize) -> Option<Arc<dyn Tier>> {

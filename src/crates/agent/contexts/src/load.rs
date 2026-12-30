@@ -2,6 +2,8 @@
 //! What a host had when the daemon stopped, or when its instances were dropped from memory.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
 
 use nd_model::Text;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -142,23 +144,19 @@ impl<L: LiveChart> Loading<'_, L> {
 
 fn remember<L: LiveChart>(host: &Host<L>, row: &DimensionRow<'_>) {
     let mut identities = host.identities.lock();
-    identities.add_dimension(row.chart, row.id, row.rowid, row.uuid);
+    identities.add_dimension(row.chart_uuid, row.id, row.rowid, row.uuid);
 }
 
 impl<L: LiveChart> Host<L> {
     /// Reads only the identities of what is stored.
-    pub(crate) fn remember_identities(&self) {
+    pub(crate) fn remember_identities(&self) -> Result<(), Unreadable> {
         let backend = self.backend();
         let charts = backend.read_charts(&self.guid, &mut |row| {
             self.identities.lock().add_chart(row.id, row.uuid);
         });
         let dimensions = backend.read_dimensions(&self.guid, &mut |row| remember(self, &row));
-        if charts.and(dimensions).is_err() {
-            tracing::error!(
-                "Not all charts of node '{}' could be read from the metadata database. History of some may not be found.",
-                self.identity().hostname
-            );
-        }
+        self.identities_read.store(self.now(), Relaxed);
+        charts.and(dimensions)
     }
 
     /// Fills the contexts from the database. The caller made sure that nobody else has instances to add.
@@ -191,6 +189,9 @@ impl<L: LiveChart> Host<L> {
         let charts = backend.read_charts(&self.guid, &mut |row| loading.chart(&row, &this));
         let dimensions = backend.read_dimensions(&self.guid, &mut |row| loading.dimension(&row));
         let complete = contexts.and(charts).and(dimensions);
+        // what could not be read is read again before an identity is made
+        *self.retry.lock() = complete.is_err().then(Instant::now);
+        self.identities_read.store(self.now(), Relaxed);
 
         loading.current = None;
         for loaded in loading.contexts.into_values() {

@@ -105,7 +105,7 @@ pub fn known_chart(of: &nd_model::Host, context: &str, id: &str) -> Option<Uuid>
 pub fn known_dimension(chart: &Chart, id: &str) -> Option<Uuid> {
     host_of(chart)?
         .open()
-        .known_dimension(&chart.info().context, &chart.id, id)
+        .known_dimension(&chart.info().context, &chart.id, chart.uuid, id)
 }
 
 pub fn chart_changed(chart: &Arc<Chart>) {

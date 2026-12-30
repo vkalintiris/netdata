@@ -92,6 +92,8 @@ pub struct DimensionRow<'a> {
     pub uuid: Uuid,
     /// `type.id` of its chart.
     pub chart: &'a str,
+    /// The identity of its chart.
+    pub chart_uuid: Uuid,
     pub context: &'a str,
     pub id: &'a str,
     pub name: &'a str,
@@ -153,6 +155,11 @@ pub trait Backend: Send + Sync + 'static {
     fn delete_context(&self, host: &Uuid, context: &str);
     /// Nothing is left of a metric that was in the catalogue: its row can be removed, and its chart with the last one.
     fn delete_metric(&self, metric: &Uuid);
+
+    /// Whether rows of metrics without samples stay in the database. Their identities must then be found again.
+    fn keeps_rows(&self) -> bool {
+        false
+    }
 
     /// `version_hash` is the one after these updates.
     fn send_updates(&self, host: &Uuid, updates: Vec<ContextRecord>, version_hash: u64);

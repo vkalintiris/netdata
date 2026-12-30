@@ -8,8 +8,8 @@ use arc_swap::{ArcSwap, Guard};
 use nd_base::{ChartType, Seconds};
 use nd_model::Text;
 use parking_lot::Mutex;
-use uuid::Uuid;
 
+use crate::instance::Gone;
 use crate::{
     ContextRecord, Host, Instance, InstanceInfo, LiveChart, Span,
     instance::Added,
@@ -255,7 +255,17 @@ impl<L: LiveChart> Context<L> {
             let mut gone = Vec::new();
             let excess = self.add_up(host, &touched, &mut gone, may_limit);
             if host.is_stored {
-                gone.iter().for_each(|m| host.backend().delete_metric(m));
+                gone.iter()
+                    .for_each(|m| host.backend().delete_metric(&m.uuid));
+            }
+            if !gone.is_empty() && host.backend().keeps_rows() {
+                // the next definition must find what the row has
+                let mut identities = host.identities.lock();
+                for m in &gone {
+                    identities.keep_dimension(m.chart_uuid, &m.id, m.uuid);
+                    // looked at only while no instance of this id is listed
+                    identities.add_chart(&m.chart, m.chart_uuid);
+                }
             }
             if excess.instances.is_empty() {
                 return;
@@ -270,7 +280,7 @@ impl<L: LiveChart> Context<L> {
         self: &Arc<Self>,
         host: &Host<L>,
         touched: &[Arc<Instance<L>>],
-        gone: &mut Vec<Uuid>,
+        gone: &mut Vec<Gone>,
         may_limit: bool,
     ) -> Excess<L> {
         // Before the instances are read: a chart that leaves from now on marks the context again.

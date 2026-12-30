@@ -217,6 +217,26 @@ fn stored_dimension(id: u128, chart: u128) -> Write {
     Write::Dimension(Box::new(dimension(id, chart)))
 }
 
+/// The chart that has the identity now is where it is loaded from.
+#[test]
+fn a_dimension_that_another_chart_has_now_is_stored_under_that() {
+    let daemon = from_c();
+    daemon.apply(&[
+        stored_host(PARENT, 0),
+        stored_chart(1001, PARENT),
+        stored_chart(1002, PARENT),
+        stored_dimension(9001, 1001),
+    ]);
+    daemon.apply(&[stored_dimension(9001, 1002)]);
+    let charts: Vec<_> = daemon
+        .dimensions(PARENT)
+        .iter()
+        .filter(|d| d.id == Uuid::from_u128(9001))
+        .map(|d| d.chart)
+        .collect();
+    assert_eq!(charts, [Uuid::from_u128(1002)]);
+}
+
 #[test]
 fn what_the_c_daemon_stored_is_loaded() {
     let daemon = from_c();

@@ -363,10 +363,11 @@ fn store_chart(db: &Conn, c: &Chart) -> rusqlite::Result<()> {
 
 fn store_dimension(db: &Conn, d: &Dimension) -> Result<(), Error> {
     // the chart is looked for by the same statement: a dimension without one is never loaded again
+    // Unlike in C, a row moves with its identity: under another chart it would show its samples there.
     let stored = db.execute(
         "INSERT INTO dimension (dim_id, chart_id, id, name, multiplier, divisor, algorithm, options) \
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM chart WHERE chart_id = ?2) \
-         ON CONFLICT (dim_id) DO UPDATE SET id = excluded.id, name = excluded.name, \
+         ON CONFLICT (dim_id) DO UPDATE SET chart_id = excluded.chart_id, id = excluded.id, name = excluded.name, \
          multiplier = excluded.multiplier, divisor = excluded.divisor, algorithm = excluded.algorithm, \
          options = excluded.options",
         params![

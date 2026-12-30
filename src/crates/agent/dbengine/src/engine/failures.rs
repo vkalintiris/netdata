@@ -1177,6 +1177,8 @@ fn a_tier_that_cannot_be_opened_leaves_those_below_it() {
     assert!(engine.tier(0).is_some() && engine.tier(1).is_none());
     let missing: Vec<_> = engine.missing_tiers().iter().map(|m| m.tier).collect();
     assert_eq!(missing, [1, 2]);
+    // what they hold must not be taken for gone
+    assert!(engine.hides_history());
     drop(engine);
     fs::rename(
         temp.path().join("dbengine-tier1"),
@@ -1188,6 +1190,11 @@ fn a_tier_that_cannot_be_opened_leaves_those_below_it() {
     fs::create_dir(dir.join("journalfile-1-0000000009.njfv2.new")).unwrap();
     let engine = Engine::open(config(temp.path(), 3)).unwrap();
     assert_eq!((engine.tier_count(), engine.missing_tiers()), (3, &[][..]));
+    assert!(!engine.hides_history());
+    drop(engine);
+    // fewer tiers than there are on disk is what was asked for
+    let engine = Engine::open(config(temp.path(), 1)).unwrap();
+    assert!(!engine.hides_history());
     drop(engine);
     // without tier 0 there is nothing to collect to
     fs::remove_dir_all(&dir).unwrap();

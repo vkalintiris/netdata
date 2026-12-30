@@ -75,6 +75,7 @@ impl Backend for Shared {
                 row(DimensionRow {
                     uuid: id(host, chart, dimension),
                     chart: &name,
+                    chart_uuid: id(host, chart, 0),
                     context: &context,
                     id: &dimension_id,
                     name: &dimension_id,

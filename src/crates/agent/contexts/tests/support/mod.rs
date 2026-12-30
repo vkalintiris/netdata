@@ -138,6 +138,9 @@ pub struct World {
     pub deleted_metrics: Mutex<Vec<Uuid>>,
     pub first_times: Mutex<Vec<Option<Seconds>>>,
     pub broken: AtomicBool,
+    pub keeps: AtomicBool,
+    /// How often the charts were asked for.
+    pub asked: AtomicUsize,
     pub loads: AtomicUsize,
     pub surveys: AtomicUsize,
     /// How often an engine was asked for a metric.
@@ -198,6 +201,7 @@ impl Backend for Shared {
         host: &Uuid,
         row: &mut dyn FnMut(ChartRow<'_>),
     ) -> Result<(), Unreadable> {
+        self.0.asked.fetch_add(1, Relaxed);
         self.ok()?;
         self.0.loads.fetch_add(1, Relaxed);
         for chart in self
@@ -246,6 +250,7 @@ impl Backend for Shared {
                 row(DimensionRow {
                     uuid: dimension.uuid,
                     chart: &chart.description.id,
+                    chart_uuid: chart.description.info.uuid,
                     context: &chart.description.context,
                     id: &dimension.id,
                     name: &dimension.name,
@@ -280,6 +285,9 @@ impl Backend for Shared {
     fn delete_context(&self, host: &Uuid, context: &str) {
         let key = (*host, context.to_owned());
         self.0.contexts.lock().unwrap().remove(&key);
+    }
+    fn keeps_rows(&self) -> bool {
+        self.0.keeps.load(Relaxed)
     }
     fn delete_metric(&self, metric: &Uuid) {
         self.0.deleted_metrics.lock().unwrap().push(*metric);
@@ -329,7 +337,7 @@ impl Collector {
             dimensions: Vec::new(),
         };
         for dimension in dimensions {
-            let known = open.known_dimension(context, id, dimension);
+            let known = open.known_dimension(context, id, uuid, dimension);
             this.add(dimension, known.unwrap_or_else(Uuid::new_v4), false);
         }
         this

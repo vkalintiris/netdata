@@ -180,17 +180,15 @@ pub fn open_tier(
     })
 }
 
-/// Whether samples that are on disk are not served in this run because of it.
+/// Whether samples that are on disk are not served in this run because of it, and may be in another one. Damage is not:
+/// it is the same at every start.
 fn hides_samples(event: &Event) -> bool {
     matches!(
         event,
         Event::PairSetAside(..)
             | Event::PairLeftOut(..)
-            | Event::JournalDamaged(..)
             | Event::JournalReadFailed(..)
             | Event::JournalV2Unreadable(..)
-            | Event::PagesRejected { .. }
-            | Event::NotRebuilt(_)
     )
 }
 

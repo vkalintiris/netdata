@@ -11,6 +11,7 @@
 //!   A disk that does not answer is given up after a minute, so that the metadata still has its time.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -60,6 +61,7 @@ pub struct Joined {
     /// The caches leave memory for others.
     pub leaves_memory: bool,
     listener: Listener,
+    keeps_rows: AtomicBool,
     groupings: Vec<u32>,
     /// Those of children, which can want other rings than this daemon. All that want the same share one engine.
     rings: Mutex<Vec<(Ring, Arc<dyn Tier>)>>,
@@ -141,10 +143,17 @@ impl Joined {
             engine,
             grouping: 1,
         });
+        let keeps = otherwise == DimensionRetention::Stored;
+        self.keeps_rows.store(keeps, Ordering::Relaxed);
         Arc::new(Retained {
             tiers: self.tiers.iter().cloned().chain(finest).collect(),
             otherwise,
         })
+    }
+
+    /// Whether the clean-up keeps what has no samples. As [`retained`](Self::retained) found it.
+    pub fn keeps_rows(&self) -> bool {
+        self.keeps_rows.load(Ordering::Relaxed)
     }
 
     /// Tells the contexts when old samples were dropped.
@@ -298,6 +307,7 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
         engine,
         disk_quota,
         listener,
+        keeps_rows: AtomicBool::new(false),
         groupings,
         rings: Mutex::default(),
     }
@@ -328,6 +338,7 @@ mod tests {
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
+            keeps_rows: AtomicBool::new(false),
             groupings: Vec::new(),
             rings: Mutex::default(),
         };
@@ -351,6 +362,7 @@ mod tests {
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
+            keeps_rows: AtomicBool::new(false),
             groupings: Vec::new(),
             rings: Mutex::default(),
         };

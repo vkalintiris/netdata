@@ -9,6 +9,7 @@ use std::{
             fence,
         },
     },
+    time::{Duration, Instant},
 };
 
 use arc_swap::{ArcSwap, Guard};
@@ -34,6 +35,11 @@ pub struct Identity {
     /// Its id in Cloud.
     pub node_id: Option<Uuid>,
 }
+
+/// The first check of the dimensions starts half an hour after the start of the daemon.
+const KEEP_IDENTITIES: Seconds = 3600;
+/// How often a database that cannot be read is tried again for an identity.
+const RETRY: Duration = Duration::from_secs(60);
 
 /// What all hosts of a catalogue share.
 pub(crate) struct Shared {
@@ -75,6 +81,10 @@ pub struct Host<L: LiveChart> {
     pub(crate) hidden: Mutex<FxHashSet<Uuid>>,
     /// Of what is stored and not listed. Dropped with the instances, and read again with them.
     pub(crate) identities: Mutex<Identities>,
+    /// When the identities were read.
+    pub(crate) identities_read: AtomicI64,
+    /// Set while not all could be read: when to try again.
+    pub(crate) retry: Mutex<Option<Instant>>,
     pub(crate) subscription: Mutex<Subscription>,
     span: Mutex<Option<Span>>,
     structure: AtomicU64,
@@ -184,10 +194,16 @@ impl<L: LiveChart> OpenHost<L> {
         let listed = || self.0.contexts.get(context)?.instances.get(id);
         listed()
             .map(|instance| instance.info().uuid)
-            .or_else(|| self.0.identities.lock().chart(id))
+            .or_else(|| self.0.stored_identity(|stored| stored.chart(id)))
     }
     /// The identity that a dimension had before, so that its history goes on.
-    pub fn known_dimension(&self, context: &str, chart: &str, id: &str) -> Option<Uuid> {
+    pub fn known_dimension(
+        &self,
+        context: &str,
+        chart: &str,
+        chart_uuid: Uuid,
+        id: &str,
+    ) -> Option<Uuid> {
         let listed = || {
             self.0
                 .contexts
@@ -197,9 +213,10 @@ impl<L: LiveChart> OpenHost<L> {
                 .metrics
                 .get(id)
         };
-        listed()
-            .map(|metric| metric.uuid)
-            .or_else(|| self.0.identities.lock().dimension(chart, id))
+        listed().map(|metric| metric.uuid).or_else(|| {
+            self.0
+                .stored_identity(|stored| stored.dimension(chart_uuid, id))
+        })
     }
 
     /// A chart came, was described differently, became obsolete or was revived. It keeps one instance while it lives, also
@@ -343,11 +360,38 @@ impl<L: LiveChart> Host<L> {
             checks: Mutex::default(),
             hidden: Mutex::default(),
             identities: Mutex::default(),
+            identities_read: AtomicI64::new(0),
+            retry: Mutex::default(),
             subscription: Mutex::default(),
             span: Mutex::default(),
             structure: AtomicU64::new(0),
             published: AtomicU64::new(0),
         })
+    }
+
+    /// Reads again first when something could not be read, but not for each chart while the database stays broken.
+    fn stored_identity(&self, look: impl Fn(&Identities) -> Option<Uuid>) -> Option<Uuid> {
+        if let Some(found) = look(&self.identities.lock()) {
+            return Some(found);
+        }
+        let mut retry = self.retry.lock();
+        let now = Instant::now();
+        if retry.is_some_and(|at| now >= at) {
+            *retry = self.remember_identities().err().map(|_| now + RETRY);
+        }
+        drop(retry);
+        look(&self.identities.lock())
+    }
+
+    /// Frees the identities once the clean-up of the database has had its time: what has no samples has no row then,
+    /// unless rows are kept.
+    pub(crate) fn forget_identities(&self, now: Seconds) {
+        if now.saturating_sub(self.identities_read.load(Relaxed)) >= KEEP_IDENTITIES
+            && !self.backend().keeps_rows()
+            && self.retry.lock().is_none()
+        {
+            *self.identities.lock() = Identities::default();
+        }
     }
 
     pub(crate) fn backend(&self) -> &dyn Backend {
@@ -476,7 +520,14 @@ impl<L: LiveChart> Host<L> {
         }
         // A host in memory has no instances to load, and may have rows of a time when it had.
         if !self.is_stored && !gate.remembered {
-            host.remember_identities();
+            if host.remember_identities().is_err() {
+                *self.retry.lock() = Some(Instant::now());
+                tracing::error!(
+                    "Not all charts of node '{}' could be read from the metadata database. History of some may not be \
+                     found.",
+                    self.identity().hostname
+                );
+            }
             gate.remembered = true;
         }
         gate.in_passing &= in_passing;

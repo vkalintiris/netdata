@@ -411,6 +411,15 @@ fn rotation_by_time() {
         assert_eq!(tier.statistics().max_retention, None);
         assert_eq!(tier.retention(&id(1000)).unwrap().first, old);
     }
+    // nothing of the oldest file can be read: it has no time, and must not stop those after it from going
+    let dir = temp.path().join("dbengine");
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join("journalfile-1-0000000001.njf"))
+        .unwrap()
+        .set_len(4096)
+        .unwrap();
+    std::fs::remove_file(dir.join("journalfile-1-0000000001.njfv2")).unwrap();
     let (engine, tier) = open(config(temp.path(), &[limited]));
     engine.shutdown();
     // only the file that also has newer samples is left of the old ones
