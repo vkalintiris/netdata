@@ -42,6 +42,23 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    /// A row without any value, for tests of what happens to rows.
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self {
+            name: "box".into(),
+            service: false,
+            kubernetes: false,
+            pids: Reading::NONE,
+            cpu: [Reading::NONE, Reading::NONE],
+            throttled: Arc::default(),
+            ram: Reading::NONE,
+            io: [Reading::NONE, Reading::NONE],
+            throttle_io: [Reading::NONE, Reading::NONE],
+            interfaces: Vec::new(),
+        }
+    }
+
     pub(super) fn new(cgroup: &Cgroup, of: &Charts<Sample>, throttled: Arc<AtomicU64>) -> Self {
         // contexts as the tables have them
         let context = |container: &'static str, service: &'static str| {

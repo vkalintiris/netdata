@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{path::Path, sync::Arc, time::Duration};
 
-use crate::{Cx, Failure, MemoryOptions, Module, ModuleDef, Recorder, Setup, Start, Tick};
+use crate::{Cx, Failure, MemoryOptions, Module, ModuleDef, Recorder, Setup, Tick};
 
 /// Runs one module by hand in a test, with a clock of its own and files under a directory that stands for the host.
 pub struct Rig {
@@ -21,7 +21,7 @@ impl Rig {
     ) -> Result<Self, Failure> {
         let options = MemoryOptions::new(options);
         let setup = Setup::with_lxc(options.clone(), host.into(), 1, false);
-        let Start::Module(start) = module.start else {
+        let Some(start) = module.start.module() else {
             return Err(Failure::disable("a module with a loop of its own"));
         };
         Ok(Self {

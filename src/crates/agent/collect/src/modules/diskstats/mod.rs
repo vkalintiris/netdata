@@ -26,8 +26,11 @@ use charts::{EXTRA, Extra};
 use config::{Config, Wants, pattern};
 use discover::{Kind, Naming, Paths, Probe};
 
-pub(crate) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/diskstats", "diskstats", Start::Module(start));
+pub(crate) const MODULE: ModuleDef = ModuleDef::proc(
+    "/proc/diskstats",
+    "diskstats",
+    Start::ModuleWithRows(start, |shared| shared.block_devices.clear()),
+);
 
 const SECTOR: u64 = 512;
 

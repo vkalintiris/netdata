@@ -44,7 +44,7 @@ pub const MODULE: ModuleDef = ModuleDef {
     enabled: true,
     own_section: "plugin:cgroups",
     thread: "P[cgroups]",
-    start: Start::Loop(start),
+    start: Start::LoopWithRows(start, |shared| shared.cgroup_rows.clear()),
 };
 
 /// Scans since the start: by the time, and because a lookup asked.

@@ -26,7 +26,7 @@ use crate::{
     mountinfo::{self, Mount},
 };
 
-use probe::{Call, Filesystems, Kernel, Prober, Sizes, Wait};
+use probe::{Call, Filesystems, Kernel, MAX_HELPERS, Prober, Sizes, Wait};
 use zfs::Zfs;
 
 pub(crate) const MODULE: ModuleDef = ModuleDef {
@@ -38,7 +38,7 @@ pub(crate) const MODULE: ModuleDef = ModuleDef {
     enabled: true,
     own_section: "plugin:proc:diskspace",
     thread: "P[diskspace]",
-    start: Start::Module(start),
+    start: Start::ModuleWithRows(start, |shared| shared.mount_points.clear()),
 };
 
 const EXCLUDED_PATHS: &str = "/dev /dev/shm /proc/* /sys/* /var/run/user/* /run/lock /run/user/* /snap/* /var/lib/docker/* /var/lib/containers/storage/* /run/credentials/* /run/containerd/* /rpool /rpool/*";
@@ -199,8 +199,8 @@ impl Config {
 
 /// A call that was not answered in time.
 enum Question {
-    Directory(Call<std::io::Result<bool>>),
-    Sizes(Call<std::io::Result<Sizes>>),
+    Directory(Call<bool>),
+    Sizes(Call<Sizes>),
 }
 
 struct Pending {
@@ -279,6 +279,15 @@ impl Entry {
 }
 
 type Shared = Arc<Mutex<Entry>>;
+
+/// What a pass does with a mount point.
+enum Plan {
+    /// It is not collected.
+    Not,
+    /// The slow thread collects it.
+    Elsewhere,
+    Ask(Shared),
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -407,7 +416,8 @@ impl Diskspace {
             zfs: Mutex::new(zfs),
             slow: Mutex::default(),
         });
-        let prober = Arc::new(Prober::new(filesystems));
+        let stop = env.setup.threads.stop.clone();
+        let prober = Arc::new(Prober::new(filesystems, stop, MAX_HELPERS));
         let slow = Slow {
             both: both.clone(),
             prober: prober.clone(),
@@ -475,13 +485,13 @@ impl Diskspace {
                 entry.slow = taken > SLOW * self.config.update_every;
             }
             Some(Wait::Late(call)) => entry.late(m, Question::Directory(call)),
-            Some(Wait::Lost) | None => {}
+            Some(Wait::Unasked) | None => {}
         }
         entry
     }
 
-    /// True when the mount point is collected, here or by the slow thread.
-    fn mount(&mut self, cx: &Cx<'_>, m: &Mount, slow: &mut Vec<(Mount, Shared)>) -> bool {
+    /// Whether the mount point is asked for its sizes now.
+    fn plan(&mut self, cx: &Cx<'_>, m: &Mount, slow: &mut Vec<(Mount, Shared)>) -> Plan {
         let shared = match self.known.get_mut(&m.point) {
             Some((shared, seen)) => {
                 *seen = true;
@@ -506,18 +516,15 @@ impl Diskspace {
         let skip = off || read_only || lock(&self.both.zfs).known_excluded(cx.tick.uptime, m);
         if entry.slow {
             slow.push((m.clone(), shared.clone()));
-            return !skip;
+            return if skip { Plan::Not } else { Plan::Elsewhere };
         }
-        if skip {
-            return false;
-        }
-        // the slow thread may not wait for this answer
         drop(entry);
-        let Some(call) = self.prober.call(&m.path, |fs, path| fs.sizes(path)) else {
-            return true;
-        };
-        let answer = call.wait(Instant::now() + self.patience);
-        let mut entry = lock(&shared);
+        if skip { Plan::Not } else { Plan::Ask(shared) }
+    }
+
+    /// Takes the answer of a mount point that was asked. True when it is collected, here or by the slow thread.
+    fn take(&self, cx: &Cx<'_>, m: &Mount, shared: &Shared, answer: Wait<Sizes>) -> bool {
+        let mut entry = lock(shared);
         match answer {
             Wait::Done(result, taken) => {
                 if result.is_ok() {
@@ -529,8 +536,57 @@ impl Diskspace {
                 entry.late(m, Question::Sizes(call));
                 true
             }
-            Wait::Lost => true,
+            Wait::Unasked => true,
         }
+    }
+
+    /// Asks and charts the mount points that are not slow, and lists the others.
+    fn pass(&mut self, cx: &Cx<'_>, mounts: &[Mount]) -> Vec<(Mount, Shared)> {
+        let mut slow = Vec::new();
+        // a filesystem that is mounted twice is charted once: a bind mount only when the other one is not
+        let mut collected = HashSet::new();
+        for bind in [false, true] {
+            let mut left: Vec<&Mount> = mounts
+                .iter()
+                .filter(|m| m.bind == bind && !m.dummy)
+                // the mounts of `ProtectHome` and `ProtectSystem` of systemd
+                .filter(|m| !(m.read_only && m.protected && m.root == m.point))
+                .collect();
+            while !left.is_empty() {
+                // the bind mounts of a filesystem take turns: whether the next one is wanted depends on this one
+                let mut devices = HashSet::new();
+                let mut later = Vec::new();
+                let mut asked = Vec::new();
+                for m in left {
+                    let device = (m.major, m.minor);
+                    if bind && collected.contains(&device) {
+                        continue;
+                    }
+                    if bind && !devices.insert(device) {
+                        later.push(m);
+                        continue;
+                    }
+                    match self.plan(cx, m, &mut slow) {
+                        Plan::Not => {}
+                        Plan::Elsewhere => {
+                            collected.insert(device);
+                        }
+                        Plan::Ask(shared) => asked.push((m, shared)),
+                    }
+                }
+                let paths = asked.iter().map(|(m, _)| m.path.clone()).collect();
+                let answers = self
+                    .prober
+                    .call_all(paths, |fs, path| fs.sizes(path), self.patience);
+                for ((m, shared), answer) in asked.into_iter().zip(answers) {
+                    if self.take(cx, m, &shared, answer) {
+                        collected.insert((m.major, m.minor));
+                    }
+                }
+                left = later;
+            }
+        }
+        slow
     }
 }
 
@@ -552,21 +608,7 @@ impl Module for Diskspace {
 
         self.known.values_mut().for_each(|(_, seen)| *seen = false);
         let mounts = std::mem::take(&mut self.mounts);
-        let mut slow = Vec::new();
-        // a filesystem that is mounted twice is charted once: a bind mount only when the other one is not
-        let mut collected = HashSet::new();
-        for bind in [false, true] {
-            for m in mounts.iter().filter(|m| m.bind == bind && !m.dummy) {
-                // the mounts of `ProtectHome` and `ProtectSystem` of systemd
-                let protected = m.read_only && m.protected && m.root == m.point;
-                if protected || (bind && collected.contains(&(m.major, m.minor))) {
-                    continue;
-                }
-                if self.mount(cx, m, &mut slow) {
-                    collected.insert((m.major, m.minor));
-                }
-            }
-        }
+        let slow = self.pass(cx, &mounts);
         self.mounts = mounts;
         *lock(&self.both.slow) = slow;
 
@@ -633,7 +675,7 @@ impl Slow {
                             entry.directory(&m, result);
                         }
                         Wait::Late(call) => entry.late(&m, Question::Directory(call)),
-                        Wait::Done(..) | Wait::Lost => {}
+                        Wait::Done(..) | Wait::Unasked => {}
                     }
                 }
                 Question::Sizes(call) => {
@@ -653,7 +695,7 @@ impl Slow {
                             }
                         }
                         Wait::Late(call) => entry.late(&m, Question::Sizes(call)),
-                        Wait::Done(..) | Wait::Lost => {}
+                        Wait::Done(..) | Wait::Unasked => {}
                     }
                 }
             }

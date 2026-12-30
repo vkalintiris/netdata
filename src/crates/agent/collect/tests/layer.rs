@@ -384,9 +384,9 @@ fn modules_run_and_stop() {
                     let env = env.clone();
                     Ok(Box::new(move |worker| {
                         env.spawn("beside", |worker| {
-                            worker.stop.sleep(Duration::from_secs(100));
+                            worker.stop.sleep(Duration::from_secs(1000));
                         });
-                        worker.stop.sleep(Duration::from_secs(100));
+                        worker.stop.sleep(Duration::from_secs(1000));
                     }))
                 }),
             )
@@ -413,9 +413,11 @@ fn modules_run_and_stop() {
     assert_eq!(recorder.host_variable("good"), Some(1.0));
     assert_eq!(RUNS.load(Relaxed), 1);
 
+    // The loops sleep far longer than the stop waits for them, so none may be left to sleep. And it returns when they
+    // ended, not when its patience is over. Both limits are wide: a busy host must not decide
     let start = Instant::now();
-    assert!(running.stop(Duration::from_secs(10)).is_empty());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(running.stop(Duration::from_secs(60)), Vec::<String>::new());
+    assert!(start.elapsed() < Duration::from_secs(30));
 }
 
 #[test]

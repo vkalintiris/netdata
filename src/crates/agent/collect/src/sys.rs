@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! System calls that neither the standard library nor `nix` wraps. The only `unsafe` code of the crate.
+//! System calls that neither the standard library nor `nix` wraps. The `unsafe` code of the crate is here, and, for what
+//! only eBPF needs, in `modules/cgroups/ebpf/sys.rs`.
 
 use std::io;
 

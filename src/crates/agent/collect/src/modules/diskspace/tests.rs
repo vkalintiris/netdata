@@ -430,3 +430,141 @@ fn zfs_datasets_named_by_the_user() {
     assert!(live.contains(&"disk_space./tank/all".into()));
     assert!(!live.contains(&"disk_space./tank/scratch".into()));
 }
+
+/// Long enough that a helper of a busy host is not taken for one that hangs.
+const CALM: Duration = Duration::from_millis(500);
+
+const POINTS: [&str; 5] = ["/a", "/b", "/c", "/d", "/e"];
+
+/// A mount point at each of [`POINTS`], all of them charted once.
+fn five() -> Host {
+    let lines = [
+        ("8:1", "/", "/a", "rw", "ext4", "/dev/sda1"),
+        ("8:2", "/", "/b", "rw", "ext4", "/dev/sda2"),
+        ("8:3", "/", "/c", "rw", "ext4", "/dev/sda3"),
+        ("8:4", "/", "/d", "rw", "ext4", "/dev/sda4"),
+        ("8:5", "/", "/e", "rw", "ext4", "/dev/sda5"),
+    ];
+    let mut host = host(&lines, []);
+    host.main.patience = CALM;
+    host.after(0);
+    host
+}
+
+fn space_updates(host: &Host, point: &str) -> usize {
+    host.updates(&format!("disk_space.{point}"))
+}
+
+#[test]
+fn mount_points_that_hang_stop_no_other_one_of_the_pass() {
+    for hung in [&["/a"][..], &["/e"], &["/a", "/b", "/d"]] {
+        let mut host = five();
+        // one helper is enough for a pass
+        host.after(1);
+        assert_eq!(host.main.prober.started(), 1);
+        hung.iter().for_each(|p| host.fake.hang(p, true));
+        for turn in 3..=4 {
+            host.after(1);
+            for point in POINTS {
+                let hangs = hung.contains(&point);
+                // one that hangs was asked once more, and never again
+                let (updates, calls) = if hangs { (2, 4) } else { (turn, turn + 1) };
+                assert_eq!(space_updates(&host, point), updates, "{point} of {hung:?}");
+                assert_eq!(host.fake.calls(point), calls, "{point} of {hung:?}");
+            }
+        }
+        assert_eq!(host.main.prober.started(), hung.len() + 1);
+        hung.iter().for_each(|p| host.fake.hang(p, false));
+    }
+}
+
+#[test]
+fn one_of_several_that_hang_comes_back_alone() {
+    let mut host = five();
+    let hung = ["/b", "/c", "/d"];
+    hung.iter().for_each(|p| host.fake.hang(p, true));
+    host.after(1);
+    // the slow thread gets them from the next pass
+    host.after(1);
+
+    host.fake.hang("/c", false);
+    host.pass_until(|host| {
+        let chart = host.recorder.chart("disk_space./c").unwrap();
+        chart.update_every == SLOW_UPDATE_EVERY && chart.updates == 1
+    });
+    for point in ["/b", "/d"] {
+        assert_eq!(
+            (space_updates(&host, point), host.fake.calls(point)),
+            (1, 3)
+        );
+        host.fake.hang(point, false);
+    }
+}
+
+#[test]
+fn a_mount_point_that_hangs_does_not_keep_the_stop_waiting() {
+    let mut host = five();
+    // only the stop can end the wait
+    host.main.patience = Duration::from_secs(600);
+    host.fake.hang("/b", true);
+    let fake = host.fake.clone();
+    let stop = host.main.both.setup.threads.stop.clone();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while fake.calls("/b") < 3 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.set();
+        });
+        host.after(1);
+    });
+    assert!(started.elapsed() < Duration::from_secs(60));
+    // what was answered before is charted, and nothing is asked any more
+    assert_eq!(space_updates(&host, "/a"), 2);
+    let calls = POINTS.map(|p| host.fake.calls(p));
+    assert_eq!(calls, [3, 3, 2, 2, 2]);
+    host.after(1);
+    host.slow_pass();
+    assert_eq!(POINTS.map(|p| host.fake.calls(p)), calls);
+    host.fake.hang("/b", false);
+}
+
+#[test]
+fn there_are_no_more_helpers_than_the_limit() {
+    let fake = Arc::new(Fake::default());
+    POINTS.iter().for_each(|p| fake.set(p, SIZES));
+    let prober = Prober::new(fake.clone(), Arc::default(), 2);
+    let pass = || {
+        let paths = POINTS[..4].iter().map(std::path::PathBuf::from).collect();
+        prober.call_all(paths, |fs, path| fs.sizes(path), CALM)
+    };
+    let kinds = |answers: &[Wait<Sizes>]| -> String {
+        let kind = |answer: &Wait<Sizes>| match answer {
+            Wait::Done(..) => 'd',
+            Wait::Late(_) => 'l',
+            Wait::Unasked => 'u',
+        };
+        answers.iter().map(kind).collect()
+    };
+    fake.hang("/a", true);
+    fake.hang("/b", true);
+
+    let first = pass();
+    assert_eq!(kinds(&first), "lluu");
+    // while all of them hang, nothing is asked
+    assert_eq!(kinds(&pass()), "uuuu");
+    assert_eq!((prober.started(), fake.calls("/c")), (2, 0));
+
+    fake.hang("/a", false);
+    fake.hang("/b", false);
+    for answer in first {
+        if let Wait::Late(call) = answer {
+            let until = Instant::now() + Duration::from_secs(30);
+            assert!(matches!(call.wait(until), Wait::Done(..)));
+        }
+    }
+    // the helpers that came back are used again
+    assert_eq!(kinds(&pass()), "dddd");
+    assert_eq!(prober.started(), 2);
+}

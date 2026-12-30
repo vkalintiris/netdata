@@ -14,7 +14,7 @@ use std::{
 use nd_base::{DbMode, Seconds};
 use nd_collect::{
     Attribute, ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Gone, HostSink, Instance,
-    KeptFile, MemoryOptions, Reading, Recorder, Setup, Sink, Start, Tick, Value, dim, functions,
+    KeptFile, MemoryOptions, Reading, Recorder, Setup, Sink, Tick, Value, dim, functions,
     functions::{BlockDevicesTable, MountPointsTable},
     modules,
     modules::network_protocols::{Reader, Sample, reply},
@@ -341,7 +341,7 @@ fn cost(options: Arc<MemoryOptions>) {
         });
     }
     for module in modules::ALL {
-        let Start::Module(start) = module.start else {
+        let Some(start) = module.start.module() else {
             continue;
         };
         match start(&setup.env(module)) {

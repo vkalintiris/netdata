@@ -18,7 +18,7 @@ use std::{
 
 use nd_base::Microseconds;
 
-use crate::{Env, Options, Setup, Sink, modules::unpublish};
+use crate::{Env, Options, Setup, Shared, Sink};
 
 const SECOND: u64 = 1_000_000;
 
@@ -124,12 +124,41 @@ pub trait Module {
 
 /// How a module runs. The functions make it: they read all options and open the files it cannot do without. Any failure of
 /// them disables the module.
+///
+/// A module with rows for a Function also says how to take them away. That is done when it does not run again while the
+/// daemon goes on: nothing would update them, and they would show their last values for good.
 #[derive(Clone, Copy)]
 pub enum Start {
     /// It is called at each tick.
-    Module(fn(&Env) -> Result<Box<dyn Module>, Failure>),
+    Module(StartModule),
     /// It has a loop of its own.
-    Loop(fn(&Env) -> Result<Body, Failure>),
+    Loop(StartLoop),
+    /// [`Start::Module`], and what takes its rows away.
+    ModuleWithRows(StartModule, fn(&Shared)),
+    /// [`Start::Loop`], and what takes its rows away.
+    LoopWithRows(StartLoop, fn(&Shared)),
+}
+
+/// Makes a module that is called at each tick.
+pub type StartModule = fn(&Env) -> Result<Box<dyn Module>, Failure>;
+/// Makes the loop of a module.
+pub type StartLoop = fn(&Env) -> Result<Body, Failure>;
+
+impl Start {
+    /// What makes the module, when it is called at ticks.
+    pub fn module(self) -> Option<StartModule> {
+        match self {
+            Self::Module(start) | Self::ModuleWithRows(start, _) => Some(start),
+            Self::Loop(_) | Self::LoopWithRows(..) => None,
+        }
+    }
+
+    fn on_end(self) -> Option<fn(&Shared)> {
+        match self {
+            Self::Module(_) | Self::Loop(_) => None,
+            Self::ModuleWithRows(_, on_end) | Self::LoopWithRows(_, on_end) => Some(on_end),
+        }
+    }
 }
 
 /// The body of a thread.
@@ -401,6 +430,7 @@ impl Clock {
 struct Slot {
     module: Box<dyn Module>,
     name: &'static str,
+    on_end: Option<fn(&Shared)>,
     every: Every,
     update_every: u32,
     last: Option<Duration>,
@@ -484,17 +514,20 @@ fn run(thread: &str, modules: &[ModuleDef], setup: &Arc<Setup>, sink: &Arc<dyn S
         let env = setup.env(def);
         let _span =
             tracing::error_span!("collector", source = "collector", module = def.name).entered();
+        let on_end = def.start.on_end();
         let started = catch_unwind(AssertUnwindSafe(|| match def.start {
-            Start::Module(start) => start(&env).map(Some),
-            Start::Loop(start) => {
+            Start::Module(start) | Start::ModuleWithRows(start, _) => start(&env).map(Some),
+            Start::Loop(start) | Start::LoopWithRows(start, _) => {
                 // it shares its thread with nobody
                 start(&env).map(|body| {
-                    let (setup, name) = (setup.clone(), def.name);
+                    let setup = setup.clone();
                     env.spawn(thread, move |worker| {
                         let ended = catch_unwind(AssertUnwindSafe(|| body(worker)));
                         // at the stop of the daemon the rows stay
-                        if ended.is_err() || !worker.stop.is_set() {
-                            unpublish(name, &setup.shared);
+                        if (ended.is_err() || !worker.stop.is_set())
+                            && let Some(on_end) = on_end
+                        {
+                            on_end(&setup.shared);
                         }
                         if let Err(panic) = ended {
                             std::panic::resume_unwind(panic);
@@ -515,6 +548,7 @@ fn run(thread: &str, modules: &[ModuleDef], setup: &Arc<Setup>, sink: &Arc<dyn S
                 slots.push(Slot {
                     module,
                     name: def.name,
+                    on_end,
                     every: Every::new(every),
                     update_every,
                     last: None,
@@ -537,8 +571,8 @@ fn run(thread: &str, modules: &[ModuleDef], setup: &Arc<Setup>, sink: &Arc<dyn S
     {
         slots.retain_mut(|slot| {
             let stays = stop.is_set() || slot.run(&**sink, tick);
-            if !stays {
-                unpublish(slot.name, &setup.shared);
+            if !stays && let Some(on_end) = slot.on_end {
+                on_end(&setup.shared);
             }
             stays
         });
@@ -576,10 +610,16 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryOptions, Recorder, network_interfaces::Row};
+    use crate::{
+        MemoryOptions, Reading, Recorder, modules,
+        modules::{cgroups, diskspace, diskstats},
+        network_interfaces::Row,
+    };
 
+    /// A row for each Function of the collectors.
     fn publish(env: &Env) {
-        let row = Row {
+        let shared = &env.setup.shared;
+        shared.network_interfaces.publish(&mut vec![Row {
             name: "eth0".into(),
             is_virtual: false,
             in_container: false,
@@ -589,8 +629,43 @@ mod tests {
             speed: None,
             mtu: None,
             traffic: Arc::default(),
-        };
-        env.setup.shared.network_interfaces.publish(&mut vec![row]);
+        }]);
+        shared.block_devices.put(
+            "sda",
+            diskstats::Source {
+                device: "sda".into(),
+                kind: "physical",
+                id: None,
+                model: None,
+                serial: None,
+                readings: std::array::from_fn(|_| Reading::NONE),
+            },
+        );
+        shared.mount_points.put(
+            "/",
+            diskspace::Source {
+                mount_point: "/".into(),
+                filesystem: "ext4".into(),
+                root: "/".into(),
+                readings: std::array::from_fn(|_| Reading::NONE),
+            },
+        );
+        shared.cgroup_rows.put("box", cgroups::Row::empty());
+    }
+
+    /// The modules that have rows, in the order of [`rows`].
+    const WITH_ROWS: [&str; 4] = ["/proc/net/dev", "/proc/diskstats", "diskspace", "cgroups"];
+
+    /// Which of them have a row.
+    fn rows(setup: &Setup) -> [bool; 4] {
+        let shared = &setup.shared;
+        let network = shared.network_interfaces.table("here", 1, 0);
+        [
+            String::from_utf8_lossy(&network).contains("eth0"),
+            !shared.block_devices.rows().is_empty(),
+            !shared.mount_points.rows().is_empty(),
+            !shared.cgroup_rows.rows().is_empty(),
+        ]
     }
 
     /// Publishes at its first tick and does at the second what `END` says.
@@ -622,31 +697,78 @@ mod tests {
         }))
     }
 
-    /// Whether the Function still has a row after the module ran for two ticks.
-    fn row_stays(start_it: Start) -> bool {
+    fn definition(name: &str) -> &'static ModuleDef {
+        modules::ALL.iter().find(|def| def.name == name).unwrap()
+    }
+
+    /// Runs the module `name` of the daemon until `done`, with a start of the test in place of its own. `start_it` gets what
+    /// takes the rows of the module away. Returns what has rows after the stop.
+    fn rows_after(
+        name: &str,
+        start_it: impl Fn(fn(&Shared)) -> Start,
+        done: impl Fn(&Setup, &Running) -> bool,
+    ) -> [bool; 4] {
         let setup = Setup::with_lxc(MemoryOptions::new([]), "/nonexistent".into(), 1, false);
-        let def = ModuleDef::proc("/proc/net/dev", "netdev", start_it);
+        let def = definition(name);
+        let def = ModuleDef {
+            start: start_it(def.start.on_end().unwrap()),
+            enabled: true,
+            ..*def
+        };
         let running = start(&[def], &setup, Recorder::new());
-        std::thread::sleep(Duration::from_millis(2700));
-        assert!(running.stop(Duration::from_secs(5)).is_empty());
-        let table = setup.shared.network_interfaces.table("here", 1, 0);
-        String::from_utf8_lossy(&table).contains("eth0")
+        let until = Instant::now() + Duration::from_secs(30);
+        while !done(&setup, &running) {
+            assert!(Instant::now() < until, "{name} did not get there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(running.stop(Duration::from_secs(30)).is_empty());
+        rows(&setup)
     }
 
     #[test]
-    fn a_module_that_ends_leaves_no_rows() {
+    fn each_module_takes_its_own_rows_away_when_it_ends() {
+        let with_rows: Vec<&str> = modules::ALL
+            .iter()
+            .filter(|def| def.start.on_end().is_some())
+            .map(|def| def.name)
+            .collect();
+        let mut expected = WITH_ROWS;
+        expected.sort_unstable();
+        let mut found = with_rows.clone();
+        found.sort_unstable();
+        assert_eq!(found, expected);
+
         std::thread::scope(|scope| {
-            let cases = [
-                (Start::Module(module::<0>), true),
-                (Start::Module(module::<1>), false),
-                (Start::Module(module::<2>), false),
-                (Start::Loop(looping::<false>), false),
-                (Start::Loop(looping::<true>), false),
+            for name in with_rows {
+                scope.spawn(move || {
+                    let others = WITH_ROWS.map(|other| other != name);
+                    let gone = |setup: &Setup, _: &Running| rows(setup) == others;
+                    let start_it = |on_end| Start::ModuleWithRows(module::<1>, on_end);
+                    assert_eq!(rows_after(name, start_it, gone), others, "{name}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn rows_go_however_a_module_ends_and_stay_at_the_stop() {
+        const OTHERS: [bool; 4] = [false, true, true, true];
+        let ran_twice = |_: &Setup, running: &Running| running.jobs().iter().any(|j| j.runs() >= 2);
+        let gone = |setup: &Setup, _: &Running| rows(setup) == OTHERS;
+        let name = WITH_ROWS[0];
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let start_it = |on_end| Start::ModuleWithRows(module::<0>, on_end);
+                assert_eq!(rows_after(name, start_it, ran_twice), [true; 4]);
+            });
+            type OfTest = fn(fn(&Shared)) -> Start;
+            let ends: [OfTest; 3] = [
+                |on_end| Start::ModuleWithRows(module::<2>, on_end),
+                |on_end| Start::LoopWithRows(looping::<false>, on_end),
+                |on_end| Start::LoopWithRows(looping::<true>, on_end),
             ];
-            let runs = cases.map(|(start, stays)| scope.spawn(move || (row_stays(start), stays)));
-            for run in runs {
-                let (stayed, expected) = run.join().unwrap();
-                assert_eq!(stayed, expected);
+            for start_it in ends {
+                scope.spawn(move || assert_eq!(rows_after(name, start_it, gone), OTHERS));
             }
         });
     }

@@ -246,7 +246,7 @@ mod tests {
     use nd_system_info::SystemInfo;
 
     use super::*;
-    use crate::{Cx, MemoryOptions, Setup, Start, Tick, modules};
+    use crate::{Cx, MemoryOptions, Setup, Tick, modules};
 
     /// A whole second: the point that ends at a second is then exactly the sample of that second.
     const T0: Seconds = 1_700_000_000;
@@ -595,7 +595,7 @@ mod tests {
         step: impl Fn(Seconds),
     ) {
         let def = modules::ALL.iter().find(|m| m.name == name).unwrap();
-        let Start::Module(start) = def.start else {
+        let Some(start) = def.start.module() else {
             panic!("{name} has a loop of its own");
         };
         let setup = Setup::with_lxc(MemoryOptions::new([]), host.into(), 1, false);

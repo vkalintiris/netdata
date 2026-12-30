@@ -56,6 +56,14 @@
 //! - **Slower work**: [`Module::every`], `min_every` of a chart, or [`Every`]. **What may block** (mounts, helpers,
 //!   servers) goes to a `thread` of its own, [`Start::Loop`] or [`Env::spawn`]; for programs use [`Helper`].
 //! - **Charts that others make too** are in [`common`]. What modules tell each other is in [`Shared`].
+//! - **A loop of its own** ([`Start::Loop`]) is for a module that cannot be called at ticks: it reads the lines of a program
+//!   as they come (`tc`), or its sleep is what it measures (`idlejitter`). A thread of its own alone does not need it, only
+//!   another [`ModuleDef::thread`]. The loop returns when [`Worker::next`] says None or the [`Stop`] is set, and does its work
+//!   in [`Worker::work`], so that it is counted. [`Rig`] cannot run it.
+//! - **Rows for a Function.** The module keeps them in [`Shared`], as [`Reading`]s and not as values, since another thread
+//!   reads them. The table and its registration are in [`functions`]. The module starts with
+//!   [`Start::ModuleWithRows`] or [`Start::LoopWithRows`], which say what takes the rows away when it ends.
+//! - **Documentation.** A new chart or option goes into the `metadata.yaml` of its plugin, under `src/collectors/`.
 //! - **Tests** use [`Rig`] with files in a temporary directory. `tools/compare_charts.py` compares with the C daemon: run it,
 //!   and add your module to [`modules::ALL`] at its place in the order of C.
 //!
@@ -105,8 +113,8 @@ pub use options::{MemoryOptions, Options, Section};
 pub use record::{Recorded, RecordedDimension, Recorder};
 pub use rig::Rig;
 pub use schedule::{
-    Body, Clock, Cx, Every, Failure, JobTime, Module, ModuleDef, Running, Start, Stop, Tick,
-    Worker, start,
+    Body, Clock, Cx, Every, Failure, JobTime, Module, ModuleDef, Running, Start, StartLoop,
+    StartModule, Stop, Tick, Worker, start,
 };
 pub use sink::{ChartSink, ChartSpec, DimensionSpec, Gone, Label, Reading, Sink, Stored};
 pub use table::{ChartDef, Dim, DimBuilder, Factor, Switch, Toggle, Value, Var, dim};
