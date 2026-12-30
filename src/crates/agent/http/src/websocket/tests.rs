@@ -1,6 +1,7 @@
 //! The protocol engine. The removal and decompression cases are those of the C unit tests in
 //! `websocket-thread.c` and `websocket-compression.c`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -541,4 +542,44 @@ async fn a_client_that_does_not_read_gives_way() {
     served.await.unwrap();
     assert_eq!(memory.used(), 0);
     drop(client);
+}
+
+/// Answers each message with much more than it took to ask.
+struct Large(Arc<AtomicUsize>);
+
+impl Session for Large {
+    fn on_message(&mut self, ws: &Sender, _: Message) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        ws.send(Message::Binary(vec![0; 256 * 1024]));
+    }
+}
+
+#[test]
+fn a_client_that_does_not_take_its_answers_gets_no_more_worked_on() {
+    let worked = Arc::new(AtomicUsize::new(0));
+    let limits = Limits {
+        max_outbound_frame: 1024 * 1024,
+        max_inbound_message: 4096,
+    };
+    let (mut engine, _) = Engine::new(None, limits, Some(Box::new(Large(worked.clone()))));
+    for _ in 0..10 {
+        engine.push(&frame(0x81, b"more"));
+    }
+    engine.process();
+    engine.process();
+    assert_eq!(worked.load(Ordering::Relaxed), 1);
+    // what waits is one answer and the requests, which are still read
+    assert!(engine.held() < 300 * 1024, "{}", engine.held());
+    assert!(!engine.needs_thread() && engine.reads());
+
+    // the client takes it: the next one is worked on, and the empty buffer is not kept
+    engine.advance(engine.out.len());
+    assert!(engine.out.capacity() <= 64 * 1024);
+    assert!(engine.needs_thread());
+    engine.process();
+    assert_eq!(worked.load(Ordering::Relaxed), 2);
+
+    // of one that is dropped nothing waits for the thread that ends the session
+    engine.discard();
+    assert_eq!((engine.held(), engine.out.capacity()), (0, 0));
 }

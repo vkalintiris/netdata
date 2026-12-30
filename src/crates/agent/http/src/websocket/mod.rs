@@ -120,7 +120,8 @@ pub trait Session: Send + 'static {
     fn on_message(&mut self, ws: &Sender, message: Message);
     /// While it says so the session gets no messages and nothing is read from the client, except that it may have
     /// left, which [`Request::cancelled`] of its request knows. Asked often on an async thread, so it must not block.
-    /// Whoever ends it calls [`Sender::wake`].
+    /// Whoever ends it calls [`Sender::wake`]. A client that has not taken what it was answered gets no more messages
+    /// worked on either, without the session being asked.
     fn full(&self) -> bool {
         false
     }
@@ -394,20 +395,22 @@ pub(crate) async fn serve<S>(
     };
 
     let mut buf = vec![0u8; 16 * 1024];
+    // whether the client gets nothing more of what waits for it
+    let mut lost = false;
     let mut unflushed = false;
     let mut activity = Instant::now();
     let mut tick = tokio::time::interval_at(activity + timers.tick, timers.tick);
     while !engine.remove {
         let pending = engine.sent < engine.out.len();
         tokio::select! {
-            read = reader.read(&mut buf), if !engine.full() => {
+            read = reader.read(&mut buf), if engine.reads() => {
                 let Ok(n @ 1..) = read else { break };
                 activity = Instant::now();
                 engine.push(&buf[..n]);
                 share.progress(n);
             }
-            // Writing never stops the reading, and has no deadline: a slow client is dropped
-            // only when its backlog overflows, it goes quiet, or others need the memory.
+            // Writing has no deadline: a slow client is dropped only when its backlog overflows, it goes quiet, or
+            // others need the memory.
             written = async {
                 if pending {
                     writer.write(&engine.out[engine.sent..]).await
@@ -417,12 +420,19 @@ pub(crate) async fn serve<S>(
             }, if pending || unflushed => {
                 match written {
                     Ok(n @ 1..) if pending => {
+                        // who takes what it is owed is not idle, though its frames wait
+                        if engine.behind() {
+                            activity = Instant::now();
+                        }
                         engine.advance(n);
                         share.progress(n);
                         unflushed = true;
                     }
                     Ok(_) if !pending => unflushed = false,
-                    _ => break,
+                    _ => {
+                        lost = true;
+                        break;
+                    }
                 }
             }
             Some(command) = engine.commands.recv() => engine.apply(command),
@@ -438,7 +448,10 @@ pub(crate) async fn serve<S>(
                     break;
                 }
             }
-            () = share.evicted() => break,
+            () = share.evicted() => {
+                lost = true;
+                break;
+            }
             () = stopped(&mut shutdown) => {
                 engine.close_and_wait(close_code::GOING_AWAY, "Server shutting down");
                 break;
@@ -456,24 +469,34 @@ pub(crate) async fn serve<S>(
         }
         if !share.hold(engine.held()) {
             tracing::warn!("websocket: no memory for the messages of a client, dropping it");
+            lost = true;
             break;
         }
         // the client is watched while something of it waits here
         if engine.held() > 0 {
             share.progress(0);
         } else if !share.complete() {
+            lost = true;
             break;
         }
     }
 
     clients.remove(id);
+    // the end waits for a thread, behind what others ask: what nobody gets must not wait with it
+    lost |= engine.overflowed;
+    if lost {
+        engine.discard();
+        share.charge(0);
+    }
     // a client that closed gets all of its answers, anyone else what goes out at once
     let limit = if engine.state == State::ClosingClient {
         timers.closing_wait
     } else {
         Duration::from_millis(100)
     };
-    if let Some(engine) = callbacks.run(engine, Engine::disconnect).await {
+    if let Some(engine) = callbacks.run(engine, Engine::disconnect).await
+        && !lost
+    {
         flush(&mut writer, &engine.out[engine.sent..], limit).await;
     }
     let _ = tokio::time::timeout(Duration::from_millis(100), writer.shutdown()).await;

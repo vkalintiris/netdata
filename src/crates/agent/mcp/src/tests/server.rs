@@ -350,6 +350,35 @@ fn large_answers_are_refused_when_there_is_no_memory_for_them() {
 }
 
 #[test]
+fn lists_of_tools_that_nobody_reads_are_refused_when_the_memory_is_full() {
+    let world = World::new();
+    let web = Fixture::new(
+        &world,
+        Limits {
+            answer_memory: MIB,
+            ..Limits::default()
+        },
+    );
+    let batch: Vec<Value> = (0..64)
+        .map(|id| json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}))
+        .collect();
+    let batch = Value::Array(batch);
+    let size = read(web.post("/mcp", &batch)).len();
+    assert!(size > 2 * MIB, "{size}");
+
+    let silent = web.post("/mcp", &batch);
+    until("the answer that may go beyond the limit", || {
+        web.load.figures().answer_bytes > MIB
+    });
+    for _ in 0..3 {
+        let reply = read(web.post("/mcp", &batch));
+        assert!(reply.starts_with("HTTP/1.1 503 "), "{:.300}", reply);
+    }
+    assert!(web.load.figures().answer_bytes < 2 * size);
+    drop(silent);
+}
+
+#[test]
 fn a_thread_of_a_runtime_may_call() {
     let world = World::new();
     let runtime = tokio::runtime::Builder::new_current_thread()

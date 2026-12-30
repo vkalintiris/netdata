@@ -158,7 +158,11 @@ impl Mcp for Server {
         let hooks = Hooks::default();
         let mut work = rpc::Work::new(message);
         let Some(first) = self.begin(&client, &mut work, &hooks) else {
-            return frame.write(resp, work.finish());
+            frame.write(resp, work.finish());
+            // A list of tools takes many times the memory of what asks for it, and nothing else asks for room. What
+            // ran without waiting has changed nothing, so a refusal is safe: the server answers 503.
+            client.room.grow(resp.body.len());
+            return;
         };
         let rest = self.clone().end(client, work, first, hooks);
         if req.can_wait() {

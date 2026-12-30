@@ -8,11 +8,17 @@ use tokio::sync::mpsc;
 
 use super::compression::{Compressor, Decompressor, InflateFailure, Options};
 use super::{Command, Message, Sender, Session, close_code};
+use crate::request::MAX_REQUEST_SIZE;
 
 /// The largest frame accepted, headers included.
 const MAX_FRAME: usize = 20 * 1024 * 1024;
 /// A client with this many unsent bytes is dropped: the size of the C output buffer.
 pub(crate) const MAX_BACKLOG: usize = 20 * 1024 * 1024;
+/// With this many unsent bytes the client is behind: the session gets no more messages. A buffer keeps no more than this
+/// once it is empty, as no share counts what it keeps.
+const BEHIND: usize = 64 * 1024;
+/// How much is still read from a client that is behind, so that one that sends all before it reads is not stuck.
+const READ_AHEAD: usize = MAX_REQUEST_SIZE;
 
 const CONTINUATION: u8 = 0;
 const TEXT: u8 = 1;
@@ -162,6 +168,8 @@ pub(crate) struct Engine {
     pub state: State,
     /// The connection is to be closed once `out` has been written.
     pub remove: bool,
+    /// The client did not keep up.
+    pub overflowed: bool,
     /// The first `sent` bytes of `out` have been written.
     pub out: Vec<u8>,
     pub sent: usize,
@@ -195,6 +203,7 @@ impl Engine {
         let engine = Engine {
             state: State::Open,
             remove: false,
+            overflowed: false,
             out: Vec::new(),
             sent: 0,
             input: Vec::new(),
@@ -261,6 +270,23 @@ impl Engine {
             self.out.drain(..self.sent);
             self.sent = 0;
         }
+        if self.out.is_empty() {
+            self.out.shrink_to(BEHIND);
+        }
+        self.publish();
+    }
+
+    /// Frees what waits for a client that gets nothing of it any more.
+    pub fn discard(&mut self) {
+        while let Ok(command) = self.commands.try_recv() {
+            if let Command::Data(frames) = command {
+                let queued = &self.sender.outbound.queued;
+                queued.fetch_sub(frames.len(), Ordering::Relaxed);
+            }
+        }
+        (self.out, self.sent) = (Vec::new(), 0);
+        self.input = Vec::new();
+        self.message = Vec::new();
         self.publish();
     }
 
@@ -269,6 +295,7 @@ impl Engine {
         if !self.remove {
             tracing::warn!("websocket: too much outgoing data, dropping the client");
             self.remove = true;
+            self.overflowed = true;
         }
     }
 
@@ -365,9 +392,22 @@ impl Engine {
         false
     }
 
-    /// The session takes no messages for now.
+    /// No messages for now: the session says so, or the client has not taken what it was answered.
     pub fn full(&self) -> bool {
+        self.behind() || self.session_full()
+    }
+
+    fn session_full(&self) -> bool {
         self.session.as_ref().is_some_and(|session| session.full())
+    }
+
+    pub fn behind(&self) -> bool {
+        self.out.len() - self.sent >= BEHIND
+    }
+
+    /// Whether more is to be read from the client.
+    pub fn reads(&self) -> bool {
+        !self.session_full() && (!self.behind() || self.input.len() < READ_AHEAD)
     }
 
     /// Processes the frames that are complete, as long as the session takes them.
@@ -382,6 +422,9 @@ impl Engine {
         }
         self.input = input;
         self.input.drain(..at);
+        if self.input.is_empty() {
+            self.input.shrink_to(BEHIND);
+        }
         // pongs pile up too
         self.limit_backlog();
     }
