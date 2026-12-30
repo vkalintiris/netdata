@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `[logs]`, and the Cloud options read with it.
+//! `[logs]`, and the log of the Cloud conversation, which `[cloud]` switches on.
 
 use std::path::Path;
 
@@ -20,8 +20,6 @@ pub struct Logs {
     pub health: String,
     /// The log of the Cloud conversation, when it is on.
     pub cloud_conversation: Option<String>,
-    /// `[cloud] scope = license manager`: Cloud may only manage licenses.
-    pub license_manager_only: bool,
 }
 
 /// The priority an environment variable names, as netdata.conf spells it.
@@ -63,7 +61,6 @@ pub fn load(config: &Config, facts: &Facts, log_dir: &Path) -> Logs {
     let cloud_conversation = config
         .get_bool("cloud", "conversation log", false)
         .then(|| config.get("cloud", "conversation log file", &file("aclk.log")));
-    let license_manager_only = config.get("cloud", "scope", "full") == "license manager";
 
     Logs {
         facility,
@@ -75,6 +72,5 @@ pub fn load(config: &Config, facts: &Facts, log_dir: &Path) -> Logs {
         access,
         health,
         cloud_conversation,
-        license_manager_only,
     }
 }

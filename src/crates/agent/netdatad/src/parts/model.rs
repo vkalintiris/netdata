@@ -22,7 +22,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nd_base::{DbMode, Microseconds, Seconds};
-use nd_config::sections::db::{Backfill, Db};
 use nd_contexts::Identity;
 use nd_functions::HostFunctions;
 use nd_health::Health;
@@ -46,6 +45,7 @@ use super::{functions, storage};
 use crate::boot::Agent;
 use crate::built;
 use crate::frame::Parts;
+use crate::settings::db::{Backfill, Db};
 use crate::settings::{Settings as Options, global};
 use crate::shutdown::Step;
 use crate::status::now_s;

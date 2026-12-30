@@ -1,9 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `[registry]`. Its access list is a part of the web server's, see [`web`](super::web).
+//! `[registry]`.
 
 use std::path::PathBuf;
 
+use nd_config::Config;
+
 use super::Settings;
+use super::web::{self, Access};
+
+/// `allow from` and `allow by dns`, which the web server enforces and reads among its own lists.
+pub(super) fn access_list(config: &Config) -> Access {
+    web::access(
+        config,
+        "registry",
+        ("allow from", "allow by dns"),
+        "*",
+        "heuristic",
+    )
+}
 
 impl Settings {
     /// `[registry]`.

@@ -15,7 +15,6 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use nd_base::DbMode;
-use nd_config::sections::db::{self, Backfill, Dbengine, PageType};
 use nd_contexts::Catalogue;
 use nd_dbengine::{Engine, EngineConfig, TierConfig};
 use nd_log::fatal;
@@ -28,6 +27,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::frame::Parts;
+use crate::settings::db::{self, Backfill, Dbengine, PageType};
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
 use crate::status::StatusFile;
@@ -317,7 +317,7 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
 
 #[cfg(test)]
 mod tests {
-    use nd_config::sections::profile;
+    use crate::settings::global::detect;
     use nd_config::{Config, Facts, Memory};
 
     use super::*;
@@ -395,7 +395,7 @@ mod tests {
             }),
             ..nd_config::linux::gather(crate::built::paths())
         };
-        let profile = profile::detect(&config, &facts).defaults();
+        let profile = detect(&config, &facts).defaults();
         let cache = Path::new("/nonexistent");
         db::dbengine(&config, &facts, &profile, 1, cache, legacy_disk_space)
     }

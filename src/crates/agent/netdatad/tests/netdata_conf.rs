@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The generated netdata.conf against the one of the C daemon: the same options, values, defaults and notes.
 //!
-//! `fixtures/<case>.expected.conf` is what a C daemon of branch `sjr-health` at 5e09cda807 served at
-//! `/netdata.conf` when started with `fixtures/<case>.conf` (none for `nofile`) as its netdata.conf, not as root,
+//! `netdata_conf/<case>.expected.conf` is what a C daemon of branch `sjr-health` at 5e09cda807 served at
+//! `/netdata.conf` when started with `netdata_conf/<case>.conf` (none for `nofile`) as its netdata.conf, not as root,
 //! on a machine with 16 processors and the memory below. Paths and the user name are replaced, and of the sections
 //! that other crates own only the migrated options are kept.
 
@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use nd_base::DbMode;
-use nd_config::sections::{cloud, db, global, logs, profile, pulse, web};
+use nd_config::sections::{global as host_options, logs};
 use nd_config::{BuildPaths, Config, Facts, HostFs, Memory, NetdataConf};
+use netdatad::settings::{cloud, db, global, plugins, pulse, web};
 
 const OWNED: [&str; 10] = [
     "global",
@@ -147,7 +148,7 @@ impl HostFs for NoHost {
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
+        .join("tests/netdata_conf")
         .join(name)
 }
 
@@ -157,14 +158,15 @@ fn start(case: &str, elsewhere: &[(String, String)]) -> String {
     let file = fixture(&format!("{case}.conf"));
     let startup = NetdataConf::load(&config, &facts, Some(&file), false);
     logs::load(&config, &facts, &startup.directories.log);
-    profile::detect(&config, &facts);
-    global::host(&config, &facts, &NoHost);
-    let profile = profile::detect(&config, &facts);
+    cloud::license_manager_only(&config);
+    global::detect(&config, &facts);
+    host_options::host(&config, &facts, &NoHost);
+    let profile = global::detect(&config, &facts);
     let defaults = profile.defaults();
-    global::malloc(&config, &facts, &defaults);
+    global::malloc(&config, &facts, profile);
     let database = db::load(&config, &defaults);
     pulse::extended(&config);
-    let plugins = pulse::plugins(&config);
+    let plugins = plugins::load(&config);
     web::security(&config, &startup.directories.config);
     web::mode(&config);
     web::listen(&config);
@@ -215,7 +217,9 @@ fn check(case: &str) {
     let mut differences = Vec::new();
     for (key, expected) in &c {
         let (section, name) = (key.0.as_str(), key.1.as_str());
-        if intended(case, section, name) || foreign(section, name) {
+        // by default ours has one arena for each thread that works, see `settings::global::malloc`
+        let own_default = name == "glibc malloc arena max for netdata" && expected.is_default;
+        if intended(case, section, name) || foreign(section, name) || own_default {
             continue;
         }
         let actual = ours.get(key);
@@ -263,18 +267,4 @@ fn unused_reformatted_invalid_and_duplicate_values() {
 #[test]
 fn dbengine_settings() {
     check("dbengine");
-}
-
-#[test]
-fn a_profile_may_be_quoted() {
-    let facts = facts();
-    for (text, expected) in [
-        ("\"parent\"", profile::Profile::Parent),
-        ("'child' 'child'", profile::Profile::Child),
-        ("iot", profile::Profile::Iot),
-    ] {
-        let config = Config::new();
-        config.set("global", "profile", text);
-        assert_eq!(profile::detect(&config, &facts), expected, "{text}");
-    }
 }

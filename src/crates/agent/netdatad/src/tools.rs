@@ -8,7 +8,7 @@ use std::path::Path;
 use flate2::read::MultiGzDecoder;
 use nd_config::linux::LinuxHost;
 use nd_config::sections::directories::Directories as Dirs;
-use nd_config::sections::{db, global, logs, profile};
+use nd_config::sections::{global as host_options, logs};
 use nd_config::{Config, Facts};
 use nd_sqlite::Location;
 use nd_system_info::{
@@ -27,10 +27,11 @@ pub fn get(line: CommandLine, file: &str, section: &str, name: &str, default: &s
     let (config, facts, startup) = line.loaded();
     let facts = settings::stream::with_stream_role(facts, &startup.directories);
     logs::load(&config, &facts, &startup.directories.log);
-    let profile = profile::detect(&config, &facts).defaults();
-    global::host(&config, &facts, &LinuxHost);
-    global::malloc(&config, &facts, &profile);
-    db::load(&config, &profile);
+    settings::cloud::license_manager_only(&config);
+    let profile = settings::global::detect(&config, &facts);
+    host_options::host(&config, &facts, &LinuxHost);
+    settings::global::malloc(&config, &facts, profile);
+    settings::db::load(&config, &profile.defaults());
     if file == "cloud" {
         settings::cloud::load_cloud(&cloud, &startup.directories);
         return cloud.get(section, name, default);
@@ -136,7 +137,7 @@ pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo 
     info.set_install_type(&InstallType::read(&dirs.config));
     info.set_installed_plugins(dirs.plugins.iter().map(|path| path.as_path()));
     info.set_runtime(&Runtime {
-        profile: profile::detect(config, facts).name().to_owned(),
+        profile: settings::global::detect(config, facts).name().to_owned(),
         stream_parent: facts.stream_parent,
         stream_child: facts.stream_child,
         memory: facts.memory.map(|m| SystemMemory {
@@ -199,7 +200,7 @@ pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
     let (config, facts, startup) = line.loaded();
     // the daemon must be able to use what is made here, and root is not to follow what is in a directory of its user
     let cache = startup.directories.cache;
-    if let Err(e) = privileges::work_as(&global::run_as_user(&config, &facts), &cache) {
+    if let Err(e) = privileges::work_as(&host_options::run_as_user(&config, &facts), &cache) {
         tracing::error!("{e}");
         return 1;
     }

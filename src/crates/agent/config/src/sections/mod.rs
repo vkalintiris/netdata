@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The sections of netdata.conf that the daemon core owns, as typed values.
+//! The sections of netdata.conf that are needed before the logger of the daemon runs, as typed values: who it runs as,
+//! where its files are, and how it logs. The daemon reads the other sections in `netdatad/src/settings`.
 //!
-//! The daemon starts with [`crate::NetdataConf::load`], then calls [`logs::load`], [`profile::detect`] (once
-//! stream.conf told the parent or child role), [`global::host`], [`global::malloc`], [`db::load`],
-//! [`db::dbengine`], [`pulse`], [`web`] and [`cloud::query_threads`].
+//! [`crate::NetdataConf::load`] reads `[directories]` and the first options of `[global]`; [`logs::load`] and
+//! [`global::host`] come next.
 
-pub mod cloud;
-pub mod db;
 pub mod directories;
 pub mod global;
 pub mod logs;
-pub mod profile;
-pub mod pulse;
-pub mod web;

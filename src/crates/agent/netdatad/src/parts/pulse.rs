@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_collect::{Cx, HostSink, Tick};
-use nd_config::sections::pulse;
 use nd_http::Load;
 use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queried, QuerySource, Queue, Runtime};
 use nd_statsd::Statsd;
@@ -25,7 +24,7 @@ use self::glibc::Glibc;
 use super::web::Bound;
 use crate::boot::Agent;
 use crate::frame::Parts;
-use crate::settings;
+use crate::settings::{self, pulse};
 use crate::shutdown::Step;
 use crate::sys;
 

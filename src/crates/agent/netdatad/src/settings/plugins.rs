@@ -7,6 +7,33 @@ use nd_config::Config;
 
 use super::Settings;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plugins {
+    /// The daemon's own charts.
+    pub pulse: bool,
+    pub profile: bool,
+    pub proc: bool,
+}
+
+/// The switches of the parts and of the modules that are built in.
+pub fn load(config: &Config) -> Plugins {
+    let get = |name: &str, default: bool| config.get_bool("plugins", name, default);
+    // all are read for /netdata.conf, in the order of C; the collectors take their own switches
+    get("idlejitter", true);
+    let pulse = get("netdata pulse", true);
+    let profile = get("profile", false);
+    get("tc", true);
+    get("diskspace", true);
+    let proc = get("proc", true);
+    get("cgroups", true);
+    get("timex", true);
+    Plugins {
+        pulse,
+        profile,
+        proc,
+    }
+}
+
 /// `check for new plugins every`, in seconds.
 pub fn check_every(config: &Config) -> i64 {
     config.get_duration_seconds("plugins", "check for new plugins every", 60)

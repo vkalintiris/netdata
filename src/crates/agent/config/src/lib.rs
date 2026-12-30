@@ -9,9 +9,10 @@
 //! appear there in the order of their first reads. So read an option at one place, at each start, also when its
 //! feature is off.
 //!
-//! [`sections`] turns the sections that the daemon core owns into typed values. What they need to know about the
-//! machine comes in [`Facts`]. What they want changed in the process (environment, allocator, logs) is returned, for
-//! the binary to apply.
+//! [`sections`] turns what is needed before the logger runs into typed values. What they need to know about the machine
+//! comes in [`Facts`]. What they want changed in the process (environment, logs) is returned, for the binary to apply.
+//! An engine reads its own section with [`Config`]; the daemon reads the rest in `netdatad/src/settings`, which says who
+//! reads what.
 
 mod compat;
 mod facts;

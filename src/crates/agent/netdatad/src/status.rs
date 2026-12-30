@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use nd_config::Facts;
-use nd_config::sections::profile::Profile as ConfigProfile;
 use nd_log::fatal;
 use nd_status_file::exit::SHUTDOWN_MARKERS;
 use nd_status_file::trace::{self, Tracer};
@@ -21,7 +20,8 @@ use nd_status_file::{
 use nd_system_info::{SystemField, SystemInfo};
 use nix::sys::signal::Signal;
 
-use crate::settings::{Settings, global};
+use crate::settings::Settings;
+use crate::settings::global::{self, Profile as ConfigProfile};
 use crate::{built, report, sys};
 
 const STACK_TRACES: &str = "backtrace (a signal: unwound by its handler, named at the next start)";

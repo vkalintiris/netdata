@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `[global]`: the user, threads, host and allocator options.
+//! `[global]`: the options that are needed before the logger runs: the user, the threads and the host. The daemon reads
+//! the others of the section.
 
 use nd_text::sanitize;
 
-use super::profile::ProfileDefaults;
 use crate::{Config, Facts, HostFs};
 
 const SECTION: &str = "global";
@@ -31,14 +31,6 @@ pub struct Host {
     /// The root of the host's filesystem; empty when the daemon runs on it.
     pub access_prefix: String,
     pub hostname: String,
-}
-
-/// The allocator settings of the profile. C sets `MALLOC_ARENA_MAX` for the plugins and calls `mallopt()`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Malloc {
-    pub arena_max_for_plugins: usize,
-    pub arena_max: usize,
-    pub trim_threshold: usize,
 }
 
 pub fn run_as_user(config: &Config, facts: &Facts) -> String {
@@ -108,28 +100,5 @@ pub fn host(config: &Config, facts: &Facts, fs: &dyn HostFs) -> Host {
     Host {
         access_prefix: prefix,
         hostname: config.get(SECTION, "hostname", &String::from_utf8_lossy(&default)),
-    }
-}
-
-/// The glibc arena options.
-pub fn malloc(config: &Config, facts: &Facts, profile: &ProfileDefaults) -> Malloc {
-    let cpus = facts.system_cpus.max(1) as i64;
-    let arenas = |name: &str, wanted: i64| {
-        let value = config.get_number(SECTION, name, wanted);
-        let fitted = value.clamp(1, cpus);
-        if fitted != value {
-            config.set_number(SECTION, name, fitted);
-            tracing::info!("malloc arenas can be from 1 to {cpus}. Setting it to {fitted}");
-        }
-        fitted
-    };
-    let for_plugins = arenas(
-        "glibc malloc arena max for plugins",
-        profile.malloc_arenas as i64,
-    );
-    Malloc {
-        arena_max_for_plugins: for_plugins as usize,
-        arena_max: arenas("glibc malloc arena max for netdata", for_plugins) as usize,
-        trim_threshold: profile.malloc_trim,
     }
 }

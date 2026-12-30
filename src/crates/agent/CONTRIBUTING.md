@@ -8,16 +8,24 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first. Three guides are in the code, wit
 Reading an option also registers it: `/netdata.conf` lists each option that was read, with the default of its **first** reader,
 in the order of the reads. So read an option once, at one place, at each start, also when the feature is off.
 
-1. Choose the place. An option of `[global]`, `[db]`, `[directories]`, `[logs]`, `[web]`, `[cloud]` or `[pulse]`: the typed struct
-   of the section in `config/src/sections/`. Any other section: the crate of the
-   engine that uses it (as `MlConfig::load` for `[ml]`), or the module of that engine in `netdatad/src/parts/`.
+1. Choose the place by the section; a new owner looks for an option by it.
+
+   | The option | Is read in |
+   |---|---|
+   | of an engine that can be used alone, in its own section (`[ml]`, `[health]`, `[promql]`, `[statsd]`, exporting.conf, `[plugin:…]` of a module or plugin) | the crate of the engine, as `MlConfig::load` |
+   | needed before the logger runs: `[directories]`, `[logs]`, the user, threads and host of `[global]` | `config/src/sections/` |
+   | any other | `netdatad/src/settings/<section>.rs` (the head of `settings.rs` says more) |
+
+   The parts of the daemon (`netdatad/src/parts/`) read no option: they call a function of `settings`, or take a value
+   of `Settings`. The default of an option that follows from the machine is computed where the option is read.
 2. Read it with a typed getter of `Config` (`config/src/ini/values.rs`), such as `get_duration_seconds`.
 3. Pass the value to the engine in its settings struct. Crates have no global configuration. For the model:
-   `config/src/sections/db.rs` -> `settings` in `parts/model.rs` -> `nd_model::Settings`; what is
+   `netdatad/src/settings/db.rs` -> `settings` in `parts/model.rs` -> `nd_model::Settings`; what is
    needed for each sample is copied to `Shared` in `model/src/points.rs`. Tests use `Settings::default()` and
    name only what they are about.
-4. Tests: one in the engine for the effect. For the sections above, `config/tests/netdata_conf.rs` compares the generated file with
-   the one of C and shows a new option as `only ours`: make an exception for it there.
+4. Tests: one in the engine for the effect. `netdatad/tests/netdata_conf.rs` compares what the daemon reads of the main
+   sections with the file of C, and shows a new option there as `only ours`: make an exception for it. The test
+   `netdata_conf_is_as_stored` keeps the whole file of the daemon (`netdatad/tests/daemon/kept.rs` says how to store it).
 5. Describe it in the user documentation, `src/daemon/config/README.md` or the page of the feature.
 
 ## An endpoint

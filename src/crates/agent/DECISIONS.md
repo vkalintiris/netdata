@@ -49,7 +49,7 @@ daemon use `nd_cloud::system_certificates`, so that they trust the same.
 
 **28. glibc gets one arena for each processor, up to a limit, and unused memory goes back.** With the one arena of C, the threads of
 large queries wait for each other, because we take memory in smaller pieces. Small devices keep the values of C. Code:
-`default_arenas` in `netdatad/src/settings.rs`, `netdatad/src/memory.rs`.
+`malloc` in `netdatad/src/settings/global.rs`, `netdatad/src/memory.rs`.
 
 **30. A daemon that cannot become the configured user goes on as root, wholly.** It logs that at level `critical`. To refuse the
 start would stop containers that run this way today. Never half: user and groups change together or not at all. Code:

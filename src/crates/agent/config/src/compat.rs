@@ -108,7 +108,7 @@ fn run(config: &Config, moves: &[Move]) -> bool {
 }
 
 /// Moves the old options of a loaded netdata.conf. True when it had an old disk space setting, which keeps the
-/// time limits of the database tiers off unless the file sets them (see [`crate::sections::db::dbengine`]).
+/// time limits of the database tiers off unless the file sets them (see `settings::db::dbengine` of the daemon).
 pub fn apply(config: &Config) -> bool {
     run(config, MOVES);
     let mut legacy_disk_space = run(config, OLD_DISK_SPACE);

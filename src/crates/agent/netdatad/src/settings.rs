@@ -6,7 +6,8 @@
 //!   plugins in `nd-collect` and `nd-process`.
 //! - All else is read here, in the module that has the name of the section: `settings/<section>.rs`. The parts of the
 //!   daemon read no option: they call these modules.
-//! - `nd_config::sections` reads the typed sections of netdata.conf that the start needs.
+//! - What is needed before the logger runs is in `nd_config::sections`: `[directories]`, `[logs]`, and of `[global]` the
+//!   user, the threads and the host.
 //!
 //! An option is read at one place. The first read decides the default that `/netdata.conf` shows, and the order of the
 //! first reads is the order of the options there: so to move a call changes that file, which a test of the daemon keeps.
@@ -28,17 +29,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nd_config::linux::LinuxHost;
-use nd_config::sections::db::Db;
 use nd_config::sections::directories::Directories;
-use nd_config::sections::global::{Host, Malloc, Threads};
+use nd_config::sections::global::{Host, Threads};
 use nd_config::sections::logs::Logs;
-use nd_config::sections::profile::{Profile, ProfileDefaults};
-use nd_config::sections::pulse::Plugins;
-use nd_config::sections::{
-    db as database, global as host_options, logs, profile, pulse as switches,
-};
+use nd_config::sections::{global as host_options, logs};
 use nd_config::{Config, Facts, NetdataConf, Startup};
 
+use self::db::Db;
+use self::global::{Malloc, Profile, ProfileDefaults};
+use self::plugins::Plugins;
 use crate::built;
 
 /// Everything read before the daemon starts its parts. Only `config` and `cloud` can change while it runs, by `netdatacli
@@ -51,6 +50,7 @@ pub struct Settings {
     pub run_as_user: String,
     pub threads: Threads,
     pub logs: Logs,
+    pub license_manager_only: bool,
     pub profile: Profile,
     pub defaults: ProfileDefaults,
     pub host: Host,
@@ -71,14 +71,14 @@ impl Settings {
         let stream = stream::load(&directories);
         let facts = stream::with_role(facts, &stream);
         let logs = logs::load(&config, &facts, &directories.log);
-        let profile = profile::detect(&config, &facts);
+        let license_manager_only = cloud::license_manager_only(&config);
+        let profile = global::detect(&config, &facts);
         let defaults = profile.defaults();
         let host = host_options::host(&config, &facts, &LinuxHost);
-        global::default_arenas(&config, &facts, profile);
-        let malloc = host_options::malloc(&config, &facts, &defaults);
-        let db = database::load(&config, &defaults);
-        let extended_pulse = switches::extended(&config);
-        let plugins = switches::plugins(&config);
+        let malloc = global::malloc(&config, &facts, profile);
+        let db = db::load(&config, &defaults);
+        let extended_pulse = pulse::extended(&config);
+        let plugins = plugins::load(&config);
         cloud::load_cloud(&cloud, &directories);
         Self {
             config,
@@ -88,6 +88,7 @@ impl Settings {
             run_as_user: startup.run_as_user,
             threads: startup.threads,
             logs,
+            license_manager_only,
             profile,
             defaults,
             host,

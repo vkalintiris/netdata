@@ -83,7 +83,7 @@ fn configuration(settings: &Settings, guid: &Guid) -> nd_cloud::Config {
     let proxy = settings::cloud::proxy(config);
     nd_cloud::Config {
         proxy,
-        scope: if settings.logs.license_manager_only {
+        scope: if settings.license_manager_only {
             Scope::LicenseManager
         } else {
             Scope::Full

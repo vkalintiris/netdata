@@ -252,7 +252,7 @@ impl Config {
         self.typed(section, name, default_seconds, &DAYS)
     }
 
-    pub(crate) fn get_size_bytes(&self, section: &str, name: &str, default: u64) -> u64 {
+    pub fn get_size_bytes(&self, section: &str, name: &str, default: u64) -> u64 {
         self.typed(section, name, default, &BYTES)
     }
 
@@ -260,7 +260,7 @@ impl Config {
         self.typed(section, name, default, &MIB)
     }
 
-    pub(crate) fn set_size_mib(&self, section: &str, name: &str, value: u64) {
+    pub fn set_size_mib(&self, section: &str, name: &str, value: u64) {
         self.put(section, name, value, &MIB);
     }
 
