@@ -22,7 +22,7 @@ use nd_metadata::{
 use nd_model::{
     Chart, ChartFlags, Dimension, DimensionFlags, Host, HostFlags, Hosts, LabelSource, Labels,
 };
-use nd_system_info::SYSTEM_FIELDS;
+use nd_system_info::SystemInfo;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -142,14 +142,9 @@ fn of_host(host: &Host, health: &Health, batch: &mut Vec<Write>) {
     let flags = host.clear_flags(HostFlags::METADATA_INFO | HostFlags::METADATA_LABELS);
     if flags.contains(HostFlags::METADATA_INFO) {
         batch.push(Write::Host(Box::new(host_row(host, health))));
-        let system = host.info().system.clone();
-        let values = SYSTEM_FIELDS.iter().filter_map(|field| {
-            let value = system.get(field.field).map(str::to_owned);
-            Some((field.key?.to_owned(), value))
-        });
         batch.push(Write::SystemInfo {
             host: host.machine_guid,
-            values: values.collect(),
+            values: system_rows(&host.info().system),
         });
     }
     if flags.contains(HostFlags::METADATA_LABELS) {
@@ -158,6 +153,14 @@ fn of_host(host: &Host, health: &Health, batch: &mut Vec<Write>) {
             labels: rows(&host.labels()),
         });
     }
+}
+
+/// What C stores. The other fields a C daemon would read back, as the text `unknown` where we have nothing.
+fn system_rows(system: &SystemInfo) -> Vec<(String, Option<String>)> {
+    system
+        .stored()
+        .map(|(key, value)| (key.to_owned(), value.map(str::to_owned)))
+        .collect()
 }
 
 /// The rows of the chart and its dimensions. Whether that of the chart was marked.
@@ -344,4 +347,28 @@ pub fn start(parts: &mut Parts, agent: &Agent) {
     parts.every_blocking(Step::Workers, "metadata", EVERY, move || {
         pending.store(Instant::now() + 5 * EVERY);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_system_info::SystemField;
+
+    use super::*;
+
+    #[test]
+    fn the_system_of_a_host_is_stored_as_c_stores_it() {
+        let mut system = SystemInfo::default();
+        system.set(SystemField::KernelName, Some("Linux"));
+        system.set(SystemField::HostOsLabelName, Some("Debian"));
+        let rows = system_rows(&system);
+        assert_eq!(rows.len(), 27);
+        let value = |key: &str| rows.iter().find(|(name, _)| name == key).cloned();
+        let kernel = value("NETDATA_SYSTEM_KERNEL_NAME").and_then(|row| row.1);
+        assert_eq!(kernel.as_deref(), Some("Linux"));
+        assert_eq!(
+            value("NETDATA_SYSTEM_ARCHITECTURE").map(|row| row.1),
+            Some(None)
+        );
+        assert_eq!(value("NETDATA_HOST_OS_LABEL_NAME"), None);
+    }
 }
