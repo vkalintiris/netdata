@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -1834,4 +1834,148 @@ fn a_round_over_many_hosts() {
         collect(100);
     }
     round("all are raised, with their messages");
+}
+
+/// A child with its charts, and what takes it away once when a probe calls.
+struct Leaving {
+    child: Arc<Host>,
+    charts: Vec<Arc<Chart>>,
+    calls: AtomicUsize,
+}
+
+const ON: Child = Child {
+    is_on: true,
+    delay: 0,
+    log_retention: 86_400,
+};
+
+impl Leaving {
+    fn new(daemon: &Daemon) -> Arc<Self> {
+        let (stage, health) = (&daemon.stage, &daemon.stage.health);
+        let spec = crate::player::host_spec(CHILD, "child", 3600);
+        let pin = stage.hosts.define_host(&spec, health.clock()).unwrap();
+        pin.attach(health.clock()).unwrap();
+        let child = Arc::clone(&pin);
+        drop(pin);
+        health.child_connected(&child, &ON);
+        let charts = (0..4)
+            .map(|number| stage.chart(&child, &chart(&format!("test.child{number}"))))
+            .collect();
+        Arc::new(Self {
+            child,
+            charts,
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    /// The child disconnects at this call.
+    fn at(self: &Arc<Self>, call: usize) -> Box<dyn Fn(&Health) + Send + Sync> {
+        let leaving = Arc::clone(self);
+        Box::new(move |health| {
+            if leaving.calls.fetch_add(1, Ordering::Relaxed) == call {
+                health.child_disconnected(&leaving.child, true);
+            }
+        })
+    }
+
+    /// It comes back, and each chart has its alert again.
+    fn comes_back(&self, daemon: &mut Daemon) {
+        daemon.run_host(&self.child, 2);
+        assert_eq!(daemon.stage.health.alerts_of_host(&self.child).len(), 0);
+        daemon.stage.health.child_connected(&self.child, &ON);
+        daemon.run_host(&self.child, 4);
+        let alerts = daemon.stage.health.alerts_of_host(&self.child);
+        assert_eq!(alerts.len(), self.charts.len());
+    }
+}
+
+#[test]
+fn a_child_that_leaves_while_its_first_alerts_are_made_gets_them_when_it_is_back() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    let leaving = Leaving::new(&daemon);
+    let probe = &daemon.stage.health.probe;
+    assert!(probe.beginning.set(leaving.at(0)).is_ok());
+    leaving.comes_back(&mut daemon);
+}
+
+#[test]
+fn a_child_that_leaves_during_a_reload_gets_its_alerts_when_it_is_back() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    let leaving = Leaving::new(&daemon);
+    daemon.run_host(&leaving.child, 4);
+    let health = daemon.stage.health.clone();
+    assert_eq!(health.alerts_of_host(&leaving.child).len(), 4);
+    // the local host has one chart, so the second call is about a chart of the child at the latest
+    assert!(health.probe.attaching.set(leaving.at(2)).is_ok());
+    health.reload();
+    leaving.comes_back(&mut daemon);
+}
+
+#[test]
+fn a_child_that_leaves_while_its_new_charts_get_alerts_gets_them_when_it_is_back() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    let leaving = Leaving::new(&daemon);
+    daemon.run_host(&leaving.child, 4);
+    let health = daemon.stage.health.clone();
+    health.child_disconnected(&leaving.child, true);
+    health.child_connected(&leaving.child, &ON);
+    assert!(health.probe.attaching.set(leaving.at(1)).is_ok());
+    leaving.comes_back(&mut daemon);
+}
+
+fn run_sql(database: &Database, sql: &str) {
+    database.lock().unwrap().execute_batch(sql).unwrap();
+}
+
+#[test]
+fn events_that_wait_together_get_one_row_each_with_what_changed_since() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    let health = daemon.stage.health.clone();
+    // the second reload changes events of the first that are not in the database yet
+    health.reload();
+    health.reload();
+    health.save_waiting();
+    let entries = health.of_host(&daemon.stage.local).log.entries();
+    let twice = "SELECT COUNT(*) - COUNT(DISTINCT unique_id) FROM health_log_detail";
+    assert_eq!(daemon.count(twice), 0);
+    assert!(entries.len() >= 5);
+    for entry in entries {
+        let found = format!(
+            "SELECT COUNT(*) FROM health_log_detail WHERE unique_id = {} AND updated_by_id = {}",
+            entry.event.number,
+            entry.now().updated_by
+        );
+        assert_eq!(daemon.count(&found), 1, "{}", entry.event.number);
+    }
+}
+
+#[test]
+fn an_event_that_the_database_refuses_does_not_keep_others_of_its_batch_out() {
+    let directory = directory(RAISED);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    let health = daemon.stage.health.clone();
+    run_sql(
+        &daemon.stage.database,
+        "CREATE TEMP TRIGGER no_end BEFORE INSERT ON health_log_detail WHEN new.new_status = -2 \
+         BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    let ends = "SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2";
+    let all = "SELECT COUNT(*) FROM health_log_detail";
+    let before = daemon.count(all);
+    health.reload();
+    health.save_waiting();
+    assert_eq!(daemon.count(ends), 0);
+    assert!(daemon.count(all) > before);
+    run_sql(&daemon.stage.database, "DROP TRIGGER no_end");
+    daemon.run(2, 15);
+    assert_eq!(daemon.count(ends), 1);
 }

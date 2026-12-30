@@ -3,10 +3,11 @@
 //!
 //! Who saves holds the writing connection for all of it, so nobody inserts an event while another one still has its definition.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nd_model::Host;
 use nd_sqlite::Conn;
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::Status;
@@ -175,8 +176,11 @@ pub(crate) struct NodeLog {
 /// So many entries that the database refused are kept for a node. When there are more, the oldest never get a row.
 pub(crate) const MOST_REFUSED: usize = 10_000;
 
-/// So many alerts of before are ended in one transaction.
+/// So many alerts of before are ended in one transaction, and so many entries saved.
 const AT_ONCE: usize = 500;
+
+/// An entry to save, its log, and the node that has the log, unless that is gone.
+pub(crate) type Unsaved<'a> = (&'a NodeLog, Option<Pinned<'a>>, &'a Arc<Entry>);
 
 /// The last event that the database has of an alert.
 struct Before {
@@ -560,69 +564,64 @@ impl NodeLog {
         node: Option<Pinned<'_>>,
         entry: &Entry,
     ) -> Result<(), Refused> {
-        let (event, state) = (&entry.event, entry.now());
+        let state = entry.now();
         if state.flags & flags::SAVED != 0 {
-            let values = [
-                Value::number(state.updated_by),
-                Value::number(state.flags),
-                Value::number(state.sent_at),
-                Value::number(state.exit_code),
-                Value::number(event.number),
-                Value::number(event.alert),
-                Value::Id(&event.transition),
-            ];
-            return run(conn, UPDATE, &values).map(|_| ());
+            return update(conn, &entry.event, &state);
         }
-        let Some(texts) = &state.texts else {
-            return Ok(());
-        };
-        let definition = &texts.rule.definition;
-        conn.transaction(|conn| {
-            let values = [
-                Value::Id(&self.node),
-                Value::number(event.alert),
-                Value::Id(&event.hash),
-                Value::text(&event.name),
-                Value::text(&event.chart),
-                Value::text(&definition.exec),
-                Value::text(&definition.recipient),
-                Value::text(&texts.units),
-                Value::text(&texts.context),
-                Value::text(&texts.chart_name),
-            ];
-            let row = number(conn, INSERT, &values)?.ok_or(Refused)?;
-            insert_detail(conn, row, event, &state)?;
-            let values = [
-                Value::Id(&event.transition),
-                Value::text(&texts.chart_name),
-                Value::Id(&event.hash),
-                Value::number(row),
-                Value::number(event.number),
-            ];
-            run(conn, SET_LATEST, &values)?;
-            // in the same transaction: Cloud is told of what is in the tables, and of nothing else
-            if let Some(node) = node {
-                let queued = cloud::Event {
-                    row,
-                    entry: event.number.into(),
-                    alert: event.alert,
-                    transition: event.transition,
-                    old_status: event.old_status as i32,
-                    status: event.status as i32,
-                    when: event.when,
-                };
-                queues::queue(conn, node, &queued);
-            }
-            Ok(())
-        })?;
-        entry.set(flags::SAVED);
+        if conn.transaction(|conn| self.insert(conn, node, &entry.event, &state))? {
+            entry.set(flags::SAVED);
+        }
         Ok(())
     }
 
-    pub(crate) fn save_both(&self, health: &Health, node: Option<Pinned<'_>>, added: &Added) {
-        for entry in added.before.iter().chain([&added.entry]) {
-            self.save(health, node, entry);
+    /// The rows of a new entry, in the transaction of the caller. `false` if it has no texts any more: then there is nothing to say.
+    fn insert(
+        &self,
+        conn: Db<'_>,
+        node: Option<Pinned<'_>>,
+        event: &Event,
+        state: &State,
+    ) -> Result<bool, Refused> {
+        let Some(texts) = &state.texts else {
+            return Ok(false);
+        };
+        let definition = &texts.rule.definition;
+        let values = [
+            Value::Id(&self.node),
+            Value::number(event.alert),
+            Value::Id(&event.hash),
+            Value::text(&event.name),
+            Value::text(&event.chart),
+            Value::text(&definition.exec),
+            Value::text(&definition.recipient),
+            Value::text(&texts.units),
+            Value::text(&texts.context),
+            Value::text(&texts.chart_name),
+        ];
+        let row = number(conn, INSERT, &values)?.ok_or(Refused)?;
+        insert_detail(conn, row, event, state)?;
+        let values = [
+            Value::Id(&event.transition),
+            Value::text(&texts.chart_name),
+            Value::Id(&event.hash),
+            Value::number(row),
+            Value::number(event.number),
+        ];
+        run(conn, SET_LATEST, &values)?;
+        // in the same transaction: Cloud is told of what is in the tables, and of nothing else
+        if let Some(node) = node {
+            let queued = cloud::Event {
+                row,
+                entry: event.number.into(),
+                alert: event.alert,
+                transition: event.transition,
+                old_status: event.old_status as i32,
+                status: event.status as i32,
+                when: event.when,
+            };
+            queues::queue(conn, node, &queued);
         }
+        Ok(true)
     }
 
     /// Has an event from outside a pass saved. Who makes or deletes a chart must not wait for the disk.
@@ -678,6 +677,25 @@ impl NodeLog {
     pub(crate) fn entries(&self) -> Vec<Arc<Entry>> {
         lock(&self.log).entries().cloned().collect()
     }
+}
+
+/// What can have changed of an entry that has its rows.
+fn update(conn: Db<'_>, event: &Event, state: &State) -> Result<(), Refused> {
+    let values = [
+        Value::number(state.updated_by),
+        Value::number(state.flags | flags::SAVED),
+        Value::number(state.sent_at),
+        Value::number(state.exit_code),
+        Value::number(event.number),
+        Value::number(event.alert),
+        Value::Id(&event.transition),
+    ];
+    run(conn, UPDATE, &values).map(|_| ())
+}
+
+/// The entries of an event: those that it has changed, and itself.
+pub(crate) fn entries_of(added: &Added) -> impl Iterator<Item = &Arc<Entry>> {
+    added.before.iter().chain([&added.entry])
 }
 
 fn insert_detail(conn: Db<'_>, row: i64, event: &Event, state: &State) -> Result<usize, Refused> {
@@ -783,11 +801,76 @@ impl Health {
         // there may be no event
         self.save_definitions();
         let waiting = std::mem::take(&mut *lock(&self.waiting));
-        for Waiting { log, added } in &waiting {
-            self.with_pinned(&log.node, |node| log.save_both(self, node, added));
-            log.waiting.fetch_sub(1, Ordering::Release);
+        for part in waiting.chunks(AT_ONCE) {
+            // before the database is taken: nobody pins a host under it
+            let hosts = self.hosts();
+            let mut nodes = HashMap::new();
+            for Waiting { log, .. } in part {
+                nodes.entry(log.node).or_insert_with(|| {
+                    let id = Uuid::from_bytes(log.node);
+                    let host = hosts.as_ref().and_then(|hosts| hosts.by_guid(&id));
+                    let pin = host.as_ref().and_then(Host::pin)?;
+                    let of = self.of_host(&pin);
+                    Some((pin, of))
+                });
+            }
+            let entries: Vec<Unsaved<'_>> = part
+                .iter()
+                .flat_map(|Waiting { log, added }| {
+                    let node = nodes.get(&log.node).and_then(Option::as_ref);
+                    let node = node.map(|(host, of)| Pinned {
+                        health: self,
+                        host,
+                        of,
+                    });
+                    entries_of(added).map(move |entry| (&**log, node, entry))
+                })
+                .collect();
+            self.save_together(&entries);
+            for Waiting { log, .. } in part {
+                log.waiting.fetch_sub(1, Ordering::Release);
+            }
         }
         waiting.len()
+    }
+
+    /// Saves entries in their order, many in one transaction: a reload has tens of thousands, and a commit for each takes seconds.
+    /// What a crash loses is still the latest of them.
+    pub(crate) fn save_together(&self, entries: &[Unsaved<'_>]) {
+        for part in entries.chunks(AT_ONCE) {
+            if self.commit(part).is_err() {
+                // one by one, so that only what the database does not take waits
+                for (log, node, entry) in part {
+                    log.save(self, *node, entry);
+                }
+            }
+        }
+    }
+
+    fn commit(&self, entries: &[Unsaved<'_>]) -> Result<(), Refused> {
+        self.with_database(|conn| {
+            self.definitions.save(conn, self.clock());
+            // by node and number: their rows are there for the rest of the transaction
+            let mut inserted = HashMap::new();
+            conn.transaction(|conn| {
+                for (log, node, entry) in entries {
+                    let key = (log.node, entry.event.number);
+                    let state = entry.now();
+                    if state.flags & flags::SAVED != 0 || inserted.contains_key(&key) {
+                        update(conn, &entry.event, &state)?;
+                    } else if log.insert(conn, *node, &entry.event, &state)? {
+                        inserted.insert(key, *entry);
+                    }
+                }
+                Ok(())
+            })?;
+            // while the connection is held, or another thread could insert one of them again
+            inserted.values().for_each(|entry| entry.set(flags::SAVED));
+            for (log, _, entry) in entries {
+                lock(&log.refused).remove(&entry.event.number);
+            }
+            Ok(())
+        })
     }
 
     /// The daemon ends: what the database refused gets a last try.

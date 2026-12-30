@@ -46,10 +46,23 @@ pub(crate) struct Probe {
     entries: Mutex<Vec<(Event, State)>>,
     /// Called for each row of a log that is read.
     pub(crate) loading: OnceLock<Loading>,
+    /// Called when the log of a host is read, and its first alerts are about to be made.
+    pub(crate) beginning: OnceLock<Loading>,
+    /// Called for each chart that rules fit, before its alerts are made.
+    pub(crate) attaching: OnceLock<Loading>,
 }
 
 impl Probe {
+    pub(crate) fn attach(&self, health: &Health) {
+        if let Some(attaching) = self.attaching.get() {
+            attaching(health);
+        }
+    }
+
     pub(crate) fn begin(&self, node: Pinned<'_>) {
+        if let Some(beginning) = self.beginning.get() {
+            beginning(node.health);
+        }
         let first = self.first.load(Ordering::Relaxed);
         if first == 0 {
             return;

@@ -290,6 +290,8 @@ impl<'a> Pinned<'a> {
         if matching.is_empty() {
             return true;
         }
+        #[cfg(test)]
+        self.health.probe.attach(self.health);
         let missing = self.with_engine(|engine| engine.missing(id, matching));
         for shared in missing {
             let Some(config) = set.configs.get(&shared.number) else {
@@ -305,6 +307,9 @@ impl<'a> Pinned<'a> {
                 if self.of.is_open() && self.of.life.is_on() {
                     agent.set_next(config.clone(), found);
                     engine.attach(id, &shared, &mut agent);
+                } else {
+                    // the host went meanwhile, and the caller may have taken the note that asked for this alert
+                    self.note_new(chart);
                 }
                 true
             });
@@ -377,7 +382,10 @@ impl<'a> Pinned<'a> {
         agent.save();
 
         let pass = evaluated?;
-        if !pass.notify(&mut Letters::new(&agent)) {
+        let mut letters = Letters::new(&agent);
+        let is_told = pass.notify(&mut letters);
+        letters.save_decided();
+        if !is_told {
             self.with_engine(|engine| engine.keep(&pass));
         }
         pass.next

@@ -19,7 +19,7 @@ use netdata_health_engine::pattern::Label;
 use uuid::Uuid;
 
 use crate::host::Pinned;
-use crate::log::Found;
+use crate::log::{Found, entries_of};
 use crate::messages::Sent;
 use crate::rules::{Config, MATCH_IDS, MATCH_NAMES};
 use crate::shown::{self, Alerts, Picture, Recorded};
@@ -96,10 +96,14 @@ impl<'a> Agent<'a> {
 
     /// Saves the events of the pass.
     pub(crate) fn save(&mut self) {
-        for added in std::mem::take(&mut self.added) {
-            let node = self.node;
-            node.of.log.save_both(node.health, Some(node), &added);
-        }
+        let node = self.node;
+        let added = std::mem::take(&mut self.added);
+        let entries: Vec<_> = added
+            .iter()
+            .flat_map(entries_of)
+            .map(|entry| (&*node.of.log, Some(node), entry))
+            .collect();
+        node.health.save_together(&entries);
     }
 
     /// `None` only for a chart that has no alerts and is gone.
@@ -559,6 +563,8 @@ pub(crate) struct Letters<'a> {
     agent: &'a Agent<'a>,
     /// The CLEAR of which it is not known whether people were told of what it ends.
     unsure: Option<u32>,
+    /// Entries of which nobody is told. After a reload all alerts have one, so they are saved together.
+    decided: Vec<Arc<Entry>>,
 }
 
 impl<'a> Letters<'a> {
@@ -566,7 +572,19 @@ impl<'a> Letters<'a> {
         Self {
             agent,
             unsure: None,
+            decided: Vec::new(),
         }
+    }
+
+    /// Saves what was decided without a message. No message goes while such a decision is not in the database.
+    pub(crate) fn save_decided(&mut self) {
+        let node = self.agent.node;
+        let decided = std::mem::take(&mut self.decided);
+        let entries: Vec<_> = decided
+            .iter()
+            .map(|entry| (&*node.of.log, Some(node), entry))
+            .collect();
+        node.health.save_together(&entries);
     }
 }
 
@@ -634,10 +652,11 @@ impl Outbox for Letters<'_> {
         };
         entry.set(flags::PROCESSED);
         self.log(entry, "Health not sending", &format!(" ({reason})"));
-        self.save(entry);
+        self.decided.push(entry.clone());
     }
 
     fn send(&mut self, message: &Message<'_>) {
+        self.save_decided();
         let Some(entry) = self.agent.kept.get(&message.entry) else {
             return;
         };
