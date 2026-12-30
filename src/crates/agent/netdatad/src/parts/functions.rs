@@ -28,6 +28,7 @@ use crate::status::Guid;
 /// Less than the limit of its step, so that it can say what is lost.
 const SAVE_PATIENCE: Duration = Duration::from_secs(15);
 
+#[derive(Clone)]
 pub struct Joined {
     pub calls: Arc<Functions>,
     pub localhost: Arc<HostFunctions>,

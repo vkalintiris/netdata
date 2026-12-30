@@ -2,7 +2,7 @@
 //! The hosts, charts and dimensions of `nd-model`, and the hooks that connect all engines.
 //!
 //! - Needs: tiers from [`storage`](super::storage), the archived hosts of [`metadata`](super::metadata), the system
-//!   information for the labels of the local host, [`contexts`](super::contexts), and [`functions`](super::functions).
+//!   information for the labels of the local host, [`contexts`](super::contexts), and [`functions`].
 //! - Gives: `Arc<nd_model::Hosts>`, to nearly every part.
 //! - Runs: a task that removes obsolete charts and hosts that are gone (C: the service thread), until
 //!   [`Step::Maintenance`]; [`local`] looks at what changes on this machine.
@@ -24,7 +24,7 @@ use std::time::Duration;
 use nd_base::{DbMode, Microseconds, Seconds};
 use nd_config::sections::db::{Backfill, Db};
 use nd_contexts::Identity;
-use nd_functions::{Functions, HostFunctions};
+use nd_functions::HostFunctions;
 use nd_health::Health;
 use nd_log::fatal;
 use nd_metadata::{ArchivedHost, LoadPolicy, Write};
@@ -41,8 +41,8 @@ use super::cloud::Cloud;
 use super::contexts::Contexts;
 use super::metadata::{Metadata, pending};
 use super::ml::Ml;
-use super::storage;
-use super::streaming::{Announcer, LocalAnnouncer, Streaming};
+use super::streaming::{Announcer, Streaming};
+use super::{functions, storage};
 use crate::built;
 use crate::frame::Parts;
 use crate::settings::Settings as Options;
@@ -67,19 +67,16 @@ pub fn functions_of(host: &Host) -> Option<Arc<HostFunctions>> {
 /// - What an engine keeps of an object is in the slots of that object, and goes with it.
 /// - Children that connect and leave are told by [`streaming`](super::streaming), in `connected` and `disconnected`. This
 ///   starts and stops their machine learning and switches their alerts.
-struct Engines {
-    contexts: Contexts,
-    metadata: Arc<Metadata>,
-    functions: Arc<Functions>,
-    health: Arc<Health>,
-    ml: Option<Arc<Ml>>,
-    streaming: Arc<Streaming>,
-    cloud: Cloud,
-    /// Those of the local host exist before it.
-    local_functions: Arc<HostFunctions>,
-    local_announcer: LocalAnnouncer,
+pub struct Engines {
+    pub contexts: Contexts,
+    pub metadata: Arc<Metadata>,
+    pub functions: functions::Joined,
+    pub health: Arc<Health>,
+    pub ml: Option<Arc<Ml>>,
+    pub streaming: Arc<Streaming>,
+    pub cloud: Cloud,
     /// Changes when a host comes or goes.
-    nodes_version: Arc<AtomicU64>,
+    pub nodes_version: Arc<AtomicU64>,
 }
 
 fn identity(host: &Host) -> Identity {
@@ -118,10 +115,13 @@ impl Engines {
     fn offer_functions(&self, host: &Arc<Host>) {
         if functions_of(host).is_none() {
             let functions = if host.is_localhost {
-                self.local_announcer.connect(host, &self.streaming);
-                self.local_functions.clone()
+                // they exist before the host
+                self.functions.announcer.connect(host, &self.streaming);
+                self.functions.localhost.clone()
             } else {
-                self.functions.host(Announcer::new(host, &self.streaming))
+                self.functions
+                    .calls
+                    .host(Announcer::new(host, &self.streaming))
             };
             host.slots.set(SlotId::Functions, functions);
         }
@@ -304,29 +304,6 @@ pub fn hosts(options: &Options, storage: &storage::Joined) -> Arc<Hosts> {
     Hosts::unconnected(settings(&options.db, storage.backfill))
 }
 
-/// What the model is made of.
-pub struct Needs {
-    pub hosts: Arc<Hosts>,
-    pub settings: Arc<Options>,
-    pub storage: Arc<storage::Joined>,
-    pub metadata: Arc<Metadata>,
-    pub contexts: Contexts,
-    pub functions: Arc<Functions>,
-    pub health: Arc<Health>,
-    pub ml: Option<Arc<Ml>>,
-    pub streaming: Arc<Streaming>,
-    pub cloud: Cloud,
-    pub local_functions: Arc<HostFunctions>,
-    pub local_announcer: LocalAnnouncer,
-    pub about: local::About,
-}
-
-pub struct Joined {
-    pub hosts: Arc<Hosts>,
-    pub localhost: Arc<Host>,
-    pub nodes_version: Arc<AtomicU64>,
-}
-
 /// A host that the last run knew. It is there for queries, and waits for somebody to collect it.
 fn restore(hosts: &Arc<Hosts>, storage: &storage::Joined, stored: ArchivedHost, now: Seconds) {
     let row = &stored.host;
@@ -365,15 +342,20 @@ fn restore(hosts: &Arc<Hosts>, storage: &storage::Joined, stored: ArchivedHost, 
     }
 }
 
-fn restore_all(hosts: &Arc<Hosts>, needs: &Needs) {
+fn restore_all(
+    hosts: &Arc<Hosts>,
+    options: &Options,
+    storage: &storage::Joined,
+    metadata: &Metadata,
+) {
     let now = now_s();
     let policy = LoadPolicy {
         now,
-        cleanup_ephemeral_after: needs.settings.db.cleanup_ephemeral_hosts_seconds,
+        cleanup_ephemeral_after: options.db.cleanup_ephemeral_hosts_seconds,
     };
-    let loaded = needs.metadata.read(|reader| {
+    let loaded = metadata.read(|reader| {
         reader.for_each_archived_host(policy, |stored| {
-            restore(hosts, &needs.storage, stored, now);
+            restore(hosts, storage, stored, now);
             ControlFlow::Continue(())
         })
     });
@@ -383,28 +365,32 @@ fn restore_all(hosts: &Arc<Hosts>, needs: &Needs) {
     }
 }
 
-/// Connects the hosts with the engines, and makes the local host and the archived ones. It reads the databases.
-pub fn open(needs: &Needs) -> Joined {
-    let Needs {
-        hosts,
-        settings: options,
-        storage,
-        about,
-        ..
-    } = needs;
-    let nodes_version = Arc::new(AtomicU64::new(0));
-    let engines = Engines {
-        contexts: needs.contexts.clone(),
-        metadata: needs.metadata.clone(),
-        functions: needs.functions.clone(),
-        health: needs.health.clone(),
-        ml: needs.ml.clone(),
-        streaming: needs.streaming.clone(),
-        cloud: needs.cloud.clone(),
-        local_functions: needs.local_functions.clone(),
-        local_announcer: needs.local_announcer.clone(),
-        nodes_version: nodes_version.clone(),
-    };
+/// Connects the hosts with the engines, and makes the local host, which it returns, and the archived ones.
+pub async fn open(
+    hosts: &Arc<Hosts>,
+    engines: Engines,
+    options: &Arc<Options>,
+    storage: &Arc<storage::Joined>,
+    about: local::About,
+) -> Arc<Host> {
+    let (hosts, options, storage) = (hosts.clone(), options.clone(), storage.clone());
+    // it reads the databases
+    let loaded =
+        tokio::task::spawn_blocking(move || load(&hosts, engines, &options, &storage, &about));
+    match loaded.await {
+        Ok(localhost) => localhost,
+        Err(_) => fatal!("the start of the model panicked"),
+    }
+}
+
+fn load(
+    hosts: &Arc<Hosts>,
+    engines: Engines,
+    options: &Options,
+    storage: &storage::Joined,
+    about: &local::About,
+) -> Arc<Host> {
+    let metadata = engines.metadata.clone();
     if let Err(e) = hosts.connect(Arc::new(engines)) {
         fatal!("Cannot connect the engines: {e}");
     }
@@ -433,9 +419,7 @@ pub fn open(needs: &Needs) -> Joined {
         Ok(host) => host,
         Err(e) => fatal!("Cannot create the local host: {e}"),
     };
-    let node_id = needs
-        .metadata
-        .read(|reader| reader.node_id(localhost.machine_guid));
+    let node_id = metadata.read(|reader| reader.node_id(localhost.machine_guid));
     match node_id {
         Some(Ok(Some(id))) => {
             localhost.node_id.store(Some(Arc::new(id)));
@@ -445,12 +429,8 @@ pub fn open(needs: &Needs) -> Joined {
         Some(Err(e)) => tracing::error!("METADATA: cannot read the node id of this host: {e}"),
         _ => {}
     }
-    restore_all(hosts, needs);
-    Joined {
-        hosts: hosts.clone(),
-        localhost,
-        nodes_version,
-    }
+    restore_all(hosts, options, storage, &metadata);
+    localhost
 }
 
 /// What the status file tells of the hosts.
@@ -473,12 +453,12 @@ fn metrics(counts: &Counts) -> Metrics {
 }
 
 /// Starts what the model needs regularly, and tells how it ends.
-pub fn start(parts: &mut Parts, joined: &Joined, status: &Arc<StatusFile>) {
-    let ending = joined.hosts.clone();
+pub fn start(parts: &mut Parts, all: &Arc<Hosts>, status: &Arc<StatusFile>) {
+    let ending = all.clone();
     parts.on_stop_blocking(Step::HostCollection, "collection of the hosts", move || {
         ending.end_collection();
     });
-    let (hosts, status) = (joined.hosts.clone(), status.clone());
+    let (hosts, status) = (all.clone(), status.clone());
     parts.every_blocking(
         Step::Maintenance,
         "obsolete charts",

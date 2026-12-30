@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use crate::commands::{Command, Commands, Socket};
 use crate::environment::Found;
 use crate::frame::Parts;
+use crate::parts::model::Engines;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
     alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model,
@@ -352,45 +353,40 @@ pub async fn run(ground: Ground) -> bool {
     );
     let streaming = streaming::receive(&settings, sending, &hosts, &storage, ml.as_ref());
     let unjoined = opened.connect(&streaming);
-    let needs = model::Needs {
-        hosts,
-        settings: settings.clone(),
-        storage: storage.clone(),
-        metadata: metadata.clone(),
+    let nodes_version = Arc::default();
+    let engines = Engines {
         contexts: contexts.clone(),
-        functions: functions.calls.clone(),
+        metadata: metadata.clone(),
+        functions: functions.clone(),
         health: health.clone(),
         ml: ml.clone(),
         streaming: streaming.clone(),
         cloud: cloud.clone(),
-        local_functions: functions.localhost.clone(),
-        local_announcer: functions.announcer.clone(),
-        about: About {
-            guid: guid.text.clone(),
-            timezone,
-            system: info,
-        },
+        nodes_version: Arc::clone(&nodes_version),
     };
-    let Ok(model) = tokio::task::spawn_blocking(move || model::open(&needs)).await else {
-        fatal!("the start of the model panicked");
+    let about = About {
+        guid: guid.text.clone(),
+        timezone,
+        system: info,
     };
-    model::start(&mut parts, &model, &status);
+    let localhost = model::open(&hosts, engines, &settings, &storage, about).await;
+    model::start(&mut parts, &hosts, &status);
     contexts::start(&mut parts, &contexts, &cloud.nodes);
-    model::removal::start(&commands, &model.hosts, &metadata, &cloud);
+    model::removal::start(&commands, &hosts, &metadata, &cloud);
 
     steps.next("localhost labels");
     let local = Local {
-        host: model.localhost.clone(),
-        hosts: model.hosts.clone(),
+        host: localhost.clone(),
+        hosts: hosts.clone(),
         settings: settings.clone(),
         scripts: scripts.clone(),
         tz,
     };
     local::start(&mut parts, local, &commands).await;
-    metadata::pending::start(&mut parts, &metadata, &model.hosts, &health);
+    metadata::pending::start(&mut parts, &metadata, &hosts, &health);
     let rules = alerts::open(&alerts::Needs {
         settings: &settings,
-        hosts: &model.hosts,
+        hosts: &hosts,
         contexts: &contexts,
         storage: &storage,
         metadata: &metadata,
@@ -406,7 +402,7 @@ pub async fn run(ground: Ground) -> bool {
     health::start(&mut parts, &health, &rules, &commands).await;
     alerts::start(&mut parts, &rules, &commands).await;
 
-    let pulse = pulse::open(&settings, &model.hosts, front.counters());
+    let pulse = pulse::open(&settings, &hosts, front.counters());
 
     steps.next("claiming info");
     let ready = cloud::join(cloud.clone(), unjoined, &contexts, &health, &commands).await;
@@ -417,9 +413,9 @@ pub async fn run(ground: Ground) -> bool {
     let connectors = exporting.enabled.then(|| exporting.info_connectors());
     let facts = HealthFacts {
         health: health.clone(),
-        hosts: model.hosts.clone(),
+        hosts: hosts.clone(),
     };
-    let source = Arc::new(ModelSource::new(model.hosts.clone(), facts.exporting()));
+    let source = Arc::new(ModelSource::new(hosts.clone(), facts.exporting()));
 
     steps.next("web server api");
     let web_load = bound.load();
@@ -433,7 +429,7 @@ pub async fn run(ground: Ground) -> bool {
         status: status.clone(),
         functions: functions.calls.clone(),
         registry: registry.clone(),
-        hosts: model.hosts.clone(),
+        hosts: hosts.clone(),
         contexts: contexts.clone(),
         storage: storage.clone(),
         build: Arc::new(build),
@@ -447,8 +443,8 @@ pub async fn run(ground: Ground) -> bool {
             source: source.clone(),
         },
         known: web::Known {
-            nodes: web::nodes(&model.hosts),
-            nodes_version: model.nodes_version,
+            nodes: web::nodes(&hosts),
+            nodes_version,
             notification_methods,
             disk_quota_mib,
             started,
@@ -462,37 +458,37 @@ pub async fn run(ground: Ground) -> bool {
     web::start(&mut parts, bound, needs).await;
 
     steps.next("static threads");
-    statsd::start(&mut parts, &settings, &model.localhost).await;
+    statsd::start(&mut parts, &settings, &localhost).await;
     let needs = collectors::Needs {
         settings: &settings,
-        hosts: &model.hosts,
-        localhost: &model.localhost,
+        hosts: &hosts,
+        localhost: &localhost,
         dyncfg: &dyncfg,
         spawner: &spawner,
         variables: &variables,
     };
     collectors::start(&mut parts, &needs);
-    profile::start(&mut parts, &settings, &model.localhost);
+    profile::start(&mut parts, &settings, &localhost);
     streaming::stop_first(&mut parts, &streaming);
     if let Some(ml) = &ml {
-        ml::start(&mut parts, ml, &model.hosts, &model.localhost);
+        ml::start(&mut parts, ml, &hosts, &localhost);
     }
     exporting::start(
         &mut parts,
         exporting.instances,
         source,
-        &model.localhost,
+        &localhost,
         settings.plugins.pulse,
     );
     let watched = cloud::Watched {
-        hosts: model.hosts.clone(),
+        hosts: hosts.clone(),
         health: health.clone(),
         streaming: streaming.clone(),
         status: status.clone(),
     };
     cloud::start(&mut parts, ready, watched);
     let sources = pulse::Sources {
-        hosts: model.hosts.clone(),
+        hosts: hosts.clone(),
         cloud,
         memory: storage.leaves_memory.then(|| status.clone()),
         storage,
@@ -506,7 +502,7 @@ pub async fn run(ground: Ground) -> bool {
         web: web_load,
         runtime: tokio::runtime::Handle::current(),
     };
-    pulse::start(&mut parts, &settings, pulse, &model.localhost, sources);
+    pulse::start(&mut parts, &settings, pulse, &localhost, sources);
     memory::start(&mut parts);
     status::watch::start(&mut parts, &status);
     logger.set_flood_protection_enabled(true);
