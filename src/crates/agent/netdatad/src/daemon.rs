@@ -409,14 +409,14 @@ pub async fn run(ground: Ground) -> bool {
 
     steps.next("ML");
     let queries = Arc::default();
-    let ml = ml::open(&mut parts, &settings, &queries).await;
+    let ml_options = ml::options(&settings);
     // parents and Cloud learn it from the system information
     let mut info = SystemInfo::clone(&info);
     info.set_install_type(&InstallType::read(&settings.directories.config));
     info.ml_capable = true;
-    info.ml_enabled = ml
+    info.ml_enabled = ml_options
         .as_ref()
-        .is_some_and(|ml| ml.takes(&settings.host.hostname));
+        .is_some_and(|ml| ml.host_enabled(&settings.host.hostname));
     let info = Arc::new(info);
 
     let sending = streaming::open(
@@ -429,12 +429,15 @@ pub async fn run(ground: Ground) -> bool {
             cloud: cloud.clone(),
             queries: Arc::clone(&queries),
             started,
-            anomaly_charts: ml.as_ref().is_some_and(|ml| ml.streams_charts()),
+            anomaly_charts: ml_options
+                .as_ref()
+                .is_some_and(|ml| ml.stream_anomaly_charts),
         },
     );
-    if let Some(ml) = &ml {
-        ml.connect(&sending);
-    }
+    let ml = match ml_options {
+        Some(options) => Some(ml::open(&mut parts, &settings, options, &queries, &sending).await),
+        None => None,
+    };
 
     steps.next("RRD structures");
     let contexts = contexts::open(

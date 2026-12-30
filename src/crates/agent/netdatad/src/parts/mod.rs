@@ -14,8 +14,8 @@
 //! 2. [`metadata`]: databases and their writer. Archived hosts and charts are read from them.
 //!    [`model::hosts`]: the model without a host, which the parts below keep.
 //! 3. [`functions`]: the calls, and dynamic configuration. [`registry`]. [`cloud`], which hears of all that follows.
-//! 4. [`health`] and [`ml`]: only their state, so that hosts and charts can have it.
-//! 5. [`streaming`]: the side that sends. [`contexts`], empty. Then the side that receives, which refuses children for now.
+//! 4. [`health`]: only its state, so that hosts and charts can have it.
+//! 5. [`streaming`]: the side that sends. [`ml`], which sends its models there: only its state. [`contexts`], empty. Then the side that receives, which refuses children for now.
 //! 6. [`model`]: its hooks are connected with all of the above, so that no host is ever without them. The local host is
 //!    created here, with its labels from the system information; then the archived hosts are loaded.
 //! 7. [`health`]: the rules, and the thread that evaluates them; then the same for [`alerts`]. [`cloud`]: the claim.
@@ -38,9 +38,25 @@
 //! [`model::open`] gives it the hooks (`Hosts::connect`) before the first host: until then the model refuses to make one.
 //! See [`model`] for the hooks.
 //!
-//! So hosts, hooks and engines own each other, and streaming and machine learning do too. Nothing cuts this circle: the
-//! values live until the process exits, and their `Drop` never runs. What has to happen at the end, such as storing or
-//! telling a peer, must be a stop that is given to [`Parts`].
+//! So hosts, hooks and engines own each other. Nothing cuts this circle: the hosts and all that the hooks lead to live until
+//! the process exits, and their `Drop` never runs. What has to happen at the end, such as storing or telling a peer, must be
+//! a stop that is given to [`Parts`]. Health and Cloud keep only a `Weak` of the hosts.
+//!
+//! # What is still connected later
+//!
+//! Some engines need each other without the hosts between them. Then one of the two is made first and gets the other
+//! when that is there, in most cases as a `Weak`, and before the first host unless this list says otherwise:
+//!
+//! - `World` of [`streaming`] gets the side that receives. The side that sends asks it, and is needed to make the other.
+//! - [`cloud::Facts`] get streaming, which asks for the claim.
+//! - The rotation of [`storage`] gets the contexts, which need the tiers. What was dropped before is no news: they have loaded
+//!   nothing yet.
+//! - The nodes of [`cloud`] get the connection, the contexts and health after the hosts were loaded, in [`cloud::join`]. What
+//!   happens before leaves a mark and is told when Cloud is there.
+//! - [`health`] gets the rules of `alerts.d` when [`alerts::open`] has made them, if alerts are on at all.
+//! - The functions of the local host get that host when it is made: dynamic configuration needs them before.
+//! - [`web::Front`] gets the endpoints last. Its sockets are open since before the change of user, and until then it answers
+//!   503.
 //!
 //! [`Parts`]: crate::frame::Parts
 //! [`Step`]: crate::shutdown::Step

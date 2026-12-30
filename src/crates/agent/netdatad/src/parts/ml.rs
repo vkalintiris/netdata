@@ -6,7 +6,8 @@
 //! - Gives: [`Ml`] to the hooks of the model, to the API and to [`pulse`](super::pulse).
 //! - Runs: `Workers` has threads of its own, which train all the time. A thread adds up what the dimensions say each
 //!   second, and makes the charts. Models of new dimensions are read in the background: collectors do not wait for a disk.
-//! - Start: [`open`] before the model, [`start`] after all hosts are loaded.
+//! - Start: [`options`] before streaming, which sends the charts too. [`open`] after it, but before the first host. [`start`]
+//!   after all hosts are loaded.
 //! - Stop: [`Step::MachineLearning`]: detection and the reader first, then the workers, which store the models that wait.
 //!   `ml.db` closes in [`Step::Databases`].
 //! - Without `ml.db` the models live only in memory.
@@ -15,7 +16,7 @@
 mod store;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use nd_api::endpoints::{MlFacts, MlMetrics, MlState};
@@ -126,7 +127,7 @@ impl Target for Found {
 struct Dimensions {
     /// Queries of users that run now.
     queries: Arc<AtomicUsize>,
-    streaming: Arc<OnceLock<Sending>>,
+    sending: Sending,
 }
 
 fn target(
@@ -171,12 +172,12 @@ impl Registry for Dimensions {
         if host.flags().intersects(away) || chart.flags().contains(ChartFlags::OBSOLETE) {
             return Resolved::Unavailable;
         }
-        target(&host, &chart, &dimension, self.streaming.get())
+        target(&host, &chart, &dimension, Some(&self.sending))
             .map_or(Resolved::Gone, Resolved::Found)
     }
 
     fn may_train(&self) -> bool {
-        self.queries.load(Relaxed) == 0 && self.streaming.get().is_none_or(|s| s.may_train())
+        self.queries.load(Relaxed) == 0 && self.sending.may_train()
     }
 }
 
@@ -184,19 +185,13 @@ pub struct Ml {
     trainer: Arc<Trainer<Dimensions>>,
     /// New dimensions, whose models are not read yet.
     new: Mutex<Vec<Weak<Dimension>>>,
-    /// It is made later.
-    streaming: Arc<OnceLock<Sending>>,
+    sending: Sending,
     /// Of the state of all hosts, as of the last detection.
     bytes: AtomicU64,
 }
 
-/// Reads the configuration and opens `ml.db`. `None` when machine learning is off. `queries` counts the queries of users that
-/// run now.
-pub async fn open(
-    parts: &mut Parts,
-    settings: &Settings,
-    queries: &Arc<AtomicUsize>,
-) -> Option<Arc<Ml>> {
+/// Reads the configuration. `None` when machine learning is off.
+pub fn options(settings: &Settings) -> Option<MlConfig> {
     let config = MlConfig::load(
         &settings.config,
         &Environment {
@@ -207,9 +202,17 @@ pub async fn open(
             dbengine: settings.db.mode == DbMode::DbEngine,
         },
     );
-    if !config.enabled {
-        return None;
-    }
+    config.enabled.then_some(config)
+}
+
+/// Opens `ml.db`. `queries` counts the queries of users that run now.
+pub async fn open(
+    parts: &mut Parts,
+    settings: &Settings,
+    config: MlConfig,
+    queries: &Arc<AtomicUsize>,
+    sending: &Sending,
+) -> Arc<Ml> {
     let location = nd_sqlite::Location::Directory(settings.directories.cache.clone());
     let databases = nd_sqlite::Config::new(location, settings::sqlite(&settings.config));
     let opened = tokio::task::spawn_blocking(move || nd_sqlite::open_ml(&databases)).await;
@@ -228,30 +231,19 @@ pub async fn open(
         }
         Err(_) => nd_log::fatal!("the start of machine learning panicked"),
     };
-    let streaming = Arc::default();
     let registry = Dimensions {
         queries: queries.clone(),
-        streaming: Arc::clone(&streaming),
+        sending: sending.clone(),
     };
-    Some(Arc::new(Ml {
+    Arc::new(Ml {
         trainer: Arc::new(Trainer::new(Arc::new(config), registry, store)),
         new: Mutex::default(),
-        streaming,
+        sending: sending.clone(),
         bytes: AtomicU64::new(0),
-    }))
+    })
 }
 
 impl Ml {
-    pub fn connect(&self, sending: &Sending) {
-        // there is one
-        let _ = self.streaming.set(sending.clone());
-    }
-
-    /// The charts of the detection go to the parent too.
-    pub fn streams_charts(&self) -> bool {
-        self.trainer.config().stream_anomaly_charts
-    }
-
     /// A trained model that a child sent.
     pub fn model_received(&self, host: &Arc<Host>, payload: &[u8]) {
         let find = |chart: &str, dimension: &str| {
@@ -261,7 +253,7 @@ impl Ml {
             let Some(dimension) = chart.dimension(dimension) else {
                 return Lookup::Unknown;
             };
-            target(host, &chart, &dimension, self.streaming.get())
+            target(host, &chart, &dimension, Some(&self.sending))
                 .map_or(Lookup::NoMl, Lookup::Found)
         };
         // the trainer logs and counts what is wrong with it
@@ -273,7 +265,7 @@ impl Ml {
 /// What the hooks of the model tell.
 impl Ml {
     /// `hosts to skip from training` does not name it.
-    pub fn takes(&self, hostname: &str) -> bool {
+    fn takes(&self, hostname: &str) -> bool {
         self.trainer.config().host_enabled(hostname)
     }
 
