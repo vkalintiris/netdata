@@ -11,6 +11,7 @@
 pub mod pending;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nd_base::DbMode;
@@ -34,6 +35,18 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// Changes that may wait. [`pending`] stays far below it, so there is always room for what the others submit.
 const CAPACITY: usize = 1 << 20;
 const CLOSE_PATIENCE: Duration = Duration::from_secs(5);
+/// What the last writes leave of the time of a stop: for their commit, which may stall on a busy disk, for the close of the
+/// databases, which optimizes them and copies their logs, and for what follows. With less than this left, the databases
+/// are not closed: the next start replays their logs.
+const RESERVE: Duration = Duration::from_secs(30);
+/// Last writes that begin late get this much, as they may be few, but never up to the very end.
+const LATE: Duration = Duration::from_secs(5);
+
+/// How long the last writes may take when `left` is left of the stop.
+fn time_to_flush(left: Duration) -> Duration {
+    let late = LATE.min(left.saturating_sub(FOR_THE_REST));
+    left.saturating_sub(RESERVE).max(late)
+}
 
 pub struct Metadata {
     store: Arc<Store>,
@@ -160,9 +173,17 @@ pub async fn start(
         joined.submit_or_log(vec![event(AgentEvent::ShutdownTime, value)]);
     }
 
+    let cut_short = Arc::new(AtomicBool::new(false));
+    let was_cut_short = cut_short.clone();
     let readers = joined.clone();
-    parts.on_stop_blocking(Step::Databases, "databases", move || {
+    parts.on_stop_with_time(Step::Databases, "databases", move |left| {
         readers.readers.lock().clear();
+        if was_cut_short.load(Ordering::Relaxed) || left < RESERVE {
+            tracing::warn!(
+                "METADATA: the databases are not closed, there is no time for it. The next start replays their logs"
+            );
+            return;
+        }
         for database in [context, meta] {
             // what stays open is replayed from its log at the next start, and is logged
             let _ = database.close(CLOSE_PATIENCE);
@@ -170,10 +191,17 @@ pub async fn start(
     });
     let writer = joined.writer.clone();
     parts.on_stop_with_time(Step::Metadata, "metadata", move |left| {
-        let ended = writer.shutdown_while_writing(PATIENCE, left.saturating_sub(FOR_THE_REST));
+        let flush = time_to_flush(left);
+        let mut ended = writer.shutdown_while_writing(PATIENCE, flush);
+        if !ended.finished {
+            // it writes nothing more, but what it is committing is lost when the daemon exits under it
+            let commit = left.saturating_sub(flush).saturating_sub(FOR_THE_REST);
+            ended = writer.shutdown_while_writing(PATIENCE, commit);
+        }
         if ended.dropped > 0 {
             tracing::error!("METADATA: {} changes were not stored", ended.dropped);
         }
+        cut_short.store(!ended.finished || ended.dropped > 0, Ordering::Relaxed);
     });
     joined
 }
@@ -280,5 +308,18 @@ impl Metadata {
             median(AgentEvent::StartTime),
             median(AgentEvent::ShutdownTime),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_writes_leave_time_for_the_end() {
+        for (left, expected) in [(135, 105), (40, 10), (32, 5), (20, 5), (12, 2), (10, 0)] {
+            let given = time_to_flush(Duration::from_secs(left));
+            assert_eq!(given, Duration::from_secs(expected), "{left} s left");
+        }
     }
 }

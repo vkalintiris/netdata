@@ -103,6 +103,14 @@ impl Nodes {
             tracing::error!("ACLK: Cloud gave a node id to '{machine_guid}', which is not here");
             return;
         };
+        // held until the id is queued for the database: a removal in between would be undone by it
+        let Some(host) = host.pin() else {
+            tracing::info!(
+                "ACLK: ignoring the node id of '{}', it is being removed",
+                host.info().hostname
+            );
+            return;
+        };
         let known = host.node_id.load_full().map(|id| *id);
         let claim = *self.claim.lock();
         let is_ours = {

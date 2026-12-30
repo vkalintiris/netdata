@@ -1075,6 +1075,95 @@ fn the_rows_of_new_dimensions_overtake_what_describes_them() {
     assert_eq!(order, ["under way", "rows", "deletion", "labels"]);
 }
 
+#[test]
+fn a_node_that_cloud_forgot_does_not_get_its_id_back_from_the_queue() {
+    let daemon = empty();
+    daemon.apply(&[stored_host(CHILD, 1)]);
+    let writer = writer(&daemon, 1000);
+    let held = daemon.meta.lock().unwrap();
+    writer.submit(vec![stored_chart(1, CHILD)], |_| ()).unwrap();
+    while writer.waiting() != 0 {
+        std::thread::yield_now();
+    }
+    let node_id = Write::NodeId {
+        host: CHILD,
+        node_id: Some(Uuid::from_u128(5)),
+    };
+    writer.submit(vec![node_id], |_| ()).unwrap();
+    writer
+        .submit(vec![Write::UnregisterNode(CHILD)], |_| ())
+        .unwrap();
+    drop(held);
+    let ended = writer.shutdown(Duration::from_secs(30));
+    assert!(ended.finished && ended.dropped == 0);
+    assert_eq!(
+        daemon.count("SELECT count(*) FROM node_instance WHERE node_id IS NOT NULL"),
+        0
+    );
+}
+
+#[test]
+fn what_describes_a_host_goes_before_the_charts_that_wait() {
+    let daemon = empty();
+    let writer = writer(&daemon, 1000);
+    let (tell, told) = mpsc::channel();
+    let submit = |name: &'static str, batch: Vec<Write>| {
+        let tell = tell.clone();
+        writer
+            .submit(batch, move |_| tell.send(name).unwrap())
+            .unwrap();
+    };
+    let held = daemon.meta.lock().unwrap();
+    submit("under way", vec![stored_chart(1, CHILD)]);
+    while writer.waiting() != 0 {
+        std::thread::yield_now();
+    }
+    submit("charts", vec![stored_chart(2, CHILD)]);
+    submit("forgotten", vec![Write::UnregisterNode(CHILD)]);
+    submit("more charts", vec![stored_chart(3, CHILD)]);
+    let labels = Write::HostLabels {
+        host: CHILD,
+        labels: vec![label("a", "1")],
+    };
+    submit("host", vec![stored_host(CHILD, 1), labels]);
+    drop(held);
+    let ended = writer.shutdown(Duration::from_secs(30));
+    assert!(ended.finished && ended.dropped == 0);
+    let order: Vec<_> = told.try_iter().collect();
+    // not before what changes the same rows
+    assert_eq!(
+        order,
+        ["under way", "charts", "forgotten", "host", "more charts"]
+    );
+}
+
+#[test]
+fn no_commit_of_a_stop_copies_the_log() {
+    let daemon = empty();
+    let writer = writer(&daemon, 1000);
+    let pages = || -> i64 {
+        let db = daemon.meta.lock().unwrap();
+        db.query_first("PRAGMA wal_autocheckpoint", [], |row| row.get(0).unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    assert_ne!(pages(), 0);
+    let held = daemon.meta.lock().unwrap();
+    writer.submit(vec![stored_chart(1, CHILD)], |_| ()).unwrap();
+    while writer.waiting() != 0 {
+        std::thread::yield_now();
+    }
+    writer.submit(vec![stored_chart(2, CHILD)], |_| ()).unwrap();
+    std::thread::scope(|scope| {
+        let stop = scope.spawn(|| writer.shutdown(Duration::from_secs(30)));
+        // the stop is known to the writer before it takes the next batch
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+        assert!(stop.join().unwrap().finished);
+    });
+    assert_eq!(pages(), 0);
+}
+
 /// An engine whose answers take as long as a slow disk.
 struct Unhurried(Duration);
 

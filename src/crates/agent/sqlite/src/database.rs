@@ -281,6 +281,15 @@ impl Database {
         }
     }
 
+    /// No commit copies the log into the database any more: for the last writes of a stop, which must end in time. The
+    /// close copies it, or the next start replays it. A closed database is left as it is.
+    pub fn stop_checkpoints(&self) -> rusqlite::Result<()> {
+        match self.lock() {
+            Ok(writer) => writer.raw().pragma_update(None, "wal_autocheckpoint", 0),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// A page cache counter of the writing connection, without waiting for a transaction of the writer: at most
     /// for the statement that is running. None once closed. For the statistics of
     /// `sql_metadata_cache_stats()` and `sql_context_cache_stats()`.

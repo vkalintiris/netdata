@@ -2,8 +2,9 @@
 //! Stores what changed in the model. The model marks the objects, and every few seconds all marked ones go to the writer. So
 //! a collector never waits for the disk, and a chart that changes often is written once.
 //!
-//! The rows of hosts, charts and dimensions come first, for all hosts: without them the stored samples of a new dimension are
-//! lost, as the next start gives it another id. Labels and the like come when no such row waits.
+//! What describes the hosts comes first, for all of them: a host without its row is not loaded at the next start. Then the
+//! rows of charts and dimensions: without them the stored samples of a new dimension are lost, as the next start gives it
+//! another id. Labels of charts come when no such row waits. So a stop that runs out of time loses what matters least.
 //!
 //! The model of a large parent changes faster than a disk takes it. So marks stay where they are while the writer is behind.
 //!
@@ -27,8 +28,8 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{Metadata, PATIENCE};
-use crate::frame::{FOR_THE_REST, Parts};
+use super::{Metadata, PATIENCE, time_to_flush};
+use crate::frame::Parts;
 use crate::shutdown::Step;
 
 /// C looks every 5 seconds. A child that replicates fills pages within seconds, and its samples should not be on the disk
@@ -135,19 +136,11 @@ fn mark_all(host: &Host) {
     );
 }
 
-/// The row of the host. Whether it was marked.
-fn of_host(host: &Host, health: &Health, batch: &mut Vec<Write>) -> bool {
-    let flags = host.clear_flags(HostFlags::METADATA_INFO);
-    let is_marked = flags.contains(HostFlags::METADATA_INFO);
-    if is_marked {
+/// What is marked of the host itself: its row, its system information, its labels.
+fn of_host(host: &Host, health: &Health, batch: &mut Vec<Write>) {
+    let flags = host.clear_flags(HostFlags::METADATA_INFO | HostFlags::METADATA_LABELS);
+    if flags.contains(HostFlags::METADATA_INFO) {
         batch.push(Write::Host(Box::new(host_row(host, health))));
-    }
-    is_marked
-}
-
-/// What describes the host.
-fn about_host(host: &Host, has_system: bool, batch: &mut Vec<Write>) {
-    if has_system {
         let system = host.info().system.clone();
         let values = SYSTEM_FIELDS.iter().filter_map(|field| {
             let value = system.get(field.field).map(str::to_owned);
@@ -158,7 +151,6 @@ fn about_host(host: &Host, has_system: bool, batch: &mut Vec<Write>) {
             values: values.collect(),
         });
     }
-    let flags = host.clear_flags(HostFlags::METADATA_LABELS);
     if flags.contains(HostFlags::METADATA_LABELS) {
         batch.push(Write::HostLabels {
             host: host.machine_guid,
@@ -228,17 +220,14 @@ fn has_room(writer: &Writer, waiting: impl Fn(&Writer) -> usize, until: Instant)
     true
 }
 
-/// What describes a host or a chart whose row is on its way to the database.
-enum Description {
-    Host { host: Weak<Host>, has_system: bool },
-    Chart(Weak<Host>, Weak<Chart>),
-}
+/// A chart whose row is on its way to the database, and whose labels are not yet.
+struct Description(Weak<Host>, Weak<Chart>);
 
 struct Pending {
     metadata: Arc<Metadata>,
     hosts: Arc<Hosts>,
     health: Arc<Health>,
-    /// What is still to be described, by the id of the host or chart. It stays here while the writer has better to do.
+    /// What is still to be described, by the id of the chart. It stays here while the writer has better to do.
     later: Mutex<HashMap<Uuid, Description>>,
 }
 
@@ -248,29 +237,10 @@ impl Pending {
         self.store_rows(until) && self.store_descriptions(until)
     }
 
-    /// Notes that something is to be described, too.
-    fn describe(&self, id: Uuid, new: Description) {
-        let mut later = self.later.lock();
-        let had_system = matches!(
-            later.get(&id),
-            Some(Description::Host {
-                has_system: true,
-                ..
-            })
-        );
-        let new = match new {
-            Description::Host { host, has_system } => Description::Host {
-                host,
-                has_system: has_system || had_system,
-            },
-            chart => chart,
-        };
-        later.insert(id, new);
-    }
-
     fn store_rows(&self, until: Instant) -> bool {
         let writer = self.metadata.writer();
         let mut batch = Batch::default();
+        let mut marked = Vec::new();
         for host in self.hosts.all() {
             let flags = host.flags();
             if flags.intersects(HostFlags::ARCHIVED | HostFlags::REMOVED)
@@ -279,26 +249,27 @@ impl Pending {
                 continue;
             }
             host.clear_flags(HostFlags::METADATA_UPDATE);
+            batch.hosts.push(Arc::downgrade(&host));
+            of_host(&host, &self.health, &mut batch.writes);
+            marked.push(host);
+        }
+        batch.submit(&self.metadata);
+        let mut marked = marked.into_iter();
+        while let Some(host) = marked.next() {
             let weak = Arc::downgrade(&host);
             batch.hosts.push(weak.clone());
-            let has_system = of_host(&host, &self.health, &mut batch.writes);
-            if has_system || flags.contains(HostFlags::METADATA_LABELS) {
-                let new = Description::Host {
-                    host: weak.clone(),
-                    has_system,
-                };
-                self.describe(host.machine_guid, new);
-            }
             for chart in host.charts() {
                 if of_chart(&host, &chart, &mut batch.writes) {
-                    let new = Description::Chart(weak.clone(), Arc::downgrade(&chart));
-                    self.describe(chart.uuid, new);
+                    let new = Description(weak.clone(), Arc::downgrade(&chart));
+                    self.later.lock().insert(chart.uuid, new);
                 }
                 if batch.writes.len() >= BATCH {
                     batch.submit(&self.metadata);
                     batch.hosts.push(weak.clone());
                     if !has_room(writer, Writer::waiting_first, until) {
-                        host.set_flags(HostFlags::METADATA_UPDATE);
+                        for host in std::iter::once(host).chain(marked) {
+                            host.set_flags(HostFlags::METADATA_UPDATE);
+                        }
                         return false;
                     }
                 }
@@ -312,32 +283,23 @@ impl Pending {
         let writer = self.metadata.writer();
         let mut batch = Batch::default();
         let mut later = std::mem::take(&mut *self.later.lock()).into_iter();
-        while let Some((_, description)) = later.next() {
-            let host = match description {
-                Description::Host { host, has_system } => {
-                    if let Some(host) = host.upgrade() {
-                        about_host(&host, has_system, &mut batch.writes);
-                    }
-                    host
-                }
-                Description::Chart(host, chart) => {
-                    if let Some(chart) = chart.upgrade() {
-                        batch.writes.push(Write::ChartLabels {
-                            chart: chart.uuid,
-                            labels: rows(&chart.labels()),
-                        });
-                    }
-                    host
-                }
-            };
+        while let Some((_, Description(host, chart))) = later.next() {
+            if let Some(chart) = chart.upgrade() {
+                batch.writes.push(Write::ChartLabels {
+                    chart: chart.uuid,
+                    labels: rows(&chart.labels()),
+                });
+            }
             if !batch.hosts.last().is_some_and(|last| last.ptr_eq(&host)) {
                 batch.hosts.push(host);
             }
             if batch.writes.len() >= BATCH {
                 batch.submit(&self.metadata);
                 if !has_room(writer, Writer::waiting, until) {
+                    // what was marked meanwhile is newer
+                    let mut kept = self.later.lock();
                     for (id, description) in later {
-                        self.describe(id, description);
+                        kept.entry(id).or_insert(description);
                     }
                     return false;
                 }
@@ -376,7 +338,7 @@ pub fn start(
     );
     let at_end = pending.clone();
     parts.on_stop_with_time(Step::Workers, "changes of the metadata", move |left| {
-        let until = Instant::now() + left.saturating_sub(2 * FOR_THE_REST);
+        let until = Instant::now() + time_to_flush(left);
         *last.lock() = Some(Handle::current().spawn_blocking(move || {
             if !at_end.store(until) {
                 tracing::error!("METADATA: not all of the last changes were stored in time");

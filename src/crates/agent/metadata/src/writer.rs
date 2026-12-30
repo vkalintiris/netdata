@@ -176,7 +176,18 @@ impl Writer {
         queue.waiting += batch.len();
         if !batch.is_empty() && batch.iter().all(Write::comes_first) {
             queue.waiting_first += batch.len();
-            queue.first.push_back((batch, Box::new(done)));
+            let at = if batch.iter().all(Write::describes_a_host) {
+                let other =
+                    |(waiting, _): &(Vec<Write>, Done)| !waiting.iter().all(Write::is_of_a_chart);
+                queue
+                    .first
+                    .iter()
+                    .rposition(other)
+                    .map_or(0, |last| last + 1)
+            } else {
+                queue.first.len()
+            };
+            queue.first.insert(at, (batch, Box::new(done)));
         } else {
             queue.batches.push_back((batch, Box::new(done)));
         }
@@ -288,6 +299,7 @@ fn run(
         .map(|m| Instant::now() + m.limits().pass_every);
     let mut dropped = 0;
     let mut in_log = 0;
+    let mut checkpoints = true;
     let mut queue = shared.queue();
     loop {
         let now = Instant::now();
@@ -318,6 +330,13 @@ fn run(
         if let Some((batch, done)) = next {
             queue.waiting -= batch.len();
             drop(queue);
+            // a commit that copies the log can take longer than all the time there is, and nothing interrupts it
+            if stopping.is_some() && checkpoints {
+                checkpoints = false;
+                if let Err(e) = store.meta.stop_checkpoints() {
+                    tracing::warn!("METADATA: commits may still copy the log: {e}");
+                }
+            }
             let made = Cell::new(0);
             let go_on = || {
                 made.set(made.get() + 1);
@@ -344,8 +363,8 @@ fn run(
                 Failed { batch, error }
             });
             guarded("a done callback", || done(result));
-            // at the end it is done when the database closes, if there is time
-            if in_log >= CHECKPOINT_EVERY && stopping.is_none() {
+            // at the end it is done when the database closes, if there is time. A stop can have begun meanwhile
+            if in_log >= CHECKPOINT_EVERY && shared.queue().deadline.is_none() {
                 in_log = 0;
                 // it logs what fails
                 let _ = store.meta.checkpoint();

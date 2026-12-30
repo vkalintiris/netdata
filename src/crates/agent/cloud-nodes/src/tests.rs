@@ -16,7 +16,8 @@ use nd_functions::{
 };
 use nd_metadata::Write;
 use nd_model::{
-    Backfill, ChartSpec, DimensionSpec, Hooks, Host, HostData, HostSpec, Hosts, Replicating, SlotId,
+    Backfill, ChartSpec, DimensionSpec, Hooks, Host, HostData, HostError, HostSpec, Hosts,
+    Replicating, SlotId,
 };
 use netdata_health_engine::cloud::Request;
 use parking_lot::Mutex;
@@ -183,7 +184,12 @@ impl Daemon for FakeDaemon {
 struct FakeContexts {
     checks: Mutex<Vec<(Uuid, Option<u64>)>>,
     stops: Mutex<HashSet<Uuid>>,
+    /// Runs once, at the next new node id.
+    on_renamed: Mutex<Option<Meanwhile>>,
 }
+
+/// What another thread does at a given moment.
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 impl Contexts for FakeContexts {
     fn check(&self, host: &Uuid, version_hash: Option<u64>) {
@@ -192,7 +198,12 @@ impl Contexts for FakeContexts {
     fn stop(&self, host: &Uuid) {
         self.stops.lock().insert(*host);
     }
-    fn renamed(&self, _: &Host) {}
+    fn renamed(&self, _: &Host) {
+        let meanwhile = self.on_renamed.lock().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -223,6 +234,8 @@ struct Subsystems {
     replicating: Mutex<HashSet<Uuid>>,
     /// Those that have no data yet.
     empty: Mutex<HashSet<Uuid>>,
+    /// Runs once, during the next removal: Cloud knows, the host is still listed.
+    during_removal: Mutex<Option<Meanwhile>>,
 }
 
 impl Hooks for Subsystems {
@@ -236,6 +249,10 @@ impl Hooks for Subsystems {
     }
     fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
         self.nodes.get().unwrap().host_removed(host, replaced);
+        let meanwhile = self.during_removal.lock().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
     }
     fn host_data(&self, host: &Host) -> HostData {
         if self.empty.lock().contains(&host.machine_guid) {
@@ -753,6 +770,76 @@ fn a_removed_node_is_forgotten_there_and_here() {
     assert!(world.take().contains(&gone(4)));
     world.pass_time(60_000);
     assert!(!world.take().contains(&gone(4)));
+}
+
+#[test]
+fn a_node_cannot_be_removed_while_its_new_id_is_stored() {
+    let world = World::known(claim(1));
+    let child = world.known_child(2);
+    child.node_id.store(None);
+    world.leave(&child, 0);
+    world.pass_time(60_000);
+    world.take();
+
+    let refused = Arc::new(Mutex::new(None));
+    let (hosts, host, told) = (world.hosts.clone(), child.clone(), refused.clone());
+    *world.contexts.on_renamed.lock() = Some(Box::new(move || {
+        *told.lock() = Some(hosts.remove_host(&host));
+    }));
+    world.registered(child.machine_guid, id(2));
+    assert_eq!(*refused.lock(), Some(Err(HostError::Busy)));
+
+    // afterwards it goes, and the database hears of that last
+    world.remove(&child);
+    assert_eq!(
+        world.daemon.writes.lock().last(),
+        Some(&Write::UnregisterNode(child.machine_guid))
+    );
+}
+
+#[test]
+fn an_id_that_comes_during_the_removal_is_dropped() {
+    let world = World::known(claim(1));
+    let child = world.known_child(2);
+    child.node_id.store(None);
+    world.leave(&child, 0);
+    world.pass_time(60_000);
+    world.take();
+    world.daemon.writes.lock().clear();
+
+    let (nodes, guid) = (world.nodes.clone(), child.machine_guid);
+    *world.hooks.during_removal.lock() = Some(Box::new(move || {
+        nodes.obey(Inbound::CreateNodeInstanceResult(
+            CreateNodeInstanceResult {
+                node_id: id(2).to_string(),
+                machine_guid: guid.to_string(),
+            },
+        ));
+    }));
+    world.remove(&child);
+    assert_eq!(*world.daemon.writes.lock(), []);
+    assert!(child.node_id.load().is_none());
+}
+
+#[test]
+fn a_node_that_is_being_removed_is_not_introduced_again() {
+    let world = World::known(claim(1));
+    let child = world.known_child(2);
+    world.leave(&child, 0);
+    world.pass_time(60_000);
+    world.take();
+
+    let (nodes, millis, host) = (world.nodes.clone(), world.millis.clone(), child.clone());
+    *world.hooks.during_removal.lock() = Some(Box::new(move || {
+        // something was due for it, and the thread gets to it now
+        nodes.tell_state(&host, Duration::ZERO);
+        millis.fetch_add(1, SeqCst);
+        nodes.look();
+    }));
+    world.remove(&child);
+    world.pass_time(60_000);
+    assert!(!world.states().contains(&Sent::Create(child.machine_guid)));
+    assert!(!world.nodes.board.lock().has(&child.machine_guid));
 }
 
 #[test]

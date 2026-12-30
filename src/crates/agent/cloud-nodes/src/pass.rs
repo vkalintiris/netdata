@@ -254,8 +254,14 @@ impl Nodes {
         }
         let due = self.board.lock().take_due(now);
         for (what, guid) in due {
-            let Some(host) = hosts.by_guid(&guid) else {
+            let Some(listed) = hosts.by_guid(&guid) else {
                 self.board.lock().remove(&guid);
+                continue;
+            };
+            // nothing of a node goes out while it is being removed: Cloud could register it again
+            let Some(host) = listed.pin() else {
+                // the removal can still give up
+                self.mark(|board, now| board.node(guid).arm(what, now + SOON));
                 continue;
             };
             // one node that fails does not take the others of this pass with it

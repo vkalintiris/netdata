@@ -24,7 +24,8 @@ pub(crate) const LABEL_SOURCE_MASK: u32 = (1 << 29) - 1;
 ///
 /// The samples of a dimension are found again only by its row and that of its chart and host. These writes, and those
 /// that change the same rows, overtake all others in the [`Writer`](crate::Writer) when they are in a batch of their own.
-/// Among themselves they keep the order.
+/// Among themselves they keep the order, but for a batch that only describes hosts: it goes before the charts and
+/// dimensions that wait, as a host without its row is not loaded at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     Host(Box<Host>),
@@ -106,11 +107,33 @@ impl Write {
         matches!(
             self,
             Self::Host(_)
+                | Self::SystemInfo { .. }
+                | Self::HostLabels { .. }
+                | Self::HostLabel { .. }
+                | Self::ClaimId { .. }
+                | Self::NodeId { .. }
+                | Self::InvalidateNodeIds { .. }
                 | Self::UnregisterNode(_)
                 | Self::MachineGuidChanged(_)
                 | Self::Chart(_)
                 | Self::Dimension(_)
                 | Self::DeleteDimension(_)
+        )
+    }
+
+    /// Whether it says what a host is.
+    pub(crate) fn describes_a_host(&self) -> bool {
+        matches!(
+            self,
+            Self::Host(_) | Self::SystemInfo { .. } | Self::HostLabels { .. }
+        )
+    }
+
+    /// Whether it is the row of a chart or of a dimension, or its end.
+    pub(crate) fn is_of_a_chart(&self) -> bool {
+        matches!(
+            self,
+            Self::Chart(_) | Self::Dimension(_) | Self::DeleteDimension(_)
         )
     }
 
