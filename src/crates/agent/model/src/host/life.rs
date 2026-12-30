@@ -211,7 +211,10 @@ impl Host {
     fn came_online(&self, how: HostFlags, now: Seconds) {
         self.last_connected.store(now, Relaxed);
         self.last_disconnected.store(0, Relaxed);
-        self.update_flags(how, HostFlags::ORPHAN);
+        // The time of the connection is in the row of the host, and the next start judges by it which ephemeral hosts are
+        // expired: it is stored also when the description is as before.
+        let to_store = HostFlags::METADATA_INFO | HostFlags::METADATA_UPDATE;
+        self.update_flags(how | to_store, HostFlags::ORPHAN);
     }
 
     /// The child of this connection is gone. Waits for the work that was started for it, so do not hold a

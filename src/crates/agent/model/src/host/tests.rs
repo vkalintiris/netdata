@@ -161,6 +161,21 @@ fn one_child_at_a_time() {
 }
 
 #[test]
+fn the_time_of_each_connection_is_to_be_stored() {
+    let (hosts, _, engine) = daemon(Arc::new(()));
+    let spec = host_spec(CHILD, "child", &[engine]);
+    let to_store = HostFlags::METADATA_INFO | HostFlags::METADATA_UPDATE;
+    for connected in [1000, 2000] {
+        let pin = hosts.define_host(&spec, connected).unwrap();
+        pin.clear_flags(to_store);
+        let id = pin.attach(connected).unwrap();
+        assert!(pin.flags().contains(to_store), "{connected}");
+        assert_eq!(pin.last_connected(), connected);
+        pin.detach(id, connected + 1);
+    }
+}
+
+#[test]
 fn a_child_that_left_is_archived_and_comes_back() {
     let hooks = Arc::new(Daemon::default());
     let (hosts, _, engine) = daemon(hooks.clone());

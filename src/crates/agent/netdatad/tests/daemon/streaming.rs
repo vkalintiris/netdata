@@ -120,6 +120,51 @@ fn a_parent_has_the_history_the_functions_and_the_alerts_of_a_child() {
     assert!(receiving.stop(Signal::SIGTERM).success());
 }
 
+/// The next start of the parent judges by the stored time of the last connection which ephemeral nodes are expired.
+#[test]
+fn an_ephemeral_child_that_came_back_as_it_was_is_not_expired() {
+    let parent = parent("");
+    parent.configure("[db]\n cleanup ephemeral hosts after = 1h\n");
+    let child = child("child", &parent);
+    child.configure("[global]\n is ephemeral node = yes\n");
+
+    let receiving = parent.start();
+    let db = nd_sqlite::rusqlite::Connection::open(parent.at("cache/netdata-meta.db")).unwrap();
+    db.busy_timeout(PATIENCE).unwrap();
+    let last_connected = |least: i64| {
+        wait_for("the time of the connection", || {
+            let sql = "SELECT last_connected FROM host WHERE hostname = 'child'";
+            let stored = db.query_row(sql, [], |row| row.get::<_, i64>(0)).ok()?;
+            (stored >= least).then_some(stored)
+        })
+    };
+    let sending = child.start();
+    let first = last_connected(1);
+    wait_for("samples", || {
+        (samples_of(&parent, "child").len() > 3).then_some(())
+    });
+    assert!(sending.stop(Signal::SIGTERM).success());
+    let sending = child.start();
+    last_connected(first + 1);
+    assert!(sending.stop(Signal::SIGTERM).success());
+    assert!(receiving.stop(Signal::SIGTERM).success());
+
+    let receiving = parent.start();
+    wait_for("the history of the child", || {
+        (samples_of(&parent, "child").len() > 3).then_some(())
+    });
+    assert!(receiving.stop(Signal::SIGTERM).success());
+
+    db.execute(
+        "UPDATE host SET last_connected = last_connected - 5000 WHERE hostname = 'child'",
+        [],
+    )
+    .unwrap();
+    let receiving = parent.start();
+    assert!(instance(&parent, "child").is_none());
+    assert!(receiving.stop(Signal::SIGTERM).success());
+}
+
 /// The children have what the parent lost, and send it again.
 #[test]
 fn a_parent_that_was_killed_gets_everything_again() {
