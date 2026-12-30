@@ -45,6 +45,8 @@ struct Database {
     cloud: Arc<Nodes>,
     /// Of hosts that are gone from the model.
     tiers: Box<[HostTier]>,
+    /// Set when dbengine hides samples: rows of metrics are not removed then.
+    keeps_rows: bool,
 }
 
 impl Database {
@@ -184,6 +186,10 @@ impl Backend for Database {
     }
 
     fn delete_metric(&self, metric: &Uuid) {
+        // its samples may be among those that dbengine cannot serve now
+        if self.keeps_rows {
+            return;
+        }
         // the writer keeps the row of a metric that somebody holds: a dimension can have it again
         self.metadata
             .submit_or_log(vec![Write::DeleteDimension(*metric)]);
@@ -257,6 +263,7 @@ pub fn open(
         streaming: streaming.clone(),
         cloud: cloud.clone(),
         tiers: storage.tiers.clone(),
+        keeps_rows: storage.hides_history(),
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
     let contexts = Arc::new(Catalogue::new(

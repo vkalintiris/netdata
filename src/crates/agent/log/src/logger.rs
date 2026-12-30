@@ -567,7 +567,15 @@ impl Logger {
             Sink::Off => true,
             Sink::Stderr => sink::write_stderr(&self.0.stderr, &line(format), deadline),
             Sink::Stdout => sink::write_stdout(&self.0.stdout, &line(format), deadline),
-            Sink::File(file) => file.write(&line(format), deadline),
+            Sink::File(file) => {
+                let line = line(format);
+                let written = file.write(&line, deadline);
+                // why the daemon ends must be read somewhere, also with a full disk
+                if !written && source == Source::Daemon && priority <= Priority::Alert {
+                    sink::write_given_stderr(&self.0.stderr, &line, deadline);
+                }
+                written
+            }
             Sink::Journal(journal) => {
                 journal.send(&format::journal(record), true)
                     || sink::write_stderr(&self.0.stderr, &line(format), deadline)

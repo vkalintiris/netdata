@@ -189,8 +189,8 @@ pub struct RecoveredDatafile {
     pub samples_estimated: bool,
     /// Its journal v1 was replayed in this run.
     pub replayed: bool,
-    /// Not all of its pages are known, because a journal could not be read for now. An index of them would hide the others
-    /// for good.
+    /// Not all of its pages are known: a journal could not be read for now, or pages are ahead of the clock. An index of
+    /// those that are known would hide the others for good.
     pub incomplete: bool,
     /// Times of the replayed pages, 0 when there were none.
     pub first_time_s: Seconds,
@@ -834,6 +834,8 @@ fn apply<R: Registry>(
     for descriptor in &transaction.descriptors {
         let known = registry.update_every_s(&descriptor.uuid);
         let Some(valid) = validate(descriptor, known, latest_s) else {
+            // good but for its time: a clock that is right believes it
+            datafile.incomplete |= validate(descriptor, known, 0).is_some();
             rejected.get_or_insert((0, *descriptor)).0 += 1;
             continue;
         };

@@ -34,7 +34,7 @@ mod writer;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -172,6 +172,8 @@ pub(crate) struct Shared {
     /// The memory that these pages may always take.
     least_room: AtomicU64,
     notifier: Option<Notifier>,
+    /// See [`Engine::hides_history`].
+    hidden_history: AtomicBool,
 }
 
 /// A tier that was asked for, and that the engine has not.
@@ -314,6 +316,7 @@ impl Engine {
                 .transpose()
                 .map_err(OpenError::Thread)?,
             config,
+            hidden_history: AtomicBool::new(false),
         });
         let opened: Vec<_> = thread::scope(|scope| {
             let threads: Vec<_> = locked
@@ -400,6 +403,12 @@ impl Engine {
     /// The tiers that work, from tier 0 on.
     pub fn tier_count(&self) -> usize {
         self.tiers.len()
+    }
+
+    /// Whether the start found samples on disk that it cannot serve. A metric that the engine does not know may then
+    /// have samples all the same.
+    pub fn hides_history(&self) -> bool {
+        self.shared.hidden_history.load(Relaxed)
     }
 
     pub fn tier(&self, number: usize) -> Option<Arc<dyn Tier>> {

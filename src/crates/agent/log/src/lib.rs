@@ -118,6 +118,11 @@ pub fn flush() -> bool {
     queue::OF_PROCESS.get().is_none_or(|queues| queues.flush())
 }
 
+/// For a daemon that goes to the background: closes the copy of the stderr it was started with.
+pub fn let_go_of_stderr() {
+    sys::let_go_of_stderr();
+}
+
 /// Whether stderr goes to the journal, from the `JOURNAL_STREAM` variable of systemd.
 pub fn stderr_is_journal(journal_stream: Option<&str>) -> bool {
     journal_stream.is_some_and(|s| sys::is_stream(std::io::stderr().as_fd(), s))

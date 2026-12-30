@@ -22,6 +22,7 @@ mod backend;
 mod catalogue;
 mod context;
 mod host;
+mod identities;
 mod instance;
 mod list;
 mod load;

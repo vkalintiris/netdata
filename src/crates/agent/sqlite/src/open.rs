@@ -180,12 +180,18 @@ fn take_markers(dir: &Path, force_recover: bool) {
     }
     if marker::consume(&dir.join(marker::META_DELETE)) {
         let bad = dir.join("netdata-meta.bad");
-        if let Err(error) = fs::rename(&file, &bad) {
-            tracing::error!(
+        match fs::rename(&file, &bad) {
+            // the user learns why charts and alerts of before are gone, and where they are
+            Ok(()) => tracing::error!(
+                "The metadata database was damaged: a new one is started, without what the old one had. The old one is \
+                 {}",
+                bad.display()
+            ),
+            Err(error) => tracing::error!(
                 "Failed to rename {} to {}: {error}",
                 file.display(),
                 bad.display()
-            );
+            ),
         }
     }
 }

@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
+use crate::identities::Identities;
 use crate::{
     Backend, CardinalityLimit, ChartDescription, Context, Counts, Instance, LiveChart, Settings,
     Span, Unreadable, Window,
@@ -72,6 +73,8 @@ pub struct Host<L: LiveChart> {
     checks: Mutex<Checks>,
     /// The hidden charts that were dropped from memory. The database does not know which are.
     pub(crate) hidden: Mutex<FxHashSet<Uuid>>,
+    /// Of what is stored and not listed. Dropped with the instances, and read again with them.
+    pub(crate) identities: Mutex<Identities>,
     pub(crate) subscription: Mutex<Subscription>,
     span: Mutex<Option<Span>>,
     structure: AtomicU64,
@@ -81,6 +84,8 @@ pub struct Host<L: LiveChart> {
 /// Who may load and unload the instances.
 #[derive(Default)]
 struct Gate {
+    /// The identities of a host that is not stored were read.
+    remembered: bool,
     loaded: bool,
     users: usize,
     last_used: Seconds,
@@ -173,15 +178,28 @@ impl<L: LiveChart> OpenHost<L> {
         instance.span().is_some().then_some(instance)
     }
 
-    /// The identity that a chart had before, so that its history goes on. The same id in another context is another chart.
+    /// The identity that a chart had before, so that its history goes on. The same id in another context is another
+    /// chart, unless nothing of it has samples: then the stored one is taken.
     pub fn known_chart(&self, context: &str, id: &str) -> Option<Uuid> {
-        let instance = self.0.contexts.get(context)?.instances.get(id)?;
-        Some(instance.info().uuid)
+        let listed = || self.0.contexts.get(context)?.instances.get(id);
+        listed()
+            .map(|instance| instance.info().uuid)
+            .or_else(|| self.0.identities.lock().chart(id))
     }
     /// The identity that a dimension had before, so that its history goes on.
     pub fn known_dimension(&self, context: &str, chart: &str, id: &str) -> Option<Uuid> {
-        let instance = self.0.contexts.get(context)?.instances.get(chart)?;
-        Some(instance.metrics.get(id)?.uuid)
+        let listed = || {
+            self.0
+                .contexts
+                .get(context)?
+                .instances
+                .get(chart)?
+                .metrics
+                .get(id)
+        };
+        listed()
+            .map(|metric| metric.uuid)
+            .or_else(|| self.0.identities.lock().dimension(chart, id))
     }
 
     /// A chart came, was described differently, became obsolete or was revived. It keeps one instance while it lives, also
@@ -324,6 +342,7 @@ impl<L: LiveChart> Host<L> {
             survey_claimed: AtomicBool::new(!is_stored),
             checks: Mutex::default(),
             hidden: Mutex::default(),
+            identities: Mutex::default(),
             subscription: Mutex::default(),
             span: Mutex::default(),
             structure: AtomicU64::new(0),
@@ -455,6 +474,11 @@ impl<L: LiveChart> Host<L> {
             is_first = !self.surveyed.swap(true, Release);
             self.refresh_span();
         }
+        // A host in memory has no instances to load, and may have rows of a time when it had.
+        if !self.is_stored && !gate.remembered {
+            host.remember_identities();
+            gate.remembered = true;
+        }
         gate.in_passing &= in_passing;
         if !in_passing {
             gate.last_used = self.now();
@@ -499,6 +523,7 @@ impl<L: LiveChart> Host<L> {
             return;
         }
         gate.loaded = false;
+        *self.identities.lock() = Identities::default();
         let mut hidden = self.hidden.lock();
         for context in self.contexts.snapshot().iter() {
             for instance in context.instances.snapshot().iter() {

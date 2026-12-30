@@ -91,6 +91,9 @@ pub fn open_tier(
         if matches!(event, Event::PairLeftOut(..)) {
             counters.open_errors.fetch_add(1, Relaxed);
         }
+        if hides_samples(event) {
+            shared.hidden_history.store(true, Relaxed);
+        }
         log_event(number, event);
     }
 
@@ -175,6 +178,20 @@ pub fn open_tier(
         settling: None,
         _lock: lock,
     })
+}
+
+/// Whether samples that are on disk are not served in this run because of it.
+fn hides_samples(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PairSetAside(..)
+            | Event::PairLeftOut(..)
+            | Event::JournalDamaged(..)
+            | Event::JournalReadFailed(..)
+            | Event::JournalV2Unreadable(..)
+            | Event::PagesRejected { .. }
+            | Event::NotRebuilt(_)
+    )
 }
 
 fn log_event(tier: usize, event: &Event) {

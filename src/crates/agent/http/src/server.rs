@@ -37,6 +37,8 @@ const NAME_THREADS: usize = 8;
 const SMALL_BODY: usize = 64 * 1024;
 /// How often a client that waits for a [`Later`] is looked at.
 const LOOK: Duration = Duration::from_millis(100);
+/// How often a lasting failure to accept is said again.
+const SAY_AGAIN: Duration = Duration::from_secs(60);
 /// Bytes that the kernel takes of an answer beyond what is on its way. With more, a slow client would seem to take
 /// nothing for long, and the memory of one that never reads would not be counted.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -355,18 +357,13 @@ impl Acceptor {
         }
     }
 
-    async fn failed(e: std::io::Error) {
-        tracing::error!("accept failed: {e}");
-        // out of descriptors: do not spin
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
     async fn tcp(self, listener: TcpListener) {
+        let mut failures = Failures::default();
         while let Some(permit) = self.permit().await {
             let (stream, peer) = match listener.accept().await {
                 Ok(accepted) => accepted,
                 Err(e) => {
-                    Self::failed(e).await;
+                    failures.wait(e).await;
                     continue;
                 }
             };
@@ -389,11 +386,12 @@ impl Acceptor {
     }
 
     async fn unix(self, listener: UnixListener) {
+        let mut failures = Failures::default();
         while let Some(permit) = self.permit().await {
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
                 Err(e) => {
-                    Self::failed(e).await;
+                    failures.wait(e).await;
                     continue;
                 }
             };
@@ -403,6 +401,38 @@ impl Acceptor {
             client.port = "UNIX".into();
             self.spawn(Stream::Unix(stream), client, permit);
         }
+    }
+}
+
+/// The failures of one listener to accept.
+#[derive(Default)]
+struct Failures {
+    said: Option<Instant>,
+    unsaid: u64,
+}
+
+impl Failures {
+    /// The failures that were not said, when this one is to be said.
+    fn say(&mut self, now: Instant) -> Option<u64> {
+        if self
+            .said
+            .is_some_and(|at| now.duration_since(at) < SAY_AGAIN)
+        {
+            self.unsaid += 1;
+            return None;
+        }
+        self.said = Some(now);
+        Some(std::mem::take(&mut self.unsaid))
+    }
+
+    async fn wait(&mut self, e: std::io::Error) {
+        match self.say(Instant::now()) {
+            Some(0) => tracing::error!("accept failed: {e}"),
+            Some(unsaid) => tracing::error!("accept failed: {e} ({unsaid} more times since)"),
+            None => {}
+        }
+        // out of descriptors: do not spin
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -1287,5 +1317,15 @@ mod tests {
         }
         // others could write what they like
         assert_eq!(of("192.0.2.9:1", Some("192.0.2.1")), None);
+    }
+
+    #[test]
+    fn a_lasting_failure_to_accept_is_said_once_and_then_rarely() {
+        let start = Instant::now();
+        let mut failures = Failures::default();
+        let said: Vec<_> = (0..1201)
+            .filter_map(|tenths| failures.say(start + Duration::from_millis(100 * tenths)))
+            .collect();
+        assert_eq!(said, [0, 599, 599]);
     }
 }

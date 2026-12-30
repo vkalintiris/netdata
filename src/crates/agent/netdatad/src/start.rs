@@ -14,8 +14,11 @@
 //! 7. The daemon goes to the background, and becomes the user it runs as. `fork()` copies only the calling thread.
 //! 8. The runtime with its threads, which all have the credentials, the limits and the scheduling of the process.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -101,10 +104,33 @@ pub struct Ground {
     pub lock: Lock,
 }
 
+/// How long the threads of the runtime may take to run, after the system has accepted to make them.
+const WORKERS_START: Duration = Duration::from_secs(20);
+
+thread_local! {
+    static BUILDING_RUNTIME: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ends a daemon that cannot have its threads.
+fn no_threads(status: Option<&StatusFile>, why: String) -> ! {
+    tracing::error!("Cannot start the threads of the daemon: {why}");
+    // a fatal error takes a stack trace, which can hang without memory: the status file takes a stored one instead for a
+    // message that ends like this
+    if let Some(status) = status {
+        status.panicked(why, String::new());
+    }
+    fatal!("The runtime of the daemon failed or panicked");
+}
+
 /// Logs a panic with its stack trace, and keeps the trace for the status file. The thread may survive it: some parts
 /// catch the panics of their modules. Those that nobody catches end the daemon, see [`crate::frame`] and [`main`].
 fn log_panics(status: Arc<OnceLock<Arc<StatusFile>>>) {
     std::panic::set_hook(Box::new(move |panic| {
+        // tokio panics when a thread cannot start, and unwinding would wait for those that did, without end. Before the
+        // trace, which needs memory that may not be there.
+        if BUILDING_RUNTIME.get() {
+            no_threads(status.get().map(Arc::as_ref), panic.to_string());
+        }
         let trace = std::backtrace::Backtrace::force_capture().to_string();
         tracing::error!(stack_trace = trace, "{panic}");
         if let Some(status) = status.get() {
@@ -296,6 +322,7 @@ fn prepare(
         privileges::detach(|part| {
             status.startup_step(&format!("become daemon - {part}"));
         });
+        nd_log::let_go_of_stderr();
     }
     let pid_file = launch.pid_file.as_deref().and_then(|path| {
         status.startup_step("become daemon - write pid");
@@ -358,17 +385,34 @@ fn run(ground: Ground) -> ExitCode {
         );
     }
     let threads = ground.settings.threads;
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    BUILDING_RUNTIME.set(true);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads.cpus.max(1))
         .max_blocking_threads(threads.worker_threads.max(1))
         .thread_stack_size(usize::try_from(threads.stack_size).unwrap_or(1 << 20))
         .thread_name("WORKER")
+        .on_thread_start(move || {
+            count.fetch_add(1, Relaxed);
+        })
         .enable_all()
         .build();
+    BUILDING_RUNTIME.set(false);
     let runtime = match runtime {
         Ok(runtime) => runtime,
         Err(e) => fatal!("Cannot start the threads of the daemon: {e}"),
     };
+    // tokio keeps silent about workers that the system refused, and work given to them would wait without end
+    let workers = threads.cpus.max(1);
+    let deadline = Instant::now() + WORKERS_START;
+    while started.load(Relaxed) < workers {
+        if Instant::now() > deadline {
+            let why = format!("{} of {workers} run", started.load(Relaxed));
+            no_threads(Some(&ground.status), why);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let complete = runtime.block_on(daemon::run(ground));
     if !complete {
         // something hangs, and the runtime would wait for it

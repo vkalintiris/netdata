@@ -110,18 +110,29 @@ fn child() {
             tracing::info!("room again");
             std::process::exit(0)
         }
+        "full-fatal" => {
+            let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+            // SAFETY: no code runs for an ignored signal
+            unsafe { sigaction(Signal::SIGXFSZ, &ignore) }.unwrap();
+            setrlimit(Resource::RLIMIT_FSIZE, 0, libc::RLIM_INFINITY).unwrap();
+            tracing::error!("not why");
+            nd_log::fatal!("the cause")
+        }
         other => panic!("{other}"),
     }
 }
 
 fn run(case: &str, dir: &Path) -> std::process::ExitStatus {
+    output(case, dir).status
+}
+
+fn output(case: &str, dir: &Path) -> std::process::Output {
     Command::new(std::env::current_exe().unwrap())
         .args(["child", "--exact", "--nocapture"])
         .env(CASE, case)
         .env(DIR, dir)
         .output()
         .unwrap()
-        .status
 }
 
 #[test]
@@ -165,6 +176,16 @@ fn a_full_disk_loses_whole_lines_and_the_log_says_how_many() {
             .any(|l| l.starts_with("time=") && l.ends_with("msg=\"room again\"")),
         "{log}"
     );
+}
+
+#[test]
+fn a_fatal_line_that_the_log_cannot_take_goes_to_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = output("full-fatal", dir.path());
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("the cause"), "{said}");
+    assert!(!said.contains("not why"), "{said}");
 }
 
 /// A pipe as log file, with the end that reads from it.

@@ -114,10 +114,20 @@ impl Joined {
         tiers(memory, engine.map(|engine| (engine, &*self.groupings))).collect()
     }
 
+    /// Whether samples are on disk that dbengine does not serve in this run.
+    pub fn hides_history(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.hides_history())
+    }
+
     /// For the clean-up of the metadata.
     pub fn retained(&self, cache: &Path) -> Arc<dyn DimensionData> {
         let has_engine = |tier: &HostTier| tier.engine.mode() == DbMode::DbEngine;
-        let otherwise = if self.tiers.iter().any(has_engine) {
+        let otherwise = if self.hides_history() {
+            // the engine cannot tell what is gone, so nothing is
+            DimensionRetention::Stored
+        } else if self.tiers.iter().any(has_engine) {
             DimensionRetention::Gone
         } else if cache.join("dbengine").exists() {
             // the daemon may run with dbengine again

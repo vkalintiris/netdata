@@ -83,6 +83,7 @@ impl<L: LiveChart> Loading<'_, L> {
     fn dimension(&mut self, row: &DimensionRow<'_>) {
         // First, because a parent has many old rows without data.
         let Some(stored) = self.host.backend().stored(&self.host.guid, &row.uuid) else {
+            remember(self.host, row);
             return;
         };
         let current = self
@@ -139,7 +140,27 @@ impl<L: LiveChart> Loading<'_, L> {
     }
 }
 
+fn remember<L: LiveChart>(host: &Host<L>, row: &DimensionRow<'_>) {
+    let mut identities = host.identities.lock();
+    identities.add_dimension(row.chart, row.id, row.rowid, row.uuid);
+}
+
 impl<L: LiveChart> Host<L> {
+    /// Reads only the identities of what is stored.
+    pub(crate) fn remember_identities(&self) {
+        let backend = self.backend();
+        let charts = backend.read_charts(&self.guid, &mut |row| {
+            self.identities.lock().add_chart(row.id, row.uuid);
+        });
+        let dimensions = backend.read_dimensions(&self.guid, &mut |row| remember(self, &row));
+        if charts.and(dimensions).is_err() {
+            tracing::error!(
+                "Not all charts of node '{}' could be read from the metadata database. History of some may not be found.",
+                self.identity().hostname
+            );
+        }
+    }
+
     /// Fills the contexts from the database. The caller made sure that nobody else has instances to add.
     pub(crate) fn load(self: &Arc<Self>) -> Result<(), Unreadable> {
         let backend: &dyn Backend = self.backend();
@@ -174,7 +195,13 @@ impl<L: LiveChart> Host<L> {
         loading.current = None;
         for loaded in loading.contexts.into_values() {
             let mut instances = loaded.instances;
-            instances.retain(|instance| !instance.metrics.is_empty());
+            instances.retain(|instance| {
+                if instance.metrics.is_empty() {
+                    let uuid = instance.info().uuid;
+                    self.identities.lock().add_chart(&instance.id, uuid);
+                }
+                !instance.metrics.is_empty()
+            });
             instances.shrink_to_fit();
             for instance in &instances {
                 instance.metrics.shrink();

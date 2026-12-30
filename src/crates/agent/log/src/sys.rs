@@ -2,8 +2,9 @@
 //! The operating system calls of the logs, and the only `unsafe` of the crate.
 
 use std::io::{self, IoSlice};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::os::unix::net::UnixDatagram;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
@@ -27,7 +28,47 @@ pub(crate) fn thread_id() -> u64 {
     nix::unistd::gettid().as_raw().unsigned_abs().into()
 }
 
+/// The stderr that the process was given, once a log has taken its place.
+enum Given {
+    NotYet,
+    Kept(Arc<OwnedFd>),
+    LetGo,
+}
+
+static GIVEN_STDERR: Mutex<Given> = Mutex::new(Given::NotYet);
+
+fn given() -> MutexGuard<'static, Given> {
+    GIVEN_STDERR.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn given_stderr() -> Option<Arc<OwnedFd>> {
+    match &*given() {
+        Given::Kept(fd) => Some(Arc::clone(fd)),
+        Given::NotYet | Given::LetGo => None,
+    }
+}
+
+/// Whoever started the process may wait for the end of its stderr, so a daemon in the background must not hold it.
+pub(crate) fn let_go_of_stderr() {
+    *given() = Given::LetGo;
+}
+
+/// A copy above the numbers that callers and scripts use for files of their own.
+fn copy_out_of_the_way(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    let copy = fcntl(fd, FcntlArg::F_DUPFD_CLOEXEC(64))?;
+    // SAFETY: fcntl() has just made this descriptor, nothing else owns it
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
 pub(crate) fn redirect_stderr(to: BorrowedFd<'_>) -> io::Result<()> {
+    let mut given = given();
+    if matches!(*given, Given::NotYet) {
+        // without a copy the redirection still counts for more
+        if let Ok(copy) = copy_out_of_the_way(io::stderr().as_fd()) {
+            *given = Given::Kept(Arc::new(copy));
+        }
+    }
+    drop(given);
     nix::unistd::dup2_stderr(to).map_err(io::Error::from)
 }
 

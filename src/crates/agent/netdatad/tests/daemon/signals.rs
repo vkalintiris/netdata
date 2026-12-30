@@ -132,3 +132,73 @@ fn open_files_of_the_caller_are_closed_unless_it_keeps_them() {
         assert!(running.stop(Signal::SIGTERM).success());
     }
 }
+
+/// Without room for its threads the daemon ends, and says why.
+#[test]
+fn a_daemon_that_cannot_start_its_threads_ends() {
+    let agent = Agent::new();
+    // eight workers with 1 GiB of stack each do not fit into 4 GiB
+    agent.configure("[global]\n cpu cores = 8\n pthread stack size = 1GiB\n");
+    let line = format!(
+        "ulimit -v 4194304 && exec '{}' -c '{}' -D",
+        env!("CARGO_BIN_EXE_netdata"),
+        agent.at("etc/netdata.conf").display()
+    );
+    let child = agent
+        .command("/bin/sh")
+        .args(["-c", &line])
+        .spawn()
+        .unwrap();
+    let mut running = Running {
+        agent: &agent,
+        child,
+    };
+    let ended = wait_for("the daemon to end", || running.child.try_wait().unwrap());
+    assert_eq!(ended.code(), Some(1), "{}", agent.log());
+    assert!(
+        agent
+            .log()
+            .contains("Cannot start the threads of the daemon"),
+        "{}",
+        agent.log()
+    );
+}
+
+/// A damaged database that is given up is not given up in silence.
+#[test]
+fn a_new_metadata_database_is_told_of() {
+    let agent = Agent::new();
+    fs::write(agent.at("cache/netdata-meta.db"), "not a database").unwrap();
+    fs::write(agent.at("cache/.netdata-meta.db.delete"), "").unwrap();
+    let running = agent.start();
+    let old = agent.at("cache/netdata-meta.bad");
+    let log = agent.log();
+    assert!(log.contains("a new one is started"), "{log}");
+    assert!(log.contains(&old.display().to_string()), "{log}");
+    assert_eq!(fs::read_to_string(old).unwrap(), "not a database");
+    assert!(running.stop(Signal::SIGTERM).success());
+}
+
+/// A script that reads the errors of `netdata` must not wait for as long as the daemon runs.
+#[test]
+fn a_daemon_in_the_background_lets_go_of_the_stderr_of_its_caller() {
+    let agent = Agent::new();
+    let mut caller = agent.daemon().stderr(Stdio::piped()).spawn().unwrap();
+    let mut errors = caller.stderr.take().unwrap();
+    let (tell, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = errors.read_to_end(&mut Vec::new());
+        let _ = tell.send(());
+    });
+    assert!(caller.wait().unwrap().success());
+    wait_for("the daemon to be ready", || {
+        (agent.cli(&["ping"]).status.code() == Some(0)).then_some(())
+    });
+    let ended = ended.recv_timeout(Duration::from_secs(5));
+    // it is no child of the test, so it is ended before anything is judged
+    agent.cli(&["shutdown-agent"]);
+    wait_for("the daemon to end", || {
+        (!agent.at("run/netdata.pid").exists()).then_some(())
+    });
+    assert!(ended.is_ok(), "the daemon holds the stderr of its caller");
+}

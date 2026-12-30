@@ -339,6 +339,21 @@ fn a_sample_stamped_a_second_ahead_is_kept() {
     }
 }
 
+/// An index is written once: pages that the clock of one start does not believe would be lost with it.
+#[test]
+fn pages_ahead_of_the_clock_are_left_to_a_later_start() {
+    let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
+    let mut behind = options(0);
+    behind.now_s = FIRST;
+    let state = nd_dbengine::format::recover(&dir, behind, &mut MetricTable::default()).unwrap();
+    assert!(!files(&dir, 1)[2], "{:?}", state.events);
+    assert!(!state.datafiles[0].may_index());
+
+    let (state, _) = run(&dir, 0);
+    assert_eq!(state.events, [Event::JournalV2Written(1)]);
+    assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+}
+
 #[test]
 fn rejected_pages_are_reported() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);

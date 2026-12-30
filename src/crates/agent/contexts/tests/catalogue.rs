@@ -427,6 +427,35 @@ fn the_last_of_two_stored_charts_wins() {
     assert_eq!(run.context("cx.a"), "Title 2|x|f|line|100|-9|-8|false");
 }
 
+/// A clock that is behind, or a file that cannot be read, takes the samples away for one run. The identities stay.
+#[test]
+fn a_chart_without_samples_keeps_its_identity() {
+    let world = Arc::new(World::default());
+    let before = Run::new(&Arc::new(World::default()), T);
+    let chart = Collector::start(&before.host, "a.a", "cx.a", &["one"], |_| {});
+    chart.save(&world, HOST);
+    assert!(world.samples.lock().unwrap().is_empty());
+
+    let (instance, metric) = chart.uuids();
+    let run = Run::new(&world, T + 10);
+    assert_eq!(run.ids(), Vec::<String>::new());
+    let open = run.host.open();
+    assert_eq!(open.known_chart("cx.a", "a.a"), Some(instance));
+    assert_eq!(open.known_chart("cx.b", "a.a"), Some(instance));
+    assert_eq!(open.known_dimension("cx.a", "a.a", "one"), Some(metric));
+    assert_eq!(open.known_dimension("cx.b", "a.a", "one"), Some(metric));
+    assert_eq!(open.known_dimension("cx.a", "a.a", "two"), None);
+    assert_eq!(open.known_chart("cx.a", "a.b"), None);
+
+    // and for a host that is in memory now
+    let memory = catalogue(&world, Settings::default(), T + 10);
+    let host = memory.add_host(HOST, identity("here"), false);
+    assert_eq!(
+        host.open().known_dimension("cx.a", "a.a", "one"),
+        Some(metric)
+    );
+}
+
 #[test]
 fn an_unreadable_database_deletes_nothing() {
     let world = Arc::new(World::default());

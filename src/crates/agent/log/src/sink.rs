@@ -237,6 +237,18 @@ pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: In
     write_line(stderr.as_fd(), state, line, deadline)
 }
 
+/// For what no log takes: the stderr that the process was given.
+pub(crate) fn write_given_stderr(
+    state: &Mutex<StreamState>,
+    line: &[u8],
+    deadline: Instant,
+) -> bool {
+    match sys::given_stderr() {
+        Some(fd) => write_line(fd.as_fd(), state, line, deadline),
+        None => write_stderr(state, line, deadline),
+    }
+}
+
 pub(crate) fn write_stdout(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) -> bool {
     let stdout = io::stdout();
     write_line(stdout.as_fd(), state, line, deadline)
