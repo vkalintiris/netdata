@@ -148,8 +148,8 @@ impl Hooks for Wiring {
     fn dimension_removed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>, _: bool) {
         nd_contexts::model::dimension_removed(chart, dimension);
     }
-    fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
-        nd_contexts::model::collect_sample(dimension);
+    fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {
+        nd_contexts::model::collect_stored(chart, dimensions);
     }
 }
 

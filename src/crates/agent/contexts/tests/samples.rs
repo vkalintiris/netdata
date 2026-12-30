@@ -4,12 +4,16 @@
 
 mod support;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU32, Ordering},
+};
 
 use nd_base::{Algorithm, ChartType, DbMode, Seconds, SnFlags};
 use nd_contexts::*;
 use nd_model::{
     Chart, ChartSpec, Collected, Dimension, DimensionFlags, DimensionSpec, Hooks, HostSpec, Hosts,
+    SlotId,
     collect::{Anomalies, Now, Timing},
 };
 use support::{Shared, World, identity};
@@ -19,6 +23,11 @@ use uuid::Uuid;
 struct Subsystems {
     all: OnceLock<Catalogue<Chart>>,
     once_per_chart: bool,
+}
+
+fn sampled(dimension: &Dimension) {
+    let slot = &dimension.slots;
+    slot.with(SlotId::Contexts, |metric: &Metric<Chart>| metric.sampled());
 }
 
 impl Hooks for Subsystems {
@@ -51,13 +60,13 @@ impl Hooks for Subsystems {
         _: bool,
     ) -> Option<bool> {
         if !self.once_per_chart {
-            model::collect_sample(dimension);
+            sampled(dimension);
         }
         None
     }
     fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
         if !self.once_per_chart {
-            model::collect_sample(dimension);
+            sampled(dimension);
         }
     }
     fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {
@@ -328,9 +337,9 @@ fn the_same_as_with_a_look_for_each_dimension() {
         (state >> 20) % below
     };
     let (mut changes, mut seen) = (0, Vec::new());
-    for _ in 0..60 {
+    for round in 0..60 {
         let mut both = [Daemon::new(true), Daemon::new(false)];
-        for _ in 0..120 {
+        for step in 0..120 {
             let (what, which, other) = (random(12), random(2), random(4) as usize);
             let some = random(16);
             let ids: Vec<_> = (0..4)
@@ -368,10 +377,71 @@ fn the_same_as_with_a_look_for_each_dimension() {
                 }
                 daemon.tick()
             });
-            assert_eq!(found[0], found[1]);
+            assert_eq!(
+                found[0], found[1],
+                "round {round}, step {step}: {what} of {name}, {ids:?}"
+            );
             changes += usize::from(found[0] != seen);
             seen = found[0].clone();
         }
     }
     assert!(changes > 2000, "it tested little: {changes}");
+}
+
+/// The child leaves while its samples are stored. A metric that starts to wait in that moment is heard with the next sample.
+#[test]
+fn a_child_that_leaves_while_it_is_collected() {
+    const ROUNDS: u32 = 5000;
+    let mut daemon = Daemon::new(true);
+    // What the chart had before. The look at who waits goes over them after the only one that is collected, and the child
+    // leaves meanwhile.
+    let before = daemon.chart("b", "x");
+    let old: Vec<_> = (0..1000).map(|n| format!("old{n}")).collect();
+    let ids: Vec<_> = ["first"]
+        .into_iter()
+        .chain(old.iter().map(|id| &**id))
+        .collect();
+    for id in &ids {
+        daemon.dimension(&before, id);
+    }
+    daemon.points(&before, &ids);
+    assert_eq!(daemon.tick().len(), ids.len());
+    assert!(before.remove());
+
+    let chart = daemon.chart("b", "x");
+    let dimension = daemon.dimension(&chart, "first");
+    daemon.points(&chart, &["first"]);
+    assert_eq!(daemon.tick(), ["x a.b first"]);
+    let slot = &dimension.slots;
+    let metric = slot.get::<Metric<Chart>>(SlotId::Contexts).unwrap();
+
+    let point = || model::collect_stored(&chart, [&*dimension].into_iter());
+    // Odd: the child leaves. Even: it left. A barrier would wake one of them only after the moment is over.
+    let turn = AtomicU32::new(0);
+    let wait_for = |wanted| {
+        while turn.load(Ordering::Acquire) != wanted {
+            std::thread::yield_now();
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 0..ROUNDS {
+                wait_for(2 * round + 1);
+                // to meet each moment of what the other thread does
+                (0..round % 100).for_each(|_| std::hint::spin_loop());
+                daemon.host.disconnected();
+                turn.store(2 * round + 2, Ordering::Release);
+            }
+        });
+        for round in 0..ROUNDS {
+            // so that the next point looks at who waits
+            daemon.host.disconnected();
+            turn.store(2 * round + 1, Ordering::Release);
+            point();
+            wait_for(2 * round + 2);
+            point();
+        }
+    });
+    // one that is lost stays so: of what is not collected, no child can leave
+    assert!(metric.span().unwrap().collected);
 }

@@ -330,9 +330,7 @@ fn add_chart(host: &Arc<nd_model::Host>, chart: &Value, now: i64) {
         }
         points.finish();
     }
-    for dimension in &dimensions {
-        model::collect_sample(dimension);
-    }
+    model::collect_stored(&defined, dimensions.iter().map(|d| &**d));
 }
 
 /// What changes from one daemon or moment to the next.

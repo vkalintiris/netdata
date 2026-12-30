@@ -224,9 +224,7 @@ fn add_chart(host: &Arc<Host>, id: &str, context: &str, dimensions: &[&str], sec
         }
         points.finish();
     }
-    for dimension in &dimensions {
-        contexts::collect_sample(dimension);
-    }
+    contexts::collect_stored(&chart, dimensions.iter().map(|d| &**d));
 }
 
 pub struct World {

@@ -104,7 +104,7 @@ impl<L: LiveChart> Metric<L> {
         }
     }
 
-    /// Call it for every point that is stored, gaps too: after the first one it is a single load.
+    /// It got a point, a gap too. [`Instance::sampled`] calls this only while a metric of the chart waits for one.
     #[inline]
     pub fn sampled(&self) {
         if self.state.load(Relaxed) & COLLECTED == 0 {

@@ -102,7 +102,7 @@ fn charts_of_the_model() {
         .unwrap()
         .finish();
     assert_eq!(chart.last_update(), Some(1001));
-    model::collect_sample(&dimension);
+    model::collect_stored(&chart, [&*dimension].into_iter());
     world.sample(dimension.uuid, 1001);
     all.tick(1001, Cloud::Unclaimed);
 

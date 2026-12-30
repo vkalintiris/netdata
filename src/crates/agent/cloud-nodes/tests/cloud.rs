@@ -314,7 +314,7 @@ fn define_chart(host: &Arc<Host>, name: &str) {
         ..DimensionSpec::default()
     };
     let dimension = chart.define_dimension(&dimension, 1000).unwrap();
-    nd_contexts::model::collect_sample(&dimension);
+    nd_contexts::model::collect_stored(&chart, [&*dimension].into_iter());
 }
 
 impl World {

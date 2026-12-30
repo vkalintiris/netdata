@@ -146,17 +146,14 @@ pub fn chart_replicated(chart: &Chart) {
 /// value is listed too while its chart is collected.
 pub fn collect_stored<'a>(chart: &Chart, dimensions: impl Iterator<Item = &'a Dimension>) {
     let tell = |instance: &Instance<Chart>| {
-        instance.sampled(|| dimensions.for_each(collect_sample));
+        instance.sampled(|| {
+            for dimension in dimensions {
+                let slot = &dimension.slots;
+                slot.with(SlotId::Contexts, |metric: &Metric<Chart>| metric.sampled());
+            }
+        });
     };
     chart.slots.with(SlotId::Contexts, tell);
-}
-
-/// For one dimension, when it is not worth to ask for its chart first.
-#[inline]
-pub fn collect_sample(dimension: &Dimension) {
-    dimension
-        .slots
-        .with(SlotId::Contexts, |metric: &Metric<Chart>| metric.sampled());
 }
 
 /// What the tiers of a host have of a metric, for [`Backend::stored`](crate::Backend::stored).

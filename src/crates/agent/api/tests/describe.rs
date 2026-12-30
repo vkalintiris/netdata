@@ -75,11 +75,8 @@ impl Hooks for Daemon {
     fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
         nd_contexts::model::dimension_changed(chart, dimension);
     }
-    fn collect_point_end(&self, chart: &Chart) {
-        chart
-            .dimensions()
-            .iter()
-            .for_each(|d| nd_contexts::model::collect_sample(d));
+    fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {
+        nd_contexts::model::collect_stored(chart, dimensions);
     }
 }
 

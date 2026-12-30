@@ -39,7 +39,8 @@ const COLLECTED: u8 = 1;
 /// Something of its metrics changed.
 const DIRTY: u8 = 1 << 1;
 const ONLY_IN_HIGHER_TIERS: u8 = 1 << 2;
-/// A metric waits for its first sample. While none does, the samples of a chart cost one look at its instance.
+/// A metric waits for its first sample. While none does, a point of a chart costs one look at its instance. While one does,
+/// each point asks all its metrics: for as long as a dimension lives that nobody sends any more.
 const EXPECTS_SAMPLE: u8 = 1 << 3;
 
 /// A chart that has data, collected or not.
@@ -201,7 +202,8 @@ impl<L: LiveChart> Instance<L> {
         if !self.has(EXPECTS_SAMPLE) {
             return;
         }
-        // Cleared first: a metric that loses its mark from now on sets it again.
+        // Cleared first: a metric that loses its mark from now on sets it again. Cleared last, that would be lost, and the
+        // metric would not count as collected until another one waits.
         self.state.fetch_and(!EXPECTS_SAMPLE, AcqRel);
         tell();
         // some may not be in this point
