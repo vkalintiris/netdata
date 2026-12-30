@@ -231,9 +231,8 @@ pub(super) fn run_on(
     cancel: CancellationToken,
     progress: Arc<AtomicUsize>,
 ) -> LogsData {
-    // Each WAL must contribute at most one tail: tail cursors are routed by
-    // `file_seq` alone, so a duplicate would double-count the statistics
-    // and misroute rows at materialize. The caller guarantees uniqueness (a
+    // Each WAL must contribute at most one tail: a duplicate would count its
+    // records twice. WALs are local files, whose `file_seq` is unique. The caller guarantees uniqueness (a
     // WAL with an un-indexable chunk is refused whole rather than split
     // into per-range tails); a violation is dropped loudly here, at the
     // single entry.
@@ -404,7 +403,7 @@ impl QueryJob {
         // field table's tier rule is defined over source order.
         lock(&self.stats[worker].0).add(index, evaluated.shard);
         if let Some(candidates) = evaluated.page {
-            lock(&self.page).add(candidates, self.query.direction, self.bound);
+            lock(&self.page).add(index, candidates, self.query.direction, self.bound);
         }
     }
 }

@@ -27,10 +27,10 @@
 //! range and are conservative across the second-to-nanosecond gap.
 
 use super::aggregate::{LogsShard, eligible_facet_fields};
-use super::cursor::{Cursor, Part};
+use super::cursor::Cursor;
 use super::engine::{LogSource, SfstCandidate, WalTail};
 use super::open;
-use super::page::{PageShard, RowSource, SourceKey, beyond_anchor, beyond_boundary};
+use super::page::{PageShard, RowSource, beyond_anchor, beyond_boundary};
 use super::query::{Direction, LogsQuery};
 use super::wal_scan::WalScan;
 
@@ -64,7 +64,6 @@ impl Evaluated {
 /// its cursors make the page.
 pub(super) struct Candidates {
     pub(super) shard: PageShard,
-    pub(super) key: SourceKey,
     pub(super) rows: RowSource,
 }
 
@@ -193,10 +192,6 @@ pub(super) fn sfst(
         shard,
         page: candidates.map(|shard| Candidates {
             shard,
-            key: SourceKey {
-                file_seq: candidate.file_seq,
-                part: candidate.part,
-            },
             rows: RowSource::Sfst(opened),
         }),
     }
@@ -322,10 +317,6 @@ fn tail(tail: &WalTail, query: &LogsQuery, work: &PageWork) -> Evaluated {
         shard,
         page: Some(Candidates {
             shard: candidates,
-            key: SourceKey {
-                file_seq: tail.file_seq,
-                part: Part::Tail,
-            },
             rows: RowSource::Tail(rows),
         }),
     }

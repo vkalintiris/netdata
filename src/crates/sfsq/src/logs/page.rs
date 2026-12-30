@@ -45,25 +45,38 @@ use super::wal_scan::TailRows;
 /// [`PageShard::evaluate`] produces one per file; [`PageShard::merge`] folds
 /// them. The candidate list may be bounded (callers pass roughly the page
 /// size — all a fan-out needs to ship) or unbounded.
-#[derive(Debug, Default)]
-pub struct PageShard {
+///
+/// The merge needs only the order of the candidates (`C`), so what folds
+/// them can carry more than the cursor: the running page carries the source
+/// of each ([`Placed`]).
+#[derive(Debug)]
+pub struct PageShard<C = Cursor> {
     /// Candidate cursors, ordered closest-to-anchor first — the order
     /// [`merge`](PageShard::merge) and `finalize_page` take a prefix of.
-    pub cursors: Vec<Cursor>,
+    pub cursors: Vec<C>,
     /// Whether this shard has any match on the side of the anchor *away*
     /// from the page direction (the source of the opposite has-more flag).
     pub has_opposite: bool,
 }
 
-impl PageShard {
+impl<C> Default for PageShard<C> {
+    fn default() -> Self {
+        PageShard {
+            cursors: Vec::new(),
+            has_opposite: false,
+        }
+    }
+}
+
+impl<C: Ord> PageShard<C> {
     /// Reduce: combine page-candidate shards into one.
     ///
     /// Pools the candidates, re-orders them closest-to-anchor first for
     /// `direction`, optionally keeps only the nearest `bound`, and ORs
     /// `has_opposite`. Associative, so a node can merge the files it owns
     /// and a parent can merge the node-shards the same way.
-    pub fn merge(shards: Vec<PageShard>, direction: Direction, bound: Option<usize>) -> PageShard {
-        let mut cursors: Vec<Cursor> = Vec::new();
+    pub fn merge(shards: Vec<Self>, direction: Direction, bound: Option<usize>) -> Self {
+        let mut cursors: Vec<C> = Vec::new();
         let mut has_opposite = false;
         for shard in shards {
             cursors.extend(shard.cursors);
@@ -84,7 +97,7 @@ impl PageShard {
     /// Same per-step semantics as `merge(vec![take(self), other], …)`
     /// (re-order and re-bound after each fold), without the intermediate
     /// `Vec`.
-    pub fn merge_into(&mut self, other: PageShard, direction: Direction, bound: Option<usize>) {
+    pub fn merge_into(&mut self, other: Self, direction: Direction, bound: Option<usize>) {
         self.cursors.extend(other.cursors);
         self.has_opposite |= other.has_opposite;
         order_by_closeness(&mut self.cursors, direction);
@@ -92,7 +105,9 @@ impl PageShard {
             self.cursors.truncate(bound);
         }
     }
+}
 
+impl PageShard {
     /// Map: evaluate one file's page candidates against the query.
     ///
     /// Intersects the filter with the window and splits the matches at
@@ -287,7 +302,7 @@ fn try_partition_point(
 /// Order cursors closest-to-anchor first for `direction`: backward walks
 /// toward older rows, so the largest (newest) cursors come first;
 /// forward walks toward newer rows, so the smallest (oldest) come first.
-fn order_by_closeness(cursors: &mut [Cursor], direction: Direction) {
+fn order_by_closeness<C: Ord>(cursors: &mut [C], direction: Direction) {
     match direction {
         Direction::Backward => cursors.sort_unstable_by(|a, b| b.cmp(a)),
         Direction::Forward => cursors.sort_unstable(),
@@ -296,10 +311,9 @@ fn order_by_closeness(cursors: &mut [Cursor], direction: Direction) {
 
 /// The chosen page: cursors newest-first, plus the has-more flags a
 /// consumer uses to gate infinite scroll in each direction.
-#[derive(Default)]
-struct SelectedPage {
+struct SelectedPage<C> {
     /// Cursors newest-first (`cursors[0]` is the newest).
-    cursors: Vec<Cursor>,
+    cursors: Vec<C>,
     /// A newer row exists beyond the page (consumer "scroll up").
     has_newer: bool,
     /// An older row exists beyond the page (consumer "scroll down").
@@ -312,7 +326,7 @@ struct SelectedPage {
 /// them means there are more rows in `direction`, and `merged.has_opposite`
 /// means more on the other side. The page is returned newest-first
 /// regardless of direction.
-fn finalize_page(merged: PageShard, direction: Direction, limit: usize) -> SelectedPage {
+fn finalize_page<C>(merged: PageShard<C>, direction: Direction, limit: usize) -> SelectedPage<C> {
     let has_more_in_direction = merged.cursors.len() > limit;
     let mut cursors = merged.cursors;
     cursors.truncate(limit);
@@ -333,41 +347,15 @@ fn finalize_page(merged: PageShard, direction: Direction, limit: usize) -> Selec
     }
 }
 
-/// Which source (within one query) a cursor belongs to: its file plus the
-/// [`Part`] discriminator. Both fields are needed: the in-memory chunks of
-/// one active WAL share a `file_seq` but each is its own reader, and an
-/// indexed part and the tail of the same `file_seq` route to different
-/// evaluators (SFST reader vs WAL row scanner).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct SourceKey {
-    pub(super) file_seq: u64,
-    pub(super) part: Part,
-}
-
-/// Identifies one materialized row: its [`SourceKey`] plus the row's
-/// position within that source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct RowKey {
-    source: SourceKey,
-    position: u32,
-}
-
-impl SourceKey {
-    fn of(cursor: &Cursor) -> SourceKey {
-        SourceKey {
-            file_seq: cursor.file_seq,
-            part: cursor.part,
-        }
-    }
-}
-
-impl RowKey {
-    fn of(cursor: &Cursor) -> RowKey {
-        RowKey {
-            source: SourceKey::of(cursor),
-            position: cursor.position,
-        }
-    }
+/// A candidate cursor and the source it is of, by the source's index in the
+/// query. The cursor cannot tell the source: files of different process
+/// instances can share a `file_seq` and both be sealed (a machine that lost
+/// its data directory numbers its files from 1 again, and remote storage
+/// still has the earlier ones). The index also orders equal cursors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Placed {
+    cursor: Cursor,
+    source: usize,
 }
 
 /// What serves the rows of a source that owns a cursor in the running
@@ -387,7 +375,11 @@ pub(super) enum RowSource {
 /// each read again here (at most `limit` of them); a cross-node fetch would
 /// route each source's cursors to its owning node.
 pub(super) struct PageFetch {
-    selected: SelectedPage,
+    has_newer: bool,
+    has_older: bool,
+    // The page's rows, newest first: the position in `sources` of the source
+    // of each. Within a source, its cursors are in this order too.
+    order: Vec<usize>,
     // In the order of their first cursor in the page.
     sources: Vec<SourceRows>,
 }
@@ -432,22 +424,18 @@ impl PageFetch {
     /// The page from every source's rows, `rows[unit]` being what
     /// [`materialize`](Self::materialize) returned for `unit`.
     pub(super) fn assemble(&self, rows: Vec<Vec<sfst::MaterializedRow>>) -> Page {
-        let mut row_by_key: HashMap<RowKey, sfst::MaterializedRow> = HashMap::new();
+        let mut sources = Vec::with_capacity(rows.len());
         for (source, rows) in self.sources.iter().zip(rows) {
-            for (cursor, row) in source.cursors.iter().zip(rows) {
-                row_by_key.insert(RowKey::of(cursor), row);
-            }
+            sources.push(source.cursors.iter().copied().zip(rows));
         }
-        let mut page = Vec::with_capacity(self.selected.cursors.len());
-        for cursor in &self.selected.cursors {
-            if let Some(row) = row_by_key.remove(&RowKey::of(cursor)) {
-                page.push((*cursor, row));
-            }
+        let mut page = Vec::with_capacity(self.order.len());
+        for &unit in &self.order {
+            page.extend(sources[unit].next());
         }
         Page {
             rows: page,
-            has_newer: self.selected.has_newer,
-            has_older: self.selected.has_older,
+            has_newer: self.has_newer,
+            has_older: self.has_older,
         }
     }
 }
@@ -487,8 +475,9 @@ pub(super) struct Page {
 /// dropped by the same rule.
 #[derive(Default)]
 pub(super) struct RunningPage {
-    merged: PageShard,
-    retained: HashMap<SourceKey, RowSource>,
+    merged: PageShard<Placed>,
+    // By the source's index in the query.
+    retained: HashMap<usize, RowSource>,
 }
 
 impl RunningPage {
@@ -500,23 +489,35 @@ impl RunningPage {
     /// nearer the anchor than the final one.
     pub(super) fn boundary(&self, limit: usize) -> Option<Cursor> {
         if limit > 0 && self.merged.cursors.len() > limit {
-            Some(self.merged.cursors[limit - 1])
+            Some(self.merged.cursors[limit - 1].cursor)
         } else {
             None
         }
     }
 
-    /// Fold one source's candidates, keep its row source if one of its
+    /// Fold the candidates of the query's source `source`, keep its row source if one of its
     /// cursors made the merge, and drop the row sources of every source
     /// left with none.
-    pub(super) fn add(&mut self, candidates: Candidates, direction: Direction, bound: usize) {
-        self.merged
-            .merge_into(candidates.shard, direction, Some(bound));
-        let placed: HashSet<SourceKey> = self.merged.cursors.iter().map(SourceKey::of).collect();
-        if placed.contains(&candidates.key) {
-            self.retained.insert(candidates.key, candidates.rows);
+    pub(super) fn add(
+        &mut self,
+        source: usize,
+        candidates: Candidates,
+        direction: Direction,
+        bound: usize,
+    ) {
+        let Candidates { shard, rows } = candidates;
+        let mut placed = Vec::with_capacity(shard.cursors.len());
+        for cursor in shard.cursors {
+            placed.push(Placed { cursor, source });
         }
-        self.retained.retain(|key, _| placed.contains(key));
+        let shard = PageShard {
+            cursors: placed,
+            has_opposite: shard.has_opposite,
+        };
+        self.merged.merge_into(shard, direction, Some(bound));
+        let owners: HashSet<usize> = self.merged.cursors.iter().map(|p| p.source).collect();
+        self.retained.insert(source, rows);
+        self.retained.retain(|source, _| owners.contains(source));
     }
 
     /// Finalize the merge into a page and group its cursors by source for
@@ -525,19 +526,19 @@ impl RunningPage {
     pub(super) fn fetch(self, query: &LogsQuery) -> PageFetch {
         let selected = finalize_page(self.merged, query.direction, query.limit);
         let mut retained = self.retained;
-        let mut unit_of: HashMap<SourceKey, usize> = HashMap::new();
+        let mut unit_of: HashMap<usize, usize> = HashMap::new();
         let mut sources: Vec<SourceRows> = Vec::new();
-        for cursor in &selected.cursors {
-            let key = SourceKey::of(cursor);
-            let unit = match unit_of.get(&key) {
+        let mut order = Vec::with_capacity(selected.cursors.len());
+        for Placed { cursor, source } in selected.cursors {
+            let unit = match unit_of.get(&source) {
                 Some(&unit) => unit,
                 None => {
                     // Every page cursor's source is retained (`add`).
-                    let Some(rows) = retained.remove(&key) else {
-                        debug_assert!(false, "page cursor without a retained source: {key:?}");
+                    let Some(rows) = retained.remove(&source) else {
+                        debug_assert!(false, "page cursor without a retained source: {source}");
                         continue;
                     };
-                    unit_of.insert(key, sources.len());
+                    unit_of.insert(source, sources.len());
                     sources.push(SourceRows {
                         cursors: Vec::new(),
                         rows,
@@ -545,9 +546,15 @@ impl RunningPage {
                     sources.len() - 1
                 }
             };
-            sources[unit].cursors.push(*cursor);
+            sources[unit].cursors.push(cursor);
+            order.push(unit);
         }
-        PageFetch { selected, sources }
+        PageFetch {
+            has_newer: selected.has_newer,
+            has_older: selected.has_older,
+            order,
+            sources,
+        }
     }
 }
 

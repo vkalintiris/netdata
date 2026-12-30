@@ -787,3 +787,39 @@ fn tails_holding_only_their_candidates_page_as_whole_scans_do() {
         }
     }
 }
+
+/// Files of two process instances can have the same number, and be the same
+/// part of it: a page takes the rows of each from its own file.
+#[test]
+fn files_of_the_same_number_keep_their_own_rows() {
+    let sources = |second: u64| {
+        let old = sfst_bytes("a", 0, 10, 2, 5);
+        let new = sfst_bytes("b", 5, 15, 3, 5);
+        vec![
+            LogSource::Sfst(candidate(old, 1, Part::Indexed(0), None)),
+            LogSource::Sfst(candidate(new, second, Part::Indexed(0), None)),
+        ]
+    };
+    for direction in [Direction::Backward, Direction::Forward] {
+        for limit in [7, 45, 1000] {
+            let answer = |second: u64| {
+                let query = LogsQueryBuilder::new(sfst::Grid::new(at(0, 0), 20 * NS, 1))
+                    .direction(direction)
+                    .limit(limit)
+                    .build();
+                let cancel = CancellationToken::new();
+                let data = run(sources(second), query, cancel, Arc::default());
+                let mut rows = Vec::new();
+                for (cursor, row) in data.rows {
+                    rows.push((cursor.timestamp_ns, format!("{row:?}")));
+                }
+                // Rows of one instant are ordered by the numbers.
+                rows.sort();
+                (rows, data.has_newer, data.has_older)
+            };
+            let (same, distinct) = (answer(1), answer(2));
+            assert_eq!(same.0.len(), limit.min(50));
+            assert_eq!(same, distinct, "{direction:?} {limit}");
+        }
+    }
+}

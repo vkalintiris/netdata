@@ -502,6 +502,9 @@ impl Ledger {
                     PipelineResp::CatalogBuilder(r) => {
                         self.handle_catalog_builder_resp(signal, r).await
                     }
+                    PipelineResp::RemoteCatalogs(catalogs) => {
+                        self.handle_remote_catalogs(signal, catalogs).await
+                    }
                     PipelineResp::Remote(state) => self.handle_remote_state(signal, state).await,
                     PipelineResp::WorkerGone { kind } => {
                         tracing::error!(

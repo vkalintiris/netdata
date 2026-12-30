@@ -12,7 +12,10 @@
 //! partitions. Across restarts the fresh per-process `instance_id`
 //! (supervisor) keeps a reused seq from ever reproducing an existing
 //! `FileId`, and cross-identity state keys on the full identity
-//! (`SeqKey` = machine + instance + seq), so reuse cannot corrupt.
+//! (`SeqKey` = machine + instance + seq), so reuse cannot corrupt. A machine
+//! that lost its data directory does reuse them: it starts from 1 again while
+//! remote storage still has the earlier files, and one query can read two
+//! files of the same seq.
 //!
 //! What persistence protects is the bare-seq keying and its monotonicity:
 //! the per-tenant WAL/SFST registries key entries by bare seq — regardless
@@ -50,7 +53,7 @@
 //! complete previous-or-new value, never a torn one. That sequence is not
 //! safe against concurrent writers to the same path; the one writer here,
 //! the ingestor's allocator, serializes its writes with a mutex. What remote
-//! storage holds does not raise the mark: nothing depends on it (above).
+//! storage holds does not raise the mark (above).
 //!
 //! Reading a missing, unreadable, or invalid file yields `None` — never an
 //! error — and boot MUST NOT fail on it: the caller seeds

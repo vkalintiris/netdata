@@ -37,7 +37,7 @@
 //! | upload failed, waiting | [`crate::upload_retry::UploadRetry`] (`SeqKey` or remote key) | `UploadFailed`; a timer sends it again | not kept: "not uploaded" again |
 //! | uploaded, in no catalog file yet | `SeqState::upload`; the entry is with the catalog builder | `Uploaded`: [`Registry::mark_uploaded`] and `AddEntry` | the same, from a LIST of the remote |
 //! | in a local catalog file | `CatalogStage::RotatedLocal`; the file in [`otel_catalog::Registry`] (path) | the builder's `Rotated`: [`Registry::mark_rotated_many`], then the catalog's upload | `recovery::seed_from_catalog_files`; [`Registry::forget_catalog_claims`] takes it back for index files that the remote lacks |
-//! | in a catalog that only the remote has | the by-name map of [`otel_catalog::Registry`] (path) | the query that needs the catalog downloads it ([`crate::catalog_fetch`]); it is then a local catalog file | [`crate::recovery::RemoteState::apply`], from a LIST of the remote |
+//! | in a catalog that only the remote has | the by-name map of [`otel_catalog::Registry`] (path) | the query that needs the catalog downloads it ([`crate::catalog_fetch`]); it is then a local catalog file | [`crate::recovery::RemoteCatalogs::apply`], from a LIST of the remote |
 //! | catalog entry on the remote | `CatalogStage::Remote` | `CatalogUploaded`: [`Registry::mark_remote_cataloged`] | [`crate::recovery::RemoteState::apply`] |
 //! | deletion on its way | the `pending_deletion` flag of the [`sfst::Registry`] entry; the request is with the cleaner | retention, through [`Registry::index_evictions`] | `recovery::recover_retention`, the same function, with no flag (it waits for the cleaner); with remote storage no index file, since nothing is confirmed yet |
 //! | gone locally | nothing: [`Registry::evict_seq`] and [`TenantRegistries::forget_seq`]; with remote storage the seq lives on as a catalog entry | `IndexFileDeleted` | [`Registry::evict_seq`] |
@@ -505,7 +505,7 @@ impl TenantRegistries {
 
     /// Whether the registries know every catalog that remote storage has: true
     /// without remote storage; with it, false from the start until the result
-    /// of `recovery::ask_remote` is applied. Until then a query cannot know
+    /// of `recovery::list_catalogs` is applied. Until then a query cannot know
     /// what it misses, and says so.
     pub fn remote_catalogs_listed(&self) -> bool {
         self.remote_catalogs_listed
@@ -601,7 +601,7 @@ impl TenantRegistries {
     /// with a catalog file, and recovering each discovered tenant's registry
     /// from disk. A directory without a catalog names no tenant: retention
     /// leaves it empty. Tenants that exist only remotely get their registry
-    /// once remote storage has answered (`recovery::RemoteState::apply`).
+    /// once remote storage has answered (`recovery::RemoteCatalogs::apply`).
     /// Directory names become [`TenantId`]s verbatim, without re-validation (the dirs
     /// were created from validated ids).
     ///

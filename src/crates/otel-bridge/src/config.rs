@@ -477,7 +477,7 @@ pub struct RemoteStorageConfig {
     pub read_cache_max_size: ByteSize,
     /// The longest wait for one request to object storage of the task that
     /// compares it with the local files after a start, in the background
-    /// (`file_lifecycle::recovery::ask_remote`): above all the recursive LIST
+    /// (`file_lifecycle::recovery::list_catalogs`, `ask_remote`): above all the recursive LIST
     /// of the catalogs. Default 5 min. When a request fails or takes longer,
     /// the task waits 30 s and starts again; until it completes, queries
     /// answer from local data only, and nothing of the last run is uploaded or

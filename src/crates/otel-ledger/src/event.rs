@@ -8,7 +8,7 @@ use otel_bridge::{LedgerRequest, LedgerResponse};
 use file_lifecycle::ipc::{
     CatalogBuilderResponse, CleanerResponse, IndexerResponse, UploaderResponse,
 };
-use file_lifecycle::recovery::RemoteState;
+use file_lifecycle::recovery::{RemoteCatalogs, RemoteState};
 
 /// One input to the ledger run-loop: one variant per `tokio::select!` arm in
 /// `Ledger::run`.
@@ -27,7 +27,7 @@ pub enum LedgerEvent {
     WriterLinkClosed,
     /// A response from a per-pipeline worker (indexer or catalog builder),
     /// tagged with the owning `Signal` by its `spawn_forwarder` task
-    /// (`ledger/pipeline.rs`), or the pipeline's [`PipelineResp::Remote`]. The
+    /// (`ledger/pipeline.rs`), or an answer of remote storage. The
     /// shared workers (cleaner, uploader) have their own arms because their
     /// responses carry the pipeline id inline (`file-lifecycle/src/ipc.rs`
     /// `CleanerResponse` / `UploaderResponse`).
@@ -65,8 +65,11 @@ pub enum PipelineResp {
     Indexer(IndexerResponse),
     /// A response from a pipeline's catalog builder.
     CatalogBuilder(CatalogBuilderResponse),
+    /// The catalogs that remote storage has: once per pipeline, from the task
+    /// of `ledger/recovery.rs`, which is no worker.
+    RemoteCatalogs(RemoteCatalogs),
     /// What remote storage answered about the files of the last run: once per
-    /// pipeline, from the task of `ledger/recovery.rs`, which is no worker.
+    /// pipeline, after [`Self::RemoteCatalogs`], from the same task.
     Remote(RemoteState),
     /// A forwarded per-pipeline worker's response channel closed (its task
     /// ended). Treated as fatal: the run-loop logs and exits, and the agent

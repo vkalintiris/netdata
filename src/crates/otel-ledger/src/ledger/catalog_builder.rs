@@ -182,7 +182,7 @@ impl Ledger {
                     }
                     // What it calls for would not finish: the next start asks
                     // remote storage again.
-                    Some((_, PipelineResp::Remote(_))) => {}
+                    Some((_, PipelineResp::RemoteCatalogs(_) | PipelineResp::Remote(_))) => {}
                     Some((signal, PipelineResp::WorkerGone { kind })) => {
                         tracing::error!(
                             signal = signal.segment(),

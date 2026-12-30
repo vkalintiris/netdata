@@ -1,15 +1,18 @@
 //! The part of recovery that needs remote storage: the background task that
-//! asks it, and the event that applies the answer.
+//! asks it, and the two events that apply the answers.
 //!
 //! `build_pipeline` (`ledger/pipeline.rs`) leaves the snapshot of the local
 //! recovery, `Ledger::new` starts one task per signal after `Ready`, and the
-//! run loop gets the answer as one [`PipelineResp::Remote`]. The run loop so
+//! run loop gets the answers as one [`PipelineResp::RemoteCatalogs`] and then
+//! one [`PipelineResp::Remote`]. The run loop so
 //! never waits for the store. What is asked, and what the answer changes, is
 //! `file_lifecycle::recovery`'s (`recovery/remote.rs`).
 
 use std::time::Duration;
 
-use file_lifecycle::recovery::{LocalState, RemoteState, ask_remote};
+use file_lifecycle::recovery::{
+    LocalState, RemoteCatalogs, RemoteState, ask_remote, list_catalogs,
+};
 use file_lifecycle::storage::OpendalStorage;
 use otel_bridge::signals::Signal;
 use tokio::sync::mpsc;
@@ -18,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use super::Ledger;
 use crate::event::PipelineResp;
 
-/// Ask `storage` about `local` until it answers, and send the answer to the
+/// Ask `storage` about `local` until it answers, and send the answers to the
 /// run loop. Ends with `cancel`.
 pub(super) fn spawn_ask_remote(
     signal: Signal,
@@ -29,25 +32,33 @@ pub(super) fn spawn_ask_remote(
     cancel: CancellationToken,
 ) {
     tokio::spawn(async move {
-        if let Some(state) = ask_remote(&storage, local, op_timeout, &cancel).await {
-            // A closed channel is the end of the ledger.
+        let listed = list_catalogs(&storage, &local, op_timeout, &cancel).await;
+        let Some(catalogs) = listed else { return };
+        // A closed channel is the end of the ledger.
+        let _ = pipeline_tx.send((signal, PipelineResp::RemoteCatalogs(catalogs.clone())));
+        if let Some(state) = ask_remote(&storage, local, &catalogs, op_timeout, &cancel).await {
             let _ = pipeline_tx.send((signal, PipelineResp::Remote(state)));
         }
     });
 }
 
 impl Ledger {
+    /// Give the registries the names of the catalogs that remote storage has:
+    /// from here on queries know what it holds.
+    pub(super) async fn handle_remote_catalogs(&self, signal: Signal, catalogs: RemoteCatalogs) {
+        let pipeline = self.pipelines.get(signal);
+        let retention = &pipeline.config().index.retention;
+        let mut registries = pipeline.registries().write().await;
+        catalogs.apply(&mut registries, |tenant| retention.resolve(tenant.as_str()));
+    }
+
     /// Apply what remote storage answered: the registries under one hold of
     /// their lock, then the uploads and catalog entries it calls for, which
     /// only queue. Local files that the answer lets go leave with the next
     /// periodic retention pass.
     pub(super) async fn handle_remote_state(&mut self, signal: Signal, state: RemoteState) {
         let pipeline = self.pipelines.get(signal);
-        let retention = &pipeline.config().index.retention;
-        let requests = {
-            let mut registries = pipeline.registries().write().await;
-            state.apply(&mut registries, |tenant| retention.resolve(tenant.as_str()))
-        };
+        let requests = state.apply(&mut *pipeline.registries().write().await);
 
         for entry in requests.entries {
             if let Err(e) = pipeline.catalog_builder_tx().send(entry) {
@@ -261,9 +272,11 @@ mod tests {
             put(away.join(&file.remote_key), &file.bytes);
             put(away.join(&file.catalog_key), &file.catalog);
         }
-        // A file where the store's directory is: every request fails.
+        // A link to itself where the store's directory is: every request
+        // fails. (Below a plain file, a LIST finds nothing and succeeds.)
         let store = base.join("store");
-        put(store.join("v2"), b"");
+        std::fs::create_dir(&store).unwrap();
+        std::os::unix::fs::symlink(store.join("v2"), store.join("v2")).unwrap();
 
         let uri = format!("fs://{}", store.display());
         let (mut ledger, mut supervisor, _ingestor) = start(base, "refuses", &uri).await;

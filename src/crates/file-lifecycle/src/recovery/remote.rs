@@ -1,14 +1,19 @@
 //! The remote half of recovery: what remote storage has, against what the
 //! local recovery ([`super::local`]) found on the disk. It never delays the
-//! start: the ledger runs it after its `Ready`, in three steps per signal.
+//! start: the ledger runs it after its `Ready`, in four steps per signal.
 //!
 //! 1. [`LocalState::take`], at the end of the local recovery: the snapshot
 //!    that the rest works on.
-//! 2. [`ask_remote`], a background task: every question to the store, and
-//!    nothing else. It repeats until the store has answered them all.
-//! 3. [`RemoteState::apply`], one event of the ledger's run loop: what the
-//!    answers change in the registries, and the uploads they call for. It
-//!    asks the store nothing.
+//! 2. [`list_catalogs`], in a background task: the names of the catalogs on
+//!    the remote. [`RemoteCatalogs::apply`], one event of the ledger's run
+//!    loop, gives them to the registries at once: queries wait for nothing
+//!    else.
+//! 3. [`ask_remote`], the same task: every other question to the store.
+//! 4. [`RemoteState::apply`], a second event: what the answers change in the
+//!    registries, and the uploads they call for.
+//!
+//! The two questions repeat until the store has answered; the two events ask
+//! it nothing.
 //!
 //! What it settles:
 //!
@@ -198,10 +203,12 @@ impl LocalState {
 pub struct RemoteState {
     pipeline_id: u16,
     signal: &'static str,
-    /// This machine's catalogs on the remote, by name.
-    listed: Vec<ParsedCatalogKey>,
     tenants: Vec<RemoteTenant>,
 }
+
+/// This machine's catalogs on the remote, by name.
+#[derive(Clone)]
+pub struct RemoteCatalogs(Vec<ParsedCatalogKey>);
 
 struct RemoteTenant {
     tenant_id: TenantId,
@@ -227,56 +234,87 @@ pub struct Requests {
     pub entries: Vec<CatalogBuilderRequest>,
 }
 
-/// Ask the store everything that recovery needs to know about `local`. While
-/// it does not answer, ask again every [`RETRY_PAUSE`], with one warning per
-/// failed attempt; `None` when `cancel` ends it. `op_timeout` bounds each
-/// question.
-pub async fn ask_remote<S: Storage>(
+/// List the catalogs that this machine has on the remote, until the store
+/// answers; `None` when `cancel` ends it. `op_timeout` bounds one attempt.
+pub async fn list_catalogs<S: Storage>(
     storage: &S,
-    local: LocalState,
+    local: &LocalState,
     op_timeout: Duration,
     cancel: &CancellationToken,
-) -> Option<RemoteState> {
-    let started = tokio::time::Instant::now();
+) -> Option<RemoteCatalogs> {
     let remote = Remote {
         storage,
         op_timeout,
     };
-    let ask = async {
-        let mut attempt: u64 = 1;
+    let signal = local.signal;
+    let list = || remote.catalogs(signal, local.own_machine);
+    let step = "list its catalogs";
+    let until = "queries answer from local data only, and nothing of the last run is uploaded \
+                 or deleted";
+    let keys = until_answered(signal, step, until, list, cancel).await?;
+    tracing::info!(
+        signal,
+        catalogs = keys.len(),
+        "remote storage: catalogs listed"
+    );
+    Some(RemoteCatalogs(keys))
+}
+
+/// Ask the store everything else that recovery needs to know about `local`,
+/// until it answers; `None` when `cancel` ends it. `op_timeout` bounds each
+/// question.
+pub async fn ask_remote<S: Storage>(
+    storage: &S,
+    local: LocalState,
+    catalogs: &RemoteCatalogs,
+    op_timeout: Duration,
+    cancel: &CancellationToken,
+) -> Option<RemoteState> {
+    let remote = Remote {
+        storage,
+        op_timeout,
+    };
+    let on_remote: HashSet<&ParsedCatalogKey> = catalogs.0.iter().collect();
+    let ask = || remote.ask(&local, &on_remote);
+    let step = "compare it with the local files";
+    let until = "nothing of the last run is uploaded or deleted";
+    let answers = until_answered(local.signal, step, until, ask, cancel).await?;
+    let tenants = local.tenants.into_iter().zip(answers);
+    Some(RemoteState {
+        pipeline_id: local.pipeline_id,
+        signal: local.signal,
+        tenants: tenants.map(|(tenant, answer)| answer.of(tenant)).collect(),
+    })
+}
+
+/// Repeat `attempt` every [`RETRY_PAUSE`] until it succeeds, with one warning
+/// per failure: which `step` failed, and what holds `until` it succeeds.
+async fn until_answered<T, F: Future<Output = Result<T, String>>>(
+    signal: &str,
+    step: &str,
+    until: &str,
+    attempt: impl Fn() -> F,
+    cancel: &CancellationToken,
+) -> Option<T> {
+    let started = tokio::time::Instant::now();
+    let repeat = async {
+        let mut number: u64 = 1;
         loop {
-            match remote.ask(&local).await {
-                Ok(answer) => break (answer, attempt),
+            match attempt().await {
+                Ok(answer) => return answer,
                 Err(error) => tracing::warn!(
-                    signal = local.signal,
-                    "remote storage: attempt {attempt} to compare it with the local files failed, \
-                     {} s after the first one: {error}; until it succeeds, queries answer from \
-                     local data only, and nothing of the last run is uploaded or deleted; next \
-                     attempt in {} s",
+                    signal,
+                    "remote storage: attempt {number} to {step} failed, {} s after the first one \
+                     began: {error}; until it succeeds, {until}; next attempt in {} s",
                     started.elapsed().as_secs(),
                     RETRY_PAUSE.as_secs()
                 ),
             }
             tokio::time::sleep(RETRY_PAUSE).await;
-            attempt += 1;
+            number += 1;
         }
     };
-    let (answer, attempts) = cancel.run_until_cancelled(ask).await?;
-    tracing::info!(
-        signal = local.signal,
-        attempts,
-        catalogs = answer.0.len(),
-        "remote storage compared with the local files in {} s",
-        started.elapsed().as_secs()
-    );
-    let (listed, answers) = answer;
-    let tenants = local.tenants.into_iter().zip(answers);
-    Some(RemoteState {
-        pipeline_id: local.pipeline_id,
-        signal: local.signal,
-        listed,
-        tenants: tenants.map(|(tenant, answer)| answer.of(tenant)).collect(),
-    })
+    cancel.run_until_cancelled(repeat).await
 }
 
 /// The answers about one tenant.
@@ -334,20 +372,17 @@ impl<S: Storage> Remote<'_, S> {
         listed.map_err(|e| format!("{what}: {e}"))
     }
 
-    /// One attempt: this machine's catalogs, and the answers about each tenant
-    /// in the order of `local`.
+    /// One attempt: the answers about each tenant, in the order of `local`.
     async fn ask(
         &self,
         local: &LocalState,
-    ) -> Result<(Vec<ParsedCatalogKey>, Vec<Answers>), String> {
-        let listed = self.catalogs(local.signal, local.own_machine).await?;
-        let on_remote: HashSet<&ParsedCatalogKey> = listed.iter().collect();
+        on_remote: &HashSet<&ParsedCatalogKey>,
+    ) -> Result<Vec<Answers>, String> {
         let mut answers = Vec::with_capacity(local.tenants.len());
         for tenant in &local.tenants {
-            answers.push(self.ask_about(local, tenant, &on_remote).await?);
+            answers.push(self.ask_about(local, tenant, on_remote).await?);
         }
-        drop(on_remote);
-        Ok((listed, answers))
+        Ok(answers)
     }
 
     /// The catalogs that this machine has on the remote, by a LIST of the
@@ -439,7 +474,7 @@ impl<S: Storage> Remote<'_, S> {
             backlog.retain(|key| !named.contains(key));
         }
         if !backlog.is_empty() {
-            answers.uncataloged = self.uploaded(local.signal, tenant, &backlog).await?;
+            answers.uncataloged = self.uploaded(local.signal, tenant, &backlog).await;
         }
         Ok(answers)
     }
@@ -475,9 +510,11 @@ impl<S: Storage> Remote<'_, S> {
     /// catalogs that can name a file of `tenant`'s backlog: the same process
     /// instance wrote them, they reach the file's seq, and their time range
     /// meets the file's. There are such when the local catalogs were lost and
-    /// the index files were not. One that cannot be read names nothing: its
-    /// files are then cataloged a second time, which costs an upload and no
-    /// query a wrong answer.
+    /// the index files were not. One that is gone or damaged names nothing, and
+    /// its files are cataloged again. Any other failed read fails the attempt:
+    /// a new catalog of the files that are still local can get the name of the
+    /// one not read, and would replace it on the remote, with it the only
+    /// mention of the files that are not local any more.
     async fn named_by_remote(
         &self,
         local: &LocalState,
@@ -507,14 +544,18 @@ impl<S: Storage> Remote<'_, S> {
             let key = parsed.remote_key(local.signal);
             let read = self.storage.read(&key);
             let read = self.within(&format!("read of {key}"), read).await?;
-            let catalog = read.map_err(|e| e.to_string()).and_then(|bytes| {
-                let own = local.own_machine;
-                crate::catalog_fetch::validate_catalog(&bytes, parsed, own, local.signal)
-            });
+            let catalog = match read {
+                Ok(bytes) => {
+                    let own = local.own_machine;
+                    crate::catalog_fetch::validate_catalog(&bytes, parsed, own, local.signal)
+                }
+                Err(StorageError::NotFound) => Err("it is gone".to_string()),
+                Err(e) => return Err(format!("read of {key}: {e}")),
+            };
             let mut named = Vec::new();
             match catalog {
                 Ok(catalog) => named.extend(catalog.entries.values().map(|e| SeqKey::from(&e.id))),
-                Err(e) => tracing::warn!(key, "cannot read a catalog on the remote: {e}"),
+                Err(e) => tracing::warn!(key, "a catalog on the remote is of no use: {e}"),
             }
             Ok::<_, String>(named)
         };
@@ -535,18 +576,23 @@ impl<S: Storage> Remote<'_, S> {
     /// back [`LocalTenant::list_days`] days: the smaller of the catalogs'
     /// retention and the ingestion window (`ingest.reconcile_days()`, itself
     /// capped). A file uploaded before that is not found and is uploaded
-    /// again: the same object once more, never a lost catalog entry.
+    /// again: the same object once more, never a lost catalog entry. So is one
+    /// of a day whose LIST fails, which must not hold everything else back.
     async fn uploaded(
         &self,
         signal: &str,
         tenant: &LocalTenant,
         backlog: &HashSet<SeqKey>,
-    ) -> Result<Vec<(SeqKey, NaiveDate, String)>, String> {
+    ) -> Vec<(SeqKey, NaiveDate, String)> {
         let today = chrono::Utc::now().date_naive();
         let list_day = async |date: NaiveDate| {
             let prefix = crate::remote_keys::sfst_prefix(signal, &tenant.tenant_id, date);
             let mut found = Vec::new();
-            for key in self.list(&prefix).await? {
+            let keys = self.list(&prefix).await.unwrap_or_else(|e| {
+                tracing::warn!("{e}; the files of that day are uploaded again");
+                Vec::new()
+            });
+            for key in keys {
                 let filename = key.strip_prefix(prefix.as_str()).unwrap_or(&key);
                 // The full identity is compared: another machine's file (D6),
                 // or another instance's at the same seq, is another file.
@@ -555,7 +601,7 @@ impl<S: Storage> Remote<'_, S> {
                     found.push((file, date, key));
                 }
             }
-            Ok::<_, String>(found)
+            found
         };
         let mut days = Vec::new();
         for back in 0..=tenant.list_days {
@@ -563,34 +609,24 @@ impl<S: Storage> Remote<'_, S> {
         }
         let found: Vec<_> = futures::stream::iter(days)
             .buffered(REQUESTS_AT_ONCE)
-            .try_collect()
-            .await?;
-        Ok(found.into_iter().flatten().collect())
+            .collect()
+            .await;
+        found.into_iter().flatten().collect()
     }
 }
 
-impl RemoteState {
-    /// Make `registries` know what the remote has, and return the requests
-    /// this calls for. In memory only, but for the directory of a tenant that
-    /// is new here. `retention_of` gives a tenant's retention.
-    ///
-    /// Retention and the running path may have changed the registries since
-    /// the snapshot, so each file is acted on only if it is still there.
+impl RemoteCatalogs {
+    /// Give `registries` the names of the catalogs that they lack. In memory
+    /// only, but for the directories of a tenant that is new here.
+    /// `retention_of` gives a tenant's retention.
     pub fn apply(
         self,
         registries: &mut TenantRegistries,
         retention_of: impl Fn(&TenantId) -> RetentionConfig,
-    ) -> Requests {
-        let mut requests = Requests::default();
-        for tenant in self.tenants {
-            if let Some(registry) = registries.get_mut(&tenant.tenant_id) {
-                tenant.apply(self.pipeline_id, self.signal, registry, &mut requests);
-            }
-        }
-
+    ) {
         let today = chrono::Utc::now().date_naive();
         let mut cutoffs: HashMap<TenantId, Option<NaiveDate>> = HashMap::new();
-        for key in self.listed {
+        for key in self.0 {
             let cutoff = *cutoffs.entry(key.tenant_id.clone()).or_insert_with(|| {
                 let days = crate::helpers::catalog_retention_days(&retention_of(&key.tenant_id));
                 otel_catalog::retention_cutoff(days, today)
@@ -608,6 +644,22 @@ impl RemoteState {
             );
         }
         registries.set_remote_catalogs_listed(true);
+    }
+}
+
+impl RemoteState {
+    /// Make `registries` know what the remote has of the local files, and
+    /// return the requests this calls for. In memory only.
+    ///
+    /// Retention and the running path may have changed the registries since
+    /// the snapshot, so each file is acted on only if it is still there.
+    pub fn apply(self, registries: &mut TenantRegistries) -> Requests {
+        let mut requests = Requests::default();
+        for tenant in self.tenants {
+            if let Some(registry) = registries.get_mut(&tenant.tenant_id) {
+                tenant.apply(self.pipeline_id, self.signal, registry, &mut requests);
+            }
+        }
         requests
     }
 }

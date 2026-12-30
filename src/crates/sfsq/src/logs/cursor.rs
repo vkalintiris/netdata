@@ -87,8 +87,10 @@ impl Part {
 /// anchor split rely on (`page.rs`). `file_seq` is the SFST/WAL file's
 /// monotonic `seq`, unique within one process instance's local files.
 /// Across process instances or machines (a post-wipe reseed, a shared
-/// bucket) two files can share a `seq`, so a `file_seq` tie is possible
-/// when their `timestamp_ns` is also equal; that collision is accepted —
+/// bucket) two files can share a `seq`. A page therefore never finds the file
+/// of a cursor by its `file_seq` (`page.rs`). What remains is that two rows of
+/// the same nanosecond, `part` and `position` have equal cursors: a page that
+/// ends between them makes the next one skip the second. That is accepted —
 /// the cursor is an opaque wire string the consumer echoes back, so
 /// widening it to a full identity+seq key would be a wire-format break.
 /// `part` distinguishes the sub-sources sharing one `file_seq` (see

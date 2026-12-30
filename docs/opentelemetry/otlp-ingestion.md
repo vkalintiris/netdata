@@ -215,7 +215,8 @@ The plugin relies on these rules and does not check them:
   under `catalog`. A catalog that names an object that is gone makes queries incomplete.
 - With object storage enabled, the plugin starts and receives data also when object storage does not answer. After the
   start, it lists the catalog objects of the location in the background. While object storage does not answer, or
-  answers with an error, the plugin tries again every 30 seconds. You do not have to restart the Agent.
+  answers with an error, the plugin tries again. One attempt can take some minutes, and the next one starts 30 seconds
+  after a failed one. You do not have to restart the Agent.
 - Until the plugin has the list, queries answer from local data. The logs queries whose request carries an `op` and
   the trace queries say that remote data is missing. Other logs queries do not say this. Local files that are over the
   retention limits stay on the disk, and files that waited for an upload keep waiting. Monitor free disk space during
@@ -226,8 +227,8 @@ The plugin relies on these rules and does not check them:
 - The list includes the catalog objects of other Agents that use the same location. It uses memory: some hundred MB
   for one million catalog objects. Expiry rules on old catalogs keep this small.
 - For each failed attempt to list the catalogs, the Agent journal has a warning from `otel-plugin/ledger` (`journalctl
-  SYSLOG_IDENTIFIER=otel-plugin/ledger`) with `to compare it with the local files failed` and the error from object
-  storage. The plugin also tries again after an error that your configuration causes, for example wrong credentials
+  SYSLOG_IDENTIFIER=otel-plugin/ledger`) with `to list its catalogs failed` and the error from object storage. The
+  plugin also tries again after an error that your configuration causes, for example wrong credentials
   (`PermissionDenied`) or a bucket that does not exist. If the warning shows such an error, correct `remote_storage.uri`
   or the credentials and restart the Agent. A warning that says `no answer within` is usual while object storage cannot
   be reached: one request took longer than its limit, `remote_storage.startup_op_timeout` (5 minutes by default). If the

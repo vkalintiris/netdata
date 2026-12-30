@@ -1117,12 +1117,23 @@ async fn compare_with<S: Storage>(
 ) -> (TenantRegistries, Requests) {
     let local = snapshot(&mut reg, retention);
     let mut registries = registries_with(reg);
-    let remote = ask_remote(storage, local, long_timeout(), &CancellationToken::new())
-        .await
-        .unwrap();
-    let requests = remote.apply(&mut registries, |_| retention.clone());
+    let requests = ask_and_apply(storage, local, &mut registries, retention).await;
     assert!(registries.remote_catalogs_listed());
     (registries, requests)
+}
+
+async fn ask_and_apply<S: Storage>(
+    storage: &S,
+    local: LocalState,
+    registries: &mut TenantRegistries,
+    retention: &RetentionConfig,
+) -> Requests {
+    let (limit, cancel) = (long_timeout(), CancellationToken::new());
+    let listed = list_catalogs(storage, &local, limit, &cancel).await;
+    let catalogs = listed.unwrap();
+    catalogs.clone().apply(registries, |_| retention.clone());
+    let answer = ask_remote(storage, local, &catalogs, limit, &cancel).await;
+    answer.unwrap().apply(registries)
 }
 
 /// The requests in short: `file:<seq>`, `catalog:<seqs>`, `entry:<seq>`.
@@ -1385,10 +1396,7 @@ async fn a_catalog_that_retention_takes_is_not_uploaded() {
             reg.catalog_files.mark_pending_deletion(&path);
         }
         let mut registries = registries_with(reg);
-        let remote = ask_remote(&storage, local, long_timeout(), &CancellationToken::new())
-            .await
-            .unwrap();
-        let requests = remote.apply(&mut registries, |_| retention.clone());
+        let requests = ask_and_apply(&storage, local, &mut registries, &retention).await;
         assert_eq!(in_short(&requests), expected, "{date} {marked}");
     }
 }
@@ -1511,10 +1519,7 @@ async fn only_files_of_the_snapshot_are_acted_on() {
     track(&mut reg, remote_sfst_key_for(other, 2).0);
     let mut registries = registries_with(reg);
 
-    let remote = ask_remote(&storage, local, long_timeout(), &CancellationToken::new())
-        .await
-        .unwrap();
-    let requests = remote.apply(&mut registries, |_| retention.clone());
+    let requests = ask_and_apply(&storage, local, &mut registries, &retention).await;
 
     assert_eq!(in_short(&requests), Vec::<String>::new());
     let reg = registries.get(&tenant1()).unwrap();
@@ -1706,11 +1711,100 @@ async fn a_cancel_ends_the_wait_for_the_remote() {
     let cancel = CancellationToken::new();
     let local = LocalState::new(0, "logs", machine());
     let (remote, ()) = tokio::join!(
-        ask_remote(&storage, local, long_timeout(), &cancel),
+        list_catalogs(&storage, &local, long_timeout(), &cancel),
         async {
             tokio::time::sleep(std::time::Duration::from_secs(1000)).await;
             cancel.cancel();
         }
     );
     assert!(remote.is_none());
+}
+
+/// A store that has the catalog of files 1 and 2, of which only file 2 is
+/// still local, and refuses something of it.
+struct Partly {
+    catalog: (String, Vec<u8>),
+    /// Refused reads of the catalog before the first that is answered.
+    refused_reads: std::sync::atomic::AtomicUsize,
+    /// The LISTs of index files do not end.
+    slow_days: bool,
+}
+
+impl Storage for Partly {
+    async fn write(&self, _: &str, _: Vec<u8>) -> Result<WriteMeta, StorageError> {
+        unreachable!("recovery only queues uploads")
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
+        if prefix == crate::remote_keys::catalog_prefix("logs") {
+            return Ok(vec![self.catalog.0.clone()]);
+        }
+        if self.slow_days {
+            std::future::pending::<()>().await;
+        }
+        Ok(Vec::new())
+    }
+    async fn read(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        assert_eq!(key, self.catalog.0);
+        let left = &self.refused_reads;
+        let one_less = |n: usize| n.checked_sub(1);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        match left.fetch_update(relaxed, relaxed, one_less) {
+            Ok(_) => Err(StorageError::Other(anyhow::anyhow!("denied"))),
+            Err(_) => Ok(self.catalog.1.clone()),
+        }
+    }
+    async fn read_soon(&self, _: &str) -> Result<Vec<u8>, StorageError> {
+        unreachable!("no query here")
+    }
+    async fn read_range(&self, _: &str, _: std::ops::Range<u64>) -> Result<Vec<u8>, StorageError> {
+        unreachable!("no query here")
+    }
+    async fn stat(&self, _: &str) -> Result<(), StorageError> {
+        unreachable!("no local catalog here")
+    }
+}
+
+/// A catalog that cannot be read now is asked for again. Taken as naming
+/// nothing, it would be replaced by one of file 2 alone, and file 1, only on
+/// the remote, would be in no catalog.
+#[tokio::test(start_paused = true)]
+async fn a_catalog_whose_read_is_refused_is_not_replaced() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let summary = sfst::Summary {
+        min_timestamp_s: 100,
+        max_timestamp_s: 200,
+        ..empty_summary()
+    };
+    reg.sfst.track(remote_sfst_key(2).0, ByteSize(1), summary);
+    let today = chrono::Utc::now().date_naive();
+    let storage = Partly {
+        catalog: catalog_object(&tenant1(), today, ident(), &[1, 2]),
+        refused_reads: 2.into(),
+        slow_days: false,
+    };
+    let (registries, requests) = compare_with(reg, &storage, &today_window_retention()).await;
+    assert_eq!(in_short(&requests), Vec::<String>::new());
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(reg.is_remote_cataloged(sk(2)));
+}
+
+/// A day of index files that cannot be listed holds nothing else back: its
+/// files are uploaded again.
+#[tokio::test(start_paused = true)]
+async fn a_day_that_cannot_be_listed_only_repeats_uploads() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    track(&mut reg, remote_sfst_key(3).0);
+    let today = chrono::Utc::now().date_naive();
+    let storage = Partly {
+        catalog: catalog_object(&tenant1(), today, ident(), &[1, 2]),
+        refused_reads: 0.into(),
+        slow_days: true,
+    };
+    let (registries, requests) = compare_with(reg, &storage, &today_window_retention()).await;
+    assert_eq!(in_short(&requests), ["file:3"]);
+    let reg = registries.get(&tenant1()).unwrap();
+    let known = reg.remote_plan_input(&[everything()]).by_name.len();
+    assert_eq!(known, 1);
 }

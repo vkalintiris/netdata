@@ -22,7 +22,7 @@
 //!
 //! - **`.../catalog/{date}/{tenant}/...`** — date-first under the catalog
 //!   umbrella. Enumerated once per signal and process, in the background
-//!   after the start (`recovery::ask_remote`): one recursive LIST on
+//!   after the start (`recovery::list_catalogs`): one recursive LIST on
 //!   [`catalog_prefix`], every key gated by [`parse_catalog_key`], then the
 //!   own-machine filter. The names alone go to the tenants' registries. The
 //!   query path never LISTs the remote for catalogs: it downloads those of
@@ -133,7 +133,7 @@ pub fn catalog(
 }
 
 /// LIST prefix for every catalog uploaded for `signal` (all dates/tenants).
-/// `recovery::ask_remote` issues one recursive LIST against this prefix; the result is the signal's
+/// `recovery::list_catalogs` issues one recursive LIST against this prefix; the result is the signal's
 /// whole catalog cardinality, other machines' keys included — the
 /// own-machine filter runs per parsed key, after materialization (D6).
 pub fn catalog_prefix(signal: &str) -> String {
@@ -186,7 +186,7 @@ impl ParsedCatalogKey {
 /// Inverse of [`catalog`]: parse + sanitize a listed catalog key. Returns
 /// `None` for any deviation from the exact shape
 /// `v2/{expected_signal}/catalog/{YYYY-MM-DD}/{tenant}/{filename}.catalog` —
-/// the sole caller, `recovery::ask_remote`, warns and skips (garbage keys
+/// the sole caller, `recovery::list_catalogs`, warns and skips (garbage keys
 /// never reach a registry). The `{signal}` segment must equal
 /// `expected_signal` (the prefix the caller LISTed). The tenant segment goes
 /// through `TenantId::validate_path_segment`, whose charset excludes `/`
