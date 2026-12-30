@@ -247,6 +247,8 @@ libc = "0.2"
 lru = "0.19"
 lz4_flex = { version = "0.12", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 memmap2 = "0.9"
+# the allocator of the daemon in static (musl) builds
+mimalloc = "0.1.52"
 nix = { version = "0.30" }
 notify = "8.2"
 proptest = "1.9"

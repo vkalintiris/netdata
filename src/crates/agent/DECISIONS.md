@@ -59,6 +59,9 @@ start would stop containers that run this way today. Never half: user and groups
 message names the links, and says how to keep them: `chown -h root`. Code: `netdatad/src/privileges.rs`, rules in
 `files/src/lib.rs`.
 
+**35. Static builds use mimalloc.** The allocator of musl has one lock, which costs several times the processor time under parallel
+requests. Cost: more memory at the peak, about twice. Builds with glibc keep its allocator. Code: `netdatad/src/main.rs`.
+
 ## Network
 
 **16. TLS is rustls.** No C library reads untrusted input, and there is nothing to ship. Cost: no TLS below 1.2; `tls ciphers`

@@ -2,7 +2,7 @@
 //! Crashes of a child process, in every way that a daemon can die of, and what the next start then reads. The child is
 //! this test program again.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::hint::black_box;
 use std::os::unix::process::ExitStatusExt;
@@ -23,13 +23,20 @@ thread_local! {
     static CRASH_IN_ALLOC: Cell<bool> = const { Cell::new(false) };
 }
 
-/// An allocator with one lock, as the arenas of glibc have: a handler that allocates after a crash inside it hangs.
+// the allocator of the daemon, see `main.rs`
+#[cfg(not(target_env = "musl"))]
+use std::alloc::System as INNER;
+#[cfg(target_env = "musl")]
+const INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// The allocator of the daemon behind one lock, as the arenas of glibc have: a handler that allocates after a crash
+/// inside it hangs.
 struct Locked(AtomicBool);
 
 #[global_allocator]
 static ALLOCATOR: Locked = Locked(AtomicBool::new(false));
 
-// SAFETY: every call is that of the system allocator, one at a time.
+// SAFETY: every call is that of the inner allocator, one at a time.
 unsafe impl GlobalAlloc for Locked {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         while self.0.swap(true, Ordering::Acquire) {
@@ -39,7 +46,7 @@ unsafe impl GlobalAlloc for Locked {
             read_invalid();
         }
         // SAFETY: as the caller promises.
-        let pointer = unsafe { System.alloc(layout) };
+        let pointer = unsafe { INNER.alloc(layout) };
         self.0.store(false, Ordering::Release);
         pointer
     }
@@ -49,7 +56,7 @@ unsafe impl GlobalAlloc for Locked {
             std::hint::spin_loop();
         }
         // SAFETY: as the caller promises.
-        unsafe { System.dealloc(pointer, layout) };
+        unsafe { INNER.dealloc(pointer, layout) };
         self.0.store(false, Ordering::Release);
     }
 }
@@ -96,6 +103,7 @@ fn crash(kind: &str) {
             CRASH_IN_ALLOC.set(true);
             black_box(Vec::<u8>::with_capacity(black_box(100)));
         }
+        "in mimalloc" => corrupt_heap(),
         "crash in the handler" => {
             IN_HANDLER.store(CRASH, Ordering::Relaxed);
             read_invalid();
@@ -120,6 +128,20 @@ fn crash(kind: &str) {
             });
         }
         _ => {}
+    }
+}
+
+/// A write to freed memory, which mimalloc later reads as its list of free blocks: the fault is inside it.
+#[inline(never)]
+fn corrupt_heap() {
+    let block = Box::into_raw(Box::new([0_u64; 8]));
+    // SAFETY: none; the test wants the crash.
+    unsafe {
+        drop(Box::from_raw(block));
+        std::ptr::write_volatile(block.cast::<u64>(), 8);
+    }
+    for _ in 0..100_000 {
+        std::mem::forget(black_box(Box::new([0_u64; 8])));
     }
 }
 
@@ -243,6 +265,21 @@ fn a_crash_leaves_the_stack_of_the_thread_at_fault() {
         check(kind, signal, expected, &saved, &named, frame);
         // the watchdog did not have to help
         assert!(started.elapsed() < Duration::from_secs(8), "{kind}");
+    }
+}
+
+// the allocator of glibc aborts or ignores this in its own ways
+#[cfg(target_env = "musl")]
+#[test]
+fn a_crash_inside_mimalloc_leaves_a_record() {
+    let (signal, saved, named) = run("in mimalloc");
+    let trace = &named.fatal.stack_trace;
+    assert_eq!(signal, libc::SIGSEGV, "{trace}");
+    assert_eq!(saved.fatal.fault_address, "0x8");
+    assert_eq!(saved.fatal.thread, "CRASHER");
+    assert!(trace.starts_with("#0 "), "{trace}");
+    if std::env::var_os("NETDATA_TEST_SHOW").is_some() {
+        println!("--- in mimalloc: {}\n{trace}", named.fatal.function);
     }
 }
 

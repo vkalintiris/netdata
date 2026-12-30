@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// musl's allocator has one lock, and requests that are answered at the same time wait for it
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> std::process::ExitCode {
+    // With transparent huge pages the regions of mimalloc take several times the memory. It starts before this, so its
+    // options are too late, and its build settings would depend on who builds. Plugins inherit this.
+    #[cfg(target_env = "musl")]
+    let _ = nix::sys::prctl::set_thp_disable(true);
+
     netdatad::start::main()
 }
 

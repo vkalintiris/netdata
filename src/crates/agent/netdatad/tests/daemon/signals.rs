@@ -23,8 +23,10 @@ fn mask(running: &Running<'_>, name: &str) -> u64 {
 fn signals_that_ask_for_nothing_do_not_end_it() {
     let agent = Agent::new();
     let mut running = agent.start();
+    // the C library keeps those below it for itself: musl has one more of them
+    let first_real_time = libc::SIGRTMIN();
     // USR1, ALRM, STKFLT, TSTP, VTALRM, PROF, IO, PWR, and real-time ones
-    for signal in [10, 14, 16, 20, 26, 27, 29, 30, 34, 35, 64] {
+    for signal in [10, 14, 16, 20, 26, 27, 29, 30, first_real_time, 36, 64] {
         send(&running, signal);
     }
     std::thread::sleep(Duration::from_millis(300));
@@ -33,7 +35,7 @@ fn signals_that_ask_for_nothing_do_not_end_it() {
     // children would inherit these two, but not a handler
     assert_eq!(mask(&running, "SigBlk"), 0);
     let ignored = mask(&running, "SigIgn");
-    for signal in [10, 14, 15, 34] {
+    for signal in [10, 14, 15, first_real_time] {
         assert_eq!(ignored & (1 << (signal - 1)), 0, "signal {signal}");
     }
     assert!(running.stop(Signal::SIGTERM).success());

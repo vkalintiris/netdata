@@ -75,6 +75,9 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { workspace = true }
+
 [dev-dependencies]
 # the fake Cloud of nd-cloud needs some of these
 aws-lc-rs = "1"
