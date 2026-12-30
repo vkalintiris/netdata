@@ -25,6 +25,8 @@
 //! Nothing here is global. Locks are taken in this order: the lifecycle of a host, a dimension, then the list of
 //! pending models.
 
+#![forbid(unsafe_code)]
+
 mod chart;
 pub mod charts;
 mod config;

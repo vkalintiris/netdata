@@ -14,6 +14,7 @@
 //!    None of them waits.
 //! 5. A thread for [`Nodes::run`]. [`Nodes::stop`] ends it.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)

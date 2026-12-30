@@ -14,6 +14,7 @@
 //!    [`DynCfg::remove`].
 //! 4. At the stop, [`DynCfg::wait_for_writes`]: files are written in the background.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)

@@ -16,6 +16,8 @@
 //!
 //! `state.rs` has the states of the connection and who may change them, `link.rs` the task that does.
 
+#![forbid(unsafe_code)]
+
 mod agent;
 mod auth;
 mod capas;

@@ -10,6 +10,8 @@
 //!
 //! Nothing here logs: the caller reports a [`DecodeError`].
 
+#![forbid(unsafe_code)]
+
 mod context;
 mod incoming;
 mod json;

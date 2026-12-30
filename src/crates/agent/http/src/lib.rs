@@ -20,6 +20,8 @@
 //!   not refused, so what changes something belongs inside it.
 //! - A handler that takes long asks [`Request::cancelled`], also when the server stops.
 
+#![forbid(unsafe_code)]
+
 mod acl;
 mod conn;
 mod files;

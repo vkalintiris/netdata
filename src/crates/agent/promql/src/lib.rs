@@ -34,6 +34,9 @@
 //! | `api.rs`, `settings.rs` | `netdata-promql/src/{entry,interface}.rs`, `src/web/api/promql/*.c` |
 //!
 //! The crate derives in parts from Prometheus and Go: see `NOTICE`.
+
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 mod agent;
 mod api;
 pub mod catalogue;

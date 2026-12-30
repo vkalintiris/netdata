@@ -12,6 +12,8 @@
 //! The C sources are under `src/web/api/queries`; the arithmetic follows them operation by operation, because
 //! results must be equal to the last bit.
 
+#![forbid(unsafe_code)]
+
 mod aggregator;
 mod condition;
 mod grouping;

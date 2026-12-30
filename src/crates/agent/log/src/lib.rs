@@ -79,6 +79,7 @@
 //! An event made while the thread is formatting another one is dropped, unless it is fatal or the thread is
 //! panicking: then it goes to stderr.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)

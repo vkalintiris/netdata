@@ -25,6 +25,8 @@
 //!
 //! To read the code, begin with [`Pulse::collect`].
 
+#![forbid(unsafe_code)]
+
 mod counters;
 mod daemon;
 mod direct;

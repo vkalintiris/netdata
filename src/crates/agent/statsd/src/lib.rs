@@ -19,6 +19,8 @@
 //!
 //! To read the code, begin with `aggregator.rs` ([`Statsd::process`] and [`Statsd::flush`]).
 
+#![forbid(unsafe_code)]
+
 mod aggregator;
 mod apps;
 mod chart;

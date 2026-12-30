@@ -11,6 +11,8 @@
 //! Results are bit-identical to the C agent for the same input. The floating point
 //! operation order is therefore part of the contract and must not be changed.
 
+#![forbid(unsafe_code)]
+
 pub mod features;
 mod kmeans;
 mod model;

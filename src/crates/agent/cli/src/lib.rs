@@ -2,6 +2,8 @@
 //! `netdatacli`, and its protocol with the daemon, which uses this crate for its side: the client sends one command and closes its side; the answer is
 //! `X<exit code>\0`, then the text, if there is one, after `O` for stdout or `E` for stderr.
 
+#![forbid(unsafe_code)]
+
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};

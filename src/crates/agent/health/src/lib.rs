@@ -15,6 +15,8 @@
 //! 4. [`Health::run`] on a thread of its own; [`Health::stop`] ends it.
 //! 5. [`Health::clean_logs`] each hour, or the log in the database grows without limit.
 //! 6. [`Health::tell_cloud`] from one thread, each second while Cloud is online.
+
+#![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)

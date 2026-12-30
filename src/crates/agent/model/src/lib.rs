@@ -38,6 +38,8 @@
 //! 8. Subsystems are told of changes after the lock was given back, and of removals under it. See [`Hooks`] for what that
 //!    means to them.
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 mod chart;
 pub mod collect;
 mod dimension;

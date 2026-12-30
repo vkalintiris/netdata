@@ -9,6 +9,8 @@
 //! This crate turns on the feature `preserve_order` of `serde_json` for the whole build: keys of objects are not
 //! sorted.
 
+#![forbid(unsafe_code)]
+
 mod alerts;
 mod error;
 mod http;

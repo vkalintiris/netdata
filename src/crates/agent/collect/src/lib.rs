@@ -79,6 +79,8 @@
 //! - Do not write a path without [`Env::host_path`] or [`Env::path`]: the host may be under a prefix.
 //! - Do not copy what C does with words: here a line that ends in a separator has no empty last word.
 
+#![forbid(unsafe_code)]
+
 mod charts;
 mod child;
 pub mod common;

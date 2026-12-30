@@ -8,6 +8,8 @@
 //!
 //! `netdata-api-calls` and `bearer_get_token`, the other functions of the daemon itself, are not here.
 
+#![forbid(unsafe_code)]
+
 mod cardinality;
 mod facts;
 mod nodes;

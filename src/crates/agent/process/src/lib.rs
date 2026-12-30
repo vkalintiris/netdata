@@ -19,6 +19,7 @@
 //! Every process group of a child is also known to a small shell, the keeper, which reads them from a pipe. When
 //! the daemon dies in any way, the pipe closes and the keeper ends the groups that are left.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)

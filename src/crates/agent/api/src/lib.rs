@@ -63,6 +63,8 @@
 //! Test an endpoint with a `Request::default()` whose fields you set, as `tests/site.rs` does. Then compare it with a C
 //! daemon: serve it in `examples/serve.rs`, and give the same requests to `examples/compare.rs`.
 
+#![forbid(unsafe_code)]
+
 pub mod access;
 mod bearer;
 mod call;

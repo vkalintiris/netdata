@@ -39,6 +39,7 @@
 //! comes from and what differs. `config`, `definition`, `files`, `form`, `mail`, `nodes`, `place`, `prometheus`,
 //! `published`, `schedule`, `transition` and `trial` are nearly unchanged.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod cloud;

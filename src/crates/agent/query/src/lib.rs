@@ -17,6 +17,8 @@
 //! The behaviour is that of the C daemon (`src/web/api/queries`): the window is aligned the same way, tiers are
 //! chosen the same way, and points are interpolated, prorated and grouped the same way.
 
+#![forbid(unsafe_code)]
+
 mod engine;
 mod execute;
 mod flags;

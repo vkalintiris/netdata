@@ -12,6 +12,8 @@
 //! Calls need a Tokio runtime. A plugin or a child needs one [`Remote`] for each connection, and its [`Link`] must
 //! not block. [`Limits`] bounds the calls, the functions of a host and the sizes.
 
+#![forbid(unsafe_code)]
+
 mod access;
 mod call;
 mod catalog;

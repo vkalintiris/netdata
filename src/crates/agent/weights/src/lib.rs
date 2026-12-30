@@ -14,6 +14,8 @@
 //! `ks2` in the v1 charts shape, v1 `weights` from `anomaly-rate` in the contexts shape, v2 and v3 from
 //! `value` per node. The `context` parameter of v1 is a selection filter like `scope_contexts`.
 
+#![forbid(unsafe_code)]
+
 mod engine;
 mod group;
 mod ks2;

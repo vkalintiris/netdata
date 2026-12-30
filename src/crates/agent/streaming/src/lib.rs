@@ -34,6 +34,8 @@
 //!
 //! To read the code, begin with [`send`] and [`receive`]: each shows the life of a connection.
 
+#![forbid(unsafe_code)]
+
 mod environment;
 pub mod link;
 pub mod receive;

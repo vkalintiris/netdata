@@ -38,6 +38,8 @@
 //!
 //! To read the code, begin with `parser.rs` (a plugin or a child), `parent.rs` (a parent) and `write.rs`.
 
+#![forbid(unsafe_code)]
+
 pub mod command;
 pub mod dyncfg;
 pub mod number;

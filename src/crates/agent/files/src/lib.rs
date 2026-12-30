@@ -10,6 +10,8 @@
 //! `user` is always who the daemon will run as. For a process that is not root the system itself keeps these rules, and
 //! the paths are opened as they are.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};

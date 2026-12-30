@@ -8,6 +8,8 @@
 //! What is not of the data model goes to an [`Outward`]. [`PluginHandler`] runs a plugin of `nd-process` over a
 //! session.
 
+#![forbid(unsafe_code)]
+
 mod cache;
 mod collect;
 mod define;

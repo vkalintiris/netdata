@@ -38,6 +38,8 @@
 //!
 //! To read the code, begin with `catalogue.rs`, then `model.rs` and `context.rs`.
 
+#![forbid(unsafe_code)]
+
 mod backend;
 mod catalogue;
 mod context;

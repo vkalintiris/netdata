@@ -4,6 +4,8 @@
 //! The C daemon works with bytes that end at the first NUL, so the functions here take byte slices (anything
 //! `AsRef<[u8]>`), stop at a NUL where C would, and write to a `Vec<u8>`: the text is not always valid UTF-8.
 
+#![forbid(unsafe_code)]
+
 mod cstr;
 pub mod datetime;
 pub mod duration;

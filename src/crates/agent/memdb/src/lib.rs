@@ -4,6 +4,8 @@
 //! Every metric has one ring of packed samples behind one lock. The collector holds it to store a sample, and a reader
 //! only while it copies what it needs, so a query never sees a ring that changes under it.
 
+#![forbid(unsafe_code)]
+
 mod cursor;
 mod ring;
 

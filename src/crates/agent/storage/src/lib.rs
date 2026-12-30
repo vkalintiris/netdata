@@ -8,6 +8,8 @@
 //! Releasing is dropping: a metric stays registered while someone holds it, and dropping a [`Collector`] without
 //! [`Collector::finish`] stores what it has.
 
+#![forbid(unsafe_code)]
+
 use std::{any::Any, sync::Arc};
 
 use nd_base::{DbMode, Microseconds, Seconds, SnFlags, StoragePoint};

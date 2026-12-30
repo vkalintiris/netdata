@@ -6,6 +6,8 @@
 //!
 //! - [`engine`]: the living engine on top of them. Start at [`Engine`].
 
+#![forbid(unsafe_code)]
+
 pub mod engine;
 pub mod format;
 pub mod page;

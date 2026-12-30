@@ -2,6 +2,8 @@
 //! Sends one command to a running daemon, and ends with the code it answers. The arguments are the command; without
 //! any it is a line of the standard input.
 
+#![forbid(unsafe_code)]
+
 use std::io::{self, Write};
 use std::process::ExitCode;
 

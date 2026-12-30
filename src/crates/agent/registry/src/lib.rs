@@ -8,6 +8,8 @@
 //!
 //! The calls block on file I/O, so they belong on a thread that may block.
 
+#![forbid(unsafe_code)]
+
 mod api;
 mod files;
 mod store;

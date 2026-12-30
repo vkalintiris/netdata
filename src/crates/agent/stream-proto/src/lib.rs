@@ -11,6 +11,8 @@
 //! | [`path`] | the stream path of a host and its JSON |
 //! | [`conf`] | `stream.conf` as typed structs |
 
+#![forbid(unsafe_code)]
+
 pub mod capabilities;
 pub mod compression;
 pub mod conf;

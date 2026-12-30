@@ -9,6 +9,8 @@
 //!
 //! The MongoDB connector needs the cargo feature `mongodb`; without it such an instance is logged and left out.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod cpu;
 mod encode;

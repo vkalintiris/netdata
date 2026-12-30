@@ -14,6 +14,8 @@
 //! An engine reads its own section with [`Config`]; the daemon reads the rest in `netdatad/src/settings`, which says who
 //! reads what.
 
+#![forbid(unsafe_code)]
+
 mod compat;
 mod facts;
 mod ini;

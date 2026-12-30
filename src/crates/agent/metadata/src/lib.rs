@@ -22,6 +22,8 @@
 //! 3. [`Reader::for_each_node_id`] gives the node ids, [`Reader::for_each_dimension_id`] the ids that the storage
 //!    engine knows.
 
+#![forbid(unsafe_code)]
+
 mod maintenance;
 mod read;
 mod rows;

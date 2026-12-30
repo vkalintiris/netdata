@@ -7,6 +7,8 @@
 //! Some answers change while the daemon runs. Ask again from time to time: a [`RuntimeDetection`] goes to
 //! [`SystemInfo::update`], and the timezone is detected again in [`timezone`]. Tell whoever keeps a copy.
 
+#![forbid(unsafe_code)]
+
 mod buildinfo;
 mod export;
 mod guid;

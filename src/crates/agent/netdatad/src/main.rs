@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#![forbid(unsafe_code)]
+
 // musl's allocator has one lock, and requests that are answered at the same time wait for it
 #[cfg(target_env = "musl")]
 #[global_allocator]

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Value types shared by every crate of the daemon. No I/O, no locks, no globals.
 
+#![forbid(unsafe_code)]
+
 pub mod point;
 pub mod storage_number;
 pub mod types;

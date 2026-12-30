@@ -17,6 +17,8 @@
 //! The C files that the modules name are not all in this tree. They are on the branch `sjr-health` at revision
 //! `5e09cda807`.
 
+#![forbid(unsafe_code)]
+
 mod catalogue;
 mod reader;
 mod samples;
