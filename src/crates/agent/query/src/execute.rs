@@ -87,7 +87,7 @@ pub(crate) struct Settings {
     mode: PointMode,
     pub absolute: bool,
     anomaly_bit: bool,
-    forced_tier: Option<usize>,
+    pub forced_tier: Option<usize>,
     pub priority: Priority,
     /// A row can have points of more than one tier: all parts of the plan are one segment.
     joins_tiers: bool,

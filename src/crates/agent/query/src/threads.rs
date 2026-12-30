@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The threads that queries start besides their own, limited for the whole daemon: without a common limit each thread
-//! of the web server would start one per processor.
+//! How many threads queries keep busy in the whole daemon: a query starts threads of its own only while processors
+//! are left. With many requests at once, threads of single queries only cost.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-static STARTED: Budget = Budget(AtomicUsize::new(0));
+static BUSY: Budget = Budget(AtomicUsize::new(0));
 
-/// Up to `wanted` threads, when at least `least` of the `limit` are free. Without them the query runs on its own thread.
+/// Counts the calling thread as busy with a query, whatever the limit.
+pub fn enter() -> Grant {
+    BUSY.enter()
+}
+
+/// Up to `wanted` more threads, when at least `least` of the `limit` are free. Without them the query runs on its own
+/// thread.
 pub fn take(wanted: usize, least: usize, limit: usize) -> Option<Grant> {
-    STARTED.take(wanted, least, limit)
+    BUSY.take(wanted, least, limit)
 }
 
 struct Budget(AtomicUsize);
@@ -26,6 +32,14 @@ impl Grant {
 }
 
 impl Budget {
+    fn enter(&'static self) -> Grant {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Grant {
+            budget: self,
+            threads: 1,
+        }
+    }
+
     fn take(&'static self, wanted: usize, least: usize, limit: usize) -> Option<Grant> {
         let grant = |used: usize| wanted.min(limit.saturating_sub(used));
         // `try_update`, its new name, is newer than the compiler that this code still builds with
@@ -63,6 +77,10 @@ mod tests {
         assert!(BUDGET.take(6, 1, 8).is_none());
         drop(first);
         assert_eq!(BUDGET.take(16, 2, 8).map(|grant| grant.threads()), Some(6));
+        // queries on their own threads leave fewer for others, and are never refused
+        let callers: Vec<_> = (0..7).map(|_| BUDGET.enter()).collect();
+        assert!(BUDGET.take(4, 1, 8).is_none());
+        drop(callers);
         drop(second);
         assert_eq!(BUDGET.0.load(Ordering::Relaxed), 0);
         assert!(BUDGET.take(1, 2, 8).is_none());

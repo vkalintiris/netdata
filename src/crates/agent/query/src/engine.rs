@@ -33,8 +33,11 @@ const QUEUED: usize = 2;
 const IN_FLIGHT: usize = 1 << 22;
 /// Cursors each thread keeps open ahead, so that the engines can load them.
 const LOOKAHEAD: usize = 4;
-/// Fewer metrics than this are not worth starting threads for.
-const PARALLEL_FROM: usize = 64;
+/// The stored points that make a thread worth starting: it takes about as long to start and end a thread as to read a
+/// few thousand points.
+const POINTS_PER_THREAD: usize = 1 << 15;
+/// What a metric costs besides its points, as a number of points: cursors, plan, place in the answer.
+const METRIC_POINTS: usize = 1 << 7;
 
 /// One metric that has something in the window.
 struct Candidate<'a> {
@@ -112,8 +115,32 @@ fn share(metrics: usize, rows: usize, threads: usize) -> (usize, usize) {
     let columns = IN_FLIGHT / rows.max(1);
     let threads = threads.min(columns / (HELD + 1)).max(1);
     let chunk = (columns / threads).saturating_sub(1) / HELD;
-    let chunk = chunk.clamp(1, CHUNK);
+    // few metrics with much to read are spread over the threads too
+    let chunk = chunk.min(metrics.div_ceil(threads)).clamp(1, CHUNK);
     (threads.min(metrics.div_ceil(chunk)), chunk)
+}
+
+/// How many threads, at most `most`, get enough to read to be worth starting.
+fn earned_threads(settings: &Settings, candidates: &[&Candidate], most: usize) -> usize {
+    let window = &settings.window;
+    let enough = most.saturating_mul(POINTS_PER_THREAD);
+    let mut points = 0;
+    for candidate in candidates {
+        let plan = plan::build(
+            &candidate.tiers,
+            settings.forced_tier,
+            window.after,
+            window.before,
+            window.points,
+        );
+        let stored = plan.map_or(0, |plan| plan.stored_points(&candidate.tiers));
+        points += METRIC_POINTS + stored;
+        // a large query is not walked twice
+        if points >= enough {
+            return most;
+        }
+    }
+    points / POINTS_PER_THREAD
 }
 
 /// Runs the metrics of one thread: the chunks `first`, `first + step` and so on.
@@ -184,7 +211,7 @@ fn run_all(
     mut consume: impl FnMut(usize, &Samples, Duration),
 ) -> Result<(), QueryError> {
     let points = settings.window.points;
-    let (wanted, chunk) = share(candidates.len(), points, control.threads);
+    let (most, chunk) = share(candidates.len(), points, control.threads);
     let worker = |chunk| Worker {
         settings,
         candidates,
@@ -192,11 +219,14 @@ fn run_all(
         aggregator: aggregator.clone(),
         chunk,
     };
-    if candidates.len() >= PARALLEL_FROM
-        // one thread more only costs: the calling thread waits for it
-        && let Some(grant) = threads::take(wanted, 2, control.threads)
+    // counted so that other queries see it, unless the caller has counted it with threads of its own
+    let _busy = (control.threads > 1).then(threads::enter);
+    let wanted = earned_threads(&settings, candidates, most);
+    // one thread alone only costs, as the calling thread waits for it: one of them takes its place in the count
+    if wanted > 1
+        && let Some(grant) = threads::take(wanted - 1, 1, control.threads)
     {
-        let (threads, chunk) = share(candidates.len(), points, grant.threads());
+        let (threads, chunk) = share(candidates.len(), points, grant.threads() + 1);
         let worker = || worker(chunk);
         if let Some(result) = run_on_threads(threads, chunk, worker, &mut consume) {
             return result;
@@ -848,6 +878,7 @@ mod tests {
     #[test]
     fn usual_queries_keep_their_threads() {
         assert_eq!(share(5000, 600, 16), (16, CHUNK));
-        assert_eq!(share(100, 600, 16), (4, CHUNK));
+        assert_eq!(share(100, 600, 4), (4, 25));
+        assert_eq!(share(10, 600, 4), (4, 3));
     }
 }

@@ -98,6 +98,16 @@ impl Plan {
         self.entries.get(..self.used).unwrap_or_default()
     }
 
+    /// About how many stored points the parts read.
+    pub(crate) fn stored_points(&self, tiers: &Tiers) -> usize {
+        let points = |part: &PlanEntry| {
+            let tier = usable(tiers, part.tier)?;
+            let kept = part.before.min(tier.last) - part.after.max(tier.first);
+            usize::try_from(kept / tier.update_every).ok()
+        };
+        self.entries().iter().filter_map(points).sum()
+    }
+
     fn push(&mut self, entry: PlanEntry) {
         if let Some(slot) = self.entries.get_mut(self.used) {
             *slot = entry;

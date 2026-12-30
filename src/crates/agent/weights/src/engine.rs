@@ -538,6 +538,7 @@ pub fn run(
     };
     let threads = control.threads.min(jobs.len()).max(1);
     // the calling thread works too, and alone when there are no others
+    let _busy = (control.threads > 1).then(nd_query::threads::enter);
     let grant = nd_query::threads::take(threads - 1, 1, control.threads);
     let workers: Vec<Result<Worker, QueryError>> = match grant {
         None => vec![work()],
