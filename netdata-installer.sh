@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0021
+# Next unused error code: I0023
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -706,7 +706,7 @@ rust_covers_required_version() {
   # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
   # that ships next to the selected cargo, so a mixed installation cannot
   # pass the check with a different compiler.
-  cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
+  cargo_cmd="$(PATH="$(cargo_bin_dir):/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
   [ -n "${cargo_cmd}" ] || return 1
   rustc_cmd="${cargo_cmd%/*}/rustc"
   [ -x "${rustc_cmd}" ] || return 1
@@ -720,12 +720,8 @@ rust_covers_required_version() {
   export PATH="${cargo_cmd%/*}:${PATH}"
 }
 
-rust_daemon_requested() {
-  echo "${NETDATA_CMAKE_OPTIONS}" | grep -Eiq -- '-D *ENABLE_RUST_DAEMON(:BOOL)?=(ON|1|TRUE|YES|Y)( |$)'
-}
-
 # Fail here, not after the dependencies are built, when the Rust daemon is asked for without a toolchain.
-if rust_daemon_requested && ! rust_covers_required_version; then
+if cmake_options_want_rust_daemon "${NETDATA_CMAKE_OPTIONS}" && ! rust_covers_required_version; then
   fatal "ENABLE_RUST_DAEMON needs a Rust toolchain covering version $(required_rust_version). Install one (e.g. via rustup) and re-run the installer." I0022
 fi
 

@@ -259,10 +259,12 @@ case "${PKG_TYPE}" in
 esac
 
 # ENABLE_RUST_DAEMON=true in the environment packages the Rust daemon, which has no Sentry.
-if [ "${ENABLE_RUST_DAEMON}" = "true" ]; then
+case "${ENABLE_RUST_DAEMON:-}" in
+  1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | [Oo][Nn])
     add_cmake_option ENABLE_RUST_DAEMON On
     ENABLE_SENTRY=false
-fi
+    ;;
+esac
 
 if [ "${ENABLE_SENTRY}" = "true" ]; then
     if [ -z "${SENTRY_DSN}" ]; then

@@ -187,6 +187,30 @@ This configuration file can be edited using our [`edit-config` script](/docs/net
 | `NETDATA_ACCEPT_MAJOR_VERSIONS` | A space-separated list of major versions the updater installs automatically without prompting. An empty value uses the updater's built-in default (currently `1 2`). To stay on a specific major version, set this to that version number (for example, `1`). Applies to all install types managed by the auto-updater, including native packages. | Empty (script defaults to `1 2`) |
 | `NETDATA_NO_SYSTEMD_JOURNAL`    | If set to a value other than 0, skip attempting to install the `netdata-plugin-systemd-journal` package on supported systems on update. The updater will install this optional package by default on supported systems if this option is not set. It only affects systems using native packages. | 0               |
 
+## Installations with the Rust daemon
+
+The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, Linux x86_64 only). The published packages and static builds do not have it.
+
+The updater keeps a Rust daemon that the CMake build made: the installer, the static build or a package build. It does not know a daemon that you built with `cargo` and copied into place. An update replaces such a daemon with the C daemon.
+
+Do not run the updater while you install Netdata by another method.
+
+The updater keeps the Rust daemon as follows:
+
+- A source installation builds it again from the new source.
+- A static installation accepts only an archive that has it. Build one with `NETDATA_RUST_DAEMON=1 packaging/makeself/build-static.sh`.
+- A native package that you built with `ENABLE_RUST_DAEMON=true` is not updated. Build and install a new package.
+
+Your package manager does not know the difference. An upgrade of the system, for example `apt upgrade`, replaces your package with the published one, which has the C daemon. To prevent this, hold the package:
+
+```bash
+sudo apt-mark hold netdata        # DEB
+sudo dnf versionlock add netdata  # RPM, needs the versionlock plugin
+sudo zypper addlock netdata       # openSUSE
+```
+
+Netdata is split into several packages. Hold each installed package whose name starts with `netdata`.
+
 ## Managing Automatic Updates
 
 Netdata enables daily auto-updates by default when installed using the kickstart script (unless you pass `--no-updates` during installation). The schedule runs once per day. The installer auto-detects the scheduling method, which may be a cron entry under `/etc/cron.daily` or `/etc/periodic/daily`, the `netdata-updater.timer` systemd unit (`OnCalendar=daily`), or a crontab under `/etc/cron.d`.

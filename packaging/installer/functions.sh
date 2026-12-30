@@ -231,6 +231,37 @@ netdata_banner() {
   echo >&2
 }
 
+# Whether CMake options ask for the Rust daemon. As for CMake, the last definition counts, and any value but its
+# false constants is on. Quotes are not looked at.
+cmake_options_want_rust_daemon() {
+  printf '%s\n' "${1}" | tr -d "\"'" | awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        word = $i
+        if (word == "-D") word = "-D" $(++i)
+        if (word ~ /^-DENABLE_RUST_DAEMON(:[A-Za-z]+)?=/) {
+          sub(/^[^=]*=/, "", word)
+          value = toupper(word)
+          seen = 1
+        }
+      }
+    }
+    END { exit !(seen && value != "" && value !~ /^(0|OFF|NO|FALSE|N|IGNORE|NOTFOUND|.*-NOTFOUND)$/) }'
+}
+
+# Where the user's cargo is. A service of systemd has no HOME, so the user database is asked then.
+cargo_bin_dir() {
+  if [ -n "${CARGO_HOME:-}" ]; then
+    echo "${CARGO_HOME}/bin"
+    return
+  fi
+
+  user_home="${HOME:-}"
+  [ -n "${user_home}" ] || user_home="$(getent passwd "$(id -u)" 2> /dev/null | cut -d : -f 6)"
+  [ -n "${user_home}" ] || user_home="$(awk -F : -v uid="$(id -u)" '$3 == uid { print $6; exit }' /etc/passwd 2> /dev/null)"
+  echo "${user_home}/.cargo/bin"
+}
+
 # -----------------------------------------------------------------------------
 # Feature management and configuration commands
 

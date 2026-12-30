@@ -174,6 +174,11 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
               "NETDATA_BUILD_LIB_DIR=${VARLIB_DIR}"
               "NETDATA_BUILD_PLUGINS_DIR=${PLUGINS_DIR}")
 
+      # The openssldir of the OpenSSL that a static build gives C (packaging/makeself/jobs/11-openssl.install.sh).
+      if(STATIC_BUILD)
+        corrosion_set_env_vars(netdata "NETDATA_BUILD_SSL_DIR=${NETDATA_RUNTIME_PREFIX}/etc/ssl")
+      endif()
+
       if(ENABLE_EXPORTER_MONGODB)
         corrosion_set_features(netdata FEATURES mongodb)
       endif()

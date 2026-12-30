@@ -1205,6 +1205,37 @@ version_covers() {
   return 0
 }
 
+# Whether CMake options ask for the Rust daemon. As for CMake, the last definition counts, and any value but its
+# false constants is on. Quotes are not looked at.
+cmake_options_want_rust_daemon() {
+  printf '%s\n' "${1}" | tr -d "\"'" | awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        word = $i
+        if (word == "-D") word = "-D" $(++i)
+        if (word ~ /^-DENABLE_RUST_DAEMON(:[A-Za-z]+)?=/) {
+          sub(/^[^=]*=/, "", word)
+          value = toupper(word)
+          seen = 1
+        }
+      }
+    }
+    END { exit !(seen && value != "" && value !~ /^(0|OFF|NO|FALSE|N|IGNORE|NOTFOUND|.*-NOTFOUND)$/) }'
+}
+
+# Where the user's cargo is. A service of systemd has no HOME, so the user database is asked then.
+cargo_bin_dir() {
+  if [ -n "${CARGO_HOME:-}" ]; then
+    echo "${CARGO_HOME}/bin"
+    return
+  fi
+
+  user_home="${HOME:-}"
+  [ -n "${user_home}" ] || user_home="$(getent passwd "$(id -u)" 2> /dev/null | cut -d : -f 6)"
+  [ -n "${user_home}" ] || user_home="$(awk -F : -v uid="$(id -u)" '$3 == uid { print $6; exit }' /etc/passwd 2> /dev/null)"
+  echo "${user_home}/.cargo/bin"
+}
+
 rust_toolchain_ok() {
   # Succeeds when a matched cargo/rustc pair satisfies NETDATA_RUST_MSRV.
   # Probes the rustup and Homebrew locations too, as they may not be on PATH
@@ -1212,7 +1243,7 @@ rust_toolchain_ok() {
   # mixed installation cannot pass the check with a different compiler.
   [ "${IGNORE_INSTALLED}" -eq 1 ] && return 1
   local cargo_cmd rustc_cmd v
-  cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2> /dev/null)"
+  cargo_cmd="$(PATH="$(cargo_bin_dir):/opt/homebrew/bin:${PATH}" command -v cargo 2> /dev/null)"
   [ -n "${cargo_cmd}" ] || return 1
   rustc_cmd="${cargo_cmd%/*}/rustc"
   [ -x "${rustc_cmd}" ] || return 1
@@ -2141,7 +2172,7 @@ if [ "${tree}" = "macos" ] && [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INS
 fi
 
 # The Rust daemon is a build option; its toolchain comes from rustup, as distributions are often too old.
-if echo "${NETDATA_CMAKE_OPTIONS:-}" | grep -Eiq -- '-D *ENABLE_RUST_DAEMON(:BOOL)?=(ON|1|TRUE|YES|Y)( |$)' &&
+if cmake_options_want_rust_daemon "${NETDATA_CMAKE_OPTIONS:-}" &&
   [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INSTALLED}" -eq 0 ]; then
   if ! ensure_rustup_toolchain || ! rust_toolchain_ok; then
     echo >&2

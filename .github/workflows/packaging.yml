@@ -621,6 +621,7 @@ jobs:
     if: >-
       ${{ !failure() && !cancelled()
           && github.event_name != 'workflow_dispatch'
+          && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-ci/packaging'))
           && needs.matrix.result == 'success'
           && needs.version-check.result == 'success'
           && needs.prepare-ibm-mq-libs.result == 'success'

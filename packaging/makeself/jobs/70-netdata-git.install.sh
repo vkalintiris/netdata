@@ -32,9 +32,11 @@ if [ -n "${NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR:-}" ]; then
     NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS} -DNETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=${NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR}"
 fi
 # Set by the caller of build-static.sh, to put the Rust daemon in the archive.
-if [ -n "${NETDATA_RUST_DAEMON:-}" ]; then
-    NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS} -DENABLE_RUST_DAEMON=On"
-fi
+case "${NETDATA_RUST_DAEMON:-}" in
+    1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | [Oo][Nn])
+        NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS} -DENABLE_RUST_DAEMON=On"
+        ;;
+esac
 
 case "${BUILDARCH}" in
     armv6l)

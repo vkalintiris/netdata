@@ -21,7 +21,7 @@
 #  - NETDATA_BASE_URL (legacy release/repository base URL override)
 #  - NETDATA_ARTIFACT_URL_PREFIX (override the release artifact directory)
 
-# Next unused error code: U002E
+# Next unused error code: U0030
 
 set -e
 
@@ -873,7 +873,7 @@ self_update() {
     if _safe_download "${RELEASE_ARTIFACT_URL_PREFIX}/installer/netdata-updater.sh" ./netdata-updater.sh ||
        { [ "${RELEASE_CHANNEL}" != preview ] &&
          _safe_download "https://raw.githubusercontent.com/netdata/netdata/master/packaging/installer/netdata-updater.sh" ./netdata-updater.sh; }; then
-      if rust_daemon_installed && ! grep -q '^rust_daemon_installed()' ./netdata-updater.sh; then
+      if ! grep -q '^rust_daemon_installed()' ./netdata-updater.sh && rust_daemon_installed; then
         warning "The newest updater does not know about the Rust daemon, continuing with current version."
         cd - >/dev/null || exit 1
         return 0
@@ -1221,29 +1221,68 @@ restore_preview_channel() {
   fi
 }
 
+# Whether CMake options ask for the Rust daemon. As for CMake, the last definition counts, and any value but its
+# false constants is on. Quotes are not looked at.
+cmake_options_want_rust_daemon() {
+  printf '%s\n' "${1}" | tr -d "\"'" | awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        word = $i
+        if (word == "-D") word = "-D" $(++i)
+        if (word ~ /^-DENABLE_RUST_DAEMON(:[A-Za-z]+)?=/) {
+          sub(/^[^=]*=/, "", word)
+          value = toupper(word)
+          seen = 1
+        }
+      }
+    }
+    END { exit !(seen && value != "" && value !~ /^(0|OFF|NO|FALSE|N|IGNORE|NOTFOUND|.*-NOTFOUND)$/) }'
+}
+
 # The Rust daemon is a build option of source and static installs, and no published build has it by default.
-# An update must not put the C daemon in its place. The installed agent says what it is; the saved options
-# answer only when it cannot run.
+# An update must not put the C daemon in its place. The configure options are compiled into the daemon, so
+# reading its file tells which one is installed. It is not run: it could hang, and the C one probes the system.
+# The saved options answer only when there is no file to read.
 rust_daemon_installed() {
   if [ "${IS_NETDATA_STATIC_BINARY}" = yes ] || echo "${INSTALL_TYPE}" | grep -q -- '-static'; then
-    installed_agent=/opt/netdata/bin/netdata
+    installed_agent=/opt/netdata/bin/srv/netdata
   else
     installed_agent="${NETDATA_PREFIX}/usr/sbin/netdata"
   fi
 
-  if installed_buildinfo="$("${installed_agent}" -W buildinfo 2>/dev/null)"; then
-    echo "${installed_buildinfo}" | grep -qF -- '-DENABLE_RUST_DAEMON=On'
+  if [ -f "${installed_agent}" ] && [ -r "${installed_agent}" ]; then
+    daemon_file_is_rust "${installed_agent}"
   else
-    echo "${NETDATA_CMAKE_OPTIONS}" | grep -Eiq -- '-D *ENABLE_RUST_DAEMON(:BOOL)?=(ON|1|TRUE|YES|Y)( |$)'
+    cmake_options_want_rust_daemon "${NETDATA_CMAKE_OPTIONS}"
   fi
 }
 
-# Unpack without installing, and ask the daemon of the archive how it was built.
+daemon_file_is_rust() {
+  LC_ALL=C grep -qF -e '-DENABLE_RUST_DAEMON=On' "${1}" 2>/dev/null
+}
+
+# The options for the installer of the new version: those saved by the last one, without what it adds
+# itself (a stale build directory would win over the new one), and with the Rust daemon asked for once.
+rust_daemon_cmake_options() {
+  kept_options="$(printf ' %s' "${1}" | sed -E \
+    -e 's/ -[SBG] +[^ ]+//g' \
+    -e 's/ -DNETDATA_USER=[^ ]*//g' \
+    -e "s/ [\"']?-D *[\"']?ENABLE_RUST_DAEMON(:[A-Za-z]+)?=[^ ]*//g" \
+    -e 's/^ +//' -e 's/ +$//')"
+  printf '%s\n' "${kept_options:+${kept_options} }-DENABLE_RUST_DAEMON=On"
+}
+
+# Unpack without installing, and look at the daemon of the archive: 0 for the Rust one, 1 for the C one, 2 when
+# the archive cannot be unpacked.
 static_archive_has_rust_daemon() {
-  inspect_dir="$(mktemp -d "${ndtmpdir}/inspect.XXXXXX")" || return 1
-  sh "${1}" --accept --noexec --target "${inspect_dir}" >&3 2>&3 &&
-    "${inspect_dir}/bin/srv/netdata" -W buildinfo 2>/dev/null | grep -qF -- '-DENABLE_RUST_DAEMON=On'
-  inspect_status=$?
+  inspect_dir="$(mktemp -d "${ndtmpdir}/inspect.XXXXXX")" || return 2
+  inspect_status=2
+  if sh "${1}" --accept --noexec --target "${inspect_dir}" >&3 2>&3 && [ -f "${inspect_dir}/bin/srv/netdata" ]; then
+    inspect_status=1
+    if daemon_file_is_rust "${inspect_dir}/bin/srv/netdata"; then
+      inspect_status=0
+    fi
+  fi
   rm -rf "${inspect_dir}"
   return "${inspect_status}"
 }
@@ -1337,7 +1376,8 @@ update_build() {
         return 1
       fi
       # The saved options are not exported to the installer otherwise.
-      export NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On"
+      NETDATA_CMAKE_OPTIONS="$(rust_daemon_cmake_options "${NETDATA_CMAKE_OPTIONS}")"
+      export NETDATA_CMAKE_OPTIONS
     fi
 
     if [ -e "${NETDATA_PREFIX}/etc/netdata/.install-type" ] ; then
@@ -1405,10 +1445,21 @@ update_static() {
     download "${NETDATA_TARBALL_URL_PREFIX}/${archive_name}" "${ndtmpdir}/${archive_name}"
     verify_manifest "${archive_name}"
 
-    if rust_daemon_installed && ! static_archive_has_rust_daemon "${ndtmpdir}/${archive_name}"; then
-      error "This static archive has no Rust daemon. Keeping the current installation."
-      error "To update, build an archive with NETDATA_RUST_DAEMON=1 packaging/makeself/build-static.sh and run it."
-      return 1
+    if rust_daemon_installed; then
+      archive_status=0
+      static_archive_has_rust_daemon "${ndtmpdir}/${archive_name}" || archive_status=$?
+      case "${archive_status}" in
+        0) ;;
+        1)
+          error "This static archive has no Rust daemon. Keeping the current installation."
+          error "To update, build an archive with NETDATA_RUST_DAEMON=1 packaging/makeself/build-static.sh and run it."
+          return 1
+          ;;
+        *)
+          error "Cannot unpack the static archive to see which daemon it has. Keeping the current installation."
+          return 1
+          ;;
+      esac
     fi
 
     if [ -e /opt/netdata/etc/netdata/.install-type ] ; then
@@ -1506,6 +1557,11 @@ update_native_agent_packages() {
 }
 
 update_binpkg() {
+  # A repository has the C daemon only: its package would take the place of ours.
+  if rust_daemon_installed; then
+    fatal "Not updating: the installed Netdata has the Rust daemon, and no package repository has it. To update, build a package with ENABLE_RUST_DAEMON=true and install it." U002F
+  fi
+
   os_release_file=
   if [ -s "/etc/os-release" ] && [ -r "/etc/os-release" ]; then
     os_release_file="/etc/os-release"
