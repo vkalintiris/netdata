@@ -103,9 +103,8 @@ pub struct Config {
     pub scope: Scope,
     /// `[cloud] query threads`: queries running at once.
     pub query_workers: usize,
-    /// Queries waiting for a worker; the next one is refused.
-    pub query_queue: usize,
-    /// Bytes of queries waiting for a worker or running; the next one is refused.
+    /// Bytes of memory of the queries waiting for a worker or running; the next one is refused.
+    /// There is no limit in number, as in C: Cloud asks for a big space in bursts of thousands.
     pub query_bytes: usize,
     /// No query starts and no message is taken while so many bytes wait to be sent: Cloud reads
     /// slowly, and all of it is in memory.
@@ -141,7 +140,6 @@ impl Config {
             proxy: None,
             scope: Scope::Full,
             query_workers: cpus.clamp(6, 256),
-            query_queue: 1024,
             query_bytes: 64 * 1024 * 1024,
             send_backlog: 64 * 1024 * 1024,
             inbound_limit: 64 * 1024 * 1024,
@@ -357,7 +355,6 @@ impl Cloud {
             executor,
             query::Limits {
                 workers: config.query_workers,
-                queue: config.query_queue,
                 bytes: config.query_bytes,
                 backlog: config.send_backlog,
             },

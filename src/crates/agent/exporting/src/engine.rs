@@ -611,6 +611,33 @@ mod tests {
         task.abort();
     }
 
+    /// The C daemon counts these as sent (`simple_connector_send_buffer()`), and they are gone.
+    #[tokio::test]
+    async fn what_is_never_accepted_counts_as_lost_and_not_as_sent() {
+        let (listener, queue) = http(&[("buffer on failures", "2")]).await;
+        let (environment, mut reports) = environment();
+        let task = tokio::spawn(sender(queue.clone(), environment));
+        let mut lost = Vec::new();
+        for (body, oldest) in [
+            ("1\n", "1\n"),
+            ("2\n", "1\n"),
+            ("3\n", "2\n"),
+            ("4\n", "3\n"),
+        ] {
+            queue.push(batch(body));
+            let mut stream = accept(&listener).await;
+            assert_eq!(request(&mut stream).await, oldest);
+            reply(&mut stream, "500 Internal Server Error").await;
+            let stats = reports.recv().await.expect("report");
+            assert_eq!((stats.sent_metrics, stats.sent_bytes), (0, 0));
+            assert_eq!((stats.buffered_metrics, stats.failures), (1, 1));
+            lost.push(stats.lost_metrics);
+        }
+        // the first two waited for a receiver that recovers
+        assert_eq!(lost, [0, 0, 1, 1]);
+        task.abort();
+    }
+
     #[tokio::test]
     async fn every_reply_slower_than_the_limit_gives_each_batch_once() {
         let (listener, queue) = http(&[("timeout ms", "200")]).await;

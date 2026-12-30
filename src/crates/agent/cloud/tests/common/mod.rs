@@ -762,7 +762,6 @@ pub fn config(dir: &std::path::Path, fake: &FakeCloud) -> Config {
     config.tls_roots = Roots::Custom(vec![fake.ca.clone()]);
     config.env = Arc::new(|_| None);
     config.query_workers = 1;
-    config.query_queue = 2;
     config.timing = Timing {
         banned_retry: Duration::from_millis(100),
         bad_url: Duration::from_millis(100),

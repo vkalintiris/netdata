@@ -627,6 +627,48 @@ fn remote_write() {
     }
 }
 
+/// What the charts show is what is in the batch, unlike in C: see [`Stats`].
+#[test]
+fn the_count_of_metrics_is_that_of_the_written_values() {
+    struct Two([MockHost; 2]);
+    impl Source for Two {
+        type Host = MockHost;
+        fn hosts(&self) -> Vec<MockHost> {
+            self.0.to_vec()
+        }
+    }
+    let mut host = source(|_| (7.0, 1_000_000_000, 7.0)).0;
+    // a dimension that has no value
+    host.charts[0].dimensions[0].metric = Arc::new(Constant(f64::NAN));
+    let two = Two([host.clone(), host]);
+    let window = Window {
+        after: 1000,
+        before: 1002,
+    };
+    let formatted = |connector, extra: &[(&str, &str)]| {
+        format_batch(&instance(connector, "average", extra), &two, window, 0)
+    };
+
+    for connector in ["graphite", "graphite:http", "opentsdb", "json"] {
+        let batch = formatted(connector, &[]);
+        let lines = batch.body.iter().filter(|&&c| c == b'\n').count();
+        assert_eq!((batch.metrics, lines), (14, 14), "{connector}");
+    }
+    for connector in ["json:http", "opentsdb:http"] {
+        let batch = formatted(connector, &[]);
+        let records = json_values(std::str::from_utf8(&batch.body).unwrap());
+        assert_eq!((batch.metrics, records.len()), (14, 14), "{connector}");
+    }
+    // the only one with variables: one of each host
+    for (variables, count) in [("yes", 16), ("no", 14)] {
+        let batch = formatted("prometheus_remote_write", &[("send variables", variables)]);
+        let mut series = series(&batch.body);
+        // what describes a host is no metric
+        series.retain(|s| label(s, "__name__") != Some("netdata_info"));
+        assert_eq!((batch.metrics, series.len()), (count, count as usize));
+    }
+}
+
 /// The samples of a Prometheus answer, and its comment lines.
 fn exposition(text: &str) -> (Vec<String>, BTreeMap<String, (String, i64)>) {
     let mut comments = Vec::new();

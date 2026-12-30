@@ -292,18 +292,10 @@ async fn queries() {
     assert!(head["t-exec"].is_u64() && head["t-rx"].is_u64() && head["connect"].is_u64());
     assert_eq!(rest, "HTTP/1.1 200 OK\r\n\r\n/ok");
 
-    // one worker and room for two more
+    // one worker
     query(&fake, id, "slow", "/sleep/30000", 0);
     query(&fake, id, "late", "/ok", 50);
     query(&fake, id, "waits", "/ok", 0);
-    query(&fake, id, "refused", "/ok", 0);
-    let (head, rest) = reply(&mut fake, "refused").await;
-    assert_eq!(
-        (head["http-code"].as_u64(), head["error-code"].as_u64()),
-        (Some(503), Some(6))
-    );
-    assert_eq!(head.get("t-exec"), None);
-    assert!(rest.is_empty());
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     command(&fake, id, "CancelPendingRequest", field_text(1, "slow"));
@@ -325,14 +317,14 @@ async fn queries() {
             topic,
             (
                 head["http-code"].as_u64(),
+                head["error-code"].as_u64(),
                 head["error-description"].clone(),
+                head.get("t-exec").is_some(),
             ),
         );
     }
-    assert_eq!(
-        codes["/replies/late"],
-        (Some(503), json!("Timeout sending binpacked message"))
-    );
+    let text = json!("Timeout sending binpacked message");
+    assert_eq!(codes["/replies/late"], (Some(503), Some(6), text, false));
     assert_eq!(codes["/replies/waits"].0, Some(200));
 
     // nothing Cloud sends wrong gets a reply or breaks the session
@@ -926,4 +918,18 @@ async fn a_burst_of_commands_is_kept_whole() {
     reply(&mut fake, "after").await;
     let kept = std::iter::from_fn(|| daemon.commands.try_recv().ok()).count();
     assert_eq!(kept, 5000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_queries_is_answered_whole() {
+    let (mut fake, _daemon, id) = connected().await;
+    // all of them wait behind this one for the only worker
+    query(&fake, id, "first", "/sleep/300", 0);
+    for n in 0..3000 {
+        query(&fake, id, &format!("burst{n}"), "/ok", 60_000);
+    }
+    for n in 0..3000 {
+        let (head, _) = reply(&mut fake, &format!("burst{n}")).await;
+        assert_eq!(head["http-code"], 200, "{n}");
+    }
 }

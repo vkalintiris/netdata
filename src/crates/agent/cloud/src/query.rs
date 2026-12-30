@@ -37,9 +37,7 @@ pub(crate) trait Replier: Send + Sync + 'static {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
     pub workers: usize,
-    /// Waiting for a worker.
-    pub queue: usize,
-    /// Of the requests that wait or run.
+    /// Of memory, of the queries that wait or run.
     pub bytes: usize,
     /// No query starts while so many bytes wait to be sent.
     pub backlog: usize,
@@ -124,6 +122,15 @@ struct Pending {
     by_id: HashMap<String, Vec<Arc<AtomicBool>>>,
 }
 
+/// Around the texts of a query, so that very many small ones are bounded too: the job, its entry in `Pending` and what
+/// the allocator adds.
+const OVERHEAD: usize = size_of::<Job>() + 256;
+
+/// The memory that a query holds until it is answered. Its id is kept twice.
+fn held(command: &Command) -> usize {
+    OVERHEAD + command.request.len() + command.callback_topic.len() + 2 * command.msg_id.len()
+}
+
 /// An accepted query waiting for a worker.
 struct Job {
     command: Command,
@@ -167,14 +174,11 @@ impl Queries {
     pub(crate) fn submit(self: &Arc<Self>, command: Command, replier: Arc<dyn Replier>) {
         let received = Instant::now();
         let received_us = now_us();
-        let size = command.request.len();
+        let size = held(&command);
         let count = self.count.fetch_add(1, Ordering::Relaxed);
         let bytes = self.bytes.fetch_add(size, Ordering::Relaxed);
-        let Limits { workers, queue, .. } = self.limits;
         // one that is alone is always taken
-        if count >= workers.saturating_add(queue)
-            || count > 0 && bytes.saturating_add(size) > self.limits.bytes
-        {
+        if count > 0 && bytes.saturating_add(size) > self.limits.bytes {
             self.count.fetch_sub(1, Ordering::Relaxed);
             self.bytes.fetch_sub(size, Ordering::Relaxed);
             tracing::error!(
@@ -292,8 +296,7 @@ impl Queries {
             }
         }
         self.count.fetch_sub(1, Ordering::Relaxed);
-        self.bytes
-            .fetch_sub(job.command.request.len(), Ordering::Relaxed);
+        self.bytes.fetch_sub(held(&job.command), Ordering::Relaxed);
     }
 
     /// False when there is no such query.
@@ -417,8 +420,7 @@ mod tests {
 
     const LIMITS: Limits = Limits {
         workers: 2,
-        queue: 10,
-        bytes: 1000,
+        bytes: 10_000,
         backlog: 5000,
     };
 
@@ -441,18 +443,55 @@ mod tests {
         assert_eq!(codes(&slow, 1).await, [200]);
     }
 
+    /// C has no limit in number either (`aclk_query_queue.c`).
+    #[tokio::test]
+    async fn a_burst_is_answered_whole() {
+        const BURST: usize = 3000;
+        let limits = Limits {
+            bytes: 64 * 1024 * 1024,
+            ..LIMITS
+        };
+        let (queries, slow) = queries(limits);
+        // the test holds the only thread, so all of them wait at once
+        for n in 0..BURST {
+            let timeout = Some(Duration::from_secs(60));
+            queries.submit(command(&n.to_string(), 1000, timeout), slow.clone());
+        }
+        let answered = async {
+            while lock(&slow.codes).len() < BURST {
+                // Cloud reads all the time
+                slow.backlog.store(0, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), answered)
+            .await
+            .unwrap();
+        assert!(lock(&slow.codes).iter().all(|code| *code == 200));
+    }
+
+    #[tokio::test]
+    async fn very_many_empty_requests_are_limited_too() {
+        let (queries, slow) = queries(LIMITS);
+        for n in 0..1000 {
+            queries.submit(command(&n.to_string(), 0, None), slow.clone());
+        }
+        let refused = lock(&slow.codes).len();
+        assert!((950..1000).contains(&refused), "{refused}");
+    }
+
     #[tokio::test]
     async fn waiting_requests_are_limited_in_bytes() {
         let (queries, slow) = queries(LIMITS);
         // the test holds the only thread, so nothing runs in between
-        queries.submit(command("alone", 5000, None), slow.clone());
+        queries.submit(command("alone", 50_000, None), slow.clone());
         queries.submit(command("refused", 1, None), slow.clone());
         assert_eq!(*lock(&slow.codes), [503]);
         assert_eq!(codes(&slow, 2).await, [503, 200]);
         while queries.bytes.load(Ordering::Relaxed) != 0 {
             tokio::task::yield_now().await;
         }
-        queries.submit(command("again", 999, None), slow.clone());
+        queries.submit(command("again", 9000, None), slow.clone());
         assert_eq!(codes(&slow, 1).await, [200]);
     }
 }

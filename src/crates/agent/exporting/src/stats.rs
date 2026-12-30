@@ -6,6 +6,13 @@ use nd_base::ChartType;
 use crate::cpu::CpuTime;
 
 /// Counts since the previous report.
+///
+/// A metric is a value that is written in a batch. The C daemon also counts one for each host when `send variables` is
+/// on, which is the default, although only remote write can send them, and one for each dimension without a value
+/// (`metric_formatting()`, `variables_formatting()`); its numbers are higher for the same bytes.
+///
+/// Sent is what the receiver took. The C daemon does not look at the status of the reply: it counts as sent what was
+/// answered with 500, and does not send it again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub buffered_metrics: u64,
