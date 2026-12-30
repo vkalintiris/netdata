@@ -980,7 +980,14 @@ static void metadata_scan_host(struct meta_config_s *config, RRDHOST *host, bool
                         if (is_worker)
                             worker_is_busy(UV_EVENT_METADATA_ML_LOAD);
 
-                        skip_models = !ml_dimension_load_models(rd);
+                        ml_loading_t loading = ml_dimension_load_models(rd);
+                        skip_models = loading == ML_LOADING_NEVER;
+                        if (loading == ML_LOADING_LATER) {
+                            // the next scan asks for this one and for all that follow
+                            rrddim_flag_set(rd, RRDDIM_FLAG_ML_MODEL_LOAD);
+                            load_ml_models = false;
+                            host_need_recheck = true;
+                        }
 
                         if (is_worker)
                             worker_is_idle();

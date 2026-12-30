@@ -7,7 +7,7 @@ use rusqlite::{
 };
 use std::{
     fmt::Display,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -106,6 +106,9 @@ impl File {
     }
 
     fn open(&self, flags: OpenFlags) -> Result<Connection, Error> {
+        if flags == TO_WRITE {
+            self.share_rights();
+        }
         // `Connection` is for one thread at a time, so SQLite needs no lock of its own
         let mut flags = flags | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         // only a test has one: all other paths are absolute
@@ -131,6 +134,28 @@ impl File {
         open().inspect_err(|error| {
             self.failed("opening it", error);
         })
+    }
+
+    /// SQLite makes the two files beside a database with the rights that it has then. Those of one that was read-only stay so, and
+    /// then nobody can open it, also after it can be written again.
+    fn share_rights(&self) {
+        let Ok(rights) = fs::metadata(&self.path).map(|file| file.permissions()) else {
+            return;
+        };
+        if rights.readonly() {
+            return;
+        }
+        for end in ["-wal", "-shm"] {
+            let mut path = self.path.clone().into_os_string();
+            path.push(end);
+            // not through a link, which could lead to a file of somebody else
+            let is_read_only = fs::symlink_metadata(&path)
+                .is_ok_and(|beside| beside.is_file() && beside.permissions().readonly());
+            if is_read_only && let Err(error) = fs::set_permissions(&path, rights.clone()) {
+                let path = Path::new(&path).display();
+                told::error(&format!("SQL: {path} cannot be made writable: {error}"));
+            }
+        }
     }
 
     /// Writes a line to the log, at most one a minute. None for a statement that this process ended.

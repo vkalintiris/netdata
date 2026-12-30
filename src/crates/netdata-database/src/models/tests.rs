@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     settings,
-    told::listener::{COUNTS, ERRORS, WARNINGS},
+    told::listener::{self, COUNTS, ERRORS, WARNINGS},
 };
 use rusqlite::Connection;
 use std::{io::Write as _, thread};
@@ -211,6 +211,61 @@ fn a_file_that_cannot_be_set_aside_is_tried_again() {
     open(&directory);
     assert!(directory.path().join(".ml.db.delete").exists());
     assert!(ERRORS.take()[0].contains("The next start tries again"));
+}
+
+/// Moves the clock that nobody sets.
+fn later(us: u64) {
+    let now = &listener::NOW_US;
+    now.set(now.get() + us);
+}
+
+/// Another program that holds the lock of `ml.db`.
+fn locked(directory: &TempDir) -> Connection {
+    let other = Connection::open(directory.path().join("ml.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    other
+}
+
+#[test]
+fn a_file_that_is_locked_at_the_start_opens_later() {
+    let directory = directory();
+    let models = open(&directory);
+    assert_eq!(store(&models, &[model(1, 10, 100)]), Ok(()));
+    models.close();
+    let ask = |models: &Models| models.load(&[1; 16], 0, 9, |_| ());
+
+    let other = locked(&directory);
+    let models = open(&directory);
+    assert_eq!(ask(&models), Err(Failure::NotOpenYet));
+    other.execute_batch("ROLLBACK").unwrap();
+    // who loads comes often, so not each one tries
+    assert_eq!(ask(&models), Err(Failure::NotOpenYet));
+    later(OPEN_EVERY_US);
+    assert_eq!(load(&models, 1, 0, 9).len(), 1);
+    models.close();
+
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let models = open(&directory);
+    let batch = [model(2, 10, 100)];
+    assert_eq!(store(&models, &batch), Err(Failure::NotOpenYet));
+    later(ASK_AGAIN_FOR_US + 1);
+    assert_eq!(ask(&models), Err(Failure::Closed));
+    other.execute_batch("ROLLBACK").unwrap();
+    // who stores comes seldom, so each one tries
+    assert_eq!(store(&models, &batch), Ok(()));
+    assert_eq!(load(&models, 1, 0, 9).len(), 1);
+}
+
+#[test]
+fn a_file_that_did_not_open_is_not_tried_after_the_end() {
+    let directory = directory();
+    open(&directory).close();
+    let other = locked(&directory);
+    let models = open(&directory);
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(models.close());
+    let batch = [model(1, 10, 100)];
+    assert_eq!(store(&models, &batch), Err(Failure::Closed));
 }
 
 #[test]

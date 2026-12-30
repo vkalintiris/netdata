@@ -3,14 +3,23 @@
 //!
 //! The threads that train store what they have in batches, and a dimension that comes back loads its own. A model that is lost is
 //! trained again, so a damaged file is not repaired: the next start gives it another name and makes a new one.
-use crate::{database::Database, failure::Failure, interface::Model, loose, told, work::Work};
+use crate::{
+    database::{Database, turn, turn_until},
+    failure::Failure,
+    interface::Model,
+    loose, told,
+    work::Work,
+};
 use rusqlite::{Row, params};
 use std::{
     fs,
     io::{Error, ErrorKind},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicI64, Ordering},
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 const VERSION: u32 = 2;
@@ -27,6 +36,12 @@ const TABLE: &str = concat!(
 
 const SHRINK_EVERY_S: i64 = 60;
 
+/// A file that could not be opened is tried again for those who load after so much time. Each try can take a second.
+const OPEN_EVERY_US: u64 = 10_000_000;
+
+/// So long after the first try they ask again. Then the models are trained anew.
+const ASK_AGAIN_FOR_US: u64 = 300_000_000;
+
 /// How long the end of the Agent waits for a thread that uses the file.
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -37,16 +52,27 @@ pub struct Models {
     mark: PathBuf,
     /// It is damaged, and nothing asks it any more.
     is_damaged: AtomicBool,
+    /// `None` when there is nothing more to open.
+    unopened: Mutex<Option<Unopened>>,
     shrink_after_s: AtomicI64,
 }
 
+/// When the file was tried, by the clock that nobody sets.
+#[derive(Clone, Copy)]
+struct Unopened {
+    first_us: u64,
+    last_us: u64,
+}
+
 impl Models {
-    /// Opens the one in this directory, after it set a damaged one aside. When that does not work, nothing is stored or loaded.
+    /// Opens the one in this directory, after it set a damaged one aside. When that does not work, for example because another program
+    /// holds the lock, [`Models::store`] and [`Models::load`] try it again.
     pub fn open(directory: &Path, now_us: u64) -> Self {
         let models = Self {
             database: Database::new(directory.join("ml.db")),
             mark: directory.join(".ml.db.delete"),
             is_damaged: AtomicBool::new(false),
+            unopened: Mutex::default(),
             shrink_after_s: AtomicI64::new(0),
         };
         match fs::remove_file(&models.mark) {
@@ -62,12 +88,52 @@ impl Models {
                 return models;
             }
         }
-        let tables = models.database.open(VERSION, |work| work.run(TABLE, []));
         // the log has what does not work
-        if models.noted(tables).is_err() {
-            models.database.close(Duration::ZERO);
+        if models.try_to_open().is_err() {
+            let now_us = told::monotonic_us();
+            *turn(&models.unopened) = Some(Unopened {
+                first_us: now_us,
+                last_us: now_us,
+            });
         }
         models
+    }
+
+    fn try_to_open(&self) -> Result<(), Failure> {
+        let file = self.database.file();
+        self.noted(file.write().and_then(|writer| {
+            writer.set_up(VERSION, None)?;
+            writer.work().run(TABLE, [])?;
+            self.database.begin(writer);
+            Ok(())
+        }))
+    }
+
+    /// Opens it if it is not open. `can_wait`: the caller comes often, so not each time.
+    fn opened(&self, can_wait: bool) -> Result<(), Failure> {
+        let mut unopened = turn(&self.unopened);
+        self.usable()?;
+        let Some(tried) = unopened.as_mut() else {
+            return Ok(());
+        };
+        let now_us = told::monotonic_us();
+        if can_wait && now_us.saturating_sub(tried.first_us) > ASK_AGAIN_FOR_US {
+            return Err(Failure::Closed);
+        }
+        if can_wait && now_us.saturating_sub(tried.last_us) < OPEN_EVERY_US {
+            return Err(Failure::NotOpenYet);
+        }
+        let opened = self.try_to_open();
+        tried.last_us = told::monotonic_us();
+        match opened {
+            Ok(()) => {
+                told::info("ML: ml.db is open now.");
+                *unopened = None;
+                Ok(())
+            }
+            Err(Failure::Failed) => Err(Failure::NotOpenYet),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Stores a batch, all of it or nothing. A model replaces the one of its dimension with the same `after`, and those of its
@@ -81,7 +147,7 @@ impl Models {
         prune_most: u32,
         now_s: i64,
     ) -> Result<(), Failure> {
-        self.usable()?;
+        self.opened(false)?;
         self.noted(self.database.write(|writer| {
             let result =
                 writer.write(|work| write(work, models, keep_s, prune_before_s, prune_most));
@@ -105,7 +171,7 @@ impl Models {
         most: usize,
         mut visit: impl FnMut(Model),
     ) -> Result<(), Failure> {
-        self.usable()?;
+        self.opened(true)?;
         self.noted(self.database.read(|work| {
             work.each(
                 "SELECT * FROM (SELECT after, before, min_dist, max_dist, c00, c01, c02, c03, c04, c05, c10, c11, c12, c13, c14, c15 \
@@ -121,7 +187,15 @@ impl Models {
 
     /// Nothing is stored or loaded from now on. Returns whether the file is closed.
     pub fn close(&self) -> bool {
-        self.database.close(PATIENCE)
+        // else a thread is at the opening now, and may use the file after this
+        let is_known = match turn_until(&self.unopened, Instant::now() + PATIENCE) {
+            Some(mut unopened) => {
+                *unopened = None;
+                true
+            }
+            None => false,
+        };
+        self.database.close(PATIENCE) && is_known
     }
 
     fn usable(&self) -> Result<(), Failure> {

@@ -70,6 +70,46 @@ fn a_reader_cannot_write() {
     });
 }
 
+/// SQLite makes them so beside a file that was read-only.
+#[cfg(unix)]
+#[test]
+fn a_file_gives_its_rights_to_those_beside_it() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    with("CREATE TABLE t (a)", |file, writer| {
+        let beside = |end: &str| PathBuf::from(format!("{}{end}", file.path().display()));
+        let of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let set = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        writer.keep_log_at_end(true).unwrap();
+        drop(writer);
+        set(file.path(), 0o640);
+        for end in ["-wal", "-shm"] {
+            set(&beside(end), 0o444);
+        }
+        let writer = file.write().unwrap();
+        assert!(writer.work().run("INSERT INTO t VALUES (1)", []).is_ok());
+        assert_eq!(["-wal", "-shm"].map(|end| of(&beside(end))), [0o640; 2]);
+        drop(writer);
+
+        // what is not of SQLite stays, and so do the rights beside a file that is read-only
+        let other = file.path().with_file_name("other");
+        fs::write(&other, "").unwrap();
+        set(&other, 0o444);
+        let _ = fs::remove_file(beside("-wal"));
+        symlink(&other, beside("-wal")).unwrap();
+        let _ = file.write();
+        assert_eq!(of(&other), 0o444);
+        fs::remove_file(beside("-wal")).unwrap();
+        fs::write(beside("-wal"), "").unwrap();
+        set(&beside("-wal"), 0o444);
+        set(file.path(), 0o444);
+        let _ = file.write();
+        assert_eq!(of(&beside("-wal")), 0o444);
+    });
+}
+
 #[test]
 fn a_reader_has_the_settings_for_its_memory() {
     with("CREATE TABLE t (a)", |file, writer| {

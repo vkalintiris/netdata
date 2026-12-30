@@ -107,9 +107,9 @@ static bool play_load(std::istream &in)
     dim.rd = &rd;
     rd.ml_dimension = (rrd_ml_dimension_t *) &dim;
 
-    bool can_load = ml_dimension_load_models(&rd);
+    ml_loading_t loading = ml_dimension_load_models(&rd);
 
-    std::cout << "load rc=" << !can_load << " " << ml_training_status_to_string(dim.ts) << " models=" << dim.km_contexts.size()
+    std::cout << "load rc=" << loading << " " << ml_training_status_to_string(dim.ts) << " models=" << dim.km_contexts.size()
              << "\n";
     for (const ml_kmeans_inlined_t &km : dim.km_contexts) {
         std::cout << "  " << km.after << " " << km.before << " " << bits_of(km.min_dist) << " " << bits_of(km.max_dist);

@@ -590,6 +590,10 @@ void ml_db_open()
 }
 
 void ml_fini() {
+    // The models that wait for a full batch. The threads that train have ended.
+    ml_worker_t last = {};
+    ml_flush_pending_models(&last);
+
     if (!netdata_database_close_models())
         netdata_exit_leaves_database_open("ml.db was still in use");
 }

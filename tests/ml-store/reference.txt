@@ -575,14 +575,14 @@ file ml.db 100644
 == full_at_start, 9 lines
 flush taken=1 transactions=0 to_prune=0
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 file ml.db 100644
 flush taken=1 transactions=1 to_prune=1
 dimension 1
 load rc=0 trained models=1
   1799999990 1800000000 c0ea7ff0d388687f 40b530e0e6118e96 3fee9a6100461edd 410536000f4bd6ae c0a167587272751e 3f7f55540b2bff06 3ff1180b23a1075b 3eeb86c9a98359e0 bf605a2e18941c39 c0629663e9ea0ec2 3f0b0eb094e6f1dc 40e9fbd96359554a bf81bea994d2e7d7 3fc6c38537a931e4
 file ml.db 100644
-== locked, 34 lines
+== locked, 37 lines
 flush taken=1 transactions=1 to_prune=1
 # for longer than the store waits
 flush taken=1 transactions=1 to_prune=1
@@ -603,17 +603,20 @@ load rc=0 trained models=1
   1799999990 1800000000 bf4f0dad8272e600 4112d4de979b5603 40b635b0b7e74f0c 3ee98d0ff43e1738 404d80391ffb30d1 c0cbc73014050141 c0e7bc42e82782ac 3fea3e9bfbbf6c43 3ffe8e6022a79eb5 401a2e4fe841f722 c1219a3c59084763 c0f795179bbe709a bfdbd7de8f23cff7 c0b3782f608dcd26
 # when the Agent starts
 dimension 1
-load rc=1 untrained models=0
-flush taken=1 transactions=0 to_prune=0
+load rc=2 untrained models=0
+flush taken=1 transactions=1 to_prune=1
 dimension 1
-load rc=1 untrained models=0
+load rc=0 trained models=1
+  1799999990 1800000000 404beeb8da1658ee 40e71bb54d8d101b 3f085e7bb0f12278 4096775dc7701564 40387b341d690d7a bfea534a6a6b7fd0 3f9e263183773ef6 3ef7ef1fd0ed1548 c020c43407dc177b 3f60b331645445bc c0f962b1967c9078 40f40d6824e2ef3f 3f8bf8c59bb00355 befdca0c749607e2
 dimension 4
-load rc=1 untrained models=0
+load rc=0 trained models=1
+  1799999990 1800000000 c006524e51ffe73c 3fb3df9d9ce5974e c0b140232e315426 c11a97450076ed12 3ef63aa57bb3618b bf6962fe90a4d66c bf83ffdb73eb9b06 3f2d4d2fac5e33b4 3f28290184daf554 40f3b2682ca23c4f 4084bccda436a2dd 40f00b8c36dd0115 40ec655ee3eb4602 bf2dba5860ff63d5
 ml.db user_version=2 auto_vacuum=2 journal_mode='wal' page_size=4096 integrity_check='ok'
 index sqlite_autoindex_models_1: 
 table models: CREATE TABLE models(    dim_id BLOB, after INT, before INT,    min_dist REAL, max_dist REAL,    c00 REAL, c01 REAL, c02 REAL, c03 REAL, c04 REAL, c05 REAL,    c10 REAL, c11 REAL, c12 REAL, c13 REAL, c14 REAL, c15 REAL,    PRIMARY KEY(dim_id, after))
   1 x00000001111142228333000000001eef 1799999990 1800000000 r404beeb8da1658ee r40e71bb54d8d101b r3f085e7bb0f12278 r4096775dc7701564 r40387b341d690d7a rbfea534a6a6b7fd0 r3f9e263183773ef6 r3ef7ef1fd0ed1548 rc020c43407dc177b r3f60b331645445bc rc0f962b1967c9078 r40f40d6824e2ef3f r3f8bf8c59bb00355 rbefdca0c749607e2
   2 x00000003111142228333000000005ccd 1799999990 1800000000 rbf4f0dad8272e600 r4112d4de979b5603 r40b635b0b7e74f0c r3ee98d0ff43e1738 r404d80391ffb30d1 rc0cbc73014050141 rc0e7bc42e82782ac r3fea3e9bfbbf6c43 r3ffe8e6022a79eb5 r401a2e4fe841f722 rc1219a3c59084763 rc0f795179bbe709a rbfdbd7de8f23cff7 rc0b3782f608dcd26
+  3 x00000004111142228333000000007bbc 1799999990 1800000000 rc006524e51ffe73c r3fb3df9d9ce5974e rc0b140232e315426 rc11a97450076ed12 r3ef63aa57bb3618b rbf6962fe90a4d66c rbf83ffdb73eb9b06 r3f2d4d2fac5e33b4 r3f28290184daf554 r40f3b2682ca23c4f r4084bccda436a2dd r40f00b8c36dd0115 r40ec655ee3eb4602 rbf2dba5860ff63d5
 table sqlite_stat1: CREATE TABLE sqlite_stat1(tbl,idx,stat)
   1 'models' 'sqlite_autoindex_models_1' '2 1 1'
 file ml.db 100644
@@ -621,35 +624,35 @@ file ml.db 100644
 # the file is read-only
 flush taken=1 transactions=1 to_prune=1
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 flush taken=1 transactions=0 to_prune=0
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 dimension 2
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 file ml.db 100444
 file ml.db-shm 100444
 file ml.db-wal 100444
 # it can be written again
 dimension 1
-load rc=1 untrained models=0
+load rc=0 trained models=1
+  1799999990 1800000000 404beeb8da1658ee 40e71bb54d8d101b 3f085e7bb0f12278 4096775dc7701564 40387b341d690d7a bfea534a6a6b7fd0 3f9e263183773ef6 3ef7ef1fd0ed1548 c020c43407dc177b 3f60b331645445bc c0f962b1967c9078 40f40d6824e2ef3f 3f8bf8c59bb00355 befdca0c749607e2
 dimension 2
-load rc=1 untrained models=0
-flush taken=1 transactions=0 to_prune=0
+load rc=0 untrained models=0
+flush taken=1 transactions=1 to_prune=1
 dimension 3
-load rc=1 untrained models=0
+load rc=0 trained models=1
+  1799999990 1800000000 bf4f0dad8272e600 4112d4de979b5603 40b635b0b7e74f0c 3ee98d0ff43e1738 404d80391ffb30d1 c0cbc73014050141 c0e7bc42e82782ac 3fea3e9bfbbf6c43 3ffe8e6022a79eb5 401a2e4fe841f722 c1219a3c59084763 c0f795179bbe709a bfdbd7de8f23cff7 c0b3782f608dcd26
 file ml.db 100644
-file ml.db-shm 100444
-file ml.db-wal 100644
 # nobody can read the file
 flush taken=1 transactions=1 to_prune=1
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 flush taken=1 transactions=0 to_prune=0
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 dimension 2
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 file ml.db 100000
 # it can be written again
 dimension 1
@@ -665,12 +668,12 @@ file ml.db 100644
 # the directory is read-only
 flush taken=1 transactions=1 to_prune=1
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 flush taken=1 transactions=0 to_prune=0
 dimension 1
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 dimension 2
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 file ml.db 100644
 # it can be written again
 dimension 1
@@ -908,6 +911,26 @@ file ml.db 100644
 file ml.db.bad.1800000060UUUUUU 100644
 # set aside as it was: [True]
 dump of 6 lines 22c1d8f6503a6b41625f5f84db401cf94dc0331dcb214d7e28651f43d93193dd
+== at_the_end, 19 lines
+flush taken=1 transactions=1 to_prune=1
+ml.db user_version=2 auto_vacuum=2 journal_mode='wal' page_size=4096 integrity_check='ok'
+index sqlite_autoindex_models_1: 
+table models: CREATE TABLE models(    dim_id BLOB, after INT, before INT,    min_dist REAL, max_dist REAL,    c00 REAL, c01 REAL, c02 REAL, c03 REAL, c04 REAL, c05 REAL,    c10 REAL, c11 REAL, c12 REAL, c13 REAL, c14 REAL, c15 REAL,    PRIMARY KEY(dim_id, after))
+  1 x00000001111142228333000000001eef 1799999990 1800000000 r404beeb8da1658ee r40e71bb54d8d101b r3f085e7bb0f12278 r4096775dc7701564 r40387b341d690d7a rbfea534a6a6b7fd0 r3f9e263183773ef6 r3ef7ef1fd0ed1548 rc020c43407dc177b r3f60b331645445bc rc0f962b1967c9078 r40f40d6824e2ef3f r3f8bf8c59bb00355 rbefdca0c749607e2
+  2 x00000001111142228333000000001eef 1799999995 1800000005 rc0ea7ff0d388687f r40b530e0e6118e96 r3fee9a6100461edd r410536000f4bd6ae rc0a167587272751e r3f7f55540b2bff06 r3ff1180b23a1075b r3eeb86c9a98359e0 rbf605a2e18941c39 rc0629663e9ea0ec2 r3f0b0eb094e6f1dc r40e9fbd96359554a rbf81bea994d2e7d7 r3fc6c38537a931e4
+  3 x00000002111142228333000000003dde 1799999990 1800000000 rbf4f0dad8272e600 r4112d4de979b5603 r40b635b0b7e74f0c r3ee98d0ff43e1738 r404d80391ffb30d1 rc0cbc73014050141 rc0e7bc42e82782ac r3fea3e9bfbbf6c43 r3ffe8e6022a79eb5 r401a2e4fe841f722 rc1219a3c59084763 rc0f795179bbe709a rbfdbd7de8f23cff7 rc0b3782f608dcd26
+table sqlite_stat1: CREATE TABLE sqlite_stat1(tbl,idx,stat)
+  1 'models' 'sqlite_autoindex_models_1' '3 2 1'
+# the last ones come while another program has the file
+dimension 1
+load rc=0 trained models=2
+  1799999990 1800000000 404beeb8da1658ee 40e71bb54d8d101b 3f085e7bb0f12278 4096775dc7701564 40387b341d690d7a bfea534a6a6b7fd0 3f9e263183773ef6 3ef7ef1fd0ed1548 c020c43407dc177b 3f60b331645445bc c0f962b1967c9078 40f40d6824e2ef3f 3f8bf8c59bb00355 befdca0c749607e2
+  1799999995 1800000005 c0ea7ff0d388687f 40b530e0e6118e96 3fee9a6100461edd 410536000f4bd6ae c0a167587272751e 3f7f55540b2bff06 3ff1180b23a1075b 3eeb86c9a98359e0 bf605a2e18941c39 c0629663e9ea0ec2 3f0b0eb094e6f1dc 40e9fbd96359554a bf81bea994d2e7d7 3fc6c38537a931e4
+dimension 2
+load rc=0 trained models=1
+  1799999990 1800000000 bf4f0dad8272e600 4112d4de979b5603 40b635b0b7e74f0c 3ee98d0ff43e1738 404d80391ffb30d1 c0cbc73014050141 c0e7bc42e82782ac 3fea3e9bfbbf6c43 3ffe8e6022a79eb5 401a2e4fe841f722 c1219a3c59084763 c0f795179bbe709a bfdbd7de8f23cff7 c0b3782f608dcd26
+dimension 3
+load rc=0 untrained models=0
 == sentinel, 38 lines
 # with ml.db, and the log of a killed Agent
 flush taken=1 transactions=1 to_prune=1
@@ -944,7 +967,7 @@ load rc=0 untrained models=0
 # ml.db is a directory
 flush taken=1 transactions=0 to_prune=0
 dimension 5
-load rc=1 untrained models=0
+load rc=2 untrained models=0
 file ml.db 40775
 file ml.db.bad.1800000001UUUUUU 100644
 == old_files, 161 lines
@@ -1169,43 +1192,43 @@ rows=490 pages=161 free=105
 flush taken=1 transactions=8 to_prune=40
 rows=40 pages=161 free=154
 rows=40 pages=161 free=154
-== random_1, 6757 lines
-sha256 d5fb799604e4a218c4d135545fc1d9b5237a9bf613a6f5ed5e29d3497769d3e0
-== random_2, 3539 lines
-sha256 d6daa1edd348dce029d2ddb1d91f9b801fffeb55d11b019cd823d83540205792
-== random_3, 2343 lines
-sha256 930fa5fe345d96950e448c6a5f9a26a9e4e309e5d4fd48da59f05a467c2847aa
-== random_4, 5278 lines
-sha256 a9f3467ccec0e77df2d87a1c0574d2cc32229ab6154b2b5e8b7a6aadf7b2ed7f
-== random_5, 4277 lines
-sha256 6741b7f9259c4c1788137d021eba35af2c05e6757d0e83a9530b2bed46734d6a
-== random_6, 5134 lines
-sha256 207e249836317c80afe387f18ea148c4427566de8580750f532f01258d106354
-== random_7, 3113 lines
-sha256 99d4b498b1c097eb76c4bbc5a3672cc4f6e7bcd23385eed78f213b70cc516dd8
-== random_8, 3396 lines
-sha256 43a62e7f5ad12e0d2da8515921c9b3b440f2a5895de6f8903764fcd84012aebc
-== random_9, 6425 lines
-sha256 524e68e490d3e0354ac46b2b5b8e8f1f986e04f5f40a837d8fbdb833694e6caa
-== random_10, 6497 lines
-sha256 98bef83860fb7735f857966583940bc504a91c14b9bfa913de58c88a93cb541a
-== random_11, 2734 lines
-sha256 2b0ee12a3ea83fee79fe52da56bd61a41f6980f6cc94d90eeb0615738429e060
-== random_12, 3598 lines
-sha256 331bbd675fc5f5abfbde0f4b61a636f656aa957b6c1a7e363736cd61638ddc91
-== random_13, 3118 lines
-sha256 5ce9f6346fd2f91202c37a9462b34be4919fdb50a0a12121ec2f9cb6b7fc1869
-== random_14, 2947 lines
-sha256 f748fbe00fdad7ad0b76907fb1b199c4710699204631f1ff1f90b0d825d7e9a7
-== random_15, 3639 lines
-sha256 890be4e511e93cd9664c9077a79b6b401f25d111bb9a321abb5e9fb5535a45ad
-== random_16, 2400 lines
-sha256 40d2ac23bba36058d2ee6871b97305ef7907158468dc5c71a4e1f4b674dc9be6
-== random_17, 7343 lines
-sha256 9a62400919620caa569dd526265c78235d31118b0973c687969a760f32b9c31c
-== random_18, 2978 lines
-sha256 57a73bfa2aba9a30215ec1a0a5e38679056868829650620c10b0784b82285725
-== random_19, 3878 lines
-sha256 09687cb29ed3ce97694e26023bb4cf4bb12ff827a966bc39166fc036ec998c60
-== random_20, 3009 lines
-sha256 30ee0d11c003384b8b5c7454fbf43c09252e2e67c579cb815b278cfda5b14330
+== random_1, 6807 lines
+sha256 bd2444d5b8add5634620abb486879db8222a3fda3cd4ffb5765b920108f0fb73
+== random_2, 3600 lines
+sha256 945d0db2009cfa5975a64d519a64c7e07d44b08d2856c67ae6f617e7bf798e3f
+== random_3, 2381 lines
+sha256 e10ef6c7e74ed61e0e35514a5dc5a5947789defaeec41fff069b6d1beffae389
+== random_4, 5425 lines
+sha256 2b2f4bd07de8c43de9fcf4d9d9156c9f56e832a973e2284f89742270288c9da3
+== random_5, 4712 lines
+sha256 80bf7588a875d8a979767d938c5c133b31ebfa7ba0293684eab19e2fa0a9b1c3
+== random_6, 5198 lines
+sha256 d6d16d291e8f3ddc64bbabb7421c0dae238749eb4c86db59492c59ef1c6f4492
+== random_7, 3157 lines
+sha256 a7f79bcb647da922d82b736e9f5cbd0d03e9467bf2669c3294b2be8f4febf29f
+== random_8, 3462 lines
+sha256 c352282b9964944af7083ff4bb8495c6ab0e3c68bfedf480d96ee316b3904dc3
+== random_9, 6748 lines
+sha256 c6ba176c22de8a55585e6ff829ad2484c23dc32b1e7dc1afbf51e0d968c69520
+== random_10, 6631 lines
+sha256 942d6389a6471e0fe23a7e7adb10c8e1cd74cbc3e7d385933a96ba641834cd6c
+== random_11, 2762 lines
+sha256 d4bd9195584af7fc97273b67e0447002765d41e6050b5000acbca5b486aef00c
+== random_12, 3736 lines
+sha256 1fea04fe22f4f4a570f2c8d2ebc8e451a15c9b684169c60ebc1b1e8edec66137
+== random_13, 3135 lines
+sha256 b41f5f55f55c9855cfd46296ac28e28d94bc9d04f53ee7a4979f77e676317a9f
+== random_14, 2962 lines
+sha256 68daba2e33102d50adbb39549291ec209e1011c2372024950f11f9ffc9fec0dd
+== random_15, 3714 lines
+sha256 624fdaa56f91c31a2066ab77ea4c36595504f4784b1cf455259b67d67cee1bb3
+== random_16, 2525 lines
+sha256 e284738eb775626475530ddeb37e2eda3faaab1cc8b94416f6ae6ce53e94508c
+== random_17, 7439 lines
+sha256 baf65255139c5c06946dd61c2b38ae4b251a0bf23c0a10185640c9dcb3ba62e9
+== random_18, 2993 lines
+sha256 c98f8c2b7991dd913368dbe922f5e9e421bd4162d28029de8adf701b64d2c63f
+== random_19, 4019 lines
+sha256 5189c0cbcc7890830a8f34185f3034e9bedadee2586aba96b34babb10967b406
+== random_20, 3039 lines
+sha256 a3027b0d940a6c77040ede0b6a36fa77f26ac43a1134f33a5ae9f4a3fd03aa27

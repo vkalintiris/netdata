@@ -112,12 +112,14 @@ pub enum Loaded {
     Yes,
     /// Another question may work.
     Failed,
+    /// The file could not be opened yet. Ask for this dimension again.
+    Later,
     /// No question will work until the Agent starts again.
     Closed,
 }
 
 /// Opens `ml.db` in this directory, after it set a damaged one aside. `now_us` gets into the name of that one. When the file cannot
-/// be opened, nothing is stored or loaded. Only the first call counts.
+/// be opened, those that store and load try it again. Only the first call counts.
 ///
 /// # Safety
 /// The argument must follow the rules of this file.
@@ -180,6 +182,7 @@ pub unsafe extern "C" fn netdata_database_load_models(
     match result {
         Ok(()) => Loaded::Yes,
         Err(Failure::Failed) => Loaded::Failed,
+        Err(Failure::NotOpenYet) => Loaded::Later,
         Err(_) => Loaded::Closed,
     }
 }

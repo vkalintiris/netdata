@@ -221,23 +221,22 @@ static ml_kmeans_inlined_t ml_model_of_stored(const netdata_database_model_t &mo
     return km;
 }
 
-// Returns false when no model can be loaded until the next start of the Agent.
-bool ml_dimension_load_models(RRDDIM *rd)
+ml_loading_t ml_dimension_load_models(RRDDIM *rd)
 {
     ml_dimension_t *dim = (ml_dimension_t *) rd->ml_dimension;
     if (!dim)
-        return true;
+        return ML_LOADING_DONE;
 
     spinlock_lock(&dim->slock);
     bool is_empty = dim->km_contexts.empty();
     spinlock_unlock(&dim->slock);
 
     if (!is_empty)
-        return true;
+        return ML_LOADING_DONE;
 
     nd_uuid_t *rd_uuid = uuidmap_uuid_ptr(dim->rd->uuid);
     if (!rd_uuid)
-        return true;
+        return ML_LOADING_DONE;
 
     std::vector<netdata_database_model_t> stored(Cfg.num_models_to_use);
     size_t count = stored.size();
@@ -272,7 +271,8 @@ bool ml_dimension_load_models(RRDDIM *rd)
     }
     spinlock_unlock(&dim->slock);
 
-    return loaded != NETDATA_DATABASE_LOADED_CLOSED;
+    return loaded == NETDATA_DATABASE_LOADED_CLOSED ? ML_LOADING_NEVER :
+           loaded == NETDATA_DATABASE_LOADED_LATER  ? ML_LOADING_LATER : ML_LOADING_DONE;
 }
 
 static void ml_dimension_serialize_kmeans(const ml_dimension_t *dim, BUFFER *wb)

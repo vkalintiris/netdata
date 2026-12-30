@@ -9,6 +9,8 @@ pub enum Failure {
     Missing,
     /// It could not be opened, or the Agent ends.
     Closed,
+    /// It could not be opened yet, and is tried again.
+    NotOpenYet,
     /// A part of the content is broken, and no repetition helps.
     Damaged,
     /// The file has something else, so nothing in it can be read.

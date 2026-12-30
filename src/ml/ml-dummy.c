@@ -92,9 +92,9 @@ bool ml_dimension_is_anomalous(RRDDIM *rd, time_t curr_time, double value, bool 
     return false;
 }
 
-bool ml_dimension_load_models(RRDDIM *rd) {
+ml_loading_t ml_dimension_load_models(RRDDIM *rd) {
     UNUSED(rd);
-    return true;
+    return ML_LOADING_DONE;
 }
 
 void ml_dimension_received_anomaly(RRDDIM *rd, bool is_anomalous) {

@@ -49,7 +49,13 @@ bool ml_dimension_is_anomalous(RRDDIM *rd, time_t curr_time, double value, bool 
 void ml_dimension_received_anomaly(RRDDIM *rd, bool is_anomalous);
 
 // Gives a new dimension the models that it had before. False when none can be loaded until the next start of the Agent.
-bool ml_dimension_load_models(RRDDIM *rd);
+typedef enum {
+    ML_LOADING_DONE,    // also when there are no models of it
+    ML_LOADING_NEVER,   // no models can be loaded until the next start of the Agent
+    ML_LOADING_LATER,   // ml.db could not be opened yet: ask again for this dimension
+} ml_loading_t;
+
+ml_loading_t ml_dimension_load_models(RRDDIM *rd);
 
 void ml_update_global_statistics_charts(uint64_t models_consulted,
                                         uint64_t models_received,

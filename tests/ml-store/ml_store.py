@@ -511,6 +511,28 @@ def damaged(s):
             s.dump_digest()
 
 
+def at_the_end(s):
+    """models that wait for a full batch when the Agent ends"""
+    s.start()
+    s.add(1, NOW - 10, NOW)
+    s.flush()
+    s.add(1, NOW - 5, NOW + 5)
+    s.add(2, NOW - 10, NOW)
+    s.stop()
+    s.dump()
+    s.note("the last ones come while another program has the file")
+    s.start()
+    s.add(3, NOW - 10, NOW)
+    other = sqlite3.connect(s.file, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    s.stop()
+    other.execute("ROLLBACK")
+    other.close()
+    s.start()
+    s.load(1, 2, 3)
+    s.stop()
+
+
 def sentinel(s):
     """the file that asks the next start to set ml.db aside"""
     mark = s.directory / ".ml.db.delete"
@@ -681,7 +703,7 @@ def random_run(s):
 
 
 BROKEN = "the scenario cannot go on"  # as a difference is wanted, not a traceback, when a store leaves a lock behind or ends the Agent
-SCENARIOS = [numbers, times, limits, edges, prune, transactions, full_disk, full_at_start, locked, read_only, damaged, sentinel, old_files, odd_rows, crash, vacuum]
+SCENARIOS = [numbers, times, limits, edges, prune, transactions, full_disk, full_at_start, locked, read_only, damaged, at_the_end, sentinel, old_files, odd_rows, crash, vacuum]
 
 
 def play(program, directory, seed=1, count=20, only=()):
