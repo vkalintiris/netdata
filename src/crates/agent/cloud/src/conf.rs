@@ -20,6 +20,8 @@ pub(crate) struct CloudConf {
     /// Why the file could not be read. The values are then not the user's: nothing may be sent
     /// to the URL among them.
     pub(crate) unreadable: Option<String>,
+    /// There is no file, although there is a claim.
+    pub(crate) is_missing: bool,
 }
 
 /// How the reason of an unreadable file starts.
@@ -30,9 +32,26 @@ impl CloudConf {
     pub(crate) fn load(dir: &Path, machine_guid: &str, hostname: &str) -> Self {
         let path = dir.join("cloud.conf");
         let mut unreadable = None;
+        let mut is_missing = false;
         let mut ini = match Ini::load(&path) {
-            Ok(Some(ini)) => ini,
-            Ok(None) => Ini::default(),
+            Ok(Some(ini)) if ini != Ini::default() => ini,
+            Ok(None) => {
+                is_missing = claimed_id_of_file(dir).is_some();
+                Ini::default()
+            }
+            Ok(Some(_)) => {
+                // what was in it is lost, and the default URL would be a guess
+                if claimed_id_of_file(dir).is_some() {
+                    tracing::error!(
+                        "CLAIM: '{}' is empty, but the Agent is claimed. It does not \
+                         connect, because it cannot know to which Netdata Cloud it belongs. \
+                         Restore the file, or claim the Agent again.",
+                        path.display()
+                    );
+                    unreadable = Some(format!("{UNREADABLE}: it is empty"));
+                }
+                Ini::default()
+            }
             Err(e) => {
                 tracing::error!("CLAIM: cannot load cloud config '{}': {e}", path.display());
                 unreadable = Some(format!("{UNREADABLE}: {e}"));
@@ -45,7 +64,11 @@ impl CloudConf {
         {
             ini.set(GLOBAL, "url", &url);
         }
-        let mut conf = Self { ini, unreadable };
+        let mut conf = Self {
+            ini,
+            unreadable,
+            is_missing,
+        };
         for (name, value) in [("machine_guid", machine_guid), ("hostname", hostname)] {
             if conf.get(name).unwrap_or_default().is_empty() {
                 conf.set(name, value);
@@ -112,23 +135,28 @@ pub(crate) fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
 
 /// A claim id from `cloud.conf`, else from the `claimed_id` file.
 pub(crate) fn claimed_id(conf: &CloudConf, dir: &Path) -> Option<Uuid> {
-    let parse = |text: &str, source: &str| {
-        let id = nd_text::uuid::parse(text.trim_end())
-            .or_else(|| nd_text::uuid::parse_compact(text.trim_end()))
-            .map(Uuid::from_bytes);
-        if id.is_none() {
-            tracing::error!(
-                "CLAIM: claimed_id '{text}' (loaded from '{source}'), is not a valid UUID."
-            );
-        }
-        id.filter(|id| !id.is_nil())
-    };
     if let Some(text) = conf.get("claimed_id").filter(|t| !t.is_empty())
-        && let Some(id) = parse(text, "cloud.conf")
+        && let Some(id) = parse_claimed_id(text, "cloud.conf")
     {
         return Some(id);
     }
+    claimed_id_of_file(dir)
+}
+
+fn claimed_id_of_file(dir: &Path) -> Option<Uuid> {
     let path = dir.join("claimed_id");
     let text = std::fs::read_to_string(&path).ok()?;
-    parse(&text, &path.display().to_string())
+    parse_claimed_id(&text, &path.display().to_string())
+}
+
+fn parse_claimed_id(text: &str, source: &str) -> Option<Uuid> {
+    let id = nd_text::uuid::parse(text.trim_end())
+        .or_else(|| nd_text::uuid::parse_compact(text.trim_end()))
+        .map(Uuid::from_bytes);
+    if id.is_none() {
+        tracing::error!(
+            "CLAIM: claimed_id '{text}' (loaded from '{source}'), is not a valid UUID."
+        );
+    }
+    id.filter(|id| !id.is_nil())
 }

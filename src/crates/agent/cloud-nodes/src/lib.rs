@@ -166,7 +166,6 @@ impl Nodes {
         if let Some(alerts) = alerts {
             let _ = self.alerts.set(Arc::downgrade(&alerts));
         }
-        let proxy = line.proxy_label();
         *self.line.write() = Some(line);
         if let Some(local) = hosts.localhost() {
             // with this source they survive a reload of the labels
@@ -175,13 +174,27 @@ impl Nodes {
                 for (name, value) in [
                     ("_aclk_available", "true"),
                     ("_mqtt_version", "5"),
-                    ("_aclk_proxy", proxy),
                     ("_aclk_ng_new_cloud_protocol", "true"),
                 ] {
                     labels.set(name, value, source);
                 }
             });
+            self.label_proxy(&local);
             self.start_local(&local);
+        }
+    }
+
+    /// A claim can change the proxy.
+    fn label_proxy(&self, local: &Arc<Host>) {
+        const NAME: &str = "_aclk_proxy";
+        let Some(proxy) = self.line().map(|line| line.proxy_label()) else {
+            return;
+        };
+        if local.labels().get(NAME).is_none_or(|old| **old != *proxy) {
+            let source = LabelSource::AUTO | LabelSource::ACLK;
+            local.change_labels(|labels| {
+                labels.set(NAME, proxy, source);
+            });
         }
     }
 

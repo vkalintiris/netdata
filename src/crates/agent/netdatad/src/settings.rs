@@ -312,9 +312,8 @@ impl Settings {
     pub fn statsd(&self) -> Option<nd_statsd::Options> {
         const SECTION: &str = "statsd";
         let config = &self.config;
-        if !config.get_bool("plugins", "statsd", true) {
-            return None;
-        }
+        // all is read, also when it is off: `/netdata.conf` shows what was read
+        let enabled = config.get_bool("plugins", "statsd", true);
         let usual = nd_statsd::Options::default();
         let number = |name: &str, default: usize| {
             let default = i64::try_from(default).unwrap_or(i64::MAX);
@@ -336,7 +335,7 @@ impl Settings {
             update_every = least;
             config.set_duration_seconds(SECTION, "update every (flushInterval)", least.into());
         }
-        Some(nd_statsd::Options {
+        let options = nd_statsd::Options {
             update_every,
             private_charts_matching: config.get(
                 SECTION,
@@ -388,7 +387,8 @@ impl Settings {
             .unwrap_or(usual.default_port),
             bind_to: config.get(SECTION, "bind to", &usual.bind_to),
             internal_charts: self.plugins.pulse,
-        })
+        };
+        enabled.then_some(options)
     }
 
     /// Whether anonymous telemetry is on: no opt-out file, and no `DISABLE_TELEMETRY`.

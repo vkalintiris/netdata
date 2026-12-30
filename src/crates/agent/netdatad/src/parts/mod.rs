@@ -17,7 +17,8 @@
 //! 5. [`streaming`]: the sender, which the hooks of the model need.
 //! 6. [`model`]: the hosts, with the hooks that lead to all others. The local host is created here, with its labels from the
 //!    system information; then the archived hosts are loaded.
-//! 7. [`health`]: the rules, and the thread that evaluates them. [`cloud`]: the claim. [`queries`].
+//! 7. [`health`]: the rules, and the thread that evaluates them; then the same for [`alerts`]. [`cloud`]: the claim.
+//!    [`queries`].
 //! 8. [`web`]: the endpoints. The port was open since before the change of user.
 //! 9. [`streaming`] again: from now on children are welcome. They come through the web server.
 //! 10. [`statsd`], [`collectors`], the threads of [`ml`], [`exporting`], the connection of [`cloud`].
@@ -40,6 +41,7 @@
 //! [`Step`]: crate::shutdown::Step
 //! [`Step::limit`]: crate::shutdown::Step::limit
 
+pub mod alerts;
 pub mod cloud;
 pub mod collectors;
 pub mod contexts;

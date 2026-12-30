@@ -30,7 +30,7 @@ use crate::parts::web;
 use crate::privileges::{self, Owned};
 use crate::settings::Settings;
 use crate::status::{Guid, StatusFile, now_ut};
-use crate::{commands, daemon, environment, protocol, report, sys};
+use crate::{commands, daemon, environment, init, protocol, report, sys};
 
 /// Files of this run that nobody may find after it.
 #[derive(Clone, Default)]
@@ -139,6 +139,7 @@ pub fn main() -> ExitCode {
         Outcome::Run(launch) => *launch,
         Outcome::Exit(code) => return ExitCode::from(code),
     };
+    init::stay_behind();
     // only now: what the command line asks for instead of the daemon ends on these as every program does
     if let Err(e) = sys::survive_signals() {
         tracing::error!("Cannot handle signals: {e}");
@@ -153,6 +154,14 @@ pub fn main() -> ExitCode {
         Ok(code) => code,
         Err(_) => fatal!("the main thread panicked"),
     }
+}
+
+/// The file in `[options,...@]output`, if the output is one.
+fn log_file(setting: &str) -> Option<&Path> {
+    let output = setting
+        .rsplit_once('@')
+        .map_or(setting, |(_, output)| output);
+    Some(Path::new(output)).filter(|path| path.is_absolute())
 }
 
 /// Reads the standard input from nowhere: a terminal must not be able to stop the daemon.
@@ -178,7 +187,9 @@ fn prepare(
     directories::make_log_dir(&launch.startup.directories);
     let settings = Settings::load(launch.config, launch.cloud, launch.facts, launch.startup);
     logger.set_flood_protection_enabled(false);
-    logger.configure(&settings.log_settings());
+    let logs = settings.log_settings();
+    logger.configure(&logs);
+    sys::log_crashes_to(log_file(&logs.daemon));
 
     let dirs = &settings.directories;
     let mut lock = directories::lock(&dirs.lib);
@@ -288,7 +299,12 @@ fn prepare(
         &Owned {
             directories: dirs,
             run_dir: &run_dir,
-            registry: settings.registry_dir(),
+            // the last two have files that an earlier run as another user made
+            others: [
+                settings.registry_dir(),
+                dirs.lib.join("config"),
+                dirs.lib.join("bearer_tokens"),
+            ],
             pid_file: pid_file.as_ref(),
             logger: &logger,
         },

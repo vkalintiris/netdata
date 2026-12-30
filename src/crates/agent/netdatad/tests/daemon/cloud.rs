@@ -23,7 +23,7 @@ fn block<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
 }
 
-/// It trusts the certificate of the fake Cloud and nobody else, so it could not talk to the real one.
+/// It trusts the certificate of the fake Cloud and nobody else: neither the file nor the directory of the system is used.
 fn agent(fake: &FakeCloud) -> Agent {
     trusting(Agent::new(), fake)
 }
@@ -136,9 +136,13 @@ impl Line {
 
     /// What Cloud gets for a request of an admin, with its code.
     async fn ask(&mut self, claim: Uuid, id: &str, path: &str) -> (u64, String) {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\n{ADMIN}\r\n");
+        self.request(claim, id, &request).await
+    }
+
+    async fn request(&mut self, claim: Uuid, id: &str, request: &str) -> (u64, String) {
         let head = json!({"type": "http", "msg-id": id, "version": 2, "timeout": 10_000,
                           "callback-topic": format!("/replies/{id}")});
-        let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\n{ADMIN}\r\n");
         let payload = format!("{head}\r\n\r\n{request}");
         let inbox = topic("cmd", claim);
         self.fake.order(Order::Publish(inbox, payload.into_bytes()));
@@ -280,6 +284,18 @@ async fn it_is_claimed_from_its_dashboard_and_gives_tokens() {
     // the answer comes when the agent is online
     let answered = block(|| claim_with(key));
     assert_eq!(answered["success"], true, "{answered}");
+    let logged = block(|| {
+        wait_for("the access log", || {
+            // the second is that with the right key
+            let logged = agent.text("log/access.log");
+            let masked = logged.matches("/api/v3/claim?key=XXX&token=XXX&url=");
+            (masked.count() == 2).then_some(logged)
+        })
+    });
+    assert!(
+        !logged.contains(key) && !logged.contains("=tok"),
+        "{logged}"
+    );
     let claim = line.claimed().await;
     let guid = guid(&agent);
     line.introduce(claim, &guid).await;
@@ -360,9 +376,25 @@ async fn cloud_hears_of_children_and_virtual_nodes_that_come_and_go() {
         assert_eq!(hello["agent"]["claim_id"], claim.to_string(), "{hello}");
         assert_eq!(hello["cloud_status"], "indirect", "{hello}");
         assert_eq!(hello["cloud_base_url"], line.fake.url(), "{hello}");
+
+        for name in [
+            "etc/claim.conf",
+            "lib/cloud.d/cloud.conf",
+            "lib/cloud.d/claimed_id",
+        ] {
+            fs::remove_file(agent.at(name)).unwrap();
+        }
+        let reloaded = agent.cli(&["reload-claiming-state"]);
+        assert!(stdout(&reloaded).contains("is not claimed"), "{reloaded:?}");
+        assert_eq!(state(&agent)["agent-claimed"], false);
+        let hello = wait_for("the child hears that the claim is gone", || {
+            let hello = child.json("/api/v1/registry?action=hello");
+            (hello["cloud_status"] == "available").then_some(hello)
+        });
+        assert_ne!(hello["agent"]["claim_id"], claim.to_string(), "{hello}");
+        assert_eq!(hello["agent"]["node_id"], node, "{hello}");
         assert!(sending.stop(Signal::SIGTERM).success());
     });
-    line.becomes(node, false).await;
     block(|| assert!(running.stop(Signal::SIGTERM).success()));
 }
 
@@ -382,4 +414,87 @@ fn a_cloud_that_does_not_answer_delays_the_start_only_a_little() {
     let begin = Instant::now();
     assert!(running.stop(Signal::SIGTERM).success());
     assert!(begin.elapsed() < Duration::from_secs(10));
+}
+
+/// Rules made on the dashboard are for the first run after a restart too, so their alerts go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_made_over_cloud_stays_over_a_restart() {
+    let mut line = Line::start().await;
+    let agent = trusting(alerts::with_rules(), &line.fake);
+    claim_conf(&agent, &line.fake);
+    let running = block(|| agent.start());
+    let claim = line.claimed().await;
+    line.introduce(claim, &guid(&agent)).await;
+
+    let stream = [field_text(1, NODE), common::field_number(2, 0)].concat();
+    line.command(claim, "StartAlarmStreaming", stream);
+    line.said("alarm-snapshot-v2", "AlarmSnapshot", "").await;
+
+    let id = "health:alert:rule";
+    let rule = json!({"expr": "max(test_context)", "warning": {"is": "above", "limit": 20}, "every": "1s"});
+    let body = rule.to_string();
+    let request = format!(
+        "POST /api/v3/config?action=add&id={id}&name=mine HTTP/1.1\r\nHost: x\r\n{ADMIN}\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (code, body) = line.request(claim, "add", &request).await;
+    assert!((200..300).contains(&code), "{code} {body}");
+    let told = line.said("alarm-log-v2", "AlarmLogEntry", "\"mine\"").await;
+    assert!(told.to_string().contains("WARNING"), "{told}");
+    let path = format!("/api/v3/config?action=disable&id={id}:promql_high");
+    let (code, body) = line.ask(claim, "disable", &path).await;
+    assert!((200..300).contains(&code), "{code} {body}");
+    let before = block(|| {
+        let raised = wait_for("the new alert", || alerts::raised(&agent, "mine"));
+        wait_for("its notification", || {
+            agent.text("notified").contains(" mine ").then_some(())
+        });
+        wait_for("the end of the old one", || {
+            alerts::raised(&agent, "promql_high")
+                .is_none()
+                .then_some(())
+        });
+        assert!(running.stop(Signal::SIGTERM).success());
+        raised
+    });
+    let told = agent.text("notified");
+
+    let running = block(|| agent.start());
+    line.online().await;
+    block(|| {
+        let after = wait_for("the alert after the restart", || {
+            alerts::raised(&agent, "mine")
+        });
+        assert_eq!(after["transitionId"], before["transitionId"], "{after}");
+        assert_eq!(alerts::raised(&agent, "promql_high"), None);
+        assert_eq!(agent.text("notified"), told);
+        assert!(running.stop(Signal::SIGTERM).success());
+    });
+}
+
+#[test]
+fn a_cloud_that_became_silent_does_not_hold_the_end_up() {
+    // nothing of the fake Cloud runs outside of `block_on`
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut line = runtime.block_on(Line::start());
+    let agent = agent(&line.fake);
+    claim_conf(&agent, &line.fake);
+    let running = agent.spawn();
+    runtime.block_on(async {
+        line.claimed().await;
+        line.online().await;
+    });
+    wait_for("the daemon to be ready", || {
+        (agent.cli(&["ping"]).status.code() == Some(0)).then_some(())
+    });
+    assert_eq!(state(&agent)["online"], true);
+    let begin = Instant::now();
+    assert!(running.stop(Signal::SIGTERM).success());
+    assert!(begin.elapsed() < Duration::from_secs(10));
+    let log = agent.log();
+    assert!(!log.contains("giving up"), "{log}");
 }

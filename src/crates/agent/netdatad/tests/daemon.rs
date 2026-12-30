@@ -17,10 +17,14 @@ use nd_cli::ask;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+#[path = "daemon/alerts.rs"]
+mod alerts;
 #[path = "daemon/cloud.rs"]
 mod cloud;
 #[path = "daemon/gaps.rs"]
 mod gaps;
+#[path = "daemon/mcp.rs"]
+mod mcp;
 #[path = "daemon/signals.rs"]
 mod signals;
 #[path = "daemon/streaming.rs"]
@@ -29,6 +33,7 @@ mod streaming;
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Nothing listens there, if a report would ever be sent against the rules.
 const NOWHERE: &str = "http://127.0.0.1:1/";
+const NO_CLOUD: &str = "https://127.0.0.1:1";
 
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
@@ -82,6 +87,15 @@ impl Agent {
              [statsd]\n bind to = unix:{root}/run/statsd.sock\n"
         );
         fs::write(at("etc/netdata.conf"), conf).unwrap();
+        // it trusts nobody, and the address that is used when none is given is not the real one
+        fs::create_dir(at("nobody.d")).unwrap();
+        // not empty: the client for reports needs one
+        let nobody = rcgen::generate_simple_self_signed(["nobody".to_owned()]).unwrap();
+        fs::write(at("nobody.pem"), nobody.cert.pem()).unwrap();
+        fs::create_dir(at("lib/cloud.d")).unwrap();
+        fs::set_permissions(at("lib/cloud.d"), fs::Permissions::from_mode(0o770)).unwrap();
+        let cloud = format!("[global]\n url = {NO_CLOUD}\n");
+        fs::write(at("lib/cloud.d/cloud.conf"), cloud).unwrap();
         Self {
             dir,
             reports: url.to_owned(),
@@ -127,9 +141,11 @@ impl Agent {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if let Some(trusted) = &self.trusted {
-            command.env("SSL_CERT_FILE", trusted);
-        }
+        // each replaces only its own default: without the second, the authorities of the system stay trusted
+        let nobody = self.at("nobody.pem");
+        command
+            .env("SSL_CERT_FILE", self.trusted.as_ref().unwrap_or(&nobody))
+            .env("SSL_CERT_DIR", self.at("nobody.d"));
         if self.reports == NOWHERE {
             command.env("DISABLE_TELEMETRY", "1");
         }
@@ -266,6 +282,22 @@ fn stdout(output: &Output) -> &str {
 }
 
 #[test]
+fn netdata_conf_has_what_is_off_but_no_password() {
+    let agent = Agent::new();
+    agent.configure("[plugins]\n statsd = no\n[cloud]\n proxy = http://user:sesame@127.0.0.1:1\n");
+    let running = agent.start();
+    let (_, conf) = agent.get("/netdata.conf");
+    assert!(conf.contains("decimal detail"), "{conf}");
+    assert!(
+        conf.contains("proxy = http://XXXXXXXXXXX@127.0.0.1:1"),
+        "{conf}"
+    );
+    assert!(!conf.contains("sesame"), "{conf}");
+    assert!(running.stop(Signal::SIGTERM).success());
+    assert!(!agent.log().contains("sesame"));
+}
+
+#[test]
 fn it_serves_and_stops_cleanly() {
     let agent = Agent::new();
     let running = agent.start();
@@ -359,6 +391,8 @@ fn the_next_start_knows_how_the_last_run_ended() {
 
     let ended = agent.start().stop(Signal::SIGSEGV);
     assert_eq!(ended.signal(), Some(11));
+    let log = agent.log();
+    assert!(log.contains("netdata dies of SIGSEGV"), "{log}");
     assert!(
         agent.reasons().contains("signal-segmentation-fault"),
         "{}",

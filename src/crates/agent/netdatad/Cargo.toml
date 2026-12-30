@@ -21,6 +21,7 @@ path = "src/main.rs"
 mongodb = ["nd-exporting/mongodb"]
 
 [dependencies]
+nd-alerts = { workspace = true }
 nd-api = { workspace = true }
 nd-base = { workspace = true }
 nd-cli = { workspace = true }
@@ -38,8 +39,10 @@ nd-http = { workspace = true }
 nd-ingest = { workspace = true }
 nd-introspect = { workspace = true }
 nd-log = { workspace = true }
+nd-mcp = { workspace = true }
 nd-memdb = { workspace = true }
 nd-metadata = { workspace = true }
+nd-mqtt = { workspace = true }
 nd-ml = { workspace = true }
 nd-model = { workspace = true }
 nd-plugin-proto = { workspace = true }

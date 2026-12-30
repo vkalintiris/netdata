@@ -7,11 +7,12 @@
 //!   queue of the kernel. [`start`] serves them, after all that endpoints need. Stop: [`Step::ExportersHealthWeb`],
 //!   which closes the sockets, ends the WebSocket sessions and lets running requests finish.
 //! - With `[web] mode = none` there are no sockets, but still the API: Cloud asks it through [`Front`].
-//! - To join: `PromqlRules` and `PromqlAlerts` need the alerts of `alerts.d`. The handler gets `websocket()` from the dashboard and MCP. An endpoint that is
-//!   not in the router answers 503 or 404 by itself, see `nd-api`.
+//! - MCP: `nd-mcp`, over HTTP, events and WebSocket. Its key is a file in the library directory. The other protocols of
+//!   WebSocket in C, `echo` and `jsonrpc`, only repeat what they get; they are not here.
 
 mod facts;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -20,8 +21,8 @@ use nd_api::endpoints::{
     Aclk, AgentView, AllMetricsEndpoint, Badge, BearerGetToken, BearerProtection, ChartV1,
     ChartsV1, ClaimEndpoint, ConfigEndpoint, ContextV1, Data, Describe, FunctionCalls,
     FunctionEndpoint, FunctionsEndpoint, FunctionsV1, HealthFacts, InfoV1, Manage, ManagementKey,
-    Me, MetricWeights, ProgressEndpoint, RegistryEndpoint, Settings as SettingsFile, StreamInfo,
-    WeightsShape, What, register_api_calls,
+    Me, MetricWeights, ModelAlerts, ProgressEndpoint, RegistryEndpoint, RuleAnswers,
+    Settings as SettingsFile, StreamInfo, WeightsShape, What, register_api_calls,
 };
 use nd_api::selection::QueryData;
 use nd_api::{
@@ -34,9 +35,10 @@ use nd_exporting::ModelSource;
 use nd_functions::Functions;
 use nd_health::Health;
 use nd_http::{
-    Bearer, Completed, Handler, Lane, Limits, Load, Request, Response, Server, ServerError,
-    StaticFiles, StreamReply,
+    Bearer, Completed, Handler, Lane, Limits, Load, Protocol, Request, Response, Server,
+    ServerError, Session, StaticFiles, StreamReply,
 };
+use nd_mcp::PreviewKey;
 use nd_model::Hosts;
 use nd_promql::Api;
 use nd_promql_store::{Contexts as PromqlContexts, Samples};
@@ -51,6 +53,7 @@ use uuid::Uuid;
 
 pub use self::facts::Known;
 use self::facts::{Facts, Nodes};
+use super::alerts::Rules;
 use super::contexts::Contexts;
 use super::ml::{self, Ml};
 use super::model::functions_of;
@@ -76,6 +79,18 @@ struct Web {
     files: StaticFiles,
     tokens: Arc<BearerTokens>,
     streaming: Arc<Streaming>,
+    mcp: Arc<nd_mcp::Server>,
+    preview_key: Option<Arc<PreviewKey>>,
+}
+
+impl Web {
+    fn identify(&self, token: &str) -> Bearer {
+        let is_key = |key: &Arc<PreviewKey>| key.verify(token.as_bytes());
+        if self.preview_key.as_ref().is_some_and(is_key) {
+            return Bearer::McpPreviewKey;
+        }
+        self.tokens.lookup(token)
+    }
 }
 
 /// The handler that the server and Cloud have from the beginning. It is filled when the parts are ready.
@@ -103,7 +118,7 @@ impl Handler for Front {
     fn bearer(&self, token: &str) -> Bearer {
         self.web
             .get()
-            .map_or(Bearer::Unknown, |web| web.tokens.lookup(token))
+            .map_or(Bearer::Unknown, |web| web.identify(token))
     }
 
     fn bearer_protected(&self) -> bool {
@@ -119,6 +134,11 @@ impl Handler for Front {
                 body: Vec::new(),
             },
         }
+    }
+
+    fn websocket(&self, request: &Request, protocol: Protocol) -> Option<Box<dyn Session>> {
+        let web = self.web.get()?;
+        (protocol == Protocol::Mcp).then(|| web.mcp.websocket(request))
     }
 
     fn completed(&self, request: &Request, done: &Completed) {
@@ -158,7 +178,7 @@ impl Serve for Front {
 fn log_access(request: &Request, done: &Completed) {
     let user = &request.auth;
     let us = |d: std::time::Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
-    let url = String::from_utf8_lossy(&request.url_as_received);
+    let url = request.url_for_log();
     macro_rules! access {
         ($log:ident, $priority:literal) => {
             tracing::$log!(
@@ -239,6 +259,7 @@ pub struct Needs {
     pub build: Arc<BuildInfo>,
     pub ml: Option<Arc<Ml>>,
     pub health: Arc<Health>,
+    pub rules: Arc<Rules>,
     /// Queries of users that run now.
     pub queries: Arc<AtomicUsize>,
     pub counters: Arc<Counters>,
@@ -375,6 +396,23 @@ impl nd_api::Handler for Counted {
     }
 }
 
+/// The key that opens MCP while the agent is claimed. It is made once.
+fn preview_key(lib: &Path, cloud: nd_cloud::Cloud) -> Option<Arc<PreviewKey>> {
+    match PreviewKey::open(lib, move || cloud.claim_id().is_some()) {
+        Ok(key) => {
+            tracing::info!(
+                "MCP: Developer preview API key initialized. Location: {}",
+                key.path().display()
+            );
+            Some(Arc::new(key))
+        }
+        Err(e) => {
+            tracing::error!("MCP: Failed to initialize API key system: {e}");
+            None
+        }
+    }
+}
+
 fn promql(needs: &Needs) -> Promql {
     let settings = &needs.settings;
     let options = nd_promql::Settings::from_config(&settings.config, settings.facts.stream_parent);
@@ -396,6 +434,7 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         build,
         ml,
         health,
+        rules,
         queries,
         counters,
         all_metrics,
@@ -492,6 +531,21 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         key: ManagementKey::open(&key),
         health: alerts,
     };
+
+    let costs: Arc<dyn QueryCounter> = Arc::new(Costs(counters));
+    let preview_key = preview_key(lib, cloud.clone());
+    let protected = tokens.clone();
+    let mcp = nd_mcp::Server::new(nd_mcp::Deps {
+        data: data.clone(),
+        view: view.clone(),
+        functions: calls(),
+        alerts: Arc::new(ModelAlerts::new(&health, &view)),
+        version: crate::built::VERSION.to_owned(),
+        preview_key: preview_key.clone(),
+        bearer_protected: Box::new(move || protected.is_protected()),
+        counter: Some(costs.clone()),
+    });
+    let rules: Arc<dyn RuleAnswers> = rules;
 
     let state = facts.clone();
     let mut router = Router::new()
@@ -592,9 +646,10 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
     router = router
         .promql(promql, u32::try_from(storage.tiers.len()).unwrap_or(1))
         .alerts(&health, &view)
+        .alert_rules(&rules)
         .on(Endpoint::Manage, manage)
         .on(Endpoint::MlInfo, MlInfo(hosts))
-        .count_queries(Arc::new(Costs(counters)));
+        .count_queries(costs);
     let files = StaticFiles::new(settings.directories.web.clone());
     Web {
         site: Site {
@@ -602,12 +657,14 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
             router,
             transactions,
             netdata_conf: Box::new(move || settings.generated().into_bytes()),
-            mcp: None,
+            mcp: Some(mcp.clone()),
             stopping: Box::new(move || status.exit.get() != ExitReason::NONE),
         },
         files,
         tokens,
         streaming,
+        mcp,
+        preview_key,
     }
 }
 

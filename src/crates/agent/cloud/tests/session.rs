@@ -712,6 +712,57 @@ async fn claim_and_connection_go_through_the_proxy() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_proxy_of_a_claim_is_used_at_once() {
+    let (port, heads) = proxy().await;
+    let mut fake = FakeCloud::start().await;
+    let mut daemon = daemon(&fake, |c| c.proxy = None);
+    // it was asked for before there is a claim
+    assert_eq!(daemon.cloud.proxy_label(), "none");
+    let conf = format!(
+        "[global]\n url = {}\n token = t\n proxy = http://127.0.0.1:{port}\n",
+        fake.url()
+    );
+    std::fs::write(daemon.dir.path().join("etc/claim.conf"), conf).unwrap();
+    assert!(daemon.cloud.load_claiming_state().await);
+    daemon.run();
+    daemon.online(true).await;
+    fake.publication("agent-connection").await;
+    assert_eq!(heads.lock().unwrap().len(), 5);
+    assert_eq!(daemon.cloud.proxy_label(), "HTTP");
+
+    // without it after a reload
+    *daemon.agent.node_id.lock().unwrap() = Some(Uuid::new_v4());
+    let conf = daemon.dir.path().join("lib/cloud.d/cloud.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    let without = text.replace(&format!("http://127.0.0.1:{port}"), "none");
+    std::fs::write(&conf, without).unwrap();
+    let said = daemon.cloud.reload_claiming_state().await;
+    assert!(said.contains("currently online"), "{said}");
+    assert_eq!(heads.lock().unwrap().len(), 5);
+    assert_eq!(daemon.json()["reconnect-count"], 1);
+    assert_eq!(daemon.cloud.proxy_label(), "none");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_unclaiming_everybody_says_so() {
+    let (_fake, mut daemon, _) = connected().await;
+    let cloud_dir = daemon.dir.path().join("lib/cloud.d");
+    std::fs::remove_file(cloud_dir.join("cloud.conf")).unwrap();
+    std::fs::remove_file(cloud_dir.join("claimed_id")).unwrap();
+    let said = daemon.cloud.reload_claiming_state().await;
+    assert_eq!(
+        said,
+        "Netdata Agent is not claimed to Netdata Cloud: Agent is not claimed yet"
+    );
+    assert_eq!(daemon.cloud.status(), CloudStatus::Available);
+    let state = daemon.json();
+    assert_eq!(state["agent-claimed"], false, "{state}");
+    assert_eq!(state["online"], false, "{state}");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commands_over_the_queue_are_dropped_and_the_session_stays() {
     let mut fake = FakeCloud::start().await;
     let mut daemon = daemon(&fake, |c| c.inbound_limit = std::mem::size_of::<Inbound>());

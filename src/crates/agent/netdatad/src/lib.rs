@@ -25,6 +25,7 @@ pub mod directories;
 pub mod environment;
 pub mod frame;
 mod help;
+mod init;
 pub mod parts;
 pub mod privileges;
 pub mod report;

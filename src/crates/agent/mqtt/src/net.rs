@@ -24,7 +24,7 @@ pub enum SocketError {
     Timeout,
 }
 
-/// Connects to `host:port`. Resolving is not covered by `timeout`, as in C.
+/// Connects to `host:port`. Resolving may take `timeout`, and connecting as long again.
 ///
 /// `ipv4_only` is memory between calls: it is set when an IPv6 address was still connecting at the
 /// deadline, and while set IPv6 addresses are skipped.
@@ -34,12 +34,24 @@ pub async fn connect(
     timeout: Duration,
     ipv4_only: &mut bool,
 ) -> Result<TcpStream, SocketError> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| SocketError::CannotResolveHostname)?
-        .collect();
+    let addresses = resolved(tokio::net::lookup_host((host, port)), timeout).await?;
     let addresses = interleave(addresses, *ipv4_only);
     connect_any(addresses, timeout, ipv4_only).await
+}
+
+/// The resolver of the system has limits of its own, which can add up to minutes.
+async fn resolved(
+    lookup: impl Future<Output = std::io::Result<impl Iterator<Item = SocketAddr>>>,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, SocketError> {
+    match tokio::time::timeout(timeout, lookup).await {
+        Ok(Ok(addresses)) => Ok(addresses.collect()),
+        Ok(Err(_)) => Err(SocketError::CannotResolveHostname),
+        Err(_) => {
+            tracing::error!("the name servers did not answer in {timeout:?}");
+            Err(SocketError::CannotResolveHostname)
+        }
+    }
 }
 
 /// Alternates the address families, starting with the family of the first address.
@@ -180,6 +192,15 @@ mod tests {
         ipv4_only = true;
         let error = connect("::1", port, Duration::from_secs(5), &mut ipv4_only).await;
         assert_eq!(error.err(), Some(SocketError::ConnectionRefused));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn name_servers_that_do_not_answer() {
+        let silent = std::future::pending::<std::io::Result<std::vec::IntoIter<SocketAddr>>>();
+        let begin = Instant::now();
+        let error = resolved(silent, Duration::from_secs(5)).await;
+        assert_eq!(error.err(), Some(SocketError::CannotResolveHostname));
+        assert_eq!(begin.elapsed(), Duration::from_secs(5));
     }
 
     #[tokio::test]

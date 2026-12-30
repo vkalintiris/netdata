@@ -35,8 +35,10 @@ use crate::status::StatusFile;
 const MIB: u64 = 1 << 20;
 /// C raises a smaller limit of any tier to this (`RRDENG_MIN_DISK_SPACE_MB`).
 const MIN_DISK_MIB: u64 = 25;
-/// A million open pages take 10 seconds.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// For a disk that takes nothing at the stop. One that gets on has all the time there is.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// What the steps after this one need of that time.
+const FOR_THE_REST: Duration = Duration::from_secs(15);
 
 /// What makes the ring of a host in memory: the mode, the entries and the interval.
 type Ring = (MemoryMode, u32, u32);
@@ -270,9 +272,9 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
         now.oom_protection = options.as_ref().map_or(0, |o| o.out_of_memory_protection);
     });
     if let Some(engine) = engine.clone() {
-        parts.on_stop_blocking(Step::Storage, "dbengine", move || {
+        parts.on_stop_with_time(Step::Storage, "dbengine", move |left| {
             // the engine logs what it gives up
-            engine.shutdown_within(PATIENCE);
+            engine.shutdown_while_writing(PATIENCE, left.saturating_sub(FOR_THE_REST));
         });
     }
     Joined {

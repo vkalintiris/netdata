@@ -100,10 +100,10 @@ fn the_options_that_packages_and_tools_give_are_taken() {
 
     let get = |file: &str, key: &str| run(&["-W", "get2", file, "global", key, "unset"]);
     assert_eq!(get("netdata", "hostname"), "tester");
-    assert_eq!(get("cloud", "url"), "unset");
+    assert_eq!(get("cloud", "url"), NO_CLOUD);
     let both = [
-        "-W", "set2", "cloud", "global", "url", "there", "-W", "get2", "cloud", "global", "url",
-        "unset",
+        "-W", "set2", "cloud", "global", "rooms", "there", "-W", "get2", "cloud", "global",
+        "rooms", "unset",
     ];
     assert_eq!(run(&both), "there");
     let other = [

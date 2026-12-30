@@ -46,6 +46,8 @@ const CLAIMING_LIMIT: Duration = Duration::from_secs(10);
 const EVERY: Duration = Duration::from_secs(1);
 /// As C, after a plugin began to collect a virtual node or gave it up.
 const VIRTUAL_NODE_DELAY: Duration = Duration::from_secs(1);
+/// So long Cloud has to take the last messages. It must be less than [`Step::CloudConnection`] allows.
+const FAREWELL: Duration = Duration::from_millis(2500);
 
 #[derive(Clone)]
 pub struct Cloud {
@@ -122,11 +124,14 @@ pub fn open(
     };
     let config = configuration(settings, guid);
     let (line, orders) = nd_cloud::Cloud::new(config, nodes.clone(), Arc::new(queries));
-    // netdata.conf shows the proxy that is used
+    // netdata.conf shows the proxy that is used, but everybody may read that: without its password
     let proxy = line.conf_value("proxy");
-    settings
-        .config
-        .get("cloud", "proxy", proxy.as_deref().unwrap_or("env"));
+    let shown = nd_mqtt::proxy::censor(proxy.as_deref().unwrap_or("env"));
+    if settings.config.exists("cloud", "proxy") {
+        settings.config.set("cloud", "proxy", &shown);
+    } else {
+        settings.config.get("cloud", "proxy", &shown);
+    }
     Opened {
         cloud: Cloud { nodes, line },
         facts,
@@ -284,7 +289,8 @@ pub fn start(parts: &mut Parts, ready: Ready, watched: Watched) {
             let ending = async {
                 stopping.cancelled().await;
                 line.stop();
-                std::future::pending::<()>().await;
+                tokio::time::sleep(FAREWELL).await;
+                tracing::warn!("ACLK: Cloud did not take the last messages in time");
             };
             tokio::select! {
                 () = line.run() => {}

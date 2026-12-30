@@ -216,6 +216,16 @@ fn apply_path(stream: &HostStream, json: &[u8]) {
     }
 }
 
+/// The parent is not claimed any more. The node id stays, as at the end of a connection.
+fn forget_claim(stream: &HostStream) {
+    if stream.link.set_claim_of_parent(None)
+        && let Some(host) = stream.host.upgrade()
+    {
+        tracing::info!("the parent has no claim any more");
+        stream.shared.environment.tell_child(&host, News::NodeId);
+    }
+}
+
 /// Cloud gives the node id to the agent that is connected to it, and that is often only the parent.
 fn adopt_node_id(
     stream: &HostStream,
@@ -224,6 +234,13 @@ fn adopt_node_id(
     node_id: Option<&[u8]>,
     url: Option<&[u8]>,
 ) {
+    if claim_id
+        .and_then(parse_transaction)
+        .is_some_and(|id: Uuid| id.is_nil())
+    {
+        forget_claim(stream);
+        return;
+    }
     let uuid = |text: Option<&[u8]>| parse_transaction(text?).filter(|id: &Uuid| !id.is_nil());
     let url = String::from_utf8_lossy(url.unwrap_or_default());
     let (Some(claim_id), Some(node_id)) = (uuid(claim_id), uuid(node_id)) else {

@@ -123,6 +123,14 @@ impl Cloud {
             if !session.matches(key) {
                 return refuse("invalid key");
             }
+            // the claim of the start can take a minute, and this thread is one of the web server
+            let Ok(turn) = self.0.claiming.try_lock() else {
+                return ClaimApiReply::Json {
+                    http_code: 200,
+                    success: Some(false),
+                    message: "Claiming is already in progress, try again in a minute".into(),
+                };
+            };
             session.rotate();
             match (request.token, request.url) {
                 (Some(token), Some(url))
@@ -130,12 +138,12 @@ impl Cloud {
                         .into_iter()
                         .all(valid_parameter) =>
                 {
-                    Some((token, url))
+                    Some((turn, token, url))
                 }
                 _ => None,
             }
         };
-        let Some((token, url)) = parameters else {
+        let Some((turn, token, url)) = parameters else {
             return refuse("invalid parameters");
         };
         let claim = {
@@ -148,9 +156,9 @@ impl Cloud {
                 insecure: conf.insecure(),
             }
         };
-        let (success, message) = match self.claim(&claim).await {
+        let (success, message) = match self.claim_in_turn(&turn, &claim).await {
             Ok(_) => {
-                self.reload_claiming_state().await;
+                self.reload_in_turn(turn).await;
                 (true, "ok".to_string())
             }
             Err(e) => (false, e.reason),

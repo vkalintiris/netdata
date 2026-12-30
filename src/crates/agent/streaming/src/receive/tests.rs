@@ -499,6 +499,15 @@ fn identities_go_both_ways() {
     );
     assert!(got.contains(&node_id), "{got}");
 
+    // Cloud does not know the parent any more
+    *parent.world.claim_id.lock() = None;
+    host.node_id.store(None);
+    parent.receivers.tell_child(&host, News::NodeId);
+    let nil = Uuid::nil();
+    child.expect(&format!(
+        "NODE_ID '{nil}' '{nil}' 'https://cloud.invalid'\n"
+    ));
+
     child.send("JSON STREAM_PATH\n{\"version\":1,\"streaming_path\":[]}\nJSON_PAYLOAD_END\n");
     parent.receivers.tell_child(&host, News::Path);
     let path = child.expect("JSON_PAYLOAD_END");

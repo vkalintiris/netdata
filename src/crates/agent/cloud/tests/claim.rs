@@ -307,6 +307,8 @@ async fn the_claim_id_of_older_agents_and_bad_files() {
     let one = daemon(&fake, |_| {});
     let id = Uuid::new_v4();
     put(&one, "lib/cloud.d/claimed_id", &format!("{id}\n"));
+    let conf = format!("[global]\n cloud base url = {}\n", fake.url());
+    put(&one, "lib/cloud.d/cloud.conf", &conf);
     assert!(one.cloud.load_claiming_state().await);
     assert_eq!(one.cloud.claim_id(), Some(id));
 
@@ -546,6 +548,128 @@ async fn an_unreadable_cloud_conf_at_start_connects_nowhere() {
         .await;
     assert_eq!(daemon.cloud.status(), CloudStatus::Offline);
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_claim_that_cannot_be_saved_leaves_nothing_behind() {
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let conf = daemon.dir.path().join("lib/cloud.d/cloud.conf");
+    // nothing can replace a directory
+    std::fs::create_dir(&conf).unwrap();
+    let error = daemon.cloud.claim(&Daemon::request(&fake)).await;
+    assert_eq!(
+        error.unwrap_err().reason,
+        "Failed to save claiming info to disk"
+    );
+    assert_eq!(read(&daemon, "claimed_id"), "");
+    std::fs::remove_dir(&conf).unwrap();
+    assert!(!daemon.cloud.load_claiming_state().await);
+    assert_eq!(daemon.cloud.status(), CloudStatus::Available);
+
+    // the other file is a copy for older Agents
+    let id_file = daemon.dir.path().join("lib/cloud.d/claimed_id");
+    std::fs::create_dir(&id_file).unwrap();
+    let id = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    assert!(daemon.cloud.load_claiming_state().await);
+    assert_eq!(daemon.cloud.claim_id(), Some(id));
+}
+
+#[tokio::test]
+async fn a_claim_id_with_an_empty_cloud_conf_connects_nowhere() {
+    let fake = FakeCloud::start().await;
+    for content in ["", "\n"] {
+        let mut daemon = daemon(&fake, |c| {
+            // should the public Cloud be tried, it must not be reached
+            c.proxy = Some("http://127.0.0.1:1".into());
+        });
+        // an agent that was not claimed when it started
+        assert!(!daemon.cloud.load_claiming_state().await);
+        let id = Uuid::new_v4();
+        put(&daemon, "lib/cloud.d/claimed_id", &id.to_string());
+        put(&daemon, "lib/cloud.d/cloud.conf", content);
+        assert!(daemon.cloud.load_claiming_state().await);
+        daemon.run();
+        daemon
+            .reason("configuration error, cannot read cloud.conf")
+            .await;
+        // claiming again repairs it
+        let mut request = Daemon::request(&fake);
+        request.proxy = "none".into();
+        let next = daemon.cloud.claim(&request).await.unwrap();
+        assert!(daemon.cloud.load_claiming_state().await);
+        assert_eq!(daemon.cloud.claim_id(), Some(next));
+        assert_eq!(daemon.cloud.url(), fake.url());
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_claim_id_of_before_cloud_conf_goes_to_the_default_address() {
+    let fake = FakeCloud::start().await;
+    let claimed = daemon(&fake, |_| {});
+    let id = claimed.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    std::fs::remove_file(claimed.dir.path().join("lib/cloud.d/cloud.conf")).unwrap();
+    // after a restart; the default address must not be reached
+    let mut config = config(claimed.dir.path(), &fake);
+    config.proxy = Some("http://127.0.0.1:1".into());
+    let mut daemon = start(config, claimed.dir);
+    assert!(daemon.cloud.load_claiming_state().await);
+    assert_eq!(daemon.cloud.claim_id(), Some(id));
+    assert_eq!(daemon.cloud.url(), DEFAULT_URL);
+    daemon.run();
+    daemon.reason("connection refused").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_running_agent_keeps_its_address_when_cloud_conf_goes() {
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let id = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    assert!(daemon.cloud.load_claiming_state().await);
+    std::fs::remove_file(daemon.dir.path().join("lib/cloud.d/cloud.conf")).unwrap();
+    for _ in 0..2 {
+        assert!(daemon.cloud.load_claiming_state().await);
+        assert_eq!(daemon.cloud.claim_id(), Some(id));
+        assert_eq!(daemon.cloud.url(), fake.url());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dashboard_does_not_wait_for_another_claim() {
+    // it takes the connection and says nothing
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", silent.local_addr().unwrap());
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let conf = format!("[global]\n url = {url}\n token = t\n proxy = none\n");
+    put(&daemon, "etc/claim.conf", &conf);
+    let cloud = daemon.cloud.clone();
+    let claiming = tokio::spawn(async move { cloud.load_claiming_state().await });
+    silent.accept().await.unwrap();
+
+    let key = std::fs::read_to_string(daemon.dir.path().join("lib/netdata_random_session_id"));
+    let key = key.unwrap();
+    let fake_url = fake.url();
+    let request = ClaimApiRequest {
+        key: Some(key.trim()),
+        token: Some("t"),
+        rooms: None,
+        url: Some(&fake_url),
+    };
+    let begin = std::time::Instant::now();
+    let reply = daemon.cloud.claim_api(3, request.clone()).await;
+    assert!(begin.elapsed().as_secs() < 2);
+    let (code, success, message) = answer(reply);
+    assert_eq!((code, success), (200, Some(false)));
+    assert!(message.contains("in progress"), "{message}");
+
+    // the key was not used up
+    claiming.abort();
+    let _ = claiming.await;
+    let reply = daemon.cloud.claim_api(3, request).await;
+    assert_eq!(answer(reply), (200, Some(true), "ok".into()));
 }
 
 #[tokio::test]

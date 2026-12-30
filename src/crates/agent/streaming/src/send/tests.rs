@@ -332,6 +332,20 @@ fn the_host_introduces_itself() {
         child.sender.link(&child.local).claim_of_parent(),
         Some(Uuid::from_u128(5))
     );
+    let claim = || child.sender.link(&child.local).claim_of_parent();
+    let mut unclaimed = Vec::new();
+    let nil = Uuid::nil().to_string();
+    write::node_id(&mut unclaimed, &nil, &nil, "https://example.org");
+    child.world.news.lock().clear();
+    parent.send(&unclaimed);
+    eventually("the claim is forgotten", || claim().is_none());
+    eventually("our child hears of that too", || {
+        child.world.news.lock().contains(&News::NodeId)
+    });
+    let node_id = child.local.node_id.load_full();
+    assert_eq!(node_id.as_deref(), Some(&Uuid::from_u128(6)));
+    parent.send(&node);
+    eventually("it is claimed again", || claim().is_some());
     child.sender.stop(&child.local, HandshakeReason::SHUTDOWN);
     eventually("the parent is forgotten", || {
         child.sender.link(&child.local).claim_of_parent().is_none()

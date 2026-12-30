@@ -99,3 +99,22 @@ async fn lines_go_to_the_logs_where_users_look_for_them() {
     assert!(has(&["[source=\"access\"]", "ACLK DISCONNECTED"]));
     assert!(has(&["[source=\"aclk\"]", "direction:OUTGOING"]));
 }
+
+#[tokio::test]
+async fn a_claim_without_cloud_conf_is_warned_of_once() {
+    let log = Log::default();
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let fake = FakeCloud::start().await;
+    let daemon = daemon(&fake, |_| {});
+    let cloud_dir = daemon.dir.path().join("lib/cloud.d");
+    std::fs::write(
+        cloud_dir.join("claimed_id"),
+        uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert!(daemon.cloud.load_claiming_state().await);
+    }
+    let file = cloud_dir.join("cloud.conf").display().to_string();
+    assert_eq!(log.count(&format!("there is no '{file}'")), 1);
+}

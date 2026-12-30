@@ -122,16 +122,22 @@ impl Shared {
 
     /// The child learns the node id that Cloud gave it, when it has one.
     fn send_node_id(&self, host: &Arc<Host>) {
+        self.send_identity(host, false);
+    }
+
+    /// As [`Shared::send_node_id`], for a child that may know a claim which is no more. `has_changed`: it is told so.
+    fn send_identity(&self, host: &Arc<Host>, has_changed: bool) {
         let Some(received) = Received::of(host) else {
             return;
         };
         let _order = received.order.lock();
-        let Some((live, node_id)) = received.live().zip(host.node_id.load_full()) else {
+        let Some(live) = received
+            .live()
+            .filter(|live| live.has(Capabilities::NODE_ID))
+        else {
             return;
         };
-        if !live.has(Capabilities::NODE_ID) || node_id.is_nil() {
-            return;
-        }
+        let node_id = host.node_id.load_full().map(|id| *id).unwrap_or_default();
         let agent = self.environment.agent();
         let claim_id = agent
             .claim_id
@@ -139,6 +145,11 @@ impl Shared {
             // the first agent on the way up that is connected gives the claim id to all before it
             .or_else(|| self.sender.link(host).claim_of_parent())
             .unwrap_or_default();
+        // C children ignore a nil claim id (`stream_sender_get_node_and_claim_id_from_parent()`)
+        let is_unclaimed = has_changed && agent.claim_id.is_none() && claim_id.is_nil();
+        if node_id.is_nil() && !is_unclaimed {
+            return;
+        }
         let mut out = Vec::new();
         write::node_id(
             &mut out,
@@ -218,7 +229,7 @@ impl Receivers {
     pub fn tell_child(&self, host: &Arc<Host>, news: News) {
         match news {
             News::Path => self.shared.send_path(host),
-            News::NodeId => self.shared.send_node_id(host),
+            News::NodeId => self.shared.send_identity(host, true),
         }
     }
 

@@ -77,7 +77,7 @@ pub struct Proxy {
 
 /// The proxy setting after it was read: what to use and how to report it.
 ///
-/// C reads it once per process; the caller keeps the value for as long.
+/// The caller keeps the value while the setting is the same.
 #[derive(Debug, Clone)]
 pub struct Selection {
     /// `None` connects directly.

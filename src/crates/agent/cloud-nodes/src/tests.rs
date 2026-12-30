@@ -63,6 +63,7 @@ struct Wire {
     is_limited: AtomicBool,
     has_old_cloud: AtomicBool,
     is_backed_up: AtomicBool,
+    has_proxy: AtomicBool,
     refuses: Mutex<Option<SendError>>,
     sent: Mutex<Vec<Sent>>,
 }
@@ -85,7 +86,11 @@ impl Line for Wire {
         self.is_backed_up.load(SeqCst)
     }
     fn proxy_label(&self) -> &'static str {
-        "none"
+        if self.has_proxy.load(SeqCst) {
+            "HTTP"
+        } else {
+            "none"
+        }
     }
     fn send(&self, message: Outbound<'_>) -> Result<(), SendError> {
         if !self.link.lock().online {
@@ -1104,4 +1109,18 @@ fn a_thousand_nodes() {
     let rest = rest.iter().filter(|s| matches!(s, Sent::Manifest(..)));
     assert_eq!(*manifests.get_mut() + rest.count(), 1000);
     println!("three minutes of 1000 nodes took {:?}", before.elapsed());
+}
+
+#[test]
+fn a_claim_changes_the_label_of_the_proxy() {
+    let world = World::new(Some(claim(1)), false);
+    let label = || {
+        let labels = world.local.labels();
+        labels.get("_aclk_proxy").map(|value| value.to_string())
+    };
+    assert_eq!(label().as_deref(), Some("none"));
+    world.wire.has_proxy.store(true, SeqCst);
+    // the same claim, loaded again
+    world.nodes.claim_id_changed(Some(claim(1)));
+    assert_eq!(label().as_deref(), Some("HTTP"));
 }

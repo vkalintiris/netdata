@@ -54,7 +54,8 @@ fn until_tick(now_us: u64, every: Duration) -> Duration {
 struct Stop {
     step: Step,
     part: &'static str,
-    run: Box<dyn FnOnce() -> Ending + Send>,
+    /// It gets how long the daemon has until its watcher ends it.
+    run: Box<dyn FnOnce(Duration) -> Ending + Send>,
 }
 
 #[derive(Default)]
@@ -74,7 +75,7 @@ impl Parts {
         self.stops.push(Stop {
             step,
             part,
-            run: Box::new(move || Box::pin(stop())),
+            run: Box::new(move |_| Box::pin(stop())),
         });
     }
 
@@ -87,6 +88,24 @@ impl Parts {
     ) {
         self.on_stop(step, part, move || async move {
             unless_panicked(part, tokio::task::spawn_blocking(stop)).await;
+        });
+    }
+
+    /// [`Self::on_stop_blocking`] for one that can take all the time that the daemon has left, and is told how much that is.
+    pub fn on_stop_with_time(
+        &mut self,
+        step: Step,
+        part: &'static str,
+        stop: impl FnOnce(Duration) + Send + 'static,
+    ) {
+        self.stops.push(Stop {
+            step,
+            part,
+            run: Box::new(move |left| {
+                Box::pin(async move {
+                    unless_panicked(part, tokio::task::spawn_blocking(move || stop(left))).await;
+                })
+            }),
         });
     }
 
@@ -232,7 +251,10 @@ impl Parts {
             let deadline = Instant::now() + step.limit();
             let later = stops.split_off(stops.partition_point(|s| s.step <= step));
             for stop in std::mem::replace(&mut stops, later).into_iter().rev() {
-                if timeout_at(deadline, (stop.run)()).await.is_err() {
+                if timeout_at(deadline, (stop.run)(timeline.left()))
+                    .await
+                    .is_err()
+                {
                     timeline.gave_up(step, stop.part);
                     complete = false;
                 }

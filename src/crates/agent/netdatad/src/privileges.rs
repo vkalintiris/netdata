@@ -277,26 +277,77 @@ pub fn set_scheduling(config: &Config) {
     }
 }
 
-/// Gives a directory and the files in it to the user of the daemon. Links are changed, not followed: root must not
-/// give away what a link in a directory of somebody else names.
-fn give(dir: &Path, owner: (u32, u32), recursive: bool) {
-    let (uid, gid) = owner;
-    let change = |path: &Path| {
-        let same = fs::symlink_metadata(path).is_ok_and(|m| (m.uid(), m.gid()) == owner);
-        if !same && let Err(e) = lchown(path, Some(uid), Some(gid)) {
-            tracing::error!("Cannot chown '{}' to {uid}:{gid}: {e}", path.display());
+/// Whether nobody but root can replace what is in a directory: neither its entries nor the directory itself. `dir` has
+/// no links in it.
+fn is_only_for_root(dir: &Path) -> bool {
+    dir.ancestors().all(|dir| {
+        fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+    })
+}
+
+/// Where the links lead that a path ends with. `Err` has a link that somebody else could have made: root must not give away
+/// what it names. The owner of a link says nothing, as an earlier run may have changed it.
+fn follow(path: &Path) -> Result<PathBuf, PathBuf> {
+    // as many as the kernel follows
+    const MOST_LINKS: usize = 40;
+    // without a slash at the end, which alone makes system calls follow the link
+    let mut path: PathBuf = path.components().collect();
+    for _ in 0..MOST_LINKS {
+        let Ok(target) = fs::read_link(&path) else {
+            return Ok(path);
+        };
+        let holder = path.parent().and_then(|dir| fs::canonicalize(dir).ok());
+        match holder {
+            Some(holder) if is_only_for_root(&holder) => {
+                path = holder.join(target).components().collect();
+            }
+            _ => return Err(path),
         }
-    };
-    change(dir);
+    }
+    Err(path)
+}
+
+fn change_owner(path: &Path, owner: (u32, u32)) {
+    let (uid, gid) = owner;
+    let same = fs::symlink_metadata(path).is_ok_and(|m| (m.uid(), m.gid()) == owner);
+    if !same && let Err(e) = lchown(path, Some(uid), Some(gid)) {
+        tracing::error!("Cannot chown '{}' to {uid}:{gid}: {e}", path.display());
+    }
+}
+
+/// Gives a directory of the daemon to its user, with the files in it. The directory may be a link, usually to another disk.
+fn give(dir: &Path, owner: (u32, u32), recursive: bool) {
+    match follow(dir) {
+        Ok(target) => {
+            change_owner(&target, owner);
+            give_content(&target, owner, recursive);
+        }
+        Err(link) => {
+            if !fs::metadata(dir).is_ok_and(|m| (m.uid(), m.gid()) == owner) {
+                tracing::error!(
+                    "'{}' is not given to {}:{}: '{}' is a link in a directory that others than root can write",
+                    dir.display(),
+                    owner.0,
+                    owner.1,
+                    link.display()
+                );
+            }
+        }
+    }
+}
+
+/// Links in it are changed, not followed.
+fn give_content(dir: &Path, owner: (u32, u32), recursive: bool) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if kind.is_dir() && recursive {
-            give(&path, owner, true);
+            change_owner(&path, owner);
+            give_content(&path, owner, true);
         } else if kind.is_file() || recursive {
-            change(&path);
+            change_owner(&path, owner);
         }
     }
 }
@@ -305,7 +356,8 @@ fn give(dir: &Path, owner: (u32, u32), recursive: bool) {
 pub struct Owned<'a> {
     pub directories: &'a Directories,
     pub run_dir: &'a Path,
-    pub registry: PathBuf,
+    /// Those that are there.
+    pub others: [PathBuf; 3],
     pub pid_file: Option<&'a File>,
     pub logger: &'a Logger,
 }
@@ -319,8 +371,8 @@ impl Owned<'_> {
         give(&dirs.lib, owner, false);
         give(&dirs.log, owner, false);
         give(&dirs.cloud, owner, false);
-        if self.registry.exists() {
-            give(&self.registry, owner, false);
+        for dir in self.others.iter().filter(|dir| dir.exists()) {
+            give(dir, owner, false);
         }
         self.logger.chown(owner.0, owner.1);
         if let Some(file) = self.pid_file
@@ -388,6 +440,8 @@ pub fn home_of_user() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -403,6 +457,22 @@ mod tests {
         ] {
             assert_eq!(wanted_oom_score(setting), expected, "{setting:?}");
         }
+    }
+
+    #[test]
+    fn links_are_followed_where_only_root_can_make_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(follow(&target), Ok(target.clone()));
+        assert_eq!(follow(Path::new("/none/at/all")), Ok("/none/at/all".into()));
+        // also when root runs the tests
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(follow(&link), Err(link.clone()));
+        assert_eq!(follow(&link.join("")), Err(link));
+        assert!(!is_only_for_root(dir.path()));
+        assert!(!is_only_for_root(&target.join("none")));
     }
 
     #[test]

@@ -194,6 +194,11 @@ impl Timeline {
         self.0.status.gave_up(part);
     }
 
+    /// The time until the watcher ends the daemon.
+    pub fn left(&self) -> Duration {
+        DEADLINE.saturating_sub(self.0.begun.elapsed())
+    }
+
     /// Everything stopped, or was given up.
     pub fn end(self) {
         self.change(|current| *current = None);

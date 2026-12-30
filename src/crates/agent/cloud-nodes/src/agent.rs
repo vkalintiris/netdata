@@ -85,6 +85,7 @@ impl Agent for Nodes {
             tracing::error!("CLAIM: the claim was loaded before there are hosts");
             return;
         };
+        self.label_proxy(&local);
         {
             let mut known = self.claim.lock();
             if *known == claim_id {

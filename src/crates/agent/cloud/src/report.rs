@@ -33,7 +33,8 @@ impl Cloud {
         if banned {
             return CloudStatus::Banned;
         }
-        if online {
+        // after unclaiming, the session of the old claim still says goodbye
+        if online && claimed {
             return CloudStatus::Online;
         }
         let parent = self.0.agent.parent();

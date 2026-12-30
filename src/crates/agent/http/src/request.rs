@@ -188,6 +188,11 @@ impl Request {
         socket.is_some_and(|socket| socket.strong_count() > 0)
     }
 
+    /// [`Request::url_as_received`] for a log: without the values that let somebody in.
+    pub fn url_for_log(&self) -> String {
+        crate::url_log::without_secrets(&self.url_as_received)
+    }
+
     /// `X-Forwarded-For` when present, else the address of the connection.
     pub fn client_address(&self) -> &str {
         if self.forwarded_for.is_empty() {

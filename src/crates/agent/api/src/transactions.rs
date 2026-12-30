@@ -83,20 +83,15 @@ impl Transactions {
 
     pub(crate) fn start(self: &Arc<Self>, req: &Request) -> Running {
         let id = req.transaction;
-        let mut end = req.url_as_received.len().min(MAX_QUERY);
-        while end > 0
-            && req
-                .url_as_received
-                .get(end)
-                .is_some_and(|c| c & 0xc0 == 0x80)
-        {
-            end -= 1;
-        }
-        let url = req.url_as_received.get(..end).unwrap_or_default();
+        // users see it in the function that lists the requests
+        let mut query = req.url_for_log();
+        query.truncate(query.floor_char_boundary(MAX_QUERY));
+        // or the memory of a long one stays
+        query.shrink_to_fit();
         let transaction = Transaction {
             id,
             method: req.method,
-            query: String::from_utf8_lossy(url).into_owned(),
+            query,
             client: req.client_address().to_string(),
             from_cloud: req.client.transport == Transport::Cloud,
             started: now(),
@@ -190,6 +185,25 @@ mod tests {
         let mut request = Request::default();
         request.transaction = Uuid::from_u128(id);
         request
+    }
+
+    #[test]
+    fn the_url_is_cut_at_a_character_and_has_no_secrets() {
+        let all = Transactions::new();
+        let mut request = request(1);
+        let secret = "s".repeat(MAX_QUERY);
+        request.url_as_received = format!("/api/v3/claim?key={secret}&token={secret}&a=b").into();
+        let running = all.start(&request);
+        let query = |id| all.get(id).unwrap().query;
+        assert_eq!(
+            query(request.transaction),
+            "/api/v3/claim?key=XXX&token=XXX&a=b"
+        );
+        drop(running);
+        request.url_as_received = format!("/{}", "\u{e9}".repeat(MAX_QUERY)).into();
+        let _running = all.start(&request);
+        // the last one would end a byte after the limit
+        assert_eq!(query(request.transaction).len(), MAX_QUERY - 1);
     }
 
     #[test]

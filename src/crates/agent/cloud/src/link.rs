@@ -42,10 +42,12 @@ struct Attempts {
 }
 
 /// What a connection is made with. A reload that leaves it alone does not disturb the connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// no `Debug`: the proxy has a password
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     claim_id: Uuid,
     url: String,
+    proxy: String,
     insecure: bool,
 }
 
@@ -55,6 +57,7 @@ impl Target {
         Some(Self {
             claim_id: claim_id?,
             url: conf.url().to_string(),
+            proxy: conf.proxy().to_string(),
             insecure: conf.insecure(),
         })
     }
@@ -236,7 +239,8 @@ async fn connect(
             tracing::error!("ACLK: cannot set up TLS: {e}");
             AclkStatus("cannot create SSL ctx")
         })?;
-    let proxy = shared.proxy().proxy.as_ref();
+    let selected = shared.proxy();
+    let proxy = selected.proxy.as_ref();
 
     let mut fetch = async |method, url: &Url, path: &str, body: &[u8]| {
         let request = Request {

@@ -9,7 +9,7 @@
 //! - Stop: [`Step::ExportersHealthWeb`]. The log is written before that ends.
 //! - Command: `reload-health`, also the signal USR2.
 //! - [`cloud`](super::cloud) sends the alerts to Cloud.
-//! - To join: `nd-alerts` for `alerts.d` ([`Health::set_others`]).
+//! - [`alerts`](super::alerts) are those of `alerts.d`.
 
 mod page;
 
@@ -25,6 +25,7 @@ use nd_process::Spawner;
 use nd_sqlite::Database;
 use tokio::runtime::Handle;
 
+use super::alerts::{self, Rules};
 use crate::commands::{Command, Commands};
 use crate::environment::Variables;
 use crate::frame::Parts;
@@ -79,6 +80,7 @@ pub async fn start(
     parts: &mut Parts,
     health: &Arc<Health>,
     hosts: &Arc<Hosts>,
+    rules: &Arc<Rules>,
     commands: &Commands,
 ) {
     health.set_hosts(hosts);
@@ -89,10 +91,12 @@ pub async fn start(
     {
         nd_log::fatal!("the start of health panicked");
     }
-    let reloaded = health.clone();
+    let (reloaded, rules) = (health.clone(), rules.clone());
     commands.on(Command::ReloadHealth, move |_| {
         tracing::info!("COMMAND: Reloading HEALTH configuration.");
         reloaded.reload();
+        // the log has the problems
+        alerts::reload(&rules);
         Answer::silent()
     });
 

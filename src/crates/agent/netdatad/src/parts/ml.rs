@@ -511,6 +511,7 @@ pub fn start(parts: &mut Parts, ml: &Arc<Ml>, hosts: &Arc<Hosts>, localhost: &Ar
         Duration::from_secs(1),
         move |_| {
             ml.detect(&hosts, &localhost, &mut charts);
+            charts.forget_removed(&hosts);
             let trainer = &ml.trainer;
             if trainer.config().statistics_charts {
                 let (queue, workers) = (trainer.queue(), trainer.worker_stats());

@@ -20,6 +20,7 @@ use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
 use nd_registry::Registry;
 use tokio::runtime::Handle;
 
+use super::alerts::Rules;
 use super::cloud::Cloud;
 use super::metadata::Metadata;
 use super::ml::Ml;
@@ -37,6 +38,7 @@ pub struct Sources {
     pub registry: Arc<Registry>,
     pub functions: Arc<Functions>,
     pub health: Arc<Health>,
+    pub rules: Arc<Rules>,
     pub ml: Option<Arc<Ml>>,
     pub streaming: Arc<Streaming>,
     pub cloud: Cloud,
@@ -80,6 +82,7 @@ impl Sources {
         let engine = self.storage.engine.as_ref();
         let line = &self.cloud.line;
         Figures {
+            health_queries: self.rules.figures().queries,
             cloud: line.online().then(|| nd_pulse::Cloud {
                 stats: line.stats(),
             }),

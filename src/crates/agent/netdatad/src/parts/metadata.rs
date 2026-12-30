@@ -180,6 +180,11 @@ impl Metadata {
         self.writer.waiting()
     }
 
+    /// Other databases of the daemon count here too.
+    pub fn counters(&self) -> &Arc<Counters> {
+        &self.counters
+    }
+
     pub fn statistics(&self) -> CountersSnapshot {
         self.counters.snapshot()
     }

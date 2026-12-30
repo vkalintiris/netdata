@@ -23,7 +23,7 @@ mod status;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nd_cloud_proto::{Topic, TxMessage};
@@ -168,6 +168,9 @@ pub struct Link {
     pub after_ping_timeout: bool,
 }
 
+/// Whoever has it may change the claim.
+type Turn<'a> = tokio::sync::MutexGuard<'a, ()>;
+
 /// What the connection loop is told.
 #[derive(Debug, Clone, Copy, Default)]
 struct Control {
@@ -217,7 +220,8 @@ struct Shared {
     state: Mutex<State>,
     control: watch::Sender<Control>,
     link: watch::Sender<Link>,
-    proxy: OnceLock<Selection>,
+    /// The setting that was read last, and what it means.
+    proxy: Mutex<Option<(String, Arc<Selection>)>>,
     session_key: Mutex<claim_api::SessionKey>,
     started: i64,
 }
@@ -241,22 +245,33 @@ impl Shared {
     fn load_conf(&self) -> CloudConf {
         let c = &self.config;
         let mut conf = CloudConf::load(&c.cloud_dir(), &c.machine_guid, &c.hostname);
-        if let Some(proxy) = &c.proxy {
-            conf.set("proxy", proxy);
-        }
+        self.apply_own_proxy(&mut conf);
         conf
     }
 
-    /// Read once, as C does: a change needs a restart.
-    fn proxy(&self) -> &Selection {
-        self.proxy.get_or_init(|| {
-            let value = lock(&self.conf).proxy().to_string();
-            let source = match self.config.proxy {
-                Some(_) => "netdata.conf [cloud]",
-                None => "cloud.conf",
-            };
-            Selection::from_setting(&value, source, |name| (self.config.env)(name))
-        })
+    /// The proxy of `netdata.conf` wins over that of `cloud.conf`, and over that of a claim.
+    fn apply_own_proxy(&self, conf: &mut CloudConf) {
+        if let Some(proxy) = &self.config.proxy {
+            conf.set("proxy", proxy);
+        }
+    }
+
+    /// Of the settings as they are now: a claim or a reload can change them.
+    fn proxy(&self) -> Arc<Selection> {
+        let value = lock(&self.conf).proxy().to_string();
+        let mut known = lock(&self.proxy);
+        if let Some((of, selection)) = &*known
+            && *of == value
+        {
+            return selection.clone();
+        }
+        let source = match self.config.proxy {
+            Some(_) => "netdata.conf [cloud]",
+            None => "cloud.conf",
+        };
+        let selection =
+            Selection::from_setting(&value, source, |name| (self.config.env)(name)).into();
+        known.insert((value, selection)).1.clone()
     }
 
     fn set_status(&self, status: AclkStatus) {
@@ -385,7 +400,7 @@ impl Cloud {
             state: Mutex::new(state),
             control: watch::Sender::new(Control::default()),
             link: watch::Sender::new(Link::default()),
-            proxy: OnceLock::new(),
+            proxy: Mutex::new(None),
             session_key: Mutex::new(session_key),
             started: epoch_seconds(),
             config,
@@ -539,11 +554,20 @@ impl Cloud {
     /// Claims the Agent with these settings, replacing any claim. The connection changes over at
     /// the next [`reload_claiming_state`](Self::reload_claiming_state).
     pub async fn claim(&self, request: &ClaimRequest) -> Result<Uuid, ClaimError> {
-        let _claiming = self.0.claiming.lock().await;
+        let turn = self.0.claiming.lock().await;
+        self.claim_in_turn(&turn, request).await
+    }
+
+    async fn claim_in_turn(
+        &self,
+        _turn: &Turn<'_>,
+        request: &ClaimRequest,
+    ) -> Result<Uuid, ClaimError> {
         let mut conf = lock(&self.0.conf).clone();
         let result = self.claimer().claim(request, &mut conf).await;
         match &result {
             Ok(_) => {
+                self.0.apply_own_proxy(&mut conf);
                 *lock(&self.0.conf) = conf;
                 lock(&self.0.state).claim_failure = None;
             }
@@ -565,18 +589,41 @@ impl Cloud {
     }
 
     /// Reads `cloud.conf` and the claim from `cloud.d`, or claims from `claim.conf`, the environment or
-    /// `cloud.d/token`; lifts a ban. The connection is made again only if the claim, the URL or
-    /// `insecure` changed; a wait for the next attempt ends. True when claimed.
+    /// `cloud.d/token`; lifts a ban. The connection is made again only if the claim, the URL, the
+    /// proxy or `insecure` changed; a wait for the next attempt ends. True when claimed.
     pub async fn load_claiming_state(&self) -> bool {
-        let _claiming = self.0.claiming.lock().await;
+        let turn = self.0.claiming.lock().await;
+        self.load_in_turn(&turn).await
+    }
+
+    async fn load_in_turn(&self, _turn: &Turn<'_>) -> bool {
         let shared = &self.0;
         let dir = shared.config.cloud_dir();
-        lock(&shared.state).banned = false;
+        let current = {
+            let mut state = lock(&shared.state);
+            state.banned = false;
+            state.claim_id
+        };
 
         let mut conf = shared.load_conf();
         if conf.unreadable.is_some() {
-            // the old values stay; at start there are none, and the URL is not known
-            conf = lock(&shared.conf).clone();
+            // the old values stay when they are those of this claim; the URL of another is not known
+            let old = lock(&shared.conf).clone();
+            if current.is_some() && conf::claimed_id(&old, &dir) == current {
+                conf = old;
+            }
+        } else if conf.is_missing {
+            if current.is_some() && conf::claimed_id(&conf, &dir) == current {
+                conf = lock(&shared.conf).clone();
+            } else {
+                // as C: claims from before May 2020 have only the claimed_id file
+                tracing::warn!(
+                    "CLAIM: the Agent is claimed, but there is no '{}': it connects to the \
+                     default address {}. If it belongs to another Netdata Cloud, claim it again.",
+                    dir.join("cloud.conf").display(),
+                    conf.url()
+                );
+            }
         }
         let mut claim_id = conf::claimed_id(&conf, &dir);
         let mut failure = lock(&shared.state)
@@ -593,6 +640,7 @@ impl Cloud {
                 .await
             {
                 claim_id = conf::claimed_id(&conf, &dir);
+                shared.apply_own_proxy(&mut conf);
             }
         }
         lock(&shared.state).claim_failure = failure;
@@ -617,8 +665,14 @@ impl Cloud {
     /// `netdatacli reload-claiming-state`: loads the claim, waits a while to be online under it,
     /// and returns what to tell the user.
     pub async fn reload_claiming_state(&self) -> String {
+        let turn = self.0.claiming.lock().await;
+        self.reload_in_turn(turn).await
+    }
+
+    async fn reload_in_turn(&self, turn: Turn<'_>) -> String {
         tracing::info!("CLAIM: Reloading Agent Claiming configuration.");
-        let claimed = self.load_claiming_state().await;
+        let claimed = self.load_in_turn(&turn).await;
+        drop(turn);
         self.0.agent.claiming_reloaded();
         if claimed {
             // a session made with what was there before does not count
@@ -636,6 +690,11 @@ impl Cloud {
                 }
             };
             let _ = tokio::time::timeout(self.0.config.timing.reload_wait, online).await;
+        } else {
+            // so that what the user asks next does not show the old session
+            let mut link = self.link();
+            let offline = link.wait_for(|link| !link.online);
+            let _ = tokio::time::timeout(self.0.config.timing.reload_wait, offline).await;
         }
         match self.status() {
             CloudStatus::Online => {

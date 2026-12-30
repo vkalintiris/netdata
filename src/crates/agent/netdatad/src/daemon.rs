@@ -18,7 +18,7 @@ use crate::environment::{self, Found, Variables};
 use crate::frame::Parts;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
-    cloud, collectors, contexts, exporting, functions, health, metadata, ml, model, pulse,
+    alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model, pulse,
     registry, statsd, storage, streaming, web,
 };
 use crate::protocol::Answer;
@@ -468,7 +468,23 @@ pub async fn run(ground: Ground) -> bool {
     };
     local::start(&mut parts, local, &commands).await;
     metadata::pending::start(&mut parts, &metadata, &model.hosts, &health);
-    health::start(&mut parts, &health, &model.hosts, &commands).await;
+    let rules = alerts::open(&alerts::Needs {
+        settings: &settings,
+        hosts: &model.hosts,
+        contexts: &contexts,
+        storage: &storage,
+        metadata: &metadata,
+        health: &health,
+        streaming: &streaming,
+        cloud: &cloud.nodes,
+        dyncfg: &dyncfg,
+        spawner: &spawner,
+        variables: &variables,
+        queries: &queries,
+        started,
+    });
+    health::start(&mut parts, &health, &model.hosts, &rules, &commands).await;
+    alerts::start(&mut parts, &rules, &commands).await;
 
     let pulse = pulse::open(&settings, &model.hosts);
     cloud_facts.connect(&streaming, pulse.counters());
@@ -480,11 +496,11 @@ pub async fn run(ground: Ground) -> bool {
     let exporting =
         exporting::configuration(&dirs.config, &dirs.stock_config, &settings.host.hostname);
     let connectors = exporting.enabled.then(|| exporting.info_connectors());
-    let alerts = HealthFacts {
+    let facts = HealthFacts {
         health: health.clone(),
         hosts: model.hosts.clone(),
     };
-    let source = Arc::new(ModelSource::new(model.hosts.clone(), alerts.exporting()));
+    let source = Arc::new(ModelSource::new(model.hosts.clone(), facts.exporting()));
 
     steps.next("web server api");
     let web_load = bound.load();
@@ -505,6 +521,7 @@ pub async fn run(ground: Ground) -> bool {
         build: Arc::new(build),
         ml: ml.clone(),
         health: health.clone(),
+        rules: rules.clone(),
         queries,
         counters: pulse.counters().clone(),
         all_metrics: AllMetricsEndpoint {
@@ -558,6 +575,7 @@ pub async fn run(ground: Ground) -> bool {
         registry,
         functions: functions.calls.clone(),
         health,
+        rules,
         ml,
         streaming,
         web: web_load,

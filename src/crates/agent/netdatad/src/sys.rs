@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The system calls that have no safe wrapper. Everything unsafe of the daemon is here.
 
-use std::ffi::{CStr, OsStr, c_int, c_void};
-use std::io;
+use std::ffi::{CStr, CString, OsStr, c_int, c_void};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -21,8 +23,10 @@ pub struct Deadly<'a> {
 
 type OnDeadly = Box<dyn Fn(&Deadly<'_>) + Send + Sync>;
 
-/// Signal handlers get no argument of ours, so this one value has to be global.
+/// Signal handlers get no argument of ours, so these have to be global.
 static ON_DEADLY: OnceLock<OnDeadly> = OnceLock::new();
+/// The log of the daemon.
+static CRASH_LOG: OnceLock<CString> = OnceLock::new();
 
 pub const DEADLY: [Signal; 8] = [
     Signal::SIGBUS,
@@ -89,12 +93,19 @@ pub fn close_inherited_files() {
     }
 }
 
+/// Larger buffers are mapped, and given back at once. glibc raises its limit of 128 KiB by itself, but no longer when the trim
+/// threshold is set, and then each answer of some MB is a new mapping: half the answers per second. A higher value than this
+/// brings no more speed; memory of an idle daemon stays the same.
+#[cfg(target_env = "gnu")]
+const MMAP_THRESHOLD: usize = 4 << 20;
+
 /// Limits the arenas of glibc and when it gives memory back. Zero keeps its default.
 pub fn tune_malloc(arenas: usize, trim_threshold: usize) {
     #[cfg(target_env = "gnu")]
     for (option, value) in [
         (libc::M_ARENA_MAX, arenas),
         (libc::M_TRIM_THRESHOLD, trim_threshold),
+        (libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD),
     ] {
         if let Ok(value) = c_int::try_from(value)
             && value > 0
@@ -196,7 +207,41 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, _: *mu
     }
     // the lines before a crash are those that explain it
     nd_log::flush();
+    tell_crash(signal, thread_name);
     die_of(signal);
+}
+
+/// Where a crash is told of: in this file, or on stderr, which goes to the journal or to the log of the container.
+pub fn log_crashes_to(file: Option<&Path>) {
+    if let Some(file) = file.and_then(|file| CString::new(file.as_os_str().as_bytes()).ok()) {
+        // only the first call counts, as for the handlers
+        let _ = CRASH_LOG.set(file);
+    }
+}
+
+/// Writes a line to the log, in a signal handler: with system calls only.
+fn tell_crash(signal: c_int, thread_name: &str) {
+    let mut line = [0u8; 256];
+    let size = line.len();
+    let mut rest = &mut line[..];
+    let name = Signal::try_from(signal).map_or("a signal", Signal::as_str);
+    // formatting text and numbers takes no memory; what does not fit is cut
+    let _ = writeln!(
+        rest,
+        "comm=netdata source=daemon level=emergency tid={} thread={thread_name} \
+         msg=\"netdata dies of {name}. The status file has the details.\"",
+        thread_id()
+    );
+    let length = size - rest.len();
+    let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    // opened now: the file of the start can have been rotated away
+    // SAFETY: the path ends with a NUL; open() may be called in a handler.
+    let file = CRASH_LOG
+        .get()
+        .map(|path| unsafe { libc::open(path.as_ptr(), flags) });
+    let to = file.filter(|fd| *fd >= 0).unwrap_or(libc::STDERR_FILENO);
+    // SAFETY: the first `length` bytes of `line` are there; write() may be called in a handler.
+    let _ = unsafe { libc::write(to, line.as_ptr().cast(), length) };
 }
 
 /// Restores the default action and raises the signal again, so that the parent sees what happened and the kernel can

@@ -230,10 +230,10 @@ impl Claimer {
             return Err(refused(status, &reply));
         }
 
-        // older Agents read the claim id from its own file
         let claim_text = claim_id.to_string();
         let mut new = conf.clone();
         new.unreadable = None;
+        new.is_missing = false;
         for (name, value) in [
             ("url", request.url.as_str()),
             ("proxy", request.proxy.as_str()),
@@ -246,13 +246,17 @@ impl Claimer {
         ] {
             new.set(name, value);
         }
-        let saved = conf::write_private(&self.cloud_dir.join("claimed_id"), claim_text.as_bytes())
-            .map_err(|e| tracing::error!("CLAIM: cannot save the claimed_id file: {e}"))
-            .is_ok();
+        // first, as it has the URL: a claim id alone would not say to which Cloud it belongs
         new.save(&self.cloud_dir).map_err(|e| {
-            tracing::error!("CLAIM: cannot save cloud.conf (claimed_id saved: {saved}): {e}");
+            tracing::error!("CLAIM: cannot save cloud.conf: {e}");
             fail("Failed to save claiming info to disk", false)
         })?;
+        // for older Agents: cloud.conf has the claim id too, so nothing is lost without it
+        if let Err(e) =
+            conf::write_private(&self.cloud_dir.join("claimed_id"), claim_text.as_bytes())
+        {
+            tracing::error!("CLAIM: cannot save the claimed_id file: {e}");
+        }
         *conf = new;
         Ok(claim_id)
     }
