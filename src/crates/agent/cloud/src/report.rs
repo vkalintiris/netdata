@@ -7,10 +7,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::agent::NodeReport;
+use crate::state::STABLE_PUBACKS;
 use crate::status::CloudStatus;
 use crate::{Cloud, lock};
-
-const STABLE_PUBACKS: u64 = 3;
 
 /// `%Y-%m-%d %H:%M:%S`.
 fn timestamp(seconds: i64, utc: bool) -> Option<String> {
@@ -28,7 +27,7 @@ impl Cloud {
     pub fn status(&self) -> CloudStatus {
         let (banned, online, claimed) = {
             let state = lock(&self.0.state);
-            (state.banned, state.online, state.claim_id.is_some())
+            (state.banned, state.online(), state.claim_id.is_some())
         };
         if banned {
             return CloudStatus::Banned;
@@ -52,7 +51,7 @@ impl Cloud {
         let state = lock(&self.0.state);
         match state.banned {
             true => "banned",
-            false => state.status.as_str(),
+            false => state.reason().as_str(),
         }
     }
 
@@ -64,15 +63,16 @@ impl Cloud {
         let effective = self.effective_claim_id();
         let reason = self.offline_reason();
         let state = lock(&self.0.state);
-        let since = match state.last_connect.max(state.last_disconnect) {
+        let history = &state.history;
+        let since = match history.last_connect.max(history.last_disconnect) {
             0 => self.0.started,
             t => t,
         };
-        let base_url = state.base_url.clone().unwrap_or_else(|| conf_url.clone());
+        let base_url = history.base_url.clone().unwrap_or_else(|| conf_url.clone());
         let text = |id: Option<Uuid>| id.map_or_else(String::new, |id| id.to_string());
 
         wb.member_add_object("cloud");
-        wb.member_add_uint64("id", state.connections);
+        wb.member_add_uint64("id", history.connections);
         wb.member_add_string("status", status.as_str());
         wb.member_add_time_t("since", since);
         wb.member_add_time_t("age", now - since);
@@ -90,9 +90,9 @@ impl Cloud {
                 wb.member_add_string("claim_id", text(effective));
                 wb.member_add_string("url", &base_url);
                 wb.member_add_string("reason", reason);
-                if state.next_attempt > now {
-                    wb.member_add_time_t("next_check", state.next_attempt);
-                    wb.member_add_time_t("next_in", state.next_attempt - now);
+                if history.next_attempt > now {
+                    wb.member_add_time_t("next_check", history.next_attempt);
+                    wb.member_add_time_t("next_in", history.next_attempt - now);
                 }
             }
             CloudStatus::Online => {
@@ -118,6 +118,7 @@ impl Cloud {
         let nodes = self.0.agent.nodes();
         let parent = self.0.agent.parent();
         let state = lock(&self.0.state);
+        let history = &state.history;
 
         let mut out = String::from(
             "ACLK Available: Yes\nACLK Version: 2\nProtocols Supported: Protobuf\n\
@@ -126,7 +127,8 @@ impl Cloud {
         match claim_id {
             None => out.push_str("No\n"),
             Some(id) => {
-                let latency = i64::try_from(state.publish_latency.as_micros()).unwrap_or(i64::MAX);
+                let latency =
+                    i64::try_from(history.publish_latency.as_micros()).unwrap_or(i64::MAX);
                 let latency = nd_text::duration::format(latency, "us", true).unwrap_or_default();
                 out.push_str(&format!(
                     "Yes\nClaimed Id: {id}\nCloud URL: {url}\nACLK Proxy: {proxy}\n\
@@ -137,8 +139,8 @@ impl Cloud {
         let yes = |b| if b { "Yes" } else { "No" };
         out.push_str(&format!(
             "Online: {}\nReconnect count: {}\nBanned By Cloud: {}\n",
-            yes(state.online),
-            state.connections.saturating_sub(1),
+            yes(state.online()),
+            history.connections.saturating_sub(1),
             yes(state.banned)
         ));
         let mut time = |label: &str, seconds: i64| {
@@ -146,18 +148,18 @@ impl Cloud {
                 out.push_str(&format!("{label}: {t}\n"));
             }
         };
-        time("Last Connection Time", state.last_connect);
+        time("Last Connection Time", history.last_connect);
         time(
             &format!("Last Connection Time + {STABLE_PUBACKS} PUBACKs received"),
-            state.last_connect_puback,
+            history.last_connect_puback,
         );
-        time("Last Disconnect Time", state.last_disconnect);
+        time("Last Disconnect Time", history.last_disconnect);
 
-        if !state.online {
-            if let Some(t) = timestamp(state.next_attempt, false) {
+        if !state.online() {
+            if let Some(t) = timestamp(history.next_attempt, false) {
                 out.push_str(&format!(
                     "Next Connection Attempt At: {t}\nLast Backoff: {:.3}\n",
-                    state.last_backoff.as_secs_f64()
+                    history.last_backoff.as_secs_f64()
                 ));
             }
             out.push_str(&format!(
@@ -173,14 +175,14 @@ impl Cloud {
              Pending PUBACKS: {}\n\
              MQTT Messages Dropped Without a PUBACK (since start): {}\n\
              Server Receive Maximum: {}\n",
-            state.received,
-            state.pubacks,
+            history.received,
+            history.pubacks,
             stats.packets_waiting_puback,
             stats.packets_timed_out,
             stats.rx_maximum,
         ));
         for node in &nodes {
-            let claimed = node_claim_id(node, claim_id, parent.claim_id, state.online);
+            let claimed = node_claim_id(node, claim_id, parent.claim_id, state.online());
             out.push_str(&format!(
                 "\n\n> Node Instance for mGUID: \"{}\" hostname \"{}\"\n\
                  \tClaimed ID: {}\n\tNode ID: {}\n\tStreaming Hops: {}\n\tRelationship: {}",
@@ -222,11 +224,12 @@ impl Cloud {
         let nodes = self.0.agent.nodes();
         let parent = self.0.agent.parent();
         let state = lock(&self.0.state);
-        let online = state.online;
+        let history = &state.history;
+        let online = state.online();
         // what describes a connection is zero without one
         let gauge = |value: u64| if online { value } else { 0 };
-        let next = (!online).then_some(state.next_attempt);
-        let backoff = Some(state.last_backoff.as_secs_f64()).filter(|b| !online && *b > 0.0);
+        let next = (!online).then_some(history.next_attempt);
+        let backoff = Some(history.last_backoff.as_secs_f64()).filter(|b| !online && *b > 0.0);
 
         let instances: Vec<Value> = nodes
             .iter()
@@ -265,19 +268,19 @@ impl Cloud {
             "claimed-id": claim_id.map(|id| id.to_string()),
             "cloud-url": url,
             "aclk_proxy": proxy,
-            "publish_latency_us": state.publish_latency.as_micros() as u64,
+            "publish_latency_us": history.publish_latency.as_micros() as u64,
             "online": online,
             "used-cloud-protocol": "Protobuf",
             "mqtt-version": 5,
-            "received-app-layer-msgs": state.received,
-            "received-mqtt-pubacks": state.pubacks,
+            "received-app-layer-msgs": history.received,
+            "received-mqtt-pubacks": history.pubacks,
             "pending-mqtt-pubacks": gauge(stats.packets_waiting_puback),
             "timed-out-mqtt-pubacks-since-start": stats.packets_timed_out,
             "server-receive-maximum": gauge(u64::from(stats.rx_maximum)),
-            "reconnect-count": state.connections.saturating_sub(1),
-            "last-connect-time-utc": timestamp(state.last_connect, true),
-            "last-connect-time-puback-utc": timestamp(state.last_connect_puback, true),
-            "last-disconnect-time-utc": timestamp(state.last_disconnect, true),
+            "reconnect-count": history.connections.saturating_sub(1),
+            "last-connect-time-utc": timestamp(history.last_connect, true),
+            "last-connect-time-puback-utc": timestamp(history.last_connect_puback, true),
+            "last-disconnect-time-utc": timestamp(history.last_disconnect, true),
             "next-connection-attempt-utc": next.and_then(|t| timestamp(t, true)),
             "last-backoff-value": backoff,
             "banned-by-cloud": state.banned,

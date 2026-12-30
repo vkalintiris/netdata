@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The thread that tells Cloud what the marks say.
 
+use std::collections::HashMap;
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,6 +11,7 @@ use nd_base::Seconds;
 use nd_cloud::{Commands, Inbound, Outbound, SendError};
 use nd_model::{Host, HostFlags, HostStatus, IngestStatus};
 use tokio::runtime::Handle;
+use uuid::Uuid;
 
 use crate::board::{Farewell, SETTLE, SOON, What};
 use crate::{Nodes, describe, wall_clock};
@@ -38,12 +41,108 @@ enum Wakeup {
     End,
 }
 
+/// What Cloud is to hear about whether a node is live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Cloud has to give it an id first.
+    Introduce,
+    Say {
+        node_id: Uuid,
+        /// Live is only [`IngestStatus::Online`].
+        ingest: IngestStatus,
+    },
+    Wait(Why),
+}
+
+/// Why Cloud hears nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// The user removed it, and no child has connected since.
+    Removed,
+    /// Cloud knows already that it is not live.
+    NoData,
+    /// It counts as live once that is over.
+    Replicating,
+}
+
+/// What the verdict on a node depends on.
+#[derive(Clone, Copy, Debug)]
+struct Facts {
+    node_id: Option<Uuid>,
+    is_removed: bool,
+    ingest: IngestStatus,
+    /// Cloud wants to know now.
+    is_asked: bool,
+    /// Cloud heard on this connection that the node has no data yet.
+    has_heard: bool,
+}
+
+fn verdict(facts: Facts) -> Verdict {
+    let Some(node_id) = facts.node_id else {
+        return match facts.is_removed {
+            true => Verdict::Wait(Why::Removed),
+            false => Verdict::Introduce,
+        };
+    };
+    match facts.ingest {
+        IngestStatus::Replicating if !facts.is_asked => Verdict::Wait(Why::Replicating),
+        IngestStatus::Initializing if !facts.is_asked && facts.has_heard => {
+            Verdict::Wait(Why::NoData)
+        }
+        ingest => Verdict::Say { node_id, ingest },
+    }
+}
+
+impl fmt::Display for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Introduce => f.write_str("it has no node id, so Cloud is asked for one"),
+            Self::Say { node_id, ingest } => {
+                let live = match ingest {
+                    IngestStatus::Online => "live",
+                    _ => "not live",
+                };
+                let ingest = ingest.name();
+                write!(f, "Cloud is told that node {node_id} is {live} (it is {ingest})")
+            }
+            Self::Wait(Why::Removed) => f.write_str(
+                "Cloud is told nothing, because the node was removed and no child has connected since",
+            ),
+            Self::Wait(Why::NoData) => {
+                f.write_str("Cloud knows that it is not live, and it still has no data")
+            }
+            Self::Wait(Why::Replicating) => {
+                f.write_str("Cloud is told that it is live when its replication is over")
+            }
+        }
+    }
+}
+
+/// The last verdict on each node, so that the log has a line for each change and not for each look.
+#[derive(Default)]
+pub(crate) struct Verdicts {
+    /// With another connection all is said anew. That also forgets the nodes that are gone.
+    connection: u64,
+    last: HashMap<Uuid, Verdict>,
+}
+
+impl Verdicts {
+    fn is_news(&mut self, connection: u64, guid: Uuid, verdict: Verdict) -> bool {
+        if self.connection != connection {
+            self.connection = connection;
+            self.last.clear();
+        }
+        self.last.insert(guid, verdict) != Some(verdict)
+    }
+}
+
 impl Nodes {
     /// Tells Cloud what is new, and does what it asks, until [`Self::stop`]. It needs a thread, but not much of its time.
     /// `runtime` must have a timer.
     pub fn run(&self, runtime: &Handle, mut commands: Commands) {
+        let mut verdicts = Verdicts::default();
         while !self.has_ended() {
-            let turn = AssertUnwindSafe(|| self.turn(runtime, &mut commands));
+            let turn = AssertUnwindSafe(|| self.turn(runtime, &mut commands, &mut verdicts));
             match catch_unwind(turn) {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -64,8 +163,8 @@ impl Nodes {
     }
 
     /// Looks, waits for the next thing to do, and does it. False at the end.
-    fn turn(&self, runtime: &Handle, commands: &mut Commands) -> bool {
-        let wake = self.look();
+    fn turn(&self, runtime: &Handle, commands: &mut Commands, verdicts: &mut Verdicts) -> bool {
+        let wake = self.look_with(verdicts);
         let sleep = wake.map(|at| at.saturating_sub(self.now()));
         let next = runtime.block_on(async {
             tokio::select! {
@@ -83,15 +182,20 @@ impl Nodes {
         true
     }
 
-    /// Sends what is due. Returns when to look again.
+    #[cfg(test)]
     pub(crate) fn look(&self) -> Option<Duration> {
+        self.look_with(&mut Verdicts::default())
+    }
+
+    /// Sends what is due. Returns when to look again.
+    fn look_with(&self, verdicts: &mut Verdicts) -> Option<Duration> {
         self.follow_link();
         let now = self.now();
         let next = self.board.lock().plan();
         if next.is_none_or(|at| at > now) {
             return self.with_link_poll(next);
         }
-        self.pass(now);
+        self.pass(now, verdicts);
         let next = self.board.lock().plan();
         self.with_link_poll(next)
     }
@@ -137,7 +241,7 @@ impl Nodes {
         }
     }
 
-    fn pass(&self, now: Duration) {
+    fn pass(&self, now: Duration, verdicts: &mut Verdicts) {
         let Some(hosts) = self.hosts() else {
             return;
         };
@@ -156,7 +260,7 @@ impl Nodes {
             };
             // one node that fails does not take the others of this pass with it
             let sent = catch_unwind(AssertUnwindSafe(|| match what {
-                What::State => self.send_state(&host),
+                What::State => self.send_state(&host, verdicts),
                 What::Info => self.send_info_when_ready(&host),
                 What::Collectors => self.send_collectors(&host),
                 What::Manifest => self.send_manifest(&host),
@@ -205,35 +309,46 @@ impl Nodes {
     }
 
     /// Whether the node is live. A node that Cloud does not know is introduced instead; its state follows when it has an id.
-    fn send_state(&self, host: &Arc<Host>) -> Result<(), SendError> {
+    fn send_state(&self, host: &Arc<Host>, verdicts: &mut Verdicts) -> Result<(), SendError> {
         let guid = host.machine_guid;
         let is_asked = {
             let mut board = self.board.lock();
             std::mem::take(&mut board.node(guid).state_is_asked)
         };
         let status = self.status(host);
-        let sent = match host.node_id.load_full() {
-            None => self.introduce(host, status.hops.into()),
-            Some(node_id) => {
-                let is_waiting = status.ingest == IngestStatus::Initializing;
-                let is_replicating = status.ingest == IngestStatus::Replicating;
-                let has_heard = {
-                    let mut board = self.board.lock();
-                    board.node(guid).is_told_to_wait
-                };
-                if is_waiting || is_replicating {
-                    // nothing else tells us when its data is there
-                    self.mark(|board, now| {
-                        board
-                            .node(guid)
-                            .arm(What::State, now + LOOK_WHILE_NOT_READY);
-                    });
-                }
-                if !is_asked && (is_replicating || is_waiting && has_heard) {
-                    return Ok(());
-                }
+        let node_id = host.node_id.load_full().map(|id| *id);
+        let (connection, is_removed, has_heard) = {
+            let mut board = self.board.lock();
+            let connection = board.connection;
+            let node = board.node(guid);
+            (connection, node.is_unregistered, node.is_told_to_wait)
+        };
+        let verdict = verdict(Facts {
+            node_id,
+            is_removed,
+            ingest: status.ingest,
+            is_asked,
+            has_heard,
+        });
+        if verdicts.is_news(connection, guid, verdict) {
+            tracing::debug!("ACLK: node '{}': {verdict}", host.info().hostname);
+        }
+
+        let is_waiting = status.ingest == IngestStatus::Initializing;
+        if node_id.is_some() && (is_waiting || status.ingest == IngestStatus::Replicating) {
+            // nothing else tells us when its data is there
+            self.mark(|board, now| {
+                board
+                    .node(guid)
+                    .arm(What::State, now + LOOK_WHILE_NOT_READY);
+            });
+        }
+        let sent = match verdict {
+            Verdict::Wait(_) => Ok(()),
+            Verdict::Introduce => self.introduce(host, status.hops.into()),
+            Verdict::Say { node_id, .. } => {
                 let sent = self.send(Outbound::NodeConnection {
-                    node_id: *node_id,
+                    node_id,
                     live: status.is_live,
                     queryable: true,
                     hops: status.hops.into(),
@@ -410,5 +525,85 @@ async fn until(sleep: Option<Duration>) {
     match sleep {
         Some(time) => tokio::time::sleep(time).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: Uuid = Uuid::from_u128(7);
+
+    #[test]
+    fn what_cloud_hears_of_a_node() {
+        use IngestStatus::{Archived, Initializing, Offline, Online, Replicating};
+        let say = |ingest| Verdict::Say {
+            node_id: ID,
+            ingest,
+        };
+        let wait = Verdict::Wait;
+        // the data of the node, then the verdict when unasked, unasked but told before, asked, asked but told before
+        let table = [
+            (Archived, [say(Archived); 4]),
+            (Offline, [say(Offline); 4]),
+            (Online, [say(Online); 4]),
+            (
+                Initializing,
+                [
+                    say(Initializing),
+                    wait(Why::NoData),
+                    say(Initializing),
+                    say(Initializing),
+                ],
+            ),
+            (
+                Replicating,
+                [
+                    wait(Why::Replicating),
+                    wait(Why::Replicating),
+                    say(Replicating),
+                    say(Replicating),
+                ],
+            ),
+        ];
+        for (ingest, wanted) in table {
+            let cases = [(false, false), (false, true), (true, false), (true, true)];
+            for ((is_asked, has_heard), wanted) in cases.into_iter().zip(wanted) {
+                let facts = Facts {
+                    node_id: Some(ID),
+                    is_removed: false,
+                    ingest,
+                    is_asked,
+                    has_heard,
+                };
+                assert_eq!(verdict(facts), wanted, "{facts:?}");
+                // without an id nothing else counts
+                let unknown = Facts {
+                    node_id: None,
+                    ..facts
+                };
+                assert_eq!(verdict(unknown), Verdict::Introduce, "{unknown:?}");
+                let removed = Facts {
+                    is_removed: true,
+                    ..unknown
+                };
+                assert_eq!(verdict(removed), wait(Why::Removed), "{removed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_verdict_is_logged_when_it_changes_and_once_for_each_connection() {
+        let (one, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let waits = Verdict::Wait(Why::Replicating);
+        let mut verdicts = Verdicts::default();
+        assert!(verdicts.is_news(1, one, waits));
+        assert!(!verdicts.is_news(1, one, waits));
+        assert!(verdicts.is_news(1, other, waits));
+        assert!(verdicts.is_news(1, one, Verdict::Introduce));
+        assert!(!verdicts.is_news(1, one, Verdict::Introduce));
+        assert!(verdicts.is_news(1, one, waits));
+        assert!(verdicts.is_news(2, one, waits));
+        assert!(verdicts.last.len() == 1, "the others are forgotten");
     }
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The reasons shown for the state of the connection, and the status words of the APIs.
 
-use nd_mqtt::{https, net::SocketError};
+use nd_mqtt::{ConnectError, https, net::SocketError};
 
-/// Why the connection is as it is. The texts are C's, which Cloud may match.
+/// Why the connection is as it is, in words for users. What it is doing is in `state.rs`. The texts are C's, which Cloud
+/// may match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AclkStatus(pub(crate) &'static str);
 
@@ -66,6 +67,19 @@ impl From<&https::Error> for AclkStatus {
             https::Error::Read => "https client read error",
             https::Error::Timeout => "https client timeout",
             https::Error::Parse => "https client parsing of response failed",
+        })
+    }
+}
+
+impl From<&ConnectError> for AclkStatus {
+    fn from(error: &ConnectError) -> Self {
+        Self(match error {
+            ConnectError::Session(e) => e.status(),
+            ConnectError::Proxy(_) => "proxy negotiation failed",
+            ConnectError::Socket(SocketError::ConnectionRefused) => "connection refused",
+            ConnectError::Socket(SocketError::CannotResolveHostname) => "cannot resolve hostname",
+            ConnectError::Socket(SocketError::Timeout) => "timeout",
+            ConnectError::InvalidParameters(_) => "disconnected, socket error",
         })
     }
 }

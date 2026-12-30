@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The claim request (`claim-with-api.c`) and the places claiming settings come from
+//! Claiming: what [`Cloud`] offers for it, then the request (`claim-with-api.c`) and the places its settings come from
 //! (`claim.c`, `claim_agent_automatically()`).
+//!
+//! Who changes the claim waits for its [`Turn`]. The connection is not touched: its task hears of the claim, and ends a
+//! session that was made for another one.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,12 +13,184 @@ use uuid::Uuid;
 
 use crate::conf::{self, CloudConf};
 use crate::ini::{FILE_LIMIT, Ini};
-use crate::{Environment, keys};
+use crate::link::Target;
+use crate::status::CloudStatus;
+use crate::{Cloud, Environment, keys, lock};
 
 const RESPONSE_LIMIT: usize = 10 * 1024 * 1024;
 const ATTEMPTS: u32 = 5;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whoever has it may change the claim.
+pub(crate) type Turn<'a> = tokio::sync::MutexGuard<'a, ()>;
+
+impl Cloud {
+    /// Claims the Agent with these settings, replacing any claim. The connection changes over at
+    /// the next [`reload_claiming_state`](Self::reload_claiming_state).
+    pub async fn claim(&self, request: &ClaimRequest) -> Result<Uuid, ClaimError> {
+        let turn = self.0.claiming.lock().await;
+        self.claim_in_turn(&turn, request).await
+    }
+
+    pub(crate) async fn claim_in_turn(
+        &self,
+        _turn: &Turn<'_>,
+        request: &ClaimRequest,
+    ) -> Result<Uuid, ClaimError> {
+        let mut conf = lock(&self.0.conf).clone();
+        let result = self.claimer().claim(request, &mut conf).await;
+        match &result {
+            Ok(_) => {
+                self.0.apply_own_proxy(&mut conf);
+                *lock(&self.0.conf) = conf;
+                lock(&self.0.state).claim_failure = None;
+            }
+            Err(e) => lock(&self.0.state).claim_failure = Some(e.reason.clone()),
+        }
+        result
+    }
+
+    fn claimer(&self) -> Claimer {
+        let c = &self.0.config;
+        Claimer {
+            cloud_dir: c.cloud_dir(),
+            user_config_dir: c.user_config_dir.clone(),
+            machine_guid: c.machine_guid.clone(),
+            hostname: c.hostname.clone(),
+            retry_delay: c.timing.claim_retry,
+            env: c.env.clone(),
+        }
+    }
+
+    /// Reads `cloud.conf` and the claim from `cloud.d`, or claims from `claim.conf`, the environment or
+    /// `cloud.d/token`; lifts a ban. The connection is made again only if the claim, the URL, the
+    /// proxy or `insecure` changed; a wait for the next attempt ends. True when claimed.
+    pub async fn load_claiming_state(&self) -> bool {
+        let turn = self.0.claiming.lock().await;
+        self.load_in_turn(&turn).await
+    }
+
+    async fn load_in_turn(&self, _turn: &Turn<'_>) -> bool {
+        let shared = &self.0;
+        let dir = shared.config.cloud_dir();
+        let current = {
+            let mut state = lock(&shared.state);
+            state.banned = false;
+            state.claim_id
+        };
+
+        let mut conf = shared.load_conf();
+        if conf.unreadable.is_some() {
+            // the old values stay when they are those of this claim; the URL of another is not known
+            let old = lock(&shared.conf).clone();
+            if current.is_some() && conf::claimed_id(&old, &dir) == current {
+                conf = old;
+            }
+        } else if conf.is_missing {
+            if current.is_some() && conf::claimed_id(&conf, &dir) == current {
+                conf = lock(&shared.conf).clone();
+            } else {
+                // as C: claims from before May 2020 have only the claimed_id file
+                tracing::warn!(
+                    "CLAIM: the Agent is claimed, but there is no '{}': it connects to the \
+                     default address {}. If it belongs to another Netdata Cloud, claim it again.",
+                    dir.join("cloud.conf").display(),
+                    conf.url()
+                );
+            }
+        }
+        let mut claim_id = conf::claimed_id(&conf, &dir);
+        let mut failure = lock(&shared.state)
+            .claim_failure
+            .take()
+            .filter(|f| !f.starts_with(conf::UNREADABLE));
+        if claim_id.is_none() {
+            if let Some(reason) = &conf.unreadable {
+                // claiming could send a token to the wrong Cloud
+                failure = Some(reason.clone());
+            } else if self
+                .claimer()
+                .claim_automatically(&mut conf, &mut failure)
+                .await
+            {
+                claim_id = conf::claimed_id(&conf, &dir);
+                shared.apply_own_proxy(&mut conf);
+            }
+        }
+        lock(&shared.state).claim_failure = failure;
+        *lock(&shared.conf) = conf;
+        lock(&shared.state).claim_id = claim_id;
+        shared.agent.claim_id_changed(claim_id);
+        shared.control.send_modify(|c| {
+            c.claim_id = claim_id;
+            c.reloads += 1;
+        });
+        match claim_id {
+            Some(_) => {
+                tracing::info!("CLAIM: Found a valid claimed_id, setting state to AGENT_CLAIMED")
+            }
+            None => tracing::error!(
+                "CLAIM: Unable to find our claimed_id, setting state to AGENT_UNCLAIMED"
+            ),
+        }
+        claim_id.is_some()
+    }
+
+    /// `netdatacli reload-claiming-state`: loads the claim, waits a while to be online under it,
+    /// and returns what to tell the user.
+    pub async fn reload_claiming_state(&self) -> String {
+        let turn = self.0.claiming.lock().await;
+        self.reload_in_turn(turn).await
+    }
+
+    pub(crate) async fn reload_in_turn(&self, turn: Turn<'_>) -> String {
+        tracing::info!("CLAIM: Reloading Agent Claiming configuration.");
+        let claimed = self.load_in_turn(&turn).await;
+        drop(turn);
+        self.0.agent.claiming_reloaded();
+        if claimed {
+            // a session made with what was there before does not count
+            let wanted = Target::current(&self.0, self.claim_id());
+            let online = async {
+                loop {
+                    let is_current = wanted
+                        .as_ref()
+                        .is_some_and(|target| lock(&self.0.state).online_with(target));
+                    if is_current && self.0.agent.local_node_id().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let _ = tokio::time::timeout(self.0.config.timing.reload_wait, online).await;
+        } else {
+            // so that what the user asks next does not show the old session
+            let mut link = self.link();
+            let offline = link.wait_for(|link| !link.online);
+            let _ = tokio::time::timeout(self.0.config.timing.reload_wait, offline).await;
+        }
+        match self.status() {
+            CloudStatus::Online => {
+                "Netdata Agent is claimed to Netdata Cloud and is currently online.".into()
+            }
+            CloudStatus::Banned => {
+                "Netdata Agent is claimed to Netdata Cloud, but it is banned.".into()
+            }
+            CloudStatus::Available => format!(
+                "Netdata Agent is not claimed to Netdata Cloud: {}",
+                self.claim_failure()
+            ),
+            CloudStatus::Offline => format!(
+                "Netdata Agent is claimed to Netdata Cloud, but it is currently offline: {}",
+                self.offline_reason()
+            ),
+            CloudStatus::Indirect => "Netdata Agent is not claimed to Netdata Cloud, but it is \
+                                      currently online via parent."
+                .into(),
+        }
+    }
+}
 
 /// The settings of one claim.
 #[derive(Clone, Default, PartialEq, Eq)]

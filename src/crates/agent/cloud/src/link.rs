@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The connection: wait for a claim, back off, `/env`, the OTP exchange, the MQTT session, and
-//! again (`aclk.c`).
+//! The task of the connection: wait for a claim, back off, connect, serve the session, and again (`aclk.c`). What it goes
+//! through is in `state.rs`, an attempt in `connect.rs`.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,33 +11,32 @@ use nd_cloud_proto::{
     DisconnectReq, RxMessage, SendAlarmCheckpoint, SendAlarmConfiguration, SendAlarmSnapshot,
     StartAlarmStreaming, StopStreamingContexts, Topic, TxMessage,
 };
-use nd_mqtt::https::{self, Method, Request};
 use nd_mqtt::url::Url;
-use nd_mqtt::{Backoff, ConnectError, ConnectParams, Connection, Event, Will, tls};
+use nd_mqtt::{Backoff, Connection, Event};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use uuid::Uuid;
-use zeroize::Zeroize;
 
-use crate::auth::{self, BackoffParams, Refusal, Topics};
+use crate::auth::{BackoffParams, Refusal};
+use crate::connect::{Connected, connect};
 use crate::keys::PrivateKey;
 use crate::messages::Inbound;
 use crate::query::{self, Replier};
+use crate::state::Step;
 use crate::status::AclkStatus;
 use crate::{Control, Shared, capas, epoch_seconds, epoch_us, lock};
 
-/// How many acknowledged publishes make a connection stable.
-const STABLE_PUBACKS: u64 = 3;
 const GOODBYE_ACK: Duration = Duration::from_secs(2);
 const GOODBYE_FLUSH: Duration = Duration::from_secs(4);
 
 /// What survives between attempts.
 #[derive(Default)]
-struct Attempts {
+pub(crate) struct Attempts {
     backoff: Backoff,
     /// From the last `/env` reply.
-    params: Option<BackoffParams>,
-    ipv4_only: bool,
+    pub params: Option<BackoffParams>,
+    pub ipv4_only: bool,
+    /// The last session ended with one.
     after_ping_timeout: bool,
 }
 
@@ -45,10 +44,10 @@ struct Attempts {
 // no `Debug`: the proxy has a password
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Target {
-    claim_id: Uuid,
-    url: String,
+    pub claim_id: Uuid,
+    pub url: String,
     proxy: String,
-    insecure: bool,
+    pub insecure: bool,
 }
 
 impl Target {
@@ -60,6 +59,16 @@ impl Target {
             proxy: conf.proxy().to_string(),
             insecure: conf.insecure(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(claim_id: Uuid) -> Self {
+        Self {
+            claim_id,
+            url: String::new(),
+            proxy: String::new(),
+            insecure: false,
+        }
     }
 
     /// The connection made with this has to end.
@@ -77,6 +86,18 @@ enum Goodbye {
     Stop,
 }
 
+impl Goodbye {
+    /// The stop leaves the reason as it is.
+    fn reason(self) -> Option<AclkStatus> {
+        match self {
+            Self::Requested => Some(AclkStatus::REMOTE_REQUEST),
+            Self::PingTimeout => Some(AclkStatus::PING_TIMEOUT),
+            Self::Reload => Some(AclkStatus::RELOAD),
+            Self::Stop => None,
+        }
+    }
+}
+
 pub(crate) async fn run(shared: &Arc<Shared>) {
     let mut control = shared.control.subscribe();
     let mut attempts = Attempts::default();
@@ -90,8 +111,9 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
             return;
         }
         if lock(&shared.conf).unreadable.is_some() {
-            if lock(&shared.state).status != AclkStatus::UNREADABLE_CONF {
-                shared.set_status(AclkStatus::UNREADABLE_CONF);
+            // it is looked at again and again, but told once
+            if lock(&shared.state).reason() != AclkStatus::UNREADABLE_CONF {
+                shared.advance(Step::End(Some(AclkStatus::UNREADABLE_CONF)));
             }
             wait(&mut control, shared.config.timing.claim_poll).await;
             continue;
@@ -107,8 +129,8 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
         let (delay, told_by_cloud) = reconnect_delay(shared, &mut attempts);
         {
             let mut state = lock(&shared.state);
-            state.next_attempt = epoch_seconds() + delay.as_secs() as i64;
-            state.last_backoff = delay;
+            state.history.next_attempt = epoch_seconds() + delay.as_secs() as i64;
+            state.history.last_backoff = delay;
         }
         tracing::debug!(
             "Wait before attempting to reconnect in {:.3} seconds",
@@ -126,50 +148,32 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
         reloads = control.borrow_and_update().reloads;
 
         let Ok(base) = Url::parse(&target.url) else {
-            shared.set_status(AclkStatus::INVALID_CLOUD_URL);
+            shared.advance(Step::End(Some(AclkStatus::INVALID_CLOUD_URL)));
             tracing::error!("ACLK: base URL '{}' cannot be parsed.", target.url);
             wait(&mut control, shared.config.timing.bad_url).await;
             continue;
         };
 
         let connected = tokio::select! {
-            connected = connect(shared, &mut attempts, &target, &base, &key) => connected,
+            connected = connect(shared, &mut attempts, target.clone(), &base, &key) => connected,
             _ = control.wait_for(|c| target.is_over(shared, c)) => {
                 attempts.backoff.reset();
                 continue;
             }
         };
         match connected {
-            Ok((connection, topics, session_id)) => {
+            Ok(connected) => {
                 // one bad IPv6 attempt does not rule it out for ever
                 attempts.ipv4_only = false;
-                serve(
-                    shared,
-                    connection,
-                    topics,
-                    session_id,
-                    target,
-                    &mut attempts,
-                    &mut control,
-                )
-                .await;
+                serve(shared, connected, &target, &mut attempts, &mut control).await;
                 reloads = control.borrow().reloads;
             }
-            Err(status) => shared.set_status(status),
+            Err(failure) => {
+                lock(&shared.state).obey(failure.refusal);
+                shared.advance(Step::End(Some(failure.reason)));
+            }
         }
     }
-}
-
-/// The session that a panic dropped is over, without a word to Cloud.
-pub(crate) fn after_panic(shared: &Shared) {
-    let session = {
-        let state = lock(&shared.state);
-        (!state.topics.is_empty()).then_some(state.session_id)
-    };
-    if let Some(session_id) = session {
-        on_disconnect(shared, session_id);
-    }
-    shared.set_status(AclkStatus::OFFLINE);
 }
 
 async fn wait(control: &mut watch::Receiver<Control>, limit: Duration) {
@@ -210,7 +214,7 @@ fn reconnect_delay(shared: &Shared, attempts: &mut Attempts) -> (Duration, bool)
         // a reload lifts the ban, so it may end this wait
         return (shared.config.timing.banned_retry, false);
     }
-    if let Some(until) = state.block_until.take() {
+    if let Some(until) = state.blocked_until.take() {
         let left = until.saturating_duration_since(Instant::now());
         if !left.is_zero() {
             attempts.backoff.reset();
@@ -222,200 +226,25 @@ fn reconnect_delay(shared: &Shared, attempts: &mut Attempts) -> (Duration, bool)
     (delay, false)
 }
 
-fn apply(shared: &Shared, refusal: Refusal) {
-    let mut state = lock(&shared.state);
-    state.banned |= refusal.ban;
-    if let Some(seconds) = refusal.retry_delay_s {
-        state.block_until = Instant::now().checked_add(Duration::from_secs(seconds));
-    }
-}
-
-async fn connect(
-    shared: &Arc<Shared>,
-    attempts: &mut Attempts,
-    target: &Target,
-    base: &Url,
-    key: &PrivateKey,
-) -> Result<(Connection, Topics, u64), AclkStatus> {
-    let claim_id = target.claim_id;
-    tracing::debug!("ACLK: attempting to connect now");
-    attempts.params = None;
-    lock(&shared.state).base_url = Some(target.url.clone());
-
-    let verification = match target.insecure {
-        true => tls::Verification::AllowSelfSigned,
-        false => tls::Verification::Full,
-    };
-    let tls_config =
-        tls::Config::new(verification, shared.config.tls_roots.clone()).map_err(|e| {
-            tracing::error!("ACLK: cannot set up TLS: {e}");
-            AclkStatus("cannot create SSL ctx")
-        })?;
-    let selected = shared.proxy();
-    let proxy = selected.proxy.as_ref();
-
-    let mut fetch = async |method, url: &Url, path: &str, body: &[u8]| {
-        let request = Request {
-            method,
-            host: &url.host,
-            port: url.port.unwrap_or(443),
-            path,
-            body,
-            timeout: shared.config.timing.https,
-            proxy,
-            tls: &tls_config,
-        };
-        https::request(&request, &mut attempts.ipv4_only)
-            .await
-            .map_err(|e| {
-                tracing::error!("ACLK: HTTPS request to {} failed: {e}", url.host);
-                AclkStatus::from(&e)
-            })
-    };
-
-    // /env
-    let version = shared.config.agent_version.as_str();
-    let path = format!(
-        "/api/v1/env?v={}&cap=proto,ctx&claim_id={claim_id}",
-        version.strip_prefix('v').unwrap_or(version)
-    );
-    let reply = fetch(Method::Get, base, &path, b"").await?;
-    if reply.status != 200 {
-        tracing::error!("ACLK: ENV response code is not 200 (got {})", reply.status);
-        apply(shared, auth::parse_refusal(&reply.body));
-        return Err(AclkStatus::ENV_NOT_200);
-    }
-    if reply.body.is_empty() {
-        return Err(AclkStatus::ENV_EMPTY);
-    }
-    let env = auth::parse_env(&reply.body).map_err(|e| {
-        tracing::error!("ACLK: failed to get ACLK environment: {e}");
-        AclkStatus::ENV_INVALID
-    })?;
-    // `fetch` borrows `attempts`, so the parameters are stored once it is done
-    let result = async {
-        if !env.proto_encoding {
-            return Err(AclkStatus::OLD_PROTOCOL);
-        }
-        if !env.capabilities.iter().any(|c| c.eq_ignore_ascii_case("proto")) {
-            return Err(AclkStatus::NO_PROTOCOL_CAPABILITY);
-        }
-
-        let auth_url =
-            Url::parse(&env.auth_endpoint).map_err(|_| AclkStatus::INVALID_AUTH_URL)?;
-        let node = format!("{}/node/{claim_id}", auth_url.path.trim_end_matches('/'));
-
-        let reply = fetch(Method::Get, &auth_url, &format!("{node}/challenge"), b"").await?;
-        if reply.status != 200 {
-            tracing::error!("ACLK: OTP Challenge HTTP code not 200 (got {})", reply.status);
-            apply(shared, auth::parse_refusal(&reply.body));
-            return Err(AclkStatus::CHALLENGE_NOT_200);
-        }
-        let challenge =
-            auth::parse_challenge(&reply.body).ok_or(AclkStatus::CHALLENGE_INVALID)?;
-        let response = key.decrypt(&challenge).map_err(|e| {
-            tracing::error!("ACLK: Couldn't decrypt the challenge received: {e}");
-            AclkStatus::CHALLENGE_DECRYPTION
-        })?;
-        let body = serde_json::json!({
-            "agent_version": version,
-            "response": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, response),
-        })
-        .to_string();
-        let path = format!("{node}/password");
-        let mut reply = fetch(Method::Post, &auth_url, &path, body.as_bytes()).await?;
-        if reply.status != 201 {
-            tracing::error!("ACLK: OTP Password HTTP code not 201 (got {})", reply.status);
-            apply(shared, auth::parse_refusal(&reply.body));
-            return Err(AclkStatus::PASSWORD_NOT_201);
-        }
-        if reply.body.is_empty() {
-            return Err(AclkStatus::PASSWORD_EMPTY);
-        }
-        let password = auth::parse_password(&reply.body, claim_id);
-        reply.body.zeroize();
-        password.map_err(|e| {
-            tracing::error!("ACLK: Error parsing response of password endpoint: {e}");
-            AclkStatus::PASSWORD_INVALID
-        })
-    }
-    .await;
-    attempts.params = Some(env.backoff);
-    let password = result?;
-
-    let will_topic = password
-        .topics
-        .get(&Topic::AgentConnection)
-        .ok_or(AclkStatus::NO_WILL_TOPIC)?;
-    let endpoint = env
-        .mqtt5_endpoint
-        .as_deref()
-        .ok_or(AclkStatus::NO_TRANSPORT)?;
-    let mqtt = Url::parse(endpoint).map_err(|_| AclkStatus::INVALID_TRANSPORT_URL)?;
-
-    let session_id = epoch_us();
-    lock(&shared.state).session_id = session_id;
-    let claim_text = claim_id.to_string();
-    let will = AgentConnectionUpdate {
-        claim_id: claim_text.as_bytes(),
-        reachable: false,
-        session_id: session_id as i64,
-        lwt: true,
-        updated_at: epoch_us().into(),
-        capabilities: &[],
-    }
-    .encode();
-
-    let params = ConnectParams {
-        username: Some(&password.username),
-        password: Some(&password.password),
-        will: Some(Will {
-            topic: will_topic,
-            payload: &will,
-        }),
-        proxy,
-        ..ConnectParams::new(
-            &mqtt.host,
-            mqtt.port.unwrap_or(443),
-            &password.client_id,
-            &tls_config,
-        )
-    };
-    let connection = shared
-        .client
-        .connect(&params, &mut attempts.ipv4_only)
-        .await
-        .map_err(|e| {
-            tracing::error!("ACLK: connection attempt failed: {e}");
-            AclkStatus(match e {
-                ConnectError::Session(e) => e.status(),
-                ConnectError::Proxy(_) => "proxy negotiation failed",
-                ConnectError::Socket(nd_mqtt::net::SocketError::ConnectionRefused) => {
-                    "connection refused"
-                }
-                ConnectError::Socket(nd_mqtt::net::SocketError::CannotResolveHostname) => {
-                    "cannot resolve hostname"
-                }
-                ConnectError::Socket(nd_mqtt::net::SocketError::Timeout) => "timeout",
-                ConnectError::InvalidParameters(_) => "disconnected, socket error",
-            })
-        })?;
-    Ok((connection, password.topics, session_id))
-}
-
 async fn serve(
     shared: &Arc<Shared>,
-    mut connection: Connection,
-    topics: Topics,
-    session_id: u64,
-    target: Target,
+    connected: Connected,
+    target: &Target,
     attempts: &mut Attempts,
     control: &mut watch::Receiver<Control>,
 ) {
+    let Connected {
+        mut connection,
+        session_id: id,
+        session,
+    } = connected;
     let claim_id = target.claim_id;
-    lock(&shared.state).target = Some(target.clone());
-    on_connect(shared, topics, claim_id, attempts.after_ping_timeout);
-    attempts.after_ping_timeout = false;
+    session.subscribe(&shared.client);
+    shared.advance(Step::Open { id, session });
+    send_connection_update(shared, claim_id, true);
+    shared.advance(Step::Online {
+        after_ping_timeout: std::mem::take(&mut attempts.after_ping_timeout),
+    });
 
     let goodbye = loop {
         let event = tokio::select! {
@@ -435,17 +264,7 @@ async fn serve(
             }
             Ok(Event::PubAck { latency, .. }) => {
                 shared.agent.message_acked(latency);
-                let stable = {
-                    let mut state = lock(&shared.state);
-                    state.publish_latency = latency;
-                    state.pubacks += 1;
-                    let stable = state.pubacks == STABLE_PUBACKS;
-                    if stable {
-                        state.last_connect_puback = epoch_seconds();
-                    }
-                    stable
-                };
-                if stable {
+                if lock(&shared.state).acknowledged(latency) {
                     attempts.backoff.reset();
                 }
             }
@@ -460,22 +279,12 @@ async fn serve(
                 // without a DISCONNECT: Cloud refuses a new login while it sees the old one
                 tracing::error!("Connection Error or Dropped: {e}");
                 drop(connection);
-                on_disconnect(shared, session_id);
-                shared.set_status(AclkStatus(e.status()));
+                shared.advance(Step::End(Some(AclkStatus(e.status()))));
                 return;
             }
         }
     };
 
-    let status = match goodbye {
-        Goodbye::Requested => Some(AclkStatus::REMOTE_REQUEST),
-        Goodbye::PingTimeout => Some(AclkStatus::PING_TIMEOUT),
-        Goodbye::Reload => Some(AclkStatus::RELOAD),
-        Goodbye::Stop => None,
-    };
-    if let Some(status) = status {
-        shared.set_status(status);
-    }
     attempts.after_ping_timeout = goodbye == Goodbye::PingTimeout;
     if goodbye == Goodbye::Reload {
         attempts.backoff.reset();
@@ -483,58 +292,9 @@ async fn serve(
     if goodbye == Goodbye::Stop {
         shared.queries.cancel_all();
     }
+    shared.advance(Step::Close(goodbye.reason()));
     say_goodbye(shared, connection, claim_id).await;
-    on_disconnect(shared, session_id);
-}
-
-fn on_connect(shared: &Arc<Shared>, topics: Topics, claim_id: Uuid, after_ping_timeout: bool) {
-    for topic in [Topic::Command, Topic::CommandV1] {
-        if let Some(path) = topics.get(&topic)
-            && let Err(e) = shared.client.subscribe(path)
-        {
-            tracing::error!("ACLK: cannot subscribe to {path}: {e}");
-        }
-    }
-    for path in topics.values() {
-        shared.client.set_topic_alias(path);
-    }
-
-    {
-        let mut state = lock(&shared.state);
-        state.topics = topics;
-        state.pubacks = 0;
-        state.received = 0;
-        state.connections += 1;
-        state.last_connect = epoch_seconds();
-    }
-    send_connection_update(shared, claim_id, true);
-
-    let connection = {
-        let mut state = lock(&shared.state);
-        state.online = true;
-        state.connections
-    };
-    shared.set_status(AclkStatus::CONNECTED);
-    tracing::info!(source = "access", "ACLK CONNECTED");
-    shared.link.send_modify(|link| {
-        link.online = true;
-        link.connection = connection;
-        link.after_ping_timeout = after_ping_timeout;
-    });
-}
-
-fn on_disconnect(shared: &Shared, session_id: u64) {
-    {
-        let mut state = lock(&shared.state);
-        state.online = false;
-        state.topics.clear();
-        state.last_disconnect = epoch_seconds();
-    }
-    tracing::warn!(
-        source = "access",
-        "ACLK DISCONNECTED (session {session_id})"
-    );
-    shared.link.send_modify(|link| link.online = false);
+    shared.advance(Step::End(None));
 }
 
 /// The packet id, when it was queued.
@@ -543,8 +303,8 @@ fn send_connection_update(shared: &Shared, claim_id: Uuid, reachable: bool) -> O
     let capabilities = capas::agent(&shared.agent.capabilities());
     let (topic, session_id) = {
         let state = lock(&shared.state);
-        let topic = state.topics.get(&Topic::AgentConnection)?.clone();
-        (topic, state.session_id)
+        let topic = state.topic(Topic::AgentConnection)?.to_string();
+        (topic, state.session_id())
     };
     let message = AgentConnectionUpdate {
         claim_id: claim_text.as_bytes(),
@@ -571,7 +331,6 @@ fn send_connection_update(shared: &Shared, claim_id: Uuid, reachable: bool) -> O
 /// Tells Cloud we are going, under the claim of this session even after a reclaim; waits for it
 /// to acknowledge, and closes.
 async fn say_goodbye(shared: &Shared, mut connection: Connection, claim_id: Uuid) {
-    lock(&shared.state).online = false;
     if let Some(id) = send_connection_update(shared, claim_id, false) {
         let acknowledged = async {
             loop {
@@ -593,7 +352,7 @@ async fn say_goodbye(shared: &Shared, mut connection: Connection, claim_id: Uuid
 }
 
 fn on_message(shared: &Arc<Shared>, topic: &str, payload: &[u8]) -> Option<Goodbye> {
-    lock(&shared.state).received += 1;
+    lock(&shared.state).history.received += 1;
     let name = topic.rsplit('/').next().unwrap_or_default();
     let Some(message) = RxMessage::from_name(name) else {
         tracing::error!("Do not know how to handle message of type '{name}'. Ignoring");
@@ -639,13 +398,10 @@ fn on_message(shared: &Arc<Shared>, topic: &str, payload: &[u8]) -> Option<Goodb
                 request.error_description,
                 request.reconnect_after_seconds
             );
-            apply(
-                shared,
-                Refusal {
-                    ban: request.permaban,
-                    retry_delay_s: Some(request.reconnect_after_seconds).filter(|s| *s > 0),
-                },
-            );
+            lock(&shared.state).obey(Refusal {
+                ban: request.permaban,
+                retry_delay_s: Some(request.reconnect_after_seconds).filter(|s| *s > 0),
+            });
             return Some(Goodbye::Requested);
         }
         RxMessage::CancelPendingRequest => {

@@ -297,6 +297,13 @@ async fn queries() {
     query(&fake, id, "late", "/ok", 50);
     query(&fake, id, "waits", "/ok", 0);
 
+    // once all four are there, the time of the late one passes
+    let arrived = async {
+        while daemon.json()["received-app-layer-msgs"] != 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, arrived).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     command(&fake, id, "CancelPendingRequest", field_text(1, "slow"));
     let (head, _) = reply(&mut fake, "slow").await;
@@ -779,45 +786,59 @@ async fn env_request(fake: &mut FakeCloud) {
         .await;
 }
 
+/// That the attempt which Cloud sees now, and does not answer, did not wait. The connection itself says how long it had
+/// to, so a slow machine changes nothing.
+fn assert_no_delay(daemon: &Daemon) {
+    let state = daemon.json();
+    assert!(state["next-connection-attempt-utc"].is_string(), "{state}");
+    assert_eq!(state["last-backoff-value"], Value::Null, "{state}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_claim_during_an_attempt_starts_again_at_once() {
     let mut fake = FakeCloud::start().await;
     let mut daemon = daemon(&fake, |c| c.timing.https = Duration::from_secs(600));
-    fake.behave(|b| b.slow_env = true);
+    // the attempt that is interrupted had a delay, so that the next one would have a longer one
+    fake.behave(|b| b.env = Some((500, String::new())));
     daemon.claim_and_run(&fake).await;
     env_request(&mut fake).await;
-    fake.behave(|b| b.slow_env = false);
-    daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
-    daemon.cloud.load_claiming_state().await;
-    let started = Instant::now();
+    fake.behave(|b| b.slow_env = true);
     env_request(&mut fake).await;
-    // the next step of the old back-off is a second or more
-    assert!(
-        started.elapsed() < Duration::from_millis(900),
-        "{:?}",
-        started.elapsed()
-    );
+    let backoff = daemon.json()["last-backoff-value"].as_f64();
+    assert!(backoff.is_some_and(|s| s >= 1.0), "{backoff:?}");
+
+    let second = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    daemon.cloud.load_claiming_state().await;
+    fake.expect("Env of the new claim", |s| match s {
+        Seen::Env(path) => path.contains(&second.to_string()).then_some(()),
+        _ => None,
+    })
+    .await;
+    assert_no_delay(&daemon);
     daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reload_ends_the_wait_for_the_next_attempt() {
     let mut fake = FakeCloud::start().await;
-    let mut daemon = daemon(&fake, |_| {});
-    fake.behave(|b| b.env = Some((500, String::new())));
+    let mut daemon = daemon(&fake, |c| c.timing.https = Duration::from_secs(600));
+    // the attempt fails, and only the reload can end the wait for the next one within this test
+    let env = json!({"authEndpoint": "https://h/", "encoding": "json", "capabilities": [],
+        "backoff": {"base": 2, "minSeconds": 600},
+        "transports": [{"type": "MQTTv5", "endpoint": "wss://h:1/mqtt"}]});
+    fake.behave(|b| b.env = Some((200, env.to_string())));
     daemon.claim_and_run(&fake).await;
-    // at once, then after about a second; the next one waits two or more
     env_request(&mut fake).await;
-    env_request(&mut fake).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let started = Instant::now();
+    let waits = async {
+        while daemon.json()["last-backoff-value"].as_f64() != Some(600.0) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, waits).await.unwrap();
+    fake.behave(|b| b.slow_env = true);
     daemon.cloud.load_claiming_state().await;
     env_request(&mut fake).await;
-    assert!(
-        started.elapsed() < Duration::from_millis(900),
-        "{:?}",
-        started.elapsed()
-    );
+    assert_no_delay(&daemon);
     daemon.stop().await;
 }
 
@@ -946,4 +967,51 @@ async fn a_panic_in_the_session_is_not_the_end_of_the_connection() {
     assert!(!daemon.agent.fails_once.load(Ordering::SeqCst));
     assert!(!daemon.task.as_ref().unwrap().is_finished());
     daemon.stop().await;
+}
+
+/// Whatever the connection does when it is told to stop: it ends, and Cloud hears a goodbye for each hello.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_or_a_claim_at_any_moment_leaves_nothing_behind() {
+    let rounds = (0..24u64).map(|round| async move {
+        let mut fake = FakeCloud::start().await;
+        let mut daemon = daemon(&fake, |_| {});
+        daemon.claim_and_run(&fake).await;
+        let moment = Duration::from_millis(round * 7);
+        tokio::time::sleep(moment).await;
+        if round % 2 == 1 {
+            // the session of the first claim, or the attempt for it, gives way
+            let second = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+            daemon.cloud.load_claiming_state().await;
+            tokio::time::sleep(moment).await;
+            assert_eq!(daemon.cloud.claim_id(), Some(second));
+        }
+        daemon.stop().await;
+        let link = *daemon.cloud.link().borrow();
+        assert!(!link.online && !daemon.cloud.online(), "round {round}");
+        assert!(
+            !daemon.cloud.has_topic(Topic::NodeInstanceInfo),
+            "round {round}"
+        );
+
+        // what was sent is there once the fake Cloud saw the ends
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let of_connection = fake.drain().into_iter().filter_map(|seen| match seen {
+            Seen::Publish { topic, payload } => Some((topic, payload)),
+            _ => None,
+        });
+        let mut open: Option<String> = None;
+        for (topic, payload) in of_connection {
+            let update = decode("UpdateAgentConnection", &payload);
+            match (update["reachable"] == true, &open) {
+                (true, None) => open = Some(topic),
+                (false, Some(hello)) if *hello == topic => open = None,
+                _ => panic!("round {round}: {update} while {open:?}"),
+            }
+        }
+        assert_eq!(open, None, "round {round}");
+    });
+    let rounds: Vec<_> = rounds.map(tokio::spawn).collect();
+    for round in rounds {
+        round.await.unwrap();
+    }
 }

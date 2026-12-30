@@ -3,6 +3,8 @@
 //! Agent for it to talk to.
 #![allow(dead_code)]
 
+pub mod log;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -639,10 +641,16 @@ pub struct FakeAgent {
     pub parent: Mutex<Parent>,
     /// The next question for the capabilities panics.
     pub fails_once: std::sync::atomic::AtomicBool,
+    /// Called at each question for the capabilities, before it panics: the connection asks when it says hello and
+    /// when it says goodbye.
+    pub asked: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Agent for FakeAgent {
     fn capabilities(&self) -> AgentCapabilities {
+        if let Some(asked) = &*self.asked.lock().unwrap() {
+            asked();
+        }
         assert!(
             !self.fails_once.swap(false, Ordering::SeqCst),
             "a fault on purpose"
