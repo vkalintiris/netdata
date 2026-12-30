@@ -48,6 +48,48 @@ struct Claim {
     unsafe_: bool,
 }
 
+/// One change of the directory, for the thread that writes: nothing else waits for the disk.
+pub(crate) enum FileOp {
+    Write {
+        path: PathBuf,
+        data: Vec<u8>,
+        /// No file of this name is known: one that is there is not ours.
+        new: bool,
+    },
+    Delete(PathBuf),
+    /// Nothing is known under this name, and nothing may be there.
+    Absent(PathBuf),
+}
+
+impl FileOp {
+    pub(crate) fn run(self) -> bool {
+        match self {
+            Self::Write { path, data, new } => {
+                // never over a file that no scan has seen
+                if new && fs::symlink_metadata(&path).is_ok() {
+                    tracing::error!("DYNCFG: '{}' exists already", path.display());
+                    return false;
+                }
+                write_atomically(&path, &data)
+                    .inspect_err(|e| {
+                        tracing::error!("DYNCFG: cannot write '{}': {e}", path.display());
+                    })
+                    .is_ok()
+            }
+            Self::Delete(path) => match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    tracing::error!("DYNCFG: cannot delete '{}': {e}", path.display());
+                    false
+                }
+                _ => true,
+            },
+            Self::Absent(path) => {
+                fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            }
+        }
+    }
+}
+
 /// The directory of the saved configurations.
 pub(crate) struct Store {
     dir: PathBuf,
@@ -203,41 +245,33 @@ impl Store {
         file_name(id).len() <= 255
     }
 
-    pub(crate) fn delete(&mut self, id: &str) -> bool {
-        let Some(name) = self.target(id) else {
-            return false;
-        };
-        let path = self.dir.join(&name);
-        if !self.is_present(id) {
-            // a file that no scan has seen is not ours to remove
-            return fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-        }
-        if let Err(e) = fs::remove_file(&path)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            tracing::error!("DYNCFG: cannot delete '{}': {e}", path.display());
-            return false;
-        }
-        self.names.remove(&name);
-        self.names.remove(&file_name(id));
-        true
+    /// What removes the file of `id`; `None` when it may not be touched. [`Self::forget`] follows.
+    pub(crate) fn delete(&mut self, id: &str) -> Option<FileOp> {
+        let path = self.dir.join(self.target(id)?);
+        // a file that no scan has seen is not ours to remove
+        Some(match self.is_present(id) {
+            true => FileOp::Delete(path),
+            false => FileOp::Absent(path),
+        })
     }
 
-    /// Writes the saved state of a node and counts the save.
-    pub(crate) fn save(&mut self, id: &str, node: &mut Node) -> bool {
-        if node.saved.invalid_payload {
-            return false;
+    /// The file of `id` is not there.
+    pub(crate) fn forget(&mut self, id: &str) {
+        if let Some(name) = self.target(id).filter(|_| self.is_present(id)) {
+            self.names.remove(&name);
+            self.names.remove(&file_name(id));
         }
-        let Some(name) = self.target(id) else {
-            return false;
-        };
+    }
+
+    /// What writes the saved state of a node; counts the save and takes the name at once, so that what follows
+    /// sees it. `None` when it cannot be saved.
+    pub(crate) fn save(&mut self, id: &str, node: &mut Node) -> Option<FileOp> {
+        if node.saved.invalid_payload {
+            return None;
+        }
+        let name = self.target(id)?;
         let new = !self.is_present(id);
         let path = self.dir.join(&name);
-        // never over a file that no scan has seen
-        if new && fs::symlink_metadata(&path).is_ok() {
-            tracing::error!("DYNCFG: '{}' exists already", path.display());
-            return false;
-        }
 
         let modified_ut = now_ut();
         let created_ut = match node.saved.created_ut {
@@ -246,17 +280,13 @@ impl Store {
         };
         let saves = node.saved.saves.saturating_add(1);
         let data = render(id, node, created_ut, modified_ut, saves);
-        if let Err(e) = write_atomically(&path, &data) {
-            tracing::error!("DYNCFG: cannot write '{}': {e}", path.display());
-            return false;
-        }
         if new {
             self.claim(name, id, None, false);
         }
         node.saved.created_ut = created_ut;
         node.saved.modified_ut = modified_ut;
         node.saved.saves = saves;
-        true
+        Some(FileOp::Write { path, data, new })
     }
 }
 

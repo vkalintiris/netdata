@@ -28,6 +28,9 @@ const QUIT: &[u8] = b"QUIT\n";
 /// How long a handler has to return after the daemon asked to stop, and `QUIT` to be written.
 const HANDLER_GRACE: Duration = Duration::from_secs(5);
 const QUIT_GRACE: Duration = Duration::from_secs(1);
+/// How long a part that panicked waits before it starts again, twice as long after each further panic, up to the last.
+const PANIC_PAUSE: Duration = Duration::from_secs(5);
+const PANIC_PAUSE_MAX: Duration = Duration::from_secs(600);
 
 /// A plugin that is connected now.
 #[derive(Clone, Debug)]
@@ -45,7 +48,7 @@ pub trait Handler: Send + Sync + 'static {
     /// Serves one run of a plugin: reads `lines` until it gives `None` or the plugin must be disconnected, and writes
     /// to `stdin` what the plugin has to be told. `stdin` may be cloned to write from elsewhere.
     ///
-    /// A panic is logged and ends the run as one that collected nothing.
+    /// A panic is logged and ends the run; the plugin is started again after a pause, which grows with each.
     fn serve(
         &self,
         plugin: &Plugin,
@@ -99,7 +102,12 @@ impl Supervisor {
         });
         Self {
             shutdown,
-            scanner: tokio::spawn(scan(context)),
+            scanner: tokio::spawn(restarted(
+                "the search for plugins".to_owned(),
+                context.shutdown.clone(),
+                // a panic here drops the tasks of the plugins, which the next search starts again
+                move || scan(context.clone()),
+            )),
         }
     }
 
@@ -178,7 +186,12 @@ async fn scan<H: Handler>(context: Arc<Context<H>>) {
                 {
                     continue;
                 }
-                workers.spawn(supervise(context.clone(), plugin));
+                let context = context.clone();
+                workers.spawn(restarted(
+                    format!("the task of plugin '{}'", plugin.path.display()),
+                    context.shutdown.clone(),
+                    move || supervise(context.clone(), plugin.clone()),
+                ));
             }
         }
         tokio::select! {
@@ -187,6 +200,24 @@ async fn scan<H: Handler>(context: Arc<Context<H>>) {
         }
     }
     while workers.join_next().await.is_some() {}
+}
+
+/// Runs `run` until it returns, again after a pause when it panics. What it held is dropped as it unwinds, which
+/// ends the child it had.
+async fn restarted<F: Future<Output = ()>>(
+    what: String,
+    mut shutdown: watch::Receiver<bool>,
+    mut run: impl FnMut() -> F,
+) {
+    let mut pause = PANIC_PAUSE;
+    while unless_panicked(run()).await.is_none() {
+        tracing::error!("PLUGINSD: {what} panicked, starting it again in {pause:?}");
+        tokio::select! {
+            () = stopped(&mut shutdown) => return,
+            () = tokio::time::sleep(pause) => {}
+        }
+        pause = (pause * 2).min(PANIC_PAUSE_MAX);
+    }
 }
 
 /// `text` as one word of a shell line.
@@ -233,6 +264,7 @@ async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
 
     let mut shutdown = context.shutdown.clone();
     let mut history = History::default();
+    let mut pause = PANIC_PAUSE;
     while !*shutdown.borrow() {
         let mut child = match context.spawner.spawn(&command) {
             Ok(child) => child,
@@ -248,21 +280,33 @@ async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
             update_every,
             pid: child.id(),
         };
-        let Some(report) = connect(&context, &plugin, &mut child).await else {
+        let Some(run) = connect(&context, &plugin, &mut child).await else {
             return;
         };
         let ended = child.stop(Grace::default()).await;
+        let collected = match run {
+            Run::Served(report) => format!("{} successful data collections", report.collections),
+            Run::Panicked => "a panic of its reader".to_owned(),
+        };
         tracing::info!(
             source = "collector",
-            "PLUGINSD: '{}' (pid {}) disconnected after {} successful data collections: {ended}",
+            "PLUGINSD: '{}' (pid {}) disconnected after {collected}: {ended}",
             plugin.path.display(),
             plugin.pid,
-            report.collections
         );
         if *shutdown.borrow() {
             return;
         }
-        match history.judge(report, &ended, update_every) {
+        let next = match run {
+            Run::Served(report) => history.judge(report, &ended, update_every),
+            // a defect of ours says nothing about the plugin, however the run ended
+            Run::Panicked => {
+                let wait = pause;
+                pause = (pause * 2).min(PANIC_PAUSE_MAX);
+                Next::Restart(wait)
+            }
+        };
+        match next {
             Next::Restart(delay) => {
                 tokio::select! {
                     () = stopped(&mut shutdown) => {}
@@ -299,12 +343,20 @@ async fn unless_panicked<F: Future>(future: F) -> Option<F::Output> {
     .await
 }
 
+/// How one connection to a plugin went.
+#[derive(Clone, Copy)]
+enum Run {
+    Served(Report),
+    /// The reader panicked.
+    Panicked,
+}
+
 /// One run: the handler reads the lines. `None` when the child has no pipes, which its command asked for.
 async fn connect<H: Handler>(
     context: &Context<H>,
     plugin: &Plugin,
     child: &mut Child,
-) -> Option<Report> {
+) -> Option<Run> {
     let stdin = child.stdin.clone()?;
     let mut lines = Lines::new(
         child.stdout.take()?,
@@ -312,7 +364,7 @@ async fn connect<H: Handler>(
         context.shutdown.clone(),
     );
     let mut shutdown = context.shutdown.clone();
-    let mut report = {
+    let mut run = {
         let serve =
             unless_panicked(async { context.handler.serve(plugin, &mut lines, &stdin).await });
         let overdue = async {
@@ -325,18 +377,23 @@ async fn connect<H: Handler>(
             end: End::Closed,
         };
         tokio::select! {
-            report = serve => report.unwrap_or_else(|| {
-                tracing::error!(
-                    "PLUGINSD: the reader of '{}' (pid {}) panicked, disconnecting it",
-                    plugin.path.display(),
-                    plugin.pid
-                );
-                unknown
-            }),
-            () = overdue => unknown,
+            report = serve => report.map_or_else(
+                || {
+                    tracing::error!(
+                        "PLUGINSD: the reader of '{}' (pid {}) panicked, disconnecting it",
+                        plugin.path.display(),
+                        plugin.pid
+                    );
+                    Run::Panicked
+                },
+                Run::Served,
+            ),
+            () = overdue => Run::Served(unknown),
         }
     };
-    if lines.end() == Some(LinesEnd::TooLong) {
+    if lines.end() == Some(LinesEnd::TooLong)
+        && let Run::Served(report) = &mut run
+    {
         report.end = End::ProtocolError;
     }
     if lines.end() != Some(LinesEnd::Eof) {
@@ -344,12 +401,57 @@ async fn connect<H: Handler>(
         let _ = tokio::time::timeout(QUIT_GRACE, stdin.write_all(QUIT)).await;
     }
     child.stdout = Some(lines.into_pipe());
-    Some(report)
+    Some(run)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::stderr::{StderrLimits, TracingLog};
+
+    fn exists(pid: u32) -> bool {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_that_panics_loses_its_child_and_runs_again() {
+        let _turn = crate::SPAWNING.lock().await;
+        let spawner =
+            Spawner::new(Arc::new(TracingLog::new(|_| {})), StderrLimits::default()).unwrap();
+        let pids = Arc::new(Mutex::new(Vec::new()));
+        let (_stop, shutdown) = watch::channel(false);
+        let mut run = {
+            let pids = pids.clone();
+            move || {
+                let (spawner, pids) = (spawner.clone(), pids.clone());
+                async move {
+                    if !pids.lock().unwrap().is_empty() {
+                        return;
+                    }
+                    let child = spawner.spawn(&Command::shell("exec sleep 60")).unwrap();
+                    pids.lock().unwrap().push(child.id());
+                    panic!("a panic of the task, on purpose");
+                }
+            }
+        };
+        let mut runs = 0;
+        restarted("a test".to_owned(), shutdown, || {
+            runs += 1;
+            run()
+        })
+        .await;
+        assert_eq!(runs, 2);
+        let pid = pids.lock().unwrap()[0];
+        for _ in 0..500 {
+            if !exists(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the child of the task that panicked still runs");
+    }
 
     #[test]
     fn the_command_line_of_a_plugin() {

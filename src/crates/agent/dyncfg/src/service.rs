@@ -25,6 +25,7 @@ use crate::node::{
 use crate::outbox::{Change, Outbox, definition};
 use crate::restore::{Claim, Delivery, REPLAY_TIMEOUT};
 use crate::tree::Agent;
+use crate::writer::Writer;
 
 const SIGNED_ID: u32 = 1 << 0;
 const SAME_SPACE: u32 = 1 << 1;
@@ -93,6 +94,7 @@ pub(crate) struct State {
     pub files: Store,
     pub host: Uuid,
     pub schema_dirs: SchemaDirs,
+    pub writer: Writer,
     /// What to do once the lock is released.
     changes: Vec<Change>,
     me: Weak<DynCfg>,
@@ -541,6 +543,7 @@ impl DynCfg {
                 files,
                 host,
                 schema_dirs,
+                writer: Writer::start(runtime.clone()),
                 changes: Vec::new(),
                 me: me.clone(),
                 counter: 0,

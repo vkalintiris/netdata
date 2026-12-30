@@ -11,6 +11,7 @@ use nd_text::split::{Delimiters, split};
 use uuid::Uuid;
 
 use crate::daemon::{Request, message};
+use crate::files::FileOp;
 use crate::node::{
     ACCEPTED_DISABLED, Action, Current, Node, Owner, Phase, Restore, Saved, is_success,
     is_valid_id, now_ut, sanitize_cmds, status_of, template_of,
@@ -134,7 +135,12 @@ enum Step {
     /// The tree, which still needs the agent.
     Tree(Box<JsonWriter>),
     Ask(Box<Forward>),
+    /// The answer waits for the disk.
+    Write(FileOp, Then),
 }
+
+/// What follows a write, and the answer to give; `false` when the disk did not take it.
+pub(crate) type Then = Box<dyn FnOnce(&mut State, bool, &mut Vec<Effect>) -> Reply + Send>;
 
 fn words(command: &str) -> Vec<String> {
     let mut line = command.as_bytes().to_vec();
@@ -509,25 +515,47 @@ impl State {
         let Some(node) = self.nodes.get_mut(id) else {
             return answer(status::NOT_FOUND, NOT_FOUND_TEXT);
         };
-        let was = node.saved.user_disabled;
+        let (was, cmds) = (node.saved.clone(), node.cmds);
         match action {
             Action::Enable => node.saved.user_disabled = false,
             Action::Disable => node.saved.user_disabled = true,
             _ => {}
         }
-        if node.saved.user_disabled != was && !self.files.save(id, node) {
-            node.saved.user_disabled = was;
-            return answer(INTERNAL_ERROR, "could not save template policy");
+        let changed = node.saved.user_disabled != was.user_disabled;
+        let request = TemplateRequest {
+            id: id.to_string(),
+            action,
+            command: command.to_string(),
+            source: call.source.clone(),
+            transaction: call.transaction,
+        };
+        if !changed {
+            return Step::Answer(self.apply_template(&request, effects));
         }
+        self.store(id, was, cmds, effects, move |state, stored, effects| {
+            if stored {
+                state.apply_template(&request, effects)
+            } else {
+                message(INTERNAL_ERROR, "could not save template policy")
+            }
+        })
+    }
+
+    /// What is saved as the policy of a template, applied to its jobs.
+    fn apply_template(&mut self, request: &TemplateRequest, effects: &mut Vec<Effect>) -> Reply {
+        let (id, action) = (request.id.as_str(), request.action);
+        let Some(node) = self.nodes.get(id) else {
+            return message(status::NOT_FOUND, NOT_FOUND_TEXT);
+        };
         let binding = node.restore.binding;
         log_user_action(
             node.kind,
             id,
             action,
             None,
-            command,
-            &call.source,
-            call.transaction,
+            &request.command,
+            &request.source,
+            request.transaction,
         );
 
         if binding != 0 {
@@ -547,7 +575,55 @@ impl State {
                 effects.extend(self.replay(&job, action));
             }
         }
-        answer(status::OK, "applied to all template job")
+        message(status::OK, "applied to all template job")
+    }
+
+    /// Writes what `id` has saved now. `before` and `cmds` come back when the disk does not take it and nothing was
+    /// saved after it.
+    fn store(
+        &mut self,
+        id: &str,
+        before: Saved,
+        cmds: Cmds,
+        effects: &mut Vec<Effect>,
+        then: impl FnOnce(&mut State, bool, &mut Vec<Effect>) -> Reply + Send + 'static,
+    ) -> Step {
+        let new = !self.files.is_present(id);
+        let op = self
+            .nodes
+            .get_mut(id)
+            .and_then(|node| self.files.save(id, node));
+        let Some(op) = op else {
+            if let Some(node) = self.nodes.get_mut(id) {
+                (node.saved, node.cmds) = (before, cmds);
+            }
+            return Step::Answer(then(self, false, effects));
+        };
+        let (saves, marks) = (self.saves_of(id), self.marks(id));
+        let id = id.to_string();
+        Step::Write(
+            op,
+            Box::new(move |state, stored, effects| {
+                if !stored && state.saves_of(&id) == saves {
+                    if new {
+                        state.files.forget(&id);
+                    }
+                    // commands that the owner declared meanwhile stay
+                    let silent = state.marks(&id) == marks;
+                    if let Some(node) = state.nodes.get_mut(&id) {
+                        node.saved = before;
+                        if silent {
+                            node.cmds = cmds;
+                        }
+                    }
+                }
+                then(state, stored, effects)
+            }),
+        )
+    }
+
+    fn saves_of(&self, id: &str) -> u32 {
+        self.nodes.get(id).map_or(0, |n| n.saved.saves)
     }
 
     /// Keeps a new job under the daemon's control until the plugin has validated it.
@@ -674,15 +750,33 @@ impl State {
                             "dyncfg: you don't have enough edit permissions to execute this command",
                         );
                     }
-                    if !self.files.delete(id) {
+                    let Some(op) = self.files.delete(id) else {
                         return answer(
                             SERVICE_UNAVAILABLE,
                             "could not safely remove the saved configuration",
                         );
-                    }
-                    self.unlist(id);
-                    self.discard(id);
-                    return answer(status::OK, "");
+                    };
+                    let (id, saves) = (id.to_string(), self.saves_of(id));
+                    return Step::Write(
+                        op,
+                        Box::new(move |state, removed, _| {
+                            if !removed {
+                                return message(
+                                    SERVICE_UNAVAILABLE,
+                                    "could not safely remove the saved configuration",
+                                );
+                            }
+                            // saved again, or offered again, while the file was removed
+                            if state.saves_of(&id) == saves {
+                                state.files.forget(&id);
+                                if state.is_orphan(&id) {
+                                    state.unlist(&id);
+                                    state.discard(&id);
+                                }
+                            }
+                            message(status::OK, "")
+                        }),
+                    );
                 }
                 Some(action @ (Action::Get | Action::Test | Action::Userconfig)) if !orphan => {
                     let mut command = format!("config {found} {}", action.name());
@@ -704,9 +798,16 @@ impl State {
     }
 
     /// Stores what the owner accepted as the user's settings of `id`.
-    fn save_change(&mut self, id: &str, code: u16, pending: &Pending) -> bool {
+    fn save_change(
+        &mut self,
+        id: &str,
+        code: u16,
+        pending: &Pending,
+        effects: &mut Vec<Effect>,
+        then: impl FnOnce(&mut State, bool, &mut Vec<Effect>) -> Reply + Send + 'static,
+    ) -> Step {
         let Some(node) = self.nodes.get_mut(id) else {
-            return false;
+            return Step::Answer(then(self, false, effects));
         };
         let (saved, cmds) = (node.saved.clone(), node.cmds);
         node.cmds = sanitize_cmds(node.kind, SourceType::Dyncfg, node.cmds);
@@ -719,24 +820,33 @@ impl State {
         if pending.child.is_some() {
             node.saved.user_disabled = false;
         }
-        if !self.files.save(id, node) {
-            node.saved = saved;
-            node.cmds = cmds;
-            return false;
-        }
-        node.adopted(code);
-        true
+        let of = id.to_string();
+        let marks = self.marks(id);
+        self.store(id, saved, cmds, effects, move |state, stored, effects| {
+            let spoke = state.marks(&of) != marks;
+            if stored && let Some(node) = state.nodes.get_mut(&of) {
+                let latest = node.current.status;
+                node.adopted(code);
+                // what the plugin said while the disk was written is newer than its answer
+                if spoke {
+                    node.current.status = latest;
+                }
+            }
+            then(state, stored, effects)
+        })
     }
 
-    fn complete_add(
-        &mut self,
-        reply: Reply,
-        pending: &Pending,
-        effects: &mut Vec<Effect>,
-    ) -> Reply {
-        let Some(child) = pending.child.as_deref() else {
-            return reply;
+    /// Changes when the owner of `id` registers it or reports its status.
+    fn marks(&self, id: &str) -> Option<(u64, u64)> {
+        let node = self.nodes.get(id)?;
+        Some((node.restore.health, node.current.modified_ut))
+    }
+
+    fn complete_add(&mut self, reply: Reply, pending: Pending, effects: &mut Vec<Effect>) -> Step {
+        let Some(child) = pending.child.clone() else {
+            return Step::Answer(reply);
         };
+        let child = child.as_str();
         let code = reply.status;
         if pending.binding != 0 {
             if let Some(job) = self.nodes.get_mut(child)
@@ -745,7 +855,7 @@ impl State {
                 if !is_success(code) {
                     job.restore.stock_add = 0;
                     job.restore.edit_deadline = None;
-                    return reply;
+                    return Step::Answer(reply);
                 }
                 let deadline = job.restore.edit_deadline;
                 self.begin_add(child, pending.binding, pending.revision, deadline);
@@ -753,7 +863,7 @@ impl State {
             let Some(job) = self.nodes.get_mut(child).filter(|j| {
                 j.restore.parent == pending.binding && j.restore.revision == pending.revision
             }) else {
-                return message(SERVICE_UNAVAILABLE, "job registration changed");
+                return answer(SERVICE_UNAVAILABLE, "job registration changed");
             };
             if !is_success(code) {
                 if job.restore.published {
@@ -761,40 +871,54 @@ impl State {
                 } else {
                     self.discard(child);
                 }
-                return reply;
+                return Step::Answer(reply);
             }
         } else if !is_success(code) {
-            return reply;
+            return Step::Answer(reply);
         } else if !self.create_job(&pending.id, child, &pending.source) {
-            return message(SERVICE_UNAVAILABLE, "job unavailable");
+            return answer(SERVICE_UNAVAILABLE, "job unavailable");
         }
 
-        if !self.save_change(child, code, pending) {
-            if let Some(job) = self.nodes.get_mut(child) {
-                job.current.status = Status::Incomplete;
-            }
-            return message(INTERNAL_ERROR, "could not save the new job");
-        }
-        if pending.binding != 0
-            && let Some(job) = self.nodes.get_mut(child)
-        {
-            job.restore.add_saved = true;
-            if job.restore.published {
-                effects.extend(self.restore_begin(child, false));
-            }
-        }
-        reply
+        let of = child.to_string();
+        let kind = self
+            .nodes
+            .get(&pending.id)
+            .map_or_else(Default::default, |n| n.kind);
+        let binding = pending.binding;
+        let request = Logged::of(kind, &pending);
+        let marks = self.marks(child);
+        self.save_change(
+            child,
+            code,
+            &pending,
+            effects,
+            move |state, stored, effects| {
+                if !stored {
+                    let silent = state.marks(&of) == marks;
+                    if silent && let Some(job) = state.nodes.get_mut(&of) {
+                        job.current.status = Status::Incomplete;
+                    }
+                    return message(INTERNAL_ERROR, "could not save the new job");
+                }
+                if binding != 0
+                    && let Some(job) = state.nodes.get_mut(&of)
+                {
+                    job.restore.add_saved = true;
+                    if job.restore.published {
+                        effects.extend(state.restore_begin(&of, false));
+                    }
+                }
+                request.log(&reply);
+                reply
+            },
+        )
     }
 
     /// The owner answered a command that changes something.
-    fn complete(
-        &mut self,
-        pending: &Pending,
-        mut reply: Reply,
-        effects: &mut Vec<Effect>,
-    ) -> Reply {
-        let changed = || message(SERVICE_UNAVAILABLE, "registration changed");
-        let id = pending.id.as_str();
+    fn complete(&mut self, pending: Pending, mut reply: Reply, effects: &mut Vec<Effect>) -> Step {
+        let changed = || answer(SERVICE_UNAVAILABLE, "registration changed");
+        let id = pending.id.clone();
+        let id = id.as_str();
         let parent = self.parent_of(id).map(|p| p.restore.binding);
         let Some(node) = self.nodes.get_mut(id) else {
             return changed();
@@ -809,24 +933,9 @@ impl State {
             return changed();
         }
         let (kind, action) = (node.kind, pending.action);
-        let log = |reply: &Reply| {
-            if is_success(reply.status) {
-                log_user_action(
-                    kind,
-                    id,
-                    action,
-                    pending.name.as_deref(),
-                    &pending.command,
-                    &pending.source,
-                    pending.transaction,
-                );
-            }
-        };
 
         if action == Action::Add {
-            let reply = self.complete_add(reply, pending, effects);
-            log(&reply);
-            return reply;
+            return self.complete_add(reply, pending, effects);
         }
 
         if pending.restoring_disable {
@@ -859,64 +968,112 @@ impl State {
             }
         }
 
-        let mut corrected = false;
-        if is_success(reply.status) {
-            let Some(node) = self.nodes.get_mut(id) else {
-                return changed();
-            };
-            let was_disabled = node.saved.user_disabled;
-            match action {
-                Action::Update => {
-                    let latest = node.current.status;
-                    if !self.save_change(id, reply.status, pending) {
-                        reply = message(INTERNAL_ERROR, "could not save configuration");
-                    }
-                    if pending.binding != 0
-                        && let Some(node) = self.nodes.get_mut(id)
-                    {
-                        corrected = node.restore.phase != Phase::Adopted;
-                        node.restore.phase = Phase::Adopted;
-                        if node.restore.health != pending.health {
-                            node.current.status = latest;
-                        }
-                    }
-                }
-                Action::Enable | Action::Disable => {
-                    node.restore.disable_requested = false;
-                    node.saved.user_disabled = action == Action::Disable;
-                }
-                Action::Remove => {
-                    if self.files.delete(id) {
-                        log(&reply);
-                        self.unlist(id);
-                        self.discard(id);
-                        return reply;
-                    }
-                    reply = message(INTERNAL_ERROR, "could not remove saved configuration");
-                }
-                _ => {}
-            }
-            if let Some(node) = self.nodes.get_mut(id)
-                && node.saved.user_disabled != was_disabled
-                && !self.files.save(id, node)
-            {
-                node.saved.user_disabled = was_disabled;
-                reply = message(INTERNAL_ERROR, "could not save configuration");
-            }
-            log(&reply);
+        let logged = Logged::of(kind, &pending);
+        let done = Done {
+            logged,
+            binding: pending.binding,
+            revision: pending.revision,
+            parent,
+        };
+        if !is_success(reply.status) {
+            return Step::Answer(self.completed(&done, reply, false, effects));
         }
+        let Some(node) = self.nodes.get_mut(id) else {
+            return changed();
+        };
+        let failed = || message(INTERNAL_ERROR, "could not save configuration");
+        match action {
+            Action::Update => {
+                let (latest, code) = (node.current.status, reply.status);
+                let (health, of) = (pending.health, id.to_string());
+                let answered = node.restore.health;
+                self.save_change(
+                    id,
+                    code,
+                    &pending,
+                    effects,
+                    move |state, stored, effects| {
+                        let reply = if stored { reply } else { failed() };
+                        let mut corrected = false;
+                        if done.binding != 0
+                            && let Some(node) = state.nodes.get_mut(&of)
+                            && node.restore.binding == done.binding
+                        {
+                            corrected = node.restore.phase != Phase::Adopted;
+                            node.restore.phase = Phase::Adopted;
+                            // a report between the command and its answer stands, and one since the answer too
+                            if answered != health && node.restore.health == answered {
+                                node.current.status = latest;
+                            }
+                        }
+                        state.completed(&done, reply, corrected, effects)
+                    },
+                )
+            }
+            Action::Enable | Action::Disable => {
+                node.restore.disable_requested = false;
+                let (was, cmds) = (node.saved.clone(), node.cmds);
+                node.saved.user_disabled = action == Action::Disable;
+                if node.saved.user_disabled == was.user_disabled {
+                    return Step::Answer(self.completed(&done, reply, false, effects));
+                }
+                self.store(id, was, cmds, effects, move |state, stored, effects| {
+                    let reply = if stored { reply } else { failed() };
+                    state.completed(&done, reply, false, effects)
+                })
+            }
+            Action::Remove => {
+                let refused = || message(INTERNAL_ERROR, "could not remove saved configuration");
+                let Some(op) = self.files.delete(id) else {
+                    return Step::Answer(self.completed(&done, refused(), false, effects));
+                };
+                let (of, saves) = (id.to_string(), self.saves_of(id));
+                Step::Write(
+                    op,
+                    Box::new(move |state, removed, effects| {
+                        if !removed {
+                            return state.completed(&done, refused(), false, effects);
+                        }
+                        done.logged.log(&reply);
+                        // saved again while the file was removed: the later command stands
+                        if state.saves_of(&of) == saves {
+                            state.files.forget(&of);
+                            state.unlist(&of);
+                            state.discard(&of);
+                        }
+                        reply
+                    }),
+                )
+            }
+            _ => Step::Answer(self.completed(&done, reply, false, effects)),
+        }
+    }
 
-        if pending.binding != 0
+    /// What ends a command that changes something, after what it saved is on the disk.
+    fn completed(
+        &mut self,
+        done: &Done,
+        reply: Reply,
+        corrected: bool,
+        effects: &mut Vec<Effect>,
+    ) -> Reply {
+        done.logged.log(&reply);
+        let (id, action) = (done.logged.id.as_str(), done.logged.action);
+        if done.binding != 0
             && let Some(node) = self.nodes.get_mut(id)
+            && node.restore.binding == done.binding
         {
             let r = &mut node.restore;
-            r.mutation = None;
-            r.edit_revision = 0;
-            r.edit_deadline = None;
+            // not what a later command has set while this one waited for the disk
+            if r.edit_revision <= done.revision {
+                r.mutation = None;
+                r.edit_revision = 0;
+                r.edit_deadline = None;
+            }
             let toggled = matches!(action, Action::Enable | Action::Disable);
             // the template's policy changed while the command was on its way
-            if parent.is_some()
-                && r.revision != pending.revision
+            if done.parent.is_some()
+                && r.revision != done.revision
                 && (corrected || toggled || r.policy_pending)
             {
                 effects.extend(self.apply_policy(id, Action::Enable));
@@ -935,18 +1092,23 @@ impl DynCfg {
             ));
             return;
         }
-        let step = self.locked(|state, effects| {
+        let step = self.settle(responder, |state, effects| {
             if catch_all {
                 state.catch_all(&call, effects)
             } else {
                 state.intercept(&call, &call.command, effects)
             }
         });
+        let Some((step, responder)) = step else {
+            return;
+        };
 
         let forward = match step {
             Step::Answer(reply) => return responder.respond(reply),
             Step::Tree(json) => return responder.respond(tree::reply(*json, &self.agent())),
             Step::Ask(forward) => *forward,
+            // `settle` has taken it
+            Step::Write(..) => return,
         };
         let pending = forward.pending;
         let provider = match forward.owner {
@@ -960,7 +1122,7 @@ impl DynCfg {
                     source: &pending.source,
                     saved: false,
                 });
-                return responder.respond(self.finish(&pending, reply));
+                return self.finish(pending, reply, responder);
             }
             Owner::Plugin(provider) => provider,
         };
@@ -969,7 +1131,7 @@ impl DynCfg {
             && let Err(reason) = validate_payload(payload)
         {
             let reply = Reply::error(BAD_REQUEST, &reason);
-            return responder.respond(self.finish(&pending, reply));
+            return self.finish(pending, reply, responder);
         }
         let transaction = call.transaction;
         lock(&self.in_flight).insert(transaction, provider.clone());
@@ -982,7 +1144,7 @@ impl DynCfg {
                 )
             });
             lock(&dyncfg.in_flight).remove(&transaction);
-            responder.respond(dyncfg.finish(&pending, reply));
+            dyncfg.finish(pending, reply, responder);
         });
         let cancelled = call.cancelled.clone();
         provider.start(
@@ -999,12 +1161,94 @@ impl DynCfg {
         }
     }
 
-    fn finish(self: &Arc<Self>, pending: &Pending, reply: Reply) -> Reply {
+    /// Runs on the task that has the answer of the owner, so that answers take effect in their order.
+    fn finish(self: &Arc<Self>, pending: Pending, reply: Reply, responder: Responder) {
         if !pending.action.is_mutation() {
-            return reply;
+            return responder.respond(reply);
         }
-        self.locked(|state, effects| state.complete(pending, reply, effects))
+        let step = self.settle(responder, |state, effects| {
+            state.complete(pending, reply, effects)
+        });
+        if let Some((Step::Answer(reply), responder)) = step {
+            responder.respond(reply);
+        }
     }
+
+    /// Takes a step under the lock. One that writes goes to the writer there, which keeps the order of the writes,
+    /// and is answered from there; any other comes back.
+    fn settle(
+        self: &Arc<Self>,
+        responder: Responder,
+        step: impl FnOnce(&mut State, &mut Vec<Effect>) -> Step,
+    ) -> Option<(Step, Responder)> {
+        self.locked(|state, effects| match step(state, effects) {
+            Step::Write(op, then) => {
+                let dyncfg = self.clone();
+                state.writer.submit(op, move |stored| {
+                    let reply = dyncfg.locked(|state, effects| then(state, stored, effects));
+                    responder.respond(reply);
+                });
+                None
+            }
+            other => Some((other, responder)),
+        })
+    }
+}
+
+/// A command on a template, for when its policy is saved.
+struct TemplateRequest {
+    id: String,
+    action: Action,
+    command: String,
+    source: String,
+    transaction: Uuid,
+}
+
+/// What the log says about a command of a user that succeeded.
+struct Logged {
+    kind: ConfigType,
+    id: String,
+    action: Action,
+    name: Option<String>,
+    command: String,
+    source: String,
+    transaction: Uuid,
+}
+
+impl Logged {
+    fn of(kind: ConfigType, pending: &Pending) -> Self {
+        Self {
+            kind,
+            id: pending.id.clone(),
+            action: pending.action,
+            name: pending.name.clone(),
+            command: pending.command.clone(),
+            source: pending.source.clone(),
+            transaction: pending.transaction,
+        }
+    }
+
+    fn log(&self, reply: &Reply) {
+        if is_success(reply.status) {
+            log_user_action(
+                self.kind,
+                &self.id,
+                self.action,
+                self.name.as_deref(),
+                &self.command,
+                &self.source,
+                self.transaction,
+            );
+        }
+    }
+}
+
+/// What [`State::completed`] needs of the command.
+struct Done {
+    logged: Logged,
+    binding: u64,
+    revision: u64,
+    parent: Option<u64>,
 }
 
 fn log_user_action(
@@ -1035,6 +1279,8 @@ fn log_user_action(
         user => format!("by user '{user}', IP '{}'", field("ip")),
     };
     tracing::info!(
+        // what C logs it at
+        priority = "notice",
         module = "DYNCFG",
         msg_id = nd_log::msgid::DYNCFG_USER_ACTION,
         request,

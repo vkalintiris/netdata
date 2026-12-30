@@ -22,7 +22,7 @@ pub(super) fn plugin_name(filename: &str) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Found {
     pub name: String,
     pub filename: OsString,

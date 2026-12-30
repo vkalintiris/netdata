@@ -250,3 +250,90 @@ async fn a_panic_in_the_handler_restarts_the_plugin() {
     wait_until("the plugins", || started.iter().all(|&pid| !exists(pid))).await;
     supervisor.shutdown().await;
 }
+
+/// Panics the first time the options of a plugin are read: in its task, outside the handler.
+#[derive(Default)]
+struct PanicsOnce(std::sync::atomic::AtomicBool);
+
+impl PluginConfig for PanicsOnce {
+    fn exists(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn boolean(&self, _: &str, _: &str, default: bool) -> bool {
+        default
+    }
+    fn seconds(&self, _: &str, _: &str, default: u32) -> u32 {
+        let first = !self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!first, "a panic of the task of a plugin, on purpose");
+        default
+    }
+    fn text(&self, _: &str, _: &str, default: &str) -> String {
+        default.to_owned()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_whose_task_panicked_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), "x.plugin", "echo DISABLE");
+    let recorder = Arc::new(Recorder::default());
+    let supervisor = Supervisor::start(
+        spawner(),
+        Arc::new(PanicsOnce::default()),
+        Settings {
+            directories: vec![dir.path().to_owned()],
+            scan_every: Duration::from_secs(60),
+            update_every: 1,
+            ipmi_by_default: false,
+            environment: Vec::new(),
+        },
+        recorder.clone(),
+    );
+    wait_until("the plugin", || !recorder.of("x").is_empty()).await;
+    supervisor.shutdown().await;
+}
+
+/// Panics in the first run, before anything was collected.
+#[derive(Default)]
+struct PanicsFirst(std::sync::atomic::AtomicU32);
+
+impl Handler for PanicsFirst {
+    async fn serve(&self, _: &Plugin, lines: &mut Lines, _: &Stdin) -> Report {
+        let run = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        lines.next().await;
+        assert!(run != 0, "a panic of the handler, on purpose");
+        Report {
+            collections: 1,
+            end: End::Disabled,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_of_the_reader_is_not_held_against_the_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pids");
+    // it fails on the way out, as one that is disconnected in the middle of its work may
+    plugin(
+        dir.path(),
+        "x.plugin",
+        &format!(
+            "echo $$ >>{}; echo line; while read l; do :; done; exit 1",
+            file.display()
+        ),
+    );
+    let supervisor = Supervisor::start(
+        spawner(),
+        Arc::new(Config::default()),
+        Settings {
+            directories: vec![dir.path().to_owned()],
+            scan_every: Duration::from_secs(60),
+            update_every: 1,
+            ipmi_by_default: false,
+            environment: Vec::new(),
+        },
+        Arc::new(PanicsFirst::default()),
+    );
+    pids(&file, 2).await;
+    supervisor.shutdown().await;
+}

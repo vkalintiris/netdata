@@ -100,7 +100,8 @@ impl<L: Link> Provider for Remote<L> {
         if !self.link.send(message)
             && let Some(responder) = self.take(transaction)
         {
-            tracing::error!(command = %call.command, "FUNCTION: failed to send it to the plugin");
+            // the link says why, not for each call
+            tracing::debug!(command = %call.command, "FUNCTION: failed to send it to the plugin");
             responder.respond(Reply::error(
                 status::SERVICE_UNAVAILABLE,
                 "Failed to send this request to the plugin that offered it.",

@@ -18,7 +18,10 @@ mod node;
 mod outbox;
 mod restore;
 mod service;
+#[cfg(test)]
+mod tests;
 mod tree;
+mod writer;
 
 pub use command::api_command;
 pub use daemon::{Configurable, Declaration, Request, message};

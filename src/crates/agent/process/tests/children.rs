@@ -351,7 +351,8 @@ async fn an_endless_stderr_line_and_one_that_never_stops() {
     let mut c = Command::shell("exec cat /dev/urandom >&2");
     c.stderr(nd_process::Stderr::Log("noise".into()));
     let child = spawner.spawn(&c).unwrap();
-    wait_until("the limit", || log.0.lock().unwrap().len() >= 50).await;
+    // a line costs one more for each KiB, so the limit of 50 can be reached with a few lines less
+    wait_until("the limit", || log.0.lock().unwrap().len() >= 30).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     // it is not read any more, and can still be stopped at once
     let read = log.0.lock().unwrap().len();
