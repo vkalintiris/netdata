@@ -271,9 +271,14 @@ impl Cache {
         self.look(key, true)
     }
 
-    /// As [`get`](Self::get), for a caller that leaves what is missing to a later `get`: that one counts the miss.
+    /// As [`get`](Self::get), for a caller that may leave what is missing to a later `get`: that one counts the miss. If the
+    /// caller makes it instead, it calls [`count_miss`](Self::count_miss).
     pub fn find(&self, key: &Key) -> Option<Value> {
         self.look(key, false)
+    }
+
+    pub fn count_miss(&self, key: &Key) {
+        lock(self.shard(key)).misses += 1;
     }
 
     fn look(&self, key: &Key, count_miss: bool) -> Option<Value> {

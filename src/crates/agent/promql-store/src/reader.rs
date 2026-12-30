@@ -18,7 +18,8 @@ const BLOCK: u64 = 4096;
 pub(crate) fn read_error(error: db::ReadError) -> ReadError {
     ReadError {
         cause: match error.cause {
-            db::ReadCause::Cancelled => ReadCause::Cancelled,
+            // the second never comes out of a reader
+            db::ReadCause::Cancelled | db::ReadCause::NotCached => ReadCause::Cancelled,
             db::ReadCause::Io => ReadCause::Io,
             db::ReadCause::Extent => ReadCause::Extent,
             db::ReadCause::Checksum => ReadCause::Checksum,

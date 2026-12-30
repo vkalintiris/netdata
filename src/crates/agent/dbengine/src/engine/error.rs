@@ -6,8 +6,10 @@ use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReadCause {
-    /// The caller asked to stop, or to read no file.
+    /// The caller asked to stop.
     Cancelled,
+    /// It is not in memory, and the caller wanted no file to be read. It reads the file later, so no query ends with this.
+    NotCached,
     /// The system could not read the file.
     Io,
     /// An extent has an impossible size, header or content.
@@ -83,6 +85,7 @@ impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.cause {
             ReadCause::Cancelled => "the read was cancelled",
+            ReadCause::NotCached => "not in memory",
             ReadCause::Io => "the file cannot be read",
             ReadCause::Extent => "invalid extent",
             ReadCause::Checksum => "wrong checksum",

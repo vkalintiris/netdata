@@ -257,6 +257,10 @@ impl TierState {
             let found = file.find_pages(from, &entry.uuid, first, last, &mut pages);
             if let Err(e) = found {
                 error.get_or_insert(e);
+                // the caller looks again with `read`
+                if !read {
+                    break;
+                }
             }
         }
         pages.sort_by_key(|page| page.start);
@@ -289,6 +293,7 @@ impl TierState {
                     return Some(data);
                 }
                 let extent = file.cached_extent(&self.shared.cache, *offset)?;
+                self.shared.cache.count_miss(&key);
                 // `load` reports what is wrong with it
                 self.keep_page(entry, page, &extent, key).ok()
             }

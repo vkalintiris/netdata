@@ -317,7 +317,7 @@ impl DataFile {
             metrics.dedup_by_key(|(uuid, _)| *uuid);
             return Ok(metrics);
         }
-        let index = self.index_file(true)?;
+        let index = self.index_file()?;
         let header = &index.header;
         let mut list = vec![0; header.metric_count as usize * v2::METRIC_BYTES];
         index
@@ -374,7 +374,12 @@ impl DataFile {
             }
         }
 
-        let index = self.index_file(from.read)?;
+        let index = match from.read {
+            true => self.index_file()?,
+            false => self
+                .open_index_file()
+                .ok_or_else(|| self.error(ReadCause::NotCached))?,
+        };
         let Some(metric) = self.find_metric(from, &index, uuid)? else {
             return Ok(());
         };
@@ -551,7 +556,7 @@ impl DataFile {
             return Ok(block);
         }
         if !from.read {
-            return Err(self.error(ReadCause::Cancelled));
+            return Err(self.error(ReadCause::NotCached));
         }
         let mut block = vec![0; BLOCK_SIZE];
         let offset = u64::from(number) * BLOCK_SIZE as u64;
@@ -567,17 +572,19 @@ impl DataFile {
     pub fn keep_readable(&self) {
         let _ = self.data();
         if self.is_sealed() {
-            let _ = self.index_file(true);
+            let _ = self.index_file();
         }
     }
 
-    fn index_file(&self, open: bool) -> Result<Arc<IndexFile>, ReadError> {
+    /// The journal v2 for whoever does not want to wait. None when it is not open, or another thread is opening it now.
+    fn open_index_file(&self) -> Option<Arc<IndexFile>> {
+        self.index_file.try_lock().ok()?.clone()
+    }
+
+    fn index_file(&self) -> Result<Arc<IndexFile>, ReadError> {
         let mut place = lock(&self.index_file);
         if let Some(index) = &*place {
             return Ok(Arc::clone(index));
-        }
-        if !open {
-            return Err(self.error(ReadCause::Cancelled));
         }
         let file = File::open(self.dir.file(FileKind::JournalV2, self.fileno))
             .map_err(|e| self.not_opened(&e))?;

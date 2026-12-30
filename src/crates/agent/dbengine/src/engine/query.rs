@@ -253,10 +253,6 @@ impl QueryCursor {
                 optimal_end: 0,
             });
         }
-        let ahead_now = reads_ahead
-            && after <= before
-            && priority != Priority::SynchronousFirst
-            && !query.is_in_memory();
         let mut cursor = Self {
             query,
             reads_ahead,
@@ -266,16 +262,17 @@ impl QueryCursor {
             loaded: 0,
             page: None,
         };
-        if ahead_now {
+        if reads_ahead && priority != Priority::SynchronousFirst {
             cursor.look_ahead();
         }
         cursor
     }
 
     /// Keeps the next pages at hand. What the cache has is taken here; a thread is asked only for what has to be read
-    /// or uncompressed. Only when half of the pages are used up, so that it gets several of them at once.
+    /// or uncompressed.
     fn look_ahead(&mut self) {
         self.loaded = self.loaded.max(self.next_page);
+        // while half of the pages are left there is time: later a thread gets several of them at once
         if self.loaded >= self.next_page + AHEAD / 2 {
             return;
         }
@@ -344,13 +341,6 @@ impl QueryCursor {
         let count = usize::try_from(served.min(slots.into())).unwrap_or(0);
         let count = count.min(out.len());
         cursor.read(&data.page, time, step, &mut out[..count])
-    }
-}
-
-impl Query {
-    /// Whether the plan needs no file. Then it is made at once, and there is nothing to read ahead.
-    fn is_in_memory(&self) -> bool {
-        self.metric.state().times.on_disk().last() < self.after
     }
 }
 
