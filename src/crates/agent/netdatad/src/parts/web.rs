@@ -98,7 +98,13 @@ impl Web {
 pub struct Front {
     web: OnceLock<Web>,
     /// For the charts of the daemon.
-    counters: OnceLock<Arc<Counters>>,
+    counters: Arc<Counters>,
+}
+
+impl Front {
+    pub fn counters(&self) -> &Arc<Counters> {
+        &self.counters
+    }
 }
 
 impl Handler for Front {
@@ -145,23 +151,18 @@ impl Handler for Front {
         if let Some(web) = self.web.get() {
             web.site.transactions.sent(request.transaction, done.sent);
         }
-        if let Some(counters) = self.counters.get() {
-            counters.request_completed(done.prepare + done.send, done.size, done.sent);
-            counters.web_bytes(done.received, done.wire);
-        }
+        self.counters
+            .request_completed(done.prepare + done.send, done.size, done.sent);
+        self.counters.web_bytes(done.received, done.wire);
         log_access(request, done);
     }
 
     fn connected(&self) {
-        if let Some(counters) = self.counters.get() {
-            counters.client_connected();
-        }
+        self.counters.client_connected();
     }
 
     fn disconnected(&self) {
-        if let Some(counters) = self.counters.get() {
-            counters.client_disconnected();
-        }
+        self.counters.client_disconnected();
     }
 }
 
@@ -237,12 +238,6 @@ impl Bound {
 
     pub fn front(&self) -> &Arc<Front> {
         &self.front
-    }
-
-    /// Whom to tell of clients and requests.
-    pub fn count(&self, counters: Arc<Counters>) {
-        // there is one
-        let _ = self.front.counters.set(counters);
     }
 }
 

@@ -375,7 +375,7 @@ pub async fn run(ground: Ground) -> bool {
 
     steps.next("cloud configuration");
     let front = bound.front().clone();
-    let opened = cloud::open(&settings, &guid, &metadata, &front, started);
+    let opened = cloud::open(&settings, &hosts, &guid, &metadata, &front, started);
     let (cloud, cloud_facts) = (opened.cloud.clone(), opened.facts.clone());
     let files = Files {
         settings: settings.clone(),
@@ -498,11 +498,11 @@ pub async fn run(ground: Ground) -> bool {
     health::start(&mut parts, &health, &rules, &commands).await;
     alerts::start(&mut parts, &rules, &commands).await;
 
-    let pulse = pulse::open(&settings, &model.hosts);
-    cloud_facts.connect(&streaming, pulse.counters());
+    let pulse = pulse::open(&settings, &model.hosts, front.counters());
+    cloud_facts.connect(&streaming);
 
     steps.next("claiming info");
-    let ready = cloud::join(opened, &model.hosts, &contexts, &health, &commands).await;
+    let ready = cloud::join(opened, &contexts, &health, &commands).await;
 
     let dirs = &settings.directories;
     let exporting =
@@ -516,7 +516,6 @@ pub async fn run(ground: Ground) -> bool {
 
     steps.next("web server api");
     let web_load = bound.load();
-    bound.count(pulse.counters().clone());
     let notification_methods = Arc::default();
     web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
     let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
@@ -535,7 +534,7 @@ pub async fn run(ground: Ground) -> bool {
         health: health.clone(),
         rules: rules.clone(),
         queries,
-        counters: pulse.counters().clone(),
+        counters: front.counters().clone(),
         all_metrics: AllMetricsEndpoint {
             metrics: AllMetrics::new(exporting.prometheus, &settings.host.access_prefix),
             source: source.clone(),

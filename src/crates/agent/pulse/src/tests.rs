@@ -206,7 +206,7 @@ fn daemon(extended: bool) -> Daemon {
         &[(1, "netdata", 100, 50), (2, "P[proc]", 10, 0)],
     );
     Daemon {
-        pulse: Pulse::with_proc(hosts.clone(), extended, dir.path().into()),
+        pulse: Pulse::with_proc(hosts.clone(), extended, Arc::default(), dir.path().into()),
         recorder: Recorder::new(),
         proc_self: dir,
         hosts,

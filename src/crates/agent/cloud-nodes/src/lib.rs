@@ -6,9 +6,10 @@
 //!
 //! # How the daemon joins it
 //!
-//! 1. [`Nodes::new`], with its [`Daemon`]. It is the [`nd_cloud::Agent`], and the [`nd_health::Cloud`] of health.
+//! 1. [`Nodes::new`], with its [`Daemon`] and the hosts of the model, of which there is none yet. It is the [`nd_cloud::Agent`], and the [`nd_health::Cloud`] of health.
 //! 2. `nd_cloud::Cloud::new(config, nodes, Queries::new(site, handler))` gives the connection and the commands of Cloud.
-//! 3. [`Nodes::join`] with the hosts, the connection, the contexts and health. Before the claim is loaded.
+//! 3. [`Nodes::join`] with the connection, the contexts and health, which all have the nodes already. It needs the local host,
+//!    and comes before the claim is loaded.
 //! 4. The hooks of the model, the functions, the contexts and the streams call the methods with the names of the events.
 //!    None of them waits.
 //! 5. A thread for [`Nodes::run`]. [`Nodes::stop`] ends it.
@@ -91,22 +92,29 @@ pub struct Settings {
     pub stored_claim: Option<Uuid>,
 }
 
-/// What [`Nodes`] reports from. It keeps only weak references to what the daemon ends first.
-pub struct Joined<'a> {
-    pub hosts: &'a Arc<Hosts>,
+/// What [`Nodes`] reports from, and what has the nodes itself. It keeps only weak references to what the daemon ends first.
+pub struct Joined {
     pub cloud: Cloud,
     pub contexts: Arc<dyn Contexts>,
     /// None when health is off.
     pub alerts: Option<Arc<dyn Alerts>>,
 }
 
+/// Of [`Joined`].
+struct Sources {
+    contexts: Weak<dyn Contexts>,
+    alerts: Option<Weak<dyn Alerts>>,
+}
+
 /// The nodes of this agent, as Cloud knows them.
+///
+/// Until [`Self::join`] the daemon starts, and there is no connection: events leave their marks, and nothing is sent.
 pub struct Nodes {
     settings: Settings,
     daemon: Arc<dyn Daemon>,
-    hosts: OnceLock<Weak<Hosts>>,
-    contexts: OnceLock<Weak<dyn Contexts>>,
-    alerts: OnceLock<Weak<dyn Alerts>>,
+    /// Their hooks have the nodes.
+    hosts: Weak<Hosts>,
+    sources: OnceLock<Sources>,
     /// The connection has this as its agent, so [`Self::run`] lets go of it at the end.
     line: RwLock<Option<Arc<dyn Line>>>,
     /// The claim that the node ids belong to.
@@ -122,11 +130,12 @@ pub struct Nodes {
 }
 
 impl Nodes {
-    pub fn new(settings: Settings, daemon: Arc<dyn Daemon>) -> Arc<Self> {
+    pub fn new(settings: Settings, daemon: Arc<dyn Daemon>, hosts: &Arc<Hosts>) -> Arc<Self> {
         let start = Instant::now();
         Arc::new(Self::with_clock(
             settings,
             daemon,
+            hosts,
             Box::new(move || start.elapsed()),
         ))
     }
@@ -134,15 +143,15 @@ impl Nodes {
     fn with_clock(
         settings: Settings,
         daemon: Arc<dyn Daemon>,
+        hosts: &Arc<Hosts>,
         clock: Box<dyn Fn() -> Duration + Send + Sync>,
     ) -> Self {
         Self {
             claim: Mutex::new(settings.stored_claim),
             settings,
             daemon,
-            hosts: OnceLock::new(),
-            contexts: OnceLock::new(),
-            alerts: OnceLock::new(),
+            hosts: Arc::downgrade(hosts),
+            sources: OnceLock::new(),
             line: RwLock::default(),
             board: Mutex::default(),
             news: Notify::new(),
@@ -153,24 +162,23 @@ impl Nodes {
     }
 
     /// Once, when this agent has its own host.
-    pub fn join(&self, to: Joined<'_>) {
-        self.join_line(to.hosts, Arc::new(to.cloud), &to.contexts, to.alerts);
+    pub fn join(&self, to: Joined) {
+        self.join_line(Arc::new(to.cloud), &to.contexts, to.alerts.as_ref());
     }
 
     fn join_line(
         &self,
-        hosts: &Arc<Hosts>,
         line: Arc<dyn Line>,
         contexts: &Arc<dyn Contexts>,
-        alerts: Option<Arc<dyn Alerts>>,
+        alerts: Option<&Arc<dyn Alerts>>,
     ) {
-        let _ = self.hosts.set(Arc::downgrade(hosts));
-        let _ = self.contexts.set(Arc::downgrade(contexts));
-        if let Some(alerts) = alerts {
-            let _ = self.alerts.set(Arc::downgrade(&alerts));
-        }
+        // only the first call counts
+        self.sources.get_or_init(|| Sources {
+            contexts: Arc::downgrade(contexts),
+            alerts: alerts.map(Arc::downgrade),
+        });
         *self.line.write() = Some(line);
-        if let Some(local) = hosts.localhost() {
+        if let Some(local) = self.hosts().and_then(|hosts| hosts.localhost()) {
             // with this source they survive a reload of the labels
             let source = LabelSource::AUTO | LabelSource::ACLK;
             local.change_labels(|labels| {
@@ -211,18 +219,20 @@ impl Nodes {
         self.has_ended.load(Ordering::Acquire)
     }
 
+    /// `None` when the model is gone.
     fn hosts(&self) -> Option<Arc<Hosts>> {
-        self.hosts.get()?.upgrade()
+        self.hosts.upgrade()
     }
 
     fn contexts(&self) -> Option<Arc<dyn Contexts>> {
-        self.contexts.get()?.upgrade()
+        self.sources.get()?.contexts.upgrade()
     }
 
     fn alerts(&self) -> Option<Arc<dyn Alerts>> {
-        self.alerts.get()?.upgrade()
+        self.sources.get()?.alerts.as_ref()?.upgrade()
     }
 
+    /// `None` before the nodes are joined, and after [`Self::run`].
     fn line(&self) -> Option<Arc<dyn Line>> {
         self.line.read().clone()
     }

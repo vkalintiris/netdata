@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The charts of the daemon about itself: `nd-pulse`.
 //!
-//! - Needs: what the other parts count, in [`Sources`]; and the model for the charts.
-//! - Gives: [`Counters`], for whoever counts as it happens: the web server and its queries.
+//! - Needs: what the other parts count, in [`Sources`]; [`Counters`], where the web server, its queries and Cloud count as it
+//!   happens; and the model for the charts.
 //! - Runs: a thread, each `[pulse] update every`. It is not a task, as the engine asks the file system for its figures.
 //! - Start: [`open`] after the model, the thread last. Stop: [`Step::Workers`], late, so that it sees what the others do.
 //!   What it asks then may be stopped, but is still there.
@@ -125,8 +125,8 @@ impl Sources {
 }
 
 /// The uptime counts from here.
-pub fn open(settings: &Settings, hosts: &Arc<Hosts>) -> Pulse {
-    Pulse::new(hosts.clone(), settings.extended_pulse)
+pub fn open(settings: &Settings, hosts: &Arc<Hosts>, counters: &Arc<Counters>) -> Pulse {
+    Pulse::new(hosts.clone(), settings.extended_pulse, counters.clone())
 }
 
 pub fn start(

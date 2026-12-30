@@ -19,22 +19,21 @@ use crate::parts::streaming::Streaming;
 pub struct Facts {
     metadata: Arc<Metadata>,
     streaming: OnceLock<Weak<Streaming>>,
-    counters: OnceLock<Arc<Counters>>,
+    counters: Arc<Counters>,
 }
 
 impl Facts {
-    pub fn new(metadata: Arc<Metadata>) -> Self {
+    pub fn new(metadata: Arc<Metadata>, counters: Arc<Counters>) -> Self {
         Self {
             metadata,
             streaming: OnceLock::new(),
-            counters: OnceLock::new(),
+            counters,
         }
     }
 
-    pub fn connect(&self, streaming: &Arc<Streaming>, counters: &Arc<Counters>) {
-        // there is one of each
+    pub fn connect(&self, streaming: &Arc<Streaming>) {
+        // there is one
         let _ = self.streaming.set(Arc::downgrade(streaming));
-        let _ = self.counters.set(counters.clone());
     }
 
     fn streaming(&self) -> Option<Arc<Streaming>> {
@@ -75,8 +74,6 @@ impl Daemon for Facts {
         }
     }
     fn message_acked(&self, latency: Duration) {
-        if let Some(counters) = self.counters.get() {
-            counters.cloud_acknowledged(latency);
-        }
+        self.counters.cloud_acknowledged(latency);
     }
 }

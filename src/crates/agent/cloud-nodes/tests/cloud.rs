@@ -4,8 +4,8 @@
 #[path = "../../cloud/tests/common/mod.rs"]
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use common::{FakeCloud, Order, Seen, field_number, field_text, topic};
@@ -91,14 +91,11 @@ impl Backend for Database {
     fn host_retention_changed(&self, _: &Uuid, _: Option<Span>) {}
 }
 
-#[derive(Default)]
-struct Subsystems(OnceLock<Arc<Nodes>>);
+struct Subsystems(Arc<Nodes>);
 
 impl Hooks for Subsystems {
     fn host_changed(&self, host: &Arc<Host>) {
-        if let Some(nodes) = self.0.get() {
-            nodes.host_changed(host);
-        }
+        self.0.host_changed(host);
     }
     fn host_data(&self, host: &Host) -> HostData {
         nd_contexts::model::host_data(host)
@@ -183,6 +180,7 @@ async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     common::prepare(dir.path(), &fake);
     let daemon = Arc::new(FakeDaemon::default());
+    let hosts = Hosts::unconnected(nd_model::Settings::default());
     let nodes = Nodes::new(
         Settings {
             version: "v2.0".into(),
@@ -190,10 +188,9 @@ async fn world() -> World {
             ..Settings::default()
         },
         daemon.clone(),
+        &hosts,
     );
-    let hooks = Arc::new(Subsystems::default());
-    let _ = hooks.0.set(nodes.clone());
-    let hosts = Hosts::new(nd_model::Settings::default(), hooks);
+    hosts.connect(Arc::new(Subsystems(nodes.clone()))).unwrap();
     let spec = HostSpec {
         machine_guid: GUID,
         hostname: "here",
@@ -236,7 +233,6 @@ async fn world() -> World {
     let (cloud, commands) = Cloud::new(config, nodes.clone(), Arc::new(queries));
     let as_contexts: Arc<dyn Contexts> = contexts.clone();
     nodes.join(Joined {
-        hosts: &hosts,
         cloud: cloud.clone(),
         contexts: as_contexts,
         alerts: None,

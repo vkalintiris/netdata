@@ -7,7 +7,7 @@
 //!   `line` knows the claim and the state of the connection.
 //! - Runs: the connection is a task. A thread sends what the nodes have to tell. Another task looks each second at what has no
 //!   event: the alerts, virtual nodes that come and go, and the state for the status file.
-//! - Start: [`open`] before the model, as its hooks need it. [`join`] once there are hosts and contexts, before the web server:
+//! - Start: [`open`] before the first host, as the hooks of the model need it. [`join`] once there are hosts and contexts, before the web server:
 //!   it loads the claim, or claims. [`start`] when all is ready, because Cloud asks at once.
 //! - Stop: from [`Step::RefuseWork`] on queries are refused. [`Step::CloudSync`] ends what tells of nodes, and
 //!   [`Step::CloudConnection`] says goodbye to Cloud.
@@ -92,6 +92,7 @@ fn configuration(settings: &Settings, guid: &Guid) -> nd_cloud::Config {
 /// Reads `cloud.conf`. Nothing goes over the network yet.
 pub fn open(
     settings: &Arc<Settings>,
+    hosts: &Arc<Hosts>,
     guid: &Guid,
     metadata: &Arc<Metadata>,
     front: &Arc<Front>,
@@ -105,7 +106,7 @@ pub fn open(
         }
         None => None,
     };
-    let facts = Arc::new(Facts::new(metadata.clone()));
+    let facts = Arc::new(Facts::new(metadata.clone(), front.counters().clone()));
     let nodes = Nodes::new(
         nd_cloud_nodes::Settings {
             version: built::VERSION.to_owned(),
@@ -115,6 +116,7 @@ pub fn open(
             stored_claim,
         },
         facts.clone(),
+        hosts,
     );
     let web = settings.web_server();
     let queries = Queries {
@@ -169,17 +171,15 @@ fn commands_of(cloud: &Cloud, commands: &Commands) {
     });
 }
 
-/// Loads the claim, so that the parts that start later know it.
+/// Gives the nodes what needs them itself, and loads the claim, so that the parts that start later know it.
 pub async fn join(
     opened: Opened,
-    hosts: &Arc<Hosts>,
     contexts: &Contexts,
     health: &Arc<Health>,
     commands: &Commands,
 ) -> Ready {
     let Opened { cloud, orders, .. } = opened;
     cloud.nodes.join(Joined {
-        hosts,
         cloud: cloud.line.clone(),
         contexts: contexts.clone(),
         alerts: Some(health.clone()),

@@ -228,9 +228,8 @@ impl Alerts for FakeAlerts {
 }
 
 /// The hooks of the model. Hosts have data at once, and replicate while they are in the set.
-#[derive(Default)]
 struct Subsystems {
-    nodes: OnceLock<Arc<Nodes>>,
+    nodes: Arc<Nodes>,
     replicating: Mutex<HashSet<Uuid>>,
     /// Those that have no data yet.
     empty: Mutex<HashSet<Uuid>>,
@@ -240,15 +239,13 @@ struct Subsystems {
 
 impl Hooks for Subsystems {
     fn host_changed(&self, host: &Arc<Host>) {
-        if let Some(nodes) = self.nodes.get() {
-            nodes.host_changed(host);
-        }
+        self.nodes.host_changed(host);
     }
     fn host_archiving(&self, host: &Arc<Host>) {
-        self.nodes.get().unwrap().host_archiving(host);
+        self.nodes.host_archiving(host);
     }
     fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
-        self.nodes.get().unwrap().host_removed(host, replaced);
+        self.nodes.host_removed(host, replaced);
         let meanwhile = self.during_removal.lock().take();
         if let Some(meanwhile) = meanwhile {
             meanwhile();
@@ -309,6 +306,16 @@ fn spec<'a>(guid: &'a str, hostname: &'a str) -> HostSpec<'a> {
 impl World {
     /// Unclaimed when `claim` is none. The database knows it already when `is_stored`.
     fn new(claim: Option<Uuid>, is_stored: bool) -> Self {
+        let world = Self::starting(claim.filter(|_| is_stored));
+        world.join();
+        if let Some(claim) = claim {
+            world.claim(claim);
+        }
+        world
+    }
+
+    /// As the daemon is before the nodes are joined: this agent has its host, and there is no connection.
+    fn starting(stored_claim: Option<Uuid>) -> Self {
         let millis = Arc::new(AtomicU64::new(0));
         let daemon = Arc::new(FakeDaemon::default());
         let settings = Settings {
@@ -316,24 +323,27 @@ impl World {
             release_channel: "nightly".into(),
             custom_info: String::new(),
             started: 1000,
-            stored_claim: claim.filter(|_| is_stored),
+            stored_claim,
         };
         let clock = {
             let millis = millis.clone();
             Box::new(move || Duration::from_millis(millis.load(SeqCst)))
         };
-        let nodes = Arc::new(Nodes::with_clock(settings, daemon.clone(), clock));
-        let hooks = Arc::new(Subsystems::default());
-        let _ = hooks.nodes.set(nodes.clone());
-        let hosts = Hosts::new(nd_model::Settings::default(), hooks.clone());
+        let hosts = Hosts::unconnected(nd_model::Settings::default());
+        let nodes = Arc::new(Nodes::with_clock(settings, daemon.clone(), &hosts, clock));
+        let hooks = Arc::new(Subsystems {
+            nodes: nodes.clone(),
+            replicating: Mutex::default(),
+            empty: Mutex::default(),
+            during_removal: Mutex::default(),
+        });
+        hosts.connect(hooks.clone()).unwrap();
         let guid = LOCAL.to_string();
         let local = hosts.define_localhost(&spec(&guid, "here"), 1000).unwrap();
         let wire = Arc::new(Wire::default());
         let contexts = Arc::new(FakeContexts::default());
         let alerts = Arc::new(FakeAlerts::default());
-        let as_contexts: Arc<dyn Contexts> = contexts.clone();
-        nodes.join_line(&hosts, wire.clone(), &as_contexts, Some(alerts.clone()));
-        let world = Self {
+        Self {
             nodes,
             hosts,
             local,
@@ -344,11 +354,14 @@ impl World {
             alerts,
             millis,
             attached: Mutex::default(),
-        };
-        if let Some(claim) = claim {
-            world.claim(claim);
         }
-        world
+    }
+
+    fn join(&self) {
+        let contexts: Arc<dyn Contexts> = self.contexts.clone();
+        let alerts: Arc<dyn Alerts> = self.alerts.clone();
+        self.nodes
+            .join_line(self.wire.clone(), &contexts, Some(&alerts));
     }
 
     /// Claimed, online, and Cloud knows this agent.
@@ -468,6 +481,22 @@ fn id(number: u128) -> Uuid {
 
 fn claim(number: u128) -> Uuid {
     Uuid::from_u128(0xc000 + number)
+}
+
+#[test]
+fn what_happens_while_the_daemon_starts_is_told_later() {
+    let world = World::starting(Some(claim(1)));
+    world.local.node_id.store(Some(Arc::new(id(1))));
+    let child = world.child(2);
+    child.node_id.store(Some(Arc::new(id(2))));
+    assert_eq!(world.nodes.local_node_id(), Some(id(1)));
+    assert_eq!(world.nodes.contexts_state(), nd_contexts::Cloud::Offline);
+    assert!(world.nodes.update_node_info().contains("not connected"));
+
+    world.join();
+    world.connect();
+    world.pass_time(1000);
+    assert_eq!(world.states(), [state(id(2), true)]);
 }
 
 #[test]
