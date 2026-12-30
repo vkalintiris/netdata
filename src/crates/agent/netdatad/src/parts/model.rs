@@ -10,7 +10,7 @@
 //!   waits for charts that are locked, up to the limit of the step.
 //! - [`removal`]: the commands of `netdatacli` for nodes that do not come back.
 //!
-//! `Engines` below gives the hooks of the model to the engines. What an engine hears of, and why in that order, is said at
+//! `ModelHooks` below gives the hooks of the model to the engines. What an engine hears of, and why in that order, is said at
 //! each of its methods.
 
 pub mod local;
@@ -36,7 +36,7 @@ use nd_stream_proto::handshake::HandshakeReason;
 use nd_system_info::SystemInfo;
 use uuid::Uuid;
 
-use super::cloud::Cloud;
+use super::cloud::CloudHandles;
 use super::contexts::Contexts;
 use super::metadata::{Metadata, pending};
 use super::ml::Ml;
@@ -68,14 +68,14 @@ pub fn functions_of(host: &Host) -> Option<Arc<HostFunctions>> {
 /// - What an engine keeps of an object is in the slots of that object, and goes with it.
 /// - Children that connect and leave are told by [`streaming`](super::streaming), in `connected` and `disconnected`. This
 ///   starts and stops their machine learning and switches their alerts.
-pub struct Engines {
+pub struct ModelHooks {
     pub contexts: Contexts,
     pub metadata: Arc<Metadata>,
-    pub functions: functions::Joined,
+    pub functions: functions::LocalFunctions,
     pub health: Arc<Health>,
     pub ml: Option<Arc<Ml>>,
     pub streaming: Arc<Streaming>,
-    pub cloud: Cloud,
+    pub cloud: CloudHandles,
     /// Changes when a host comes or goes.
     pub nodes_version: Arc<AtomicU64>,
 }
@@ -94,7 +94,7 @@ fn is_stored(host: &Host) -> bool {
     host.mode == DbMode::DbEngine || host.tiers.iter().any(on_disk)
 }
 
-impl Engines {
+impl ModelHooks {
     /// The host is in the catalogue, with its present name.
     fn catalogue(&self, host: &Arc<Host>) {
         if host.flags().contains(HostFlags::REMOVED) {
@@ -129,7 +129,7 @@ impl Engines {
     }
 }
 
-impl Hooks for Engines {
+impl Hooks for ModelHooks {
     // Contexts know every identity that is stored, also of what has no samples. The database is not asked.
     fn known_chart(&self, host: &Host, id: &str, context: &str) -> Option<Uuid> {
         nd_contexts::model::known_chart(host, context, id)
@@ -301,12 +301,12 @@ fn settings(db: &Db, backfill: Backfill) -> Settings {
 }
 
 /// The hosts, before there is one. All engines keep it, and [`open`] connects it with them.
-pub fn hosts(options: &Options, storage: &storage::Joined) -> Arc<Hosts> {
+pub fn hosts(options: &Options, storage: &storage::Storage) -> Arc<Hosts> {
     Hosts::unconnected(settings(&options.db, storage.backfill))
 }
 
 /// A host that the last run knew. It is there for queries, and waits for somebody to collect it.
-fn restore(hosts: &Arc<Hosts>, storage: &storage::Joined, stored: ArchivedHost, now: Seconds) {
+fn restore(hosts: &Arc<Hosts>, storage: &storage::Storage, stored: ArchivedHost, now: Seconds) {
     let row = &stored.host;
     let mut system = SystemInfo::default();
     system.hops = i16::try_from(row.hops).unwrap_or(1);
@@ -346,7 +346,7 @@ fn restore(hosts: &Arc<Hosts>, storage: &storage::Joined, stored: ArchivedHost, 
 fn restore_all(
     hosts: &Arc<Hosts>,
     options: &Options,
-    storage: &storage::Joined,
+    storage: &storage::Storage,
     metadata: &Metadata,
 ) {
     let now = now_s();
@@ -369,15 +369,15 @@ fn restore_all(
 /// Connects the hosts with the engines, and makes the local host, which it returns, and the archived ones.
 pub async fn open(
     hosts: &Arc<Hosts>,
-    engines: Engines,
+    hooks: ModelHooks,
     options: &Arc<Options>,
-    storage: &Arc<storage::Joined>,
+    storage: &Arc<storage::Storage>,
     about: local::About,
 ) -> Arc<Host> {
     let (hosts, options, storage) = (hosts.clone(), options.clone(), storage.clone());
     // it reads the databases
     let loaded =
-        tokio::task::spawn_blocking(move || load(&hosts, engines, &options, &storage, &about));
+        tokio::task::spawn_blocking(move || load(&hosts, hooks, &options, &storage, &about));
     match loaded.await {
         Ok(localhost) => localhost,
         Err(_) => fatal!("the start of the model panicked"),
@@ -386,13 +386,13 @@ pub async fn open(
 
 fn load(
     hosts: &Arc<Hosts>,
-    engines: Engines,
+    hooks: ModelHooks,
     options: &Options,
-    storage: &storage::Joined,
+    storage: &storage::Storage,
     about: &local::About,
 ) -> Arc<Host> {
-    let metadata = engines.metadata.clone();
-    if let Err(e) = hosts.connect(Arc::new(engines)) {
+    let metadata = hooks.metadata.clone();
+    if let Err(e) = hosts.connect(Arc::new(hooks)) {
         fatal!("Cannot connect the engines: {e}");
     }
 

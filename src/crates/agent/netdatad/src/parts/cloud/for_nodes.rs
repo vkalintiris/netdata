@@ -15,14 +15,14 @@ use crate::parts::metadata::Metadata;
 use crate::parts::ml::Ml;
 use crate::parts::streaming::Streaming;
 
-/// It is made before streaming, which asks for the claim.
-pub struct Facts {
+/// The daemon as `nd-cloud-nodes` sees it. It is made before streaming, which asks for the claim.
+pub struct ForNodes {
     metadata: Arc<Metadata>,
     streaming: OnceLock<Weak<Streaming>>,
     counters: Arc<Counters>,
 }
 
-impl Facts {
+impl ForNodes {
     pub fn new(metadata: Arc<Metadata>, counters: Arc<Counters>) -> Self {
         Self {
             metadata,
@@ -41,7 +41,7 @@ impl Facts {
     }
 }
 
-impl Daemon for Facts {
+impl Daemon for ForNodes {
     fn ml_capable(&self) -> bool {
         true
     }

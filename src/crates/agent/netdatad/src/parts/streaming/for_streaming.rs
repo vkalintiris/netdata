@@ -14,7 +14,7 @@ use nd_streaming::{Agent, Environment, Features, HostCalls, News};
 use uuid::Uuid;
 
 use super::{Needs, Streaming};
-use crate::parts::cloud::Cloud;
+use crate::parts::cloud::CloudHandles;
 use crate::parts::metadata::Metadata;
 use crate::parts::ml::Ml;
 use crate::parts::model::functions_of;
@@ -22,11 +22,11 @@ use crate::parts::storage;
 use crate::status::now_s;
 
 /// What both sides of streaming ask about.
-pub struct World {
+pub struct ForStreaming {
     functions: Arc<Functions>,
     pub(super) health: Arc<nd_health::Health>,
     metadata: Arc<Metadata>,
-    pub(super) cloud: Cloud,
+    pub(super) cloud: CloudHandles,
     /// Queries of users that run now.
     queries: Arc<AtomicUsize>,
     pub(super) started: Seconds,
@@ -39,7 +39,7 @@ pub struct World {
     receivers: OnceLock<Weak<Receivers>>,
 }
 
-impl World {
+impl ForStreaming {
     pub(super) fn new(needs: Needs) -> Self {
         let (start_time_ms, shutdown_time_ms) = needs.metadata.restart_times();
         Self {
@@ -86,13 +86,15 @@ impl World {
 
 /// For Cloud, and what shows it.
 impl Streaming {
-    /// See [`World::has_models_of_child`].
+    /// See [`ForStreaming::has_models_of_child`].
     pub fn has_models_of_child(&self, host: &Host) -> bool {
-        self.sending.world.has_models_of_child(host)
+        self.sending.for_streaming.has_models_of_child(host)
     }
 
     pub fn child_has_functions(&self, host: &Host) -> bool {
-        self.sending.world.child_can(host, Capabilities::FUNCTIONS)
+        self.sending
+            .for_streaming
+            .child_can(host, Capabilities::FUNCTIONS)
     }
 
     /// The claim id that the agent of a child has.
@@ -105,7 +107,7 @@ impl Streaming {
     /// `rrdhost_claim_id_get()`
     pub fn claim_of(&self, host: &Host) -> Option<Uuid> {
         if host.is_localhost {
-            self.sending.world.cloud.line.effective_claim_id()
+            self.sending.for_streaming.cloud.line.effective_claim_id()
         } else {
             self.claim_of_child(host)
         }
@@ -142,7 +144,7 @@ impl Streaming {
     }
 }
 
-impl Environment for World {
+impl Environment for ForStreaming {
     fn agent(&self) -> Agent {
         Agent {
             claim_id: self.cloud.line.claim_id(),
@@ -190,10 +192,10 @@ impl Environment for World {
     }
 }
 
-/// What the side that receives asks and tells, besides [`World`].
-pub struct Children {
-    pub world: Arc<World>,
-    pub storage: Arc<storage::Joined>,
+/// What the side that receives asks and tells, besides [`ForStreaming`].
+pub struct ForReceivers {
+    pub for_streaming: Arc<ForStreaming>,
+    pub storage: Arc<storage::Storage>,
     pub ml: Option<Arc<Ml>>,
 }
 
@@ -206,17 +208,17 @@ fn child(health: Health, now: Seconds) -> nd_health::Child {
     }
 }
 
-impl Daemon for Children {
+impl Daemon for ForReceivers {
     fn tiers(&self, mode: DbMode, history: u32, update_every: u32) -> Box<[HostTier]> {
         self.storage.tiers_of_child(mode, history, update_every)
     }
 
     fn accepts_children(&self) -> bool {
-        self.world.accepts.load(Ordering::Relaxed)
+        self.for_streaming.accepts.load(Ordering::Relaxed)
     }
 
     fn cloud_url(&self) -> String {
-        self.world.cloud.line.url()
+        self.for_streaming.cloud.line.url()
     }
 
     fn connected(&self, host: &Arc<Host>, health: Health) {
@@ -224,18 +226,20 @@ impl Daemon for Children {
         if let Some(contexts) = nd_contexts::model::host(host) {
             drop(contexts.open());
         }
-        let world = &self.world;
-        world.health.child_connected(host, &child(health, now_s()));
+        let for_streaming = &self.for_streaming;
+        for_streaming
+            .health
+            .child_connected(host, &child(health, now_s()));
         if let Some(ml) = &self.ml {
             ml.start_host(host);
         }
-        world.cloud.nodes.child_connected(host);
+        for_streaming.cloud.nodes.child_connected(host);
     }
 
     fn disconnected(&self, host: &Arc<Host>, departure: Departure) {
-        let world = &self.world;
+        let for_streaming = &self.for_streaming;
         let delay = departure.tell_cloud_after;
-        world.cloud.nodes.child_disconnected(host, delay);
+        for_streaming.cloud.nodes.child_disconnected(host, delay);
         if let Some(functions) = functions_of(host) {
             functions.retire_all();
         }
@@ -245,14 +249,18 @@ impl Daemon for Children {
         if let Some(contexts) = nd_contexts::model::host(host) {
             contexts.disconnected();
         }
-        world.health.child_disconnected(host, departure.stop_health);
+        for_streaming
+            .health
+            .child_disconnected(host, departure.stop_health);
     }
 
     fn claimed(&self, host: &Arc<Host>, claim_id: Option<Uuid>) {
-        self.world.metadata.submit_or_log(vec![Write::ClaimId {
-            host: host.machine_guid,
-            claim_id,
-        }]);
+        self.for_streaming
+            .metadata
+            .submit_or_log(vec![Write::ClaimId {
+                host: host.machine_guid,
+                claim_id,
+            }]);
     }
 
     fn ml_model(&self, host: &Arc<Host>, json: &[u8]) {

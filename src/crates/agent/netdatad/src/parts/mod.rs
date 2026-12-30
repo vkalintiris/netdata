@@ -29,8 +29,8 @@
 //! Some engines need each other without the hosts between them. Then one of the two is made first and gets the other
 //! when that is there, in most cases as a `Weak`, and before the first host unless this list says otherwise:
 //!
-//! - `World` of [`streaming`] gets the side that receives. The side that sends asks it, and is needed to make the other.
-//! - `Facts` of [`cloud`] get streaming, which asks for the claim. [`cloud::join`] takes what only this gives.
+//! - `ForStreaming` of [`streaming`] gets the side that receives. The side that sends asks it, and is needed to make the other.
+//! - `ForNodes` of [`cloud`] gets streaming, which asks for the claim. [`cloud::join`] takes what only this gives.
 //! - The rotation of [`storage`] gets the contexts, which need the tiers. What was dropped before is no news: they have loaded
 //!   nothing yet.
 //! - The nodes of [`cloud`] get the connection, the contexts and health after the hosts were loaded, in [`cloud::join`]. What

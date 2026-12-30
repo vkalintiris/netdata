@@ -13,14 +13,14 @@ use nd_plugin_proto::command::ResultFormat;
 
 use super::Rules;
 
-pub struct Dashboard {
+pub struct RulesPage {
     dyncfg: Arc<DynCfg>,
     /// They own the page.
     rules: Weak<Rules>,
 }
 
 /// Answers for the rules that are on the page.
-struct Alerts(Weak<Rules>);
+struct RuleAnswers(Weak<Rules>);
 
 fn command(action: Action) -> Command {
     match action {
@@ -37,7 +37,7 @@ fn command(action: Action) -> Command {
     }
 }
 
-impl Configurable for Alerts {
+impl Configurable for RuleAnswers {
     fn handle(&self, request: &Request<'_>) -> Reply {
         let Some(rules) = self.0.upgrade() else {
             return message(status::SERVICE_UNAVAILABLE, "The agent is shutting down");
@@ -73,7 +73,7 @@ fn commands(more: &[Cmds]) -> Cmds {
         .fold(Cmds::NONE, |all, one| Cmds(all.0 | one.0))
 }
 
-impl Dashboard {
+impl RulesPage {
     pub fn new(dyncfg: Arc<DynCfg>, rules: Weak<Rules>) -> Self {
         Self { dyncfg, rules }
     }
@@ -107,11 +107,11 @@ impl Dashboard {
         // an id that is refused is logged there
         let _ = self
             .dyncfg
-            .add(&declaration, Arc::new(Alerts(self.rules.clone())));
+            .add(&declaration, Arc::new(RuleAnswers(self.rules.clone())));
     }
 }
 
-impl Page for Dashboard {
+impl Page for RulesPage {
     fn list(&self, id: &str, source: &str, origin: Origin, is_on: bool) {
         let status = if is_on {
             Status::Accepted

@@ -3,7 +3,7 @@
 //!
 //! - Needs: `[cloud]`, the claim in `cloud.d`, the claim that the metadata database has, and [`web::Front`](super::web::Front),
 //!   which answers the queries of Cloud, also when the web server is off.
-//! - Gives: [`Cloud`]. `nodes` hears of what changes, from the hooks of the model, functions, contexts, streaming and health;
+//! - Gives: [`CloudHandles`]. `nodes` hears of what changes, from the hooks of the model, functions, contexts, streaming and health;
 //!   `line` knows the claim and the state of the connection.
 //! - Runs: the connection is a task. A thread sends what the nodes have to tell. Another task looks each second at what has no
 //!   event: the alerts, virtual nodes that come and go, and the state for the status file.
@@ -13,7 +13,7 @@
 //!   [`Step::CloudConnection`] says goodbye to Cloud.
 //! - Commands: `reload-claiming-state`, `aclk-state`, `update-node-info`.
 
-mod facts;
+mod for_nodes;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use nd_stream_proto::handshake::HandshakeReason;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use self::facts::Facts;
+use self::for_nodes::ForNodes;
 use super::metadata::Metadata;
 use super::streaming::Streaming;
 use super::web::Front;
@@ -49,16 +49,17 @@ const VIRTUAL_NODE_DELAY: Duration = Duration::from_secs(1);
 /// So long Cloud has to take the last messages. It must be less than [`Step::CloudConnection`] allows.
 const FAREWELL: Duration = Duration::from_millis(2500);
 
+/// What other parts keep of Cloud: what tells of the nodes, and the connection.
 #[derive(Clone)]
-pub struct Cloud {
+pub struct CloudHandles {
     pub nodes: Arc<Nodes>,
     pub line: nd_cloud::Cloud,
 }
 
 /// Cloud, which does not know streaming yet.
 pub struct Opened {
-    pub cloud: Cloud,
-    facts: Arc<Facts>,
+    pub cloud: CloudHandles,
+    for_nodes: Arc<ForNodes>,
     orders: Orders,
 }
 
@@ -70,7 +71,7 @@ pub struct Unjoined {
 impl Opened {
     /// Streaming is made later, as it asks for the claim. This comes before the first host.
     pub fn connect(self, streaming: &Arc<Streaming>) -> Unjoined {
-        self.facts.connect(streaming);
+        self.for_nodes.connect(streaming);
         Unjoined {
             orders: self.orders,
         }
@@ -118,7 +119,7 @@ pub fn open(
         }
         None => None,
     };
-    let facts = Arc::new(Facts::new(metadata.clone(), front.counters().clone()));
+    let for_nodes = Arc::new(ForNodes::new(metadata.clone(), front.counters().clone()));
     let nodes = Nodes::new(
         nd_cloud_nodes::Settings {
             version: built::VERSION.to_owned(),
@@ -127,7 +128,7 @@ pub fn open(
             started,
             stored_claim,
         },
-        facts.clone(),
+        for_nodes.clone(),
         hosts,
     );
     let web = settings.web_server();
@@ -144,8 +145,8 @@ pub fn open(
     let shown = nd_mqtt::proxy::censor(proxy.as_deref().unwrap_or("env"));
     settings::cloud::show_proxy(&settings.config, &shown);
     Opened {
-        cloud: Cloud { nodes, line },
-        facts,
+        cloud: CloudHandles { nodes, line },
+        for_nodes,
         orders,
     }
 }
@@ -159,7 +160,7 @@ pub struct Ready {
     claiming: Option<Claiming>,
 }
 
-fn commands_of(cloud: &Cloud, commands: &Commands) {
+fn commands_of(cloud: &CloudHandles, commands: &Commands) {
     let runtime = Handle::current();
     let line = cloud.line.clone();
     commands.on(Command::ReloadClaimingState, move |_| {
@@ -205,7 +206,7 @@ pub async fn join(agent: &Agent, unjoined: Unjoined) -> Ready {
 
 /// The look of each second.
 struct Watch {
-    cloud: Cloud,
+    cloud: CloudHandles,
     hosts: Arc<Hosts>,
     health: Arc<Health>,
     streaming: Arc<Streaming>,

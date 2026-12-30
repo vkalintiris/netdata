@@ -189,7 +189,7 @@ const STOP: &[&str] = &[
     "  retention of contexts",
     "  contexts",
     "  changes of the contexts", // one more look, which stores what the end of collection changed
-    "CloudSync", // ends what tells of nodes; the goodbye to Cloud is the step after
+    "CloudSync",                 // ends what tells of nodes; the goodbye to Cloud is the step after
     "  alerts for Cloud",
     "  nodes for Cloud",
     "CloudConnection",
@@ -211,7 +211,7 @@ const STOP: &[&str] = &[
     "  last events of the alerts", // what others did to the alerts after the thread of health ended
     "  last changes of the metadata", // they are all submitted before the writer stops
     "  metadata",                  // the writer: after everything that submits
-    "Databases", // after their writers
+    "Databases",                   // after their writers
     "  ml.db",
     "  databases",
     "PidFile",

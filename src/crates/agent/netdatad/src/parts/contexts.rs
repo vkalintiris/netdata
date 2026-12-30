@@ -226,7 +226,7 @@ impl Backend for Database {
 /// The catalogue, empty.
 pub fn open(
     config: &Config,
-    storage: &storage::Joined,
+    storage: &storage::Storage,
     retained: &storage::Retained,
     metadata: &Arc<Metadata>,
     hosts: &Arc<Hosts>,

@@ -54,14 +54,14 @@ impl Leftovers {
 }
 
 /// Logs the steps of the start and writes them to the status file: a start that dies tells where.
-pub struct Steps {
+pub struct StartupSteps {
     status: Arc<StatusFile>,
     current: Option<&'static str>,
     since: Instant,
     pub started: Instant,
 }
 
-impl Steps {
+impl StartupSteps {
     fn new(status: Arc<StatusFile>, started: Instant) -> Self {
         Self {
             status,
@@ -99,7 +99,7 @@ pub struct Ground {
     pub socket: PathBuf,
     pub web: web::Bound,
     pub leftovers: Leftovers,
-    pub steps: Steps,
+    pub steps: StartupSteps,
 }
 
 /// How long the threads of the runtime may take to run, after the system has accepted to make them.
@@ -237,7 +237,7 @@ fn prepare(
     // only the first one is ever set
     let _ = known.set(status.clone());
     let leftovers = Leftovers::default();
-    let mut steps = Steps::new(status.clone(), started);
+    let mut steps = StartupSteps::new(status.clone(), started);
 
     steps.next("signals");
     status.watch_signals();

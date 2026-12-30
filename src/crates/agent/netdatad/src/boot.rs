@@ -9,7 +9,7 @@
 //! reverse order of the calls here, so moving a call can change the stop too.
 //!
 //! To add an engine: make its module, call its `open` in [`open`] after what it needs, add a field to [`Agent`], and call its
-//! `start` in [`start`]. If it hears of hosts and charts, it is also in [`Engines`].
+//! `start` in [`start`]. If it hears of hosts and charts, it is also in [`ModelHooks`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
@@ -27,11 +27,11 @@ use crate::commands::Commands;
 use crate::environment::Found;
 use crate::frame::Parts;
 use crate::parts::alerts::Rules;
-use crate::parts::cloud::Cloud;
+use crate::parts::cloud::CloudHandles;
 use crate::parts::contexts::Contexts;
 use crate::parts::metadata::Metadata;
 use crate::parts::ml::Ml;
-use crate::parts::model::Engines;
+use crate::parts::model::ModelHooks;
 use crate::parts::model::local::{self, About};
 use crate::parts::streaming::Streaming;
 use crate::parts::{
@@ -40,7 +40,7 @@ use crate::parts::{
 };
 use crate::scripts::Scripts;
 use crate::settings::Settings;
-use crate::start::{Ground, Steps};
+use crate::start::{Ground, StartupSteps};
 use crate::status::{Guid, StatusFile, now_s};
 use crate::{memory, status, system};
 
@@ -62,11 +62,11 @@ pub struct Agent {
     pub queries: Arc<AtomicUsize>,
 
     // in the order in which they are made
-    pub storage: Arc<storage::Joined>,
+    pub storage: Arc<storage::Storage>,
     pub metadata: Arc<Metadata>,
     pub hosts: Arc<Hosts>,
-    pub functions: functions::Joined,
-    pub cloud: Cloud,
+    pub functions: functions::LocalFunctions,
+    pub cloud: CloudHandles,
     pub dyncfg: Arc<DynCfg>,
     pub registry: Arc<Registry>,
     pub health: Arc<Health>,
@@ -82,7 +82,7 @@ pub struct Agent {
 
 /// What [`start`] uses up.
 pub struct Unstarted {
-    steps: Steps,
+    steps: StartupSteps,
     web: web::Bound,
     cloud: cloud::Unjoined,
 }
@@ -209,7 +209,7 @@ pub async fn open(
 
     // no host is ever without them: the model makes none before it has these
     let nodes_version: Arc<AtomicU64> = Arc::default();
-    let engines = Engines {
+    let hooks = ModelHooks {
         contexts: contexts.clone(),
         metadata: metadata.clone(),
         functions: functions.clone(),
@@ -224,7 +224,7 @@ pub async fn open(
         timezone: timezone.clone(),
         system: info,
     };
-    let localhost = model::open(&hosts, engines, &settings, &storage, about).await;
+    let localhost = model::open(&hosts, hooks, &settings, &storage, about).await;
 
     let rules = alerts::open(&alerts::Needs {
         settings: &settings,

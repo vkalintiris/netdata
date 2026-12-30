@@ -24,7 +24,7 @@ use nd_model::Hosts;
 use tokio::runtime::Handle;
 
 use super::alerts;
-use super::cloud::Cloud;
+use super::cloud::CloudHandles;
 use super::metadata::Metadata;
 use crate::boot::Agent;
 use crate::commands::Command;
@@ -42,7 +42,7 @@ pub fn open(
     scripts: &Scripts,
     metadata: &Metadata,
     hosts: &Arc<Hosts>,
-    cloud: &Cloud,
+    cloud: &CloudHandles,
     dyncfg: &Arc<DynCfg>,
 ) -> Arc<Health> {
     let dirs = &settings.directories;
@@ -67,7 +67,7 @@ pub fn open(
             Handle::current(),
             environment,
         )),
-        page: Arc::new(page::Dashboard::new(dyncfg.clone(), me.clone())),
+        page: Arc::new(page::AlertsPage::new(dyncfg.clone(), me.clone())),
         cloud: cloud.nodes.clone(),
     })
 }

@@ -8,7 +8,7 @@ use nd_metadata::{Label, Write};
 use nd_model::{Host, HostError, HostFlags, Hosts, LabelSource};
 use uuid::Uuid;
 
-use super::super::cloud::Cloud;
+use super::super::cloud::CloudHandles;
 use super::super::metadata::Metadata;
 use crate::boot::Agent;
 use crate::commands::Command;
@@ -28,7 +28,7 @@ enum Outcome {
 struct Removal {
     hosts: Arc<Hosts>,
     metadata: Arc<Metadata>,
-    cloud: Cloud,
+    cloud: CloudHandles,
 }
 
 impl Removal {

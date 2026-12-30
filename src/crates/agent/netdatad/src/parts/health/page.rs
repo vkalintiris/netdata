@@ -11,14 +11,14 @@ use nd_functions::{Access, Reply, status};
 use nd_health::Health;
 use nd_health::page::{self, Command, Form, Item, Origin, Page};
 
-pub struct Dashboard {
+pub struct AlertsPage {
     dyncfg: Arc<DynCfg>,
     /// It owns the page.
     health: Weak<Health>,
 }
 
 /// Answers for the alerts that are on the page.
-struct Alerts(Weak<Health>);
+struct AlertAnswers(Weak<Health>);
 
 fn command(action: Action) -> Command {
     match action {
@@ -35,7 +35,7 @@ fn command(action: Action) -> Command {
     }
 }
 
-impl Configurable for Alerts {
+impl Configurable for AlertAnswers {
     fn handle(&self, request: &Request<'_>) -> Reply {
         let Some(health) = self.0.upgrade() else {
             return message(status::SERVICE_UNAVAILABLE, "The agent is shutting down");
@@ -82,13 +82,13 @@ fn commands_of(item: &Item<'_>) -> Cmds {
         .fold(Cmds::NONE, |all, one| Cmds(all.0 | one.0))
 }
 
-impl Dashboard {
+impl AlertsPage {
     pub fn new(dyncfg: Arc<DynCfg>, health: Weak<Health>) -> Self {
         Self { dyncfg, health }
     }
 }
 
-impl Page for Dashboard {
+impl Page for AlertsPage {
     fn list(&self, item: &Item<'_>) {
         let declaration = Declaration {
             id: item.id,
@@ -113,7 +113,7 @@ impl Page for Dashboard {
         // an id that is refused is logged there
         let _ = self
             .dyncfg
-            .add(&declaration, Arc::new(Alerts(self.health.clone())));
+            .add(&declaration, Arc::new(AlertAnswers(self.health.clone())));
     }
 
     fn unlist(&self, id: &str) {

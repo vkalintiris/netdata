@@ -98,7 +98,7 @@ impl StreamFacts for Streaming {
             hops: status.hops,
             status: status.state.api_name(),
             since: match status.since {
-                0 => self.sending.world.started,
+                0 => self.sending.for_streaming.started,
                 since => since,
             },
             reason: (!status.state.is_connected()).then(|| status.reason.name()),
@@ -120,9 +120,14 @@ impl StreamFacts for Streaming {
     }
 
     fn write_path(&self, host: &Arc<Host>, json: &mut JsonWriter) {
-        let world = &self.sending.world;
+        let for_streaming = &self.sending.for_streaming;
         let link = Streaming::sender(self).link(host);
-        let message = link.path_json(host, &world.agent(), world.features(host), now_s());
+        let message = link.path_json(
+            host,
+            &for_streaming.agent(),
+            for_streaming.features(host),
+            now_s(),
+        );
         // it is the message of the protocol, whose one member the API shows
         let array = message
             .find('[')
@@ -146,7 +151,7 @@ impl StreamState for Streaming {
 
     fn status(&self, host: &nd_api::Host) -> Option<ChildStatus> {
         let host = self.hosts.by_guid(&host.machine_guid)?;
-        let status = host.status(now_s(), self.sending.world.started);
+        let status = host.status(now_s(), self.sending.for_streaming.started);
         let time = |time: Seconds| u64::try_from(time).unwrap_or(0);
         Some(ChildStatus {
             db_status: if status.is_database_online {
@@ -221,12 +226,12 @@ impl nd_pulse::Streaming for Streaming {
 /// For the functions about streaming.
 impl Facts for Streaming {
     fn started(&self) -> Seconds {
-        self.sending.world.started
+        self.sending.for_streaming.started
     }
 
     fn health(&self, host: &Arc<Host>) -> nd_introspect::Health {
         let facts = HealthFacts {
-            health: self.sending.world.health.clone(),
+            health: self.sending.for_streaming.health.clone(),
             hosts: self.hosts.clone(),
         };
         match facts.health(host) {

@@ -45,7 +45,8 @@ type Ring = (MemoryMode, u32, u32);
 
 type Listener = Arc<OnceLock<Weak<Catalogue<Chart>>>>;
 
-pub struct Joined {
+/// The engines that store samples, and the tiers that hosts get of them.
+pub struct Storage {
     /// The mode of the hosts of this daemon.
     pub mode: DbMode,
     /// How many samples a memory engine keeps for each dimension.
@@ -103,7 +104,7 @@ impl DimensionData for Retained {
     }
 }
 
-impl Joined {
+impl Storage {
     /// The tiers of a child. `history` is the number of samples for modes in memory. The higher tiers are on disk whenever
     /// dbengine runs.
     pub fn tiers_of_child(&self, mode: DbMode, history: u32, update_every: u32) -> Box<[HostTier]> {
@@ -234,7 +235,7 @@ fn tiers(
         .chain(on_disk.skip(usize::from(has_memory)))
 }
 
-pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusFile) -> Joined {
+pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusFile) -> Storage {
     let mode = settings.db.mode;
     let listener = Listener::default();
     let options = (mode == DbMode::DbEngine || settings::stream::needs_dbengine(&settings.stream))
@@ -299,7 +300,7 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
             engine.shutdown_while_writing(PATIENCE, left.saturating_sub(FOR_THE_REST));
         });
     }
-    Joined {
+    Storage {
         mode,
         history: u32::try_from(settings.db.history_entries).unwrap_or(u32::MAX),
         leaves_memory: options
@@ -331,7 +332,7 @@ mod tests {
         };
         let engine = Arc::new(Engine::open(config).unwrap());
         let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Ram, 1024, 1));
-        let joined = Joined {
+        let storage = Storage {
             mode: DbMode::Ram,
             history: 1024,
             backfill: Backfill::New,
@@ -344,7 +345,7 @@ mod tests {
             rings: Mutex::default(),
         };
         let id = Uuid::from_u128(7);
-        let answer = || joined.retained(dir.path()).retention(id);
+        let answer = || storage.retained(dir.path()).retention(id);
         assert_eq!(answer(), DimensionRetention::Gone);
         let _held = engine.tier(0).unwrap().metric_or_create(&id, 1, 0);
         assert_eq!(answer(), DimensionRetention::Stored);
@@ -354,7 +355,7 @@ mod tests {
     fn what_no_engine_knows_depends_on_the_files() {
         let dir = tempfile::tempdir().unwrap();
         let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
-        let joined = Joined {
+        let storage = Storage {
             mode: DbMode::Alloc,
             history: 100,
             backfill: Backfill::New,
@@ -367,14 +368,14 @@ mod tests {
             rings: Mutex::default(),
         };
         let id = Uuid::from_u128(7);
-        let answer = |id| joined.retained(dir.path()).retention(id);
+        let answer = |id| storage.retained(dir.path()).retention(id);
         assert_eq!(answer(id), DimensionRetention::NoEngine);
         let held = memory.metric_or_create(&id, 1, 100);
         assert_eq!(answer(id), DimensionRetention::Stored);
         drop(held);
         assert_eq!(answer(id), DimensionRetention::NoEngine);
         // a chart that comes later than the others still finds what it was
-        assert!(joined.retained(dir.path()).keeps_identities);
+        assert!(storage.retained(dir.path()).keeps_identities);
         std::fs::create_dir(dir.path().join("dbengine")).unwrap();
         assert_eq!(answer(id), DimensionRetention::Stored);
     }

@@ -160,7 +160,7 @@ pub async fn start(
         Ok(writer) => Arc::new(writer),
         Err(e) => fatal!("Cannot start the thread that writes the metadata: {e}"),
     };
-    let joined = Arc::new(Metadata {
+    let metadata = Arc::new(Metadata {
         store,
         writer,
         database: meta.clone(),
@@ -168,14 +168,14 @@ pub async fn start(
         readers: Mutex::default(),
         has_files,
     });
-    joined.submit_or_log(vec![Write::MachineGuidChanged(guid)]);
+    metadata.submit_or_log(vec![Write::MachineGuidChanged(guid)]);
     if let Some(value) = status.last_shutdown_ut() {
-        joined.submit_or_log(vec![event(AgentEvent::ShutdownTime, value)]);
+        metadata.submit_or_log(vec![event(AgentEvent::ShutdownTime, value)]);
     }
 
     let cut_short = Arc::new(AtomicBool::new(false));
     let was_cut_short = cut_short.clone();
-    let readers = joined.clone();
+    let readers = metadata.clone();
     parts.on_stop_with_time(Step::Databases, "databases", move |left| {
         readers.readers.lock().clear();
         if was_cut_short.load(Ordering::Relaxed) || left < RESERVE {
@@ -189,7 +189,7 @@ pub async fn start(
             let _ = database.close(CLOSE_PATIENCE);
         }
     });
-    let writer = joined.writer.clone();
+    let writer = metadata.writer.clone();
     parts.on_stop_with_time(Step::Metadata, "metadata", move |left| {
         let flush = time_to_flush(left);
         let mut ended = writer.shutdown_while_writing(PATIENCE, flush);
@@ -203,7 +203,7 @@ pub async fn start(
         }
         cut_short.store(!ended.finished || ended.dropped > 0, Ordering::Relaxed);
     });
-    joined
+    metadata
 }
 
 fn event(kind: AgentEvent, value: i64) -> Write {

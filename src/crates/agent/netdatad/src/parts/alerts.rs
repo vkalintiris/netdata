@@ -31,7 +31,7 @@ use nd_sqlite::Database;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use super::cloud::Cloud;
+use super::cloud::CloudHandles;
 use super::contexts::Contexts;
 use super::metadata::Metadata;
 use super::storage;
@@ -49,18 +49,18 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const SLOW_THREADS: usize = 2;
 
 /// The alerts of `alerts.d`.
-pub type Rules = Alerts<Facts>;
+pub type Rules = Alerts<ForRules>;
 
 /// The rules are made before there is an [`Agent`].
 pub struct Needs<'a> {
     pub settings: &'a Settings,
     pub hosts: &'a Arc<Hosts>,
     pub contexts: &'a Contexts,
-    pub storage: &'a storage::Joined,
+    pub storage: &'a storage::Storage,
     pub metadata: &'a Metadata,
     pub health: &'a Arc<Health>,
     pub streaming: &'a Arc<Streaming>,
-    pub cloud: &'a Cloud,
+    pub cloud: &'a CloudHandles,
     pub dyncfg: &'a Arc<DynCfg>,
     pub scripts: &'a crate::scripts::Scripts,
     /// Queries of users that run now.
@@ -69,7 +69,7 @@ pub struct Needs<'a> {
 }
 
 /// The daemon as the rules see it.
-pub struct Facts {
+pub struct ForRules {
     hosts: Arc<Hosts>,
     catalogue: Catalogue,
     samples: Samples,
@@ -79,7 +79,7 @@ pub struct Facts {
     cloud: Arc<Nodes>,
     clock: SystemClock,
     scripts: Processes,
-    page: page::Dashboard,
+    page: page::RulesPage,
     queries: Arc<AtomicUsize>,
     started: i64,
 }
@@ -88,7 +88,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-impl Facts {
+impl ForRules {
     /// The host with this GUID, or the daemon's own.
     fn host_or_own(&self, guid: &str) -> Option<Arc<Host>> {
         self.host(guid).or_else(|| self.hosts.localhost())
@@ -115,7 +115,7 @@ impl Facts {
     }
 }
 
-impl Daemon for Facts {
+impl Daemon for ForRules {
     type Catalogue = Catalogue;
     type Pages = Samples;
 
@@ -212,7 +212,7 @@ impl Daemon for Facts {
     }
 }
 
-impl CloudTables for Facts {
+impl CloudTables for ForRules {
     fn database(&self) -> &Database {
         &self.database
     }
@@ -323,7 +323,7 @@ pub fn open(needs: &Needs<'_>) -> Arc<Rules> {
         sqlite_counters: needs.metadata.counters().clone(),
     };
     let rules = Arc::new_cyclic(|me| {
-        let facts = Facts {
+        let for_rules = ForRules {
             hosts: needs.hosts.clone(),
             catalogue: Catalogue::new(needs.hosts.clone(), needs.contexts.clone()),
             samples: Samples::new(needs.hosts.clone(), needs.storage.engine.clone()),
@@ -337,11 +337,11 @@ pub fn open(needs: &Needs<'_>) -> Arc<Rules> {
                 Handle::current(),
                 needs.scripts.variables.to_vec(),
             ),
-            page: page::Dashboard::new(needs.dyncfg.clone(), me.clone()),
+            page: page::RulesPage::new(needs.dyncfg.clone(), me.clone()),
             queries: needs.queries.clone(),
             started: needs.started,
         };
-        Alerts::new(facts, options).run_slow_apart(PATIENCE)
+        Alerts::new(for_rules, options).run_slow_apart(PATIENCE)
     });
     if health.is_on {
         needs

@@ -25,9 +25,9 @@ use crate::settings::Settings;
 type ModelHost = Arc<nd_model::Host>;
 
 /// The hosts of the model, as the API finds them.
-pub struct Nodes(pub Arc<nd_model::Hosts>);
+pub struct HostsForApi(pub Arc<nd_model::Hosts>);
 
-impl Nodes {
+impl HostsForApi {
     fn known(host: &ModelHost) -> Arc<Host> {
         Arc::new(Host {
             machine_guid: host.machine_guid,
@@ -38,7 +38,7 @@ impl Nodes {
     }
 }
 
-impl Hosts for Nodes {
+impl Hosts for HostsForApi {
     fn localhost(&self) -> Arc<Host> {
         match self.0.localhost() {
             Some(host) => Self::known(&host),
@@ -65,13 +65,13 @@ impl Hosts for Nodes {
     }
 }
 
-impl NodeFunctions for Nodes {
+impl NodeFunctions for HostsForApi {
     fn of(&self, machine_guid: &Uuid) -> Option<Arc<HostFunctions>> {
         functions_of(&*self.0.by_guid(machine_guid)?)
     }
 }
 
-impl Detections for Nodes {
+impl Detections for HostsForApi {
     fn write_detection(&self, host: &Host, json: &mut JsonWriter) {
         if let Some(host) = self.0.by_guid(&host.machine_guid) {
             Ml::write_detection(&host, json);
@@ -88,8 +88,9 @@ pub struct Hits {
     pub dashboard: AtomicU64,
 }
 
-pub struct Facts {
-    pub nodes: Arc<Nodes>,
+/// The daemon as the endpoints see it.
+pub struct AgentForApi {
+    pub nodes: Arc<HostsForApi>,
     nodes_version: Arc<AtomicU64>,
     hits: Arc<Hits>,
     settings: Arc<Settings>,
@@ -106,7 +107,7 @@ pub struct Facts {
     custom_info: String,
 }
 
-impl Facts {
+impl AgentForApi {
     /// `exporting`: the connectors that are configured, when it is on.
     pub fn new(
         agent: &Agent,
@@ -115,7 +116,7 @@ impl Facts {
     ) -> Self {
         let settings = &agent.settings;
         Self {
-            nodes: Arc::new(Nodes(agent.hosts.clone())),
+            nodes: Arc::new(HostsForApi(agent.hosts.clone())),
             nodes_version: agent.nodes_version.clone(),
             hits: Arc::default(),
             streaming: agent.streaming.clone(),
@@ -139,7 +140,7 @@ impl Facts {
     }
 }
 
-impl Scrapes for Facts {
+impl Scrapes for AgentForApi {
     fn scraped(&self, format: ScrapeFormat) {
         self.hit(match format {
             ScrapeFormat::Shell => &self.hits.shell,
@@ -149,7 +150,7 @@ impl Scrapes for Facts {
     }
 }
 
-impl RegistryFacts for Facts {
+impl RegistryFacts for AgentForApi {
     fn claim_id(&self, host: &Host) -> Option<String> {
         let host = self.nodes.0.by_guid(&host.machine_guid)?;
         self.streaming.claim_of(&host).map(|id| id.to_string())
@@ -173,7 +174,7 @@ impl RegistryFacts for Facts {
     }
 }
 
-impl AgentFacts for Facts {
+impl AgentFacts for AgentForApi {
     fn started(&self) -> Seconds {
         self.started
     }
@@ -192,7 +193,7 @@ impl AgentFacts for Facts {
     }
 }
 
-impl DaemonFacts for Facts {
+impl DaemonFacts for AgentForApi {
     // C answers `info` with 503 until it has started, and children wait for the same
     fn ready(&self) -> bool {
         self.streaming.is_open()

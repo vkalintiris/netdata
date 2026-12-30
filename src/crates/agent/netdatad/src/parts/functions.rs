@@ -28,15 +28,16 @@ use crate::status::Guid;
 /// Less than the limit of its step, so that it can say what is lost.
 const SAVE_PATIENCE: Duration = Duration::from_secs(15);
 
+/// The calls of all Functions, and what belongs to those of this daemon.
 #[derive(Clone)]
-pub struct Joined {
+pub struct LocalFunctions {
     pub calls: Arc<Functions>,
     pub localhost: Arc<HostFunctions>,
     /// Tells the parent of them, once there is a local host.
     pub announcer: LocalAnnouncer,
 }
 
-pub fn start(parts: &mut Parts) -> Joined {
+pub fn start(parts: &mut Parts) -> LocalFunctions {
     let calls = Arc::new(Functions::new(Limits::default()));
     let announcer = LocalAnnouncer::default();
     let localhost = calls.host(announcer.clone());
@@ -44,7 +45,7 @@ pub fn start(parts: &mut Parts) -> Joined {
     parts.on_stop(Step::RefuseWork, "functions", move || async move {
         stopped.shutdown();
     });
-    Joined {
+    LocalFunctions {
         calls,
         localhost,
         announcer,
@@ -63,7 +64,7 @@ fn member() -> Access {
 pub fn dyncfg(
     parts: &mut Parts,
     settings: &Settings,
-    functions: &Joined,
+    functions: &LocalFunctions,
     guid: &Guid,
     commands: &Commands,
     cloud: Arc<Nodes>,

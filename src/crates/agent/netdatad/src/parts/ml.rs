@@ -534,14 +534,14 @@ pub fn metrics(host: &Host) -> Option<MlMetrics> {
 }
 
 /// What the API asks.
-pub struct Facts {
+pub struct MlForApi {
     pub ml: Option<Arc<Ml>>,
     pub streaming: Arc<Streaming>,
     /// When the daemon did.
     pub started: Seconds,
 }
 
-impl MlFacts for Facts {
+impl MlFacts for MlForApi {
     fn state(&self, host: &Arc<Host>) -> MlState {
         if !Ml::is_on(host) {
             return MlState {

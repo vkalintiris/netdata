@@ -10,7 +10,7 @@
 //! - MCP: `nd-mcp`, over HTTP, events and WebSocket. Its key is a file in the library directory. The other protocols of
 //!   WebSocket in C, `echo` and `jsonrpc`, only repeat what they get; they are not here.
 
-mod facts;
+mod for_api;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,7 +45,7 @@ use nd_status_file::ExitReason;
 use nd_system_info::SystemField;
 use tokio::runtime::Handle;
 
-use self::facts::{Facts, Nodes};
+use self::for_api::{AgentForApi, HostsForApi};
 use super::alerts::Rules;
 use super::model::functions_of;
 use super::streaming::Streaming;
@@ -333,14 +333,14 @@ fn metric_values(
 }
 
 /// What there is to query: contexts and charts.
-fn catalogue(router: Router, view: &Arc<AgentView>, facts: &Arc<Facts>) -> Router {
+fn catalogue(router: Router, view: &Arc<AgentView>, for_api: &Arc<AgentForApi>) -> Router {
     let describe = |what| Describe {
         what,
         view: view.clone(),
     };
     let context = |single| ContextV1 {
         view: view.clone(),
-        daemon: facts.clone(),
+        daemon: for_api.clone(),
         single,
     };
     router
@@ -352,7 +352,7 @@ fn catalogue(router: Router, view: &Arc<AgentView>, facts: &Arc<Facts>) -> Route
             Endpoint::Charts,
             ChartsV1 {
                 view: view.clone(),
-                daemon: facts.clone(),
+                daemon: for_api.clone(),
             },
         )
         .on(Endpoint::Chart, ChartV1(view.clone()))
@@ -362,10 +362,10 @@ fn catalogue(router: Router, view: &Arc<AgentView>, facts: &Arc<Facts>) -> Route
 fn nodes_and_agent(
     router: Router,
     view: &Arc<AgentView>,
-    facts: &Arc<Facts>,
+    for_api: &Arc<AgentForApi>,
     streaming: &Arc<Streaming>,
 ) -> Router {
-    let nodes = &facts.nodes;
+    let nodes = &for_api.nodes;
     let describe = |what| Describe {
         what,
         view: view.clone(),
@@ -376,7 +376,7 @@ fn nodes_and_agent(
             Endpoint::InfoV1,
             InfoV1 {
                 view: view.clone(),
-                daemon: facts.clone(),
+                daemon: for_api.clone(),
             },
         )
         .on(Endpoint::Versions, describe(What::Versions))
@@ -398,7 +398,7 @@ fn function_calls(
     router: Router,
     calls: &FunctionCalls,
     view: &Arc<AgentView>,
-    nodes: &Arc<Nodes>,
+    nodes: &Arc<HostsForApi>,
 ) -> Router {
     if let Some(localhost) = view.hosts.localhost()
         && let Some(own) = functions_of(&localhost)
@@ -450,11 +450,11 @@ fn cloud_access(
     router: Router,
     calls: &FunctionCalls,
     view: &Arc<AgentView>,
-    facts: &Arc<Facts>,
+    for_api: &Arc<AgentForApi>,
     tokens: &Arc<BearerTokens>,
     cloud: nd_cloud::Cloud,
 ) -> Router {
-    let nodes = &facts.nodes;
+    let nodes = &for_api.nodes;
     let localhost = view.hosts.localhost();
     let docker = localhost
         .as_ref()
@@ -469,7 +469,7 @@ fn cloud_access(
         get_token.clone().register(&own, nodes.clone());
     }
     router
-        .on(Endpoint::Aclk, Aclk(facts.clone()))
+        .on(Endpoint::Aclk, Aclk(for_api.clone()))
         .on(
             Endpoint::Claim,
             ClaimEndpoint {
@@ -493,7 +493,7 @@ fn cloud_access(
 /// What the dashboard asks for itself.
 fn dashboard(
     router: Router,
-    facts: &Arc<Facts>,
+    for_api: &Arc<AgentForApi>,
     registry: Arc<Registry>,
     tokens: &Arc<BearerTokens>,
     lib: &Path,
@@ -505,9 +505,9 @@ fn dashboard(
             Endpoint::Registry,
             RegistryEndpoint {
                 registry,
-                hosts: facts.nodes.clone(),
+                hosts: for_api.nodes.clone(),
                 tokens: tokens.clone(),
-                facts: facts.clone(),
+                facts: for_api.clone(),
             },
         )
 }
@@ -515,7 +515,7 @@ fn dashboard(
 /// Joins the engines to the endpoints of `nd-api`.
 fn site(
     agent: &Agent,
-    facts: Arc<Facts>,
+    for_api: Arc<AgentForApi>,
     counters: Arc<Counters>,
     all_metrics: AllMetricsEndpoint<ModelSource>,
     promql: &Promql,
@@ -531,7 +531,7 @@ fn site(
         ..
     } = agent;
     let lib = &settings.directories.lib;
-    let nodes = facts.nodes.clone();
+    let nodes = for_api.nodes.clone();
     let protection = settings.bearer_protection();
     let tokens = Arc::new(BearerTokens::open(lib, agent.guid.uuid, protection));
     let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
@@ -561,12 +561,12 @@ fn site(
         bearer: tokens.clone(),
         alerts: alerts.clone(),
         streams: streaming.clone(),
-        ml: Arc::new(ml::Facts {
+        ml: Arc::new(ml::MlForApi {
             ml: agent.ml.clone(),
             streaming: streaming.clone(),
             started: agent.started,
         }),
-        agent: facts.clone(),
+        agent: for_api.clone(),
     });
     let calls = FunctionCalls {
         functions: agent.functions.calls.clone(),
@@ -586,14 +586,14 @@ fn site(
         &transactions,
         &agent.queries,
         all_metrics,
-        facts.clone(),
+        for_api.clone(),
     );
-    let router = catalogue(router, &view, &facts);
-    let router = nodes_and_agent(router, &view, &facts, streaming);
+    let router = catalogue(router, &view, &for_api);
+    let router = nodes_and_agent(router, &view, &for_api, streaming);
     let router = function_calls(router, &calls, &view, &nodes);
-    let router = cloud_access(router, &calls, &view, &facts, &tokens, cloud.clone());
+    let router = cloud_access(router, &calls, &view, &for_api, &tokens, cloud.clone());
     let router = alerting(router, alerts, &view, agent.rules.clone(), settings);
-    let router = dashboard(router, &facts, agent.registry.clone(), &tokens, lib);
+    let router = dashboard(router, &for_api, agent.registry.clone(), &tokens, lib);
 
     let preview_key = preview_key(lib, cloud.clone());
     let protected = tokens.clone();
@@ -670,7 +670,7 @@ pub async fn start(
     parts.on_stop_blocking(Step::RefuseWork, "PromQL", move || {
         api.operations().shutdown(PROMQL_PATIENCE);
     });
-    let facts = Facts::new(agent, notification_methods, exporting.connectors());
+    let for_api = AgentForApi::new(agent, notification_methods, exporting.connectors());
     let prometheus = exporting.config.prometheus.clone();
     let all_metrics = AllMetricsEndpoint {
         metrics: AllMetrics::new(prometheus, &agent.settings.host.access_prefix),
@@ -681,7 +681,7 @@ pub async fn start(
         let counters = front.counters.clone();
         let web = site(
             &agent,
-            Arc::new(facts),
+            Arc::new(for_api),
             counters,
             all_metrics,
             &promql,

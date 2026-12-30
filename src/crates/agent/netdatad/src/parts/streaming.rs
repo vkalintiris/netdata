@@ -2,7 +2,7 @@
 //! Streaming between children and parents, with replication: `nd-streaming`, in both directions. `nd-introspect` shows it.
 //!
 //! - Needs: stream.conf, `[db]` for replication, the model, functions (calls go both ways), contexts, ML, health, the
-//!   metadata. [`world`] answers what `nd-streaming` asks of them.
+//!   metadata. [`for_streaming`] answers what `nd-streaming` asks of them.
 //! - Gives: [`Sending`] to ML for its models, and to contexts. [`Streaming`], which has it, to the hooks of the model, to the
 //!   API and to the charts of the daemon.
 //! - Runs: a host that is sent is a task of the runtime. Children have threads of their own, as many as C has, and
@@ -15,8 +15,8 @@
 //! - Cloud gives the claim id and the state of its connection, and hears of children that come and go.
 
 mod conf;
-mod shown;
-mod world;
+mod for_streaming;
+mod views;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -35,8 +35,8 @@ use nd_streaming::send::Sender;
 use nd_streaming::{Environment, News};
 use tokio::runtime::Handle;
 
-use self::world::{Children, World};
-use super::cloud::Cloud;
+use self::for_streaming::{ForReceivers, ForStreaming};
+use super::cloud::CloudHandles;
 use super::metadata::Metadata;
 use super::ml::Ml;
 use super::model::functions_of;
@@ -56,7 +56,7 @@ pub struct Needs {
     pub functions: Arc<Functions>,
     pub health: Arc<Health>,
     pub metadata: Arc<Metadata>,
-    pub cloud: Cloud,
+    pub cloud: CloudHandles,
     /// Queries of users that run now. They come before replication.
     pub queries: Arc<AtomicUsize>,
     pub started: Seconds,
@@ -67,7 +67,7 @@ pub struct Needs {
 /// The side that sends. It needs no hosts, so it is there for the engines that are made before the other side.
 #[derive(Clone)]
 pub struct Sending {
-    world: Arc<World>,
+    for_streaming: Arc<ForStreaming>,
     sender: Arc<Sender>,
 }
 
@@ -102,7 +102,12 @@ impl HostHooks for Announcer {
         };
         streaming.sender().functions_changed(&host);
         if manifest {
-            streaming.sending.world.cloud.nodes.functions_changed(&host);
+            streaming
+                .sending
+                .for_streaming
+                .cloud
+                .nodes
+                .functions_changed(&host);
         }
     }
     fn wants_removals(&self) -> bool {
@@ -140,7 +145,7 @@ pub fn open(parts: &mut Parts, needs: Needs) -> Sending {
     let conf = conf::Read::new(&settings);
     conf.warn();
     let anomaly_charts = needs.anomaly_charts;
-    let world = Arc::new(World::new(needs));
+    let for_streaming = Arc::new(ForStreaming::new(needs));
     let sender_settings = conf.sender(anomaly_charts);
     let usual = if settings.defaults.fast_compression {
         CompressionLevels::FASTEST
@@ -153,7 +158,7 @@ pub fn open(parts: &mut Parts, needs: Needs) -> Sending {
             "STREAM [send]: \"lz4 compression acceleration\" has no effect, as LZ4 has one speed here."
         );
     }
-    let sender = match Sender::new(sender_settings, world.clone(), Handle::current()) {
+    let sender = match Sender::new(sender_settings, for_streaming.clone(), Handle::current()) {
         Ok(sender) => Arc::new(sender),
         Err(e) => fatal!("Cannot start the threads of replication: {e}"),
     };
@@ -161,7 +166,10 @@ pub fn open(parts: &mut Parts, needs: Needs) -> Sending {
     parts.on_stop_blocking(Step::Replication, "replication", move || {
         stopped.shutdown();
     });
-    Sending { world, sender }
+    Sending {
+        for_streaming,
+        sender,
+    }
 }
 
 /// Makes the side that receives. It refuses children until [`start`].
@@ -169,28 +177,28 @@ pub fn receive(
     settings: &Settings,
     sending: Sending,
     hosts: &Arc<Hosts>,
-    storage: &Arc<storage::Joined>,
+    storage: &Arc<storage::Storage>,
     ml: Option<&Arc<Ml>>,
 ) -> Arc<Streaming> {
-    let world = &sending.world;
+    let for_streaming = &sending.for_streaming;
     let conf = conf::Read::new(settings);
-    let children = Children {
-        world: world.clone(),
+    let for_receivers = ForReceivers {
+        for_streaming: for_streaming.clone(),
         storage: storage.clone(),
         ml: ml.cloned(),
     };
     let receivers = Receivers::new(
-        conf.receivers(storage.engine.is_some(), world.health.settings()),
+        conf.receivers(storage.engine.is_some(), for_streaming.health.settings()),
         hosts.clone(),
         sending.sender.clone(),
-        world.clone(),
-        Arc::new(children),
+        for_streaming.clone(),
+        Arc::new(for_receivers),
     );
     let receivers = match receivers {
         Ok(receivers) => Arc::new(receivers),
         Err(e) => fatal!("Cannot start the threads that receive children: {e}"),
     };
-    world.connect(&receivers);
+    for_streaming.connect(&receivers);
     Arc::new(Streaming {
         is_parent: conf.is_parent,
         is_child: settings.facts.stream_child,
@@ -204,7 +212,10 @@ pub fn receive(
 pub fn start(parts: &mut Parts, agent: &Agent) {
     let streaming = &agent.streaming;
     let Streaming {
-        sending: Sending { world, sender },
+        sending: Sending {
+            for_streaming,
+            sender,
+        },
         receivers,
         hosts,
         ..
@@ -213,7 +224,7 @@ pub fn start(parts: &mut Parts, agent: &Agent) {
     parts.on_stop_blocking(Step::CollectorsStreaming, "children", move || {
         ending.shutdown();
     });
-    let refusing = world.clone();
+    let refusing = for_streaming.clone();
     parts.on_stop(Step::RefuseWork, "new children", move || async move {
         refusing.accepts.store(false, Ordering::Relaxed);
     });
@@ -229,7 +240,7 @@ pub fn start(parts: &mut Parts, agent: &Agent) {
     if let Some(own) = hosts.localhost().and_then(|host| functions_of(&host)) {
         nd_introspect::register(&introspection, &own);
     }
-    world.accepts.store(true, Ordering::Relaxed);
+    for_streaming.accepts.store(true, Ordering::Relaxed);
 }
 
 /// To be called after all collectors have started, so that this stops before them: what they clean up is not for the parents.
@@ -248,12 +259,12 @@ impl Sending {
     /// Parents and children see how far back the samples of a host go.
     pub fn path_changed(&self, host: &Arc<Host>) {
         self.sender.path_changed(host);
-        self.world.tell_child(host, News::Path);
+        self.for_streaming.tell_child(host, News::Path);
     }
 
     /// Nobody needs the storage more than training does.
     pub fn may_train(&self) -> bool {
-        !self.world.is_backfilling()
+        !self.for_streaming.is_backfilling()
     }
 }
 
@@ -267,7 +278,7 @@ impl Streaming {
 
     /// The daemon is ready for children, and does not stop yet.
     pub fn is_open(&self) -> bool {
-        self.sending.world.accepts.load(Ordering::Relaxed)
+        self.sending.for_streaming.accepts.load(Ordering::Relaxed)
     }
 
     /// For the hooks: ends the connection of a child, and waits for that.
