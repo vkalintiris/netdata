@@ -16,6 +16,7 @@ mod report;
 mod session;
 mod status;
 mod store;
+pub mod trace;
 
 pub use classify::{Exit, Priority, STARTUP_MESSAGE_ID};
 pub use crash::{Crash, CrashRecord, CrashWriter, Recorded, SignalCode};

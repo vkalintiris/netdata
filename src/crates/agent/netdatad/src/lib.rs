@@ -20,6 +20,8 @@ pub use nd_cli as protocol;
 pub mod built;
 pub mod cmdline;
 pub mod commands;
+#[cfg(test)]
+mod crashes;
 pub mod daemon;
 pub mod directories;
 pub mod environment;

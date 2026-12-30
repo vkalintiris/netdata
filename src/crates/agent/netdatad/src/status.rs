@@ -10,10 +10,11 @@ use nd_config::Facts;
 use nd_config::sections::profile::Profile as ConfigProfile;
 use nd_log::fatal;
 use nd_status_file::exit::SHUTDOWN_MARKERS;
+use nd_status_file::trace::{self, Tracer};
 use nd_status_file::{
-    CloudStatus, Crash, CrashRecord, DaemonStatus, DiskSpace, ExitReason, ExitTracker, Fatal,
-    Footprint, HardwarePaths, HostId, Identity, Locations, Memory, Metrics, Priority, Profile,
-    Recorded, ReportMode, Runtime, Session, SignalCode, SystemInfo as StatusSystemInfo,
+    CloudStatus, Crash, DaemonStatus, DiskSpace, ExitReason, ExitTracker, Fatal, Footprint,
+    HardwarePaths, HostId, Identity, Locations, Memory, Metrics, Priority, Profile, Recorded,
+    ReportMode, Runtime, Session, SignalCode, SystemInfo as StatusSystemInfo,
 };
 use nd_system_info::{SystemField, SystemInfo};
 use nix::sys::signal::Signal;
@@ -21,7 +22,7 @@ use nix::sys::signal::Signal;
 use crate::settings::Settings;
 use crate::{built, report, sys};
 
-const STACK_TRACES: &str = "std::backtrace (panics and fatal errors)";
+const STACK_TRACES: &str = "backtrace (a signal: unwound by its handler, named at the next start)";
 
 pub fn now_ut() -> u64 {
     std::time::SystemTime::now()
@@ -417,7 +418,10 @@ impl StatusFile {
     pub fn watch_signals(&self) {
         let writer = self.lock().crash_writer();
         let exit = self.exit.clone();
-        let installed = sys::install_crash_handlers(move |signal| {
+        // everything that the trace needs is made now
+        let tracer = Tracer::new();
+        let buffer = Mutex::new(vec![0; 4096]);
+        let on_deadly = move |signal: &sys::Deadly<'_>| {
             let reason = reason_of(signal.signal);
             exit.add(reason);
             let recorded = writer.record(&Crash {
@@ -430,13 +434,21 @@ impl StatusFile {
                 thread_id: signal.thread_id,
                 thread_name: signal.thread_name,
                 worker_job_id: 0,
-                will_capture_stack_trace: false,
+                will_capture_stack_trace: true,
             });
-            // a stack trace would need far more stack than a handler has: the record goes without
-            if let Recorded::Saved(record) = recorded {
-                drop::<CrashRecord<'_>>(record);
+            #[cfg(test)]
+            crate::crashes::fault_in_handler();
+            // the record is saved: whatever the walk over the stack does, it stays
+            if let Recorded::Saved(record) = recorded
+                && record.wants_stack_trace()
+                && let Ok(mut out) = buffer.try_lock()
+            {
+                record.stack_trace(tracer.of_signal(signal.pc, &mut out), "");
             }
-        });
+        };
+        // SAFETY: it sets atomics, writes the record with system calls (`CrashWriter::record`), takes its buffer with
+        // `try_lock` and walks the stack into it (`Tracer::of_signal`): no memory, no lock that is waited for.
+        let installed = unsafe { sys::install_crash_handlers(on_deadly) };
         if let Err(e) = installed {
             fatal!("Cannot install the handlers of deadly signals: {e}");
         }
@@ -459,10 +471,7 @@ impl StatusFile {
             .filter(|_| fatal.message.ends_with("panicked"));
         let (message, trace) = match panic {
             Some((panic, trace)) => (format!("{}: {panic}", fatal.message), trace),
-            None => (
-                fatal.message.clone(),
-                std::backtrace::Backtrace::force_capture().to_string(),
-            ),
+            None => (fatal.message.clone(), trace::here()),
         };
         let mut session = self.lock();
         session.fatal(&Fatal {
@@ -475,31 +484,12 @@ impl StatusFile {
             thread_name: &fatal.thread,
             worker_job_id: 0,
         });
-        session.stack_trace(&trace, root_function(&trace));
+        session.stack_trace(&trace, trace::root_function(&trace));
         // the next start tells a failed start and a failed shutdown from an error in between
         let running = session.status().agent.status == DaemonStatus::Running;
         drop(session);
         self.save(running.then_some(DaemonStatus::Exited));
     }
-}
-
-/// The first function of ours in a stack trace, below those that only report the error.
-fn root_function(trace: &str) -> &str {
-    const REPORTERS: [&str; 5] = [
-        "nd_log::",
-        "tracing",
-        "record_fatal",
-        "netdatad::start::log_panics",
-        "netdatad::start::prepare::{{closure}}",
-    ];
-    trace
-        .lines()
-        .filter_map(|line| Some(line.trim().split_once(": ")?.1))
-        .find(|name| {
-            (name.starts_with("nd_") || name.starts_with("netdata"))
-                && !REPORTERS.iter().any(|r| name.contains(r))
-        })
-        .unwrap_or("")
 }
 
 fn reason_of(signal: i32) -> ExitReason {
@@ -538,15 +528,6 @@ pub(crate) mod tests {
             None,
         )
         .0
-    }
-
-    #[test]
-    fn the_root_function_is_ours() {
-        let trace = "   0: std::backtrace::Backtrace::create\n   1: netdatad::status::StatusFile::record_fatal\n\
-                     \x20            at ./src/status.rs:1:1\n   2: nd_log::fatal::begin\n   3: nd_sqlite::open::open_meta\n\
-                     \x20  4: netdatad::daemon::run\n";
-        assert_eq!(root_function(trace), "nd_sqlite::open::open_meta");
-        assert_eq!(root_function("nothing"), "");
     }
 
     #[test]

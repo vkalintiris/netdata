@@ -10,10 +10,11 @@ use crate::hardware::{Dmi, HardwarePaths};
 use crate::product::product_name_vendor_type;
 use crate::report::{Report, ReportMode, Reported, build};
 use crate::status::{
-    CloudStatus, DaemonStatus, DiskSpace, Footprint, HostId, Id, Memory, Metrics, Profile,
+    CloudStatus, DaemonStatus, DiskSpace, Fault, Footprint, HostId, Id, Memory, Metrics, Profile,
     SHORT_MAX, Status, TRACE_MAX, Timestamp, VERSION, cut,
 };
 use crate::store::{Locations, PROGRESS_FILENAME, STATUS_FILENAME};
+use crate::trace;
 
 /// The header of the step timings that the shutdown watcher keeps in the stack trace.
 const TIMINGS_HEADER: &str = "info:  shutdown steps timings";
@@ -441,6 +442,7 @@ impl Session {
 
     /// Classifies the last exit.
     pub fn check_last_exit(&mut self) -> LastExit {
+        name_the_trace(&mut self.last.fatal);
         let exit = classify(&mut self.last, &self.current);
         let mut log = format!(
             "Netdata Agent version '{}' is starting...\nLast exit status: {} ({}):\n\n",
@@ -495,6 +497,20 @@ impl Session {
         Reported::load(&self.locations).add(report, now_ut, &self.locations);
         self.save();
     }
+}
+
+/// A signal handler left addresses: the names come now, before the trace is logged, compared and reported.
+fn name_the_trace(fatal: &mut Fault) {
+    let Some(named) = trace::resolve(&fatal.stack_trace) else {
+        return;
+    };
+    if fatal.function.is_empty() || fatal.function.starts_with("thread:") {
+        let root = trace::root_function(&named);
+        if !root.is_empty() {
+            set(&mut fatal.function, root, SHORT_MAX);
+        }
+    }
+    fatal.stack_trace = named;
 }
 
 fn keep_sqlite_reason(ds: &mut Status, reason: Option<&str>) {

@@ -22,7 +22,7 @@ use crate::status::{SHORT_MAX, Status, TRACE_MAX, cut};
 use crate::store::{Locations, STATUS_FILENAME};
 use slot::Slot;
 
-/// The only `unsafe` of the crate.
+/// The `unsafe` of this module; stack traces have theirs in `trace/raw.rs`.
 mod slot {
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicPtr, Ordering};
@@ -602,6 +602,11 @@ pub struct CrashRecord<'a> {
 }
 
 impl CrashRecord<'_> {
+    /// Whether the status has no stack trace yet: that of a fatal error stays when an abort follows it.
+    pub fn wants_stack_trace(&self) -> bool {
+        self.snapshot.stack_trace.is_empty()
+    }
+
     /// Saves again with the captured stack trace and the first function of the daemon in it (empty when unknown).
     /// Async-signal-safe.
     pub fn stack_trace(&self, trace: &str, root_function: &str) {

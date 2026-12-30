@@ -131,7 +131,7 @@ fn log_panics(status: Arc<OnceLock<Arc<StatusFile>>>) {
         if BUILDING_RUNTIME.get() {
             no_threads(status.get().map(Arc::as_ref), panic.to_string());
         }
-        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let trace = nd_status_file::trace::here();
         tracing::error!(stack_trace = trace, "{panic}");
         if let Some(status) = status.get() {
             status.panicked(panic.to_string(), trace);

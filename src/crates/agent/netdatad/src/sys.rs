@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The system calls that have no safe wrapper. Everything unsafe of the daemon is here.
+//! The system calls that have no safe wrapper. Everything unsafe of the daemon is here, but the call that installs the crash handlers.
 
 use std::ffi::{CStr, CString, OsStr, c_int, c_void};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::unistd::ForkResult;
@@ -17,6 +17,8 @@ pub struct Deadly<'a> {
     pub code: c_int,
     /// Zero for signals without one.
     pub address: u64,
+    /// The instruction that was interrupted, zero on an architecture where it is not known.
+    pub pc: u64,
     pub thread_id: u64,
     pub thread_name: &'a str,
 }
@@ -244,7 +246,78 @@ pub fn thread_id() -> u64 {
     nix::unistd::gettid().as_raw().unsigned_abs().into()
 }
 
-extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
+/// The first crash: the signal above 32 bits, the thread below. Zero while there is none.
+static FIRST: AtomicU64 = AtomicU64::new(0);
+
+/// How long the whole record of a crash may take. A walk over a broken stack, or a lock of the loader that the crash
+/// found taken, must not keep the daemon from dying.
+const WATCHDOG_S: libc::c_uint = 10;
+
+/// The instruction pointer of the interrupted thread.
+fn interrupted_at(context: *mut c_void) -> u64 {
+    if context.is_null() {
+        return 0;
+    }
+    // SAFETY: with SA_SIGINFO the third argument is the `ucontext_t` of the interrupted thread.
+    let context = unsafe { &*context.cast::<libc::ucontext_t>() };
+    #[cfg(target_arch = "x86_64")]
+    let pc = usize::try_from(libc::REG_RIP)
+        .ok()
+        .and_then(|register| context.uc_mcontext.gregs.get(register))
+        .map_or(0, |pc| pc.cast_unsigned());
+    #[cfg(target_arch = "aarch64")]
+    let pc = context.uc_mcontext.pc;
+    #[cfg(target_arch = "arm")]
+    let pc = u64::from(context.uc_mcontext.arm_pc);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    let pc = {
+        let _ = context;
+        0
+    };
+    pc
+}
+
+/// Dies of `signal` now, also when it is blocked, as it is inside its own handler.
+fn die_now(signal: c_int) -> ! {
+    die_of(signal);
+    if let Ok(signal) = Signal::try_from(signal) {
+        let mut set = SigSet::empty();
+        set.add(signal);
+        let _ = set.thread_unblock();
+    }
+    // SAFETY: always safe to call.
+    unsafe { libc::_exit(128 + signal) }
+}
+
+fn first_signal() -> c_int {
+    c_int::try_from(FIRST.load(Ordering::SeqCst) >> 32).unwrap_or(libc::SIGABRT)
+}
+
+extern "C" fn on_watchdog(_: c_int) {
+    die_now(first_signal());
+}
+
+extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    let tid = thread_id();
+    let this = u64::from(signal.unsigned_abs()) << 32 | (tid & 0xffff_ffff);
+    match FIRST.compare_exchange(0, this, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => {
+            let action = SigAction::new(
+                SigHandler::Handler(on_watchdog),
+                SaFlags::SA_ONSTACK,
+                SigSet::empty(),
+            );
+            // SAFETY: the handler only ends the process; alarm() is always safe to call.
+            unsafe {
+                let _ = sigaction(Signal::SIGALRM, &action);
+                libc::alarm(WATCHDOG_S);
+            }
+        }
+        // the record of the first crash crashed: what it saved is all there will be
+        Err(first) if first & 0xffff_ffff == tid & 0xffff_ffff => die_now(first_signal()),
+        // another thread: it waits below until the first is saved
+        Err(_) => {}
+    }
     let mut name = [0u8; 17];
     // SAFETY: PR_GET_NAME writes at most 16 bytes, with the NUL. prctl() only makes a system call.
     unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
@@ -256,30 +329,34 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, _: *mu
         signal,
         libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE
     );
-    // SAFETY: with SA_SIGINFO the kernel gives a valid siginfo, and `si_addr` is set for these signals.
-    let (code, address) = unsafe {
-        (
-            (*info).si_code,
-            if has_address {
-                (*info).si_addr() as usize as u64
-            } else {
-                0
-            },
-        )
+    // SAFETY: with SA_SIGINFO the kernel gives a valid siginfo.
+    let code = unsafe { (*info).si_code };
+    // only the kernel gives an address: in a signal that a process sent, the same bytes hold its pid and uid
+    let address = if has_address && code > 0 {
+        // SAFETY: as above; `si_addr` is set for these signals when the kernel raises them.
+        unsafe { (*info).si_addr() as usize as u64 }
+    } else {
+        0
     };
     if let Some(on_deadly) = ON_DEADLY.get() {
         on_deadly(&Deadly {
             signal,
             code,
             address,
-            thread_id: thread_id(),
+            pc: interrupted_at(context),
+            thread_id: tid,
             thread_name,
         });
     }
     // the lines before a crash are those that explain it
     nd_log::flush();
     tell_crash(signal, thread_name);
-    die_of(signal);
+    let first = first_signal();
+    if first == signal {
+        die_of(signal);
+    } else {
+        die_now(first);
+    }
 }
 
 /// Where a crash is told of: in this file, or on stderr, which goes to the journal or to the log of the container.
@@ -327,8 +404,14 @@ fn die_of(signal: c_int) {
 }
 
 /// Calls `on_deadly` on every deadly signal, then lets it kill the process. `on_deadly` runs in a signal handler, on
-/// the small stack that Rust gives each thread for it: it must not allocate, lock, or log.
-pub fn install_crash_handlers(
+/// the small stack that Rust gives each thread for it: it must not allocate, lock, or log. When it crashes itself, or
+/// takes longer than [`WATCHDOG_S`], the process dies of the first signal.
+///
+/// # Safety
+///
+/// `on_deadly` must be async-signal-safe: it runs inside a signal handler, which can interrupt any code, one that holds
+/// the lock of the allocator included.
+pub unsafe fn install_crash_handlers(
     on_deadly: impl Fn(&Deadly<'_>) + Send + Sync + 'static,
 ) -> nix::Result<()> {
     // a second call would keep the first closure, which is what tests of a process want
@@ -339,7 +422,7 @@ pub fn install_crash_handlers(
         SigSet::empty(),
     );
     for signal in DEADLY {
-        // SAFETY: the handler makes only system calls, and `on_deadly` keeps to the rules above.
+        // SAFETY: the handler makes only system calls, and the caller promises the same of `on_deadly`.
         unsafe { sigaction(signal, &action) }?;
     }
     Ok(())
