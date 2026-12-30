@@ -111,6 +111,10 @@ fn history_then_live() {
     assert!(child.sender.info_failures().is_empty());
     // the reply and a request for history
     assert!(status.received > 50 && status.received == counters.received);
+    // each answer queries each of the 3 dimensions, and the history comes in as many answers as the buffer takes
+    assert!(counters.replication_queries >= 3 && counters.replication_queries.is_multiple_of(3));
+    assert!(counters.replication_points_read >= 3000);
+    assert!(counters.replication_points_generated >= 3000);
 }
 
 /// Several threads collect, charts and dimensions come and go, and the connection is cut again and again.

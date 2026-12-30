@@ -16,7 +16,7 @@ use std::time::Duration;
 use nd_collect::{Cx, HostSink, Tick};
 use nd_config::sections::pulse;
 use nd_http::Load;
-use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
+use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queried, QuerySource, Queue, Runtime};
 use nd_statsd::Statsd;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
@@ -47,6 +47,30 @@ fn count(value: usize) -> Option<u64> {
 }
 
 impl Sources {
+    fn queried(&self) -> Vec<(QuerySource, Queried)> {
+        let read_only = |(queries, points_read)| Queried {
+            queries,
+            points_read,
+            points_generated: 0,
+        };
+        let sent = self.agent.streaming.sender().counters();
+        let mut queried = vec![
+            (QuerySource::Exporters, read_only(nd_exporting::queried())),
+            (
+                QuerySource::Replication,
+                Queried {
+                    queries: sent.replication_queries,
+                    points_read: sent.replication_points_read,
+                    points_generated: sent.replication_points_generated,
+                },
+            ),
+        ];
+        if let Some(ml) = &self.agent.ml {
+            queried.push((QuerySource::Ml, read_only(ml.queried())));
+        }
+        queried
+    }
+
     fn queues(&self) -> Vec<Queue> {
         let mut queues = vec![
             Queue {
@@ -86,6 +110,7 @@ impl Sources {
         let line = &agent.cloud.line;
         Figures {
             health_queries: agent.rules.figures().queries,
+            queried: self.queried(),
             statsd_bytes: self.statsd.as_ref().and_then(|s| s.lock().traffic()),
             cloud: line.online().then(|| nd_pulse::Cloud {
                 stats: line.stats(),

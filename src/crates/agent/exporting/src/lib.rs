@@ -30,6 +30,7 @@ pub(crate) use config::DataSource;
 pub(crate) use encode::format_batch;
 #[cfg(test)]
 pub(crate) use value::Window;
+pub use value::queried;
 
 pub use config::{Config, Instance, PullConfig, Section};
 pub use cpu::CpuTime;

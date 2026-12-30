@@ -429,6 +429,18 @@ impl Charts {
         if let Some(health) = made.0.get_mut(QuerySource::Health as usize) {
             *health += figures.health_queries;
         }
+        for (source, told) in &figures.queried {
+            let at = *source as usize;
+            if let (Some(m), Some(r), Some(g)) = (
+                made.0.get_mut(at),
+                read.0.get_mut(at),
+                generated.0.get_mut(at),
+            ) {
+                *m += told.queries;
+                *r += told.points_read;
+                *g += told.points_generated;
+            }
+        }
         self.queries.update(cx, &made);
         self.read.update(cx, &read);
         let has = |source: QuerySource| generated.0.get(source as usize).is_some_and(|n| *n != 0);

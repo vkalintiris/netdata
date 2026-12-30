@@ -46,7 +46,7 @@ use nd_model::Hosts;
 
 pub use counters::{Counters, QuerySource};
 pub use exporting::ExportingCharts;
-pub use figures::{Cloud, Dbengine, Failures, Figures, Memory, Ml, Queue, Runtime};
+pub use figures::{Cloud, Dbengine, Failures, Figures, Memory, Ml, Queried, Queue, Runtime};
 pub use ml::MlCharts;
 pub use process::{SUBSYSTEMS, subsystem_of};
 pub use streaming::{Child, ChildSession, Outbound, ParentLink, Refused, Streaming};

@@ -96,6 +96,11 @@ pub struct Counters {
     pub info_requests: u64,
     /// Bytes from parents, but for the answers to these requests.
     pub received: u64,
+    /// Queries of dimensions for the history that parents asked for, the points that they read, and the samples
+    /// that the answers hold.
+    pub replication_queries: u64,
+    pub replication_points_read: u64,
+    pub replication_points_generated: u64,
 }
 
 /// More than there are reasons.
@@ -108,6 +113,9 @@ pub(crate) struct LiveCounters {
     /// By the number of the reason, without its sign.
     info_failures: [AtomicU64; REASONS],
     pub received: AtomicU64,
+    pub replication_queries: AtomicU64,
+    pub replication_points_read: AtomicU64,
+    pub replication_points_generated: AtomicU64,
 }
 
 impl Default for LiveCounters {
@@ -117,6 +125,9 @@ impl Default for LiveCounters {
             info_requests: AtomicU64::new(0),
             info_failures: [const { AtomicU64::new(0) }; REASONS],
             received: AtomicU64::new(0),
+            replication_queries: AtomicU64::new(0),
+            replication_points_read: AtomicU64::new(0),
+            replication_points_generated: AtomicU64::new(0),
         }
     }
 }
@@ -128,6 +139,9 @@ impl LiveCounters {
             connection_attempts: get(&self.connection_attempts),
             info_requests: get(&self.info_requests),
             received: get(&self.received),
+            replication_queries: get(&self.replication_queries),
+            replication_points_read: get(&self.replication_points_read),
+            replication_points_generated: get(&self.replication_points_generated),
         }
     }
     pub fn info_failed(&self, reason: HandshakeReason) {

@@ -149,6 +149,14 @@ fn proc_self(root: &Path, threads: &[(u32, &str, u64, u64)]) {
 fn figures() -> Figures {
     Figures {
         health_queries: 5,
+        queried: vec![(
+            QuerySource::Replication,
+            Queried {
+                queries: 2,
+                points_read: 30,
+                points_generated: 10,
+            },
+        )],
         statsd_bytes: Some((10, 0)),
         cloud: Some(Cloud::default()),
         memory: Memory {
@@ -420,6 +428,9 @@ fn queries_and_network() {
     daemon.collect(1, &figures(), None);
     assert_eq!(daemon.value("netdata.queries", "/api/vX/data"), 2);
     assert_eq!(daemon.value("netdata.queries", "health"), 6);
+    assert_eq!(daemon.value("netdata.queries", "replication"), 2);
+    assert_eq!(daemon.value("netdata.db_samples_read", "replication"), 30);
+    assert_eq!(daemon.value("netdata.db_points_results", "replication"), 10);
     assert_eq!(daemon.value("netdata.db_samples_read", "/api/vX/data"), 100);
     assert_eq!(
         daemon.value("netdata.db_points_results", "/api/vX/data"),

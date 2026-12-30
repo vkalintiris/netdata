@@ -128,6 +128,9 @@ pub struct Counters {
     pub(crate) sent: AtomicU64,
     pub(crate) ignored: AtomicU64,
     pub(crate) failures: AtomicU64,
+    /// Queries of training, and the points that they read.
+    queries: AtomicU64,
+    points_read: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +143,11 @@ pub(crate) struct CountersSnapshot {
 }
 
 impl Counters {
+    /// The queries that training made and the points that they read, since the start.
+    pub fn queried(&self) -> (u64, u64) {
+        (self.queries.load(Relaxed), self.points_read.load(Relaxed))
+    }
+
     pub(crate) fn snapshot(&self) -> CountersSnapshot {
         CountersSnapshot {
             models_consulted: self.models_consulted.load(Relaxed),
@@ -330,6 +338,7 @@ impl<R: Registry> Trainer<R> {
         values.clear();
         let mut finite = 0;
         let mut last = f64::NAN;
+        let mut read = 0;
         // with more points than slots the oldest win
         for point in target.source().samples(after, before).take(max) {
             let value = point.sum / f64::from(point.count);
@@ -338,7 +347,10 @@ impl<R: Registry> Trainer<R> {
                 finite += 1;
             }
             values.push(last);
+            read += 1;
         }
+        self.counters.queries.fetch_add(1, Relaxed);
+        self.counters.points_read.fetch_add(read, Relaxed);
         if finite < min {
             return Err(TrainResult::NotEnoughValues);
         }

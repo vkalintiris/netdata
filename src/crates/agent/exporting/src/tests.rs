@@ -944,3 +944,17 @@ async fn run_exports_at_each_interval() {
     );
     engine.abort();
 }
+
+#[test]
+fn queries_of_stored_values_are_counted() {
+    let (queries, read) = crate::queried();
+    let window = crate::value::Window {
+        after: 100,
+        before: 110,
+    };
+    let source = crate::config::DataSource::Average;
+    assert!(crate::value::stored(&Constant(1.0), 1, window, source).is_some());
+    // other tests add to the totals too
+    let (now_queries, now_read) = crate::queried();
+    assert!(now_queries > queries && now_read >= read + 10);
+}

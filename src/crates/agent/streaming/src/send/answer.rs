@@ -5,7 +5,10 @@
 //! collected in between, so it is made with the chart locked. To keep that short, all but the last few points are read
 //! before; the C daemon reads everything with the lock, while its collectors wait.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use nd_base::{Seconds, StoragePoint};
 use nd_model::{Chart, ChartCollection, Lane};
@@ -18,6 +21,7 @@ use super::{
     chart::{ChartStream, DimensionStream},
     host::{HostStream, Session, wall_seconds},
     outbox::Traffic,
+    status::LiveCounters,
 };
 
 /// A request that ends this many points before now ends now.
@@ -103,6 +107,10 @@ pub(crate) fn send(
         limit,
         now: range.after + 1,
         last_end: None,
+        counters: &host.shared.counters,
+        queries: 0,
+        points_read: 0,
+        points_generated: 0,
     };
     let has_range = range.after != 0 && range.before != 0;
 
@@ -269,17 +277,36 @@ impl End {
 }
 
 /// The points of all dimensions, one row for each time.
-struct Rows {
+struct Rows<'a> {
     slot: u32,
     update_every: Seconds,
     wall_clock: Seconds,
     limit: usize,
     now: Seconds,
     last_end: Option<Seconds>,
+    counters: &'a LiveCounters,
+    /// An answer read in two parts is one query of each dimension.
+    queries: u64,
+    points_read: u64,
+    points_generated: u64,
 }
 
-impl Rows {
+/// Counted when the answer is made, however it ends.
+impl Drop for Rows<'_> {
+    fn drop(&mut self) {
+        let add = |counter: &AtomicU64, n| counter.fetch_add(n, Ordering::Relaxed);
+        add(&self.counters.replication_queries, self.queries);
+        add(&self.counters.replication_points_read, self.points_read);
+        add(
+            &self.counters.replication_points_generated,
+            self.points_generated,
+        );
+    }
+}
+
+impl Rows<'_> {
     fn write(&mut self, out: &mut ReplayWriter, dimensions: &mut [Column], before: Seconds) -> End {
+        self.queries = self.queries.max(dimensions.len() as u64);
         while self.now <= before {
             let Some((start, end)) = self.next_row(dimensions) else {
                 break;
@@ -312,6 +339,7 @@ impl Rows {
                 if is_there && point.count > 0 && !point.sum.is_nan() {
                     let id = dimension.id.as_bytes();
                     out.set(dimension.slot, id, point.sum, point.flags);
+                    self.points_generated += 1;
                 }
             }
             self.now = end + 1;
@@ -321,7 +349,7 @@ impl Rows {
 
     /// The times of the first point that ends now or later. Dimensions that started to be collected at different times, or
     /// changed their interval, may disagree: then the row ends where the first of them does.
-    fn next_row(&self, dimensions: &mut [Column]) -> Option<(Seconds, Seconds)> {
+    fn next_row(&mut self, dimensions: &mut [Column]) -> Option<(Seconds, Seconds)> {
         let mut row: Option<Row> = None;
         for dimension in dimensions {
             let mut left = OLD_POINTS;
@@ -329,6 +357,7 @@ impl Rows {
                 match dimension.cursor.next() {
                     Some(point) if left > 0 => {
                         left -= 1;
+                        self.points_read += 1;
                         dimension.point = point;
                     }
                     Some(_) | None => dimension.is_done = true,

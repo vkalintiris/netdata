@@ -5,12 +5,16 @@ use std::sync::Arc;
 
 use nd_dbengine::engine::EngineStatistics;
 
+use crate::QuerySource;
+
 /// What is left at its default is not charted, or is zero where the chart is there anyway.
 #[derive(Default)]
 pub struct Figures {
     /// Runs of queries for alerts, when they are not counted with [`Counters::queries`](crate::Counters::queries):
     /// `nd_alerts::Figures::queries`.
     pub health_queries: u64,
+    /// What those that count their own queries did, added to [`Counters::queries`](crate::Counters::queries).
+    pub queried: Vec<(QuerySource, Queried)>,
     /// Bytes that StatsD received and sent.
     pub statsd_bytes: Option<(u64, u64)>,
     /// None while there is no connection to Netdata Cloud.
@@ -28,6 +32,13 @@ pub struct Figures {
     pub runtimes: Vec<Runtime>,
     pub queues: Vec<Queue>,
     pub failures: Failures,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Queried {
+    pub queries: u64,
+    pub points_read: u64,
+    pub points_generated: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

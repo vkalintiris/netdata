@@ -464,6 +464,11 @@ impl Ml {
             })
     }
 
+    /// The queries of training and the points that they read.
+    pub fn queried(&self) -> (u64, u64) {
+        self.trainer.counters().queried()
+    }
+
     pub fn bytes(&self) -> u64 {
         self.bytes.load(Relaxed)
     }

@@ -118,6 +118,8 @@ fn too_few_samples_give_no_model() {
     trainer.step(&mut worker).unwrap();
     assert!(handle.metric.state.models().is_empty());
     assert_eq!(trainer.worker_stats()[0].not_enough_values, 1);
+    // the query was made and read all there is, also when it gave no model
+    assert_eq!(trainer.counters().queried(), (1, 900));
 }
 
 #[test]

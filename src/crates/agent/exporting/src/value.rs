@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Which charts are exported, and what their dimensions are worth over an interval.
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use nd_base::Seconds;
 use nd_storage::{Metric, Priority};
 use nd_text::pattern::SimplePattern;
@@ -39,6 +41,14 @@ pub(crate) fn is_heterogeneous<D: Dimension>(dimensions: &[D]) -> bool {
     kinds.any(|k| Some(k) != first)
 }
 
+static QUERIES: AtomicU64 = AtomicU64::new(0);
+static POINTS_READ: AtomicU64 = AtomicU64::new(0);
+
+/// The queries that exporting made and the points that they read, since the start, for the daemon's own charts.
+pub fn queried() -> (u64, u64) {
+    (QUERIES.load(Relaxed), POINTS_READ.load(Relaxed))
+}
+
 /// The average or sum of the stored points of a window, and the time to report it under.
 pub(crate) fn stored(
     metric: &dyn Metric,
@@ -63,13 +73,16 @@ pub(crate) fn stored(
     }
 
     let mut cursor = metric.query(after, before, Priority::Synchronous);
-    let (mut sum, mut count) = (0.0, 0u64);
+    let (mut sum, mut count, mut read) = (0.0, 0u64, 0u64);
     while let Some(point) = cursor.next() {
+        read += 1;
         if point.sum.is_finite() {
             sum += point.sum;
             count += u64::from(point.count);
         }
     }
+    QUERIES.fetch_add(1, Relaxed);
+    POINTS_READ.fetch_add(read, Relaxed);
     if count == 0 {
         return None;
     }
