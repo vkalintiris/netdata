@@ -1,5 +1,5 @@
 //! An in-memory storage engine and the samples the C answers were made from. A streaming child pushed the same
-//! samples to the C daemon (vkalintiris/sjr-health 5e09cda807) with dbengine, 3 tiers, tier 1 every 10 points and
+//! samples to the C daemon (branch sjr-health, 5e09cda807) with dbengine, 3 tiers, tier 1 every 10 points and
 //! tier 2 every 6 of tier 1.
 
 #![allow(dead_code)]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `KSfbar()` and `ks_2samp()` of C over many inputs. `tests/fixtures/c_ks.json` was made by a program built of
-//! `KolmogorovSmirnovDist.c` and the two-sample function of `weights.c` (vkalintiris/sjr-health 5e09cda807): sizes
+//! `KolmogorovSmirnovDist.c` and the two-sample function of `weights.c` (branch sjr-health, 5e09cda807): sizes
 //! of 1 to 9000 with distances on both sides of every branch, and random samples with ties and unequal lengths.
 
 use serde_json::Value;

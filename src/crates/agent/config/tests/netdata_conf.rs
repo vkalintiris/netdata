@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The generated netdata.conf against the one of the C daemon: the same options, values, defaults and notes.
 //!
-//! `fixtures/<case>.expected.conf` is what a C daemon of `vkalintiris/sjr-health` at 5e09cda807 served at
+//! `fixtures/<case>.expected.conf` is what a C daemon of branch `sjr-health` at 5e09cda807 served at
 //! `/netdata.conf` when started with `fixtures/<case>.conf` (none for `nofile`) as its netdata.conf, not as root,
 //! on a machine with 16 processors and the memory below. Paths and the user name are replaced, and of the sections
 //! that other crates own only the migrated options are kept.
