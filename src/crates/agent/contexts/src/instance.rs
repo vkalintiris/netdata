@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption, Guard};
-use nd_base::ChartType;
+use nd_base::{ChartType, Seconds};
 use nd_model::{Labels, Text};
 use nd_storage::Retention;
 use parking_lot::Mutex;
@@ -85,7 +85,11 @@ pub(crate) struct Gone {
 /// What became of an instance that was added up.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Added {
-    Stays,
+    Stays {
+        /// It has metrics that are not collected and end at the clock: they may have samples ahead of it, which an engine
+        /// does not show.
+        ends_at_clock: bool,
+    },
     /// It has no metrics and no chart, and no chart will take it: the context must let go of it.
     Dropped,
     /// It moved to another context, or was dropped before.
@@ -244,7 +248,12 @@ impl<L: LiveChart> Instance<L> {
     }
 
     /// Drops the metrics of which nothing is left, and adds up the others.
-    pub(crate) fn add_up(&self, context: &Arc<Context<L>>, gone: &mut Vec<Gone>) -> Added {
+    pub(crate) fn add_up(
+        &self,
+        context: &Arc<Context<L>>,
+        now: Seconds,
+        gone: &mut Vec<Gone>,
+    ) -> Added {
         let mut place = self.place.lock();
         if !std::ptr::eq(place.context.as_ptr(), Arc::as_ptr(context)) {
             return Added::Elsewhere;
@@ -263,12 +272,16 @@ impl<L: LiveChart> Instance<L> {
         }
         let mut all: Option<Span> = None;
         let mut only_in_higher_tiers = true;
+        let step = Seconds::from(self.info.load().update_every.max(1));
+        let mut ends_at_clock = false;
         let (mut with_data, mut collected) = (0, 0);
         for metric in self.metrics.snapshot().iter() {
             let span = metric.span();
             with_data += u32::from(span.is_some());
             collected += u32::from(span.is_some_and(|s| s.collected));
             all = Span::join(all, span);
+            // the engines show samples up to the next second
+            ends_at_clock |= span.is_some_and(|s| !s.collected && s.last + step > now + 1);
             only_in_higher_tiers &= span.is_none() || metric.is_only_in_higher_tiers();
         }
         self.retention.store(all.map(|s| Retention {
@@ -290,7 +303,7 @@ impl<L: LiveChart> Instance<L> {
             place.context = Weak::new();
             return Added::Dropped;
         }
-        Added::Stays
+        Added::Stays { ends_at_clock }
     }
     /// How many metrics have data, and how many of them are collected.
     pub(crate) fn counts(&self) -> (u32, u32) {

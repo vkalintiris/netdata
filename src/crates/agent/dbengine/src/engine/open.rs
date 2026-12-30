@@ -9,10 +9,11 @@ use std::time::Instant;
 use nd_base::Seconds;
 use tracing::{info, warn};
 
+use super::aging::Aging;
 use super::file::{DataFile, FileParts};
 use super::live::Registry;
 use super::tier::{Counters, TierState};
-use super::times::Extent;
+use super::times::Period;
 use super::writer::{Active, Writer};
 use super::{EngineConfig, Shared};
 use crate::Uuid;
@@ -33,7 +34,7 @@ impl recovery::Registry for Recovering<'_> {
     }
 
     fn expand_retention(&mut self, uuid: &Uuid, first: Seconds, last: Seconds, update_every: u32) {
-        let pages = Extent::new(first, last);
+        let pages = Period::new(first, last);
         self.registry.expand(uuid, pages, update_every, self.clock);
     }
 }
@@ -188,6 +189,7 @@ pub fn open_tier(
         last_fileno,
         next_transaction: next_transaction_id,
         unsure: Vec::new(),
+        aging: Aging::default(),
         settling: None,
         _lock: lock,
     })

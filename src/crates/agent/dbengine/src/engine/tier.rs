@@ -20,7 +20,7 @@ use super::live::{Entry, MetricRef, PageData, Registry};
 use super::query::QueryCursor;
 use super::queue::Queue;
 use super::sync::{lock, read, write};
-use super::times::{Extent, Times};
+use super::times::Period;
 use super::{Shared, TierConfig};
 use crate::Uuid;
 use crate::format::TierDir;
@@ -167,7 +167,7 @@ impl TierState {
             return seen.retention;
         }
         let guard = lock(&self.settling_times);
-        self.settle_times(entry, &self.files(), clock, Times::unsure_from);
+        self.settle_times(entry, &self.files(), clock, None);
         drop(guard);
         entry.state().seen(clock).retention
     }
@@ -179,11 +179,11 @@ impl TierState {
         entry: &Entry,
         files: &[Arc<DataFile>],
         clock: Seconds,
-        from: impl Fn(&Times, Seconds) -> Option<Seconds>,
+        from: Option<Seconds>,
     ) {
         let before = entry.state().times;
         let limit = before.limit(clock);
-        let Some(from) = from(&before, limit) else {
+        let Some(from) = from.or_else(|| before.unsure_from(limit)) else {
             return;
         };
         let to = Seconds::from(u32::MAX);
@@ -195,9 +195,9 @@ impl TierState {
             }
         }
         let mut state = entry.state();
-        if state.times.has_same_extents(&before) {
+        if state.times.has_same_periods(&before) {
             let split =
-                |page: &PageRef| Extent::new(page.start, page.end).split(page.update_every, limit);
+                |page: &PageRef| Period::new(page.start, page.end).split(page.update_every, limit);
             state.times.settle(from, pages.iter().map(split));
         }
     }
@@ -320,7 +320,7 @@ impl Tier for DbTier {
         _entries: u32,
     ) -> Arc<dyn Metric> {
         let metric = MetricRef::find_or_create(&self.0, id.as_bytes());
-        metric.state().expand(Extent::default(), update_every, 0);
+        metric.state().expand(Period::default(), update_every, 0);
         Arc::new(DbMetric(metric))
     }
 

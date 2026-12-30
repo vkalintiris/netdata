@@ -10,6 +10,7 @@
 //! Locks are taken in this order: the index of a file or a read group, a shard of the registry, a metric, the queue of the
 //! writer. All others are leaves.
 
+mod aging;
 mod cache;
 mod charge;
 #[cfg(test)]
@@ -60,6 +61,7 @@ pub use series::{
 
 use crate::format::extent::free_compressors;
 use crate::format::{Compression, MAX_PAGES_PER_EXTENT, TierDir};
+use aging::Look;
 use cache::Cache;
 use guard::{RateLimit, contain};
 use live::MetricRef;
@@ -80,6 +82,7 @@ pub const MIN_PAGE_CACHE_BYTES: u64 = 8 << 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TierConfig {
     pub max_disk_bytes: u64,
+    /// Older files go one by one, over some hours, and none in the first ten minutes after a start or a step of the clock.
     pub max_retention: Option<Seconds>,
 }
 
@@ -117,6 +120,9 @@ pub struct EngineConfig {
     /// The time by the clock of a test, 0 for that of the system.
     #[cfg(test)]
     clock: Arc<AtomicI64>,
+    /// Seconds that a test adds to the time since the start.
+    #[cfg(test)]
+    uptime: Arc<AtomicU64>,
 }
 
 impl EngineConfig {
@@ -139,6 +145,8 @@ impl EngineConfig {
             on_rotation: None,
             #[cfg(test)]
             clock: Arc::default(),
+            #[cfg(test)]
+            uptime: Arc::default(),
         }
     }
 }
@@ -168,6 +176,7 @@ pub enum OpenError {
 
 /// What all tiers share.
 pub(crate) struct Shared {
+    opened: Instant,
     config: EngineConfig,
     cache: Cache,
     pool: Pool,
@@ -312,6 +321,7 @@ impl Engine {
         // the thread of the callback is its only owner, so that it does not keep alive what it refers to
         let on_rotation = config.on_rotation.take();
         let shared = Arc::new(Shared {
+            opened: Instant::now(),
             cache: Cache::new(cache_bytes(&config, 0, 0, 0, None)),
             pool: Pool::new("DBENGINE-R", config.reader_threads, None)
                 .map_err(OpenError::Thread)?,
@@ -664,6 +674,17 @@ fn builder_threads() -> usize {
 }
 
 impl Shared {
+    /// The clock, and the time since the engine was opened, which nobody can set.
+    fn look(&self) -> Look {
+        let uptime = self.opened.elapsed();
+        #[cfg(test)]
+        let uptime = uptime + Duration::from_secs(self.config.uptime.load(Relaxed));
+        Look {
+            uptime,
+            clock: self.now_s(),
+        }
+    }
+
     /// The time by the clock of the engine.
     pub fn now_s(&self) -> Seconds {
         #[cfg(test)]

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use nd_base::{Microseconds, Seconds, SnFlags, StoragePoint};
@@ -48,7 +48,10 @@ struct Bench {
     engine: Option<Engine>,
     dir: TempDir,
     clock: Arc<AtomicI64>,
+    /// Seconds since the start, besides the real ones.
+    uptime: Arc<AtomicU64>,
     quota: u64,
+    max_retention: Option<Seconds>,
 }
 
 impl Bench {
@@ -56,7 +59,9 @@ impl Bench {
         let mut bench = Self {
             dir: tempfile::tempdir().unwrap(),
             clock: Arc::new(AtomicI64::new(START)),
+            uptime: Arc::default(),
             quota,
+            max_retention: None,
             engine: None,
         };
         bench.restart();
@@ -67,13 +72,14 @@ impl Bench {
         self.engine = None;
         let tier = TierConfig {
             max_disk_bytes: self.quota,
-            max_retention: None,
+            max_retention: self.max_retention,
         };
         let engine = Engine::open(EngineConfig {
             direct_io: false,
             available_memory: || None,
             reader_threads: 2,
             clock: Arc::clone(&self.clock),
+            uptime: Arc::clone(&self.uptime),
             ..EngineConfig::new(self.dir.path(), vec![tier, tier])
         })
         .unwrap();
@@ -92,6 +98,20 @@ impl Bench {
 
     fn set_clock(&self, now: Seconds) {
         self.clock.store(now, Relaxed);
+    }
+
+    /// Time goes by, and the files are looked at each minute.
+    fn wait_minutes(&self, minutes: u64) {
+        for _ in 0..minutes {
+            self.clock.fetch_add(60, Relaxed);
+            self.uptime.fetch_add(60, Relaxed);
+            self.engine().check_files();
+            self.engine().flush();
+        }
+    }
+
+    fn files(&self) -> u64 {
+        self.engine().statistics().tiers[0].files
     }
 
     fn tier(&self, tier: usize) -> Arc<dyn Tier> {
@@ -903,4 +923,173 @@ fn a_page_far_ahead_does_not_keep_an_old_interval() {
     bench.session(0, 10, START + 620, START + 900, 1.0);
     let expected: Points = (1..=90).map(|slot| (START + slot * 10, 1.0)).collect();
     assert_eq!(bench.query(0, 0, 1, START + 900), expected);
+}
+
+/// Twelve files with ten days of samples of the metric 0, and a retention of five days.
+fn ten_days() -> Bench {
+    let mut bench = Bench::new(0);
+    // the size of a file follows from the quota, which is not used up
+    (bench.quota, bench.max_retention) = (51 << 20, Some(5 * DAY));
+    bench.restart();
+    let mut noise = 1000;
+    for day in -10..=0 {
+        let start = START + day * DAY;
+        bench.session(0, 1, start, start + 10, 1.0);
+        bench.fill_file(&mut noise);
+    }
+    bench
+}
+
+#[test]
+fn a_clock_ahead_for_a_moment_deletes_no_history() {
+    let mut bench = ten_days();
+    bench.max_retention = Some(20 * DAY);
+    bench.restart();
+    let all = bench.query(0, 0, 1, i64::MAX);
+    assert!(bench.files() >= 11);
+    // in a run, and from the start of one
+    for restarts in [false, true] {
+        let now = bench.now();
+        bench.set_clock(now + YEAR);
+        if restarts {
+            bench.restart();
+        }
+        bench.wait_minutes(9);
+        bench.set_clock(now + 9 * MINUTE);
+        bench.wait_minutes(60);
+        assert_eq!(bench.engine().statistics().tiers[0].files_deleted, 0);
+        assert_eq!(bench.query(0, 0, 1, i64::MAX), all);
+    }
+}
+
+#[test]
+fn a_shorter_retention_deletes_old_files_one_after_the_other() {
+    let mut bench = ten_days();
+    // nothing of the oldest file can be read: it has no time, and must not stop those after it from going
+    bench.engine = None;
+    let dir = bench.dir.path().join("dbengine");
+    let journal = std::fs::File::options()
+        .write(true)
+        .open(dir.join("journalfile-1-0000000001.njf"));
+    journal.unwrap().set_len(4096).unwrap();
+    std::fs::remove_file(dir.join("journalfile-1-0000000001.njfv2")).unwrap();
+    bench.restart();
+    let files = bench.files();
+    bench.wait_minutes(9);
+    assert_eq!(bench.files(), files);
+    bench.wait_minutes(3);
+    assert_eq!(bench.files(), files - 1);
+    bench.wait_minutes(6 * 60);
+    // the first of those that stay was begun with older samples
+    let first = bench.retention(0, 0).unwrap().first;
+    assert!(
+        (START - 6 * DAY..=START - 4 * DAY).contains(&first),
+        "{first}"
+    );
+    assert!(bench.files() > 3);
+}
+
+/// A child whose clock was an hour ahead goes on some seconds ahead of this one.
+#[test]
+fn a_child_that_stays_a_little_ahead_is_not_refused_after_a_correction() {
+    let bench = Bench::new(0);
+    let mut collector = bench.collect(0, 0, 1);
+    for time in START + 3600..START + 3700 {
+        collector.store(sample(time, 1.0));
+    }
+    for time in START + 105..START + 200 {
+        bench.set_clock(time - 5);
+        collector.store(sample(time, 2.0));
+    }
+    let found = bench.query(0, 0, START, START + 1000);
+    assert_eq!(found.len(), 95);
+    // what is a little late is refused as before
+    collector.store(sample(START + 150, 3.0));
+    assert_eq!(bench.query(0, 0, START, START + 1000), found);
+}
+
+/// The files tell no interval for it, and what is known of the metric can be longer.
+#[test]
+fn a_page_with_one_sample_hides_only_the_sample_of_its_time() {
+    for (before, after) in [(5, 60), (60, 5)] {
+        let mut bench = Bench::new(8 << 19);
+        bench.session(0, before, START, START + 600, 1.0);
+        if before == 5 {
+            // then the journal has no other page of the metric
+            bench.fill_file(&mut 1000);
+        }
+        bench.set_clock(START + 298);
+        bench.restart();
+        bench.session(0, 5, START + 330, START + 330, 2.0);
+        bench.restart();
+        bench.set_clock(START + 600);
+        drop(bench.collect(0, 0, after));
+        let mut expected: BTreeMap<_, _> = (START..=START + 600)
+            .step_by(before as usize)
+            .map(|time| (time, 1.0))
+            .collect();
+        expected.insert(START + 330, 2.0);
+        let expected: Points = expected.into_iter().collect();
+        assert_eq!(bench.series(0, 0, 1, i64::MAX), expected);
+        assert_eq!(bench.query(0, 0, 1, i64::MAX), expected);
+    }
+}
+
+/// Rotation tells the metrics first what is left, and then takes the file out of the list. Who settles the times of a
+/// metric in between would find the file that goes, and bring its samples back.
+#[test]
+fn who_asks_during_rotation_does_not_bring_back_what_goes() {
+    let bench = Bench::new(8 << 19);
+    let mut noise = 1000;
+    let ahead = START + YEAR;
+    let deleted = || bench.engine().statistics().tiers[0].files_deleted;
+    for round in 0..40 {
+        // the file that goes always has the end of the metric
+        let (reached, later) = (START + round * 100, ahead - round * 1000);
+        bench.session(0, 1, later, later + 500, 1.0);
+        bench.set_clock(reached);
+        bench.session(0, 1, reached, reached + 10, 1.0);
+        // rotation has to look for these too, after the metric 0
+        for metric in 1..=1000 {
+            bench.collect(0, metric, 1).store(sample(reached, 1.0));
+        }
+        let before = deleted();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for reader in 0..3 {
+                let (bench, done) = (&bench, &done);
+                scope.spawn(move || {
+                    let oldest = || bench.engine().tiers[0].files()[0].fileno;
+                    // the end of what it sees is inside of a page each time, so the files are asked
+                    for step in (0..).take_while(|_| !done.load(Relaxed)) {
+                        let round = (step + reader) % (round + 1);
+                        let before = oldest();
+                        bench.set_clock(ahead - round * 1000 + 100 + step % 300);
+                        bench.retention(0, 0);
+                        // the next one would correct it
+                        if oldest() != before {
+                            break;
+                        }
+                    }
+                });
+            }
+            while deleted() == before && round > 6 {
+                bench.fill_file(&mut noise);
+            }
+            done.store(true, Relaxed);
+        });
+        bench.set_clock(ahead + YEAR);
+        if round <= 6 {
+            bench.fill_file(&mut noise);
+        }
+        let tier = &bench.engine().tiers[0];
+        // none when several files went
+        let stored = MetricRef::find(tier, id(0).as_bytes()).and_then(|metric| {
+            let (pages, _) = tier.pages(&metric.entry, 1, i64::MAX);
+            let first = pages.iter().map(|page| page.start).min()?;
+            let last = pages.iter().map(|page| page.end).max()?;
+            Some(Retention { first, last })
+        });
+        assert_eq!(bench.retention(0, 0), stored);
+    }
 }

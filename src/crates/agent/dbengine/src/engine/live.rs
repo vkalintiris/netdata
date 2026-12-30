@@ -13,7 +13,7 @@ use nd_storage::Retention;
 use super::charge::Charge;
 use super::sync::lock;
 use super::tier::TierState;
-use super::times::{Extent, Times};
+use super::times::{Period, Times};
 use crate::Uuid;
 use crate::format::validate::ValidPage;
 use crate::page::Page;
@@ -110,11 +110,11 @@ impl State {
         let (mut seen, mut ahead) = self.times.split(limit);
         if let Some(live) = self.live() {
             for page in &live.closed {
-                let page = Extent::new(page.start, page.end).split(page.update_every, limit);
+                let page = Period::new(page.start, page.end).split(page.update_every, limit);
                 (seen, ahead) = (seen.and(page.0), ahead.and(page.1));
             }
             if let Some(hot) = &live.hot {
-                let page = Extent::new(hot.start, hot.last).split(hot.update_every, limit);
+                let page = Period::new(hot.start, hot.last).split(hot.update_every, limit);
                 // nothing begins with gaps
                 if !hot.page.is_empty() || !seen.is_empty() {
                     (seen, ahead) = (seen.and(page.0), ahead.and(page.1));
@@ -182,13 +182,13 @@ impl State {
     /// A closed page is on disk now.
     pub fn stored(&mut self, page: &Arc<Page>, clock: impl FnOnce() -> Seconds) {
         if let Some(data) = self.remove_closed(page) {
-            self.times.add(Extent::new(data.start, data.end), clock);
+            self.times.add(Period::new(data.start, data.end), clock);
         }
         self.tidy();
     }
 
     /// Adds what a file has. The latest data that counts decides the frequency.
-    pub fn expand(&mut self, pages: Extent, update_every: u32, clock: Seconds) {
+    pub fn expand(&mut self, pages: Period, update_every: u32, clock: Seconds) {
         let is_newer = self.times.are_latest(pages, clock);
         self.times.add(pages, || clock);
         if is_newer || self.update_every == 0 {
@@ -307,7 +307,7 @@ impl Registry {
         }
     }
 
-    pub fn expand(&self, uuid: &Uuid, pages: Extent, update_every: u32, clock: Seconds) {
+    pub fn expand(&self, uuid: &Uuid, pages: Period, update_every: u32, clock: Seconds) {
         self.find_or_create(uuid, |entry| {
             entry.state().expand(pages, update_every, clock);
         });

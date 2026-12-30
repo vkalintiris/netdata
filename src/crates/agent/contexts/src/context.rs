@@ -292,8 +292,12 @@ impl<L: LiveChart> Context<L> {
         };
         let mut dropped = Vec::new();
         for instance in touched {
-            match instance.add_up(self, gone) {
-                Added::Stays => {}
+            match instance.add_up(self, host.now(), gone) {
+                Added::Stays { ends_at_clock } => {
+                    if ends_at_clock {
+                        host.look_later();
+                    }
+                }
                 Added::Dropped => dropped.push(instance.clone()),
                 // We took the mark that was meant for its new context.
                 Added::Elsewhere => instance.mark(),

@@ -12,6 +12,7 @@ use nd_base::Seconds;
 use nd_storage::Priority;
 use tracing::{error, info, warn};
 
+use super::aging::Aging;
 use super::cache::{Key, Value};
 use super::file::{DataFile, FileParts};
 use super::guard::contain;
@@ -44,6 +45,7 @@ pub struct Writer {
     pub next_transaction: u64,
     /// Metrics whose first sample could not be determined, because a file could not be read, sorted. It is tried again.
     pub unsure: Vec<Uuid>,
+    pub aging: Aging,
     /// Another thread takes pages that were written out of memory.
     pub settling: Option<Receiver<()>>,
     /// Nobody else changes the files as long as this lives.
@@ -487,6 +489,7 @@ impl Writer {
 
     /// Deletes the oldest pairs while the tier is over its limits. At least two pairs stay.
     fn rotate(&mut self) {
+        self.aging.look(self.tier.shared.look());
         loop {
             let files = self.tier.files();
             let (Some(oldest), true) = (files.first(), files.len() > 2) else {
@@ -518,7 +521,7 @@ impl Writer {
         }
     }
 
-    fn exceeded(&self, files: &[Arc<DataFile>]) -> Option<&'static str> {
+    fn exceeded(&mut self, files: &[Arc<DataFile>]) -> Option<&'static str> {
         if let Some(limit) = self.tier.config.max_retention {
             let now = self.tier.shared.now_s();
             // A file with samples of the future, from a clock that was ahead, is not newer than those after it.
@@ -527,7 +530,7 @@ impl Writer {
                 .map(|file| file.last_time())
                 // nor one without any time, of which nothing could be read
                 .find(|&last| last != 0 && last <= now);
-            if last.is_some_and(|last| last <= now - limit) {
+            if last.is_some_and(|last| last <= now - limit) && self.aging.take(files.len(), limit) {
                 return Some("it is older than the retention");
             }
         }
@@ -632,8 +635,7 @@ impl Writer {
             if may_have_lost_end {
                 let clock = self.tier.shared.now_s();
                 let entry = &metric.entry;
-                self.tier
-                    .settle_times(entry, files, clock, |_, _| wanted.first);
+                self.tier.settle_times(entry, files, clock, wanted.first);
             }
         }
         if wanted.is_unsure {

@@ -132,6 +132,7 @@ impl<L: LiveChart> Catalogue<L> {
             host.publish(now, cloud);
             host.unload_if_idle();
             host.forget_identities(now);
+            host.look_again(now);
         }
         let due = {
             let mut recheck = self.recheck.lock();

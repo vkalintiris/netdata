@@ -425,9 +425,9 @@ fn collection_goes_on_while_the_disk_hangs() {
     collection_goes_on(Fault::HangWrite, WriterState::Stalled);
 }
 
-/// Values that hardly compress.
+/// Values that hardly compress. A few below 128 are not stored exactly.
 fn noise(time: Seconds, metric: usize) -> f64 {
-    ((time * 7919 + metric as Seconds * 104_729) % 99_991) as f64
+    (128 + (time * 7919 + metric as Seconds * 104_729) % 99_991) as f64
 }
 
 /// Starts a page of each of these metrics, from metric 1000 on, with several threads, and returns the collectors.
@@ -1031,6 +1031,7 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
             last_fileno: 100,
             next_transaction: 1000,
             unsure: Vec::new(),
+            aging: Default::default(),
             settling: None,
             _lock: lock.unwrap().unwrap(),
         };

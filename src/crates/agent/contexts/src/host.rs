@@ -38,6 +38,8 @@ pub struct Identity {
 
 /// The first check of the dimensions starts half an hour after the start of the daemon.
 const KEEP_IDENTITIES: Seconds = 3600;
+/// Every metric that stops can end at the clock, so a large host must not be read again soon for it.
+const LOOK_AGAIN_AFTER: Seconds = 3600;
 /// How often a database that cannot be read is tried again for an identity.
 const RETRY: Duration = Duration::from_secs(60);
 
@@ -83,6 +85,8 @@ pub struct Host<L: LiveChart> {
     pub(crate) identities: Mutex<Identities>,
     /// When the identities were read.
     pub(crate) identities_read: AtomicI64,
+    /// Since when metrics are known that end at the clock, 0 without any.
+    ends_at_clock: AtomicI64,
     /// The load could not read everything: the identities are all that is known of the rest.
     pub(crate) partly_loaded: AtomicBool,
     /// Set while not all could be read: when to try again.
@@ -363,6 +367,7 @@ impl<L: LiveChart> Host<L> {
             hidden: Mutex::default(),
             identities: Mutex::default(),
             identities_read: AtomicI64::new(0),
+            ends_at_clock: AtomicI64::new(0),
             partly_loaded: AtomicBool::new(false),
             retry: Mutex::default(),
             subscription: Mutex::default(),
@@ -615,6 +620,20 @@ impl<L: LiveChart> Host<L> {
         checks.wanted = Some(checks.wanted.map_or(what, |before| before.and(what)));
         checks.requests += 1;
         checks.requests
+    }
+    /// The clock will come to samples that no engine shows yet.
+    pub(crate) fn look_later(&self) {
+        let _ = self
+            .ends_at_clock
+            .compare_exchange(0, self.now().max(1), Relaxed, Relaxed);
+    }
+    /// Has the metrics read again when some ended at the clock a while ago.
+    pub(crate) fn look_again(&self, now: Seconds) {
+        let since = self.ends_at_clock.load(Relaxed);
+        if since != 0 && !(since..since + LOOK_AGAIN_AFTER).contains(&now) {
+            self.ends_at_clock.store(0, Relaxed);
+            self.request_check(Recheck::All);
+        }
     }
     pub(crate) fn is_checked(&self, request: u64) -> bool {
         self.checks.lock().done >= request

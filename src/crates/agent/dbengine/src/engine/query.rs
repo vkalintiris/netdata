@@ -36,9 +36,13 @@ pub enum After {
 /// What serves a range, in time order. `pages` are in the order of their start.
 ///
 /// Where pages overlap, because a clock was wrong, the one written later is served as a whole, and the others outside of it.
-/// The sample of another one that reaches into its first interval is left out.
+/// The sample of another one that reaches into its first interval is left out. A page with one sample covers only its
+/// second: its interval is not its own, but what was known of the metric when the page was read.
 pub fn choose(pages: Vec<PageRef>, first: Seconds, last: Seconds, after: After) -> Vec<Part> {
-    let step = |page: &PageRef| Seconds::from(page.update_every.max(1));
+    let step = |page: &PageRef| match page.start == page.end {
+        true => 1,
+        false => Seconds::from(page.update_every.max(1)),
+    };
     let mut parts = Vec::with_capacity(pages.len());
     let mut later: VecDeque<_> = pages.into();
     let mut covering: Vec<PageRef> = Vec::new();

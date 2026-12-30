@@ -129,11 +129,11 @@ impl PageCollector {
     }
 
     /// After a clock that was ahead was set back, no sample would be newer than the last one. So this goes on from `time`.
-    /// False when the clock was not ahead.
+    /// False when the clock was not ahead. `time` can still be ahead, by the clock of a child.
     fn set_back(&mut self, time: Seconds) -> bool {
         let tier = &self.metric.tier;
         let now = tier.shared.now_s();
-        if self.last <= now + MAX_AHEAD || time > now + 1 {
+        if self.last <= now + MAX_AHEAD || self.last - time < MAX_AHEAD {
             return false;
         }
         let mut state = self.metric.state();

@@ -454,7 +454,7 @@ fn of_overlapping_pages_the_one_written_later_wins() {
 }
 
 #[test]
-fn rotation_by_time() {
+fn rotation_by_time_waits_after_a_start() {
     let temp = tempfile::tempdir().unwrap();
     let day = 86_400;
     let old = now() - 10 * day;
@@ -499,25 +499,13 @@ fn rotation_by_time() {
         assert_eq!(tier.statistics().max_retention, None);
         assert_eq!(tier.retention(&id(1000)).unwrap().first, old);
     }
-    // nothing of the oldest file can be read: it has no time, and must not stop those after it from going
-    let dir = temp.path().join("dbengine");
-    std::fs::File::options()
-        .write(true)
-        .open(dir.join("journalfile-1-0000000001.njf"))
-        .unwrap()
-        .set_len(4096)
-        .unwrap();
-    std::fs::remove_file(dir.join("journalfile-1-0000000001.njfv2")).unwrap();
+    // nor does anything go at a start, when the clock may not be right yet
     let (engine, tier) = open(config(temp.path(), &[limited]));
+    engine.check_files();
+    engine.flush();
     engine.shutdown();
-    // only the file that also has newer samples is left of the old ones
-    assert!(
-        tier.retention(&id(1000))
-            .is_none_or(|r| r.first > old + 3000)
-    );
-    assert_eq!(tier.retention(&id(2000)).unwrap().first, recent);
-    assert!(engine.statistics().tiers[0].files < files);
-    assert!(engine.statistics().tiers[0].files_deleted > 0);
+    assert_eq!(engine.statistics().tiers[0].files_deleted, 0);
+    assert_eq!(tier.retention(&id(1000)).unwrap().first, old);
 }
 
 #[test]

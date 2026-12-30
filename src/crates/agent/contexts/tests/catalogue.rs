@@ -670,6 +670,36 @@ fn the_retention_is_read_again_when_the_clock_was_set() {
     assert_eq!(last(&run), Some(T + 3000));
 }
 
+/// The part of a metric that is ahead of the clock comes without a step of the clock too, whether its host is loaded or not.
+#[test]
+fn the_retention_is_read_again_when_the_clock_comes_to_more_samples() {
+    for step in [1, 60] {
+        let world = Arc::new(World::default());
+        let before = Run::new(&Arc::new(World::default()), T);
+        let chart = Collector::start(&before.host, "a.a", "cx.a", &["one"], |d| {
+            d.info.update_every = step;
+        });
+        chart.save(&world, HOST);
+        let metric = chart.dimensions[0].uuid;
+        // an engine shows up to a second after the clock what is on the grid of the metric
+        world.sample(metric, T + 1 - Seconds::from(step - 1));
+        let mut run = Run::new(&world, T);
+        while run.all.work() {}
+        world.sample(metric, T + 3000);
+        run.seconds(3500, &[]);
+        while run.all.work() {}
+        assert_ne!(run.host.span().map(|span| span.last), Some(T + 3000));
+        run.seconds(200, &[]);
+        while run.all.work() {}
+        assert_eq!(run.host.span().map(|span| span.last), Some(T + 3000));
+        // it is over then
+        let reads = world.reads.load(Relaxed);
+        run.seconds(4000, &[]);
+        while run.all.work() {}
+        assert_eq!(world.reads.load(Relaxed), reads);
+    }
+}
+
 #[test]
 fn a_clock_that_is_set_back() {
     let world = Arc::new(World::default());
