@@ -89,7 +89,7 @@ impl Replication {
         let mut state = self.collection.known(dimension)?;
         let time = microseconds(end);
         // a new dimension has nothing that is ahead
-        if self.may_be_set_back && state.last_collected_time > time {
+        if self.may_be_set_back && dimension.stores_after(end) {
             self.may_be_set_back = false;
             let chart = &self.after.chart;
             self.collection

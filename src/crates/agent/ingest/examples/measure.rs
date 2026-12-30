@@ -28,6 +28,7 @@ impl Collector for Null {
     fn store(&mut self, sample: Sample) {
         std::hint::black_box(sample);
     }
+    fn restart_at(&mut self, _: Seconds) {}
     fn flush(&mut self) {}
     fn set_update_every(&mut self, _: u32) {}
     fn finish(self: Box<Self>) -> bool {

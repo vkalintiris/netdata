@@ -96,10 +96,15 @@ impl DimensionCollection {
         any
     }
 
-    /// The collection goes back to `time`. Stores what the higher tiers have of windows that end after that of `time`, each
-    /// point with the end of its window. A window that `time` is in goes on: an engine takes only one point with its end.
-    pub(super) fn close_windows(&mut self, storing: &mut Storing, time: Seconds) {
-        for (index, tier) in self.tiers.iter_mut().enumerate().skip(1) {
+    /// The collection goes back to `time`, in all tiers. Stores what the higher ones have of windows that end after that of
+    /// `time`, each point with the end of its window. A window that `time` is in goes on, because there can be only one
+    /// point with its end: its tier has stored nothing after `time` yet.
+    pub(super) fn restart_storage(&mut self, storing: &mut Storing, time: Seconds) {
+        let mut tiers = self.tiers.iter_mut();
+        if let Some(collector) = tiers.next().and_then(|tier| tier.collector.as_mut()) {
+            collector.restart_at(time);
+        }
+        for (index, tier) in (1..).zip(tiers) {
             let every = tier_update_every(storing.update_every, tier.grouping);
             if every.is_some_and(|every| end_of_window(time, every) == tier.next_end_time) {
                 continue;
@@ -116,6 +121,9 @@ impl DimensionCollection {
             }
             tier.building = StoragePoint::UNSET;
             tier.next_end_time = 0;
+            if let Some(collector) = &mut tier.collector {
+                collector.restart_at(time);
+            }
         }
     }
 

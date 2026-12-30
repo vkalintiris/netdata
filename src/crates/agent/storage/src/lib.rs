@@ -99,7 +99,12 @@ pub struct Sample {
 /// An engine without pages forgets all samples of the metric on [`flush`](Self::flush), on
 /// [`set_update_every`](Self::set_update_every), and when [`Metric::collect`] gets another interval than before.
 pub trait Collector: Send {
+    /// A sample that does not end after the last one is ignored.
     fn store(&mut self, sample: Sample);
+    /// The clock was set back: the next samples end at `time` or later, and are stored although there may be later ones.
+    /// An engine never decides this by itself for samples that it was given, because all tiers of a chart must start
+    /// again together. What is stored keeps its times; an engine without pages forgets it when it is not before `time`.
+    fn restart_at(&mut self, time: Seconds);
     /// Closes the page in memory; the next sample starts a new one.
     fn flush(&mut self);
     fn set_update_every(&mut self, update_every: u32);

@@ -48,9 +48,8 @@ pub use raw::{Timing, Update};
 pub use replication::{ReplicatedState, Replication};
 
 const SECOND: Microseconds = 1_000_000;
-/// Seconds. A chart more than this ahead of the clock shows that the clock was set back.
-const MAX_AHEAD: u64 = 60;
-const UPDATES_UNTIL_RETENTION: u8 = 3;
+/// Seconds. When a clock is corrected by no more than this, charts wait for it, so that samples stay in order.
+const MAX_AHEAD: Seconds = 60;
 /// No time goes past this one, so that intervals can be added to it.
 const LATEST: Microseconds = i64::MAX.cast_unsigned();
 
@@ -74,6 +73,15 @@ impl Now {
     fn wall_seconds(self) -> Seconds {
         seconds(self.wall)
     }
+}
+
+/// Whether a clock was set back: what is stored ends at `last`, which is more than a minute ahead of our clock and at least a
+/// minute after the sample at `time` that comes now. That clock is ours, or the one of whoever stamps the samples. With
+/// less, the chart waits. Times that go back while `last` is not ahead of our clock are not a clock that was set back.
+///
+/// This is the only place that decides it. The storage is told ([`nd_storage::Collector::restart_at`]).
+pub fn was_set_back(last: Seconds, time: Seconds, now: Seconds) -> bool {
+    last > now.saturating_add(MAX_AHEAD) && last.saturating_sub(time) >= MAX_AHEAD
 }
 
 /// Why a chart takes no samples.
@@ -208,29 +216,25 @@ impl Chart {
 }
 
 impl ChartCollection {
-    /// Whether the chart is more than a minute ahead of the clock and the sample at `time` is at least a minute before
-    /// its last one: then the clock, ours or that of whoever stamps the samples, was set back. With less, the chart waits.
-    /// The storage engine has the same rule, so both go on with the same sample. A collector whose own times go back while
-    /// its chart is not ahead of our clock is not a clock that was set back.
+    /// See [`was_set_back`].
     #[inline]
     fn is_set_back(&self, time: Microseconds, now: Now) -> bool {
         // with a right clock no chart is ahead, and this is all that an update pays
-        if self.last_updated <= now.wall.saturating_add(MAX_AHEAD * SECOND) {
-            return false;
-        }
-        // in whole seconds, as the engine counts
-        let (last, time) = (self.last_updated / SECOND, time / SECOND);
-        last > (now.wall / SECOND).saturating_add(MAX_AHEAD)
-            && last.saturating_sub(time) >= MAX_AHEAD
+        self.stored_until > now.wall
+            && was_set_back(
+                seconds(self.stored_until),
+                seconds(time),
+                now.wall_seconds(),
+            )
     }
 
-    /// The chart starts again at `time`, like a new one. What it stored keeps its times.
+    /// The chart starts again at `time`, like a new one, and no point ends before that. What it stored keeps its times.
     #[cold]
     #[inline(never)]
     fn set_back(&mut self, chart: &Chart, time: Microseconds, now: Now, storing: &mut Storing) {
-        tell_of_set_back(chart, self.last_updated.saturating_sub(time) / SECOND, now);
+        tell_of_set_back(chart, self.stored_until.saturating_sub(time) / SECOND, now);
         for state in &mut self.dimensions {
-            state.close_windows(storing, seconds(time));
+            state.restart_storage(storing, seconds(time));
         }
         self.restart(chart, time, &*chart.shared.hooks);
         for state in &mut self.dimensions {
@@ -238,18 +242,23 @@ impl ChartCollection {
         }
         self.last_collected = 0;
         self.last_updated = 0;
+        self.stored_until = 0;
         self.since_last_update = 0;
         self.restart_rates = false;
-        self.retention_due = UPDATES_UNTIL_RETENTION;
+        self.stored_since_restart = Some(0);
     }
 
-    /// The storage has the new times only once samples with them were stored, so this is told a few updates later.
+    /// What keeps the retention of the metrics reads it again when a dimension has its first value after a restart:
+    /// before that, the storage has nothing with the new times. The values of a counter start one update later than others.
     #[inline]
-    fn count_retention_due(&mut self, after: &mut AfterUnlock) {
-        if self.retention_due != 0 {
-            self.retention_due -= 1;
-            after.replicated |= self.retention_due == 0;
-        }
+    fn tell_of_new_times(&mut self, after: &mut AfterUnlock) {
+        let Some(before) = self.stored_since_restart else {
+            return;
+        };
+        let has_value = |state: &&DimensionCollection| state.last_stored.is_finite();
+        let count = self.dimensions.iter().filter(has_value).count();
+        after.replicated |= count > before;
+        self.stored_since_restart = (count < self.dimensions.len()).then_some(before.max(count));
     }
 
     fn known(
@@ -298,6 +307,7 @@ impl ChartCollection {
     }
     fn set_last_updated(&mut self, chart: &Chart, time: Microseconds) {
         self.last_updated = time;
+        self.stored_until = self.stored_until.max(time);
         chart.last_updated.store(seconds(time), Ordering::Relaxed);
     }
 }

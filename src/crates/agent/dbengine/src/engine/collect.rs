@@ -13,14 +13,13 @@ use tracing::{error, warn};
 use super::charge::Charge;
 use super::live::{Hot, MetricRef, State};
 use super::tier::TierState;
+use crate::format::validate::latest_acceptable_time_s;
 use crate::page::{self, Cursor, Page, PageType, TIER_PAGE_SIZE};
 
 const USEC_PER_SEC: u64 = 1_000_000;
 
 /// How long a collector waits for its last page to be read.
 const MAX_WAIT: Duration = Duration::from_millis(100);
-/// Clocks that differ by less are not worth to lose samples for.
-const MAX_AHEAD: Seconds = 60;
 
 pub struct PageCollector {
     metric: MetricRef,
@@ -31,6 +30,8 @@ pub struct PageCollector {
     seed: u64,
     /// Older samples are not stored, also after the page that had this one was dropped.
     last: Seconds,
+    /// What `last` was when the collection began. As long as they are equal, nothing was stored.
+    began_after: Option<Seconds>,
     /// The counter after the last sample, NAN when it is not known. `None` until the metric has a counter sample.
     counter: Option<f64>,
     /// The counter that `counter` starts from, while the disk is slow to tell it. Until then the samples go to ordinary
@@ -48,6 +49,7 @@ impl PageCollector {
             update_every: update_every.max(1),
             seed,
             last: 0,
+            began_after: None,
             counter: None,
             base: None,
         };
@@ -73,6 +75,7 @@ impl PageCollector {
             return false;
         };
         self.last = last;
+        self.began_after = Some(last);
         self.metric.tier.collected.fetch_add(1, Relaxed);
         self.is_first = true;
         true
@@ -128,27 +131,21 @@ impl PageCollector {
         }
     }
 
-    /// After a clock that was ahead was set back, no sample would be newer than the last one. So this goes on from `time`.
-    /// False when the clock was not ahead. `time` can still be ahead, by the clock of a child.
-    fn set_back(&mut self, time: Seconds) -> bool {
-        let tier = &self.metric.tier;
-        let now = tier.shared.now_s();
-        if self.last <= now + MAX_AHEAD || self.last - time < MAX_AHEAD {
-            return false;
+    /// The clock said where to go on when the collection began. When it was ahead then, and was set back before the first
+    /// sample, nobody but the engine knows of the samples that are now ahead: so the clock is asked once more. With a clock
+    /// that is right this only compares.
+    fn begin_again(&mut self) {
+        let clock = || self.metric.tier.shared.now_s();
+        if self.began_after != Some(self.last) || self.last <= latest_acceptable_time_s(clock()) {
+            return;
         }
-        let mut state = self.metric.state();
-        TierState::close_page(&self.metric, &mut state);
-        state.times.set_back(time);
-        drop(state);
-        if tier.logs.clock.ready() {
-            warn!(
-                tier = tier.number,
-                "DBENGINE: the clock was set back by {} seconds; later samples are hidden until their time",
-                self.last - time
-            );
-        }
-        self.last = time - 1;
-        true
+        self.metric.state().times.end_collection();
+        self.metric.tier.collected.fetch_sub(1, Relaxed);
+        self.is_first = false;
+        // as in `new`
+        self.metric.retention();
+        (self.counter, self.base) = (None, None);
+        self.take_over();
     }
 }
 
@@ -157,6 +154,12 @@ impl Collector for PageCollector {
         let time = Seconds::try_from(sample.end_time / USEC_PER_SEC).unwrap_or(Seconds::MAX);
         if !self.is_first && !self.take_over() {
             return;
+        }
+        if time <= self.last {
+            self.begin_again();
+            if !self.is_first || time <= self.last {
+                return;
+            }
         }
         let mut is_counter = sample.flags.contains(SnFlags::COUNTER_SOURCE)
             && !sample.flags.contains(SnFlags::ORDINARY_SOURCE);
@@ -168,9 +171,6 @@ impl Collector for PageCollector {
             }
             // may wait for the disk, so not under the lock
             is_counter = self.has_counter();
-        }
-        if time <= self.last && !self.set_back(time) {
-            return;
         }
 
         let tier = &self.metric.tier;
@@ -240,6 +240,18 @@ impl Collector for PageCollector {
         if starts_page {
             self.metric.tier.wait_for_room();
         }
+    }
+
+    fn restart_at(&mut self, time: Seconds) {
+        if !self.is_first || self.last < time {
+            return;
+        }
+        let mut state = self.metric.state();
+        TierState::close_page(&self.metric, &mut state);
+        state.times.set_back(time);
+        drop(state);
+        self.last = time - 1;
+        self.began_after = None;
     }
 
     fn flush(&mut self) {

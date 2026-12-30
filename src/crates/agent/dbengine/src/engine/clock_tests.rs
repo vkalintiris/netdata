@@ -283,11 +283,37 @@ struct Line {
     collector: Option<Box<dyn Collector>>,
     /// The collector goes on after this.
     last: Seconds,
+    /// The collector has stored nothing yet.
+    is_new: bool,
 }
 
 impl Line {
     fn value(index: usize) -> f64 {
         (index % VALUES) as f64
+    }
+
+    fn begin(&mut self, bench: &Bench) {
+        // as the daemon does before it collects
+        self.last = self.last_seen(bench);
+        self.collector = Some(bench.collect(self.tier, self.metric, self.step));
+        self.is_new = true;
+        self.run += 1;
+    }
+
+    /// The list does not say it: in a hole of a page it can be later than the last sample.
+    fn last_seen(&self, bench: &Bench) -> Seconds {
+        let retention = bench.retention(self.tier, self.metric);
+        let believed = retention.filter(|r| r.first <= bench.now() + 1);
+        believed.map_or(0, |r| r.last)
+    }
+
+    fn last_without_collector(&self, bench: &Bench) -> Seconds {
+        let tier = &bench.engine().tiers[self.tier];
+        let metric = MetricRef::find(tier, id(self.metric).as_bytes()).unwrap();
+        metric.state().times.end_collection();
+        let last = self.last_seen(bench);
+        metric.state().times.collected(self.last);
+        last
     }
 
     /// Stores the samples that are due after `from` up to the clock.
@@ -297,14 +323,16 @@ impl Line {
         let mut time = from - from.rem_euclid(step) + step;
         while time <= now {
             if self.collector.is_none() {
-                // as the daemon does before it collects
-                let retention = bench.retention(self.tier, self.metric);
-                let believed = retention.filter(|r| r.first <= now + 1);
-                self.last = believed.map_or(0, |r| r.last);
-                self.collector = Some(bench.collect(self.tier, self.metric, self.step));
-                self.run += 1;
+                self.begin(bench);
+            } else if self.is_new && self.last > now + 1 && time <= self.last {
+                // the clock was set back before the first sample: as if the collector began now
+                self.last = self.last_without_collector(bench);
             }
+            // who collects tells the engine, as nd-model does
             let goes_back = self.last > now + 60;
+            if let (true, Some(collector)) = (goes_back, &mut self.collector) {
+                collector.restart_at(time);
+            }
             if time > self.last || goes_back {
                 self.run += u32::from(goes_back);
                 self.stored.push(Stored {
@@ -313,6 +341,7 @@ impl Line {
                     run: self.run,
                 });
                 self.last = time;
+                self.is_new = false;
             }
             let value = Self::value(self.stored.len().saturating_sub(1));
             let collector = self.collector.as_mut().unwrap();
@@ -490,6 +519,7 @@ impl Run {
                     run: 0,
                     collector: None,
                     last: 0,
+                    is_new: true,
                 });
             }
         }
@@ -530,6 +560,10 @@ impl Run {
                 let line = self.random.one_of(&[0, 1, 2, 3, 4, 5, 6, 7]);
                 self.log.push(format!("end the collector of {line}"));
                 self.lines[line].collector = None;
+                if self.random.within(0, 1) == 1 {
+                    self.log.push("begin another one".into());
+                    self.lines[line].begin(&self.bench);
+                }
             }
             68..=70 => {
                 let line = self.random.one_of(&[0, 1, 2, 3, 4, 5, 6, 7]);
@@ -991,12 +1025,14 @@ fn a_shorter_retention_deletes_old_files_one_after_the_other() {
 
 /// A child whose clock was an hour ahead goes on some seconds ahead of this one.
 #[test]
-fn a_child_that_stays_a_little_ahead_is_not_refused_after_a_correction() {
+fn a_child_that_stays_a_little_ahead_goes_on_after_a_correction() {
     let bench = Bench::new(0);
     let mut collector = bench.collect(0, 0, 1);
     for time in START + 3600..START + 3700 {
         collector.store(sample(time, 1.0));
     }
+    // told so, it goes on at that time
+    collector.restart_at(START + 105);
     for time in START + 105..START + 200 {
         bench.set_clock(time - 5);
         collector.store(sample(time, 2.0));
@@ -1006,6 +1042,40 @@ fn a_child_that_stays_a_little_ahead_is_not_refused_after_a_correction() {
     // what is a little late is refused as before
     collector.store(sample(START + 150, 3.0));
     assert_eq!(bench.query(0, 0, START, START + 1000), found);
+}
+
+/// The daemon starts with samples of a clock that was ahead, and is ahead again. Before the first sample is stored, it is
+/// corrected. Nobody but the engine knows of these samples.
+#[test]
+fn a_collector_without_samples_follows_the_clock() {
+    for back in [30, 3600] {
+        let mut bench = Bench::new(0);
+        bench.session(0, 1, START, START + 100, 1.0);
+        let ahead = START + 200 + back;
+        bench.session(0, 1, ahead - 10, ahead, 1.0);
+        bench.restart();
+        let mut collector = bench.collect(0, 0, 1);
+        // refused with the clock of then, by a child whose clock is right
+        collector.store(sample(START + 199, 9.0));
+        for time in START + 200..START + 210 {
+            bench.set_clock(time);
+            collector.store(sample(time, 2.0));
+        }
+        let found = bench.query(0, 0, START + 101, START + 209);
+        let expected: Points = (200..210).map(|n| (START + n, 2.0)).collect();
+        assert_eq!(found, expected, "{back}");
+        // now it stores, so only who collects can say that the clock was set back
+        bench.set_clock(START + 100);
+        collector.store(sample(START + 100, 3.0));
+        assert_eq!(
+            bench.query(0, 0, START + 100, START + 100),
+            [(START + 100, 1.0)]
+        );
+        // the engine counts it once
+        assert_eq!(bench.tier(0).statistics().collected_metrics, 1);
+        drop(collector);
+        assert_eq!(bench.tier(0).statistics().collected_metrics, 0);
+    }
 }
 
 /// The files tell no interval for it, and what is known of the metric can be longer.

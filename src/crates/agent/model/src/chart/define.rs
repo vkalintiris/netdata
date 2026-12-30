@@ -247,6 +247,7 @@ impl Host {
                 .collect(),
             last_collected: 0,
             last_updated: 0,
+            stored_until: 0,
             since_last_update: 0,
             counter: 0,
             counter_done: 0,
@@ -257,7 +258,7 @@ impl Host {
                 self.history
             },
             restart_rates: false,
-            retention_due: 0,
+            stored_since_restart: None,
             modulo: next_modulo(),
         };
         Arc::new(Chart {

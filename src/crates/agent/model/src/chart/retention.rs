@@ -12,6 +12,13 @@ impl Dimension {
             .filter_map(|metric| metric.retention())
             .reduce(cover)
     }
+
+    /// Whether tier 0 has a sample that ends after `time`. The storage is asked, because a sample that it refused moves the
+    /// clocks of the collection too.
+    pub(crate) fn stores_after(&self, time: Seconds) -> bool {
+        let stored = self.metrics.first().and_then(|metric| metric.retention());
+        stored.is_some_and(|has| has.last > time)
+    }
 }
 
 impl Chart {

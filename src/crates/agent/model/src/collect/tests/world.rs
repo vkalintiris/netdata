@@ -53,6 +53,7 @@ impl Metric for TestMetric {
     fn collect(&self, update_every: u32, _: &Arc<dyn MetricGroup>) -> Box<dyn Collector> {
         Box::new(TestCollector {
             update_every,
+            last: self.retention().map_or(0, |has| has.last),
             place: self.place,
             points: self.points.clone(),
             log: self.log.clone(),
@@ -82,6 +83,7 @@ impl Cursor for TestCursor {
 
 struct TestCollector {
     update_every: u32,
+    last: Seconds,
     place: (usize, usize),
     points: Arc<Mutex<Vec<StoragePoint>>>,
     /// Without it, nothing is kept.
@@ -102,8 +104,13 @@ impl Collector for TestCollector {
             std::hint::black_box(sample);
             return;
         }
-        self.tell(Event::Stored(sample));
         let end_time = (sample.end_time / 1_000_000) as i64;
+        // as the engines do
+        if end_time <= self.last {
+            return;
+        }
+        self.last = end_time;
+        self.tell(Event::Stored(sample));
         let anomalous = !sample.flags.contains(SnFlags::NOT_ANOMALOUS) && !sample.sum.is_nan();
         self.points.lock().push(StoragePoint {
             min: sample.min,
@@ -120,6 +127,9 @@ impl Collector for TestCollector {
             },
             flags: sample.flags,
         });
+    }
+    fn restart_at(&mut self, time: Seconds) {
+        self.last = self.last.min(time - 1);
     }
     fn flush(&mut self) {
         self.tell(Event::Flushed);

@@ -116,6 +116,9 @@ pub struct ChartCollection {
     pub groups: Vec<Arc<dyn MetricGroup>>,
     pub last_collected: Microseconds,
     pub last_updated: Microseconds,
+    /// The latest that `last_updated` was: where the storage ends. A child that sends points again moves only the other one
+    /// back.
+    pub(crate) stored_until: Microseconds,
     pub since_last_update: Microseconds,
     pub counter: u32,
     pub counter_done: u32,
@@ -124,8 +127,8 @@ pub struct ChartCollection {
     pub entries: u32,
     /// The clock stepped back while samples were ignored, so rates start again.
     pub restart_rates: bool,
-    /// After a clock that was set back: so many updates from now, what keeps the retention of the metrics reads it again.
-    pub retention_due: u8,
+    /// After a clock that was set back: how many dimensions had a value since then. None once all have.
+    pub(crate) stored_since_restart: Option<usize>,
     /// Spreads the writes of the higher tiers over time.
     pub modulo: u16,
 }

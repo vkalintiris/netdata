@@ -89,8 +89,10 @@ impl Period {
 /// to the limit shows all with its own times: so it is known, and not taken for one that was just collected.
 ///
 /// **Collected.** A collector goes on after the last sample that a reader saw when it began. It takes only what is newer
-/// than its own last sample, unless that is more than a minute ahead of the clock and at least a minute after the new one:
-/// then the clock was set back, here or at a child, and it goes on from there in a new page ([`set_back`](Self::set_back)).
+/// than its own last sample. When the clock was set back, here or at a child, whoever collects says so
+/// (`Collector::restart_at`), and it goes on from there in a new page ([`set_back`](Self::set_back)): the engine does not
+/// decide that, because all tiers of a chart must go on together. Only as long as a collector has stored nothing, it looks at
+/// the clock again when that was set back since it began (`begin_again` in `collect.rs`), as if it began then.
 ///
 /// **A clock that is corrected.** What it now reaches is seen, what is ahead of it now is not, in a run and over a restart
 /// alike. Pages far ahead wait for their time, or for rotation, and change nothing for the others.

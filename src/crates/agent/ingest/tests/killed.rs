@@ -75,6 +75,9 @@ impl Collector for CountedCollector {
             .push((self.id, end, sample.count));
         self.collector.store(sample);
     }
+    fn restart_at(&mut self, time: i64) {
+        self.collector.restart_at(time);
+    }
     fn flush(&mut self) {
         self.collector.flush();
     }

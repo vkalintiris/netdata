@@ -58,8 +58,7 @@ fn up_to_a_minute_the_chart_waits_and_beyond_it_starts_again() {
         after(1_000_000, false, None),
         after(0, false, None),
     ] {
-        // at 61 the engine would refuse the first point, which comes with the second update
-        for (back, waits) in [(2, true), (61, true), (62, false), (HOUR, false)] {
+        for (back, waits) in [(2, true), (60, true), (61, false), (HOUR, false)] {
             let (world, dimension) = of_type(Algorithm::Incremental, &[1]);
             for n in 0..5 {
                 send(&world, &dimension, START + n, n * 7, timing);
@@ -362,7 +361,7 @@ fn a_window_with_both_times_goes_on() {
     assert_eq!(tier(&world, 2), [(start + HOUR, 4201.0, 4201)]);
 }
 
-/// A child that was far ahead and is still a little ahead: the engine takes its samples, so its chart starts again too.
+/// A child that was far ahead and is still a little ahead: its chart starts again.
 #[test]
 fn a_child_that_stays_a_little_ahead_after_it_was_far_ahead() {
     let start = START - START % 10;
@@ -376,29 +375,97 @@ fn a_child_that_stays_a_little_ahead_after_it_was_far_ahead() {
     assert_eq!(told(&world), 100);
     assert_eq!(tier(&world, 1).last(), Some(&(start + 130, 20.0, 10)));
 
-    // less than a minute back: it waits, and so does the engine
+    // less than a minute back: it waits
     let (world, dimension) = of_type(Algorithm::Absolute, &[1]);
     point(&world, &dimension, start, start + HOUR, 1.0);
     point(&world, &dimension, start + 1, start + HOUR - 59, 1.0);
     assert_eq!(told(&world), 0);
 }
 
-/// What keeps the retention of the metrics learns that it changed, once samples of the new times are stored.
+/// What keeps the retention of the metrics learns that it changed, as soon as a dimension has a sample of the new times.
 #[test]
-fn retention_is_read_again_a_few_updates_after_the_step() {
+fn retention_is_read_again_with_the_first_values_after_the_step() {
     let hooks = Arc::new(Told::default());
     let mut world = World::new(Shape::default(), hooks.clone());
-    let dimension = world.add(spec(Algorithm::Absolute));
+    let gauge = world.add(spec(Algorithm::Absolute));
+    let late = world.add(spec(Algorithm::Absolute));
+    let never = world.add(spec(Algorithm::Absolute));
+    let collect = |wall: Seconds, dimensions: &[&Arc<Dimension>]| {
+        let mut update = world.chart.begin_update(at(wall)).unwrap();
+        for dimension in dimensions {
+            update.set(dimension, 1).unwrap();
+        }
+        assert!(update.finish(Timing::Now));
+        hooks.0.load(Ordering::Relaxed)
+    };
     for n in 0..5 {
-        assert!(send(&world, &dimension, START + HOUR + n, 1, Timing::Now));
+        assert_eq!(collect(START + HOUR + n, &[&gauge, &late, &never]), 0);
     }
-    let asked: Vec<_> = (0..6)
-        .map(|n| {
-            assert!(send(&world, &dimension, START + n, 1, Timing::Now));
-            hooks.0.load(Ordering::Relaxed)
-        })
+    // the first update stores nothing
+    assert_eq!(collect(START, &[&gauge]), 0);
+    assert_eq!(collect(START + 1, &[&gauge]), 1);
+    assert_eq!(collect(START + 2, &[&gauge]), 1);
+    let asked: Vec<_> = (3..8)
+        .map(|n| collect(START + n, &[&gauge, &late]))
         .collect();
-    assert_eq!(asked, [0, 0, 1, 1, 1, 1]);
+    assert_eq!(asked.last(), Some(&2), "{asked:?}");
+}
+
+/// The child goes back in steps that are each too small to start again. The chart still knows where its storage ends.
+#[test]
+fn small_steps_add_up() {
+    let (world, dimension) = of_type(Algorithm::Absolute, &[1]);
+    point(&world, &dimension, START, START + HOUR, 1.0);
+    point(&world, &dimension, START, START + HOUR - 40, 2.0);
+    assert_eq!(told(&world), 0);
+    point(&world, &dimension, START, START + HOUR - 80, 3.0);
+    assert_eq!(told(&world), 100);
+    assert_eq!(
+        world.stored(0, 0),
+        [(START + HOUR, 1.0), (START + HOUR - 80, 3.0)]
+    );
+}
+
+/// Our clock and that of the child are ahead. The child is corrected first, so what it sends again is refused, and then ours.
+#[test]
+fn history_is_stored_after_some_of_it_was_refused() {
+    let (world, dimension) = of_type(Algorithm::Absolute, &[1]);
+    let ahead = START + HOUR;
+    point(&world, &dimension, ahead, ahead, 1.0);
+    replicated(&world, &dimension, ahead, START, 2.0);
+    assert_eq!(world.stored(0, 0), [(ahead, 1.0)]);
+    replicated(&world, &dimension, START, START + 1, 3.0);
+    assert_eq!(told(&world), 100);
+    assert_eq!(world.stored(0, 0), [(START + 1, 3.0)]);
+}
+
+/// An interval of a minute starts before the clock when the point of the first update is stored too.
+#[test]
+fn the_first_point_after_the_step_is_stored() {
+    let shape = Shape {
+        update_every: 60,
+        store_first: true,
+        ..Shape::default()
+    };
+    let mut world = World::new(shape, Arc::new(()));
+    let dimension = world.add(spec(Algorithm::Absolute));
+    let start = START - START % 60;
+    for n in 0..3 {
+        let wall = start + HOUR + 60 * n + 30;
+        assert!(send(&world, &dimension, wall, 1, Timing::Now));
+    }
+    world.log.lock().clear();
+    for n in 0..3 {
+        assert!(send(
+            &world,
+            &dimension,
+            start + 60 * n + 30,
+            2,
+            Timing::Now
+        ));
+    }
+    let ends: Vec<_> = world.stored(0, 0).iter().map(|point| point.0).collect();
+    assert_eq!(ends, [start, start + 60, start + 120]);
 }
 
 #[derive(Default)]

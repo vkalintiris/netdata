@@ -319,3 +319,42 @@ fn a_child_that_stays_ahead_keeps_its_history_when_it_connects_again() {
     let ends: Vec<_> = points(&host, "t.c", "a").iter().map(|p| p.0).collect();
     assert_eq!(ends, (AHEAD - 100..=AHEAD).collect::<Vec<_>>());
 }
+
+/// The clock of a child stays an hour ahead, and it gets a dimension while it is connected. Its answer has the last hour
+/// again, also what came over this connection.
+#[test]
+fn a_child_that_stays_ahead_keeps_its_history_when_it_gets_a_dimension() {
+    const AHEAD: i64 = NOW + 3600;
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    define(&mut session);
+    for at in AHEAD - 200..=AHEAD {
+        let live = format!("BEGIN2 t.c 1 {at} #\nSET2 a 1 # A\nEND2\n");
+        feed(&mut session, &live).unwrap();
+    }
+
+    define(&mut session);
+    let first = NOW - 5000;
+    let more = format!("DIMENSION b\nCHART_DEFINITION_END {first} {AHEAD} {AHEAD}\n");
+    let asked = feed(&mut session, &more).unwrap();
+    assert!(asked.starts_with("REPLAY_CHART"), "{asked}");
+    let mut answer = String::from("RBEGIN t.c\n");
+    // the child has lost what is older
+    for at in AHEAD - 150..=AHEAD {
+        answer += &format!(
+            "RBEGIN '' {} {at} {AHEAD}\nRSET a 1 A\nRSET b 1 A\n",
+            at - 1
+        );
+    }
+    answer += &format!("REND 1 {first} {AHEAD} true {NOW} {AHEAD} {AHEAD}\n");
+    feed(&mut session, &answer).unwrap();
+    session.close();
+    for (dimension, first) in [("a", AHEAD - 200), ("b", AHEAD - 150)] {
+        let ends: Vec<_> = points(&host, "t.c", dimension)
+            .iter()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(ends, (first..=AHEAD).collect::<Vec<_>>(), "{dimension}");
+    }
+}

@@ -24,6 +24,8 @@ mod guard;
 mod live;
 mod maintenance;
 mod memory;
+#[cfg(test)]
+mod model_tests;
 mod notifier;
 mod open;
 mod pool;

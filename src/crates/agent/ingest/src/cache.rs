@@ -23,22 +23,26 @@ pub(crate) struct DimState {
     pub set: Option<Collected>,
     pub point: Option<Point>,
     pub restore: Option<ReplicatedState>,
-    /// The end of what was stored before this connection. An answer can begin before it, because other dimensions of the
+    /// The end of what was stored before the first request of a replication. An answer can begin before it, because other dimensions of the
     /// chart lack more; and what is stored already would count twice in the higher tiers.
     pub stored_until: Seconds,
 }
 
 impl DimState {
     fn new(dim: Arc<Dimension>) -> Self {
-        let stored = dim.metrics.first().and_then(|metric| metric.retention());
         Self {
-            stored_until: stored.map_or(0, |has| has.last),
+            stored_until: stored_until(&dim),
             dim,
             set: None,
             point: None,
             restore: None,
         }
     }
+}
+
+fn stored_until(dim: &Dimension) -> Seconds {
+    let stored = dim.metrics.first().and_then(|metric| metric.retention());
+    stored.map_or(0, |has| has.last)
 }
 
 pub(crate) struct ChartState {
@@ -69,6 +73,13 @@ impl ChartState {
             uses_slots: false,
             cursor: 0,
             stuck: 0,
+        }
+    }
+
+    /// A replication begins, maybe after live samples of this connection.
+    pub fn note_stored(&mut self) {
+        for state in &mut self.dims {
+            state.stored_until = stored_until(&state.dim);
         }
     }
 

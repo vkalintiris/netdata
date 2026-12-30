@@ -163,6 +163,6 @@ impl PointUpdate {
             stream.collected(&self.after.chart, &self.locked.collection, false);
         }
         self.after.collected = true;
-        self.locked.collection.count_retention_due(&mut self.after);
+        self.locked.collection.tell_of_new_times(&mut self.after);
     }
 }

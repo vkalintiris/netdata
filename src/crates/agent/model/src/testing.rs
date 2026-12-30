@@ -133,6 +133,9 @@ impl Collector for Writer {
         let _ = self.0.first.compare_exchange(0, time, SeqCst, SeqCst);
         self.0.last.fetch_max(time, SeqCst);
     }
+    fn restart_at(&mut self, time: Seconds) {
+        self.0.last.fetch_min(time - 1, SeqCst);
+    }
     fn flush(&mut self) {}
     fn set_update_every(&mut self, update_every: u32) {
         self.0.update_every.store(update_every as usize, SeqCst);

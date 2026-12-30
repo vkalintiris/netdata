@@ -1298,6 +1298,8 @@ fn collection_goes_on_after_a_clock_that_was_ahead() {
         if written {
             engine.flush();
         }
+        // who collects finds that the clock was set back
+        collector.restart_at(now - 5);
         for time in now - 5..=now {
             collector.store(sample(time, 2.0));
         }

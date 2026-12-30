@@ -114,13 +114,10 @@ impl Update {
             Timing::After { at, .. } => at.unwrap_or(self.now.wall),
         }
         .min(LATEST);
-        // The first update stores nothing, so the engine decides at the next one, and must not refuse it.
-        let next = Now {
-            wall: self.now.wall.saturating_add(step),
-            ..self.now
-        };
-        if collection.is_set_back(now.saturating_add(step), next) {
-            collection.set_back(chart, now, self.now, &mut after.storing);
+        if collection.is_set_back(now, self.now) {
+            // the first point can end at the start of the interval that `now` is in
+            let start = now - now % step;
+            collection.set_back(chart, start, self.now, &mut after.storing);
         }
         match timing {
             Timing::Now | Timing::At(_) => {
@@ -203,7 +200,7 @@ impl Update {
 
         self.pending.any = false;
         after.collected = true;
-        collection.count_retention_due(after);
+        collection.tell_of_new_times(after);
         true
     }
 }

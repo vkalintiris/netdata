@@ -2,7 +2,7 @@
 //! The history a child sends, and the requests for it.
 
 use nd_base::Seconds;
-use nd_model::collect::ReplicatedState;
+use nd_model::collect::{ReplicatedState, was_set_back};
 use nd_model::{Chart, ChartFlags, DimensionFlags};
 use nd_plugin_proto::command::{
     DefinitionEnd, Echoed, ReplayBegin, ReplayChartState, ReplayDimensionState, ReplayEnd,
@@ -23,10 +23,6 @@ const MAX_STUCK: u8 = 3;
 /// So many samples can one dimension lack more than another of its chart when the daemon is killed: the page that was being
 /// filled, and one that waited to be written. A dimension that is further behind was not collected any more.
 const LOST_AT_MOST: Seconds = 2048;
-
-/// As the model: stored samples more than this ahead of the clock, and as much ahead of the child's clock, show that the
-/// clock was set back.
-const MAX_AHEAD: Seconds = 60;
 
 /// What we know when we decide what to ask a child for.
 pub(crate) struct Ask {
@@ -101,11 +97,9 @@ fn history(
     period: Seconds,
 ) -> Option<(Seconds, Seconds)> {
     let all = chart.retention(Some(0), now)?;
-    let is_stale = |at: Seconds| {
-        at > now.saturating_add(MAX_AHEAD) && at.saturating_sub(child_wall) >= MAX_AHEAD
-    };
     // the retention above ends at `now` at the latest
-    if is_stale(chart.retention(Some(0), Seconds::MAX)?.last) {
+    let last = chart.retention(Some(0), Seconds::MAX)?.last;
+    if was_set_back(last, child_wall, now) {
         let after = all.first.max(now.saturating_sub(period));
         return Some((all.first, chart.last_sample(after, now)?));
     }
@@ -162,6 +156,7 @@ impl<O: Outward> Session<O> {
         if before.contains(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS) {
             return Ok(Outcome::Defined { asked: false });
         }
+        self.chart_state()?.note_stored();
         if !chart
             .set_flags(ChartFlags::BACKFILLED_HIGH_TIERS)
             .contains(ChartFlags::BACKFILLED_HIGH_TIERS)

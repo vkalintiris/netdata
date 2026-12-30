@@ -213,6 +213,14 @@ impl Collector for MemCollector {
         self.series.ring.lock().store(at, sample.sum, sample.flags);
     }
 
+    fn restart_at(&mut self, time: Seconds) {
+        let mut ring = self.series.ring.lock();
+        // its samples have no times of their own, so it cannot have later ones before earlier ones
+        if ring.retention().is_some_and(|has| has.last >= time) {
+            ring.flush();
+        }
+    }
+
     fn flush(&mut self) {
         self.series.ring.lock().flush();
     }

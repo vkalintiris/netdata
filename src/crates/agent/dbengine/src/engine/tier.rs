@@ -59,7 +59,6 @@ pub struct Logs {
     pub losses: RateLimit,
     pub waits: RateLimit,
     pub duplicates: RateLimit,
-    pub clock: RateLimit,
     pub counters: RateLimit,
     pub index: RateLimit,
 }
@@ -72,7 +71,6 @@ impl Default for Logs {
             losses: limit(),
             waits: limit(),
             duplicates: limit(),
-            clock: limit(),
             counters: limit(),
             index: limit(),
         }
