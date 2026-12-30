@@ -4,9 +4,10 @@
 use std::{collections::HashMap, fs, path::PathBuf};
 
 /// The kinds of threads. A thread belongs to one by the start of its name.
-const PREFIXES: [(&str, &str); 15] = [
+const PREFIXES: [(&str, &str); 22] = [
     ("DBENGINE", "storage"),
     ("METASYNC", "metadata"),
+    ("DYNCFG", "metadata"),
     ("TRAIN", "ml"),
     ("ML", "ml"),
     ("STREAM", "streaming"),
@@ -14,16 +15,23 @@ const PREFIXES: [(&str, &str); 15] = [
     ("HEALTH", "health"),
     ("CONTEXT", "contexts"),
     ("WEB", "web"),
+    ("ACLK", "cloud"),
     ("P[", "collectors"),
-    ("CGDISCOVER", "collectors"),
+    ("PROFILER", "collectors"),
+    ("STATSD", "collectors"),
     ("WORKER", "runtime"),
     ("tokio-", "runtime"),
     ("PULSE", "pulse"),
+    ("LOG[", "logging"),
+    // the status file of a crash and the watch on a shutdown
+    ("CRASHER", "main"),
+    ("EXIT_WATCHER", "main"),
+    ("CGDISCOVER", "collectors"),
     ("netdata", "main"),
 ];
 
 /// All values that the label `subsystem` of `netdata.thread_cpu` can have.
-pub const SUBSYSTEMS: [&str; 12] = [
+pub const SUBSYSTEMS: [&str; 14] = [
     "storage",
     "metadata",
     "ml",
@@ -31,9 +39,11 @@ pub const SUBSYSTEMS: [&str; 12] = [
     "health",
     "contexts",
     "web",
+    "cloud",
     "collectors",
     "runtime",
     "pulse",
+    "logging",
     "main",
     OTHER,
 ];

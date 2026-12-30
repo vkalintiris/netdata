@@ -23,6 +23,7 @@ use crate::value::Window;
 const EARLY_REPLY: Duration = Duration::from_secs(1);
 
 mod refusals;
+mod restart;
 
 use refusals::{Refusal, Refusals};
 
@@ -398,14 +399,7 @@ pub async fn run<S: Source>(instances: Vec<Instance>, source: Arc<S>, environmen
         .into_iter()
         .map(|instance| {
             let queue = Arc::new(Queue::new(instance));
-            #[cfg(feature = "mongodb")]
-            if matches!(queue.instance.connector, Connector::MongoDb { .. }) {
-                let sender = crate::mongo::sender(queue.clone(), environment.clone());
-                tasks.spawn(measured(queue.clone(), sender));
-                return queue;
-            }
-            let sender = sender(queue.clone(), environment.clone());
-            tasks.spawn(measured(queue.clone(), sender));
+            tasks.spawn(restart::supervised(queue.clone(), environment.clone()));
             queue
         })
         .collect();
@@ -554,6 +548,37 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(reports.recv().await.expect("report").writes, 1);
         }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_exporter_that_panics_is_started_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let destination = listener.local_addr().expect("address").to_string();
+        let queue = Arc::new(Queue::new(instance(
+            "graphite",
+            &[("destination", &destination)],
+        )));
+        let (mut environment, mut reports) = environment();
+        let report = environment.report.clone();
+        let panicked = std::sync::atomic::AtomicBool::new(false);
+        environment.report = Arc::new(move |told| {
+            assert!(
+                panicked.swap(true, std::sync::atomic::Ordering::Relaxed),
+                "injected"
+            );
+            report(told);
+        });
+        queue.push(batch("one\n"));
+        queue.push(batch("two\n"));
+        let task = tokio::spawn(restart::supervised(queue.clone(), environment));
+        let mut first = accept(&listener).await;
+        assert_eq!(read(&mut first, 4).await, "one\n");
+        // the batch that waited goes over the connection of the sender that was started again
+        let mut second = accept(&listener).await;
+        assert_eq!(read(&mut second, 4).await, "two\n");
+        let report = tokio::time::timeout(Duration::from_secs(10), reports.recv()).await;
+        assert_eq!(report.expect("in time").expect("report").writes, 1);
         task.abort();
     }
 

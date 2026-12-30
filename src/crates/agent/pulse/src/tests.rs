@@ -477,11 +477,84 @@ fn names_of_threads() {
         ("strange", "other"),
         ("WEB[3]", "web"),
         ("WEBLIGHT[0]", "web"),
+        ("ACLKQRY", "cloud"),
+        ("ACLKSYNC", "cloud"),
+        ("STATSD_FLUSH", "collectors"),
+        ("LOG[files]", "logging"),
     ];
     for (name, subsystem) in expected {
         assert_eq!(subsystem_of(name), subsystem, "{name}");
     }
     assert!(SUBSYSTEMS.contains(&"other"));
+}
+
+/// The names that the sources of the daemon give to threads: the literals next to the calls that make threads, up to
+/// their closures. Names start with two capitals, which parts and options do not. A name that only a variable holds
+/// at the call is not found.
+fn names_in_sources() -> Vec<String> {
+    const CALLS: [&str; 6] = [
+        "thread_name(",
+        "thread::Builder::new()",
+        "parts.thread(",
+        "parts.ticking(",
+        "Workers::new(",
+        "Pool::new(",
+    ];
+    fn sources(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() && name != "tests" && name != "target" {
+                sources(&path, found);
+            } else if name != "tests.rs" && path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                // the tests of a file come last
+                let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap_or("");
+                let is_name = |l: &&str| {
+                    l.starts_with("P[")
+                        || l.chars().take_while(char::is_ascii_uppercase).count() > 1
+                };
+                for call in CALLS {
+                    for after in code.split(call).skip(1) {
+                        let window = after.split(['|', ';']).next().unwrap_or("");
+                        let literals = window.split('"').skip(1).step_by(2);
+                        let names = literals.map(|l| l.strip_prefix('&').unwrap_or(l));
+                        found.extend(names.filter(is_name).map(str::to_owned));
+                    }
+                }
+                // the member of a collector's description
+                for after in code.split("thread: \"").skip(1) {
+                    let name = after.split('"').next();
+                    found.extend(name.filter(is_name).map(str::to_owned));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+        &mut found,
+    );
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn every_thread_of_the_daemon_has_a_subsystem() {
+    let names = names_in_sources();
+    // the search still sees the calls
+    for known in ["ACLKQRY", "DBENGINE", "METASYNC", "STATSD_FLUSH", "WEB"] {
+        assert!(names.iter().any(|n| n == known), "{known} in {names:?}");
+    }
+    let unknown: Vec<&String> = names
+        .iter()
+        .filter(|n| subsystem_of(n) == "other")
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "threads without a subsystem: {unknown:?}"
+    );
 }
 
 #[test]

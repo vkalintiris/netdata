@@ -172,7 +172,7 @@ fn boolean(value: &str) -> bool {
         .any(|yes| value.eq_ignore_ascii_case(yes))
 }
 
-/// `strtoll()` with base 0, for the values that are never negative here.
+/// Decimal or `0x` hex, as in `netdata.conf`, for the values that are never negative here.
 fn number(value: &str) -> i64 {
     let value = value.trim_start();
     let (negative, value) = match value.strip_prefix('-') {
@@ -184,7 +184,6 @@ fn number(value: &str) -> i64 {
         .or_else(|| value.strip_prefix("0X"))
     {
         Some(hex) => (16, hex),
-        None if value.len() > 1 && value.starts_with('0') => (8, value),
         None => (10, value),
     };
     let end = digits
@@ -541,6 +540,22 @@ mod tests {
         for invalid in ["", "soon", "-5"] {
             assert_eq!(limit(invalid), Some(Duration::from_secs(10)), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn a_number_with_a_leading_zero_is_decimal() {
+        let options = [
+            ("enabled", "yes"),
+            ("update every", "010"),
+            ("buffer on failures", "012"),
+            ("timeout ms", "0100"),
+        ];
+        let config = Config::from_sections(&[section("graphite:x", &options)], "box");
+        let read = config
+            .instances
+            .first()
+            .map(|i| (i.update_every, i.buffer_on_failures, i.timeout));
+        assert_eq!(read, Some((10, 12, Duration::from_millis(100))));
     }
 
     #[test]
