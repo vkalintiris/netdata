@@ -159,6 +159,7 @@ async fn a_tail_opened_by_a_call_reads_after_its_file_is_unlinked() {
             &TenantId::from("default"),
             T as u32..(T + 100) as u32,
             &StreamFilter::default(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -225,6 +226,7 @@ async fn a_failure_after_open_is_settled_by_the_registries() {
             &TenantId::from("default"),
             T as u32..(T + 100) as u32,
             &StreamFilter::default(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -240,7 +242,10 @@ async fn a_failure_after_open_is_settled_by_the_registries() {
         (cart_at, "cannot open".to_string()),
         (checkout_at, "cannot read".to_string()),
     ];
-    let (kept, moved) = sets.settle_failures(&set, failed).await.unwrap();
+    let (kept, moved) = sets
+        .settle_failures(&set, failed, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(kept, vec![(checkout_at, "cannot read".to_string())]);
     assert_eq!(moved, Vec::new());
 }

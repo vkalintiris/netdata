@@ -26,7 +26,7 @@
 //! downloads through `remote_key`, returns `summary()` results as
 //! `SelectedFile`s), `registry.rs::with_catalog` (folds `content_meta` into
 //! the stream selector), `ipc.rs` (`AddEntry` carries a row) and
-//! `recovery/startup.rs` (`validate_catalog` parses each entry's
+//! `catalog_fetch.rs` (`validate_catalog` parses each entry's
 //! `remote_key`); otel-ledger `ledger/uploader.rs` (constructs through the
 //! helper) and its rpc handlers (consume the remote plan; traces
 //! `rpc/traces/sources.rs` also calls `summary()`).

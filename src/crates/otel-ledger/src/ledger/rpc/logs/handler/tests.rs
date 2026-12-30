@@ -1166,7 +1166,12 @@ fn place_remote_sfst(
     write_test_sfst(sfst_tmp.path(), min_s);
     let sfst_bytes = std::fs::read(sfst_tmp.path()).unwrap();
 
-    let remote_key = format!("v2/logs/tenants/default/sfst/seq{seq}.sfst");
+    let remote_key = file_lifecycle::remote_keys::sfst(
+        "logs",
+        &TenantId::from("default"),
+        crate::test_helpers::catalog_date(),
+        stream_file_id(seq),
+    );
     let obj_path = remote_dir.join(&remote_key);
     std::fs::create_dir_all(obj_path.parent().unwrap()).unwrap();
     std::fs::write(&obj_path, &sfst_bytes).unwrap();
@@ -1772,4 +1777,55 @@ async fn a_cancelled_call_returns_empty_and_lets_running_indexing_land() {
     assert!(chunk_cached(&h, 1, 0).await);
     assert!(!chunk_cached(&h, 1, 1).await);
     assert!(!chunk_cached(&h, 1, 2).await);
+}
+
+/// Three files on the remote, one after another in time, each in a catalog of
+/// its own. With only the remote having the catalogs too, the answer is the
+/// same, and only the catalog of the window comes.
+#[tokio::test]
+async fn after_a_wipe_the_answer_is_the_same_and_only_the_windows_catalogs_come() {
+    let min_s = 1_700_000_000u32;
+    let mut answers = Vec::new();
+    for wiped in [false, true] {
+        let mut tr = make_tenant_registries();
+        let store = tempfile::tempdir().unwrap().keep();
+        for seq in 1..=3u64 {
+            place_remote_sfst(&mut tr, &store, seq, min_s + 1000 * seq as u32);
+        }
+        if wiped {
+            crate::test_helpers::wipe_catalogs(&mut tr, &store, "logs");
+        }
+        let registries = Arc::new(RwLock::new(tr));
+        let cache =
+            file_cache::FileCache::open(tempfile::tempdir().unwrap().keep(), 1 << 26).unwrap();
+        let machine = stream_file_id(1).machine_id;
+        let remote =
+            crate::test_helpers::remote_with_catalogs(&store, cache, &registries, "logs", machine);
+        let handler = OtelLogsHandler::new(
+            Arc::clone(&registries),
+            Arc::new(file_lifecycle::chunk::ChunkCache::new(1 << 26)),
+            16_384,
+            Some(remote),
+        );
+        let ask = || {
+            serde_json::from_value(serde_json::json!({
+                "info": false, "tenant": "default", "after": min_s + 1990, "before": min_s + 2100,
+            }))
+            .unwrap()
+        };
+        let got = handler.on_call(make_ctx("t1"), ask()).await.unwrap();
+        answers.push(serde_json::to_value(&got).unwrap());
+        let local = crate::test_helpers::local_catalogs(&registries, "default").await;
+        assert_eq!(local, if wiped { 1 } else { 3 });
+
+        // Not knowing the remote's catalogs is silent, as every remote gap
+        // here: what is known is answered.
+        registries.write().await.set_remote_catalogs_listed(false);
+        let got = handler.on_call(make_ctx("t2"), ask()).await.unwrap();
+        answers.push(serde_json::to_value(&got).unwrap());
+    }
+    assert_eq!(answers[0]["items"]["matched"], 6, "{:#}", answers[0]);
+    for other in &answers[1..] {
+        assert_eq!(other, &answers[0]);
+    }
 }

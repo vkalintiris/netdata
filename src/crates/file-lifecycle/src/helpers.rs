@@ -65,14 +65,12 @@ pub fn date_from_summary(summary: &sfst::Summary) -> Option<chrono::NaiveDate> {
 /// Consumers (grep-verified): the retention passes hand it to
 /// `otel_catalog::Registry::evaluate_retention`, which evicts a catalog file
 /// when its date is strictly older than `today - max_days` (otel-ledger's
-/// `ledger/retention.rs`; [`crate::recovery::recover_retention`]); the
-/// remote reconcile uses it as the LIST window, clamped by
-/// `ingest.reconcile_days` (`reconcile_remote_uploads`,
-/// `recovery/remote.rs`). The startup
-/// catalog-upload reconcile
-/// ([`crate::recovery::reconcile_local_catalog_uploads`]) uses this window
-/// only as its re-upload cutoff — the set of catalogs it confirms on the
-/// remote is bounded by the still-local SFST set, not by this window.
+/// `ledger/retention.rs`; [`crate::recovery::recover_retention`]). The
+/// remote half of recovery (`recovery/remote.rs`) uses it as the LIST window
+/// for index files, clamped by `ingest.reconcile_days`, as the oldest date of
+/// the catalogs that it holds by name, and as its re-upload cutoff — the set
+/// of catalogs it confirms on the remote is bounded by the still-local SFST
+/// set, not by this window.
 pub fn catalog_retention_days(retention: &otel_bridge::config::RetentionConfig) -> u32 {
     retention
         .horizon
@@ -112,7 +110,7 @@ pub fn sfst_retention_policy(
 /// (`sfst::Registry::recover`, re-reading each file's `SUMR` chunk) — so
 /// there are no reads against the SFST file itself. `uploaded_at_ns` and
 /// `remote_etag` are the caller's upload metadata: the uploader response
-/// handler knows both from the completed upload, while the remote reconcile
+/// handler knows both from the completed upload, while recovery
 /// stamps "now" and `None` (an entry rebuilt from a remote LIST carries no
 /// validator).
 ///
@@ -151,8 +149,8 @@ pub fn build_catalog_entry(
 /// key from [`crate::remote_keys::sfst`].
 ///
 /// Consumers (grep-verified): the indexer response handler (otel-ledger's
-/// `ledger/indexer.rs`, only when remote storage is enabled) and recovery's
-/// `recover_unuploaded` (`recovery/remote.rs`).
+/// `ledger/indexer.rs`, only when remote storage is enabled) and
+/// recovery's upload backlog (`recovery/remote.rs`).
 pub fn sfst_upload_request(
     registry: &Registry,
     signal: &str,

@@ -2,12 +2,13 @@
 //!
 //! [`build_pipeline`] is the signal-neutral assembly recipe: it sets up the
 //! per-signal disk dirs and tenant registries, spawns the catalog-builder
-//! worker, runs startup recovery over the substrate-shared
-//! cleaner/uploader/storage, wires the per-signal query handler (provided by the
-//! caller's `make_handler` closure), and detaches the per-pipeline worker
-//! response streams into Signal-tagged forwarders feeding the coordinator's merged
-//! channel. The caller pre-spawns the per-signal indexer (it owns the
-//! concrete `Component` implementor) and hands its handle in.
+//! worker, runs the local recovery over the substrate-shared cleaner (what
+//! needs remote storage runs after the start: `ledger/recovery.rs`), wires the
+//! per-signal query handler (provided by the caller's `make_handler` closure),
+//! and detaches the per-pipeline worker response streams into Signal-tagged
+//! forwarders feeding the coordinator's merged channel. The caller pre-spawns
+//! the per-signal indexer (it owns the concrete `Component` implementor) and
+//! hands its handle in.
 //!
 //! [`build_logs_pipeline`] is the thin logs binding: it spawns the logs
 //! [`Indexer`], builds the logs [`OtelLogsHandler`], and delegates to
@@ -34,55 +35,43 @@ use file_lifecycle::Pipeline;
 use file_lifecycle::catalog_builder::{CatalogBuilder, CatalogBuilderArgs};
 use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::component::ComponentHandle;
-use file_lifecycle::ipc::{
-    CleanerRequest, CleanerResponse, IndexerRequest, IndexerResponse, UploaderRequest,
-    UploaderResponse,
+use file_lifecycle::ipc::{CleanerRequest, CleanerResponse, IndexerRequest, IndexerResponse};
+use file_lifecycle::recovery::{
+    LocalState, recover_retention, recover_wals, seed_from_catalog_files,
 };
-use file_lifecycle::recovery::{recover_retention, recover_unuploaded, recover_wals};
 use file_lifecycle::registry::TenantRegistries;
 use file_lifecycle::storage::OpendalStorage;
 
 use super::OtelLogsHandler;
+use file_lifecycle::catalog_fetch::CatalogFetch;
 use file_lifecycle::remote_read::RemoteRead;
 
 /// Minimum records per chunk when indexing an active logs WAL's prefix at
 /// query time (traces use their own, `TRACES_CHUNK_MIN_ENTRIES`). A fixed
 /// default for now; tuning is deferred with the rest of cache governance.
 pub(crate) const CHUNK_MIN_ENTRIES: u64 = 16_384;
-/// Maximum time startup waits on remote object storage (LIST/stat
-/// reconciliation) per tenant before proceeding to Ready. A slow/unreachable
-/// remote must not delay ingestion for these — on timeout the remote reconcile is skipped
-/// (local upload recovery still runs fire-and-forget, and eviction stays
-/// deferred until a later reconcile confirms the remote, so nothing is at risk).
-/// This is a phase-total cap on the two optional reconciles below; the required
-/// startup catalog sync and the catalog seeding instead take the caller's
-/// `startup_op_timeout`, which bounds each individual remote op. The required
-/// sync is the one step that does delay ingestion for the remote: it repeats
-/// until the remote answers.
-const STARTUP_REMOTE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Assemble a pipeline for any signal; the module docs describe the steps.
 ///
 /// `make_handler` is invoked once with the wrapped registries to produce the
 /// signal's `(handler, arg_shim)`; the declaration is derived from the handler.
 ///
-/// The shared workers (`cleaner`, `uploader`, `storage`) are injected; this
-/// function owns only the per-signal catalog builder.
+/// The shared cleaner is injected; this function owns only the per-signal
+/// catalog builder. Nothing here asks remote storage anything: with
+/// `storage_enabled`, the returned [`LocalState`] is what
+/// `ledger/recovery.rs` compares with it once the ledger is ready.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_pipeline<F>(
     signal: Signal,
     config: &LifecycleConfig,
     own_machine: file_registry::MachineId,
-    seq_highwater_path: &std::path::Path,
-    startup_op_timeout: std::time::Duration,
     cancel: &CancellationToken,
     cleaner: &mut ComponentHandle<CleanerRequest, CleanerResponse>,
-    mut uploader: Option<&mut ComponentHandle<UploaderRequest, UploaderResponse>>,
-    storage: Option<&OpendalStorage>,
+    storage_enabled: bool,
     mut indexer: ComponentHandle<IndexerRequest, IndexerResponse>,
     pipeline_tx: &mpsc::UnboundedSender<(Signal, PipelineResp)>,
     make_handler: F,
-) -> anyhow::Result<Pipeline>
+) -> anyhow::Result<(Pipeline, LocalState)>
 where
     F: FnOnce(Arc<RwLock<TenantRegistries>>) -> (Arc<dyn RawFunctionHandler>, ArgShim),
 {
@@ -103,39 +92,16 @@ where
     let mut registries =
         TenantRegistries::new(wal_base_dir, index_base_dir, catalog_base_dir.clone());
 
-    // Startup catalog diff-sync (P7): when storage is enabled, make the local
-    // catalog set complete BEFORE tenant discovery. It runs first so a local
-    // tenant that gains new catalogs sees them through `discover_tenants`'
-    // per-tenant `recover()`; remote-ONLY tenants (no local WAL/index dir) are
-    // then instantiated explicitly. Required: while the remote does not
-    // answer, the call does not return (it tries again, and `Ready` waits);
-    // only a local error returns here. NOT wrapped in STARTUP_REMOTE_BUDGET —
-    // unlike the two optional reconciles below, this phase must not be skipped.
-    if let Some(storage) = storage {
-        let remote_tenants = file_lifecycle::recovery::startup_catalog_sync(
-            storage,
-            segment,
-            own_machine,
-            &catalog_base_dir,
-            seq_highwater_path,
-            startup_op_timeout,
-        )
-        .await?;
-        registries.discover_tenants();
-        for tenant_id in remote_tenants {
-            if !registries.tenants.contains_key(&tenant_id) {
-                registries.get_or_create(&tenant_id).recover();
-            }
-        }
-    } else {
-        registries.discover_tenants();
-    }
+    registries.discover_tenants();
+    // Until the remote has answered, every query says that it may miss
+    // remote data.
+    registries.set_remote_catalogs_listed(!storage_enabled);
 
     // The log lines carry the segment so the two signals' startups stay
     // distinguishable.
     tracing::info!(signal = segment, "indexer spawned");
 
-    let mut catalog_builder = ComponentHandle::spawn::<CatalogBuilder>(
+    let catalog_builder = ComponentHandle::spawn::<CatalogBuilder>(
         CatalogBuilderArgs {
             catalog_base_dir: catalog_base_dir.clone(),
             rotation_count: config.catalog.rotation_count,
@@ -151,15 +117,9 @@ where
     //   1. The WAL files of the last run: delete the indexed ones, index
     //      the others (`recover_wals`, which owns the order of its passes)
     //   2. Seed rotated / uploaded state from local catalog files
-    //   3. LIST remote (if enabled) → mark uploaded and
-    //      re-send uncataloged entries to the catalog builder
-    //   4. Stat local catalogs on the remote; re-upload missing ones, or
-    //      un-mark their .sfst files that the remote lacks too
-    //      (only when 3 succeeded — also seeds the eviction gate)
-    //   5. Queue uploads of un-uploaded .sfst files, those of 4 included
-    //      (fire-and-forget; success → AddEntry, handled once the run
-    //      loop starts)
-    //   6. Evaluate retention (rotated state already reflects disk)
+    //   3. Evaluate retention (rotated state already reflects disk)
+    //   4. Take the tenant's part of the snapshot, over what is left
+    let mut local = LocalState::new(pipeline_id, segment, own_machine);
     let mut seq_routes: Vec<(u64, TenantId)> = Vec::new();
     for (tenant_id, registry) in registries.iter_mut() {
         for file in registry.wal.archived_files() {
@@ -171,111 +131,11 @@ where
 
         recover_wals(registry, &mut indexer, cleaner).await?;
 
-        file_lifecycle::recovery::seed_from_catalog_files(
-            registry,
-            storage,
-            own_machine,
-            segment,
-            startup_op_timeout,
-        )
-        .await;
-
-        // Remote-storage recovery runs only when storage is enabled (the
-        // storage client + uploader exist). The remote LIST reconcile can fail if
-        // the remote is unreachable; when it does we still drain the local
-        // un-uploaded backlog, because `recover_unuploaded` needs no remote
-        // LIST — it scans locally-tracked SFSTs and its upload closure only
-        // logs failures (the retention guard keeps the local files). Only
-        // the LIST-dependent reconciles are skipped on an unreachable remote.
-        if let (Some(storage), Some(uploader)) = (storage, uploader.as_deref_mut()) {
-            let retention = config.index.retention.resolve(tenant_id.as_str());
-            // STARTUP_REMOTE_BUDGET bounds the reconcile so a slow/unreachable
-            // remote can't delay Ready by the full opendal retry budget; the
-            // const doc spells out what a timeout/error skips.
-            let remote_ok = match tokio::time::timeout(
-                STARTUP_REMOTE_BUDGET,
-                file_lifecycle::recovery::reconcile_remote_uploads(
-                    registry,
-                    segment,
-                    own_machine,
-                    &mut catalog_builder,
-                    storage,
-                    tenant_id,
-                    &retention,
-                    &config.ingest,
-                ),
-            )
-            .await
-            {
-                Ok(Ok(())) => true,
-                Ok(Err(e)) => {
-                    tracing::warn!(
-                        tenant = tenant_id.as_str(),
-                        "remote storage unreachable, skipping remote reconciliation: {e}"
-                    );
-                    false
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        tenant = tenant_id.as_str(),
-                        "remote reconciliation exceeded {}s startup budget; skipping (uploads retry in steady state)",
-                        STARTUP_REMOTE_BUDGET.as_secs(),
-                    );
-                    false
-                }
-            };
-
-            // Catalog re-upload probes the remote per file (`stat`), so it
-            // only makes sense when the remote is reachable.
-            if remote_ok {
-                match tokio::time::timeout(
-                    STARTUP_REMOTE_BUDGET,
-                    file_lifecycle::recovery::reconcile_local_catalog_uploads(
-                        registry,
-                        pipeline_id,
-                        segment,
-                        uploader,
-                        storage,
-                        tenant_id,
-                        &retention,
-                    ),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        tracing::warn!(
-                            tenant = tenant_id.as_str(),
-                            "catalog upload reconciliation failed: {e}"
-                        );
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            tenant = tenant_id.as_str(),
-                            "catalog reconciliation exceeded {}s startup budget; skipping",
-                            STARTUP_REMOTE_BUDGET.as_secs(),
-                        );
-                    }
-                }
-            }
-
-            // Fire-and-forget; runs even when the remote is unreachable. After
-            // the catalog pass: that pass can find that a local catalog does
-            // not vouch for its SFSTs, and they are uploaded again here.
-            recover_unuploaded(registry, segment, uploader, tenant_id);
-        }
+        let catalogs = seed_from_catalog_files(registry, storage_enabled);
 
         let retention = config.index.retention.resolve(tenant_id.as_str());
-        recover_retention(
-            registry,
-            pipeline_id,
-            cleaner,
-            &retention,
-            // Storage is process-global: it is enabled iff the shell built a
-            // storage handle (passed in here), not a per-signal config flag.
-            storage.is_some(),
-        )
-        .await?;
+        recover_retention(registry, pipeline_id, cleaner, &retention, storage_enabled).await?;
+        local.take(registry, catalogs, &retention, &config.ingest);
     }
 
     tracing::info!(signal = segment, "recovery complete");
@@ -308,11 +168,7 @@ where
     // Detach the per-pipeline workers' response streams into signal-tagged
     // forwarders feeding the run-loop's single merged channel. The indexer is
     // fully drained by recovery (`recover_unindexed` → `batch_recover` recvs
-    // every response). The catalog builder may still carry in-flight
-    // `EntryAccepted`/`Rotated` responses enqueued fire-and-forget by
-    // `reconcile_remote_uploads` (it sends `AddEntry` without recv-ing); those
-    // are not lost — `into_parts` moves the live receiver into the forwarder,
-    // which hands them to the run loop like any steady-state response.
+    // every response), and nothing was sent to the catalog builder yet.
     //
     // The last `spawn_forwarder` arg is the tuple-variant constructor used as
     // `fn(T) -> PipelineResp` (`T` inferred from the receiver); adding a second
@@ -334,7 +190,7 @@ where
         PipelineResp::CatalogBuilder,
     );
 
-    Ok(Pipeline::new(
+    let pipeline = Pipeline::new(
         signal.spec(),
         config.clone(),
         registries,
@@ -343,7 +199,8 @@ where
         handler,
         declaration,
         arg_shim,
-    ))
+    );
+    Ok((pipeline, local))
 }
 
 /// Build the logs pipeline: spawn the logs [`Indexer`], then delegate to
@@ -355,17 +212,14 @@ pub(crate) async fn build_logs_pipeline(
     signal: Signal,
     config: &LifecycleConfig,
     own_machine: file_registry::MachineId,
-    seq_highwater_path: &std::path::Path,
-    startup_op_timeout: std::time::Duration,
     cancel: &CancellationToken,
     cleaner: &mut ComponentHandle<CleanerRequest, CleanerResponse>,
-    uploader: Option<&mut ComponentHandle<UploaderRequest, UploaderResponse>>,
     storage: Option<&OpendalStorage>,
     read_cache: Option<&file_cache::FileCache>,
     chunk_cache: Arc<ChunkCache>,
     indexing_operations: &IndexingOperations,
     pipeline_tx: &mpsc::UnboundedSender<(Signal, PipelineResp)>,
-) -> anyhow::Result<Pipeline> {
+) -> anyhow::Result<(Pipeline, LocalState)> {
     // The logs indexer: its indexing operations decode ng-flatten log frames
     // into a full split-FST index.
     let indexer = ComponentHandle::spawn::<Indexer>(
@@ -373,9 +227,8 @@ pub(crate) async fn build_logs_pipeline(
         cancel.child_token(),
     );
 
-    // Owned clones for the handler closure: the builder body borrows `storage`
-    // for recovery, while the handler needs its own `RemoteRead` (storage +
-    // read cache). Both are cheap Arc-backed clones.
+    // Owned clones for the handler closure: the handler needs its own
+    // `RemoteRead` (storage + read cache). Both are cheap Arc-backed clones.
     let remote_storage = storage.cloned();
     let remote_cache = read_cache.cloned();
     // `status.settled_before` of the operations: records may still arrive
@@ -386,21 +239,14 @@ pub(crate) async fn build_logs_pipeline(
         signal,
         config,
         own_machine,
-        seq_highwater_path,
-        startup_op_timeout,
         cancel,
         cleaner,
-        uploader,
-        storage,
+        storage.is_some(),
         indexer,
         pipeline_tx,
         move |registries| {
-            // Remote-read capability for the query path: present only when
-            // both the storage handle and the read cache exist (remote
-            // storage enabled), so the handler can fetch evicted SFSTs back
-            // through the cache.
             let remote = match (remote_storage, remote_cache) {
-                (Some(s), Some(c)) => Some(RemoteRead::new(s, c)),
+                (Some(s), Some(c)) => Some(remote_read(s, c, &registries, signal, own_machine)),
                 _ => None,
             };
             // The operations (a body with `op`) read the same registries and
@@ -421,6 +267,26 @@ pub(crate) async fn build_logs_pipeline(
         },
     )
     .await
+}
+
+/// The remote-read capability of a signal's query path, present only when both
+/// the storage handle and the read cache exist (remote storage enabled): the
+/// handler fetches evicted SFSTs back through the cache, and the catalogs that
+/// only the remote has into `registries`.
+pub(super) fn remote_read(
+    storage: OpendalStorage,
+    cache: file_cache::FileCache,
+    registries: &Arc<RwLock<TenantRegistries>>,
+    signal: Signal,
+    own_machine: file_registry::MachineId,
+) -> RemoteRead {
+    let catalogs = CatalogFetch::new(
+        storage.clone(),
+        Arc::clone(registries),
+        signal.segment(),
+        own_machine,
+    );
+    RemoteRead::new(storage, cache).with_catalogs(catalogs)
 }
 
 /// Forward a per-pipeline worker's responses into the shell's merged channel,

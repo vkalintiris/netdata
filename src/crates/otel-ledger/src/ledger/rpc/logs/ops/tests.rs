@@ -251,7 +251,12 @@ fn store_remote(
 ) -> otel_catalog::CatalogEntry {
     let (wal, len, _) = write_wal(stream, frames);
     let (summary, bytes) = seal(&wal, len);
-    let remote_key = format!("v2/logs/tenants/default/sfst/seq{seq}.sfst");
+    let remote_key = file_lifecycle::remote_keys::sfst(
+        "logs",
+        &TenantId::from("default"),
+        crate::test_helpers::catalog_date(),
+        file_id(stream, seq),
+    );
     let object = remote_dir.join(&remote_key);
     std::fs::create_dir_all(object.parent().unwrap()).unwrap();
     std::fs::write(&object, &bytes).unwrap();
@@ -1114,11 +1119,12 @@ async fn the_file_set_describes_every_file_of_the_window_by_tenant_time_and_serv
                 &tenant,
                 window,
                 &StreamFilter::from_conditions(&conditions(body)),
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
         assert_eq!(described(&set), expected, "{name}");
-        assert_eq!(set.unreadable_catalogs, 0, "{name}");
+        assert!(!set.unlisted.any(), "{name}");
     }
 
     let other = sets
@@ -1126,6 +1132,7 @@ async fn the_file_set_describes_every_file_of_the_window_by_tenant_time_and_serv
             &TenantId::from("other"),
             t..t + 100,
             &StreamFilter::default(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -1152,7 +1159,12 @@ async fn a_call_opens_the_newest_files_and_fetches_remote_ones_only_when_asked()
     let tenant = TenantId::from("default");
     let window = T as u32..T as u32 + 100;
     let set = sets
-        .describe(&tenant, window.clone(), &StreamFilter::default())
+        .describe(
+            &tenant,
+            window.clone(),
+            &StreamFilter::default(),
+            &CancellationToken::new(),
+        )
         .await
         .unwrap();
     let cancel = CancellationToken::new();
@@ -1685,6 +1697,7 @@ async fn a_continuation_of_another_question_is_refused() {
     assert!(answer(&handler, accepted).await.is_ok());
 }
 
+mod catalogs;
 mod record;
 mod remote;
 mod rows;

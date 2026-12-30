@@ -2,11 +2,8 @@
 //! work interrupted by the previous shutdown, sent through the workers' normal
 //! request path ([`crate::component::batch_recover`] /
 //! [`crate::component::drain_pending`]) so recovery and steady state share one
-//! code path. [`super::remote`] owns the object-storage half of the same
-//! phase; [`super::startup`] the catalog diff-sync that runs before tenant
-//! discovery. Local-only, with one exception: [`seed_from_catalog_files`]
-//! heals a corrupt catalog by re-fetching it from remote (D-P8.1) via
-//! [`super::startup::heal_corrupt_catalog`].
+//! code path. Local-only: [`super::remote`] owns the object-storage half,
+//! which runs after the start on what these passes left.
 //!
 //! `build_pipeline` (otel-ledger/src/ledger/pipeline.rs) drives these per
 //! tenant of each signal, in this order:
@@ -20,19 +17,20 @@
 //! 3. [`recover_retention`] — evict SFSTs and catalogs per retention, SFST
 //!    eviction gated on remote-cataloged confirmation.
 //!
-//! The remote phase queues its uploads fire-and-forget between passes 2 and 3
-//! (never awaited — `recovery/remote.rs`); the passes of [`recover_wals`] and
-//! [`recover_retention`] are recovery's only [`batch_recover`] users.
+//! The passes of [`recover_wals`] and [`recover_retention`] are recovery's
+//! only [`batch_recover`] users.
 //!
 //! Error semantics (component.rs's contract): a dead worker channel
 //! mid-batch or mid-drain is the fatal `anyhow` error that fails startup;
 //! per-file failures are logged and left to the next pass or restart, and
-//! [`seed_from_catalog_files`] reports nothing at all (every failure logged
-//! and skipped, boot continues). Context: startup-only, one driving task,
+//! [`seed_from_catalog_files`] fails nothing (every failure logged and
+//! skipped, boot continues). Context: startup-only, one driving task,
 //! before the ledger event loop starts — the blocking `std::fs` calls are
 //! deliberate, and every handle here is still whole ([`ComponentHandle::into_parts`]
 //! splits the per-pipeline ones only after recovery). Consumers
 //! (grep-verified): the `build_pipeline` above and `recovery/tests.rs`.
+
+use std::path::{Path, PathBuf};
 
 use file_registry::SeqKey;
 use otel_catalog::Catalog;
@@ -40,8 +38,10 @@ use otel_catalog::Catalog;
 use crate::component::{ComponentHandle, batch_recover, drain_pending};
 use crate::ipc::{CleanerRequest, CleanerResponse, IndexerRequest, IndexerResponse};
 use crate::registry::Registry;
+use crate::remote_keys::ParsedCatalogKey;
 
 use super::now_ns;
+use super::remote::{LocalCatalog, SeqFloors};
 
 /// The WAL files that the last run left for a tenant, in three passes:
 ///
@@ -255,8 +255,10 @@ pub(crate) async fn recover_orphaned_wals(
 ///   is deferred until its catalog entry is confirmed present on the remote
 ///   (`is_remote_cataloged`) — deleting the local SFST while the catalog
 ///   upload could still fail would orphan the remote copy; the same gate
-///   guards the steady-state pass (otel-ledger's `ledger/retention.rs`). With
-///   storage disabled, everything the policy picks is evicted.
+///   guards the steady-state pass (otel-ledger's `ledger/retention.rs`).
+///   Nothing is confirmed yet when this runs, so every seq is deferred, and
+///   the steady-state pass says how many wait. With storage disabled,
+///   everything the policy picks is evicted.
 /// - Catalogs: files dated strictly older than `today - horizon_days` — the
 ///   window [`crate::helpers::catalog_retention_days`] derives from the
 ///   tenant's remote-archive `horizon` (decoupled from SFST `max_age`), fed
@@ -282,21 +284,13 @@ pub async fn recover_retention(
     storage_enabled: bool,
 ) -> anyhow::Result<()> {
     // SFST pass, with the remote-confirmation gate of the function doc.
-    let sfst::Evictions {
-        evict: evictable_sfst,
-        deferred: deferred_sfst,
-    } = registry.index_evictions(
-        &crate::helpers::sfst_retention_policy(retention),
-        now_ns(),
-        storage_enabled,
-    );
-    for seq in deferred_sfst {
-        if let Some(key) = registry.sfst.get(seq).map(|e| SeqKey::from(&e.id)) {
-            tracing::warn!(
-                "recovery: deferring eviction of seq={key} (catalog not yet confirmed on remote)"
-            );
-        }
-    }
+    let evictable_sfst = registry
+        .index_evictions(
+            &crate::helpers::sfst_retention_policy(retention),
+            now_ns(),
+            storage_enabled,
+        )
+        .evict;
 
     // Catalog pass.
     let catalog_days = crate::helpers::catalog_retention_days(retention);
@@ -361,61 +355,42 @@ pub async fn recover_retention(
 /// Replay the tenant's local catalog files (discovered by the tenant
 /// registry's `recover`) into the in-memory uploaded / rotated state. Every
 /// parsed entry is marked uploaded (no re-upload of an already-uploaded
-/// SFST) and rotated (remote reconciliation skips re-`AddEntry`ing it), keyed
+/// SFST) and rotated (it is not cataloged again), keyed
 /// by the entry's own identity+seq — a local catalog may hold a prior
 /// instance's entries. This seeding alone never makes an SFST evictable:
-/// eviction waits on `is_remote_cataloged`, seeded by
-/// `reconcile_local_catalog_uploads` (`recovery/remote.rs`) once the
-/// catalog's remote presence is confirmed.
+/// eviction waits on `is_remote_cataloged`, which [`super::RemoteState::apply`]
+/// marks once the catalog is known to be on the remote. It returns the catalogs
+/// that the remote is asked about for that.
 ///
-/// `storage`/`own_machine`/`signal`/`op_timeout` exist for the corrupt-catalog
-/// startup-heal (D-P8.1), the file's only remote I/O. Per-file error policy —
-/// boot always continues (the function returns `()`):
+/// Per-file error policy — boot always continues:
 ///
-/// - body-parse failure, storage enabled: corruption of an immutable,
-///   atomically-written file; quarantine and re-fetch from remote (see
-///   `startup::heal_corrupt_catalog`).
+/// - body-parse failure, storage enabled: a file that a power failure tore, or
+///   corruption. It is put aside, so that the listing of the remote finds the
+///   catalog missing here and the query that needs it downloads it
+///   (`quarantine`).
 /// - body-parse failure, storage disabled: logged and skipped, the file left
 ///   in place as the operator's evidence.
 /// - a newer, unsupported FORMAT version: not corruption — the file is left
-///   in place untouched (a re-fetch would return the same future-version
+///   in place untouched (a download would return the same future-version
 ///   bytes and destroy the copy a re-upgrade could read).
 /// - a plain read error (transient FS / permissions): warn-and-skip.
-pub async fn seed_from_catalog_files<S: crate::storage::Storage>(
+pub fn seed_from_catalog_files(
     registry: &mut Registry,
-    storage: Option<&S>,
-    own_machine: file_registry::MachineId,
-    signal: &str,
-    op_timeout: std::time::Duration,
-) {
+    storage_enabled: bool,
+) -> Vec<LocalCatalog> {
     // Snapshot (path, key) pairs so the immutable borrow of `catalog_files` is
-    // released before the loop mutates `registry`. Each `ParsedCatalogKey` is
-    // rebuilt from the registry's filename-derived fields (+ its tenant), so
-    // the heal path's remote key comes from the filename, never from a
-    // possibly-corrupt body.
-    let tenant = registry.catalog_files.tenant_id().clone();
-    let catalog_base = registry.catalog_files.base_dir().to_path_buf();
-    let items: Vec<(std::path::PathBuf, crate::remote_keys::ParsedCatalogKey)> = registry
+    // released before the loop mutates `registry`.
+    let items: Vec<(PathBuf, ParsedCatalogKey)> = registry
         .catalog_files
         .iter()
-        .map(|(p, f)| {
-            (
-                p.clone(),
-                crate::remote_keys::ParsedCatalogKey {
-                    date: f.date,
-                    tenant_id: tenant.clone(),
-                    identity: file_registry::Identity::new(f.machine_id, f.instance_id),
-                    max_seq: f.max_seq,
-                    min_timestamp_s: f.min_timestamp_s,
-                    max_timestamp_s: f.max_timestamp_s,
-                },
-            )
+        .map(|(path, file)| {
+            let tenant_id = registry.catalog_files.tenant_id();
+            (path.clone(), ParsedCatalogKey::of(tenant_id, file))
         })
         .collect();
-    if items.is_empty() {
-        return;
-    }
     let file_count = items.len();
+    let floors = SeqFloors::of(registry);
+    let mut catalogs = Vec::new();
 
     let mut seeded = 0usize;
     for (path, parsed) in items {
@@ -423,9 +398,8 @@ pub async fn seed_from_catalog_files<S: crate::storage::Storage>(
             Ok(bytes) => match Catalog::from_container_bytes(&bytes) {
                 Ok(c) => Some(c),
                 // A newer, unsupported FORMAT version is NOT corruption (e.g. a
-                // downgrade reading a catalog a newer build wrote). Re-fetching
-                // would return the same future-version bytes AND destroy the local
-                // copy a re-upgrade could read — so leave it in place, untouched.
+                // downgrade reading a catalog a newer build wrote), and a
+                // re-upgrade can read it — so leave it in place, untouched.
                 Err(otel_catalog::Error::UnsupportedVersion(v)) => {
                     tracing::error!(
                         path = %path.display(),
@@ -435,30 +409,24 @@ pub async fn seed_from_catalog_files<S: crate::storage::Storage>(
                     None
                 }
                 Err(e) => {
-                    // A body-parse failure on an immutable, atomically-written
-                    // file signals corruption — ERROR (loud by design) and heal
-                    // from remote (D-P8.1).
                     tracing::error!(path = %path.display(), "corrupt catalog body: {e}");
-                    super::startup::heal_corrupt_catalog(
-                        storage,
-                        &path,
-                        &parsed,
-                        own_machine,
-                        signal,
-                        &catalog_base,
-                        op_timeout,
-                    )
-                    .await
+                    if storage_enabled {
+                        quarantine(registry, &path);
+                    }
+                    None
                 }
             },
             Err(e) => {
-                // A read error is not corruption (transient FS / permissions);
-                // re-fetching can't fix it and a rename would also fail. Skip.
+                // A read error is not corruption (transient FS / permissions),
+                // and a rename would also fail. Skip.
                 tracing::warn!(path = %path.display(), "failed to read catalog: {e}");
                 None
             }
         };
         if let Some(catalog) = catalog {
+            catalogs.extend(LocalCatalog::of(
+                registry, &floors, &path, &parsed, &catalog,
+            ));
             for entry in catalog.entries.values() {
                 let key = SeqKey::from(&entry.id);
                 registry.mark_uploaded(key);
@@ -470,5 +438,32 @@ pub async fn seed_from_catalog_files<S: crate::storage::Storage>(
 
     if seeded > 0 {
         tracing::info!("seeded {seeded} entries from {file_count} local catalog file(s)");
+    }
+    catalogs
+}
+
+/// Quarantine a corrupt catalog: `{path}` → `{path}.corrupt.{unix-ns}`, and out
+/// of the registry. The catalog scans and the recovery sweeps match other
+/// suffixes, so the file stays for forensics, and the freed path is where a
+/// download installs the catalog again. The `{unix-ns}` keeps a second
+/// corruption of the same catalog from overwriting the first forensic file.
+/// When the rename fails, the catalog stays tracked, and queries report it as
+/// unreadable.
+fn quarantine(registry: &mut Registry, path: &Path) {
+    let mut corrupt = path.as_os_str().to_owned();
+    corrupt.push(format!(".corrupt.{}", now_ns()));
+    match std::fs::rename(path, &corrupt) {
+        Ok(()) => {
+            registry.catalog_files.remove(path);
+            tracing::error!(
+                quarantined = %Path::new(&corrupt).display(),
+                "quarantined a corrupt catalog; a query that needs it downloads it from remote \
+                 storage (this .corrupt file may be deleted after inspection)"
+            );
+        }
+        Err(e) => tracing::error!(
+            path = %path.display(),
+            "failed to quarantine corrupt catalog: {e}; left in place, boot continues"
+        ),
     }
 }

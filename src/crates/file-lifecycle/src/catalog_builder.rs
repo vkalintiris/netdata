@@ -17,11 +17,10 @@
 //! rotation: the ledger's response handler registers the file in the tenant
 //! registry, marks the covered SFST seqs rotated, and forwards an
 //! `UploadCatalog` to the shared uploader when remote storage is enabled.
-//! Uploads that never land are repaired next boot: local catalog files missing
-//! from the remote are re-uploaded by
-//! `recovery::remote::reconcile_local_catalog_uploads`, and uploaded-but-
-//! uncataloged SFSTs are re-sent to this builder as `AddEntry`s by the remote
-//! reconcile (the flush-failure repair; see `flush_all`).
+//! Uploads that never land are repaired after the next start, by
+//! `recovery::remote`: local catalog files missing from the remote are
+//! uploaded again, and uploaded-but-uncataloged SFSTs are re-sent to this
+//! builder as `AddEntry`s (the flush-failure repair; see `flush_all`).
 //!
 //! One component instance runs per signal pipeline (spawned by the ledger;
 //! signal-neutral). `AddEntry`, `Flush` and the periodic age check share a
@@ -31,9 +30,9 @@
 //! Consumers (grep-verified): `otel-ledger/src/ledger/pipeline.rs` spawns the
 //! component per signal and constructs the args from `config.catalog`;
 //! `ledger/uploader.rs` forwards `AddEntry` after each `Uploaded`;
-//! `ledger/catalog_builder.rs` handles the responses; `recovery::remote`
-//! enqueues `AddEntry` at startup; `recovery::startup` mirrors the path and
-//! fold contracts (`local_catalog_path`, `validate_catalog`). Behavior is
+//! `ledger/catalog_builder.rs` handles the responses; `ledger/recovery.rs`
+//! sends the `AddEntry`s of recovery; `catalog_fetch` checks the fold contract
+//! (`validate_catalog`). Behavior is
 //! pinned end-to-end in this module's `tests` and in `recovery/tests.rs`.
 
 use std::collections::HashMap;
@@ -68,8 +67,8 @@ pub struct CatalogBuilderArgs {
     /// `{base}/{YYYY-MM-DD}/{tenant}/<catalog filename>` (see `scope_path`).
     /// The date/tenant directories are created by the rotation write itself,
     /// not on scope creation. The ledger passes this same directory to the
-    /// tenant registry and to `recovery::startup::startup_catalog_sync`, so
-    /// builder, registry and recovery all read/write one tree.
+    /// tenant registry, where `catalog_fetch` installs downloaded catalogs
+    /// too, so all read/write one tree.
     pub catalog_base_dir: PathBuf,
     /// Number of entries that triggers a rotation for a scope.
     pub rotation_count: usize,
@@ -212,11 +211,10 @@ async fn flush_all(
     // `FlushComplete` (sent by the caller) follows regardless of failures, so
     // surface any lost scopes here: a failed flush-rotation keeps its
     // accumulator, but the process is exiting, so those in-memory entries are
-    // lost — next boot's remote reconcile rebuilds them from the SFST
-    // summaries the registry already holds (`recovery::remote`:
-    // `reconcile_remote_uploads` re-sends uploaded-but-uncataloged SFSTs to
-    // this builder; `recover_unuploaded` re-queues their uploads, whose
-    // `Uploaded` responses forward `AddEntry` too).
+    // lost — recovery rebuilds them after the next start from the SFST
+    // summaries the registry already holds (`recovery::remote`: it re-sends
+    // uploaded-but-uncataloged SFSTs to this builder, and uploads again those
+    // it does not find, whose `Uploaded` responses forward `AddEntry` too).
     if failed > 0 {
         tracing::warn!(
             failed,
@@ -247,7 +245,7 @@ async fn rotate_scope(
         .catalog;
 
     // Fold to the filename fields via the shared `Catalog::fold`: the same
-    // fold `recovery::startup::validate_catalog` recomputes to check a
+    // fold `catalog_fetch::validate_catalog` recomputes to check a
     // downloaded catalog against its remote key's filename fields — one
     // source, no drift.
     let (max_seq, min_timestamp_s, max_timestamp_s) = catalog.fold();
@@ -285,10 +283,10 @@ async fn rotate_scope(
     // with this name is there already and is replaced (possible after a move
     // to another bucket, when re-uploaded index files give the name of the
     // catalog that listed them). Every entry of a local catalog file must
-    // come from an upload that the current remote confirmed: start-up
-    // recovery and the upload of the catalog take each entry as such, and a
-    // confirmed entry lets retention delete the local index file. The
-    // entries of the older file are not carried over: nothing confirms them.
+    // come from an upload that the current remote confirmed: recovery and
+    // the upload of the catalog take each entry as such, and a confirmed
+    // entry lets retention delete the local index file. The entries of the
+    // older file are not carried over: nothing confirms them.
     // One of them whose index file is local and on the remote is held back
     // from retention until the next start, which catalogs it again.
     if let Err(e) = write_local_atomic(&path, bytes).await {
@@ -338,9 +336,9 @@ async fn rotate_scope(
 /// dedicated to catalog files, so there's no extra `catalog/` level — same
 /// convention as the WAL and SFST dirs.
 ///
-/// `recovery::startup::local_catalog_path` builds this same path for catalogs
-/// installed from remote at startup, so a remote-healed catalog lands exactly
-/// where this builder would have written it.
+/// `otel_catalog::Registry::file_path` builds this same path for catalogs
+/// that queries download, so one lands exactly where this builder would have
+/// written it.
 ///
 /// `tenant_id` is used verbatim as a path segment by `date_tenant_dir`; ids
 /// reaching this builder have already passed one of the two `TenantId`
@@ -364,7 +362,7 @@ pub(crate) fn scope_path(
 /// Durable atomic catalog write — the shared `file_registry::durable` sequence
 /// (create temp → write → fsync file → rename → fsync parent dir), run off the
 /// runtime thread under `spawn_blocking` (`write_atomic` is blocking std-fs
-/// I/O; `recovery::startup`'s catalog install is the other catalog site). The
+/// I/O). The
 /// dir fsync matters here: SFST eviction is gated on this catalog (retention
 /// requires it confirmed on the remote), so the catalog's directory entry must
 /// be durable before the ledger marks the covered SFSTs rotated and uploads the

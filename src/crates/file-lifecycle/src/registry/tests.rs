@@ -41,15 +41,14 @@
 //!
 //! Not pinned here: `recover` (including its fatal WAL-scan panic),
 //! `apply_wal_event`'s route on an applied `Created` (only "a refused event
-//! leaves no route" is pinned),
-//! `discover_tenants`, `get_or_create`'s directory layout and its
-//! no-recovery-on-create contract, `sfst_candidates` standalone, the WAL
-//! side of `query_snapshot` (SFST-wins dedup and the `valid_up_to == 0`
-//! exclusion — only tenant scoping is pinned above), `orphaned_wal_ids`, and
-//! the zero-means-unknown bound handling in `PartitionStat::add`.
-//! `holds_seq` and `unindexed_ids` are pinned by recovery/tests.rs;
-//! `local_servable_seqs` and the selector's remote half (`with_catalog`
-//! over real catalog entries) by query/tests.rs.
+//! leaves no route" is pinned), `get_or_create`'s directory layout and its
+//! no-recovery-on-create contract, `sfst_candidates` standalone, the WAL side
+//! of `query_snapshot` (SFST-wins dedup and the `valid_up_to == 0` exclusion —
+//! only tenant scoping is pinned above), `orphaned_wal_ids`, and the
+//! zero-means-unknown bound handling in `PartitionStat::add`. `holds_seq` and
+//! `unindexed_ids` are pinned by recovery/tests.rs; `local_servable_seqs` and
+//! the selector's remote half (`with_catalog` over real catalog entries) by
+//! query/tests.rs.
 use super::*;
 use file_registry::ByteSize;
 use file_registry::{Identity, InstanceId, MachineId};
@@ -423,4 +422,38 @@ fn local_streams_dedup_and_aggregate_sfst_and_unsealed_wal() {
             .with_catalog(&[])
             .is_empty()
     );
+}
+
+/// A tenant is found by its WAL directory, its index directory or a catalog
+/// file; a catalog directory without a catalog, as retention leaves it, names
+/// none.
+#[test]
+fn tenants_are_found_by_what_is_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |name: &str| dir.path().join(name);
+    let day = base("catalog/2026-04-17");
+    for path in [
+        base("wal/of-wal"),
+        base("index/of-index"),
+        day.join("of-catalog"),
+        day.join("empty"),
+        day.join("other-files"),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let name = otel_catalog::filename(ident(), 1, 100, 200);
+    std::fs::write(day.join("of-catalog").join(&name), b"").unwrap();
+    std::fs::write(day.join("other-files").join(name + ".corrupt.1"), b"").unwrap();
+
+    let mut registries = TenantRegistries::new(base("wal"), base("index"), base("catalog"));
+    registries.discover_tenants();
+
+    let mut found = registries.tenant_ids();
+    found.sort();
+    assert_eq!(
+        found,
+        ["of-catalog", "of-index", "of-wal"].map(TenantId::from)
+    );
+    let of_catalog = registries.get(&TenantId::from("of-catalog")).unwrap();
+    assert_eq!(of_catalog.catalog_files.len(), 1);
 }

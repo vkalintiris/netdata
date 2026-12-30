@@ -423,11 +423,11 @@ impl IngestConfig {
         u64::try_from(self.future_skew.as_nanos()).unwrap_or(u64::MAX)
     }
 
-    /// Days back a startup reconcile must LIST to cover the ingestion window:
+    /// Days back recovery must LIST to cover the ingestion window:
     /// `ceil(max_age / 1 day) + 1` (one day of boundary margin), then hard-capped.
-    /// The cap bounds the reconcile LIST fan-out at startup so a mis-sized
-    /// `max_age` (multi-decade, or pathological) can't allocate a giant date list
-    /// / fire unbounded concurrent LISTs; 100 years admits any real config.
+    /// The cap bounds the number of LISTs so a mis-sized `max_age`
+    /// (multi-decade, or pathological) can't allocate a giant date list; 100
+    /// years admits any real config.
     pub fn reconcile_days(&self) -> u32 {
         const DAY_SECS: u64 = 24 * 3600;
         const MAX_RECONCILE_DAYS: u32 = 36_500;
@@ -475,18 +475,17 @@ pub struct RemoteStorageConfig {
     /// Default 1 GB.
     #[serde(default = "default_read_cache_max_size")]
     pub read_cache_max_size: ByteSize,
-    /// The longest wait for one request to object storage while the plugin
-    /// starts: the recursive LIST of the required startup catalog diff-sync,
-    /// each of its downloads, and the remote re-fetch of a corrupt catalog.
-    /// Default 5 min. When the LIST or a download of the diff-sync fails or
-    /// takes longer, the sync waits 30 s and starts again, and the plugin
-    /// accepts no data until it completes
-    /// (`file_lifecycle::recovery::startup_catalog_sync`). The storage client
+    /// The longest wait for one request to object storage of the task that
+    /// compares it with the local files after a start, in the background
+    /// (`file_lifecycle::recovery::ask_remote`): above all the recursive LIST
+    /// of the catalogs. Default 5 min. When a request fails or takes longer,
+    /// the task waits 30 s and starts again; until it completes, queries
+    /// answer from local data only, and nothing of the last run is uploaded or
+    /// deleted. The storage client
     /// retries inside one request for 3 to 6 minutes; a lower value cuts
     /// those retries short, which only makes the attempts more frequent.
-    /// There is no phase-total cap, so a large restore stays
-    /// work-proportional. The value must stay above the time that the single
-    /// recursive LIST takes, or the sync never completes: the LIST scales
+    /// The value must stay above the time that the single
+    /// recursive LIST takes, or the task never completes: the LIST scales
     /// with the whole bucket's catalog cardinality (shared buckets list every
     /// machine's objects), so very large fleets may need a higher value.
     #[serde(with = "duration", default = "default_startup_op_timeout")]
@@ -498,7 +497,7 @@ fn default_read_cache_max_size() -> ByteSize {
     ByteSize::gb(1)
 }
 
-/// Default startup diff-sync per-operation timeout: 5 minutes.
+/// Default timeout of one request of recovery to object storage: 5 minutes.
 fn default_startup_op_timeout() -> Duration {
     Duration::from_secs(5 * 60)
 }
@@ -1389,7 +1388,7 @@ traces:
         };
         assert_eq!(wide.reconcile_days(), 4);
         // A multi-decade / pathological max_age is hard-capped at 100 years so
-        // the startup reconcile LIST fan-out stays bounded.
+        // the number of LISTs of recovery stays bounded.
         let huge = IngestConfig {
             max_age: Duration::from_secs(1_000 * 365 * 24 * 3600),
             future_skew: Duration::from_secs(0),

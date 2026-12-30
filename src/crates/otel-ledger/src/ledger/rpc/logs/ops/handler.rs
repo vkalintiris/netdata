@@ -151,7 +151,7 @@ impl LogsOpsHandler {
         let streams = StreamFilter::from_conditions(&request.conditions);
         let set = self
             .file_sets
-            .describe(&tenant, window.clone(), &streams)
+            .describe(&tenant, window.clone(), &streams, &ctx.cancellation)
             .await
             .map_err(handler_error)?;
         let selection = sfsq::logs::select_newest(&set.files, window, files);
@@ -197,7 +197,7 @@ impl LogsOpsHandler {
 
         let (failed, moved) = self
             .file_sets
-            .settle_failures(&set, std::mem::take(&mut read.failed))
+            .settle_failures(&set, std::mem::take(&mut read.failed), &ctx.cancellation)
             .await
             .map_err(handler_error)?;
         let mut unread = unread;
@@ -284,7 +284,7 @@ impl LogsOpsHandler {
         };
         let set = Arc::new(
             self.file_sets
-                .describe(&tenant, window.clone(), streams)
+                .describe(&tenant, window.clone(), streams, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?,
         );
@@ -410,7 +410,7 @@ impl LogsOpsHandler {
 
         let (failed, moved) = self
             .file_sets
-            .settle_failures(&set, std::mem::take(&mut page.failed))
+            .settle_failures(&set, std::mem::take(&mut page.failed), &ctx.cancellation)
             .await
             .map_err(handler_error)?;
         page.failed = failed;
@@ -432,7 +432,11 @@ impl LogsOpsHandler {
         }
         let (rows_failed, mut rows_moved) = self
             .file_sets
-            .settle_failures(&set, std::mem::take(&mut page.rows_failed))
+            .settle_failures(
+                &set,
+                std::mem::take(&mut page.rows_failed),
+                &ctx.cancellation,
+            )
             .await
             .map_err(handler_error)?;
         page.rows_failed = rows_failed;
@@ -453,7 +457,7 @@ impl LogsOpsHandler {
         if let Some(counted) = &mut counted {
             let (failed, moved) = self
                 .file_sets
-                .settle_failures(&set, std::mem::take(&mut counted.failed))
+                .settle_failures(&set, std::mem::take(&mut counted.failed), &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
             for (i, reason) in failed {
@@ -537,8 +541,8 @@ impl LogsOpsHandler {
                 detail: "the walk stopped at its budget; `next` continues it".to_string(),
             });
         }
-        // With a catalog unread its file may be one of those not listed.
-        if page.anchor_gone && set.unreadable_catalogs == 0 {
+        // Its file may be among the remote files that are not known.
+        if page.anchor_gone && !set.unlisted.any() {
             issues.push(Issue::AnchorGone {
                 detail: "the anchor's record no longer exists (its file is gone); the page \
                          continues from its place in the order"
@@ -612,7 +616,7 @@ impl LogsOpsHandler {
         let streams = counted_streams(&request.query.filter.conditions, &request.values);
         let set = self
             .file_sets
-            .describe(&tenant, window.clone(), &streams)
+            .describe(&tenant, window.clone(), &streams, &ctx.cancellation)
             .await
             .map_err(handler_error)?;
         let set = Arc::new(set);
@@ -658,7 +662,7 @@ impl LogsOpsHandler {
 
         let (failed, moved) = self
             .file_sets
-            .settle_failures(&set, std::mem::take(&mut stats.failed))
+            .settle_failures(&set, std::mem::take(&mut stats.failed), &ctx.cancellation)
             .await
             .map_err(handler_error)?;
         unread.extend(moved);
@@ -872,7 +876,12 @@ impl LogsOpsHandler {
         let tenant = file_registry::TenantId::resolve_query(request.tenant.as_deref());
         let set = Arc::new(
             self.file_sets
-                .describe(&tenant, window.clone(), &StreamFilter::default())
+                .describe(
+                    &tenant,
+                    window.clone(),
+                    &StreamFilter::default(),
+                    &ctx.cancellation,
+                )
                 .await
                 .map_err(handler_error)?,
         );
@@ -890,7 +899,9 @@ impl LogsOpsHandler {
         ctx.progress.set_total(walk.len());
         let done = ctx.progress.done_counter();
 
-        let deadline = started + self.suggest_deadline;
+        // From here: the first call over a window can wait for its catalogs,
+        // and would then read no file.
+        let deadline = Instant::now() + self.suggest_deadline;
         let mut unread_all = Vec::new();
         loop {
             // Two files per worker at a time: the batch is read on the pool,
@@ -935,7 +946,7 @@ impl LogsOpsHandler {
         let mut found = walk.finish(&set.files);
         let (failed, moved) = self
             .file_sets
-            .settle_failures(&set, std::mem::take(&mut found.failed))
+            .settle_failures(&set, std::mem::take(&mut found.failed), &ctx.cancellation)
             .await
             .map_err(handler_error)?;
         unread_all.extend(moved);
@@ -992,7 +1003,12 @@ impl LogsOpsHandler {
         let tenant = file_registry::TenantId::resolve_query(request.tenant.as_deref());
         let set = self
             .file_sets
-            .describe(&tenant, second..end, &StreamFilter::default())
+            .describe(
+                &tenant,
+                second..end,
+                &StreamFilter::default(),
+                &ctx.cancellation,
+            )
             .await
             .map_err(handler_error)?;
         let Some(index) = set.files.iter().position(|f| f.id == id.file) else {
@@ -1060,7 +1076,7 @@ impl LogsOpsHandler {
                 // The file may have been removed or evicted after `open`.
                 let (failed, moved) = self
                     .file_sets
-                    .settle_failures(&set, vec![(index, e.to_string())])
+                    .settle_failures(&set, vec![(index, e.to_string())], &ctx.cancellation)
                     .await
                     .map_err(handler_error)?;
                 let mut issues = Vec::new();
@@ -1256,16 +1272,13 @@ fn issues_of_files(
     issues
 }
 
-/// The issue about the catalogs that could not be read, if any: how many files
-/// they list is unknown.
+/// The issue about the remote files that are not known, if there can be any:
+/// how many is unknown too.
 fn unlisted(set: &WindowFiles) -> Option<Issue> {
-    let catalogs = set.unreadable_catalogs;
-    (catalogs > 0).then(|| Issue::RemoteUnavailable {
+    set.unlisted.any().then(|| Issue::RemoteUnavailable {
         files: 0,
         again: 0,
-        detail: format!(
-            "{catalogs} catalog(s) of remote files could not be read; the files they list are unknown"
-        ),
+        detail: set.unlisted.detail(),
     })
 }
 

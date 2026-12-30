@@ -166,6 +166,10 @@ impl Ledger {
                 registry.catalog_files.clear_pending_deletion(&path);
             }
         }
+        // Those known by name only have no local file to delete.
+        registry
+            .catalog_files
+            .drop_by_name_older(catalog_days, today);
 
         deferred
     }

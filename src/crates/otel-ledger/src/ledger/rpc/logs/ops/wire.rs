@@ -1388,7 +1388,8 @@ pub(crate) enum Issue {
     },
     /// Files that exist only in remote storage and were not fetched; `again` as
     /// for `source_failed`. With `files` 0: catalogs of remote files that could
-    /// not be read, so how many files are missing is unknown.
+    /// not be read, or the list of them that is not known yet (soon after a
+    /// start), so how many files are missing is unknown.
     RemoteUnavailable {
         files: u64,
         #[serde(skip_serializing_if = "is_zero")]

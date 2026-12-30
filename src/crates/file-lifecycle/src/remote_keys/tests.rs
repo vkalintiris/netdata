@@ -24,7 +24,7 @@
 //!   tenant/identity/max_seq via `parse_catalog_key`.
 //!
 //! Not pinned here: `catalog_prefix` (exercised only through recovery's
-//! `startup_catalog_sync` tests); `parse_sfst_date` accepts any signal and
+//! tests of the listing); `parse_sfst_date` accepts any signal and
 //! tenant segment (it checks neither) and ignores trailing content after the
 //! date; and nil-identity filenames, rejected by
 //! `otel_catalog::parse_stem`/`FileId::parse` and covered by those crates'

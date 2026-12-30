@@ -41,15 +41,15 @@
 //! of its own; the temp path is a pure function of the final path, so
 //! concurrent writers to the same final path would interleave on one temp
 //! file and serialization is the producer's job. Async consumers run the
-//! calls under `spawn_blocking` (file-lifecycle's catalog builder,
-//! recovery startup sync and file-cache all do).
+//! calls under `spawn_blocking` (file-lifecycle's catalog builder and
+//! file-cache do).
 //!
 //! # Users (grep-verified)
 //!
 //! - Streaming atomic write: `sfst::index_writer` — the only direct [`AtomicFile`]
 //!   user (`create` + [`annotate`] + `commit`).
-//! - [`write_atomic`]: file-lifecycle catalog rotation and startup install
-//!   (both under `spawn_blocking`), the WAL seq high-water file, file-cache
+//! - [`write_atomic`]: file-lifecycle catalog rotation (under
+//!   `spawn_blocking`), the WAL seq high-water file, file-cache
 //!   entries.
 //! - Sweeps: file-cache `open`, file-lifecycle `Registry::recover`
 //!   (SFST dir).

@@ -395,13 +395,21 @@ impl FunctionHandler for OtelLogsHandler {
             (sfst_candidates, wals, local_streams, remote_input)
         };
 
-        // Read the catalogs off the lock (blocking file I/O) and finish the
+        // Get the catalogs of the window that only the remote has, then read
+        // them all off the lock (blocking file I/O) and finish the
         // selector with the remote-only streams. A catalog that cannot be read
-        // is logged and skipped: the logs wire has no partial status. The
+        // is logged and skipped, and so is what the remote has before its
+        // catalogs are listed: the logs wire has no partial status. The
         // logs plan is unbounded in size, so a too-large query is refused
         // later by the download cache, mapped to its own message below.
         // A failed planning task is an error: answering without the remote
         // data and the remote-only streams would be a silent gap.
+        let remote_input = match (&self.remote, remote_input) {
+            (Some(remote), Some(input)) => {
+                Some(remote.complete_plan(input, &ctx.cancellation).await)
+            }
+            _ => None,
+        };
         let (selector_catalog, remote_cands) = match remote_input {
             Some(input) => match tokio::task::spawn_blocking(move || input.plan()).await {
                 Ok(plan) => {

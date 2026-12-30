@@ -1,30 +1,23 @@
-//! Recovery module root: the startup passes that reconcile local disk, the
-//! in-memory registries and remote storage after a shutdown or crash, before
-//! the run loop starts. The ledger's pipeline assembly drives them per signal
-//! (`otel-ledger/src/ledger/pipeline.rs`, which also fixes the order):
+//! Recovery module root: what reconciles local disk, the in-memory registries
+//! and remote storage after a shutdown or crash. The ledger drives it per
+//! signal (`otel-ledger/src/ledger/pipeline.rs`, which also fixes the order of
+//! the local passes, and `ledger/recovery.rs`):
 //!
-//! 1. `startup` — with storage enabled, before tenant discovery: the
-//!    required catalog diff-sync (`startup::startup_catalog_sync`, P7)
-//!    makes the local catalog set complete — LIST the remote, raise the WAL
-//!    seq high-water to the remote max, download every own-machine catalog
-//!    missing locally — and returns the remote-discovered tenant set.
-//! 2. `local` — per tenant: local-disk replay through the normal component
-//!    path ([`crate::component::batch_recover`] /
+//! 1. `local` — per tenant, before the ledger's `Ready`: local-disk replay
+//!    through the normal component path
+//!    ([`crate::component::batch_recover`] /
 //!    [`crate::component::drain_pending`], so recovery and steady state share
 //!    one code path): delete WALs that already have an SFST, index WALs that
 //!    do not (unindexable ones stay on disk as untracked orphans), drain the
 //!    cleaner's WAL-delete responses, seed uploaded/rotated state from local
 //!    catalog files, and evict per retention policy.
-//! 3. `remote` — per tenant, only with storage enabled: object-storage
-//!    reconciliation — LIST the remote to mark uploaded SFSTs and re-send
-//!    uploaded-but-uncataloged ones as `AddEntry`, queue un-uploaded SFST
-//!    uploads fire-and-forget (never blocks startup), and re-upload local
-//!    catalogs missing from the remote while seeding the `remote_cataloged`
-//!    set that gates SFST eviction.
+//! 2. `remote` — only with storage enabled, per signal and after `Ready`: a
+//!    background task asks remote storage what it has, until it answers, and
+//!    the run loop applies the answer to the registries.
 //!
 //! This file owns only the namespace and the shared pieces:
 //!
-//! - The glob re-exports below flatten the three submodules, so consumers
+//! - The glob re-exports below flatten the submodules, so consumers
 //!   import `file_lifecycle::recovery::<item>` directly (pipeline.rs does).
 //! - [`now_ns`], the wall-clock nanos helper the recovery passes and the
 //!   ledger's steady-state retention scan and uploader share (its doc lists
@@ -33,12 +26,9 @@
 //!   contract; `tests` is its only reader (see the comment above it).
 //!
 //! Error semantics are per phase: a closed worker channel during component
-//! replay is a fatal `anyhow` error that fails startup; the diff-sync
-//! repeats until the remote answers and fails startup only on a local error
-//! (its own contract); the remote reconciles return typed
-//! [`crate::storage::StorageError`] under a caller-side startup budget that
-//! skips remote-dependent recovery on failure while local replay and upload
-//! queueing still run. Each submodule doc carries its phase's full contract.
+//! replay is a fatal `anyhow` error that fails startup; a remote that does
+//! not answer is asked again, and fails nothing. Each submodule doc carries its
+//! phase's full contract.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,11 +51,9 @@ use crate::registry::Registry;
 
 mod local;
 mod remote;
-mod startup;
 
 pub use local::*;
 pub use remote::*;
-pub use startup::*;
 
 /// Wall-clock nanos since the Unix epoch: the timestamp source shared by the
 /// recovery passes (retention age cutoffs, catalog `uploaded_at` stamping,

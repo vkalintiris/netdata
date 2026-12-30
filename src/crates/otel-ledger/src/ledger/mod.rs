@@ -29,6 +29,7 @@ mod cleaner;
 mod indexer;
 mod ingestor;
 mod pipeline;
+mod recovery;
 mod retention;
 mod rpc;
 mod traces_pipeline;
@@ -156,8 +157,9 @@ impl Ledger {
     /// ledger.
     ///
     /// Order: shared workers → build each pipeline (disk → registries →
-    /// per-pipeline workers → per-tenant recovery → handler) → `Ready` →
-    /// accept the ingestor writer connection. `Ready` is pinned between pipeline
+    /// per-pipeline workers → per-tenant local recovery → handler) → `Ready` →
+    /// ask remote storage, in the background → accept the ingestor writer
+    /// connection. `Ready` is pinned between pipeline
     /// construction (which sets up the handlers) and the ingestor accept: the
     /// supervisor configures workers sequentially (`otel_bridge`, "Handshake
     /// protocol"), so the ingestor (which the ledger then waits for on
@@ -174,17 +176,10 @@ impl Ledger {
         mut supervisor: Connection<LedgerResponse, LedgerRequest>,
         writer_socket_path: &str,
         // This node's machine identity (from the plugin config). Threaded into
-        // each pipeline's remote reconcile so its LIST is filtered to own-machine
-        // objects (the key layout keeps the whole fleet under one prefix).
+        // each pipeline's recovery and catalog downloads, which take only
+        // own-machine objects (the key layout keeps the whole fleet under one
+        // prefix).
         own_machine: file_registry::MachineId,
-        // Shared seq highwater file path (from `PluginConfig::seq_highwater_path`).
-        // The startup catalog sync raises it to cover the remote max; the ingestor
-        // (configured strictly later) reads it. Both signals' sync phases run
-        // SEQUENTIALLY below (`build_logs_pipeline().await?` then
-        // `build_traces_pipeline().await?`), so the read-modify-write is
-        // single-threaded — a future refactor that builds the pipelines
-        // concurrently MUST revisit that (the highwater would then race).
-        seq_highwater_path: &std::path::Path,
         lifecycle: &LifecycleConfig,
         // The traces pipeline's lifecycle config, derived by
         // `PluginConfig::lifecycle_for(Signal::Traces)` (its own
@@ -211,15 +206,15 @@ impl Ledger {
         // only when storage is enabled. `OpendalStorage::new` parses the URI
         // (and applies the retry layer); see the `uploader` field doc for why
         // a malformed URI must not abort a local-only deployment's startup.
-        let (storage, mut uploader, read_cache) = if remote_storage_config.enabled {
+        let (storage, uploader, read_cache) = if remote_storage_config.enabled {
             let storage = OpendalStorage::new(remote_storage_config.uri.as_str())?;
 
             // Non-blocking startup reachability probe: confirm the backend is
             // reachable and the credentials are accepted, logging a clear error
             // on misconfig instead of letting uploads fail silently in the
             // background. Spawned (not awaited) because the opendal retry layer
-            // can stall for minutes on an unreachable endpoint — awaiting here
-            // would re-introduce the `Ledger::new` stall noted in recovery/remote.rs.
+            // can stall for minutes on an unreachable endpoint, and the start
+            // waits for nothing remote.
             //
             // Deliberately NOT wired to `cancel` (unlike the worker components):
             // it is a read-only one-shot diagnostic holding only an Arc-backed
@@ -300,18 +295,15 @@ impl Ledger {
         // the ledger.
         let indexing_operations = crate::indexer::IndexingOperations::new()?;
 
-        // Build the logs pipeline: per-signal disk/registries/workers + recovery
-        // (using the shared cleaner/uploader/storage). Adding a further signal
+        // Build the logs pipeline: per-signal disk/registries/workers + local
+        // recovery (using the shared cleaner). Adding a further signal
         // is another `build_*_pipeline` call here.
-        let logs = pipeline::build_logs_pipeline(
+        let (logs, logs_state) = pipeline::build_logs_pipeline(
             Signal::Logs,
             lifecycle,
             own_machine,
-            seq_highwater_path,
-            remote_storage_config.startup_op_timeout,
             &cancel,
             &mut cleaner,
-            uploader.as_mut(),
             storage.as_ref(),
             read_cache.as_ref(),
             chunk_cache.clone(),
@@ -320,21 +312,18 @@ impl Ledger {
         )
         .await?;
 
-        // The traces pipeline: shares the same cleaner/uploader/storage, the
+        // The traces pipeline: shares the same cleaner and storage, the
         // download cache and the chunk cache (seqs are process-global, so
         // cache keys never collide across signals) but has its own
         // `{base}/traces/...` dirs, traces indexing
         // (`ng_index::index_traces_file`), and the `otel-traces`
         // Function handler.
-        let traces = traces_pipeline::build_traces_pipeline(
+        let (traces, traces_state) = traces_pipeline::build_traces_pipeline(
             Signal::Traces,
             traces_lifecycle,
             own_machine,
-            seq_highwater_path,
-            remote_storage_config.startup_op_timeout,
             &cancel,
             &mut cleaner,
-            uploader.as_mut(),
             storage.as_ref(),
             read_cache.as_ref(),
             chunk_cache.clone(),
@@ -370,6 +359,21 @@ impl Ledger {
             .await
             .context("failed to signal ready to supervisor")?;
         tracing::info!("signaled ready to supervisor");
+
+        // From here on the store is asked, in the background: however long it
+        // takes to answer, the ledger is ready.
+        if let Some(storage) = &storage {
+            for (signal, local) in [(Signal::Logs, logs_state), (Signal::Traces, traces_state)] {
+                recovery::spawn_ask_remote(
+                    signal,
+                    storage.clone(),
+                    local,
+                    remote_storage_config.startup_op_timeout,
+                    pipeline_tx.clone(),
+                    cancel.child_token(),
+                );
+            }
+        }
 
         // Started after the start-up work, so the indexing operations of
         // the start-up backlog are not charted. The handshake does not
@@ -498,6 +502,7 @@ impl Ledger {
                     PipelineResp::CatalogBuilder(r) => {
                         self.handle_catalog_builder_resp(signal, r).await
                     }
+                    PipelineResp::Remote(state) => self.handle_remote_state(signal, state).await,
                     PipelineResp::WorkerGone { kind } => {
                         tracing::error!(
                             signal = signal.segment(),

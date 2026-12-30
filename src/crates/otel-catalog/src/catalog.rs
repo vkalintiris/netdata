@@ -17,7 +17,7 @@
 //! `Catalog::fold` is the single source of the filename fields
 //! `(max_seq, min_ts, max_ts)`: the builder stamps them into the rotation
 //! filename and the remote catalog key, and
-//! `recovery::startup::validate_catalog` recomputes them from a downloaded
+//! `catalog_fetch::validate_catalog` recomputes them from a downloaded
 //! body to check it against its key — two readers, one function, no drift.
 //! `Catalog::find` is the per-entry filter `read_entries` applies: the
 //! selected entries drive file-lifecycle's remote plans (`query.rs`) and,
@@ -49,7 +49,7 @@ const CHUNK_JSON: ChunkId = *b"JSON";
 /// memory and serializes the whole scope on rotation. The catalog file's
 /// identifying metadata (tenant, date, machine, instance) is encoded in the
 /// path, and the serialized body carries the same four fields —
-/// `recovery::startup::validate_catalog` cross-checks body against key.
+/// `catalog_fetch::validate_catalog` cross-checks body against key.
 /// Entries carry their own per-SFST timestamps, and the file's union
 /// `[min, max]` time range is stamped into the filename by
 /// [`fold`](Catalog::fold). No per-catalog "created_at" timestamp is
@@ -90,7 +90,7 @@ impl Catalog {
     /// `min_timestamp_s`, highest `max_timestamp_s`. The single source of
     /// those fields for both readers — the builder stamps them into the
     /// rotation filename (file-lifecycle `catalog_builder.rs`) and
-    /// `recovery::startup::validate_catalog` recomputes them to check a
+    /// `catalog_fetch::validate_catalog` recomputes them to check a
     /// downloaded body against its remote key — so the two cannot drift.
     /// An empty catalog folds to `(0, 0, 0)` through the `unwrap_or(0)`
     /// fallbacks: unreachable in production (an accumulator exists only

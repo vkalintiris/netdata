@@ -13,6 +13,12 @@
 //! catalogs to read, what each range already serves locally), and
 //! [`RemotePlanInput::plan`] reads and parses the catalogs afterwards.
 //!
+//! Between the two, [`crate::remote_read::RemoteRead::complete_plan`]
+//! downloads the catalogs of the window that only remote storage has. Without
+//! that step the plan reports them as unreadable, so what they list is never
+//! missing in silence. Nor is the time before the ledger knows which catalogs
+//! remote storage has: [`RemotePlan::not_listed`].
+//!
 //! The mask is keyed by the full [`SeqKey`] identity: a foreign identity's
 //! local file at the same seq does not hide the remote entry (the
 //! post-restore reused-seq shape), and a WAL with no durable prefix is not
@@ -22,12 +28,13 @@
 //! dedups on folded seqs instead, so it folds away a remote entry whose
 //! unsynced WAL was folded locally. `query/tests.rs` pins the distinction.
 //!
-//! Consumers (grep-verified): otel-ledger's two rpc handlers.
+//! Consumers (grep-verified): otel-ledger's rpc handlers.
 //! `rpc/logs/handler.rs` plans two ranges under one read lock (0 = the
 //! stream selector's window, 1 = the fetch), runs the unbounded
 //! [`RemotePlanInput::plan`] under `spawn_blocking`, and feeds
 //! `per_range[0]` to `LocalStreams::with_catalog` and `per_range[1]` to
-//! [`crate::remote_read::RemoteRead::fetch`]. `rpc/traces/sources.rs` plans the
+//! [`crate::remote_read::RemoteRead::fetch`]. `rpc/logs/ops/fileset.rs` plans
+//! one range, the window of a call. `rpc/traces/sources.rs` plans the
 //! distinct capture ranges with [`RemotePlanInput::plan_within`] bounded
 //! by the download cache's capacity, turns [`RemotePlan::unreadable`]
 //! catalogs overlapping a range into unavailable sources over their span,
@@ -36,12 +43,13 @@
 //! with [`RemotePlan::default`], the empty plan. Recovery's tests plan a
 //! query to assert remote presence.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use file_registry::{Query, SeqKey, TenantId};
 
 use crate::registry::{Registry, TenantRegistries};
+use crate::remote_keys::ParsedCatalogKey;
 
 /// A catalog file a remote plan reads: its path and the time span its
 /// filename declares for its entries (inclusive seconds).
@@ -56,6 +64,14 @@ pub struct CatalogFile {
     pub path: PathBuf,
     pub min_timestamp_s: u32,
     pub max_timestamp_s: u32,
+}
+
+/// A catalog of a remote plan that only remote storage has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogByName {
+    /// Its path is where the catalog is installed.
+    pub(crate) file: CatalogFile,
+    pub(crate) key: ParsedCatalogKey,
 }
 
 /// One range of a remote plan: its query and the identities+seqs it already
@@ -78,7 +94,14 @@ pub struct RemotePlanInput {
     /// order. Only non-empty windows widen the hull, and the catalog
     /// registry's overlap scan skips files marked pending-deletion, so
     /// step 2 never reads either.
-    catalogs: Vec<CatalogFile>,
+    pub(crate) catalogs: Vec<CatalogFile>,
+    /// The catalogs overlapping the hull that only remote storage has.
+    pub(crate) by_name: Vec<CatalogByName>,
+    /// The entries of those of `catalogs` that were downloaded but could not
+    /// be installed: step 2 takes them from here.
+    pub(crate) in_memory: HashMap<PathBuf, Vec<otel_catalog::CatalogEntry>>,
+    /// See [`RemotePlan::not_listed`].
+    not_listed: bool,
     ranges: Vec<PlannedRange>,
 }
 
@@ -94,9 +117,13 @@ pub struct RemotePlan {
     /// Every range's entries, one per identity+seq, sorted by seq: what to
     /// download.
     pub union: Vec<otel_catalog::CatalogEntry>,
-    /// Catalogs that could not be read or parsed. The entries they list are
-    /// unknown, so any range overlapping one may miss remote data.
+    /// Catalogs that could not be read or parsed, or that only remote storage
+    /// has and nobody got from there. The entries they list are unknown, so
+    /// any range overlapping one may miss remote data.
     pub unreadable: Vec<CatalogFile>,
+    /// Which catalogs remote storage has is not known yet: any range may miss
+    /// remote data.
+    pub not_listed: bool,
 }
 
 /// The union's total size exceeded the capacity: planning stopped at the
@@ -123,21 +150,26 @@ impl Registry {
             .filter(|q| q.time_range.start < q.time_range.end)
             .map(|q| q.time_range.clone())
             .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
-        let catalogs = match hull {
-            Some(time_range) => self
-                .catalog_files
-                .files_overlapping(&Query {
-                    time_range,
-                    partition_keys: Vec::new(),
-                })
-                .map(|(path, f)| CatalogFile {
-                    path: path.clone(),
-                    min_timestamp_s: f.min_timestamp_s,
-                    max_timestamp_s: f.max_timestamp_s,
-                })
-                .collect(),
-            None => Vec::new(),
+        let catalog_file = |(path, f): (&PathBuf, &otel_catalog::File)| CatalogFile {
+            path: path.clone(),
+            min_timestamp_s: f.min_timestamp_s,
+            max_timestamp_s: f.max_timestamp_s,
         };
+        let (mut catalogs, mut by_name) = (Vec::new(), Vec::new());
+        if let Some(time_range) = hull {
+            let hull = Query {
+                time_range,
+                partition_keys: Vec::new(),
+            };
+            let files = &self.catalog_files;
+            catalogs.extend(files.files_overlapping(&hull).map(catalog_file));
+            for (path, f) in files.by_name_overlapping(&hull) {
+                by_name.push(CatalogByName {
+                    file: catalog_file((path, f)),
+                    key: ParsedCatalogKey::of(files.tenant_id(), f),
+                });
+            }
+        }
         let ranges = queries
             .iter()
             .map(|q| PlannedRange {
@@ -145,20 +177,30 @@ impl Registry {
                 local: self.local_servable_seqs(q),
             })
             .collect();
-        RemotePlanInput { catalogs, ranges }
+        RemotePlanInput {
+            catalogs,
+            by_name,
+            in_memory: HashMap::new(),
+            not_listed: false,
+            ranges,
+        }
     }
 }
 
 impl TenantRegistries {
-    /// [`Registry::remote_plan_input`] for `tenant`; an unknown tenant has
-    /// no catalogs and no local copies, but still one range per query, so
-    /// `per_range` stays index-aligned with the input either way (an
-    /// unknown tenant plans nothing).
+    /// [`Registry::remote_plan_input`] for `tenant`, with whether the catalogs
+    /// of remote storage are known. An unknown tenant has no catalogs and no
+    /// local copies, but still one range per query, so `per_range` stays
+    /// index-aligned with the input either way (an unknown tenant plans
+    /// nothing).
     pub fn remote_plan_input(&self, tenant: &TenantId, queries: &[Query]) -> RemotePlanInput {
-        match self.tenants.get(tenant) {
+        let input = match self.tenants.get(tenant) {
             Some(r) => r.remote_plan_input(queries),
             None => RemotePlanInput {
                 catalogs: Vec::new(),
+                by_name: Vec::new(),
+                in_memory: HashMap::new(),
+                not_listed: false,
                 ranges: queries
                     .iter()
                     .map(|q| PlannedRange {
@@ -167,6 +209,10 @@ impl TenantRegistries {
                     })
                     .collect(),
             },
+        };
+        RemotePlanInput {
+            not_listed: !self.remote_catalogs_listed(),
+            ..input
         }
     }
 }
@@ -197,7 +243,7 @@ impl RemotePlanInput {
         self.plan_bounded(Some(capacity))
     }
 
-    fn plan_bounded(self, capacity: Option<u64>) -> Result<RemotePlan, TooLarge> {
+    fn plan_bounded(mut self, capacity: Option<u64>) -> Result<RemotePlan, TooLarge> {
         let mut per_range: Vec<Vec<otel_catalog::CatalogEntry>> =
             self.ranges.iter().map(|_| Vec::new()).collect();
         let mut seen: Vec<HashSet<SeqKey>> = self.ranges.iter().map(|_| HashSet::new()).collect();
@@ -214,7 +260,11 @@ impl RemotePlanInput {
             partition_keys: Vec::new(),
         };
         for catalog in &self.catalogs {
-            let entries = match otel_catalog::read_entries(&catalog.path, &whole_catalog) {
+            let read = match self.in_memory.remove(&catalog.path) {
+                Some(entries) => Ok(Some(entries)),
+                None => otel_catalog::read_entries(&catalog.path, &whole_catalog),
+            };
+            let entries = match read {
                 Ok(Some(entries)) => entries,
                 Ok(None) => continue,
                 Err(e) => {
@@ -256,6 +306,7 @@ impl RemotePlanInput {
                 }
             }
         }
+        unreadable.extend(self.by_name.into_iter().map(|c| c.file));
         for entries in &mut per_range {
             entries.sort_by_key(|e| e.id.seq);
         }
@@ -264,6 +315,7 @@ impl RemotePlanInput {
             per_range,
             union,
             unreadable,
+            not_listed: self.not_listed,
         })
     }
 }

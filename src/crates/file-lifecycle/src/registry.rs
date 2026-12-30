@@ -33,12 +33,13 @@
 //! | indexing | the indexer's running operations (otel-ledger) and a temporary file | the indexer's response | the temporary file is swept ([`Registry::recover`]); the file is "closed" again |
 //! | indexing failed | the WAL entry stays (not tried again in this run) | `IndexFailed` | the file is "closed" again and is indexed again; when that fails too, the entry is dropped and the file stays on the disk for the next start |
 //! | indexed, WAL file not deleted yet | an [`sfst::Registry`] entry and the WAL entry (bare seq) | `Indexed`, then `WalFileDeleted` drops the WAL entry | `recovery::recover_wals` deletes the WAL file |
-//! | index file local, not uploaded | no `SeqState`, or `NotUploaded` ([`SeqKey`]); the request is with the uploader | `helpers::sfst_upload_request` | `recovery::recover_unuploaded`, the same request |
+//! | index file local, not uploaded | no `SeqState`, or `NotUploaded` ([`SeqKey`]); the request is with the uploader | `helpers::sfst_upload_request` | [`crate::recovery::RemoteState::apply`], the same request, once remote storage has answered |
 //! | upload failed, waiting | [`crate::upload_retry::UploadRetry`] (`SeqKey` or remote key) | `UploadFailed`; a timer sends it again | not kept: "not uploaded" again |
-//! | uploaded, in no catalog file yet | `SeqState::upload`; the entry is with the catalog builder | `Uploaded`: [`Registry::mark_uploaded`] and `AddEntry` | `recovery::reconcile_remote_uploads` (a LIST of the remote) |
+//! | uploaded, in no catalog file yet | `SeqState::upload`; the entry is with the catalog builder | `Uploaded`: [`Registry::mark_uploaded`] and `AddEntry` | the same, from a LIST of the remote |
 //! | in a local catalog file | `CatalogStage::RotatedLocal`; the file in [`otel_catalog::Registry`] (path) | the builder's `Rotated`: [`Registry::mark_rotated_many`], then the catalog's upload | `recovery::seed_from_catalog_files`; [`Registry::forget_catalog_claims`] takes it back for index files that the remote lacks |
-//! | catalog entry on the remote | `CatalogStage::Remote` | `CatalogUploaded`: [`Registry::mark_remote_cataloged`] | `recovery::reconcile_local_catalog_uploads` |
-//! | deletion on its way | the `pending_deletion` flag of the [`sfst::Registry`] entry; the request is with the cleaner | retention, through [`Registry::index_evictions`] | `recovery::recover_retention`, the same function, with no flag (it waits for the cleaner) |
+//! | in a catalog that only the remote has | the by-name map of [`otel_catalog::Registry`] (path) | the query that needs the catalog downloads it ([`crate::catalog_fetch`]); it is then a local catalog file | [`crate::recovery::RemoteState::apply`], from a LIST of the remote |
+//! | catalog entry on the remote | `CatalogStage::Remote` | `CatalogUploaded`: [`Registry::mark_remote_cataloged`] | [`crate::recovery::RemoteState::apply`] |
+//! | deletion on its way | the `pending_deletion` flag of the [`sfst::Registry`] entry; the request is with the cleaner | retention, through [`Registry::index_evictions`] | `recovery::recover_retention`, the same function, with no flag (it waits for the cleaner); with remote storage no index file, since nothing is confirmed yet |
 //! | gone locally | nothing: [`Registry::evict_seq`] and [`TenantRegistries::forget_seq`]; with remote storage the seq lives on as a catalog entry | `IndexFileDeleted` | [`Registry::evict_seq`] |
 //!
 //! Without remote storage a file goes from "index file local" straight to
@@ -68,7 +69,7 @@
 //! its `rpc/logs` + `rpc/traces` handlers (snapshot, stream selector, remote
 //! plan); file-lifecycle's `recovery` (candidate sets, reconciliation marks)
 //! and `query` (the remote plan built on [`Registry::local_servable_seqs`]).
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use file_registry::{FileId, SeqKey, TenantId};
@@ -325,8 +326,8 @@ impl Registry {
     }
 
     /// Returns FileIds of indexed files that have not yet been uploaded to
-    /// remote object storage — what recovery's remote reconciliation queues
-    /// for upload.
+    /// remote object storage — at the end of the local recovery, the backlog
+    /// that waits for remote storage to answer (`recovery::LocalState`).
     pub fn unuploaded_ids(&self) -> Vec<FileId> {
         self.sfst
             .values()
@@ -343,8 +344,8 @@ impl Registry {
     }
 
     /// Mark this SFST's bytes as uploaded to remote object storage. Called by
-    /// the uploader's `Uploaded` handler and by recovery's local-catalog
-    /// seeding and remote LIST reconciliation.
+    /// the uploader's `Uploaded` handler, by recovery's local-catalog seeding
+    /// and by what remote storage answered after the start.
     pub fn mark_uploaded(&mut self, key: SeqKey) {
         self.seq_mut(key).upload = UploadState::Uploaded;
     }
@@ -482,6 +483,8 @@ pub struct TenantRegistries {
     wal_base_dir: std::path::PathBuf,
     index_base_dir: std::path::PathBuf,
     catalog_base_dir: std::path::PathBuf,
+    /// See [`Self::remote_catalogs_listed`].
+    remote_catalogs_listed: bool,
 }
 
 impl TenantRegistries {
@@ -496,7 +499,20 @@ impl TenantRegistries {
             wal_base_dir,
             index_base_dir,
             catalog_base_dir,
+            remote_catalogs_listed: true,
         }
+    }
+
+    /// Whether the registries know every catalog that remote storage has: true
+    /// without remote storage; with it, false from the start until the result
+    /// of `recovery::ask_remote` is applied. Until then a query cannot know
+    /// what it misses, and says so.
+    pub fn remote_catalogs_listed(&self) -> bool {
+        self.remote_catalogs_listed
+    }
+
+    pub fn set_remote_catalogs_listed(&mut self, listed: bool) {
+        self.remote_catalogs_listed = listed;
     }
 
     /// Record that `seq` belongs to `tenant_id`. Subsequent component
@@ -581,16 +597,17 @@ impl TenantRegistries {
     }
 
     /// Discover tenants by scanning the WAL and SFST base directories for
-    /// subdirectories and recovering each discovered tenant's registry from
-    /// disk. The catalog base is not scanned — it is date-partitioned
-    /// (`{date}/{tenant}/`), so it cannot name tenants; tenants that exist
-    /// only remotely are instantiated by the startup catalog sync. Directory
-    /// names become [`TenantId`]s verbatim, without re-validation (the dirs
+    /// subdirectories, and the catalog base (`{date}/{tenant}/`) for tenants
+    /// with a catalog file, and recovering each discovered tenant's registry
+    /// from disk. A directory without a catalog names no tenant: retention
+    /// leaves it empty. Tenants that exist only remotely get their registry
+    /// once remote storage has answered (`recovery::RemoteState::apply`).
+    /// Directory names become [`TenantId`]s verbatim, without re-validation (the dirs
     /// were created from validated ids).
     ///
     /// Must be called once at startup, before the ingestor connects.
     pub fn discover_tenants(&mut self) {
-        let mut tenant_names: Vec<TenantId> = Vec::new();
+        let mut tenant_names: BTreeSet<TenantId> = BTreeSet::new();
         for base in [&self.wal_base_dir, &self.index_base_dir] {
             let entries = match std::fs::read_dir(base) {
                 Ok(e) => e,
@@ -599,15 +616,17 @@ impl TenantRegistries {
             for entry in entries.flatten() {
                 if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                     if let Some(name) = entry.file_name().to_str() {
-                        tenant_names.push(TenantId::from(name));
+                        tenant_names.insert(TenantId::from(name));
                     }
                 }
             }
         }
-        // A tenant present under both base dirs (the normal case) would
-        // otherwise be collected twice and pay the full disk recovery twice.
-        tenant_names.sort();
-        tenant_names.dedup();
+        for partition in file_registry::layout::date_tenant_dirs_lossy(&self.catalog_base_dir) {
+            let name = TenantId::from(partition.tenant.as_str());
+            if !tenant_names.contains(&name) && holds_catalog(&partition.path) {
+                tenant_names.insert(name);
+            }
+        }
         for name in tenant_names {
             let registry = self.get_or_create(&name);
             registry.recover();
@@ -712,6 +731,18 @@ impl TenantRegistries {
             .map(|r| r.local_streams(q))
             .unwrap_or_default()
     }
+}
+
+/// Whether a directory has a catalog file, by the names in it.
+fn holds_catalog(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let stem = name.to_str().and_then(|n| n.strip_suffix(".catalog"));
+        stem.and_then(otel_catalog::parse_stem).is_some()
+    })
 }
 
 impl Registry {

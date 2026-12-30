@@ -48,11 +48,9 @@
 //! Writes go through `file_registry::durable`'s atomic sequence
 //! (`tmp → fsync(file) → rename → fsync(dir)`), so a reader observes the
 //! complete previous-or-new value, never a torn one. That sequence is not
-//! safe against concurrent writers to the same path; the writers here
-//! never overlap — the allocator's are mutex-serialized, and
-//! file-lifecycle's startup catalog sync (which raises the mark to the
-//! remote catalog max) completes strictly before the ingestor is
-//! configured.
+//! safe against concurrent writers to the same path; the one writer here,
+//! the ingestor's allocator, serializes its writes with a mutex. What remote
+//! storage holds does not raise the mark: nothing depends on it (above).
 //!
 //! Reading a missing, unreadable, or invalid file yields `None` — never an
 //! error — and boot MUST NOT fail on it: the caller seeds
@@ -70,9 +68,6 @@
 //!   writer, seeded at startup (its `create_shared_writer_state`) from the
 //!   dir scans plus the high-water file.
 //! - `wal::Writer`: one [`SeqAllocator::next`] per file creation.
-//! - `file-lifecycle` startup catalog sync: raises the mark to the remote
-//!   catalog max (direct `read_seq_highwater`/`write_seq_highwater`
-//!   read-modify-write).
 //! - Tests across the stack and the dev/bench `ng-ingest` binaries:
 //!   `SeqAllocator::ephemeral` (throwaway files).
 
@@ -165,11 +160,8 @@ fn encode_envelope(reserved: u64) -> [u8; ENVELOPE_LEN] {
 /// power loss would silently drop the monotonicity guarantee it exists to
 /// provide.
 ///
-/// Writers: [`SeqAllocator`] (constructor and batch raises) and
-/// file-lifecycle's startup catalog sync, which raises the mark to the
-/// remote catalog max before the ingestor seeds. They never overlap (the
-/// module doc's single-writer rule), and `write_atomic` is not
-/// concurrency-safe on one path by itself.
+/// One writer: [`SeqAllocator`] (constructor and batch raises). `write_atomic`
+/// is not concurrency-safe on one path by itself.
 pub fn write_seq_highwater(path: &Path, reserved: u64) -> Result<()> {
     file_registry::durable::write_atomic(path, &encode_envelope(reserved))?;
     Ok(())

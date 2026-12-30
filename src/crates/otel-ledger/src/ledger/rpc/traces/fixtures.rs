@@ -377,7 +377,9 @@ impl TestRemote {
         let (summary, bytes) = indexed_traces(reqs);
         let id = FileId::new(identity, 1, seq, 7);
         let remote_key = if readable {
-            let key = format!("traces/{}", id.to_filename("sfst"));
+            let date = crate::test_helpers::catalog_date();
+            let tenant = file_registry::TenantId::from(tenant);
+            let key = file_lifecycle::remote_keys::sfst("traces", &tenant, date, id);
             let object = self.objects.join(&key);
             std::fs::create_dir_all(object.parent().unwrap()).unwrap();
             std::fs::write(&object, &bytes).unwrap();

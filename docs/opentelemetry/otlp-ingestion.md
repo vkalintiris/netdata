@@ -188,10 +188,10 @@ object storage. It gives you charts for these conditions. Netdata ships no alert
 | Data that the plugin cannot store | `netdata.otel.log_records` and `netdata.otel.spans`, dimension `failed` | The disk is full, or a write to it failed. The sender sends these records again, while its retry settings allow it. |
 | Data that the plugin rejects | `netdata.otel.metric_data_points`, `netdata.otel.log_records`, `netdata.otel.spans`, dimension `rejected` | Usually a timestamp outside the accepted time window. See the troubleshooting list below. A request that the plugin rejects as a whole (for example, one larger than 4 MiB) is not on these charts: the sender gets the error. |
 | Disk space | The Agent's `disk.space` chart of the filesystem that holds the OpenTelemetry data; `netdata.otel.index_size`, `netdata.otel.index_files` | The retention limits apply to the indexed files of each tenant. Files that are not indexed yet, catalogs, and the download cache use more space. |
-| Tenants | `netdata.otel.tenants` | Each tenant has its own files and its own retention limits. More tenants need more disk and more memory. The plugin never removes a tenant: the number does not go down when the data of a tenant expires, and the tenant is there again after a restart. A number that rises when you added no tenant means that senders use tenant names that you did not plan. With object storage, a start of the plugin takes longer while object storage is slow: the time to list the catalogs, up to 20 seconds for each tenant of logs and for each tenant of traces, and more when catalogs must be downloaded. The plugin accepts no data until the start is complete. For object storage that does not answer at all, see the notes below this table. |
+| Tenants | `netdata.otel.tenants` | Each tenant has its own files and its own retention limits. More tenants need more disk and more memory. The plugin never removes a tenant: the number does not go down when the data of a tenant expires, and the tenant is there again after a restart. A number that rises when you added no tenant means that senders use tenant names that you did not plan. |
 | Indexing | `netdata.otel.indexing_operations`, `netdata.otel.indexing_operations_oldest_wait`, `netdata.otel.indexing_operations_finished` | When the number of waiting operations grows, the host receives data faster than it can index it. The files that wait use disk space that `netdata.otel.index_size` does not count. Give the host more CPU or more memory, or send less data. When the plugin starts, it first indexes the files that the last run left. It accepts no data until that is done, and these charts start after it. |
 | The two worker processes | `netdata.otel.wal_events_queued` | The plugin has two worker processes: the ingestor receives the data and writes it, and the ledger indexes it. The ingestor tells the ledger about each write-ahead log (WAL) file that it creates, syncs, and closes. The chart shows how many of these messages wait to be sent. The number is near zero when the ledger keeps up. When it grows, the ledger is slower than the ingestor, and the ingestor uses more memory. Give the host more CPU, or send less data. |
-| Object storage | `netdata.otel.uploads`, `netdata.otel.uploads_finished`, `netdata.otel.index_files_waiting_for_remote` | These charts exist only when object storage is enabled. They show uploads that fail, and local files that the plugin cannot delete until object storage confirms them. While these files wait, the local disk can hold more than the retention limits. A file can wait up to about 15 minutes after its upload, until its catalog is uploaded too. If files still wait after an hour while no upload fails, the plugin could not check the files of earlier runs when it started: object storage was slow or gave an error at that time, or it does not hold all the files of an earlier run (for example, after you changed `remote_storage.uri`). The plugin checks these files only when it starts. Restart the Agent. If the files still wait, look in the journal of `otel-plugin/ledger` for warnings from the start with `startup budget`, `skipping remote reconciliation`, `reconciliation failed`, `catalog stat failed`, or `the remote has neither this catalog`. |
+| Object storage | `netdata.otel.uploads`, `netdata.otel.uploads_finished`, `netdata.otel.index_files_waiting_for_remote` | These charts exist only when object storage is enabled. They show uploads that fail, and local files that the plugin cannot delete until object storage confirms them. While these files wait, the local disk can hold more than the retention limits. A file can wait up to about 15 minutes after its upload, until its catalog is uploaded too. After a start, such files also wait until the plugin has listed the catalogs in object storage. If files still wait after an hour while no upload fails, look in the journal of `otel-plugin/ledger` for warnings with `to compare it with the local files failed`, `stat of an index file failed`, or `the remote has neither this catalog`. Object storage may not hold all the files of an earlier run (for example, after you changed `remote_storage.uri`). The plugin checks the files of earlier runs one time after each start. To check them again, restart the Agent. |
 | Memory and CPU of the plugin | The Agent's application charts (`app.mem_usage`, `app.cpu_utilization`), group `otel-plugin` | Memory grows with the volume of data and with the number of services and tenants. The plugin keeps a small state for each tenant, and for each service that sent logs, for as long as it runs. This part of the memory does not go down until the Agent restarts. Indexing uses memory in bursts. |
 | Charts made from logs and traces | `netdata.otel.derived_services`, `netdata.otel.derived_expired_services`, `netdata.otel.derived_adjusted_log_records`, `netdata.otel.derived_adjusted_requests` | The first two charts have one dimension for logs and one for traces. `netdata.otel.derived_services` shows the services that have their own charts, plus one for the shared chart set when it is in use. The limit of 500 services applies to logs and to traces separately. When a dimension reaches it, the data of new services of that signal goes to the shared chart set, and `netdata.otel.derived_adjusted_log_records` (for logs) or `netdata.otel.derived_adjusted_requests` (for traces) shows it as `overflowed`. A service that sends no data for 15 minutes loses its charts (`netdata.otel.derived_expired_services`), and its place becomes free. |
 
@@ -213,23 +213,26 @@ The plugin relies on these rules and does not check them:
   data is under the prefix `v2/<signal>/tenants/` and the catalogs are under `v2/<signal>/catalog/` (the signal is
   `logs` or `traces`). If you set expiry rules, do not let the objects under `tenants` expire before the objects
   under `catalog`. A catalog that names an object that is gone makes queries incomplete.
-- When the plugin starts, it lists all the catalog objects of the location, also those of other Agents that use the
-  same location. While it starts, the list uses memory: some hundred MB for one million catalog objects. Expiry
-  rules on old catalogs keep this small.
-- With object storage enabled, the plugin needs object storage when it starts: it lists the catalogs there before
-  it receives data. While object storage does not answer, or answers with an error, the plugin waits and tries
-  again. One attempt can take some minutes, and the next attempt starts 30 seconds after a failed one. During this
-  time the plugin's ports are not open: senders get a refused connection, no metrics, logs or traces are received,
-  and you cannot query logs or traces. When object storage answers again, the plugin completes its start. You do
-  not have to restart the Agent.
-- For each failed attempt, the Agent journal has a warning from `otel-plugin/ledger` (`journalctl
-  SYSLOG_IDENTIFIER=otel-plugin/ledger`) with `startup catalog sync` and the error from object storage. The plugin
-  also tries again after an error that your configuration causes, for example wrong credentials
-  (`PermissionDenied`) or a bucket that does not exist. If the warning shows such an error, correct
-  `remote_storage.uri` or the credentials and restart the Agent. A warning that says `timed out` is usual while
-  object storage cannot be reached: one request took longer than its limit (5 minutes by default). If the attempts
-  still time out when object storage answers, the list of a location with very many catalog objects needs more
-  time: the warning names the setting that holds the limit.
+- With object storage enabled, the plugin starts and receives data also when object storage does not answer. After the
+  start, it lists the catalog objects of the location in the background. While object storage does not answer, or
+  answers with an error, the plugin tries again every 30 seconds. You do not have to restart the Agent.
+- Until the plugin has the list, queries answer from local data. The logs queries whose request carries an `op` and
+  the trace queries say that remote data is missing. Other logs queries do not say this. Local files that are over the
+  retention limits stay on the disk, and files that waited for an upload keep waiting. Monitor free disk space during
+  this time.
+- The list holds only the names of the catalogs. The plugin downloads a catalog when the first query needs it for its
+  time range, and then keeps it in the local catalog directory. After you lose the local data directory, the first
+  query over a long time range takes longer, because it downloads these catalogs.
+- The list includes the catalog objects of other Agents that use the same location. It uses memory: some hundred MB
+  for one million catalog objects. Expiry rules on old catalogs keep this small.
+- For each failed attempt to list the catalogs, the Agent journal has a warning from `otel-plugin/ledger` (`journalctl
+  SYSLOG_IDENTIFIER=otel-plugin/ledger`) with `to compare it with the local files failed` and the error from object
+  storage. The plugin also tries again after an error that your configuration causes, for example wrong credentials
+  (`PermissionDenied`) or a bucket that does not exist. If the warning shows such an error, correct `remote_storage.uri`
+  or the credentials and restart the Agent. A warning that says `no answer within` is usual while object storage cannot
+  be reached: one request took longer than its limit, `remote_storage.startup_op_timeout` (5 minutes by default). If the
+  attempts still time out when object storage answers, the list of a location with very many catalog objects needs more
+  time: increase this limit.
 
 ## Delivery is at least once
 

@@ -90,8 +90,8 @@
 //! No locks, no globals, no async runtime: every function is synchronous
 //! `std::fs`/CPU work and the types are plain values (`FileId` is `Copy`,
 //! `FileDir` is `Clone`). The blocking *write* path (`durable`) runs under
-//! `spawn_blocking` in async consumers (file-lifecycle's catalog builder and
-//! recovery do); the *scan* side (`dir`) runs inline as one-shot
+//! `spawn_blocking` in async consumers (file-lifecycle's catalog builder
+//! does); the *scan* side (`dir`) runs inline as one-shot
 //! startup/offline work on the caller's thread.
 //!
 //! # Consumers in this tree

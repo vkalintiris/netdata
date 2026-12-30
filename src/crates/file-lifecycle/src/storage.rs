@@ -1,23 +1,23 @@
 //! Remote object-storage seam.
 //!
 //! [`Storage`] is the single abstraction every remote access goes through —
-//! the uploader's PUTs, the startup catalog diff-sync's LIST and downloads,
-//! recovery's pre-mark LISTs/stats, and the query path's read-backs — so
+//! the uploader's PUTs, the LISTs and stats that recovery makes in the
+//! background after the start, and the query path's reads — so
 //! opendal is confined to this module's [`OpendalStorage`] impl and the rest
 //! of the crate stays backend-agnostic and unit-testable with a mock.
 //!
-//! Surface: `write` / `list` / `read` / `read_range` / `stat` and nothing else — there is no
-//! delete. Objects age out through bucket-side lifecycle rules keyed on the
-//! date-bucketed keys `remote_keys` builds (its module docs own the bucket
-//! layout and that rationale). `list` is recursive over the whole `prefix`
-//! sub-tree; `read` loads the whole object into memory; every error surfaces
-//! as [`StorageError`].
+//! Surface: `write` / `list` / `read` / `read_soon` / `read_range` / `stat`
+//! and nothing else — there is no delete. Objects age out through bucket-side
+//! lifecycle rules keyed on the date-bucketed keys `remote_keys` builds (its
+//! module docs own the bucket layout and that rationale). `list` is recursive
+//! over the whole `prefix` sub-tree; `read` loads the whole object into
+//! memory; every error surfaces as [`StorageError`].
 //!
 //! Native async-in-trait + generic dispatch (matching the crate's
 //! [`Component`] trait) keeps calls monomorphized and zero-cost. The `+ Send`
 //! bound on each returned future is needed because storage futures run in
-//! spawned upload tasks (`write`) and under `join_all` during recovery
-//! (`list`); it is applied uniformly across all methods so any backend stays
+//! spawned upload tasks (`write`) and in recovery's background task
+//! (`list`, `stat`); it is applied uniformly across all methods so any backend stays
 //! usable there. The trait bound `Send + Sync + 'static` makes a storage
 //! handle shareable across tasks.
 //!
@@ -25,7 +25,7 @@
 //! parameters, and how long one operation that keeps failing takes (3 to 6
 //! minutes), live on its docs. The layer is transparent to callers; where a
 //! call must be bounded
-//! tighter, the caller wraps it (`recovery::startup`'s per-op timeout,
+//! tighter, the caller wraps it (`recovery::remote`'s per-op timeout,
 //! `remote_read`'s per-download deadline).
 //!
 //! Journal safety: `StorageError`'s `Display` and the retry layer's notify
@@ -33,16 +33,16 @@
 //! log line is credential-safe by construction; the `redact` module docs own
 //! that contract.
 //!
-//! Consumers (grep-verified): `uploader` writes; `recovery::startup` LISTs
-//! the catalog prefix and downloads bodies; `recovery::remote` LISTs per-day
-//! SFST prefixes and stats catalogs, with `recovery::local`'s
-//! `seed_from_catalog_files` re-fetching a corrupt body; `remote_read`'s
+//! Consumers (grep-verified): `uploader` writes; `recovery::remote` LISTs
+//! the catalog prefix and per-day SFST prefixes, stats SFSTs and reads the few
+//! catalogs that may list its upload backlog; `catalog_fetch` downloads the
+//! catalogs a query needs; `remote_read`'s
 //! `RemoteRead<S: Storage>` (defaulting to [`OpendalStorage`]) reads objects
 //! back through the shared download cache (`file-cache`). `otel-ledger`'s
 //! `Ledger::new` constructs [`OpendalStorage`] behind
-//! `remote_storage.enabled` and spawns [`probe_reachable`]; its pipeline
-//! builders thread the cloned handle to recovery and each signal's
-//! `RemoteRead`, and its tests drive `fs://` backends.
+//! `remote_storage.enabled` and spawns [`probe_reachable`] and recovery's
+//! background tasks; its pipeline builders thread the cloned handle to each
+//! signal's `RemoteRead`, and its tests drive `fs://` backends.
 //!
 //! [`Component`]: crate::component::Component
 
@@ -69,9 +69,9 @@ pub struct WriteMeta {
 
 /// Error surfaced by a [`Storage`] operation.
 ///
-/// `NotFound` is preserved as its own variant because recovery's catalog
-/// reconcile branches three ways on it (present / missing / transient); folding
-/// it into `Other` would turn "transient -> skip" into "missing -> re-upload".
+/// `NotFound` is preserved as its own variant because an object that is gone
+/// and a failure mean different things to a reader: a catalog that is gone is
+/// forgotten, one that could not be read is asked for again.
 ///
 /// `Display` renders the FULL error source chain with URL query strings
 /// stripped (see `crate::redact`) — safe to log, and complete enough to
@@ -84,9 +84,9 @@ pub struct WriteMeta {
 #[derive(Debug)]
 pub enum StorageError {
     NotFound,
-    /// Only from [`Storage::read_range`]: the store did not answer, or said
-    /// that it cannot now, on every attempt. Another object would fare the
-    /// same.
+    /// Only from [`Storage::read_range`] and [`Storage::read_soon`]: the store
+    /// did not answer, or said that it cannot now, on every attempt. Another
+    /// object would fare the same.
     Unavailable(anyhow::Error),
     Other(anyhow::Error),
 }
@@ -125,7 +125,7 @@ pub trait Storage: Send + Sync + 'static {
     /// placeholder entries (keys ending in `/`) may be returned by some backends
     /// and MUST be filtered by callers that want objects only. Leaf-prefix
     /// callers (`recovery::remote`'s per-day SFST prefixes) are unaffected by
-    /// the recursive contract; the startup catalog sync depends on it (one
+    /// the recursive contract; recovery's catalog listing depends on it (one
     /// LIST of the whole `catalog/` prefix spanning many date/tenant
     /// subdirectories).
     fn list(&self, prefix: &str) -> impl Future<Output = Result<Vec<String>, StorageError>> + Send;
@@ -136,8 +136,13 @@ pub trait Storage: Send + Sync + 'static {
     /// can distinguish an absent object from a transient failure if it needs
     /// to. The retry layer alone can spend minutes on one call, so callers
     /// that need a bound wrap it (`remote_read`'s per-download deadline,
-    /// `recovery::startup`'s per-op timeout).
+    /// `recovery::remote`'s per-op timeout).
     fn read(&self, key: &str) -> impl Future<Output = Result<Vec<u8>, StorageError>> + Send;
+
+    /// [`read`](Self::read) of a small object for a query that waits for it: a
+    /// store that says it cannot now is given up within seconds. One that says
+    /// nothing is not; the caller bounds the whole.
+    fn read_soon(&self, key: &str) -> impl Future<Output = Result<Vec<u8>, StorageError>> + Send;
 
     /// Read the bytes `range` of the object at `key`, for a query that waits
     /// for them: a store that does not answer is given up within seconds,
@@ -156,10 +161,10 @@ pub trait Storage: Send + Sync + 'static {
     fn stat(&self, key: &str) -> impl Future<Output = Result<(), StorageError>> + Send;
 }
 
-/// The pauses between the attempts at a piece of an object, one attempt more
-/// than pauses: a store that asks for fewer requests gets about two seconds.
-/// Each pause is cut at random by up to half, because pieces are asked for by
-/// the hundred and would all come back together.
+/// The pauses between the attempts at a piece of an object, or at a small
+/// object, one attempt more than pauses: a store that asks for fewer requests
+/// gets about two seconds. Each pause is cut at random by up to half, because
+/// pieces are asked for by the hundred and would all come back together.
 const PIECE_PAUSES: [Duration; 3] = [
     Duration::from_millis(100),
     Duration::from_millis(400),
@@ -343,6 +348,23 @@ impl Storage for OpendalStorage {
         Ok(buf.to_vec())
     }
 
+    async fn read_soon(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        for pause in PIECE_PAUSES {
+            match self.pieces.read(key).await {
+                Err(e) if e.is_temporary() => {
+                    let error = StorageError::from(e);
+                    tracing::debug!("remote read of {key} failed, trying again: {error}");
+                    tokio::time::sleep(pause.mul_f64(1.0 - fastrand::f64() / 2.0)).await;
+                }
+                read => return Ok(read?.to_vec()),
+            }
+        }
+        match self.pieces.read(key).await {
+            Err(e) if e.is_temporary() => Err(StorageError::Unavailable(e.into())),
+            read => Ok(read?.to_vec()),
+        }
+    }
+
     async fn read_range(&self, key: &str, range: Range<u64>) -> Result<Vec<u8>, StorageError> {
         let mut pauses = PIECE_PAUSES.iter();
         let mut stalls = 0;
@@ -394,14 +416,14 @@ pub(crate) struct MockStorage {
     /// What `stat` returns.
     pub stat: MockStat,
     /// Object keys every `list` call returns, filtered by `starts_with(prefix)`
-    /// like a real backend, so multi-day reconcile tests see each key only
-    /// under its own date prefix. Lets tests drive `reconcile_remote_uploads`
+    /// like a real backend, so tests of several days see each key only
+    /// under its own date prefix. Lets tests drive `recovery::ask_remote`
     /// without a real backend.
     pub list_response: Vec<String>,
     /// If `Some`, `list` fails with this message — drives the LIST-error path.
     pub list_error: Option<String>,
     /// Per-key read bodies. A `read(key)` hitting this map returns its bytes;
-    /// otherwise it falls back to `read_response`. Lets the diff-sync tests give
+    /// otherwise it falls back to `read_response`. Lets the recovery tests give
     /// each catalog object its own container bytes.
     pub read_bodies: std::collections::HashMap<String, Vec<u8>>,
     /// Bytes every `read` call returns when `read_bodies` has no entry for the
@@ -414,8 +436,7 @@ pub(crate) struct MockStorage {
     /// tests set exactly one error mode at a time.
     pub read_not_found: bool,
     /// Counts `read` calls (shared, so a `.clone()` of the mock still counts) —
-    /// lets recovery tests assert download counts (the no-op startup sync
-    /// asserts zero).
+    /// lets tests assert download counts.
     pub read_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Per-key read failures, checked before every other read mode.
     pub read_key_errors: std::collections::HashMap<String, MockReadError>,
@@ -479,11 +500,13 @@ impl Storage for MockStorage {
         if let Some(msg) = &self.list_error {
             return Err(StorageError::Other(anyhow::anyhow!(msg.clone())));
         }
-        // Flat `starts_with` over the pre-populated `list_response`: recursive-in
-        // -effect, but it does NOT prove the real backend's `recursive(true)`
-        // (a non-recursive `OpendalStorage::list` would still pass mock tests).
-        // The real recursive contract is covered by `startup_sync_restores_after
-        // _wipe`, which runs an fs-backed `OpendalStorage` over nested dirs.
+        // Flat `starts_with` over the pre-populated `list_response`:
+        // recursive-in -effect, but it does NOT prove the real backend's
+        // `recursive(true)` (a non-recursive `OpendalStorage::list` would
+        // still pass mock tests). The real recursive contract is covered by
+        // the recovery test
+        // `the_listing_names_the_catalogs_of_every_date_and_tenant`, which
+        // runs an fs-backed `OpendalStorage` over nested dirs.
         Ok(self
             .list_response
             .iter()
@@ -515,6 +538,10 @@ impl Storage for MockStorage {
             return Ok(body.clone());
         }
         Ok(self.read_response.clone())
+    }
+
+    async fn read_soon(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        self.read(key).await
     }
 
     async fn read_range(&self, key: &str, range: Range<u64>) -> Result<Vec<u8>, StorageError> {
@@ -667,15 +694,21 @@ mod storage_tests {
                         Answer::Status(status) => status,
                         _ => 206,
                     };
+                    // A read of the whole object asks for no range.
                     let (start, end) = request
                         .split_once("range: bytes=")
                         .and_then(|(_, rest)| rest.split_once("\r\n"))
                         .and_then(|(range, _)| range.split_once('-'))
-                        .unwrap();
-                    let (start, end): (usize, usize) =
-                        (start.parse().unwrap(), end.parse().unwrap());
+                        .map_or((0, object.len() - 1), |(start, end)| {
+                            (start.parse().unwrap(), end.parse().unwrap())
+                        });
+                    let whole = !request.contains("range: bytes=");
+                    let status = match status {
+                        206 if whole => 200,
+                        status => status,
+                    };
                     let body = match status {
-                        206 => &object[start..=end],
+                        200 | 206 => &object[start..=end],
                         _ => b"",
                     };
                     let head = format!(
@@ -751,6 +784,34 @@ mod storage_tests {
             }
         });
         futures::future::join_all(cases).await;
+    }
+
+    #[tokio::test]
+    async fn a_small_object_is_given_up_within_seconds() {
+        use Answer::Status;
+        let object: Vec<u8> = (0..200).collect();
+        for (answers, requests, outcome) in [
+            (vec![Status(206)], 1, "read"),
+            (vec![Status(503), Status(206)], 2, "read"),
+            (vec![Status(503)], PIECE_PAUSES.len() + 1, "unavailable"),
+            (vec![Status(403)], 1, "refused"),
+            (vec![Status(404)], 1, "missing"),
+        ] {
+            let (storage, asked) = s3(object.clone(), answers.clone()).await;
+            let started = std::time::Instant::now();
+            let got = match storage.read_soon("a/b").await {
+                Ok(bytes) => {
+                    assert_eq!(bytes, object, "{answers:?}");
+                    "read"
+                }
+                Err(StorageError::Unavailable(_)) => "unavailable",
+                Err(StorageError::Other(_)) => "refused",
+                Err(StorageError::NotFound) => "missing",
+            };
+            let asked = asked.load(Ordering::SeqCst);
+            assert_eq!((asked, got), (requests, outcome), "{answers:?}");
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
     }
 
     #[tokio::test]

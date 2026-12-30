@@ -1,4 +1,5 @@
-//! The registry of locally-present catalog files.
+//! The registry of a tenant's catalog files: those on the local disk, and
+//! apart from them those known only by the name that remote storage lists.
 //!
 //! A catalog file is a snapshot that the catalog builder rotates once per
 //! `(tenant, date, machine, instance)` scope (file-lifecycle
@@ -29,6 +30,12 @@
 //! `Catalog::from_container_bytes`); retention evicts through
 //! [`Registry::evaluate_retention`].
 //!
+//! A catalog that only remote storage has is held by its name
+//! ([`Registry::add_by_name`]), in a map of its own: every method that does
+//! not say "by name" is about local files alone. The query that needs one
+//! downloads it (file-lifecycle `catalog_fetch.rs`), and from then on it is a
+//! local file ([`Registry::by_name_installed`]).
+//!
 //! Retention interplay: an SFST is not evicted until its catalog entry is
 //! confirmed present on the remote (`is_remote_cataloged`, file-lifecycle
 //! `registry.rs`) — the catalog is the remote-durability evidence, so a
@@ -50,14 +57,14 @@
 //! Consumers (grep-verified): file-lifecycle `registry.rs` (composition and
 //! recovery), `query.rs` ([`Registry::files_overlapping`] + [`read_entries`]),
 //! `remote_keys.rs` ([`filename`] stamps remote keys, [`parse_stem`] parses
-//! listed ones), `recovery/local.rs` (retention, seeding, untracking) and
-//! `recovery/startup.rs` (diff-sync install paths, corrupt-catalog heal);
-//! otel-ledger `ledger/catalog_builder.rs` ([`File::new`] +
-//! [`Registry::track`] on rotation), `ledger/retention.rs` (evaluate +
-//! mark/clear pending deletion), `ledger/cleaner.rs` (untrack on
-//! confirmation), `ledger/rpc/logs/handler.rs` (the `files: true` inventory
-//! over [`Registry::iter`]); otel-ingestor `lib.rs` ([`scan_max_sequence`]
-//! in the startup seq seed).
+//! listed ones), `recovery/local.rs` (retention, seeding, untracking),
+//! `recovery/remote.rs` ([`Registry::add_by_name`]) and `catalog_fetch.rs`
+//! (what a download makes of a catalog known by name); otel-ledger
+//! `ledger/catalog_builder.rs` ([`File::new`] + [`Registry::track`] on
+//! rotation), `ledger/retention.rs` (evaluate + mark/clear pending deletion),
+//! `ledger/cleaner.rs` (untrack on confirmation), `ledger/rpc/logs/handler.rs`
+//! (the `files: true` inventory over [`Registry::iter`]); otel-ingestor
+//! `lib.rs` ([`scan_max_sequence`] in the startup seq seed).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -150,6 +157,10 @@ pub struct Registry {
     /// a catalog file is never changed in place (a rotation writes a whole
     /// file) — a file's tracked key never changes.
     files: BTreeMap<PathBuf, File>,
+    /// The catalogs that only remote storage has, by the path they get when
+    /// they are downloaded. Never a path of `files`. Their `size` is unknown
+    /// (0) and nothing marks them `pending_deletion`.
+    by_name: BTreeMap<PathBuf, File>,
 }
 
 impl Registry {
@@ -158,6 +169,7 @@ impl Registry {
             base_dir: base_dir.to_path_buf(),
             tenant_id,
             files: BTreeMap::new(),
+            by_name: BTreeMap::new(),
         }
     }
 
@@ -173,10 +185,11 @@ impl Registry {
     /// `{base}/{date}/{tenant}/{filename}` via
     /// `file_registry::layout::date_tenant_dir`. Both producers build this
     /// same path from the same two primitives — the rotation writer
-    /// (file-lifecycle `catalog_builder.rs::scope_path`) and the diff-sync
-    /// installer (`recovery/startup.rs::local_catalog_path`) — so every
-    /// tracked path has this shape. No local `catalog/` segment
-    /// (test-pinned; see the [`Registry`] field docs).
+    /// (file-lifecycle `catalog_builder.rs::scope_path`) and the installer of
+    /// downloaded catalogs (`catalog_fetch.rs`, over the paths of
+    /// [`add_by_name`](Self::add_by_name)) — so every tracked path has this
+    /// shape. No local `catalog/` segment (test-pinned; see the [`Registry`]
+    /// field docs).
     pub fn file_path(
         &self,
         date: NaiveDate,
@@ -195,7 +208,76 @@ impl Registry {
     /// rotation and before the upload request is sent (otel-ledger
     /// `ledger/catalog_builder.rs`).
     pub fn track(&mut self, file: File, path: PathBuf) {
+        self.by_name.remove(&path);
         self.files.insert(path, file);
+    }
+
+    /// Add a catalog that remote storage lists, under the path it gets when it
+    /// is downloaded. Does nothing when that path is tracked as a local file.
+    pub fn add_by_name(
+        &mut self,
+        date: NaiveDate,
+        identity: Identity,
+        max_seq: u64,
+        min_timestamp_s: u32,
+        max_timestamp_s: u32,
+    ) {
+        let path = self.file_path(date, identity, max_seq, min_timestamp_s, max_timestamp_s);
+        if self.files.contains_key(&path) {
+            return;
+        }
+        let file = File::new(
+            date,
+            identity,
+            max_seq,
+            min_timestamp_s,
+            max_timestamp_s,
+            ByteSize(0),
+        );
+        self.by_name.insert(path, file);
+    }
+
+    /// The catalogs known by name only that a query over `q`'s window must
+    /// read: [`files_overlapping`](Self::files_overlapping) for those.
+    pub fn by_name_overlapping<'a>(
+        &'a self,
+        q: &Query,
+    ) -> impl Iterator<Item = (&'a PathBuf, &'a File)> + 'a {
+        let q = q.clone();
+        self.by_name
+            .iter()
+            .filter(move |(_, f)| file_overlaps(f, &q))
+    }
+
+    /// Whether the catalog of `path` is known by name only.
+    pub fn is_by_name(&self, path: &Path) -> bool {
+        self.by_name.contains_key(path)
+    }
+
+    /// The catalog of `path`, known by name, is on the local disk now, `size`
+    /// bytes long: it becomes a local file like any other. `false` when it is
+    /// not known by name (any more), and then nothing changes.
+    pub fn by_name_installed(&mut self, path: &Path, size: ByteSize) -> bool {
+        let Some((path, mut file)) = self.by_name.remove_entry(path) else {
+            return false;
+        };
+        file.size = size;
+        self.files.insert(path, file);
+        true
+    }
+
+    /// Forget a catalog known by name only: remote storage does not have it.
+    pub fn drop_by_name(&mut self, path: &Path) {
+        self.by_name.remove(path);
+    }
+
+    /// Forget the catalogs known by name only that
+    /// [`evaluate_retention`](Self::evaluate_retention) would evict as local
+    /// files. There is nothing to delete for them.
+    pub fn drop_by_name_older(&mut self, max_days: u32, today: NaiveDate) {
+        if let Some(cutoff) = retention_cutoff(max_days, today) {
+            self.by_name.retain(|_, f| f.date >= cutoff);
+        }
     }
 
     /// Untrack the file at `path`, returning the removed entry. Called on
@@ -289,9 +371,8 @@ impl Registry {
     /// because `batch_recover` drains every response before the event loop
     /// starts (file-lifecycle `recovery/local.rs::recover_retention`).
     pub fn evaluate_retention(&self, max_days: u32, today: NaiveDate) -> Vec<PathBuf> {
-        let cutoff = match today.checked_sub_signed(chrono::Duration::days(max_days as i64)) {
-            Some(d) => d,
-            None => return Vec::new(),
+        let Some(cutoff) = retention_cutoff(max_days, today) else {
+            return Vec::new();
         };
         self.files
             .iter()
@@ -322,9 +403,9 @@ impl Registry {
     /// caller needs completeness to seed the seq counter.)
     ///
     /// Stale `*.catalog.tmp` files — left behind when a tmp+rename write
-    /// ([`file_registry::durable::write_atomic`]: rotations and diff-sync
-    /// installs) was interrupted between write and rename — are deleted
-    /// while walking via the shared temp helpers; the SFST dir gets the
+    /// ([`file_registry::durable::write_atomic`] of a rotation, or the install
+    /// of a downloaded catalog) was interrupted between write and rename — are
+    /// deleted while walking via the shared temp helpers; the SFST dir gets the
     /// same sweep through [`file_registry::durable::sweep_tmp`] in
     /// file-lifecycle's `Registry::recover`. Nothing else ever reaps them.
     pub fn recover(&mut self) {
@@ -397,6 +478,12 @@ impl Registry {
     }
 }
 
+/// The oldest date whose catalogs stay under a retention of `max_days`; `None`
+/// when no date is too old.
+pub fn retention_cutoff(max_days: u32, today: NaiveDate) -> Option<NaiveDate> {
+    today.checked_sub_signed(chrono::Duration::days(max_days as i64))
+}
+
 /// File-level overlap check on the filename-encoded bounds. Same semantics
 /// as [`Catalog::find`]'s per-entry filter: inclusive `[min, max]` against
 /// the query's half-open `[start, end)` — the shared `range_overlaps` rule.
@@ -418,8 +505,8 @@ fn file_overlaps(f: &File, q: &Query) -> bool {
 /// the per-entry filter of [`Catalog::find`] (window and partition rules,
 /// sibling `catalog.rs`). The query path's reader and the only in-crate
 /// caller of `Catalog::from_container_bytes`; the stack's other readers
-/// live in file-lifecycle recovery (diff-sync validation, seeding, seq
-/// replay).
+/// live in file-lifecycle (the validation of downloaded catalogs, and the
+/// seeding of recovery).
 ///
 /// Returns `Ok(None)` when the file no longer exists (catalog retention
 /// removed it between selection and read; the plan layer skips it). An
@@ -480,9 +567,8 @@ pub fn scan_max_sequence(catalog_base: &Path) -> std::io::Result<u64> {
 /// Format a catalog filename:
 /// `{machine:32}-{instance:32}-{max_seq:010}-{min_ts:010}-{max_ts:010}.catalog`.
 /// The one codec, shared by the rotation writer (file-lifecycle
-/// `catalog_builder.rs::scope_path`), the diff-sync installer
-/// (`recovery/startup.rs::local_catalog_path`) and the remote-key builder
-/// (`remote_keys.rs::catalog`); [`parse_stem`] is its inverse (round-trip
+/// `catalog_builder.rs::scope_path`), [`Registry::file_path`] and the
+/// remote-key builder (`remote_keys.rs::catalog`); [`parse_stem`] is its inverse (round-trip
 /// test-pinned).
 pub fn filename(
     identity: Identity,
@@ -868,6 +954,76 @@ mod tests {
         // max_days so large that cutoff underflows → eviction list empty.
         let evicted = reg.evaluate_retention(u32::MAX, today);
         assert!(evicted.is_empty());
+    }
+
+    // ── catalogs known by name only ──────────────────────────────
+
+    fn by_name_paths(reg: &Registry, q: &Query) -> Vec<PathBuf> {
+        reg.by_name_overlapping(q).map(|(p, _)| p.clone()).collect()
+    }
+
+    #[test]
+    fn a_catalog_known_by_name_is_no_local_file_until_it_is_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reg = Registry::new(tmp.path(), TenantId::from(TENANT));
+        reg.add_by_name(date(), ident(), 7, 100, 200);
+        reg.add_by_name(date(), ident(), 8, 300, 400);
+        let path = reg.file_path(date(), ident(), 7, 100, 200);
+        let today = date() + chrono::Duration::days(1000);
+
+        assert!(reg.is_empty() && reg.get(&path).is_none());
+        assert_eq!((reg.iter().count(), reg.values().count()), (0, 0));
+        assert!(overlapping(&reg, &window(0, 1000)).is_empty());
+        assert!(reg.evaluate_retention(7, today).is_empty());
+        assert_eq!(by_name_paths(&reg, &window(0, 250)), vec![path.clone()]);
+        assert!(by_name_paths(&reg, &window(500, 600)).is_empty());
+
+        assert!(reg.by_name_installed(&path, ByteSize(42)));
+        assert_eq!(reg.get(&path).unwrap().size, ByteSize(42));
+        assert_eq!(overlapping(&reg, &window(0, 1000)), vec![path.clone()]);
+        assert!(!reg.is_by_name(&path));
+        assert!(!reg.by_name_installed(&path, ByteSize(1)), "only once");
+        assert_eq!(reg.get(&path).unwrap().size, ByteSize(42));
+    }
+
+    #[test]
+    fn a_local_file_is_not_known_by_name_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reg = Registry::new(tmp.path(), TenantId::from(TENANT));
+        let local = track_at(&mut reg, date(), 7, 100, 200);
+        reg.add_by_name(date(), ident(), 7, 100, 200);
+        assert!(!reg.is_by_name(&local));
+        assert_eq!(reg.get(&local).unwrap().size, ByteSize(1024));
+
+        reg.add_by_name(date(), ident(), 8, 100, 200);
+        let rotated = track_at(&mut reg, date(), 8, 100, 200);
+        assert!(!reg.is_by_name(&rotated));
+    }
+
+    #[test]
+    fn catalogs_known_by_name_leave_past_the_horizon_or_when_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reg = Registry::new(tmp.path(), TenantId::from(TENANT));
+        let today = date();
+        for (seq, days) in [(1, 8), (2, 7), (3, 0)] {
+            let d = today - chrono::Duration::days(days);
+            reg.add_by_name(d, ident(), seq, 100, 200);
+        }
+        let seqs = |reg: &Registry| -> Vec<u64> {
+            let q = window(0, 1000);
+            let mut seqs: Vec<u64> = reg
+                .by_name_overlapping(&q)
+                .map(|(_, f)| f.max_seq)
+                .collect();
+            seqs.sort();
+            seqs
+        };
+        reg.drop_by_name_older(u32::MAX, today);
+        assert_eq!(seqs(&reg), [1, 2, 3]);
+        reg.drop_by_name_older(7, today);
+        assert_eq!(seqs(&reg), [2, 3]);
+        reg.drop_by_name(&reg.file_path(today, ident(), 3, 100, 200));
+        assert_eq!(seqs(&reg), [2]);
     }
 
     // ── files_overlapping() / read_entries() tests ───────────────

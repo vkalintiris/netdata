@@ -201,10 +201,8 @@ impl<Req: Send + 'static, Resp: Send + 'static> ComponentHandle<Req, Resp> {
     /// the sender for steady-state requests, while the receiver moves into a
     /// forwarder task that tags each response with the signal and feeds the
     /// run loop's single merged channel. Responses still queued on the
-    /// receiver — e.g. the `EntryAccepted`/`Rotated` answers to the
-    /// catalog-builder `AddEntry`s `reconcile_remote_uploads` enqueues
-    /// fire-and-forget — are preserved: the live receiver carries them into
-    /// the forwarder and on to the run loop. The dropped counter was only
+    /// receiver are preserved: the live receiver carries them into the
+    /// forwarder and on to the run loop. The dropped counter was only
     /// ever consulted by the synchronous recovery drains (`batch_recover` /
     /// `drain_pending`); steady-state routing ignores it.
     pub fn into_parts(self) -> (mpsc::UnboundedSender<Req>, mpsc::UnboundedReceiver<Resp>) {

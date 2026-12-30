@@ -54,7 +54,7 @@ fn handler(files: &Files, held: Option<f64>) -> (LogsOpsHandler, Option<file_cac
 /// A handler over `tr` and the remote store in `dir`, with a download cache
 /// that holds about `held` of the largest file there.
 fn over(tr: TenantRegistries, dir: &Path, held: f64) -> (LogsOpsHandler, file_cache::FileCache) {
-    let largest = std::fs::read_dir(dir.join("v2/logs/tenants/default/sfst"))
+    let largest = std::fs::read_dir(dir.join("v2/logs/tenants/default/sfst/2026-04-17"))
         .unwrap()
         .map(|object| object.unwrap().metadata().unwrap().len())
         .max()

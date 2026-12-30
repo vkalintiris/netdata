@@ -47,12 +47,75 @@ pub(crate) fn summary_for(
     }
 }
 
+/// The date of the catalogs of [`track_catalog_entry`], and so of the remote
+/// keys they list: a downloaded catalog is checked for that.
+pub(crate) fn catalog_date() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2026, 4, 17).unwrap()
+}
+
+/// What a wipe of the local disk leaves of the catalogs of `tr`: each goes to
+/// the store under `store`, and the registries know it by name only.
+pub(crate) fn wipe_catalogs(
+    tr: &mut file_lifecycle::registry::TenantRegistries,
+    store: &std::path::Path,
+    signal: &str,
+) {
+    for tenant in tr.tenant_ids() {
+        let files = &mut tr.get_mut(&tenant).unwrap().catalog_files;
+        let local: Vec<_> = files.iter().map(|(p, f)| (p.clone(), f.clone())).collect();
+        for (path, file) in local {
+            let key = file_lifecycle::remote_keys::ParsedCatalogKey::of(&tenant, &file);
+            let object = store.join(key.remote_key(signal));
+            std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+            std::fs::rename(&path, &object).unwrap();
+            files.remove(&path);
+            files.add_by_name(
+                key.date,
+                key.identity,
+                key.max_seq,
+                key.min_timestamp_s,
+                key.max_timestamp_s,
+            );
+        }
+    }
+}
+
+/// How many catalogs of `tenant` are local files.
+pub(crate) async fn local_catalogs(
+    registries: &tokio::sync::RwLock<file_lifecycle::registry::TenantRegistries>,
+    tenant: &str,
+) -> usize {
+    let registries = registries.read().await;
+    let tenant = file_registry::TenantId::from(tenant);
+    registries.get(&tenant).map_or(0, |r| r.catalog_files.len())
+}
+
+/// The read-back of the store under `store` through `cache`, with the
+/// downloads of catalogs into `registries`.
+pub(crate) fn remote_with_catalogs(
+    store: &std::path::Path,
+    cache: file_cache::FileCache,
+    registries: &std::sync::Arc<tokio::sync::RwLock<file_lifecycle::registry::TenantRegistries>>,
+    signal: &'static str,
+    own_machine: file_registry::MachineId,
+) -> file_lifecycle::remote_read::RemoteRead {
+    let uri = format!("fs://{}", store.display());
+    let storage = file_lifecycle::storage::OpendalStorage::new(&uri).unwrap();
+    let catalogs = file_lifecycle::catalog_fetch::CatalogFetch::new(
+        storage.clone(),
+        std::sync::Arc::clone(registries),
+        signal,
+        own_machine,
+    );
+    file_lifecycle::remote_read::RemoteRead::new(storage, cache).with_catalogs(catalogs)
+}
+
 /// Write a one-entry catalog file for `entry` under `tenant` and track it —
 /// the registry state production reaches once the entry's SFST has uploaded
 /// and the catalog builder rotates (ledger/catalog_builder.rs). A remote plan
 /// then selects the entry unless a local copy masks it: the remote-read tests
-/// build their evicted files on this. Shortcuts: the date is pinned to
-/// 2026-04-17; identity and the filename's `(max_seq, min_s, max_s)` fold
+/// build their evicted files on this. Shortcuts: the date is
+/// [`catalog_date`]; identity and the filename's `(max_seq, min_s, max_s)` fold
 /// come from the single `entry`; the write is plain, not production's atomic
 /// tmp→rename. Returns the catalog file's path.
 pub(crate) fn track_catalog_entry(
@@ -60,7 +123,7 @@ pub(crate) fn track_catalog_entry(
     tenant: &str,
     entry: otel_catalog::CatalogEntry,
 ) -> std::path::PathBuf {
-    let date = chrono::NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
+    let date = catalog_date();
     let tenant = file_registry::TenantId::from(tenant);
     let identity = file_registry::Identity::new(entry.id.machine_id, entry.id.instance_id);
     let (max_seq, min_s, max_s) = (entry.id.seq, entry.min_timestamp_s, entry.max_timestamp_s);

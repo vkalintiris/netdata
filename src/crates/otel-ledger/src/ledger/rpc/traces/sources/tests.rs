@@ -678,7 +678,10 @@ async fn remote_sources_are_named_like_local_sealed_files() {
             )
             .await;
     }
-    std::fs::remove_file(remote.objects.join(format!("traces/{}", sfst_id(2)))).unwrap();
+    let day = remote
+        .objects
+        .join("v2/traces/tenants/default/sfst/2026-04-17");
+    std::fs::remove_file(day.join(sfst_id(2))).unwrap();
     let supplier = remote_supplier(registries, &remote);
 
     let mut capture = supplier

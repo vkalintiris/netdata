@@ -901,8 +901,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     // The ledger is configured first, and the ingestor only after the
     // ledger's `Ready`: the ledger's start-up recovery must find no live
-    // writer of WAL files, and the seq high-water file has one writer at a
-    // time (`otel_bridge`, "Handshake protocol"). No worker's declarations are
+    // writer of WAL files (`otel_bridge`, "Handshake protocol"). No worker's declarations are
     // forwarded before the last handshake is over — bind before declare, and
     // nothing to call before the event loop reads (see
     // `register_declarations`). A handshake failure here
@@ -1057,8 +1056,8 @@ mod tests {
         assert_eq!(error.to_string(), "keepalive write failed");
     }
 
-    /// A worker's start-up has no limit (the ledger can wait for object
-    /// storage): the agent's `QUIT` must not wait for it.
+    /// A worker's start-up has no limit (the ledger can have a large backlog
+    /// to index): the agent's `QUIT` must not wait for it.
     #[tokio::test(start_paused = true)]
     async fn a_quit_ends_the_wait_for_a_worker_that_does_not_answer() {
         let (mut supervisor, _worker) = connected("quit-during-a-handshake").await;

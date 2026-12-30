@@ -1,41 +1,32 @@
-//! Integration tests for startup recovery. Each test pins one contract of the
-//! passes documented in `recovery/{mod,local,remote,startup}.rs`, at the seams
-//! where those passes meet the components and remote storage:
+//! Tests of recovery. Each pins one contract of the passes documented in
+//! `recovery/{mod,local,remote}.rs`, at the seams where they meet the
+//! components and remote storage:
 //!
-//! - `startup` (P7 required diff-sync): `startup_sync_*` pins the recursive
-//!   LIST → parse/sanitize + own-machine (D6) filter → high-water seed →
-//!   bounded, short-circuiting diff-download-and-install pipeline: restore
-//!   after a wipe (incl. the auth-off `default` tenant), zero downloads when
-//!   everything is local, filename-only high-water seeding, hostile-key and
-//!   invalid-body skipping, a failed attempt on every LIST/transport/timeout
-//!   failure (never a partial high-water write), and the repeat of the
-//!   attempt until the remote answers. The `validate_catalog_*` tests pin
-//!   the install oracle's per-entry arm priority;
-//!   `rotated_catalog_passes_validate_catalog` pins a real builder-rotation
-//!   round-trip.
 //! - `local` (per-tenant replay): `recover_unindexed_*` pins skip-and-orphan
 //!   on a failed indexing operation plus the `holds_seq` routing predicate;
 //!   `recover_retention_*` pins SFST eviction gated on `is_remote_cataloged`
 //!   (ungated with storage disabled); `seed_*` pins replay of local catalogs
-//!   into uploaded/rotated state and the D-P8.1 corrupt-catalog matrix
-//!   (heal/quarantine, storage-disabled leave-in-place, future-version
-//!   leave-in-place, reboot with zero downloads).
-//! - `remote` (per-tenant reconcile, storage enabled): `reconcile_remote_*`
-//!   pins LIST-driven upload marking — D6 filter, prior-instance objects
-//!   marked under their own identity, the identity splice guard, and
-//!   `AddEntry` counts asserted through `catalog_builder.pending()`
-//!   (component.rs's pending counter); `reconcile_local_catalog_*` pins the
-//!   per-catalog stat confirm/re-upload pass, its per-identity seq floor, and
-//!   the `remote_cataloged` seeds that gate `recover_retention` eviction.
+//!   into uploaded/rotated state and what becomes of one that cannot be read.
+//!   `recover_wals_*` runs the three WAL passes with the real cleaner and
+//!   pins their end state (it does not tell every wrong order apart).
+//! - `remote`: snapshot, questions and answer together (`compare_with`), over a
+//!   real directory or a mock, down to the requests that come out: what lets
+//!   an index file go, what is uploaded and cataloged, the identity rules, the
+//!   names of the remote's catalogs, and the repeat until the store answers.
+//! - `validate_catalog_*` pins the per-entry arm priority of the check of a
+//!   downloaded catalog; `rotated_catalog_passes_validate_catalog` pins a real
+//!   builder-rotation round-trip.
 //!
-//! `recover_wals_*` runs the three WAL passes with the real cleaner and
-//! pins their end state (it does not tell every wrong order apart).
-//!
-//! Not pinned here: `recover_unuploaded` has no direct test, and the caller wiring
-//! (otel-ledger `build_pipeline`: pass order, STARTUP_REMOTE_BUDGET, the
-//! remote_ok skip policy) is exercised only through the Err/skip contracts the
-//! passes themselves expose.
+//! The wiring (nothing is asked before `Ready`, the event of the run loop) is
+//! pinned in otel-ledger (`ledger/recovery.rs`).
 use super::*;
+
+use otel_bridge::config::{IngestConfig, RetentionConfig};
+use tokio_util::sync::CancellationToken;
+
+use crate::ipc::{CatalogBuilderRequest, UploaderRequest};
+use crate::registry::TenantRegistries;
+use crate::storage::{MockStorage, Storage, StorageError, WriteMeta};
 
 fn machine() -> file_registry::MachineId {
     file_registry::MachineId::new(uuid::Uuid::from_u128(
@@ -112,10 +103,10 @@ fn write_catalog_file(
 }
 
 /// Pass 4 (`seed_from_catalog_files`): valid local catalogs seed every entry
-/// into BOTH `is_uploaded` and `is_rotated`; with storage disabled this is a
-/// pure local scan — no heal path runs.
-#[tokio::test]
-async fn seed_from_catalog_files_populates_both_sets() {
+/// into BOTH `is_uploaded` and `is_rotated`; storage
+/// enabled or not.
+#[test]
+fn seed_from_catalog_files_populates_both_sets() {
     let catalog_dir = tempfile::tempdir().unwrap();
     let mut reg = make_registry(catalog_dir.path());
 
@@ -127,15 +118,7 @@ async fn seed_from_catalog_files_populates_both_sets() {
     );
     reg.catalog_files.recover();
 
-    // Storage disabled + all catalogs valid: pure local seed, no heal.
-    seed_from_catalog_files(
-        &mut reg,
-        None::<&crate::storage::MockStorage>,
-        machine(),
-        "logs",
-        long_timeout(),
-    )
-    .await;
+    seed_from_catalog_files(&mut reg, false);
 
     for seq in [1u64, 2, 3] {
         assert!(reg.is_uploaded(sk(seq)));
@@ -143,10 +126,10 @@ async fn seed_from_catalog_files_populates_both_sets() {
     }
 }
 
-/// D-P8.1 test 3 — storage disabled: a corrupt catalog is logged and skipped,
+/// Storage disabled: a corrupt catalog is logged and skipped,
 /// left in place (NOT renamed) as the operator's evidence, and not seeded.
-#[tokio::test]
-async fn seed_storage_disabled_skips_corrupt_without_rename() {
+#[test]
+fn seed_storage_disabled_skips_corrupt_without_rename() {
     let catalog_dir = tempfile::tempdir().unwrap();
     let mut reg = make_registry(catalog_dir.path());
 
@@ -157,14 +140,7 @@ async fn seed_storage_disabled_skips_corrupt_without_rename() {
     std::fs::write(&corrupt, b"not valid json").unwrap();
     reg.catalog_files.recover();
 
-    seed_from_catalog_files(
-        &mut reg,
-        None::<&crate::storage::MockStorage>,
-        machine(),
-        "logs",
-        long_timeout(),
-    )
-    .await;
+    seed_from_catalog_files(&mut reg, false);
 
     assert!(
         corrupt.exists(),
@@ -179,7 +155,7 @@ async fn seed_storage_disabled_skips_corrupt_without_rename() {
 }
 
 /// True iff a `{name}.corrupt.<unix-ns>` quarantine of `original` exists in its
-/// directory (the heal path suffixes the quarantine name with a ns timestamp).
+/// directory (the name ends in a ns timestamp).
 fn quarantine_exists(original: &std::path::Path) -> bool {
     let prefix = format!(
         "{}.corrupt.",
@@ -195,54 +171,10 @@ fn quarantine_exists(original: &std::path::Path) -> bool {
         })
 }
 
-/// D-P8.1 test 1 — corrupt local + good remote: the file is quarantined to
-/// `.corrupt`, the remote replacement is installed byte-identical, and its
-/// entries are seeded.
-#[tokio::test]
-async fn seed_heals_corrupt_catalog_from_remote() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-    let tenant = TenantId::from("tenant1");
-    let date = d(17);
-
-    // Good remote object for seqs [1, 2] (fold → max_seq=2, min=100, max=200).
-    let (key, good_bytes) = catalog_object(&tenant, date, ident(), &[1, 2]);
-
-    // Corrupt local catalog at the canonical path: valid NAME (so recover()
-    // tracks it), garbage BODY.
-    let dir = file_registry::layout::date_tenant_dir(catalog_dir.path(), date, "tenant1");
-    std::fs::create_dir_all(&dir).unwrap();
-    let local = dir.join(otel_catalog::filename(ident(), 2, 100, 200));
-    std::fs::write(&local, b"not valid json").unwrap();
-    reg.catalog_files.recover();
-
-    let mut read_bodies = std::collections::HashMap::new();
-    read_bodies.insert(key, good_bytes.clone());
-    let storage = crate::storage::MockStorage {
-        read_bodies,
-        ..Default::default()
-    };
-
-    seed_from_catalog_files(&mut reg, Some(&storage), machine(), "logs", long_timeout()).await;
-
-    assert!(
-        quarantine_exists(&local),
-        "corrupt body quarantined to .corrupt.<ns>"
-    );
-    assert_eq!(
-        std::fs::read(&local).unwrap(),
-        good_bytes,
-        "remote replacement installed byte-identical at the original path"
-    );
-    for seq in [1u64, 2] {
-        assert!(reg.is_uploaded(sk(seq)) && reg.is_rotated(sk(seq)));
-    }
-}
-
-/// D-P8.1 test 2 — corrupt local + remote unreachable: the quarantine stands,
-/// boot continues, and other good catalogs still seed.
-#[tokio::test]
-async fn seed_heal_failure_quarantines_and_continues() {
+/// A corrupt catalog, storage enabled: it is quarantined and leaves the
+/// registry, boot continues, and other good catalogs still seed.
+#[test]
+fn seed_quarantines_a_corrupt_catalog_and_continues() {
     let catalog_dir = tempfile::tempdir().unwrap();
     let mut reg = make_registry(catalog_dir.path());
     let date = d(17);
@@ -257,73 +189,19 @@ async fn seed_heal_failure_quarantines_and_continues() {
     std::fs::write(&corrupt, b"not valid json").unwrap();
     reg.catalog_files.recover();
 
-    // Every remote read fails → the heal cannot complete.
-    let storage = crate::storage::MockStorage {
-        read_error: Some("remote down".to_owned()),
-        ..Default::default()
-    };
-
-    seed_from_catalog_files(&mut reg, Some(&storage), machine(), "logs", long_timeout()).await;
+    seed_from_catalog_files(&mut reg, true);
 
     assert!(
         quarantine_exists(&corrupt),
-        "quarantine stands on heal failure"
+        "the corrupt file is kept as evidence"
     );
-    assert!(
-        !corrupt.exists(),
-        "corrupt file renamed away, not reinstalled"
-    );
+    assert!(!corrupt.exists(), "corrupt file renamed away");
     assert!(
         reg.is_uploaded(sk(5)) && reg.is_rotated(sk(5)),
         "good catalog still seeded"
     );
-    assert!(!reg.is_uploaded(sk(2)), "unhealed catalog not seeded");
-}
-
-/// D-P8.1 test 4 — a healed file passes a subsequent boot with ZERO downloads:
-/// the reinstalled catalog parses, so no re-fetch is attempted.
-#[tokio::test]
-async fn seed_after_heal_reboots_with_zero_downloads() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let tenant = TenantId::from("tenant1");
-    let date = d(17);
-    let (key, good_bytes) = catalog_object(&tenant, date, ident(), &[1, 2]);
-
-    let dir = file_registry::layout::date_tenant_dir(catalog_dir.path(), date, "tenant1");
-    std::fs::create_dir_all(&dir).unwrap();
-    let local = dir.join(otel_catalog::filename(ident(), 2, 100, 200));
-    std::fs::write(&local, b"not valid json").unwrap();
-
-    let mut read_bodies = std::collections::HashMap::new();
-    read_bodies.insert(key, good_bytes);
-    let storage = crate::storage::MockStorage {
-        read_bodies,
-        ..Default::default()
-    };
-
-    // First boot heals (one download).
-    let mut reg = make_registry(catalog_dir.path());
-    reg.catalog_files.recover();
-    seed_from_catalog_files(&mut reg, Some(&storage), machine(), "logs", long_timeout()).await;
-    let after_heal = storage
-        .read_calls
-        .load(std::sync::atomic::Ordering::Relaxed);
-    assert!(after_heal >= 1, "heal performed a download");
-
-    // Second boot over the same dir: the healed file parses, so no download.
-    let mut reg2 = make_registry(catalog_dir.path());
-    reg2.catalog_files.recover();
-    seed_from_catalog_files(&mut reg2, Some(&storage), machine(), "logs", long_timeout()).await;
-    assert_eq!(
-        storage
-            .read_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        after_heal,
-        "healthy reboot does zero downloads"
-    );
-    for seq in [1u64, 2] {
-        assert!(reg2.is_uploaded(sk(seq)) && reg2.is_rotated(sk(seq)));
-    }
+    assert!(!reg.is_uploaded(sk(2)), "the corrupt catalog is not seeded");
+    assert!(reg.catalog_files.get(&corrupt).is_none());
 }
 
 /// Catalog container bytes whose JSON envelope declares an arbitrary format
@@ -348,11 +226,11 @@ fn future_version_catalog_bytes(version: u32) -> Vec<u8> {
     out
 }
 
-/// D-P8.1 (#2) — a newer, unsupported FORMAT version is NOT corruption: the file
-/// stays in place (no quarantine, no re-fetch) so a re-upgrade can read it, and
+/// A newer, unsupported FORMAT version is NOT corruption: the file
+/// stays in place (no quarantine) so a re-upgrade can read it, and
 /// boot continues seeding the rest.
-#[tokio::test]
-async fn seed_future_version_left_in_place_not_healed() {
+#[test]
+fn seed_future_version_left_in_place() {
     let catalog_dir = tempfile::tempdir().unwrap();
     let mut reg = make_registry(catalog_dir.path());
     let date = d(17);
@@ -367,9 +245,7 @@ async fn seed_future_version_left_in_place_not_healed() {
     std::fs::write(&future, future_version_catalog_bytes(7)).unwrap();
     reg.catalog_files.recover();
 
-    // Storage counts reads: the version mismatch must NOT trigger a re-fetch.
-    let storage = crate::storage::MockStorage::default();
-    seed_from_catalog_files(&mut reg, Some(&storage), machine(), "logs", long_timeout()).await;
+    seed_from_catalog_files(&mut reg, true);
 
     assert!(
         future.exists(),
@@ -379,13 +255,6 @@ async fn seed_future_version_left_in_place_not_healed() {
         !quarantine_exists(&future),
         "no quarantine for a version mismatch"
     );
-    assert_eq!(
-        storage
-            .read_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "no re-fetch attempted for a version mismatch"
-    );
     assert!(
         reg.is_uploaded(sk(5)) && reg.is_rotated(sk(5)),
         "good catalog still seeded"
@@ -393,7 +262,7 @@ async fn seed_future_version_left_in_place_not_healed() {
     assert!(!reg.is_uploaded(sk(2)), "future-version catalog not seeded");
 }
 
-/// D-P8.1 (#4) — validate_catalog rejects an entry whose `remote_key` points at a
+/// validate_catalog rejects an entry whose `remote_key` points at a
 /// DIFFERENT date than the catalog envelope (a tampered body must not redirect a
 /// fetch into another day's SFST directory).
 #[test]
@@ -426,7 +295,7 @@ fn validate_catalog_rejects_cross_date_entry() {
         min_timestamp_s: 100,
         max_timestamp_s: 200,
     };
-    let err = super::startup::validate_catalog(&bytes, &parsed, machine(), "logs")
+    let err = crate::catalog_fetch::validate_catalog(&bytes, &parsed, machine(), "logs")
         .expect_err("cross-date entry must be rejected");
     assert!(
         err.contains("date"),
@@ -464,7 +333,7 @@ fn validate_one_entry_key(remote_key: String) -> Result<(), String> {
         min_timestamp_s: 100,
         max_timestamp_s: 200,
     };
-    super::startup::validate_catalog(&bytes, &parsed, machine(), "logs")
+    crate::catalog_fetch::validate_catalog(&bytes, &parsed, machine(), "logs").map(|_| ())
 }
 
 /// Each per-entry rejection arm fires, AND the documented diagnostic priority
@@ -656,8 +525,6 @@ async fn recover_retention_evicts_all_when_storage_disabled() {
     assert!(reg.sfst.get(2).is_none());
 }
 
-// ── reconcile_local_catalog_uploads tests ────────────────────
-
 /// An OpenDAL operator backed by a fresh tempdir, plus the `TempDir` guard
 /// the caller must keep alive for the test's duration. `services-fs` is the
 /// enabled backend that runs in-process against a local directory, so these
@@ -673,8 +540,7 @@ fn fs_operator() -> (opendal::Operator, tempfile::TempDir) {
 
 /// Place a real single-entry catalog file on disk under the registry's
 /// canonical path and `track` it in `catalog_files`. The entry's seq is
-/// `max_seq`, so reconcile reads the seqs the catalog covers from the body;
-/// the uploader re-uploads the same bytes.
+/// `max_seq`, so the seqs the catalog covers come from the body.
 fn place_local_catalog(
     reg: &mut Registry,
     date: NaiveDate,
@@ -700,7 +566,7 @@ fn place_local_catalog_of(
         .file_path(date, ident(), max_seq, min_ts, max_ts);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 
-    // Write a real catalog container so reconcile can read its SFST seqs.
+    // Write a real catalog container so its SFST seqs can be read.
     let mut catalog = otel_catalog::Catalog::new(TenantId::from("tenant1"), date, ident());
     for seq in seqs {
         catalog.add(make_entry(*seq));
@@ -716,633 +582,8 @@ fn place_local_catalog_of(
     path
 }
 
-/// The remote is not the one the local catalog was written for (the
-/// operator moved `remote_storage.uri` to an empty bucket): the catalog is
-/// missing there, and so is the index file it names. The catalog must not be
-/// uploaded as it is: once it lands, its files count as being on the remote
-/// and retention may delete the only copy. The index file is to be uploaded
-/// again instead, through the normal path.
-#[tokio::test]
-async fn a_catalog_whose_index_file_is_not_on_the_remote_does_not_vouch_for_it() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    place_local_catalog(&mut reg, date, 10, 100, 200);
-    let id = make_entry(10).id;
-    reg.sfst.track(id, ByteSize(1), empty_summary());
-    // What seeding from the local catalog files marked.
-    reg.mark_uploaded(sk(10));
-    reg.mark_rotated(sk(10));
-
-    let (op, _op_tmp) = fs_operator();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    // Nothing was queued for upload, and the index file is one that still
-    // has to be uploaded.
-    assert_eq!(uploader.pending(), 0);
-    assert_eq!(reg.unuploaded_ids(), vec![id]);
-    assert!(!reg.is_rotated(sk(10)));
-    assert!(!reg.is_remote_cataloged(sk(10)));
-
-    cancel.cancel();
-}
-
-/// A catalog names two local index files; the remote has one of them. The
-/// catalog is not uploaded, and only the missing file loses its marks: the
-/// other one is on the remote, as the catalog said.
-#[tokio::test]
-async fn only_the_index_files_that_the_remote_lacks_lose_their_marks() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    place_local_catalog_of(&mut reg, date, &[9, 10], 100, 200);
-    for seq in [9, 10] {
-        reg.sfst
-            .track(make_entry(seq).id, ByteSize(1), empty_summary());
-        reg.mark_uploaded(sk(seq));
-        reg.mark_rotated(sk(seq));
-    }
-
-    let (op, _op_tmp) = fs_operator();
-    op.write(&make_entry(9).remote_key, b"index file".to_vec())
-        .await
-        .unwrap();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(uploader.pending(), 0);
-    assert_eq!(reg.unuploaded_ids(), vec![make_entry(10).id]);
-    assert!(reg.is_uploaded(sk(9)) && reg.is_rotated(sk(9)));
-    assert!(!reg.is_remote_cataloged(sk(9)));
-
-    cancel.cancel();
-}
-
-/// Only an index file that is still local can be lost by a catalog that
-/// vouches for it. An index file that is neither local nor on the remote
-/// (it was evicted before the remote changed) does not hold the catalog
-/// back: else the catalog would be refused at every start, and its local
-/// files uploaded again every time.
-#[tokio::test]
-async fn an_index_file_that_is_not_local_does_not_hold_its_catalog_back() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    place_local_catalog_of(&mut reg, date, &[9, 10], 100, 200);
-    // Seq 9 is gone from the local disk and was never on this remote; seq
-    // 10 is local and on the remote.
-    reg.sfst
-        .track(make_entry(10).id, ByteSize(1), empty_summary());
-    reg.mark_uploaded(sk(10));
-    reg.mark_rotated(sk(10));
-
-    let (op, _op_tmp) = fs_operator();
-    op.write(&make_entry(10).remote_key, b"index file".to_vec())
-        .await
-        .unwrap();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(5), uploader.recv())
-        .await
-        .expect("the catalog must be uploaded")
-        .unwrap();
-    assert!(matches!(resp, UploaderResponse::CatalogUploaded { .. }));
-    assert!(reg.is_uploaded(sk(10)));
-
-    cancel.cancel();
-}
-
-/// The only test that drives a real `UploadCatalog` through the `Uploader`:
-/// a catalog missing from the remote, whose index file is there (its upload
-/// was cut by a stop), is re-uploaded, its response is `CatalogUploaded`,
-/// and the remote bytes match the local file.
-#[tokio::test]
-async fn reconcile_local_catalog_uploads_re_uploads_missing_files() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    let local_path = place_local_catalog(&mut reg, date, 10, 100, 200);
-    // The catalog's SFST is still local: the reconcile only considers
-    // catalogs that can gate a local SFST.
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 10, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let (op, _op_tmp) = fs_operator();
-    // The index file that the catalog names is on the remote.
-    op.write(&make_entry(10).remote_key, b"index file".to_vec())
-        .await
-        .unwrap();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    // Drain the one queued upload.
-    let resp = uploader.recv().await.unwrap();
-    assert!(matches!(resp, UploaderResponse::CatalogUploaded { .. }));
-
-    // Remote now has the file.
-    let expected_remote = crate::remote_keys::catalog(
-        "logs",
-        date,
-        &TenantId::from("tenant1"),
-        ident(),
-        10,
-        100,
-        200,
-    );
-    let remote_bytes = op.read(&expected_remote).await.unwrap().to_vec();
-    let local_bytes = std::fs::read(&local_path).unwrap();
-    assert_eq!(
-        remote_bytes, local_bytes,
-        "remote catalog must match the local file"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_local_catalog_uploads_skips_existing_files() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    let _path = place_local_catalog(&mut reg, date, 10, 100, 200);
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 10, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let (op, _op_tmp) = fs_operator();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    // Pre-populate the remote so reconcile finds it already present.
-    let remote_key = crate::remote_keys::catalog(
-        "logs",
-        date,
-        &TenantId::from("tenant1"),
-        ident(),
-        10,
-        100,
-        200,
-    );
-    op.write(&remote_key, b"existing-bytes".to_vec())
-        .await
-        .unwrap();
-
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    // No UploadCatalog was enqueued.
-    assert_eq!(uploader.pending(), 0);
-    // Remote is unchanged.
-    let bytes = op.read(&remote_key).await.unwrap().to_vec();
-    assert_eq!(&bytes[..], b"existing-bytes");
-    // The confirmed-present catalog's seq is now marked remote-cataloged, so
-    // its SFST becomes eligible for local eviction.
-    assert!(
-        reg.is_remote_cataloged(sk(10)),
-        "confirmed-present catalog must seed remote_cataloged"
-    );
-    // Integration check: this seq was never separately `mark_rotated` (the setup
-    // only places a local catalog), yet remote-cataloging it through the real
-    // reconcile caller makes it report rotated — the structural subsumption.
-    assert!(
-        reg.is_rotated(sk(10)),
-        "remote-cataloged via reconcile must imply rotated (Remote subsumes RotatedLocal)"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_local_catalog_uploads_skips_catalogs_of_evicted_sfsts() {
-    // A catalog whose SFSTs are no longer local (already evicted, so the catalog
-    // must already be remote-confirmed) is skipped: the confirm-scan is bounded
-    // by the still-local SFST seq floor, not by date/horizon. Here the only local
-    // SFST is seq=20, so the old seq=5 catalog (max_seq < 20) is not statted.
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let today = chrono::Utc::now().date_naive();
-    let old_date = today - chrono::Duration::days(30);
-    place_local_catalog(&mut reg, old_date, 5, 100, 200);
-    // A newer SFST is still local; its seq is the floor for the confirm-scan.
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 20, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let (op, _op_tmp) = fs_operator();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    // The old catalog (whose SFSTs are gone) was not statted or re-uploaded.
-    assert_eq!(uploader.pending(), 0);
-    assert!(
-        !reg.is_remote_cataloged(sk(5)),
-        "a catalog below the local-SFST floor must not be confirmed"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_confirms_old_catalog_of_still_local_sfst_so_it_can_evict() {
-    // Regression guard for the eviction wedge: after downtime longer than
-    // max_age, an SFST past max_age is still local and its catalog is old. The
-    // confirm-scan MUST still stat that old catalog (it gates a local SFST), or
-    // the SFST can never become remote_cataloged and never evicts. A date-bounded
-    // scan would strand it; the seq-bounded scan confirms it.
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let today = chrono::Utc::now().date_naive();
-    let old_date = today - chrono::Duration::days(30);
-    let local_path = place_local_catalog(&mut reg, old_date, 10, 100, 200);
-    // The SFST is still local and past max_age (empty summary → max_ts 0).
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 10, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let (op, _op_tmp) = fs_operator();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    // The catalog is already on the remote (its upload completed pre-downtime).
-    let remote_key = crate::remote_keys::catalog(
-        "logs",
-        old_date,
-        &TenantId::from("tenant1"),
-        ident(),
-        10,
-        100,
-        200,
-    );
-    op.write(&remote_key, std::fs::read(&local_path).unwrap())
-        .await
-        .unwrap();
-
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    // Realistic production shape: horizon (2y) >> max_age (7d).
-    let retention = otel_bridge::config::RetentionConfig {
-        max_files: 100,
-        max_total_size: bytesize::ByteSize::b(u64::MAX),
-        max_age: std::time::Duration::from_secs(7 * 86_400),
-        horizon: std::time::Duration::from_secs(2 * 365 * 86_400),
-    };
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &retention,
-    )
-    .await
-    .unwrap();
-
-    // The old catalog was confirmed present → its SFST is now remote-cataloged.
-    assert!(
-        reg.is_remote_cataloged(sk(10)),
-        "old catalog of a still-local SFST must be confirmed (no wedge)"
-    );
-
-    // And the retention pass now evicts the past-max_age SFST.
-    run_recover_retention(&mut reg, &retention, true).await;
-    assert!(
-        reg.sfst.get(10).is_none(),
-        "a remote-cataloged, past-max_age SFST must be evicted (wedge fixed)"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_local_catalog_uploads_skips_pending_deletion_files() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    let path = place_local_catalog(&mut reg, date, 10, 100, 200);
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 10, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-    reg.catalog_files.mark_pending_deletion(&path);
-
-    let (op, _op_tmp) = fs_operator();
-    // The index file is on the remote: only the pending-deletion filter
-    // keeps this catalog from being uploaded.
-    op.write(&make_entry(10).remote_key, b"index file".to_vec())
-        .await
-        .unwrap();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = crate::component::ComponentHandle::spawn::<
-        crate::uploader::Uploader<crate::storage::OpendalStorage>,
-    >(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    // Pending-deletion files are skipped: nothing was uploaded.
-    assert_eq!(uploader.pending(), 0);
-    let remote_key = crate::remote_keys::catalog(
-        "logs",
-        date,
-        &TenantId::from("tenant1"),
-        ident(),
-        10,
-        100,
-        200,
-    );
-    assert!(matches!(
-        op.stat(&remote_key).await.unwrap_err().kind(),
-        opendal::ErrorKind::NotFound
-    ));
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_local_catalog_uploads_skips_on_transient_stat_error() {
-    use crate::storage::{MockStat, MockStorage};
-
-    // A transient (non-NotFound) stat error on a catalog must be skipped, not
-    // treated as "missing" (which would re-upload) nor "present" (which would
-    // confirm it for eviction). The pass continues to the next file.
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    place_local_catalog(&mut reg, date, 10, 100, 200);
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 10, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let storage = MockStorage {
-        stat: MockStat::Transient,
-        ..MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader =
-        crate::component::ComponentHandle::spawn::<crate::uploader::Uploader<MockStorage>>(
-            crate::uploader::UploaderArgs {
-                storage: storage.clone(),
-                max_concurrent: 4,
-            },
-            cancel.child_token(),
-        );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    // Nothing enqueued for upload, and the seq is NOT confirmed remote-cataloged.
-    assert_eq!(uploader.pending(), 0);
-    assert!(
-        !reg.is_remote_cataloged(sk(10)),
-        "transient stat error must not confirm the catalog present"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_local_catalog_uploads_confirms_present_via_mock() {
-    use crate::storage::{MockStat, MockStorage};
-
-    // stat reports the catalog already present -> mark its SFSTs remote-cataloged
-    // (eviction-eligible), enqueue no upload. Deterministic mock counterpart to
-    // the Fs-backed `skips_existing_files` test.
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-    place_local_catalog(&mut reg, date, 10, 100, 200);
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 10, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let storage = MockStorage {
-        stat: MockStat::Found,
-        ..MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader =
-        crate::component::ComponentHandle::spawn::<crate::uploader::Uploader<MockStorage>>(
-            crate::uploader::UploaderArgs {
-                storage: storage.clone(),
-                max_concurrent: 4,
-            },
-            cancel.child_token(),
-        );
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(uploader.pending(), 0);
-    assert!(
-        reg.is_remote_cataloged(sk(10)),
-        "present catalog must seed remote_cataloged"
-    );
-    // Same subsumption check at the integration boundary: never separately
-    // mark_rotated, yet remote-cataloging via reconcile makes it report rotated.
-    assert!(
-        reg.is_rotated(sk(10)),
-        "remote-cataloged via reconcile must imply rotated (Remote subsumes RotatedLocal)"
-    );
-
-    cancel.cancel();
-}
-
-// ── reconcile_remote_uploads tests (mock-driven LIST) ─────────
-
-/// Retention whose `horizon` rounds to a 0-day catalog window, so
-/// `reconcile_remote_uploads` issues exactly one LIST (today) — keeps these
-/// single-day tests focused on one prefix. (`reconcile_remote_uploads` bounds
-/// its LIST window by the horizon-derived `catalog_retention_days`, clamped by
-/// `ingest.reconcile_days`.)
+/// Retention whose `horizon` rounds to a 0-day catalog window, so that index
+/// files are listed for today alone.
 fn today_window_retention() -> otel_bridge::config::RetentionConfig {
     otel_bridge::config::RetentionConfig {
         max_files: 100,
@@ -1350,29 +591,6 @@ fn today_window_retention() -> otel_bridge::config::RetentionConfig {
         max_age: std::time::Duration::from_secs(0),
         horizon: std::time::Duration::from_secs(0),
     }
-}
-
-/// Spawn an idle catalog builder: `rotation_count` is high enough that no
-/// `AddEntry` triggers a rotation or disk write. The tests never `recv`, and
-/// each `AddEntry` draws exactly one response, so `handle.pending()` equals
-/// the number of `AddEntry` requests `reconcile_remote_uploads` sent.
-fn spawn_idle_catalog_builder(
-    cancel: &tokio_util::sync::CancellationToken,
-) -> crate::component::ComponentHandle<
-    crate::ipc::CatalogBuilderRequest,
-    crate::ipc::CatalogBuilderResponse,
-> {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    std::mem::forget(dir); // keep alive for the test
-    crate::component::ComponentHandle::spawn::<crate::catalog_builder::CatalogBuilder>(
-        crate::catalog_builder::CatalogBuilderArgs {
-            catalog_base_dir: path,
-            rotation_count: 100,
-            rotation_period: std::time::Duration::from_secs(3600),
-        },
-        cancel.child_token(),
-    )
 }
 
 /// Remote SFST object key for `seq` under today's prefix.
@@ -1383,210 +601,6 @@ fn remote_sfst_key(seq: u64) -> (file_registry::FileId, String) {
         id,
         crate::remote_keys::sfst("logs", &TenantId::from("tenant1"), today, id),
     )
-}
-
-#[tokio::test]
-async fn reconcile_remote_uploads_marks_uploaded_and_enqueues_add_entry() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    // A remote SFST whose local file IS tracked and is not yet rotated.
-    let (id, key) = remote_sfst_key(10);
-    reg.sfst.track(id, ByteSize(1), empty_summary());
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        reg.is_uploaded(sk(10)),
-        "remote SFST must be marked uploaded"
-    );
-    assert_eq!(
-        catalog_builder.pending(),
-        1,
-        "an uncataloged remote SFST must enqueue exactly one AddEntry"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_remote_uploads_skips_already_rotated() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let (id, key) = remote_sfst_key(10);
-    reg.sfst.track(id, ByteSize(1), empty_summary());
-    reg.mark_rotated(sk(10)); // already in a closed catalog
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert!(reg.is_uploaded(sk(10)), "still marked uploaded");
-    assert_eq!(
-        catalog_builder.pending(),
-        0,
-        "an already-rotated seq must not be re-cataloged"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_remote_uploads_skips_when_local_sfst_missing() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    // Remote has the SFST, but it is NOT tracked locally (no registry summary to
-    // rebuild its catalog entry from).
-    let (_id, key) = remote_sfst_key(10);
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        reg.is_uploaded(sk(10)),
-        "marked uploaded before the missing-local check"
-    );
-    assert_eq!(
-        catalog_builder.pending(),
-        0,
-        "a remote SFST with no local file cannot be cataloged"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_remote_uploads_propagates_list_error() {
-    // A failed LIST must abort the pass with Err so the caller (otel-ledger's
-    // `build_pipeline`) sets remote_ok = false, skips the stat-based catalog
-    // reconcile, and still queues the local upload backlog.
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let storage = crate::storage::MockStorage {
-        list_error: Some("backend unreachable".to_owned()),
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    let result = reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await;
-
-    assert!(
-        matches!(result, Err(crate::storage::StorageError::Other(_))),
-        "a LIST failure must surface as Err(Other), got {result:?}"
-    );
-    assert_eq!(
-        catalog_builder.pending(),
-        0,
-        "nothing enqueued on a failed LIST"
-    );
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn reconcile_remote_uploads_skips_unparseable_key() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    // Under today's real prefix (so the prefix-aware mock returns it), but with
-    // a filename FileId::parse can't decode.
-    let today = chrono::Utc::now().date_naive();
-    let bad_key = format!(
-        "{}not-a-valid-file-id",
-        crate::remote_keys::sfst_prefix("logs", &TenantId::from("tenant1"), today)
-    );
-    let storage = crate::storage::MockStorage {
-        list_response: vec![bad_key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        catalog_builder.pending(),
-        0,
-        "an unparseable remote key must be skipped, not enqueued"
-    );
-
-    cancel.cancel();
 }
 
 // ── recover_unindexed: skip-and-orphan on indexing failure ──────────────
@@ -1860,7 +874,7 @@ fn holds_seq_tracks_wal_or_sfst_artifacts() {
     assert!(registry.holds_seq(7), "an SFST entry alone suffices");
 }
 
-// ── P6: multi-identity coverage ──────────────────────────────
+// ── multi-identity fixtures ──────────────────────────────────
 // The fixtures above are single-identity; these exercise the identity boundary
 // (D6 filter, splice guard, per-identity floor, mark round-trip).
 
@@ -1935,352 +949,7 @@ fn place_local_catalog_for(
     path
 }
 
-/// A real `Uploader` over `storage`: the required handle argument of
-/// `reconcile_local_catalog_uploads` (nothing is enqueued while the mock
-/// stats every catalog present).
-fn spawn_mock_uploader(
-    storage: &crate::storage::MockStorage,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> crate::component::ComponentHandle<crate::ipc::UploaderRequest, crate::ipc::UploaderResponse> {
-    crate::component::ComponentHandle::spawn::<crate::uploader::Uploader<crate::storage::MockStorage>>(
-        crate::uploader::UploaderArgs {
-            storage: storage.clone(),
-            max_concurrent: 4,
-        },
-        cancel.child_token(),
-    )
-}
-
-/// Acceptance 2: a stale remote object at a reused seq (same machine/prior
-/// instance, and a different machine) must not falsely mark a new local SFST
-/// uploaded — it stays in the unuploaded set.
-#[tokio::test]
-async fn reconcile_remote_does_not_falsely_mark_local_sfst_at_reused_seq() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    // A brand-new, never-uploaded local SFST at seq 5 under the CURRENT identity.
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 5, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-
-    let prior = file_registry::Identity::new(machine(), instance2());
-    let foreign = file_registry::Identity::new(machine2(), instance());
-    let (_p, prior_key) = remote_sfst_key_for(prior, 5);
-    let (_f, foreign_key) = remote_sfst_key_for(foreign, 5);
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![prior_key, foreign_key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        !reg.is_uploaded(sk(5)),
-        "a stale/foreign object at the same seq must not mark the current-identity file"
-    );
-    let unuploaded: Vec<u64> = reg.unuploaded_ids().iter().map(|i| i.seq).collect();
-    assert_eq!(
-        unuploaded,
-        vec![5],
-        "the current-identity SFST is still unuploaded"
-    );
-    // The same-machine prior-instance object is ours, marked under its own key.
-    assert!(reg.is_uploaded(file_registry::SeqKey::new(prior, 5)));
-    // No AddEntry: the prior object's local seq holds a different identity.
-    assert_eq!(catalog_builder.pending(), 0);
-    cancel.cancel();
-}
-
-/// Acceptance 3: two machines' objects interleaved in one LIST — only own-machine
-/// keys mutate state; the foreign machine's object is inert.
-#[tokio::test]
-async fn reconcile_remote_ignores_foreign_machine_objects() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    let (own_id, own_key) = remote_sfst_key(10);
-    reg.sfst.track(own_id, ByteSize(1), empty_summary());
-    let foreign = file_registry::Identity::new(machine2(), instance());
-    let (_f, foreign_key) = remote_sfst_key_for(foreign, 20);
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![own_key, foreign_key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert!(reg.is_uploaded(sk(10)), "own object is marked");
-    assert!(
-        !reg.is_uploaded(file_registry::SeqKey::new(foreign, 20)),
-        "foreign machine's object must not mutate any state"
-    );
-    assert_eq!(
-        catalog_builder.pending(),
-        1,
-        "only the own-machine object enqueues an AddEntry"
-    );
-    cancel.cancel();
-}
-
-/// The splice guard: a listed object whose seq exists locally under a DIFFERENT
-/// identity must not be spliced into a catalog entry (local FileId + foreign
-/// remote_key). It is marked under its own identity, and no AddEntry is built.
-#[tokio::test]
-async fn reconcile_remote_splice_guard_rejects_identity_mismatch() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-
-    // Local seq 7 under the current instance.
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 7, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-    // Listed remote object: same machine, PRIOR instance, same seq 7.
-    let prior = file_registry::Identity::new(machine(), instance2());
-    let (_p, prior_key) = remote_sfst_key_for(prior, 7);
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![prior_key],
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut catalog_builder = spawn_idle_catalog_builder(&cancel);
-
-    reconcile_remote_uploads(
-        &mut reg,
-        "logs",
-        machine(),
-        &mut catalog_builder,
-        &storage,
-        &TenantId::from("tenant1"),
-        &today_window_retention(),
-        &otel_bridge::config::IngestConfig::default(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        catalog_builder.pending(),
-        0,
-        "an identity-mismatched local seq must not be spliced into a catalog entry"
-    );
-    assert!(reg.is_uploaded(file_registry::SeqKey::new(prior, 7)));
-    assert!(
-        !reg.is_uploaded(sk(7)),
-        "the current-identity local file is untouched"
-    );
-    cancel.cancel();
-}
-
-/// The catalog-confirm seq floor is per-identity: a catalog of an identity with
-/// NO local SFSTs is skipped even when its `max_seq` clears the global-min floor
-/// of another identity's local files.
-#[tokio::test]
-async fn reconcile_local_catalog_floor_is_per_identity() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-
-    // Current identity: one local SFST at seq 5 (its floor) + a catalog for it.
-    reg.sfst.track(
-        file_registry::FileId::new(ident(), 0, 5, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-    place_local_catalog_for(&mut reg, date, ident(), 5, 100, 200);
-
-    // A prior identity's catalog at seq 50 — above the global-min floor (5) but
-    // with NO local SFSTs of that identity. Per-identity floor must skip it.
-    let prior = file_registry::Identity::new(machine(), instance2());
-    place_local_catalog_for(&mut reg, date, prior, 50, 100, 200);
-
-    let storage = crate::storage::MockStorage {
-        stat: crate::storage::MockStat::Found,
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = spawn_mock_uploader(&storage, &cancel);
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        reg.is_remote_cataloged(sk(5)),
-        "the current identity's catalog (with a local SFST) is confirmed"
-    );
-    assert!(
-        !reg.is_remote_cataloged(file_registry::SeqKey::new(prior, 50)),
-        "a catalog of an identity with no local SFSTs is skipped by the per-identity floor"
-    );
-    cancel.cancel();
-}
-
-/// A confirmed prior-instance catalog marks its seqs under ITS OWN identity, not
-/// the running process's — the stat-confirm arm keys `mark_remote_cataloged` on
-/// the catalog file's own identity (the same one a re-upload's `UploadCatalog`
-/// request would carry).
-#[tokio::test]
-async fn reconcile_local_catalog_marks_under_catalog_own_identity() {
-    let catalog_dir = tempfile::tempdir().unwrap();
-    let mut reg = make_registry(catalog_dir.path());
-    let date = NaiveDate::from_ymd_opt(2026, 4, 17).unwrap();
-
-    // A prior instance's still-local SFST at seq 7 and its catalog.
-    let prior = file_registry::Identity::new(machine(), instance2());
-    reg.sfst.track(
-        file_registry::FileId::new(prior, 0, 7, 0),
-        ByteSize(1),
-        empty_summary(),
-    );
-    place_local_catalog_for(&mut reg, date, prior, 7, 100, 200);
-
-    let storage = crate::storage::MockStorage {
-        stat: crate::storage::MockStat::Found,
-        ..crate::storage::MockStorage::default()
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut uploader = spawn_mock_uploader(&storage, &cancel);
-
-    reconcile_local_catalog_uploads(
-        &mut reg,
-        0,
-        "logs",
-        &mut uploader,
-        &storage,
-        &TenantId::from("tenant1"),
-        &evict_all_retention(),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        reg.is_remote_cataloged(file_registry::SeqKey::new(prior, 7)),
-        "marked under the catalog's own (prior) identity"
-    );
-    assert!(
-        !reg.is_remote_cataloged(sk(7)),
-        "NOT marked under the running process's current identity"
-    );
-    cancel.cancel();
-}
-
-// ── P7: startup catalog diff-sync ────────────────────────────
-
-/// A `Storage` whose every op never resolves — solely for the timeout
-/// fail-closed test (`std::future::pending()`).
-#[derive(Clone)]
-struct HangingStorage;
-
-impl crate::storage::Storage for HangingStorage {
-    async fn write(
-        &self,
-        _key: &str,
-        _data: Vec<u8>,
-    ) -> Result<crate::storage::WriteMeta, crate::storage::StorageError> {
-        std::future::pending().await
-    }
-    async fn list(&self, _prefix: &str) -> Result<Vec<String>, crate::storage::StorageError> {
-        std::future::pending().await
-    }
-    async fn read(&self, _key: &str) -> Result<Vec<u8>, crate::storage::StorageError> {
-        std::future::pending().await
-    }
-    async fn read_range(
-        &self,
-        _key: &str,
-        _range: std::ops::Range<u64>,
-    ) -> Result<Vec<u8>, crate::storage::StorageError> {
-        unreachable!("the recovery reads whole objects")
-    }
-    async fn stat(&self, _key: &str) -> Result<(), crate::storage::StorageError> {
-        std::future::pending().await
-    }
-}
-
-/// A `Storage` whose first `list_failures` LISTs fail and whose later ones
-/// answer with an empty listing: an outage of the remote that ends.
-struct RecoveringStorage {
-    list_failures: usize,
-    list_calls: std::sync::atomic::AtomicUsize,
-}
-
-impl crate::storage::Storage for RecoveringStorage {
-    async fn write(
-        &self,
-        _key: &str,
-        _data: Vec<u8>,
-    ) -> Result<crate::storage::WriteMeta, crate::storage::StorageError> {
-        unreachable!("the start-up sync writes nothing to the remote")
-    }
-    async fn list(&self, _prefix: &str) -> Result<Vec<String>, crate::storage::StorageError> {
-        let call = self
-            .list_calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if call < self.list_failures {
-            return Err(crate::storage::StorageError::Other(anyhow::anyhow!(
-                "connection refused"
-            )));
-        }
-        Ok(Vec::new())
-    }
-    async fn read(&self, _key: &str) -> Result<Vec<u8>, crate::storage::StorageError> {
-        unreachable!("an empty listing has nothing to download")
-    }
-    async fn read_range(
-        &self,
-        _key: &str,
-        _range: std::ops::Range<u64>,
-    ) -> Result<Vec<u8>, crate::storage::StorageError> {
-        unreachable!("the recovery reads whole objects")
-    }
-    async fn stat(&self, _key: &str) -> Result<(), crate::storage::StorageError> {
-        unreachable!("the start-up sync probes nothing")
-    }
-}
-
-/// An op_timeout no test operation can hit; the hang test passes its own
-/// short timeout instead.
+/// The time that one question may take: the default.
 fn long_timeout() -> std::time::Duration {
     std::time::Duration::from_secs(300)
 }
@@ -2318,524 +987,6 @@ fn catalog_object(
 /// Calendar date in the tests' fixed month (April 2026).
 fn d(day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 4, day).unwrap()
-}
-
-/// Acceptance 1 — restore after wipe, fs-backed. TWO tenants × TWO dates of
-/// own-machine catalogs, plus a foreign-machine catalog and a garbage key, are
-/// synced from EMPTY local dirs. Uses a REAL OpendalStorage over nested
-/// date/tenant dirs — this is the recursive-LIST regression guard: a
-/// silently-non-recursive `list()` surfaces only the top-level date-dir
-/// placeholders, not the nested object keys, so every install assert fails.
-#[tokio::test]
-async fn startup_sync_restores_after_wipe() {
-    let (op, _op_tmp) = fs_operator();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let t1 = TenantId::from("t1");
-    let t2 = TenantId::from("t2");
-
-    let mut objs = vec![
-        catalog_object(&t1, d(17), ident(), &[10, 11]),
-        catalog_object(&t1, d(18), ident(), &[20]),
-        catalog_object(&t2, d(17), ident(), &[30]),
-        catalog_object(&t2, d(18), ident(), &[40, 41, 42]),
-    ];
-    // Foreign machine (skipped by D6) and a garbage key (skipped by sanitizer).
-    let foreign = file_registry::Identity::new(machine2(), instance());
-    objs.push(catalog_object(&t1, d(17), foreign, &[99]));
-    for (key, bytes) in &objs {
-        op.write(key, bytes.clone()).await.unwrap();
-    }
-    op.write("v2/logs/catalog/not-a-real-key", b"garbage".to_vec())
-        .await
-        .unwrap();
-
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    let hw_path = hw.path().join("seq_highwater");
-
-    let tenants = startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw_path,
-        long_timeout(),
-    )
-    .await
-    .unwrap();
-
-    // Both own tenants discovered. The foreign machine's t1 catalog is
-    // D6-filtered before tenant discovery, so t1 comes from own-machine keys
-    // only.
-    assert!(tenants.contains(&t1) && tenants.contains(&t2));
-
-    // All four own catalogs installed byte-identical; the foreign one is absent.
-    for (key, bytes) in &objs[..4] {
-        let parsed = crate::remote_keys::parse_catalog_key(key, "logs").unwrap();
-        let path = file_registry::layout::date_tenant_dir(
-            catalog_base.path(),
-            parsed.date,
-            parsed.tenant_id.as_str(),
-        )
-        .join(otel_catalog::filename(
-            parsed.identity,
-            parsed.max_seq,
-            parsed.min_timestamp_s,
-            parsed.max_timestamp_s,
-        ));
-        assert_eq!(
-            &std::fs::read(&path).unwrap(),
-            bytes,
-            "installed byte-identical"
-        );
-    }
-    let foreign_parsed = crate::remote_keys::parse_catalog_key(&objs[4].0, "logs").unwrap();
-    let foreign_path = file_registry::layout::date_tenant_dir(
-        catalog_base.path(),
-        foreign_parsed.date,
-        foreign_parsed.tenant_id.as_str(),
-    )
-    .join(otel_catalog::filename(
-        foreign_parsed.identity,
-        99,
-        100,
-        200,
-    ));
-    assert!(
-        !foreign_path.exists(),
-        "foreign-machine catalog must not install"
-    );
-
-    // Highwater raised to the max filename seq across kept keys (42).
-    assert_eq!(wal::read_seq_highwater(&hw_path), Some(42));
-
-    // The installed catalogs are queryable: build a registry over the catalog dir
-    // and confirm a remote plan selects an entry.
-    let wal_dir = tempfile::tempdir().unwrap();
-    let idx_dir = tempfile::tempdir().unwrap();
-    let mut regs = crate::registry::TenantRegistries::new(
-        wal_dir.path().to_path_buf(),
-        idx_dir.path().to_path_buf(),
-        catalog_base.path().to_path_buf(),
-    );
-    let reg = regs.get_or_create(&t1);
-    reg.recover();
-    seed_from_catalog_files(reg, Some(&storage), machine(), "logs", long_timeout()).await;
-    let q = file_registry::Query {
-        time_range: 0..u32::MAX,
-        partition_keys: Vec::new(),
-    };
-    assert!(
-        !reg.remote_plan_input(&[q]).plan().union.is_empty(),
-        "installed catalog entries must be servable from remote"
-    );
-}
-
-/// Acceptance 7 — fail-closed: LIST error, download transport error, and a hang
-/// each fail the attempt as a remote error (not a warn/skip).
-#[tokio::test]
-async fn startup_sync_fails_closed_on_list_error() {
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    let storage = crate::storage::MockStorage {
-        list_error: Some("list boom".to_owned()),
-        ..crate::storage::MockStorage::default()
-    };
-    assert!(
-        matches!(
-            sync_once(
-                &storage,
-                "logs",
-                machine(),
-                catalog_base.path(),
-                &hw.path().join("hw"),
-                long_timeout()
-            )
-            .await,
-            Err(SyncError::Remote(_))
-        ),
-        "a LIST error fails the attempt as a remote error"
-    );
-}
-
-#[tokio::test]
-async fn startup_sync_fails_closed_on_transport_error() {
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    // Key parses + own-machine + missing locally, so it reaches the download.
-    let (key, _bytes) = catalog_object(&TenantId::from("t1"), d(17), ident(), &[5]);
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        read_error: Some("read boom".to_owned()),
-        ..crate::storage::MockStorage::default()
-    };
-    assert!(
-        matches!(
-            sync_once(
-                &storage,
-                "logs",
-                machine(),
-                catalog_base.path(),
-                &hw.path().join("hw"),
-                long_timeout()
-            )
-            .await,
-            Err(SyncError::Remote(_))
-        ),
-        "a download transport error fails the attempt as a remote error"
-    );
-}
-
-#[tokio::test]
-async fn startup_sync_fails_closed_on_hang() {
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    // Every op pends; a short op_timeout must turn it into an Err, not a hang.
-    assert!(
-        matches!(
-            sync_once(
-                &HangingStorage,
-                "logs",
-                machine(),
-                catalog_base.path(),
-                &hw.path().join("hw"),
-                std::time::Duration::from_millis(50),
-            )
-            .await,
-            Err(SyncError::Remote(_))
-        ),
-        "a hung backend must time out, not hang"
-    );
-}
-
-/// A remote that does not answer does not end the start: the sync tries
-/// again after a pause, as often as it takes, and completes when the remote
-/// answers.
-#[tokio::test(start_paused = true)]
-async fn startup_sync_repeats_until_the_remote_answers() {
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    let storage = RecoveringStorage {
-        list_failures: 3,
-        list_calls: std::sync::atomic::AtomicUsize::new(0),
-    };
-    let started = tokio::time::Instant::now();
-
-    let tenants = startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw.path().join("hw"),
-        long_timeout(),
-    )
-    .await
-    .unwrap();
-
-    assert!(tenants.is_empty());
-    assert_eq!(
-        storage
-            .list_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        4
-    );
-    // Three failures, one pause after each.
-    assert_eq!(started.elapsed(), std::time::Duration::from_secs(3 * 30));
-}
-
-/// A local error ends the start at once: another attempt would not change
-/// what the local disk does.
-#[tokio::test(start_paused = true)]
-async fn startup_sync_ends_on_a_local_error() {
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    // The high-water file cannot be written: its directory is a file.
-    let not_a_dir = hw.path().join("file");
-    std::fs::write(&not_a_dir, b"").unwrap();
-    let (key, _bytes) = catalog_object(&TenantId::from("t1"), d(17), ident(), &[5]);
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        ..crate::storage::MockStorage::default()
-    };
-    let started = tokio::time::Instant::now();
-
-    let result = startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &not_a_dir.join("hw"),
-        long_timeout(),
-    )
-    .await;
-
-    assert!(result.is_err());
-    assert_eq!(started.elapsed(), std::time::Duration::ZERO);
-}
-
-/// Normal boot: all listed catalogs already local ⇒ zero downloads, and the
-/// highwater is untouched when it already exceeds the remote max.
-#[tokio::test]
-async fn startup_sync_noop_when_all_local() {
-    let t1 = TenantId::from("t1");
-    let (key, bytes) = catalog_object(&t1, d(17), ident(), &[7]);
-    let parsed = crate::remote_keys::parse_catalog_key(&key, "logs").unwrap();
-
-    // Pre-install the catalog locally at its canonical path.
-    let catalog_base = tempfile::tempdir().unwrap();
-    let path = file_registry::layout::date_tenant_dir(catalog_base.path(), parsed.date, "t1")
-        .join(otel_catalog::filename(parsed.identity, 7, 100, 200));
-    file_registry::durable::write_atomic(&path, &bytes).unwrap();
-
-    // Pre-seed highwater ABOVE the remote max (7) so no write happens.
-    let hw = tempfile::tempdir().unwrap();
-    let hw_path = hw.path().join("hw");
-    wal::write_seq_highwater(&hw_path, 1000).unwrap();
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        ..crate::storage::MockStorage::default()
-    };
-    startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw_path,
-        long_timeout(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        storage
-            .read_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "no downloads when every catalog is already local"
-    );
-    assert_eq!(
-        wal::read_seq_highwater(&hw_path),
-        Some(1000),
-        "highwater unchanged when it already exceeds the remote max"
-    );
-}
-
-/// Validation rejects: each malformed body is NOT installed (loud log), the
-/// phase continues, and a valid sibling IS installed.
-#[tokio::test]
-async fn startup_sync_rejects_invalid_bodies() {
-    let t1 = TenantId::from("t1");
-    let t2 = TenantId::from("t2");
-
-    let (good_key, good_bytes) = catalog_object(&t1, d(17), ident(), &[5]);
-    // Body tenant != key tenant: build under t2 but list under a t1 key.
-    let (tenant_key, _) = catalog_object(&t1, d(17), ident(), &[6]);
-    let (_, wrong_tenant_bytes) = catalog_object(&t2, d(17), ident(), &[6]);
-    // Corrupt container bytes.
-    let (corrupt_key, _) = catalog_object(&t1, d(17), ident(), &[7]);
-    // Fold mismatch: key claims max_seq 8 but body's entry is seq 9.
-    let corrupt_bad = b"not a catalog container".to_vec();
-    let (_, fold_bytes) = catalog_object(&t1, d(17), ident(), &[9]);
-    let fold_key = crate::remote_keys::catalog("logs", d(17), &t1, ident(), 8, 100, 200);
-
-    let mut read_bodies = std::collections::HashMap::new();
-    read_bodies.insert(good_key.clone(), good_bytes.clone());
-    read_bodies.insert(tenant_key.clone(), wrong_tenant_bytes);
-    read_bodies.insert(corrupt_key.clone(), corrupt_bad);
-    read_bodies.insert(fold_key.clone(), fold_bytes);
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![good_key.clone(), tenant_key, corrupt_key, fold_key],
-        read_bodies,
-        ..crate::storage::MockStorage::default()
-    };
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw.path().join("hw"),
-        long_timeout(),
-    )
-    .await
-    .expect("phase continues past invalid bodies");
-
-    // Only the good catalog installed.
-    let gp = crate::remote_keys::parse_catalog_key(&good_key, "logs").unwrap();
-    let good_path = file_registry::layout::date_tenant_dir(catalog_base.path(), gp.date, "t1")
-        .join(otel_catalog::filename(gp.identity, 5, 100, 200));
-    assert!(good_path.exists(), "valid catalog installed");
-    // The three invalid ones did not install (t1 dir holds exactly the good file).
-    let t1_dir = file_registry::layout::date_tenant_dir(catalog_base.path(), d(17), "t1");
-    let count = std::fs::read_dir(&t1_dir).unwrap().count();
-    assert_eq!(
-        count, 1,
-        "only the valid catalog is installed: {count} files"
-    );
-}
-
-/// Seed correctness from filenames alone: highwater is raised to the max
-/// filename seq even when nothing needs downloading.
-#[tokio::test]
-async fn startup_sync_seeds_from_filenames() {
-    let t1 = TenantId::from("t1");
-    let (key, bytes) = catalog_object(&t1, d(17), ident(), &[500]);
-    let parsed = crate::remote_keys::parse_catalog_key(&key, "logs").unwrap();
-
-    // Catalog already local (no download needed) but highwater below 500.
-    let catalog_base = tempfile::tempdir().unwrap();
-    let path = file_registry::layout::date_tenant_dir(catalog_base.path(), parsed.date, "t1")
-        .join(otel_catalog::filename(parsed.identity, 500, 100, 200));
-    file_registry::durable::write_atomic(&path, &bytes).unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    let hw_path = hw.path().join("hw");
-
-    let storage = crate::storage::MockStorage {
-        list_response: vec![key],
-        ..crate::storage::MockStorage::default()
-    };
-    startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw_path,
-        long_timeout(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(wal::read_seq_highwater(&hw_path), Some(500));
-    assert_eq!(
-        storage
-            .read_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "seeding needs no downloads"
-    );
-}
-
-/// The sanitizer skips hostile keys without panicking: bad tenant charset, a
-/// path-traversal segment, wrong segment count, and a DIR placeholder.
-#[tokio::test]
-async fn startup_sync_sanitizer_skips_hostile_keys() {
-    let storage = crate::storage::MockStorage {
-        list_response: vec![
-            "v2/logs/catalog/2026-04-17/bad!tenant/x.catalog".to_owned(),
-            "v2/logs/catalog/2026-04-17/../etc/passwd".to_owned(),
-            "v2/logs/catalog/2026-04-17".to_owned(),
-            "v2/logs/catalog/2026-04-17/t1/".to_owned(),
-        ],
-        ..crate::storage::MockStorage::default()
-    };
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    let tenants = startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw.path().join("hw"),
-        long_timeout(),
-    )
-    .await
-    .expect("hostile keys skipped, not fatal");
-    assert!(tenants.is_empty(), "no tenant discovered from hostile keys");
-    assert_eq!(
-        storage
-            .read_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0
-    );
-}
-
-/// A `Storage` for the short-circuit test only: one key's `read` errors
-/// instantly, every other `read` hangs (`pending()`). With `buffer_unordered`
-/// plus `try_collect`, the instant error must abort the phase before the hung
-/// downloads (or any later ones) complete.
-#[derive(Clone)]
-struct PartialFailStorage {
-    list_response: Vec<String>,
-    fail_key: String,
-    read_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl crate::storage::Storage for PartialFailStorage {
-    async fn write(
-        &self,
-        _key: &str,
-        _data: Vec<u8>,
-    ) -> Result<crate::storage::WriteMeta, crate::storage::StorageError> {
-        std::future::pending().await
-    }
-    async fn list(&self, _prefix: &str) -> Result<Vec<String>, crate::storage::StorageError> {
-        Ok(self.list_response.clone())
-    }
-    async fn read(&self, key: &str) -> Result<Vec<u8>, crate::storage::StorageError> {
-        self.read_calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if key == self.fail_key {
-            return Err(crate::storage::StorageError::Other(anyhow::anyhow!("boom")));
-        }
-        std::future::pending().await
-    }
-    async fn read_range(
-        &self,
-        _key: &str,
-        _range: std::ops::Range<u64>,
-    ) -> Result<Vec<u8>, crate::storage::StorageError> {
-        unreachable!("the recovery reads whole objects")
-    }
-    async fn stat(&self, _key: &str) -> Result<(), crate::storage::StorageError> {
-        std::future::pending().await
-    }
-}
-
-/// The download phase short-circuits on the first transport error: with 20
-/// missing catalogs where the first errors instantly and the rest hang, the
-/// phase returns Err having attempted strictly fewer than all 20 downloads
-/// (no timing assertion — the hung reads never resolve).
-#[tokio::test]
-async fn startup_sync_short_circuits_on_first_download_error() {
-    let t1 = TenantId::from("t1");
-    let keys: Vec<String> = (1..=20u64)
-        .map(|s| catalog_object(&t1, d(17), ident(), &[s]).0)
-        .collect();
-    let read_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let storage = PartialFailStorage {
-        list_response: keys.clone(),
-        fail_key: keys[0].clone(),
-        read_calls: read_calls.clone(),
-    };
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-
-    let res = sync_once(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw.path().join("hw"),
-        long_timeout(),
-    )
-    .await;
-
-    assert!(
-        matches!(res, Err(SyncError::Remote(_))),
-        "the first download error fails the attempt"
-    );
-    let attempted = read_calls.load(std::sync::atomic::Ordering::Relaxed);
-    // `buffer_unordered` eagerly polls at most one concurrency window before the
-    // first error short-circuits `try_collect`, so no more than
-    // DOWNLOAD_CONCURRENCY downloads are ever attempted (of the 20 queued).
-    assert!(
-        attempted <= super::startup::DOWNLOAD_CONCURRENCY,
-        "phase short-circuited: {attempted} of 20 downloads attempted (≤ {} expected)",
-        super::startup::DOWNLOAD_CONCURRENCY,
-    );
 }
 
 /// End-to-end fold guard: drive a REAL `CatalogBuilder` rotation, then run the
@@ -2929,119 +1080,637 @@ async fn rotated_catalog_passes_validate_catalog() {
         ),
         "builder filename must match the fold-derived filename",
     );
-    super::startup::validate_catalog(&bytes, &parsed, machine(), "logs")
+    crate::catalog_fetch::validate_catalog(&bytes, &parsed, machine(), "logs")
         .expect("rotated catalog must pass validate_catalog");
 }
 
-/// Auth-off restore: with auth disabled all data is stored under the "default"
-/// tenant, and a wiped node must still restore it — the key parsers
-/// (`parse_catalog_key` → `validate_path_segment`) must accept "default".
-/// fs-backed end to end.
-#[tokio::test]
-async fn startup_sync_restores_default_tenant() {
-    let (op, _op_tmp) = fs_operator();
-    let storage = crate::storage::OpendalStorage::from_operator(op.clone());
-    let default = TenantId::default_tenant();
-    let (key, bytes) = catalog_object(&default, d(17), ident(), &[10, 11]);
-    op.write(&key, bytes.clone()).await.unwrap();
+// ── what the remote has ──────────────────────────────────────
 
-    let catalog_base = tempfile::tempdir().unwrap();
-    let hw = tempfile::tempdir().unwrap();
-    let hw_path = hw.path().join("hw");
-
-    let tenants = startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw_path,
-        long_timeout(),
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        tenants.contains(&default),
-        "default tenant must be discovered"
-    );
-    let parsed = crate::remote_keys::parse_catalog_key(&key, "logs").unwrap();
-    let path = file_registry::layout::date_tenant_dir(catalog_base.path(), parsed.date, "default")
-        .join(otel_catalog::filename(parsed.identity, 11, 100, 200));
-    assert_eq!(
-        &std::fs::read(&path).unwrap(),
-        &bytes,
-        "default catalog installed"
-    );
-    assert_eq!(wal::read_seq_highwater(&hw_path), Some(11));
+fn tenant1() -> TenantId {
+    TenantId::from("tenant1")
 }
 
-/// A LIST error leaves a pre-seeded highwater untouched (no partial write slips
-/// through the fail-closed path).
-#[tokio::test]
-async fn startup_sync_list_error_leaves_highwater_untouched() {
-    let hw = tempfile::tempdir().unwrap();
-    let hw_path = hw.path().join("hw");
-    wal::write_seq_highwater(&hw_path, 777).unwrap();
-    let catalog_base = tempfile::tempdir().unwrap();
-    let storage = crate::storage::MockStorage {
-        list_error: Some("boom".to_owned()),
-        ..crate::storage::MockStorage::default()
-    };
-    assert!(
-        sync_once(
-            &storage,
-            "logs",
-            machine(),
-            catalog_base.path(),
-            &hw_path,
-            long_timeout()
-        )
+/// Registries that hold `reg` as their one tenant, over an empty disk.
+fn registries_with(reg: Registry) -> TenantRegistries {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |name: &str| dir.path().join(name);
+    let mut registries = TenantRegistries::new(base("wal"), base("index"), base("catalog"));
+    registries.tenants.insert(tenant1(), reg);
+    registries.set_remote_catalogs_listed(false);
+    std::mem::forget(dir);
+    registries
+}
+
+/// The snapshot of `reg`, as the end of the local recovery takes it.
+fn snapshot(reg: &mut Registry, retention: &RetentionConfig) -> LocalState {
+    let mut local = LocalState::new(0, "logs", machine());
+    let catalogs = seed_from_catalog_files(reg, true);
+    local.take(reg, catalogs, retention, &IngestConfig::default());
+    local
+}
+
+/// The whole remote half for one tenant: snapshot, questions, answer applied.
+async fn compare_with<S: Storage>(
+    mut reg: Registry,
+    storage: &S,
+    retention: &RetentionConfig,
+) -> (TenantRegistries, Requests) {
+    let local = snapshot(&mut reg, retention);
+    let mut registries = registries_with(reg);
+    let remote = ask_remote(storage, local, long_timeout(), &CancellationToken::new())
         .await
-        .is_err()
-    );
-    assert_eq!(
-        wal::read_seq_highwater(&hw_path),
-        Some(777),
-        "highwater untouched on LIST error"
-    );
+        .unwrap();
+    let requests = remote.apply(&mut registries, |_| retention.clone());
+    assert!(registries.remote_catalogs_listed());
+    (registries, requests)
 }
 
-/// A LIST of only foreign-machine keys discovers no tenants and leaves the
-/// highwater untouched (remote_max stays 0).
+/// The requests in short: `file:<seq>`, `catalog:<seqs>`, `entry:<seq>`.
+fn in_short(requests: &Requests) -> Vec<String> {
+    let mut out = Vec::new();
+    for upload in &requests.uploads {
+        out.push(match upload {
+            UploaderRequest::Upload { seq, .. } => format!("file:{}", seq.seq),
+            UploaderRequest::UploadCatalog { seqs, .. } => format!("catalog:{seqs:?}"),
+        });
+    }
+    for entry in &requests.entries {
+        if let CatalogBuilderRequest::AddEntry { entry, .. } = entry {
+            out.push(format!("entry:{}", entry.id.seq));
+        }
+    }
+    out
+}
+
+fn track(reg: &mut Registry, id: file_registry::FileId) {
+    reg.sfst.track(id, ByteSize(1), empty_summary());
+}
+
+/// Put an object at each key.
+async fn put(op: &opendal::Operator, keys: &[&str]) {
+    for key in keys {
+        op.write(key, b"object".to_vec()).await.unwrap();
+    }
+}
+
+fn catalog_key(date: NaiveDate, identity: file_registry::Identity, max_seq: u64) -> String {
+    crate::remote_keys::catalog("logs", date, &tenant1(), identity, max_seq, 100, 200)
+}
+
+fn storage_of(op: &opendal::Operator) -> crate::storage::OpendalStorage {
+    crate::storage::OpendalStorage::from_operator(op.clone())
+}
+
+/// An index file goes only when its catalog is known to be on the remote, and
+/// after a restart only this comparison says so. The catalog is older than
+/// `max_age` here, as after a long downtime: a bound by date would hold the
+/// file on the disk for ever.
 #[tokio::test]
-async fn startup_sync_foreign_only_list_is_inert() {
-    let foreign = file_registry::Identity::new(machine2(), instance());
-    let (k1, _) = catalog_object(&TenantId::from("t1"), d(17), foreign, &[50]);
-    let (k2, _) = catalog_object(&TenantId::from("t2"), d(18), foreign, &[60]);
-    let hw = tempfile::tempdir().unwrap();
-    let hw_path = hw.path().join("hw");
-    wal::write_seq_highwater(&hw_path, 5).unwrap();
-    let catalog_base = tempfile::tempdir().unwrap();
-    let storage = crate::storage::MockStorage {
-        list_response: vec![k1, k2],
-        ..crate::storage::MockStorage::default()
+async fn a_catalog_on_the_remote_lets_its_local_index_files_go() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let old = chrono::Utc::now().date_naive() - chrono::Duration::days(30);
+    place_local_catalog(&mut reg, old, 10, 100, 200);
+    track(&mut reg, make_entry(10).id);
+    let (op, _op_tmp) = fs_operator();
+    put(&op, &[&catalog_key(old, ident(), 10)]).await;
+    let retention = RetentionConfig {
+        max_files: 100,
+        max_total_size: bytesize::ByteSize::b(u64::MAX),
+        max_age: std::time::Duration::from_secs(7 * 86_400),
+        horizon: std::time::Duration::from_secs(2 * 365 * 86_400),
     };
-    let tenants = startup_catalog_sync(
-        &storage,
-        "logs",
-        machine(),
-        catalog_base.path(),
-        &hw_path,
-        long_timeout(),
-    )
-    .await
-    .unwrap();
-    assert!(tenants.is_empty(), "no own-machine tenant discovered");
-    assert_eq!(
-        storage
+    run_recover_retention(&mut reg, &retention, true).await;
+    assert!(reg.sfst.get(10).is_some(), "nothing is confirmed yet");
+
+    let (mut registries, requests) = compare_with(reg, &storage_of(&op), &retention).await;
+
+    assert_eq!(in_short(&requests), Vec::<String>::new());
+    let reg = registries.get_mut(&tenant1()).unwrap();
+    assert!(reg.is_remote_cataloged(sk(10)) && reg.is_rotated(sk(10)));
+    run_recover_retention(reg, &retention, true).await;
+    assert!(reg.sfst.get(10).is_none());
+}
+
+/// A catalog missing from the remote, whose index file is there (a stop came
+/// before its upload), is uploaded, with the bytes of the local file.
+#[tokio::test]
+async fn a_catalog_that_the_remote_lacks_is_uploaded() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let local_path = place_local_catalog(&mut reg, d(17), 10, 100, 200);
+    track(&mut reg, make_entry(10).id);
+    let (op, _op_tmp) = fs_operator();
+    put(&op, &[&make_entry(10).remote_key]).await;
+    let storage = storage_of(&op);
+
+    let (registries, requests) = compare_with(reg, &storage, &evict_all_retention()).await;
+
+    assert_eq!(in_short(&requests), ["catalog:[10]"]);
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(!reg.is_remote_cataloged(sk(10)), "not before it is there");
+    let cancel = CancellationToken::new();
+    let mut uploader = crate::component::ComponentHandle::spawn::<
+        crate::uploader::Uploader<crate::storage::OpendalStorage>,
+    >(
+        crate::uploader::UploaderArgs {
+            storage,
+            max_concurrent: 4,
+        },
+        cancel.child_token(),
+    );
+    for upload in requests.uploads {
+        uploader.send(upload).unwrap();
+    }
+    let resp = uploader.recv().await.unwrap();
+    assert!(matches!(resp, UploaderResponse::CatalogUploaded { .. }));
+    let remote = op.read(&catalog_key(d(17), ident(), 10)).await.unwrap();
+    assert_eq!(remote.to_vec(), std::fs::read(&local_path).unwrap());
+    cancel.cancel();
+}
+
+/// The remote is not the one the local catalog was written for (the
+/// operator moved `remote_storage.uri` to an empty bucket): the catalog is
+/// missing there, and so is the index file it names. The catalog must not be
+/// uploaded as it is: once it lands, its files count as being on the remote
+/// and retention may delete the only copy. The index file is uploaded again
+/// instead, through the normal path.
+#[tokio::test]
+async fn a_catalog_whose_index_file_is_not_on_the_remote_does_not_vouch_for_it() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    place_local_catalog(&mut reg, d(17), 10, 100, 200);
+    track(&mut reg, make_entry(10).id);
+    let (op, _op_tmp) = fs_operator();
+
+    let (registries, requests) = compare_with(reg, &storage_of(&op), &evict_all_retention()).await;
+
+    assert_eq!(in_short(&requests), ["file:10"]);
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(!reg.is_uploaded(sk(10)) && !reg.is_rotated(sk(10)));
+}
+
+/// A catalog names two local index files; the remote has one of them. The
+/// catalog is not uploaded, and only the missing file loses its marks: the
+/// other one is on the remote, as the catalog said.
+#[tokio::test]
+async fn only_the_index_files_that_the_remote_lacks_lose_their_marks() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    place_local_catalog_of(&mut reg, d(17), &[9, 10], 100, 200);
+    for seq in [9, 10] {
+        track(&mut reg, make_entry(seq).id);
+    }
+    let (op, _op_tmp) = fs_operator();
+    put(&op, &[&make_entry(9).remote_key]).await;
+
+    let (registries, requests) = compare_with(reg, &storage_of(&op), &evict_all_retention()).await;
+
+    assert_eq!(in_short(&requests), ["file:10"]);
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(reg.is_uploaded(sk(9)) && reg.is_rotated(sk(9)));
+    assert!(!reg.is_remote_cataloged(sk(9)));
+    assert!(!reg.is_uploaded(sk(10)));
+}
+
+/// Only an index file that is still local can be lost by a catalog that
+/// vouches for it. An index file that is neither local nor on the remote
+/// (it was evicted before the remote changed) does not hold the catalog
+/// back: else the catalog would be refused at every start, and its local
+/// files uploaded again every time.
+#[tokio::test]
+async fn an_index_file_that_is_not_local_does_not_hold_its_catalog_back() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    place_local_catalog_of(&mut reg, d(17), &[9, 10], 100, 200);
+    track(&mut reg, make_entry(10).id);
+    let (op, _op_tmp) = fs_operator();
+    put(&op, &[&make_entry(10).remote_key]).await;
+
+    let (_, requests) = compare_with(reg, &storage_of(&op), &evict_all_retention()).await;
+
+    assert_eq!(in_short(&requests), ["catalog:[9, 10]"]);
+}
+
+/// A `stat` that fails says nothing about the index file, so it is uploaded
+/// again (the same bytes to the same key), and the catalog stays here.
+#[tokio::test]
+async fn an_index_file_that_cannot_be_asked_for_counts_as_missing() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    place_local_catalog(&mut reg, d(17), 10, 100, 200);
+    track(&mut reg, make_entry(10).id);
+    let storage = MockStorage {
+        stat: crate::storage::MockStat::Transient,
+        ..MockStorage::default()
+    };
+
+    let (_, requests) = compare_with(reg, &storage, &evict_all_retention()).await;
+
+    assert_eq!(in_short(&requests), ["file:10"]);
+}
+
+/// Nothing is asked about catalogs that hold no local index file back: those
+/// below the oldest local one of their own process instance, and those of an
+/// instance with none, whatever its seqs are.
+#[tokio::test]
+async fn the_floor_of_the_catalogs_asked_about_is_per_identity() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let prior = file_registry::Identity::new(machine(), instance2());
+    track(&mut reg, file_registry::FileId::new(ident(), 0, 20, 0));
+    place_local_catalog(&mut reg, d(17), 5, 100, 200);
+    place_local_catalog_for(&mut reg, d(17), ident(), 20, 100, 200);
+    place_local_catalog_for(&mut reg, d(17), prior, 50, 100, 200);
+    // Every catalog is missing on this remote, and every index file is there.
+    let storage = MockStorage {
+        stat: crate::storage::MockStat::Found,
+        ..MockStorage::default()
+    };
+
+    let (_, requests) = compare_with(reg, &storage, &evict_all_retention()).await;
+
+    assert_eq!(in_short(&requests), ["catalog:[20]"]);
+}
+
+/// A confirmed catalog marks its index files under ITS OWN identity, not the
+/// running process's.
+#[tokio::test]
+async fn a_confirmed_catalog_marks_under_its_own_identity() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let prior = file_registry::Identity::new(machine(), instance2());
+    track(&mut reg, file_registry::FileId::new(prior, 0, 7, 0));
+    place_local_catalog_for(&mut reg, d(17), prior, 7, 100, 200);
+    let (op, _op_tmp) = fs_operator();
+    put(&op, &[&catalog_key(d(17), prior, 7)]).await;
+
+    let (registries, _) = compare_with(reg, &storage_of(&op), &evict_all_retention()).await;
+
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(reg.is_remote_cataloged(file_registry::SeqKey::new(prior, 7)));
+    assert!(!reg.is_remote_cataloged(sk(7)));
+}
+
+/// A catalog that retention is about to delete is not uploaded: the upload
+/// reads the file, and would race with its deletion.
+#[tokio::test]
+async fn a_catalog_that_retention_takes_is_not_uploaded() {
+    let past = chrono::Utc::now().date_naive() - chrono::Duration::days(10);
+    let week = RetentionConfig {
+        horizon: std::time::Duration::from_secs(7 * 86_400),
+        ..evict_all_retention()
+    };
+    for (date, marked, expected) in [
+        (d(17), false, vec!["catalog:[10]".to_string()]),
+        // Past the horizon when it is asked about.
+        (past, false, vec![]),
+        // Marked by retention between the snapshot and the answer.
+        (d(17), true, vec![]),
+    ] {
+        let catalog_dir = tempfile::tempdir().unwrap();
+        let mut reg = make_registry(catalog_dir.path());
+        let path = place_local_catalog(&mut reg, date, 10, 100, 200);
+        track(&mut reg, make_entry(10).id);
+        let retention = match date == past {
+            true => week.clone(),
+            false => evict_all_retention(),
+        };
+        let storage = MockStorage {
+            stat: crate::storage::MockStat::Found,
+            ..MockStorage::default()
+        };
+        let local = snapshot(&mut reg, &retention);
+        if marked {
+            reg.catalog_files.mark_pending_deletion(&path);
+        }
+        let mut registries = registries_with(reg);
+        let remote = ask_remote(&storage, local, long_timeout(), &CancellationToken::new())
+            .await
+            .unwrap();
+        let requests = remote.apply(&mut registries, |_| retention.clone());
+        assert_eq!(in_short(&requests), expected, "{date} {marked}");
+    }
+}
+
+/// The files that no catalog names: one on the remote is cataloged and not
+/// uploaded again, one that is not there is uploaded. Another machine's file,
+/// another instance's at the same seq, and what is no index file say nothing
+/// about a local one.
+#[tokio::test]
+async fn the_backlog_is_cataloged_or_uploaded() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let (uploaded, key) = remote_sfst_key(10);
+    let (never_uploaded, _) = remote_sfst_key(11);
+    track(&mut reg, uploaded);
+    track(&mut reg, never_uploaded);
+    let prior = file_registry::Identity::new(machine(), instance2());
+    let foreign = file_registry::Identity::new(machine2(), instance());
+    let today = chrono::Utc::now().date_naive();
+    let prefix = crate::remote_keys::sfst_prefix("logs", &tenant1(), today);
+    let storage = MockStorage {
+        list_response: vec![
+            key.clone(),
+            remote_sfst_key_for(prior, 11).1,
+            remote_sfst_key_for(foreign, 11).1,
+            remote_sfst_key(12).1,
+            format!("{prefix}not-a-valid-file-id"),
+        ],
+        ..MockStorage::default()
+    };
+
+    let (registries, requests) = compare_with(reg, &storage, &today_window_retention()).await;
+
+    assert_eq!(in_short(&requests), ["file:11", "entry:10"]);
+    let CatalogBuilderRequest::AddEntry { date, entry, .. } = &requests.entries[0] else {
+        panic!("not an entry");
+    };
+    assert_eq!((*date, &entry.remote_key), (today, &key));
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(reg.is_uploaded(sk(10)) && !reg.is_remote_cataloged(sk(10)));
+    assert!(!reg.is_uploaded(sk(11)));
+}
+
+/// The local catalogs are lost and the index files are not: the catalogs that
+/// name those are read on the remote, so the files are neither uploaded nor
+/// cataloged again, and may leave. A catalog that names none is not read.
+#[tokio::test]
+async fn catalogs_only_on_the_remote_vouch_for_the_backlog() {
+    let (key, bytes) = catalog_object(&tenant1(), d(17), ident(), &[9, 10]);
+    for (body, expected, reads) in [
+        (bytes, vec![], 1),
+        // One that is damaged there vouches for nothing.
+        (
+            b"damaged".to_vec(),
+            vec!["file:9".to_string(), "file:10".to_string()],
+            1,
+        ),
+    ] {
+        let catalog_dir = tempfile::tempdir().unwrap();
+        let mut reg = make_registry(catalog_dir.path());
+        for seq in [9, 10] {
+            let summary = sfst::Summary {
+                min_timestamp_s: 100,
+                max_timestamp_s: 200,
+                ..empty_summary()
+            };
+            reg.sfst.track(make_entry(seq).id, ByteSize(1), summary);
+        }
+        let prior = file_registry::Identity::new(machine(), instance2());
+        let mut storage = MockStorage {
+            list_response: vec![
+                key.clone(),
+                // Below the files, of another instance, of another time.
+                catalog_key(d(17), ident(), 8),
+                catalog_key(d(17), prior, 50),
+                crate::remote_keys::catalog("logs", d(17), &tenant1(), ident(), 60, 300, 400),
+            ],
+            ..MockStorage::default()
+        };
+        storage.read_bodies.insert(key.clone(), body);
+
+        let (registries, requests) = compare_with(reg, &storage, &evict_all_retention()).await;
+
+        assert_eq!(in_short(&requests), expected);
+        let calls = storage
             .read_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "foreign keys are never downloaded"
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(calls, reads);
+        let reg = registries.get(&tenant1()).unwrap();
+        for seq in [9, 10] {
+            assert_eq!(reg.is_remote_cataloged(sk(seq)), expected.is_empty());
+        }
+    }
+}
+
+/// What happens after the snapshot is the running path's: a file made since is
+/// neither uploaded nor cataloged by recovery, though the remote may have it
+/// already, and one that is gone is not either.
+#[tokio::test]
+async fn only_files_of_the_snapshot_are_acted_on() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    for seq in [1, 2] {
+        track(&mut reg, remote_sfst_key(seq).0);
+    }
+    let storage = MockStorage {
+        list_response: vec![remote_sfst_key(1).1, remote_sfst_key(3).1],
+        ..MockStorage::default()
+    };
+    let retention = today_window_retention();
+    let local = snapshot(&mut reg, &retention);
+    for seq in [3, 4] {
+        track(&mut reg, remote_sfst_key(seq).0);
+    }
+    for seq in [1, 2] {
+        reg.evict_seq(sk(seq));
+    }
+    // Another instance's file at the sequence of one that is gone.
+    let other = file_registry::Identity::new(machine(), instance2());
+    track(&mut reg, remote_sfst_key_for(other, 2).0);
+    let mut registries = registries_with(reg);
+
+    let remote = ask_remote(&storage, local, long_timeout(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let requests = remote.apply(&mut registries, |_| retention.clone());
+
+    assert_eq!(in_short(&requests), Vec::<String>::new());
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(!reg.is_uploaded(sk(3)));
+}
+
+/// Every catalog of this machine is held by name after a wipe, over tenants
+/// and dates (also the tenant of an agent without authentication), and none is
+/// read. A real store with nested directories: a LIST that is not recursive
+/// would find none.
+#[tokio::test]
+async fn the_listing_names_the_catalogs_of_every_date_and_tenant() {
+    let (op, _op_tmp) = fs_operator();
+    let foreign = file_registry::Identity::new(machine2(), instance());
+    let default = TenantId::default_tenant();
+    let mut own = Vec::new();
+    for (tenant, date, seqs) in [
+        ("t1", d(17), [1, 2]),
+        ("t1", d(18), [3, 4]),
+        ("t2", d(17), [5, 6]),
+        (default.as_str(), d(18), [7, 8]),
+    ] {
+        let tenant = TenantId::from(tenant);
+        let (key, _) = catalog_object(&tenant, date, ident(), &seqs);
+        put(&op, &[&key]).await;
+        own.push((tenant, key));
+    }
+    let (foreign_key, _) = catalog_object(&TenantId::from("t3"), d(17), foreign, &[50]);
+    put(
+        &op,
+        &[&foreign_key, "v2/logs/catalog/2026-04-17/t1/junk.catalog"],
+    )
+    .await;
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let reg = make_registry(catalog_dir.path());
+
+    let (registries, _) = compare_with(reg, &storage_of(&op), &evict_all_retention()).await;
+
+    let mut found = Vec::new();
+    for tenant in registries.tenant_ids() {
+        let files = &registries.get(&tenant).unwrap().catalog_files;
+        assert!(files.is_empty(), "no local file");
+        for (_, file) in files.by_name_overlapping(&everything()) {
+            let key = crate::remote_keys::ParsedCatalogKey::of(&tenant, file);
+            found.push((tenant.clone(), key.remote_key("logs")));
+        }
+    }
+    found.sort();
+    own.sort();
+    assert_eq!(found, own);
+    assert!(registries.get(&TenantId::from("t3")).is_none());
+}
+
+fn everything() -> file_registry::Query {
+    file_registry::Query {
+        time_range: 0..u32::MAX,
+        partition_keys: Vec::new(),
+    }
+}
+
+/// Names that are no catalog's are skipped: a bad tenant, a path out of the
+/// tree, a wrong number of segments, and a directory placeholder.
+#[tokio::test]
+async fn hostile_names_are_skipped() {
+    let storage = MockStorage {
+        list_response: vec![
+            "v2/logs/catalog/2026-04-17/bad!tenant/x.catalog".to_owned(),
+            "v2/logs/catalog/2026-04-17/../etc/passwd".to_owned(),
+            "v2/logs/catalog/2026-04-17".to_owned(),
+            "v2/logs/catalog/2026-04-17/t1/".to_owned(),
+        ],
+        ..MockStorage::default()
+    };
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let reg = make_registry(catalog_dir.path());
+    let (registries, _) = compare_with(reg, &storage, &evict_all_retention()).await;
+    assert_eq!(registries.tenant_ids(), [tenant1()]);
+    let files = &registries.get(&tenant1()).unwrap().catalog_files;
+    assert_eq!(files.by_name_overlapping(&everything()).count(), 0);
+}
+
+/// Names past the tenant's horizon are not taken, and make no tenant.
+#[tokio::test]
+async fn names_past_the_horizon_are_not_taken() {
+    let today = chrono::Utc::now().date_naive();
+    let of = |tenant: &str, days: i64, seq: u64| {
+        let date = today - chrono::Duration::days(days);
+        catalog_object(&TenantId::from(tenant), date, ident(), &[seq]).0
+    };
+    let storage = MockStorage {
+        list_response: vec![of("tenant1", 8, 1), of("tenant1", 7, 2), of("gone", 8, 3)],
+        ..MockStorage::default()
+    };
+    let week = RetentionConfig {
+        horizon: std::time::Duration::from_secs(7 * 86_400),
+        ..evict_all_retention()
+    };
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let reg = make_registry(catalog_dir.path());
+    let (registries, _) = compare_with(reg, &storage, &week).await;
+    let files = &registries.get(&tenant1()).unwrap().catalog_files;
+    let held = files.by_name_overlapping(&everything());
+    assert_eq!(held.map(|(_, f)| f.max_seq).collect::<Vec<_>>(), [2]);
+    assert_eq!(registries.tenant_ids(), [tenant1()]);
+}
+
+/// A damaged local catalog is known by name after the comparison, so the query
+/// that needs it downloads it.
+#[tokio::test]
+async fn a_quarantined_catalog_is_known_by_name_again() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let mut reg = make_registry(catalog_dir.path());
+    let path = place_local_catalog(&mut reg, d(17), 10, 100, 200);
+    std::fs::write(&path, b"torn").unwrap();
+    let storage = MockStorage {
+        list_response: vec![catalog_key(d(17), ident(), 10)],
+        ..MockStorage::default()
+    };
+    let (registries, _) = compare_with(reg, &storage, &evict_all_retention()).await;
+    let files = &registries.get(&tenant1()).unwrap().catalog_files;
+    assert!(files.is_by_name(&path) && files.is_empty());
+    assert!(quarantine_exists(&path));
+}
+
+/// A store whose first `failures` LISTs fail or hang, and which then answers
+/// that it has nothing: an outage that ends.
+struct RecoveringStorage {
+    failures: usize,
+    hang: bool,
+    list_calls: std::sync::atomic::AtomicUsize,
+}
+
+impl Storage for RecoveringStorage {
+    async fn write(&self, _: &str, _: Vec<u8>) -> Result<WriteMeta, StorageError> {
+        unreachable!("the comparison writes nothing")
+    }
+    async fn list(&self, _prefix: &str) -> Result<Vec<String>, StorageError> {
+        let calls = &self.list_calls;
+        if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= self.failures {
+            return Ok(Vec::new());
+        }
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Err(StorageError::Other(anyhow::anyhow!("connection refused")))
+    }
+    async fn read(&self, _: &str) -> Result<Vec<u8>, StorageError> {
+        unreachable!("an empty listing has nothing to read")
+    }
+    async fn read_soon(&self, _: &str) -> Result<Vec<u8>, StorageError> {
+        unreachable!("only queries read so")
+    }
+    async fn read_range(&self, _: &str, _: std::ops::Range<u64>) -> Result<Vec<u8>, StorageError> {
+        unreachable!("the recovery reads whole objects")
+    }
+    async fn stat(&self, _: &str) -> Result<(), StorageError> {
+        unreachable!("no local catalog, so nothing to ask for")
+    }
+}
+
+/// A store that refuses, or that does not answer in time, is asked again until
+/// it answers, and the backlog waits for that.
+#[tokio::test(start_paused = true)]
+async fn the_remote_is_asked_until_it_answers() {
+    for (hang, expected_s) in [(false, 60), (true, 60 + 2 * 300)] {
+        let storage = RecoveringStorage {
+            failures: 2,
+            hang,
+            list_calls: Default::default(),
+        };
+        let catalog_dir = tempfile::tempdir().unwrap();
+        let mut reg = make_registry(catalog_dir.path());
+        track(&mut reg, remote_sfst_key(1).0);
+        let started = tokio::time::Instant::now();
+        let (_, requests) = compare_with(reg, &storage, &today_window_retention()).await;
+        assert_eq!(in_short(&requests), ["file:1"]);
+        assert_eq!(started.elapsed().as_secs(), expected_s, "hang: {hang}");
+    }
+}
+
+/// The end of the ledger ends the wait for a store that hangs.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_ends_the_wait_for_the_remote() {
+    let storage = RecoveringStorage {
+        failures: usize::MAX,
+        hang: true,
+        list_calls: Default::default(),
+    };
+    let cancel = CancellationToken::new();
+    let local = LocalState::new(0, "logs", machine());
+    let (remote, ()) = tokio::join!(
+        ask_remote(&storage, local, long_timeout(), &cancel),
+        async {
+            tokio::time::sleep(std::time::Duration::from_secs(1000)).await;
+            cancel.cancel();
+        }
     );
-    assert_eq!(
-        wal::read_seq_highwater(&hw_path),
-        Some(5),
-        "highwater untouched"
-    );
+    assert!(remote.is_none());
 }

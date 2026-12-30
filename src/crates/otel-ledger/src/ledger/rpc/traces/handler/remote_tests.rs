@@ -507,3 +507,98 @@ async fn catalogs_are_read_off_the_registry_lock() {
     assert_eq!(v["status"], json!({"complete": true}));
     assert_eq!(v["items"]["returned"], 1);
 }
+
+/// Both files evicted, and only the remote has their catalogs.
+async fn wiped_setup() -> (OtelTracesHandler, TestRemote, Arc<RwLock<TenantRegistries>>) {
+    let registries = make_registries();
+    let remote = TestRemote::new(64 * MIB);
+    for (seq, reqs) in [(1, file_one()), (2, file_two())] {
+        remote
+            .evicted(&registries, "default", test_identity(), seq, reqs)
+            .await;
+    }
+    let mut guard = registries.write().await;
+    crate::test_helpers::wipe_catalogs(&mut guard, &remote.objects, "traces");
+    drop(guard);
+    let read = crate::test_helpers::remote_with_catalogs(
+        &remote.objects,
+        remote.cache.clone(),
+        &registries,
+        "traces",
+        test_identity().machine_id,
+    );
+    let handler = OtelTracesHandler::new(
+        Arc::clone(&registries),
+        Arc::new(ChunkCache::new(64 * 1024 * 1024)),
+        Arc::new(crate::ledger::wal_prefix::WalPrefixes::new(4)),
+        Some(read),
+    );
+    (handler, remote, registries)
+}
+
+#[tokio::test]
+async fn after_a_wipe_the_answers_are_the_same_and_only_the_windows_catalogs_come() {
+    let first_half = json!({"trace": {"id": trace_id(0x0B), "after": T_S, "before": T_S + 25}});
+    for (body, catalogs) in [
+        (first_half, 1),
+        (trace_body(0x0C), 2),
+        (functions_body(20), 2),
+        (functions_body(2), 2),
+    ] {
+        let (evicted, _, _) = evicted_setup(64 * MIB).await;
+        let (wiped, _remote, registries) = wiped_setup().await;
+        let expected = call(&evicted, body.clone()).await.unwrap();
+        let got = call(&wiped, body.clone()).await.unwrap();
+        assert_eq!(got, expected, "{body}");
+        let local = crate::test_helpers::local_catalogs(&registries, "default").await;
+        assert_eq!(local, catalogs, "{body}");
+    }
+}
+
+/// The modes that download no index file download no catalog either: a lookup
+/// over all time would fetch every one. Each is reported as an unreadable one,
+/// and the local ones are read.
+#[tokio::test]
+async fn suggestions_and_unbounded_lookups_download_no_catalog() {
+    let (h, remote, registries) = wiped_setup().await;
+    let partial = json!({"partial": ["remote_unavailable"]});
+    let suggest = json!({"suggest": {"after": T_S, "before": T_S + 100}});
+    let lookup = json!({"trace": {"id": trace_id(0x0B)}});
+    for body in [&suggest, &lookup] {
+        let v = call(&h, body.clone()).await.unwrap();
+        assert_eq!(v["status"], partial, "{body}");
+    }
+    let local = crate::test_helpers::local_catalogs(&registries, "default").await;
+    assert_eq!(local, 0);
+    assert_eq!(remote.cache.file_count(), 0);
+}
+
+/// Until the remote's catalogs are known, every mode answers from the local
+/// files and says that remote data may be missing.
+#[tokio::test]
+async fn before_the_remotes_catalogs_are_known_every_answer_is_partial() {
+    let registries = make_registries();
+    install_sealed(&registries, "default", 1, file_one()).await;
+    registries.write().await.set_remote_catalogs_listed(false);
+    let remote = TestRemote::new(64 * MIB);
+    let h = handler(Arc::clone(&registries), &remote);
+    let partial = json!({"partial": ["remote_unavailable"]});
+
+    let lookup = json!({"trace": {"id": trace_id(0x0B)}});
+    for body in [trace_body(0x0B), lookup] {
+        let v = call(&h, body.clone()).await.unwrap();
+        assert_eq!(v["status"], partial, "{body}");
+        assert_eq!(v["items"]["returned"], 2, "{body}");
+    }
+    let suggest = json!({"suggest": {"after": T_S, "before": T_S + 100}});
+    let v = call(&h, suggest).await.unwrap();
+    assert_eq!(v["status"], partial);
+    let v = call(&h, functions_body(20)).await.unwrap();
+    assert_eq!(v["data"]["status"], partial);
+    assert_eq!(v["data"]["overview"]["status"], partial);
+    assert_eq!(traces_of(&v["data"]), ["0b", "0a"]);
+
+    registries.write().await.set_remote_catalogs_listed(true);
+    let v = list(&h, 20).await;
+    assert_eq!(v["status"], json!({"complete": true}));
+}

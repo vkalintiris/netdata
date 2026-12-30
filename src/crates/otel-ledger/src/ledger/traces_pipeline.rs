@@ -35,8 +35,8 @@ use file_lifecycle::ArgShim;
 use file_lifecycle::Pipeline;
 use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::component::ComponentHandle;
-use file_lifecycle::ipc::{CleanerRequest, CleanerResponse, UploaderRequest, UploaderResponse};
-use file_lifecycle::remote_read::RemoteRead;
+use file_lifecycle::ipc::{CleanerRequest, CleanerResponse};
+use file_lifecycle::recovery::LocalState;
 use file_lifecycle::storage::OpendalStorage;
 
 use super::rpc::OtelTracesHandler;
@@ -58,18 +58,15 @@ pub(crate) async fn build_traces_pipeline(
     signal: Signal,
     config: &LifecycleConfig,
     own_machine: file_registry::MachineId,
-    seq_highwater_path: &std::path::Path,
-    startup_op_timeout: std::time::Duration,
     cancel: &CancellationToken,
     cleaner: &mut ComponentHandle<CleanerRequest, CleanerResponse>,
-    uploader: Option<&mut ComponentHandle<UploaderRequest, UploaderResponse>>,
     storage: Option<&OpendalStorage>,
     read_cache: Option<&file_cache::FileCache>,
     chunk_cache: Arc<ChunkCache>,
     prefixes: Arc<super::wal_prefix::WalPrefixes>,
     indexing_operations: &IndexingOperations,
     pipeline_tx: &mpsc::UnboundedSender<(Signal, PipelineResp)>,
-) -> anyhow::Result<Pipeline> {
+) -> anyhow::Result<(Pipeline, LocalState)> {
     // The traces indexer: its indexing operations decode ng-flatten trace
     // frames (payload format 3) into a trace SFST (full span columns + TIDX +
     // TBLM + EVNB/LNKB).
@@ -78,27 +75,23 @@ pub(crate) async fn build_traces_pipeline(
         cancel.child_token(),
     );
 
-    // Owned clones for the handler closure (the builder only borrows
-    // `storage` for recovery): reading evicted files back needs the
-    // storage client + the download cache every signal shares.
-    let remote = match (storage, read_cache) {
-        (Some(storage), Some(cache)) => Some(RemoteRead::new(storage.clone(), cache.clone())),
-        _ => None,
-    };
+    // Owned clones for the handler closure: reading evicted files back needs
+    // the storage client + the download cache every signal shares.
+    let remote = storage.cloned().zip(read_cache.cloned());
 
     super::pipeline::build_pipeline(
         signal,
         config,
         own_machine,
-        seq_highwater_path,
-        startup_op_timeout,
         cancel,
         cleaner,
-        uploader,
-        storage,
+        storage.is_some(),
         indexer,
         pipeline_tx,
         move |registries| {
+            let remote = remote.map(|(storage, cache)| {
+                super::pipeline::remote_read(storage, cache, &registries, signal, own_machine)
+            });
             let traces_handler = OtelTracesHandler::new(registries, chunk_cache, prefixes, remote);
             let handler: Arc<dyn RawFunctionHandler> =
                 Arc::new(HandlerAdapter::new(traces_handler));

@@ -35,11 +35,10 @@
 //!   accepted by [`ipc::accept_writer`] (ferryboat framing over
 //!   `wal::Message`); the connecting side is otel-ingestor's
 //!   `LedgerSender`.
-//! - Recovery: [`recovery`] reconciles local disk, the in-memory
-//!   registries, and remote storage in three per-signal phases before the
-//!   run loop starts — the required startup catalog diff-sync
-//!   (`startup`), the per-tenant local replay with retention eviction
-//!   (`local`), and the per-tenant remote reconciliation (`remote`).
+//! - Recovery: [`recovery`] brings the in-memory registries in line with the
+//!   local disk before the run loop starts (`local`: the per-tenant replay
+//!   with retention eviction), and with remote storage in the background
+//!   after it (`remote`), so a store that does not answer delays no start.
 //!
 //! # Modules
 //!
@@ -84,8 +83,9 @@
 //! - [`query`] — per-tenant remote candidate selection: the remote-only
 //!   catalog entries a query must fetch back, planned as
 //!   [`query::RemotePlan`] off the registry lock.
-//! - [`recovery`] — the 3-phase startup reconciliation described above
-//!   (`startup`/`local`/`remote`).
+//! - [`catalog_fetch`] — the download of the catalogs that a query needs and
+//!   only remote storage has, between the two steps of such a plan.
+//! - [`recovery`] — the reconciliation described above (`local`/`remote`).
 //! - [`upload_retry`] — the capped exponential-backoff retry queue that
 //!   re-issues failed SFST and catalog uploads.
 //! - [`helpers`] — pure mapping helpers: the config ↔ format/catalog-struct
@@ -107,6 +107,7 @@
 //! above, depending on `otel-bridge`, `ferryboat`, and `wal` instead.
 
 pub mod catalog_builder;
+pub mod catalog_fetch;
 pub mod chunk;
 pub mod cleaner;
 pub mod component;

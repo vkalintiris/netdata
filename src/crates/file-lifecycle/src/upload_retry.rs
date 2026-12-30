@@ -1,8 +1,8 @@
 //! Steady-state retry of failed uploads.
 //!
 //! [`UploadRetry`] is a passive, in-memory queue of uploader requests the
-//! remote rejected. It persists nothing: after a restart, recovery's
-//! `recover_unuploaded` re-derives the backlog from disk. `otel-ledger`'s
+//! remote rejected. It persists nothing: after a restart, recovery
+//! re-derives the backlog from disk (`recovery/remote.rs`). `otel-ledger`'s
 //! `Ledger` drives it — `record_failure` on `*Failed` uploader responses
 //! (only while the local file still exists; an evicted file can never
 //! upload), `take_due` on its 30-second retry timer with due requests
@@ -11,7 +11,7 @@
 //!
 //! Before this queue, `*Failed` responses were logged and dropped, so a
 //! transient remote outage stranded those files until the next process
-//! restart re-drove `recover_unuploaded`. Capped exponential backoff now
+//! restart uploaded the backlog again. Capped exponential backoff now
 //! re-issues failed SFST and catalog uploads automatically once the remote
 //! recovers.
 //!

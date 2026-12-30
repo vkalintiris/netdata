@@ -36,14 +36,11 @@
 //! 2. The supervisor sends `Configure` with the worker's resolved config,
 //!    to one worker at a time, and waits for that worker's answer: the
 //!    ledger first, then the ingestor. The ingestor must not write before
-//!    the ledger's `Ready`, for two reasons:
-//!    - The ledger's start-up recovery takes every WAL file on the disk as
-//!      a closed file of the last run (`wal::Registry::recover`): it indexes
-//!      the file and deletes it. A file that a live ingestor still writes
-//!      would lose the records that come after the indexing.
-//!    - Both write the seq high-water file (`wal/src/seq.rs`), which has
-//!      one writer at a time: the ledger's start-up raises it to what the
-//!      remote holds, and the ingestor reads it and writes it from then on.
+//!    the ledger's `Ready`: the ledger's start-up recovery takes every WAL
+//!    file on the disk as a closed file of the last run
+//!    (`wal::Registry::recover`), indexes it and deletes it. A file that a
+//!    live ingestor still writes would lose the records that come after the
+//!    indexing.
 //!
 //!    The event socket is not a reason: the ingestor connects to it by
 //!    itself, with retries, and the ledger binds it only after its own
@@ -62,13 +59,13 @@
 //!    progress and chart data between the agent and the workers.
 //!
 //! A worker's start-up has no limit: the ledger indexes its whole backlog of
-//! WAL files, and with remote storage enabled it waits until the remote
-//! answers. The supervisor honours a stop request (the agent's `QUIT`, the end
-//! of its input, SIGINT, SIGTERM) from step 2 on (before it, a signal ends
-//! the supervisor by its default action). Until the ingestor's
-//! `Ready` it ends the workers at once: none of them serves yet, and a worker
-//! in its start-up cannot be asked to leave. After it, a stop is the one of
-//! the main loop ([`shutdown`]).
+//! WAL files. It waits for nothing remote: what needs remote storage runs
+//! after its `Ready` (`file_lifecycle::recovery`). The supervisor honours a
+//! stop request (the agent's `QUIT`, the end of its input, SIGINT, SIGTERM)
+//! from step 2 on (before it, a signal ends the supervisor by its default
+//! action). Until the ingestor's `Ready` it ends the workers at once: none of
+//! them serves yet, and a worker in its start-up cannot be asked to leave.
+//! After it, a stop is the one of the main loop ([`shutdown`]).
 
 pub mod config;
 pub mod driver;

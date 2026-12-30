@@ -213,9 +213,10 @@ impl TracesSourceSupplier {
     /// query whose remote footprint exceeds the download cache fails
     /// ([`CaptureError::TooLarge`]) before any WAL work or download, and the
     /// union of every range's remote files is then downloaded once. Under
-    /// [`RemotePolicy::Skip`], nothing downloads and every planned remote
-    /// file becomes an unavailable source. A cancelled call returns no
-    /// copies.
+    /// [`RemotePolicy::Skip`], nothing downloads, no catalog either, and every
+    /// planned remote file becomes an unavailable source. So does, under both,
+    /// each catalog that could not be read, and the whole range while the
+    /// remote's catalogs are not known. A cancelled call returns no copies.
     ///
     /// Sets `progress`'s total before the downloads: the sources of the
     /// DISTINCT ranges (each is walked by one engine pass that ticks
@@ -280,9 +281,11 @@ impl TracesSourceSupplier {
             mut per_range,
             union,
             unreadable,
+            not_listed,
         } = match (&self.remote, remote_input) {
             (Some(remote), Some(input)) => match remote_policy {
                 RemotePolicy::Download => {
+                    let input = remote.complete_plan(input, cancel).await;
                     let capacity = remote.cache().capacity();
                     tokio::task::spawn_blocking(move || input.plan_within(capacity))
                         .await
@@ -292,7 +295,8 @@ impl TracesSourceSupplier {
                             capacity: too_large.capacity,
                         })?
                 }
-                // Nothing downloads, so the cache's capacity is moot.
+                // Nothing downloads, so the cache's capacity is moot, and a
+                // catalog that only the remote has is an unreadable one.
                 RemotePolicy::Skip => tokio::task::spawn_blocking(move || input.plan())
                     .await
                     .map_err(CaptureError::Planning)?,
@@ -332,22 +336,30 @@ impl TracesSourceSupplier {
             .iter()
             .map(|(sealed, wal_descs)| local_sources(sealed, wal_descs, &resolved))
             .collect();
-        // The unreadable catalogs each range overlaps: their entries are
-        // unknown, so each is one unavailable source over its span.
-        let unreadable_per_range: Vec<Vec<&CatalogFile>> = distinct
+        // What each range may miss without knowing which files: the unreadable
+        // catalogs it overlaps, each one unavailable source over its span, and
+        // one over the whole range while the remote's catalogs are not known.
+        let unknown_per_range: Vec<Vec<TraceSource>> = distinct
             .iter()
             .map(|q| {
-                unreadable
+                let catalogs = unreadable
                     .iter()
                     .filter(|c| q.overlaps(c.min_timestamp_s, c.max_timestamp_s))
-                    .collect()
+                    .map(|c| {
+                        unavailable(catalog_source_id(c), c.min_timestamp_s, c.max_timestamp_s)
+                    });
+                let range = &q.time_range;
+                let whole = (not_listed && !range.is_empty()).then(|| {
+                    unavailable(NOT_LISTED_SOURCE_ID.to_string(), range.start, range.end - 1)
+                });
+                catalogs.chain(whole).collect()
             })
             .collect();
         let sources_total: usize = distinct_sources
             .iter()
             .zip(&per_range)
-            .zip(&unreadable_per_range)
-            .map(|((local, remote), catalogs)| local.len() + remote.len() + catalogs.len())
+            .zip(&unknown_per_range)
+            .map(|((local, remote), unknown)| local.len() + remote.len() + unknown.len())
             .sum();
         let downloads = match remote_policy {
             RemotePolicy::Download => union.len(),
@@ -382,10 +394,10 @@ impl TracesSourceSupplier {
         // one file has one name wherever its bytes come from.
         let downloaded: HashMap<FileId, &file_registry::SelectedFile> =
             downloaded.iter().map(|f| (f.id, f)).collect();
-        for ((sources, remote), catalogs) in distinct_sources
+        for ((sources, remote), unknown) in distinct_sources
             .iter_mut()
             .zip(&per_range)
-            .zip(&unreadable_per_range)
+            .zip(unknown_per_range)
         {
             for entry in remote {
                 let source_id = SourceId::new(entry.id.to_filename(SFST_EXT));
@@ -402,17 +414,7 @@ impl TracesSourceSupplier {
                     }),
                 });
             }
-            for catalog in catalogs {
-                sources.push(TraceSource::Unavailable(TraceUnavailable {
-                    source_id: SourceId::new(catalog_source_id(catalog)),
-                    summary: sfst::Summary {
-                        min_timestamp_s: catalog.min_timestamp_s,
-                        max_timestamp_s: catalog.max_timestamp_s,
-                        record_count: 0,
-                        content_meta: Vec::new(),
-                    },
-                }));
-            }
+            sources.extend(unknown);
         }
         let sets = per_copy
             .iter()
@@ -542,6 +544,23 @@ fn local_sources(
         }
     }
     sources
+}
+
+/// The source id of the remote files that are not known because the remote's
+/// catalogs are not; no file and no catalog has this name.
+const NOT_LISTED_SOURCE_ID: &str = "remote-files-not-listed";
+
+/// A source for data of these seconds that is missing, nobody knows how much.
+fn unavailable(source_id: String, min_timestamp_s: u32, max_timestamp_s: u32) -> TraceSource {
+    TraceSource::Unavailable(TraceUnavailable {
+        source_id: SourceId::new(source_id),
+        summary: sfst::Summary {
+            min_timestamp_s,
+            max_timestamp_s,
+            record_count: 0,
+            content_meta: Vec::new(),
+        },
+    })
 }
 
 /// An unreadable catalog's source id: its filename, which encodes its

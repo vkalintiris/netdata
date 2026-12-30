@@ -24,9 +24,8 @@
 //! `create_shared_writer_state`), sfsq-cli's discovery
 //! (`src/crates/sfsq-cli/src/discover.rs` `discover`). The
 //! `spawn_blocking` sites the crate root cites (file-lifecycle's
-//! `catalog_builder.rs` `write_local_atomic`, `recovery/startup.rs`
-//! `download_and_install`) wrap `durable::write_atomic` writes, not
-//! these scans.
+//! `catalog_builder.rs` `write_local_atomic`, `catalog_fetch.rs`'
+//! installs) wrap file writes, not these scans.
 //!
 //! Consumers (grep-verified): the wal and sfst registries (recovery scans
 //! and per-directory max seq; [`FileRegistry`](crate::FileRegistry) composes

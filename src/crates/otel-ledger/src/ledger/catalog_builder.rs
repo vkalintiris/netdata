@@ -50,8 +50,8 @@ impl Ledger {
                 let registries = pipeline.registries().clone();
 
                 // Remote key mirrors the local `{date}/{tenant}/{filename}`
-                // layout (`remote_keys::catalog`): startup's catalog diff-sync
-                // LISTs the signal's catalog prefix and parses these keys back.
+                // layout (`remote_keys::catalog`): recovery LISTs the signal's
+                // catalog prefix and parses these keys back.
                 let remote_key = file_lifecycle::remote_keys::catalog(
                     pipeline.signal(),
                     date,
@@ -136,9 +136,9 @@ impl Ledger {
     /// Only the LOCAL writes matter here: each `Rotated` handled here still
     /// registers the file and queues an upload, but the ledger leaves right
     /// after the flush and does not wait for uploads: against a real remote
-    /// they do not finish. The next start's
-    /// `recovery::remote::reconcile_local_catalog_uploads` uploads every
-    /// local catalog that the remote does not have. The drain also
+    /// they do not finish. After the next start, recovery uploads every
+    /// local catalog that the remote does not have (`recovery/remote.rs`). The
+    /// drain also
     /// services `Indexer` responses (a late indexing operation still
     /// registers its SFST and queues its WAL delete) and counts a
     /// `WorkerGone` builder as done — unlike the run loop, where worker death
@@ -180,6 +180,9 @@ impl Ledger {
                     Some((signal, PipelineResp::Indexer(resp))) => {
                         self.handle_indexer_resp(signal, resp).await
                     }
+                    // What it calls for would not finish: the next start asks
+                    // remote storage again.
+                    Some((_, PipelineResp::Remote(_))) => {}
                     Some((signal, PipelineResp::WorkerGone { kind })) => {
                         tracing::error!(
                             signal = signal.segment(),
@@ -197,7 +200,7 @@ impl Ledger {
         if tokio::time::timeout(budget, drain).await.is_err() {
             tracing::warn!(
                 "shutdown catalog flush exceeded {}s budget; {pending} builder(s) unconfirmed \
-                 (next-boot reconcile re-uploads any missing catalogs)",
+                 (the next start's recovery uploads any missing catalogs)",
                 budget.as_secs(),
             );
         }

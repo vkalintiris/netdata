@@ -100,9 +100,8 @@ impl Ledger {
                 };
                 // A failed send is only logged: the seq is in no catalog file,
                 // so it never reaches the rotated stage and the next restart's
-                // remote reconcile re-sends the AddEntry from the local summary
-                // (`src/crates/file-lifecycle/src/recovery/remote.rs`
-                // `reconcile_remote_uploads`).
+                // recovery re-sends the AddEntry from the local summary
+                // (`src/crates/file-lifecycle/src/recovery/remote.rs`).
                 if let Err(e) = catalog_builder_tx.send(req) {
                     tracing::error!("failed to send catalog add entry seq={seq}: {e}");
                 }

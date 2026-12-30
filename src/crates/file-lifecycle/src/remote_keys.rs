@@ -21,25 +21,24 @@
 //! Within a signal the layout stays artifact-first:
 //!
 //! - **`.../catalog/{date}/{tenant}/...`** — date-first under the catalog
-//!   umbrella. Enumerated once per signal by the startup diff-sync
-//!   (`recovery::startup::startup_catalog_sync`): one recursive LIST on
+//!   umbrella. Enumerated once per signal and process, in the background
+//!   after the start (`recovery::ask_remote`): one recursive LIST on
 //!   [`catalog_prefix`], every key gated by [`parse_catalog_key`], then the
-//!   own-machine filter, remote-tenant discovery, the seq-highwater seed,
-//!   and diff-download of the bodies missing locally. The query path never
-//!   LISTs the remote for catalogs — it reads the locally installed files.
+//!   own-machine filter. The names alone go to the tenants' registries. The
+//!   query path never LISTs the remote for catalogs: it downloads those of
+//!   its window by their keys (`catalog_fetch`) and reads the local files.
 //!   The tenant segment is not redundant with the body's `tenant_id` field:
-//!   `recovery::startup::validate_catalog` cross-checks the body against it,
-//!   the sync discovers remote-only tenants from it, and recovery rebuilds
-//!   the local catalog path from it.
+//!   `catalog_fetch::validate_catalog` cross-checks the body against it, the
+//!   remote-only tenants are discovered from it, and it is part of the local
+//!   catalog path.
 //!
 //! - **`.../tenants/{tenant}/sfst/{date}/...`** — tenant-first under the
 //!   tenants umbrella. SFSTs are fetched by known key — a catalog entry's
 //!   `remote_key` field, read back by `remote_read` — so query discovery
-//!   never enumerates them. The only LIST is startup recovery's pre-mark
-//!   pass (`recovery::remote::reconcile_remote_uploads`), one [`sfst_prefix`]
-//!   LIST per day of its bounded reconcile window; the prefix carries tenant
-//!   and date, and the caller filters to its own machine via the parsed
-//!   `FileId` (D6).
+//!   never enumerates them. The only LISTs are those of the same background
+//!   task for tenants with an upload backlog, one [`sfst_prefix`] LIST per day
+//!   of its bounded window; the prefix carries tenant and date, and the caller
+//!   takes only the files of its backlog, by the parsed `FileId`.
 //!
 //! Date bucketing is what remote retention rests on: the `Storage` trait
 //! has no delete (`write`/`list`/`read`/`stat` only), so aging objects out
@@ -95,10 +94,9 @@ pub fn sfst(signal: &str, tenant_id: &TenantId, date: NaiveDate, id: FileId) -> 
 }
 
 /// LIST prefix for every SFST uploaded for `signal`/`tenant_id` on `date`.
-/// Sole caller: recovery's upload reconcile
-/// (`recovery::remote::reconcile_remote_uploads`), which issues one LIST per
-/// day of its bounded window to pre-mark recent uploads and spare them a
-/// redundant re-upload. The query path never enumerates SFSTs.
+/// Sole caller: `recovery::ask_remote`, which issues one LIST per day of its
+/// bounded window to find recent uploads and spare them a redundant
+/// re-upload. The query path never enumerates SFSTs.
 pub fn sfst_prefix(signal: &str, tenant_id: &TenantId, date: NaiveDate) -> String {
     format!(
         "{SCHEMA_VERSION}/{signal}/tenants/{}/sfst/{}/",
@@ -110,10 +108,9 @@ pub fn sfst_prefix(signal: &str, tenant_id: &TenantId, date: NaiveDate) -> Strin
 /// Remote key for a rotated catalog file, scoped to `signal`. The filename
 /// half is `otel_catalog::filename` — the same name the local rotation
 /// wrote — so a re-uploaded or re-fetched catalog lands under the same local
-/// tree. Built at every upload site: the ledger's catalog-builder response
-/// handler (steady state), recovery's re-upload pass
-/// (`recovery::remote::reconcile_local_catalog_uploads`), and the
-/// corrupt-catalog re-fetch (`recovery::startup::heal_corrupt_catalog`).
+/// tree. Built by the ledger's catalog-builder response handler (steady
+/// state) and, through [`ParsedCatalogKey::remote_key`], by recovery's
+/// re-upload and by the download of a catalog.
 // The key is built from the signal, the date, the tenant, and the five
 // catalog-file identity components — all distinct primitives that belong in the
 // key, so grouping them into a one-off struct would add indirection, not clarity.
@@ -136,8 +133,7 @@ pub fn catalog(
 }
 
 /// LIST prefix for every catalog uploaded for `signal` (all dates/tenants).
-/// The startup diff-sync issues one recursive LIST against this prefix
-/// (`recovery::startup::startup_catalog_sync`); the result is the signal's
+/// `recovery::ask_remote` issues one recursive LIST against this prefix; the result is the signal's
 /// whole catalog cardinality, other machines' keys included — the
 /// own-machine filter runs per parsed key, after materialization (D6).
 pub fn catalog_prefix(signal: &str) -> String {
@@ -145,14 +141,11 @@ pub fn catalog_prefix(signal: &str) -> String {
 }
 
 /// The date, tenant, identity, and fold fields recovered from a catalog
-/// remote key. [`parse_catalog_key`] builds it from a LISTed key; recovery
-/// also rebuilds it from the registry's filename-derived fields
-/// (`recovery::local::seed_from_catalog_files`), so the corrupt-catalog heal
-/// never trusts a key drawn from a possibly-corrupt body. Recovery turns it
-/// back into the local catalog path (`recovery::startup::local_catalog_path`)
-/// and validates downloaded bodies against it
-/// (`recovery::startup::validate_catalog`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// remote key. [`parse_catalog_key`] builds it from a LISTed key,
+/// [`ParsedCatalogKey::of`] from the registry's filename-derived fields.
+/// Downloaded bodies are validated against it
+/// (`catalog_fetch::validate_catalog`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParsedCatalogKey {
     pub date: NaiveDate,
     pub tenant_id: TenantId,
@@ -162,12 +155,39 @@ pub struct ParsedCatalogKey {
     pub max_timestamp_s: u32,
 }
 
+impl ParsedCatalogKey {
+    /// The key fields of a catalog that `tenant_id`'s registry holds, local or
+    /// known by name: from its path, never from a body.
+    pub fn of(tenant_id: &TenantId, file: &otel_catalog::File) -> Self {
+        Self {
+            date: file.date,
+            tenant_id: tenant_id.clone(),
+            identity: Identity::new(file.machine_id, file.instance_id),
+            max_seq: file.max_seq,
+            min_timestamp_s: file.min_timestamp_s,
+            max_timestamp_s: file.max_timestamp_s,
+        }
+    }
+
+    /// The remote key itself ([`catalog`]).
+    pub fn remote_key(&self, signal: &str) -> String {
+        catalog(
+            signal,
+            self.date,
+            &self.tenant_id,
+            self.identity,
+            self.max_seq,
+            self.min_timestamp_s,
+            self.max_timestamp_s,
+        )
+    }
+}
+
 /// Inverse of [`catalog`]: parse + sanitize a listed catalog key. Returns
 /// `None` for any deviation from the exact shape
 /// `v2/{expected_signal}/catalog/{YYYY-MM-DD}/{tenant}/{filename}.catalog` —
-/// the sole caller, the startup diff-sync
-/// (`recovery::startup::startup_catalog_sync`), warns and skips (garbage
-/// keys never reach the install path). The `{signal}` segment must equal
+/// the sole caller, `recovery::ask_remote`, warns and skips (garbage keys
+/// never reach a registry). The `{signal}` segment must equal
 /// `expected_signal` (the prefix the caller LISTed). The tenant segment goes
 /// through `TenantId::validate_path_segment`, whose charset excludes `/`
 /// (path traversal dies), which also rejects `.`/`..`, and which admits the
@@ -203,7 +223,7 @@ pub fn parse_catalog_key(key: &str, expected_signal: &str) -> Option<ParsedCatal
 }
 
 /// Parse an SFST remote key into its [`FileId`], tenant, and date. Sole
-/// caller: `recovery::startup::validate_catalog`, which checks the
+/// caller: `catalog_fetch::validate_catalog`, which checks the
 /// `FileId.machine_id` belongs to this machine, the returned tenant matches
 /// the catalog's tenant, and the returned date matches the catalog's date.
 /// The `{signal}` segment must equal `expected_signal` (mirroring
@@ -241,7 +261,7 @@ pub fn parse_sfst_key(key: &str, expected_signal: &str) -> Option<(FileId, Tenan
 /// segments are accepted as-is — a caller listing a signal/tenant/date-scoped
 /// prefix already knows them.
 ///
-/// No production caller: the recovery LIST knows each date from the prefix
+/// No production caller: recovery's LIST knows each date from the prefix
 /// it issued (one LIST per day) and parses the trailing filename with
 /// `FileId::parse` for the file identity only. This remains the
 /// format-pinned inverse of `sfst` (same module, kept in sync by

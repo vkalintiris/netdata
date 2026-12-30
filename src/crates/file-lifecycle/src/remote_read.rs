@@ -31,14 +31,17 @@
 //!
 //! Downloads of a fetch are sequential unless the handle was made with
 //! [`RemoteRead::with_downloads_at_once`], and each runs under its own
-//! deadline (`download_deadline`): the storage client's retry layer alone
-//! can spend minutes on one object, and a query should not wait that out. Every object gets its own attempt: a
-//! failure of any kind — missing object, storage error, timeout, size
-//! mismatch, failed cache write — costs only that object, so the query
-//! still answers from the others. An object another query is already
-//! downloading is awaited until that query finishes with it; if it
+//! deadline (`download_deadline`): the storage client's retry layer alone can
+//! spend minutes on one object, and a query should not wait that out. Every
+//! object gets its own attempt: a failure of any kind — missing object,
+//! storage error, timeout, size mismatch, failed cache write — costs only that
+//! object, so the query still answers from the others. An object another query
+//! is already downloading is awaited until that query finishes with it; if it
 //! vanishes, the awaiter retries it as a fresh download, bounded by the
 //! cache's retry limit, each attempt under its own deadline.
+//!
+//! The step before a fetch, [`RemoteRead::complete_plan`], is that of
+//! [`crate::catalog_fetch`]: it downloads the catalogs that name the files.
 //!
 //! Consumers (grep-verified, all `otel-ledger/src/ledger/`): `pipeline.rs`
 //! and `traces_pipeline.rs` build each signal's handler a `RemoteRead` when
@@ -65,6 +68,8 @@ use otel_catalog::CatalogEntry;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use crate::catalog_fetch::CatalogFetch;
+use crate::query::RemotePlanInput;
 use crate::remote_keys::SFST_EXT;
 use crate::storage::{OpendalStorage, Storage, StorageError};
 
@@ -145,6 +150,8 @@ pub struct RemoteRead<S: Storage = OpendalStorage> {
     downloads: Option<(Arc<Semaphore>, usize)>,
     /// The pieces the handle and its clones may read at once.
     pieces: Arc<Semaphore>,
+    /// `None`: catalogs that only the remote has are not downloaded.
+    catalogs: Option<CatalogFetch<S>>,
 }
 
 impl<S: Storage> RemoteRead<S> {
@@ -154,6 +161,27 @@ impl<S: Storage> RemoteRead<S> {
             cache,
             downloads: None,
             pieces: Arc::new(Semaphore::new(PIECES_AT_ONCE)),
+            catalogs: None,
+        }
+    }
+
+    /// The handle with the downloads of catalogs that
+    /// [`complete_plan`](Self::complete_plan) makes.
+    pub fn with_catalogs(mut self, catalogs: CatalogFetch<S>) -> Self {
+        self.catalogs = Some(catalogs);
+        self
+    }
+
+    /// Get the catalogs that a plan needs and only the remote has, before
+    /// [`RemotePlanInput::plan`] reads them ([`CatalogFetch::complete`]).
+    pub async fn complete_plan(
+        &self,
+        input: RemotePlanInput,
+        cancel: &CancellationToken,
+    ) -> RemotePlanInput {
+        match &self.catalogs {
+            Some(catalogs) => catalogs.complete(input, cancel).await,
+            None => input,
         }
     }
 

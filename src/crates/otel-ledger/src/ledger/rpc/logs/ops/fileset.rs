@@ -69,14 +69,44 @@ pub(super) fn not_downloaded(file: usize) -> Unread {
     }
 }
 
-/// The file `file`, no longer local, as one that a catalog which cannot be read
-/// may list.
-fn not_listed(file: usize) -> Unread {
-    Unread {
-        file,
-        reason: UnreadReason::RemoteUnavailable(
-            "no longer local, and a catalog of remote files could not be read".to_string(),
-        ),
+/// The remote files of a window that a call may miss without knowing which.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Unlisted {
+    /// Catalogs of remote files that could not be read.
+    pub(crate) catalogs: u64,
+    /// Which catalogs the remote has is not known yet.
+    pub(crate) no_list: bool,
+}
+
+impl Unlisted {
+    /// Whether the call may miss any.
+    pub(crate) fn any(&self) -> bool {
+        self.catalogs > 0 || self.no_list
+    }
+
+    /// What to say of the window.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Self { no_list: true, .. } => {
+                "the list of the files in remote storage is not known yet".to_string()
+            }
+            Self { catalogs, .. } => format!(
+                "{catalogs} catalog(s) of remote files could not be read; the files they list \
+                 are unknown"
+            ),
+        }
+    }
+
+    /// The file `file`, no longer local, as one that may be among them.
+    fn unread(&self, file: usize) -> Unread {
+        let why = match self.no_list {
+            true => "the list of the files in remote storage is not known yet",
+            false => "a catalog of remote files could not be read",
+        };
+        Unread {
+            file,
+            reason: UnreadReason::RemoteUnavailable(format!("no longer local, and {why}")),
+        }
     }
 }
 
@@ -160,9 +190,8 @@ pub(crate) struct WindowFiles {
     /// The stream of each file, parallel to `files`.
     pub(crate) streams: Vec<ServiceStream>,
     origins: Vec<Origin>,
-    /// Catalogs of remote files that could not be read: the files they list
-    /// are unknown, so any part of the window may miss remote data.
-    pub(crate) unreadable_catalogs: u64,
+    /// With any, every part of the window may miss remote data.
+    pub(crate) unlisted: Unlisted,
 }
 
 /// A file a call took but could not read.
@@ -299,12 +328,16 @@ impl FileSets {
 
     /// Every file of `tenant` overlapping `window` that `streams` admits.
     /// Reads the catalogs of remote files (off the registry lock) when
-    /// remote storage is on; opens nothing else.
+    /// remote storage is on, after a download of those of the window that only
+    /// the remote has, whatever the call's [`RemotePolicy`]; opens nothing
+    /// else. A cancelled call returns without the downloads; the caller is
+    /// about to discard it.
     pub(crate) async fn describe(
         &self,
         tenant: &file_registry::TenantId,
         window: Range<u32>,
         streams: &StreamFilter,
+        cancel: &CancellationToken,
     ) -> Result<WindowFiles, FileSetError> {
         let query = file_registry::Query {
             time_range: window,
@@ -315,7 +348,7 @@ impl FileSets {
             files: Vec::new(),
             streams: Vec::new(),
             origins: Vec::new(),
-            unreadable_catalogs: 0,
+            unlisted: Unlisted::default(),
         };
         let remote_input = {
             let guard = self.registries.read().await;
@@ -374,11 +407,15 @@ impl FileSets {
                 .then(|| guard.remote_plan_input(tenant, std::slice::from_ref(&query)))
         };
 
-        if let Some(input) = remote_input {
+        if let (Some(remote), Some(input)) = (&self.remote, remote_input) {
+            let input = remote.complete_plan(input, cancel).await;
             let plan = tokio::task::spawn_blocking(move || input.plan())
                 .await
                 .map_err(FileSetError::Planning)?;
-            set.unreadable_catalogs = plan.unreadable.len() as u64;
+            set.unlisted = Unlisted {
+                catalogs: plan.unreadable.len() as u64,
+                no_list: plan.not_listed,
+            };
             for entry in plan.per_range.into_iter().flatten() {
                 let stream = otel_logs_identity::decode_content_meta_or_empty(&entry.content_meta);
                 if !streams.admits(&stream) {
@@ -461,8 +498,8 @@ impl FileSets {
     /// up again by its identity, once, and opened in its current form: its
     /// records and their identities are the same at every stage, so the call
     /// reads each of them once, under the file's description. A file no
-    /// longer registered is `gone`, unless a catalog that could list it cannot
-    /// be read; that one and one still registered that cannot be read are
+    /// longer registered is `gone`, unless it may be among the remote files that
+    /// are not known; that one and one still registered that cannot be read are
     /// `unread`. A write-ahead file's tail is opened here, so an
     /// unlink after `open` cannot fail its read.
     pub(crate) async fn open(
@@ -507,7 +544,7 @@ impl FileSets {
             end = end.max(set.files[u.file].max_s.saturating_add(1));
         }
         let now = self
-            .describe(&set.tenant, start..end, &StreamFilter::default())
+            .describe(&set.tenant, start..end, &StreamFilter::default(), cancel)
             .await?;
         let mut gone = Vec::new();
         let mut again = Vec::new();
@@ -518,7 +555,7 @@ impl FileSets {
                     again.push(j);
                     original_of.insert(j, u);
                 }
-                None if now.unreadable_catalogs > 0 => unread.push(not_listed(u.file)),
+                None if now.unlisted.any() => unread.push(now.unlisted.unread(u.file)),
                 None => gone.push(u.file),
             }
         }
@@ -565,12 +602,14 @@ impl FileSets {
     /// The failures of reading files made readable by [`Self::open`] (a
     /// sealed file removed or evicted after `open`, whose path no longer
     /// opens), settled by looking each up again: one no longer registered
-    /// is gone and dropped, unless a catalog that could list it cannot be read; one now only in remote storage was not read and
-    /// is `remote_unavailable`; any other stays a failure.
+    /// is gone and dropped, unless it may be among the remote files that are
+    /// not known; one now only in remote storage was not read and is
+    /// `remote_unavailable`; any other stays a failure.
     pub(crate) async fn settle_failures(
         &self,
         set: &WindowFiles,
         failed: Vec<(usize, String)>,
+        cancel: &CancellationToken,
     ) -> Result<(Vec<(usize, String)>, Vec<Unread>), FileSetError> {
         if failed.is_empty() {
             return Ok((failed, Vec::new()));
@@ -582,14 +621,14 @@ impl FileSets {
             end = end.max(set.files[*i].max_s.saturating_add(1));
         }
         let now = self
-            .describe(&set.tenant, start..end, &StreamFilter::default())
+            .describe(&set.tenant, start..end, &StreamFilter::default(), cancel)
             .await?;
         let mut kept = Vec::new();
         let mut moved = Vec::new();
         for (i, reason) in failed {
             let current = now.files.iter().find(|f| f.id == set.files[i].id);
             match current.map(|f| f.kind) {
-                None if now.unreadable_catalogs > 0 => moved.push(not_listed(i)),
+                None if now.unlisted.any() => moved.push(now.unlisted.unread(i)),
                 None => {}
                 Some(sfsq::logs::FileKind::Remote)
                     if set.files[i].kind != sfsq::logs::FileKind::Remote =>

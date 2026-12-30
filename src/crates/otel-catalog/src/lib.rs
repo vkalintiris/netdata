@@ -32,8 +32,9 @@
 //!   [`Error::UnsupportedVersion`] or [`Error::Json`] from the payload).
 //! - [`Catalog::fold`] is the single source of the filename fields
 //!   `(max_seq, min_ts, max_ts)`: the builder stamps them into the rotation
-//!   filename and the remote catalog key, and recovery's `validate_catalog`
-//!   recomputes them from a downloaded body to check it against its key.
+//!   filename and the remote catalog key, and file-lifecycle's
+//!   `catalog_fetch::validate_catalog` recomputes them from a downloaded body
+//!   to check it against its key.
 //! - Eviction gate chain: an SFST is not evicted until its catalog entry is
 //!   confirmed present on the remote (`is_remote_cataloged`, file-lifecycle
 //!   `registry.rs`, applied by otel-ledger `ledger/retention.rs`) — the
@@ -43,7 +44,7 @@
 //!   otel-ledger `ledger/retention.rs`.
 //!
 //! Consumers (grep-verified): file-lifecycle (builder, helpers, query,
-//! registry, remote_keys, remote_read, ipc, recovery), otel-ledger (rotation
+//! registry, remote_keys, remote_read, catalog_fetch, ipc, recovery), otel-ledger (rotation
 //! tracking, retention mark/clear, rpc handlers) and otel-ingestor (startup
 //! seq seed). Query filtering uses `file_registry::Query` — the same type
 //! the SFST and WAL registries accept, so a single query value flows through
@@ -55,7 +56,9 @@ pub mod registry;
 
 pub use catalog::Catalog;
 pub use entry::CatalogEntry;
-pub use registry::{File, Registry, filename, parse_stem, read_entries, scan_max_sequence};
+pub use registry::{
+    File, Registry, filename, parse_stem, read_entries, retention_cutoff, scan_max_sequence,
+};
 
 /// Current catalog JSON schema version (the `version` field inside the
 /// `Envelope` JSON payload). Distinct from [`CONTAINER_VERSION`], which

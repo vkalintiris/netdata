@@ -241,8 +241,8 @@ pub enum UploaderResponse {
 /// Requests sent from the ledger to the catalog builder: one component per
 /// signal pipeline (signal-neutral code; spawned by otel-ledger's
 /// `build_pipeline`). Senders: the uploader response handler (`AddEntry` on
-/// each `Uploaded`), the startup remote reconcile (`AddEntry` for
-/// uploaded-but-uncataloged SFSTs), and the clean-shutdown flush (`Flush`
+/// each `Uploaded`), recovery (`AddEntry` for uploaded-but-uncataloged
+/// SFSTs, once remote storage has answered), and the clean-shutdown flush (`Flush`
 /// through the pipeline's sender).
 #[derive(Debug, Clone)]
 pub enum CatalogBuilderRequest {
@@ -261,7 +261,7 @@ pub enum CatalogBuilderRequest {
     /// [`CatalogBuilderResponse::Rotated`] (as usual), followed by a single
     /// [`CatalogBuilderResponse::FlushComplete`] once all scopes are handled.
     /// Only the local writes are guaranteed here; the follow-up uploads are best
-    /// effort (the next boot's catalog-upload reconcile finishes them).
+    /// effort (recovery finishes them after the next start).
     Flush,
 }
 

@@ -220,6 +220,8 @@ This limit counts only the stored trace files. Other files under `base_dir` also
 
 The plugin uploads the stored log and trace files, and also keeps them on local disk under the retention limits. When a query needs a file that retention has deleted from local disk, the plugin downloads it from remote storage into a download cache shared by logs and traces. The plugin waits at most 30 seconds plus one second per MiB for each download, and never more than 5 minutes. A file that takes longer, or that the plugin cannot download, is left out of the answer (traces mark the answer as partial). A query that needs more data than the cache can hold fails with a message to narrow its time range.
 
+The plugin starts and receives data also when remote storage does not answer. It lists the catalog files there in the background, and tries again every 30 seconds. Until it has the list, queries answer from local data only, and local files over the retention limits stay on the disk.
+
 
 <a id="option-remote-storage-uri"></a>
 ##### remote_storage.uri
