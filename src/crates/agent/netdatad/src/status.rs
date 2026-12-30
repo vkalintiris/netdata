@@ -8,7 +8,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use nd_config::Facts;
 use nd_log::fatal;
 use nd_status_file::exit::SHUTDOWN_MARKERS;
 use nd_status_file::trace::{self, Tracer};
@@ -68,7 +67,6 @@ struct Fixed {
     started_boottime: i64,
     cache_dir: std::path::PathBuf,
     lib_dir: std::path::PathBuf,
-    facts: Facts,
 }
 
 pub struct StatusFile {
@@ -230,7 +228,6 @@ impl StatusFile {
                 started_boottime: boottime(),
                 cache_dir: dirs.cache.clone(),
                 lib_dir: dirs.lib.clone(),
-                facts: settings.facts.clone(),
             },
         });
         let guid = Guid {
@@ -292,7 +289,7 @@ impl StatusFile {
     }
 
     fn memory(&self) -> Option<nd_config::Memory> {
-        nd_config::linux::gather(self.fixed.facts.paths.clone()).memory
+        nd_config::linux::memory()
     }
 
     /// The memory that the machine can still give, in bytes.
