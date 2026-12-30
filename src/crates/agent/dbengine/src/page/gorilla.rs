@@ -169,7 +169,8 @@ impl Gorilla {
         if src.is_empty() || !src.len().is_multiple_of(BUFFER_BYTES) {
             return None;
         }
-        let mut buffers = Vec::new();
+        // no more than that: the page cache counts the length
+        let mut buffers = Vec::with_capacity(src.len() / BUFFER_BYTES);
         let mut entries = 0u32;
         for raw in src.as_chunks::<BUFFER_BYTES>().0 {
             // the two halves of `next`, then `entries`, `nbits` and the data
@@ -263,6 +264,7 @@ impl Reader {
             *self = Self::at(source, self.buffer + 1);
         }
 
+        // As few branches as possible, because the kinds of values follow each other without a pattern.
         let buffer = &source.buffers[self.buffer];
         // what a value starts with, at most 7 bits: is it the same as the last one, has it as many zeros, how many
         let start = buffer.window(self.position);
@@ -289,5 +291,25 @@ impl Reader {
         self.position = end;
         self.index += 1;
         Some(self.previous)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_from_the_disk_takes_no_more_room_than_it_says() {
+        for count in [1, 200, 300, 1024] {
+            let mut gorilla = Gorilla::new();
+            // values without anything in common
+            for n in 1..=count {
+                gorilla.push(u32::wrapping_mul(n, 0x9e37_79b1));
+            }
+            let mut bytes = vec![0; gorilla.byte_len()];
+            gorilla.write_to(&mut bytes);
+            let loaded = Gorilla::from_bytes(&bytes).unwrap();
+            assert_eq!(loaded.buffers.capacity() * BUFFER_BYTES, loaded.byte_len());
+        }
     }
 }

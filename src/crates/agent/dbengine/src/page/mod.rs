@@ -491,13 +491,15 @@ impl Page {
     }
 }
 
-fn place(
+/// Writes points to the front of `out` with the times of slots that follow each other. Returns how many there were.
+fn stamp_times(
     points: impl Iterator<Item = StoragePoint>,
     mut end: Seconds,
     step: Seconds,
     out: &mut [StoragePoint],
 ) -> usize {
     let mut count = 0;
+    // `out` comes first: when it is full, no point is taken from the reader and lost
     for (place, point) in out.iter_mut().zip(points) {
         *place = StoragePoint {
             start_time: end - step,
@@ -584,13 +586,13 @@ impl Cursor {
         step: Seconds,
         out: &mut [StoragePoint],
     ) -> usize {
-        // one loop for each frequent kind of page, so that the kind is not looked at for each sample
+        // One loop for each frequent kind of page, so that the kind is not looked at for each sample. They give what `next` does.
         match (&page.data, &mut self.reader) {
             (Data::Gorilla(gorilla), Some(reader)) if self.counter.is_none() => {
                 let left = self.slots.saturating_sub(self.position) as usize;
                 let numbers = iter::from_fn(|| reader.read(gorilla)).take(left);
                 let points = numbers.map(|number| ordinary_point(StorageNumber(number)));
-                let count = place(points, end, step, out);
+                let count = stamp_times(points, end, step, out);
                 self.position += count as u32;
                 count
             }
@@ -600,11 +602,11 @@ impl Cursor {
                     .0
                     .get(self.position as usize..self.slots as usize);
                 let points = used.unwrap_or_default().iter().map(tier1_point);
-                let count = place(points, end, step, out);
+                let count = stamp_times(points, end, step, out);
                 self.position += count as u32;
                 count
             }
-            _ => place(iter::from_fn(|| self.next(page)), end, step, out),
+            _ => stamp_times(iter::from_fn(|| self.next(page)), end, step, out),
         }
     }
 
@@ -650,5 +652,84 @@ impl Cursor {
             }
         }
         Some(point)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `read` has loops of its own for the frequent kinds of pages.
+    #[test]
+    fn many_points_at_once_are_the_same_as_one_by_one() {
+        const SLOTS: u16 = 200;
+        const STEP: Seconds = 10;
+        let sample = |slot: u16| {
+            let flags = match slot % 7 {
+                0 => SnFlags::RESET,
+                1 => SnFlags::NONE,
+                _ => SnFlags::NOT_ANOMALOUS,
+            };
+            let value = f64::from(slot) * 1.5;
+            match slot % 5 {
+                4 => Sample::GAP,
+                _ => Sample {
+                    min: value - 1.0,
+                    max: value + 1.0,
+                    count: 3,
+                    anomaly_count: u32::from(slot % 4),
+                    ..Sample::of(value, flags)
+                },
+            }
+        };
+        let compare = |page: &Page, start: u32, size: usize| {
+            let end = |slot: u32| 1000 + STEP * Seconds::from(slot);
+            let mut one_by_one = Cursor::new(page, start, STEP as u32);
+            let expected: Vec<_> = iter::from_fn(|| one_by_one.next(page))
+                .zip(start..)
+                .map(|(point, slot)| StoragePoint {
+                    start_time: end(slot) - STEP,
+                    end_time: end(slot),
+                    ..if point.count == 0 {
+                        StoragePoint::GAP
+                    } else {
+                        point
+                    }
+                })
+                .collect();
+            assert_eq!(expected.len(), usize::from(SLOTS) - start as usize);
+
+            let mut cursor = Cursor::new(page, start, STEP as u32);
+            let (mut read, mut out) = (Vec::new(), vec![StoragePoint::UNSET; size]);
+            loop {
+                let count = cursor.read(page, end(cursor.position()), STEP, &mut out);
+                read.extend_from_slice(&out[..count]);
+                assert_eq!(cursor.position() as usize, start as usize + read.len());
+                if count < size {
+                    break;
+                }
+            }
+            // as text, because a gap is not equal to itself
+            let place = format!("{:?} from {start}, {size} at once", page.kind);
+            assert_eq!(format!("{read:?}"), format!("{expected:?}"), "{place}");
+        };
+        for base in [PageType::Array32, PageType::ArrayTier1, PageType::Gorilla32] {
+            for kind in [base, base.for_counter(true)] {
+                let mut page = Page::new(kind, SLOTS);
+                for slot in 0..SLOTS {
+                    page.append(slot.into(), sample(slot)).unwrap();
+                }
+                let mut bytes = vec![0; page.disk_len()];
+                page.write_to(&mut bytes);
+                let loaded = Page::from_disk(kind, &bytes).unwrap();
+                for page in [&page, &loaded] {
+                    for start in [0, 1, 63, 64, 199, 200] {
+                        for size in [1, 7, 64, 300] {
+                            compare(page, start, size);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
