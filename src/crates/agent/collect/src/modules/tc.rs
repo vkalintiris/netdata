@@ -25,7 +25,8 @@ pub(super) const MODULE: ModuleDef = ModuleDef {
 };
 
 /// Where the helper is when the daemon did not say where its plugins are.
-const PLUGINS_DIR: &str = "/usr/libexec/netdata/plugins.d";
+/// Only for a configuration without `[directories] plugins`, which the daemon always sets.
+const PLUGINS: &str = "\"/usr/libexec/netdata/plugins.d\"";
 
 /// One of the five charts of a device.
 #[derive(Clone, Copy)]
@@ -531,8 +532,19 @@ fn run(tc: &mut Tc, worker: &Worker, command: Command, update_every: u32) -> boo
     true
 }
 
+/// The first directory of `[directories] plugins`, a list of quoted paths.
+fn plugins_dir(env: &Env) -> String {
+    let list = env.section("directories").text("plugins", PLUGINS);
+    let list = list.trim_start();
+    let first = match list.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => list.split_whitespace().next(),
+    };
+    first.unwrap_or_default().to_owned()
+}
+
 fn start(env: &Env) -> Result<crate::Body, Failure> {
-    let plugins = std::env::var("NETDATA_PLUGINS_DIR").unwrap_or_else(|_| PLUGINS_DIR.into());
+    let plugins = plugins_dir(env);
     let script = env.options().text(
         "script to run to get tc values",
         &format!("{plugins}/tc-qos-helper.sh"),

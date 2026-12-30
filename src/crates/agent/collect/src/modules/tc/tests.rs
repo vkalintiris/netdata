@@ -206,3 +206,15 @@ fn the_helper_is_a_program() {
     assert_eq!(runs(), "1\n1\n");
     assert_eq!(recorder.chart("tc.eth0").unwrap().updates, 2);
 }
+
+/// The helper is looked for where the daemon says that its plugins are.
+#[test]
+fn the_helper_is_in_the_plugins_directory() {
+    let options = MemoryOptions::new([(
+        "directories",
+        "plugins",
+        "\"/opt/x y/plugins.d\" \"/etc/custom-plugins.d\"",
+    )]);
+    let setup = Setup::with_lxc(options, PathBuf::new(), 1, false);
+    assert_eq!(plugins_dir(&setup.env(&MODULE)), "/opt/x y/plugins.d");
+}

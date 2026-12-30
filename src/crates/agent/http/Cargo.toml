@@ -20,7 +20,7 @@ sha1 = "0.10"
 socket2 = { workspace = true, features = ["all"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tokio-rustls = { workspace = true, default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 zlib-rs = "0.6"

@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 bitflags = { workspace = true }
-chrono = { workspace = true, default-features = false, features = ["clock"] }
+chrono = { workspace = true, features = ["clock"] }
 libc = { workspace = true }
 nd-alerts = { workspace = true }
 nd-base = { workspace = true }

@@ -155,9 +155,16 @@ fn check(result: c_int) -> io::Result<c_int> {
     }
 }
 
+fn scheduling(priority: c_int) -> libc::sched_param {
+    // SAFETY: plain numbers, for which zero is valid. musl has more of them than glibc.
+    let mut param: libc::sched_param = unsafe { std::mem::zeroed() };
+    param.sched_priority = priority;
+    param
+}
+
 /// The policy of the process and its priority.
 pub fn scheduler() -> io::Result<(c_int, c_int)> {
-    let mut param = libc::sched_param { sched_priority: 0 };
+    let mut param = scheduling(0);
     // SAFETY: `param` is valid for the call to write.
     let policy = unsafe {
         check(libc::sched_getparam(0, &mut param))?;
@@ -178,9 +185,7 @@ pub fn priorities(policy: c_int) -> (c_int, c_int) {
 }
 
 pub fn set_scheduler(policy: c_int, priority: c_int) -> io::Result<()> {
-    let param = libc::sched_param {
-        sched_priority: priority,
-    };
+    let param = scheduling(priority);
     // SAFETY: `param` is valid for the call to read.
     check(unsafe { libc::sched_setscheduler(0, policy, &param) }).map(drop)
 }

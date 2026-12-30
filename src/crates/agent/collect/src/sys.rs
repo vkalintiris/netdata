@@ -38,9 +38,24 @@ pub(crate) fn clock_state() -> io::Result<ClockState> {
 
 const IPC_INFO: libc::c_int = 3;
 
-fn semaphore_control(command: libc::c_int) -> io::Result<libc::seminfo> {
-    // SAFETY: `seminfo` is plain numbers, for which zero is valid
-    let mut info: libc::seminfo = unsafe { std::mem::zeroed() };
+/// `struct seminfo` of the kernel; `libc` has it for glibc only.
+#[repr(C)]
+#[derive(Default)]
+struct SemaphoreInfo {
+    semmap: libc::c_int,
+    semmni: libc::c_int,
+    semmns: libc::c_int,
+    semmnu: libc::c_int,
+    semmsl: libc::c_int,
+    semopm: libc::c_int,
+    semume: libc::c_int,
+    semusz: libc::c_int,
+    semvmx: libc::c_int,
+    semaem: libc::c_int,
+}
+
+fn semaphore_control(command: libc::c_int) -> io::Result<SemaphoreInfo> {
+    let mut info = SemaphoreInfo::default();
     // SAFETY: with `SEM_INFO` and `IPC_INFO` the fourth argument is a pointer to a `seminfo`, which the kernel fills
     let result = unsafe { libc::semctl(0, 0, command, &raw mut info) };
     if result < 0 {
