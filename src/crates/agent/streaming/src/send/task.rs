@@ -29,6 +29,7 @@ use super::{
     parents::Place,
     probe,
 };
+use crate::unwind;
 
 /// For each step of asking a parent what it has.
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
@@ -52,6 +53,10 @@ pub(crate) fn spawn(stream: Arc<HostStream>, run: Arc<Run>) {
     let runtime = stream.shared.runtime.clone();
     runtime.spawn(async move {
         let _turn = stream.turn.lock().await;
+        let _ending = Ending {
+            stream: &stream,
+            run: &run,
+        };
         let task = Task {
             stream: &stream,
             run: &run,
@@ -59,14 +64,25 @@ pub(crate) fn spawn(stream: Arc<HostStream>, run: Arc<Run>) {
         tokio::select! {
             biased;
             () = run.stop.cancelled() => stream.disconnect(run.reason()),
-            () = task.work() => {}
+            () = task.keep_working() => {}
         }
-        // the last steps of the task may have told something else after it was stopped
-        if !stream.is_running() {
-            stream.stage(Stage::Off, run.reason());
-        }
-        stream.shared.runs.fetch_sub(1, Ordering::Relaxed);
     });
+}
+
+/// What the end of a task leaves right, also when a bug ends it.
+struct Ending<'a> {
+    stream: &'a Arc<HostStream>,
+    run: &'a Run,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        // the last steps of the task may have told something else after it was stopped
+        if !self.stream.is_running() {
+            self.stream.stage(Stage::Off, self.run.reason());
+        }
+        self.stream.shared.runs.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct Task<'a> {
@@ -89,6 +105,30 @@ struct Accepted {
 impl Task<'_> {
     fn shared(&self) -> &Shared {
         &self.stream.shared
+    }
+
+    /// [`Self::work`], again after a bug stopped it.
+    async fn keep_working(&self) {
+        let mut has_failed = false;
+        loop {
+            let work = async {
+                // Here, so that a bug in this is caught too. It has nothing to do the second time.
+                if has_failed {
+                    self.stream.disconnect(HandshakeReason::INTERNAL_ERROR);
+                }
+                // it waits the usual pause before it connects
+                self.work().await;
+            };
+            if unwind::caught(work).await.is_ok() {
+                return;
+            }
+            let host = self.stream.host.upgrade();
+            tracing::error!(
+                host = host.map(|host| host.info().hostname.to_string()),
+                "streaming of a host stopped by a bug: connecting again"
+            );
+            has_failed = true;
+        }
     }
 
     /// Until the host is gone.
@@ -613,6 +653,9 @@ impl<'a> Wire<'a> {
         let shared = &self.stream.shared;
         if self.stream.host.strong_count() == 0 {
             return Err(HandshakeReason::HOST_CLEANUP);
+        }
+        if self.stream.broken.load(Ordering::Relaxed) == self.session.id {
+            return Err(HandshakeReason::INTERNAL_ERROR);
         }
         // whatever it asks for: requests that wait for room in the buffer wait for the parent
         if stuck > shared.timeout() {

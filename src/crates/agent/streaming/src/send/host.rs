@@ -131,6 +131,8 @@ pub(crate) struct HostStream {
     pub outbox: Outbox,
     pub slots: ChartSlots,
     pub replication: ReplicationCounters,
+    /// The session of which a bug lost an answer: it has to end, so that the parent asks again.
+    pub broken: AtomicU64,
     pub report: Mutex<Report>,
     /// Bytes on the wire since the host exists.
     pub traffic: [AtomicU64; 4],
@@ -160,6 +162,7 @@ impl HostStream {
                 outbox: Outbox::default(),
                 slots: ChartSlots::default(),
                 replication: ReplicationCounters::default(),
+                broken: AtomicU64::new(0),
                 report: Mutex::new(Report {
                     stage: Stage::Off,
                     since: wall_seconds(),

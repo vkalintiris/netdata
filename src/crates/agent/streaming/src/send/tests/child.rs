@@ -3,7 +3,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -67,6 +70,8 @@ pub struct World {
     pub functions: Arc<HostFunctions>,
     pub news: Mutex<Vec<News>>,
     pub claim_id: Option<Uuid>,
+    /// The next question for the features of a host fails by a bug.
+    pub panics: AtomicBool,
 }
 
 impl Environment for World {
@@ -78,6 +83,10 @@ impl Environment for World {
         }
     }
     fn features(&self, _: &Host) -> Features {
+        assert!(
+            !self.panics.swap(false, Ordering::Relaxed),
+            "a test makes this fail"
+        );
         Features {
             health: false,
             ml: true,
@@ -136,6 +145,7 @@ impl Child {
             service,
             news: Mutex::default(),
             claim_id: Some(Uuid::from_u128(77)),
+            panics: AtomicBool::new(false),
         });
         let settings = Settings {
             stream,

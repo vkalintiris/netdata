@@ -50,6 +50,8 @@ pub struct World {
     functions: Mutex<HashMap<Uuid, Arc<HostFunctions>>>,
     pub events: Mutex<Vec<Event>>,
     pub claim_id: Mutex<Option<Uuid>>,
+    /// The next claim of a child fails by a bug.
+    pub panics: std::sync::atomic::AtomicBool,
 }
 
 impl World {
@@ -142,6 +144,10 @@ impl Daemon for World {
         self.events.lock().push(Event::Disconnected(id, departure));
     }
     fn claimed(&self, _: &Arc<Host>, claim_id: Option<Uuid>) {
+        let told = self
+            .panics
+            .swap(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(!told, "a test makes this fail");
         self.events.lock().push(Event::Claimed(claim_id));
     }
     fn ml_model(&self, _: &Arc<Host>, json: &[u8]) {

@@ -61,7 +61,18 @@ pub(super) struct Attached {
 impl Drop for Attached {
     fn drop(&mut self) {
         // the task was dropped, or it panicked
-        self.live.end(HandshakeReason::SHUTDOWN);
+        let is_panic = std::thread::panicking();
+        if is_panic {
+            tracing::error!(
+                host = %self.host.info().hostname,
+                "the connection of a child stopped by a bug: it can connect again"
+            );
+        }
+        self.live.end(if is_panic {
+            HandshakeReason::INTERNAL_ERROR
+        } else {
+            HandshakeReason::SHUTDOWN
+        });
         let reason = self.live.reason();
         let turn = self.received.turn.lock();
         self.live.outbox.close();

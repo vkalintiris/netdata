@@ -610,3 +610,37 @@ fn encrypted_with_a_verified_certificate() {
     assert_same(&parent, &[chart]);
     assert!(child.sender.status(&child.local).unwrap().tls);
 }
+
+#[test]
+fn a_host_whose_task_a_bug_stopped_is_sent_again() {
+    let parent = Parent::new();
+    let child = Child::new(conf(&parent.text()));
+    // asked for in the handshake
+    child.world.panics.store(true, Ordering::Relaxed);
+    let chart = chart(&child.local, "a", 2);
+    assert!(collect(&chart, wall() - 5000));
+    run_until_live(&child, &chart, collect);
+    assert!(!child.world.panics.load(Ordering::Relaxed), "it failed");
+    assert_same(&parent, &[chart]);
+}
+
+#[test]
+fn an_answer_that_a_bug_stopped_is_asked_for_again() {
+    let parent = Parent::new();
+    let child = Child::new(conf(&parent.text()));
+    child
+        .sender
+        .shared
+        .replicator
+        .panics
+        .store(true, Ordering::Relaxed);
+    let chart = chart(&child.local, "a", 2);
+    let start = wall() - 5000;
+    for at in start..start + 100 {
+        collect(&chart, at);
+    }
+    run_until_live(&child, &chart, collect);
+    assert_same(&parent, &[chart]);
+    let status = child.sender.status(&child.local).unwrap();
+    assert_eq!(status.connections, 2);
+}

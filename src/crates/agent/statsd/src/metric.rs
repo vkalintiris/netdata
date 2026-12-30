@@ -325,3 +325,17 @@ fn percentile_of(sorted: &[f64], fraction: f64) -> f64 {
         low + weight * (high - low)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::moments;
+
+    #[test]
+    fn samples_that_are_no_numbers_are_left_out() {
+        for series in [&[250.0][..], &[f64::NAN, 250.0, f64::INFINITY]] {
+            assert_eq!(moments(series), (250.0, 0.0, 250.0), "{series:?}");
+        }
+        let (average, deviation, sum) = moments(&[f64::NAN, f64::NEG_INFINITY]);
+        assert!(average.is_nan() && deviation.is_nan() && sum.is_nan());
+    }
+}

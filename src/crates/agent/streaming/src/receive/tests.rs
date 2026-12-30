@@ -6,7 +6,7 @@ mod parent;
 
 use std::{
     io::Read,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -386,6 +386,28 @@ fn a_parser_error_ends_the_connection() {
     child.send("SET 'nothing' = 1\nBEGIN 'no.such.chart'\n");
     eventually("it is gone", || !parent.endings().is_empty());
     assert_eq!(parent.endings(), [Reason::PARSER_FAILED]);
+}
+
+#[test]
+fn a_child_whose_connection_a_bug_ended_comes_back() {
+    let parent = Parent::new(Options::default());
+    parent.world.panics.store(true, Ordering::Relaxed);
+    let claim = |child: &mut RawChild, id| {
+        child.send(&format!("CLAIMED_ID '{RAW}' '{}'\n", Uuid::from_u128(id)));
+    };
+    let mut child = RawChild::accepted(&parent, RAW);
+    claim(&mut child, 5);
+    eventually("it is gone", || !parent.endings().is_empty());
+    assert_eq!(parent.endings(), [Reason::INTERNAL_ERROR]);
+    assert_eq!(parent.receivers.connected(), 0);
+
+    let mut child = RawChild::accepted(&parent, RAW);
+    claim(&mut child, 6);
+    let heard = Event::Claimed(Some(Uuid::from_u128(6)));
+    eventually("it is heard again", || {
+        parent.world.events.lock().contains(&heard)
+    });
+    assert_eq!(parent.receivers.connected(), 1);
 }
 
 #[test]
