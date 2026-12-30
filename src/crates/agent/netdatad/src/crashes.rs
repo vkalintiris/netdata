@@ -235,16 +235,8 @@ fn a_crash_leaves_the_stack_of_the_thread_at_fault() {
     for (kind, expected, frame) in [
         ("null", libc::SIGSEGV, "read_invalid"),
         ("abort", libc::SIGABRT, "crash"),
-        (
-            "stack overflow",
-            libc::SIGSEGV,
-            "recurse",
-        ),
-        (
-            "in the allocator",
-            libc::SIGSEGV,
-            "read_invalid",
-        ),
+        ("stack overflow", libc::SIGSEGV, "recurse"),
+        ("in the allocator", libc::SIGSEGV, "read_invalid"),
     ] {
         let started = Instant::now();
         let (signal, saved, named) = run(kind);
