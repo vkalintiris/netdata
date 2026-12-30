@@ -18,7 +18,7 @@ nd-storage = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 nix = { workspace = true, features = ["time"] }
-parking_lot = { version = "0.12", features = ["arc_lock", "send_guard"] }
+parking_lot = { version = "0.12", features = ["arc_lock"] }
 rustc-hash = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

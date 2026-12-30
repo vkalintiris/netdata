@@ -95,8 +95,8 @@ pub trait Hooks: Send + Sync {
     fn chart_replicated(&self, chart: &Arc<Chart>) {}
 }
 
-/// Sends one update of one chart to a parent. Samples that a child replicates do not come here. It is `Send` because the
-/// updates that hold it are: a parser can stop between two lines, and another thread of a pool can go on with it.
+/// Sends one update of one chart to a parent. Samples that a child replicates do not come here. It is `Send` because it
+/// is kept in the chart, which threads share.
 #[expect(unused_variables, reason = "the names document the arguments")]
 pub trait UpdateStream: Send {
     /// The values as collected, before interpolation, for parents that interpolate themselves. After a `reset` the time

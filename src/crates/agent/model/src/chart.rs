@@ -106,7 +106,7 @@ pub struct Chart {
     pub(crate) last_updated: AtomicI64,
 }
 
-/// The collection lock without a borrow, for a parser that holds it over many lines. It may move between threads.
+/// The collection lock without a borrow, for an update that is open. It stays on its thread.
 pub type OwnedCollectionGuard = ArcMutexGuard<RawMutex, ChartCollection>;
 
 /// Everything that collection changes. Its owner is whoever feeds the chart: a plugin, a collector or a child.

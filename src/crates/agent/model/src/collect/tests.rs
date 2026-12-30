@@ -617,20 +617,6 @@ fn the_host_knows_its_shortest_interval() {
     assert_eq!(host.shortest_interval(), Some(5));
 }
 
-#[test]
-fn updates_may_move_to_another_thread() {
-    fn check(_: impl Send) {}
-    let (world, _) = world(Algorithm::Absolute);
-    let (chart, now) = (&world.chart, at(START));
-    check(chart.begin_update(now).unwrap());
-    check(chart.begin_replication(now).unwrap());
-    check(
-        chart
-            .begin_points(now, 1, START, START, Anomalies::Here)
-            .unwrap(),
-    );
-}
-
 /// Counts for each thread.
 struct Counting;
 thread_local!(static ALLOCATIONS: Cell<u64> = const { Cell::new(0) });
