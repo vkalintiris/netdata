@@ -6,6 +6,10 @@ use nd_config::{Config, Facts, OnDemand};
 
 const SECTION: &str = "global";
 
+/// Free memory at the end of an arena goes back from this size on. With the values of C, 32 to 128 KiB, each answer of
+/// some 100 KB went back and was asked for again, page by page, with the next request. More than this saves little more.
+const WORTH_KEEPING: usize = 1 << 20;
+
 /// Listed in the order of precedence when the file names several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {
@@ -45,22 +49,17 @@ impl Profile {
             storage_tiers: 3,
             update_every: 1,
             malloc_arenas: 1,
-            malloc_trim: 64 * 1024,
+            malloc_trim: WORTH_KEEPING,
             journal_v2_unmount_seconds: 120,
             fast_compression: false,
             ml: OnDemand::Auto,
         };
         match self {
-            Self::Standalone => base,
+            Self::Standalone | Self::Child => base,
             Self::Parent => ProfileDefaults {
                 malloc_arenas: 4,
-                malloc_trim: 128 * 1024,
                 journal_v2_unmount_seconds: 600,
                 fast_compression: true,
-                ..base
-            },
-            Self::Child => ProfileDefaults {
-                malloc_trim: 32 * 1024,
                 ..base
             },
             Self::Iot => ProfileDefaults {
