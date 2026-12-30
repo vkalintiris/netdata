@@ -32,38 +32,32 @@ use nd_api::{
 };
 use nd_cloud_nodes::Serve;
 use nd_config::Config;
-use nd_exporting::ModelSource;
-use nd_functions::Functions;
-use nd_health::Health;
+use nd_exporting::{AllMetrics, ModelSource};
 use nd_http::{
     Bearer, Completed, Handler, Lane, Limits, Load, Protocol, Request, Response, Server,
     ServerError, Session, StaticFiles, StreamReply,
 };
 use nd_mcp::PreviewKey;
-use nd_model::Hosts;
 use nd_promql::Api;
 use nd_promql_store::{Contexts as PromqlContexts, Samples};
 use nd_pulse::Counters;
 use nd_query::Smoothing;
 use nd_registry::Registry;
 use nd_status_file::ExitReason;
-use nd_system_info::{BuildInfo, SystemField};
+use nd_system_info::SystemField;
 use tokio::runtime::Handle;
-use uuid::Uuid;
 
-pub use self::facts::Known;
 use self::facts::{Facts, Nodes};
 use super::alerts::Rules;
-use super::contexts::Contexts;
-use super::ml::{self, Ml};
 use super::model::functions_of;
-use super::storage;
 use super::streaming::Streaming;
+use super::{exporting, ml};
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
-use crate::status::StatusFile;
+use crate::tools;
 
 /// What one query may take: more cells do not fit into an answer that anybody can use.
 const MAX_CELLS: usize = 20_000_000;
@@ -241,27 +235,6 @@ impl Bound {
     }
 }
 
-/// What the endpoints that are joined need.
-pub struct Needs {
-    pub settings: Arc<Settings>,
-    pub guid: Uuid,
-    pub status: Arc<StatusFile>,
-    pub functions: Arc<Functions>,
-    pub registry: Arc<Registry>,
-    pub hosts: Arc<Hosts>,
-    pub contexts: Contexts,
-    pub storage: Arc<storage::Joined>,
-    pub build: Arc<BuildInfo>,
-    pub ml: Option<Arc<Ml>>,
-    pub health: Arc<Health>,
-    pub rules: Arc<Rules>,
-    /// Queries of users that run now.
-    pub queries: Arc<AtomicUsize>,
-    pub counters: Arc<Counters>,
-    pub all_metrics: AllMetricsEndpoint<ModelSource>,
-    pub known: Known,
-}
-
 /// The windows of single and double exponential smoothing. C names both after the second.
 fn smoothing(config: &Config) -> Smoothing {
     const USUAL: i64 = 15;
@@ -330,11 +303,11 @@ fn preview_key(lib: &Path, cloud: nd_cloud::Cloud) -> Option<Arc<PreviewKey>> {
     }
 }
 
-fn promql(needs: &Needs) -> Promql {
-    let settings = &needs.settings;
+fn promql(agent: &Agent) -> Promql {
+    let settings = &agent.settings;
     let options = nd_promql::Settings::from_config(&settings.config, settings.facts.stream_parent);
-    let samples = Samples::new(needs.hosts.clone(), needs.storage.engine.clone());
-    let contexts = PromqlContexts::new(needs.hosts.clone(), needs.contexts.clone());
+    let samples = Samples::new(agent.hosts.clone(), agent.storage.engine.clone());
+    let contexts = PromqlContexts::new(agent.hosts.clone(), agent.contexts.clone());
     Arc::new(Api::new(contexts, samples, options))
 }
 
@@ -563,38 +536,35 @@ fn dashboard(
 }
 
 /// Joins the engines to the endpoints of `nd-api`.
-fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
-    let Needs {
+fn site(
+    agent: &Agent,
+    facts: Arc<Facts>,
+    counters: Arc<Counters>,
+    all_metrics: AllMetricsEndpoint<ModelSource>,
+    promql: &Promql,
+    runtime: Handle,
+) -> Web {
+    let Agent {
         settings,
-        guid,
         status,
-        functions,
-        registry,
         hosts,
         contexts,
-        storage,
-        build,
-        ml,
+        streaming,
         health,
-        rules,
-        queries,
-        counters,
-        all_metrics,
-        known,
-    } = needs;
+        ..
+    } = agent;
     let lib = &settings.directories.lib;
-    let nodes = known.nodes.clone();
-    let tokens = Arc::new(BearerTokens::open(lib, guid, settings.bearer_protection()));
+    let nodes = facts.nodes.clone();
+    let protection = settings.bearer_protection();
+    let tokens = Arc::new(BearerTokens::open(lib, agent.guid.uuid, protection));
+    let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
     let transactions = Transactions::new();
     let alerts = Arc::new(HealthFacts {
         health: health.clone(),
         hosts: hosts.clone(),
     });
-    let started = known.started;
-    let streaming = known.streaming.clone();
-    let cloud = known.cloud.clone();
-    let facts = Arc::new(Facts::new(&settings, known));
-    let nodes_version = facts.nodes_version.clone();
+    let cloud = &agent.cloud.line;
+    let nodes_version = agent.nodes_version.clone();
     let data = Arc::new(QueryData {
         hosts: hosts.clone(),
         contexts: contexts.clone(),
@@ -607,29 +577,29 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         transactions: transactions.clone(),
     });
     let view = Arc::new(AgentView {
-        hosts,
-        contexts,
-        build,
+        hosts: hosts.clone(),
+        contexts: contexts.clone(),
+        build: Arc::new(build),
         cloud: Arc::new(cloud.clone()),
         bearer: tokens.clone(),
         alerts: alerts.clone(),
         streams: streaming.clone(),
         ml: Arc::new(ml::Facts {
-            ml,
+            ml: agent.ml.clone(),
             streaming: streaming.clone(),
-            started,
+            started: agent.started,
         }),
         agent: facts.clone(),
     });
     let calls = FunctionCalls {
-        functions,
+        functions: agent.functions.calls.clone(),
         nodes: nodes.clone(),
         runtime,
         transactions: transactions.clone(),
     };
     let costs: Arc<dyn QueryCounter> = Arc::new(Costs(counters));
 
-    let tiers = u32::try_from(storage.tiers.len()).unwrap_or(1);
+    let tiers = u32::try_from(agent.storage.tiers.len()).unwrap_or(1);
     let router = Router::new()
         .count_queries(costs.clone())
         .promql(promql, tiers);
@@ -637,30 +607,31 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         router,
         &data,
         &transactions,
-        &queries,
+        &agent.queries,
         all_metrics,
         facts.clone(),
     );
     let router = catalogue(router, &view, &facts);
-    let router = nodes_and_agent(router, &view, &facts, &streaming);
+    let router = nodes_and_agent(router, &view, &facts, streaming);
     let router = function_calls(router, &calls, &view, &nodes);
     let router = cloud_access(router, &calls, &view, &facts, &tokens, cloud.clone());
-    let router = alerting(router, alerts, &view, rules, &settings);
-    let router = dashboard(router, &facts, registry, &tokens, lib);
+    let router = alerting(router, alerts, &view, agent.rules.clone(), settings);
+    let router = dashboard(router, &facts, agent.registry.clone(), &tokens, lib);
 
-    let preview_key = preview_key(lib, cloud);
+    let preview_key = preview_key(lib, cloud.clone());
     let protected = tokens.clone();
     let mcp = nd_mcp::Server::new(nd_mcp::Deps {
         data,
         view: view.clone(),
         functions: calls,
-        alerts: Arc::new(ModelAlerts::new(&health, &view)),
+        alerts: Arc::new(ModelAlerts::new(health, &view)),
         version: crate::built::VERSION.to_owned(),
         preview_key: preview_key.clone(),
         bearer_protected: Box::new(move || protected.is_protected()),
         counter: Some(costs),
     });
     let files = StaticFiles::new(settings.directories.web.clone());
+    let (settings, status) = (settings.clone(), status.clone());
     Web {
         site: Site {
             hosts: nodes,
@@ -672,19 +643,14 @@ fn site(needs: Needs, promql: &Promql, runtime: Handle) -> Web {
         },
         files,
         tokens,
-        streaming,
+        streaming: streaming.clone(),
         mcp,
         preview_key,
     }
 }
 
-/// The nodes for [`Known`].
-pub fn nodes(hosts: &Arc<Hosts>) -> Arc<Nodes> {
-    Arc::new(Nodes(hosts.clone()))
-}
-
 /// Asks `alarm-notify.sh` which methods the user configured. It is slow, so nobody waits for it.
-pub fn ask_notification_methods(parts: &mut Parts, scripts: Scripts, told: Arc<OnceLock<String>>) {
+fn ask_notification_methods(parts: &mut Parts, scripts: Scripts, told: Arc<OnceLock<String>>) {
     const SCRIPT: &str = "alarm-notify.sh";
     if !scripts.path(SCRIPT).exists() {
         tracing::info!("Alarm notify script {SCRIPT} not found.");
@@ -709,17 +675,43 @@ pub fn ask_notification_methods(parts: &mut Parts, scripts: Scripts, told: Arc<O
 }
 
 /// Serves the sockets.
-pub async fn start(parts: &mut Parts, bound: Bound, needs: Needs) {
+pub async fn start(
+    parts: &mut Parts,
+    agent: &Arc<Agent>,
+    bound: Bound,
+    exporting: &exporting::Ready,
+) {
     let Bound { server, front } = bound;
-    let promql = promql(&needs);
+    let notification_methods = Arc::default();
+    ask_notification_methods(
+        parts,
+        agent.scripts.clone(),
+        Arc::clone(&notification_methods),
+    );
+    let promql = promql(agent);
     let api = promql.clone();
     parts.on_stop_blocking(Step::RefuseWork, "PromQL", move || {
         api.operations().shutdown(PROMQL_PATIENCE);
     });
-    let runtime = Handle::current();
+    let facts = Facts::new(agent, notification_methods, exporting.connectors());
+    let prometheus = exporting.config.prometheus.clone();
+    let all_metrics = AllMetricsEndpoint {
+        metrics: AllMetrics::new(prometheus, &agent.settings.host.access_prefix),
+        source: exporting.source.clone(),
+    };
+    let (agent, runtime) = (agent.clone(), Handle::current());
     let made = tokio::task::spawn_blocking(move || {
+        let counters = front.counters.clone();
+        let web = site(
+            &agent,
+            Arc::new(facts),
+            counters,
+            all_metrics,
+            &promql,
+            runtime,
+        );
         // it is the only one that sets it
-        let _ = front.web.set(site(needs, &promql, runtime));
+        let _ = front.web.set(web);
     });
     if made.await.is_err() {
         nd_log::fatal!("the web server panicked");

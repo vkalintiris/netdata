@@ -13,10 +13,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 
-use nd_api::endpoints::AllMetricsEndpoint;
 use nd_base::Seconds;
 use nd_dyncfg::DynCfg;
-use nd_exporting::AllMetrics;
 use nd_health::Health;
 use nd_log::{Logger, fatal};
 use nd_model::{Host, Hosts};
@@ -42,7 +40,7 @@ use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::start::{Ground, Steps};
 use crate::status::{Guid, StatusFile, now_s};
-use crate::{memory, status, system, tools};
+use crate::{memory, status, system};
 
 /// The daemon with all its engines. Parts get it when they start, and keep of it what they use; the engines know each other
 /// only by what `open` gave them.
@@ -271,29 +269,6 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
         web,
         cloud: unjoined,
     } = unstarted;
-    let Agent {
-        settings,
-        logger,
-        status,
-        guid,
-        started,
-        scripts,
-        queries,
-        storage,
-        metadata,
-        hosts,
-        functions,
-        cloud,
-        registry,
-        health,
-        ml,
-        contexts,
-        streaming,
-        localhost,
-        nodes_version,
-        rules,
-        ..
-    } = &**agent;
     model::start(parts, agent);
     contexts::start(parts, agent);
     model::removal::start(agent);
@@ -303,54 +278,16 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
     metadata::pending::start(parts, agent);
     health::start(parts, agent).await;
     alerts::start(parts, agent).await;
-    let pulse = pulse::open(settings, hosts, web.front().counters());
+    let pulse = pulse::open(agent, &web);
 
     steps.next("claiming info");
     let ready = cloud::join(agent, unjoined).await;
     let exporting = exporting::open(agent);
 
     steps.next("web server api");
-    let web_load = web.load();
-    let notification_methods = Arc::default();
-    web::ask_notification_methods(parts, scripts.clone(), Arc::clone(&notification_methods));
-    let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
-    let disk_quota_mib = storage.disk_quota;
-    let needs = web::Needs {
-        settings: settings.clone(),
-        guid: guid.uuid,
-        status: status.clone(),
-        functions: functions.calls.clone(),
-        registry: registry.clone(),
-        hosts: hosts.clone(),
-        contexts: contexts.clone(),
-        storage: storage.clone(),
-        build: Arc::new(build),
-        ml: ml.clone(),
-        health: health.clone(),
-        rules: rules.clone(),
-        queries: queries.clone(),
-        counters: web.front().counters().clone(),
-        all_metrics: AllMetricsEndpoint {
-            metrics: AllMetrics::new(
-                exporting.config.prometheus.clone(),
-                &settings.host.access_prefix,
-            ),
-            source: exporting.source.clone(),
-        },
-        known: web::Known {
-            nodes: web::nodes(hosts),
-            nodes_version: nodes_version.clone(),
-            notification_methods,
-            disk_quota_mib,
-            started: *started,
-            streaming: streaming.clone(),
-            cloud: cloud.line.clone(),
-            exporting: exporting.connectors(),
-        },
-    };
     // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for minutes
     streaming::start(parts, agent);
-    web::start(parts, web, needs).await;
+    web::start(parts, agent, web, &exporting).await;
 
     steps.next("static threads");
     statsd::start(parts, agent).await;
@@ -360,29 +297,14 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
     ml::start(parts, agent);
     exporting::start(parts, agent, exporting);
     cloud::start(parts, agent, ready);
-    let sources = pulse::Sources {
-        hosts: hosts.clone(),
-        cloud: cloud.clone(),
-        memory: storage.leaves_memory.then(|| status.clone()),
-        storage: storage.clone(),
-        metadata: metadata.clone(),
-        registry: registry.clone(),
-        functions: functions.calls.clone(),
-        health: health.clone(),
-        rules: rules.clone(),
-        ml: ml.clone(),
-        streaming: streaming.clone(),
-        web: web_load,
-        runtime: tokio::runtime::Handle::current(),
-    };
-    pulse::start(parts, settings, pulse, localhost, sources);
+    pulse::start(parts, agent, pulse);
     memory::start(parts);
-    status::watch::start(parts, status);
-    logger.set_flood_protection_enabled(true);
+    status::watch::start(parts, &agent.status);
+    agent.logger.set_flood_protection_enabled(true);
 
     steps.next("agent start timings");
     let took = steps.started.elapsed();
-    let median = metadata.start_time_median(took).await;
+    let median = agent.metadata.start_time_median(took).await;
     tracing::info!(
         "NETDATA STARTUP: version '{}', sqlite '{}', completed in {} ms (median start up time is {} ms). Netdata, \
          full-stack observability: the AI SRE that learns your stack!",
@@ -392,5 +314,5 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
         median.unwrap_or(took).as_millis(),
     );
     steps.next("done");
-    status.running();
+    agent.status.running();
 }

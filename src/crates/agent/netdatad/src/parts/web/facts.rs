@@ -16,6 +16,7 @@ use nd_model::Chart;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
+use crate::boot::Agent;
 use crate::parts::ml::Ml;
 use crate::parts::model::functions_of;
 use crate::parts::streaming::Streaming;
@@ -89,15 +90,15 @@ pub struct Hits {
 
 pub struct Facts {
     pub nodes: Arc<Nodes>,
-    pub nodes_version: Arc<AtomicU64>,
-    pub hits: Arc<Hits>,
+    nodes_version: Arc<AtomicU64>,
+    hits: Arc<Hits>,
     settings: Arc<Settings>,
     streaming: Arc<Streaming>,
     cloud: nd_cloud::Cloud,
     /// The methods of `alarm-notify.sh`, once it told them.
-    pub notification_methods: Arc<OnceLock<String>>,
-    pub disk_quota_mib: u64,
-    pub started: Seconds,
+    notification_methods: Arc<OnceLock<String>>,
+    disk_quota_mib: u64,
+    started: Seconds,
     exporting: Option<String>,
     telemetry: bool,
     page_cache_mib: u64,
@@ -105,31 +106,24 @@ pub struct Facts {
     custom_info: String,
 }
 
-/// What [`Facts`] is made of that others know.
-pub struct Known {
-    pub nodes: Arc<Nodes>,
-    pub nodes_version: Arc<AtomicU64>,
-    pub notification_methods: Arc<OnceLock<String>>,
-    pub disk_quota_mib: u64,
-    pub started: Seconds,
-    pub streaming: Arc<Streaming>,
-    pub cloud: nd_cloud::Cloud,
-    /// The connectors that are configured, when exporting is on.
-    pub exporting: Option<String>,
-}
-
 impl Facts {
-    pub fn new(settings: &Arc<Settings>, known: Known) -> Self {
+    /// `exporting`: the connectors that are configured, when it is on.
+    pub fn new(
+        agent: &Agent,
+        notification_methods: Arc<OnceLock<String>>,
+        exporting: Option<String>,
+    ) -> Self {
+        let settings = &agent.settings;
         Self {
-            nodes: known.nodes,
-            nodes_version: known.nodes_version,
+            nodes: Arc::new(Nodes(agent.hosts.clone())),
+            nodes_version: agent.nodes_version.clone(),
             hits: Arc::default(),
-            streaming: known.streaming,
-            cloud: known.cloud,
-            notification_methods: known.notification_methods,
-            disk_quota_mib: known.disk_quota_mib,
-            started: known.started,
-            exporting: known.exporting,
+            streaming: agent.streaming.clone(),
+            cloud: agent.cloud.line.clone(),
+            notification_methods,
+            disk_quota_mib: agent.storage.disk_quota,
+            started: agent.started,
+            exporting,
             telemetry: settings.telemetry(),
             page_cache_mib: settings.db.page_cache_mib,
             channel: settings.release_channel(),

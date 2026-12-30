@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The charts of the daemon about itself: `nd-pulse`.
 //!
-//! - Needs: what the other parts count, in [`Sources`]; [`Counters`], where the web server, its queries and Cloud count as it
+//! - Needs: what the other parts count: it keeps the whole [`Agent`]; [`Counters`], where the web server, its queries and Cloud count as it
 //!   happens; and the model for the charts.
 //! - Runs: a thread, each `[pulse] update every`. It is not a task, as the engine asks the file system for its figures.
 //! - Start: [`open`] after the model, the thread last. Stop: [`Step::Workers`], late, so that it sees what the others do.
@@ -15,42 +15,28 @@ use std::time::Duration;
 
 use nd_collect::{Cx, HostSink, Tick};
 use nd_config::sections::pulse;
-use nd_functions::Functions;
-use nd_health::Health;
-use nd_model::{Host, Hosts};
+use nd_http::Load;
 use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
-use nd_registry::Registry;
 use tokio::runtime::Handle;
 
 use self::glibc::Glibc;
-use super::alerts::Rules;
-use super::cloud::Cloud;
-use super::metadata::Metadata;
-use super::ml::Ml;
-use super::storage;
-use super::streaming::Streaming;
+use super::web::Bound;
+use crate::boot::Agent;
 use crate::frame::Parts;
-use crate::settings::Settings;
 use crate::shutdown::Step;
-use crate::status::StatusFile;
 use crate::sys;
 
-/// Whom the charts are about.
-pub struct Sources {
-    pub hosts: Arc<Hosts>,
-    pub storage: Arc<storage::Joined>,
-    pub metadata: Arc<Metadata>,
-    pub registry: Arc<Registry>,
-    pub functions: Arc<Functions>,
-    pub health: Arc<Health>,
-    pub rules: Arc<Rules>,
-    pub ml: Option<Arc<Ml>>,
-    pub streaming: Arc<Streaming>,
-    pub cloud: Cloud,
-    pub web: Option<nd_http::Load>,
-    /// Only when dbengine leaves memory for others.
-    pub memory: Option<Arc<StatusFile>>,
-    pub runtime: Handle,
+/// Whom the charts are about: everybody.
+struct Sources {
+    agent: Arc<Agent>,
+    web: Option<Load>,
+    runtime: Handle,
+}
+
+/// What waits for [`start`].
+pub struct Ready {
+    pulse: Pulse,
+    web: Option<Load>,
 }
 
 fn count(value: usize) -> Option<u64> {
@@ -62,12 +48,12 @@ impl Sources {
         let mut queues = vec![
             Queue {
                 name: "metadata",
-                depth: count(self.metadata.waiting()),
+                depth: count(self.agent.metadata.waiting()),
                 dropped: None,
             },
             Queue {
                 name: "functions",
-                depth: count(self.functions.running()),
+                depth: count(self.agent.functions.calls.running()),
                 dropped: None,
             },
         ];
@@ -84,39 +70,40 @@ impl Sources {
 
     /// Bytes that wait to be sent to a parent, over all hosts.
     fn send_buffers(&self) -> Option<u64> {
-        let sender = self.streaming.sender();
-        let hosts = self.hosts.all();
+        let sender = self.agent.streaming.sender();
+        let hosts = self.agent.hosts.all();
         let waiting = hosts.iter().filter_map(|host| sender.status(host));
         count(waiting.map(|status| status.buffer.0).sum())
     }
 
     fn figures(&self) -> Figures {
-        let (logs, shown) = self.health.memory();
-        let engine = self.storage.engine.as_ref();
-        let line = &self.cloud.line;
+        let agent = &*self.agent;
+        let (logs, shown) = agent.health.memory();
+        let engine = agent.storage.engine.as_ref();
+        let line = &agent.cloud.line;
         Figures {
-            health_queries: self.rules.figures().queries,
+            health_queries: agent.rules.figures().queries,
             cloud: line.online().then(|| nd_pulse::Cloud {
                 stats: line.stats(),
             }),
             memory: Memory {
-                ml: self.ml.as_ref().map(|ml| ml.bytes()),
+                ml: agent.ml.as_ref().map(|ml| ml.bytes()),
                 health: count(logs + shown),
                 sqlite3: Some(sys::sqlite_memory()),
                 streaming: self.send_buffers(),
                 // the samples are in the engine, and the model is not counted
                 rrd: None,
             },
-            memory_available: self
-                .memory
-                .as_ref()
-                .and_then(|status| status.available_memory()),
+            // only when dbengine leaves memory for others
+            memory_available: (agent.storage.leaves_memory)
+                .then(|| agent.status.available_memory())
+                .flatten(),
             dbengine: engine.map(|engine| Dbengine {
                 engine: engine.statistics(),
             }),
-            sqlite: Some(self.metadata.statistics()),
-            registry: self.registry.statistics(),
-            ml: self.ml.as_ref().and_then(|ml| ml.figures()),
+            sqlite: Some(agent.metadata.statistics()),
+            registry: agent.registry.statistics(),
+            ml: agent.ml.as_ref().and_then(|ml| ml.figures()),
             runtimes: vec![Runtime::of("daemon", &self.runtime)],
             queues: self.queues(),
             ..Figures::default()
@@ -125,17 +112,22 @@ impl Sources {
 }
 
 /// The uptime counts from here.
-pub fn open(settings: &Settings, hosts: &Arc<Hosts>, counters: &Arc<Counters>) -> Pulse {
-    Pulse::new(hosts.clone(), settings.extended_pulse, counters.clone())
+pub fn open(agent: &Agent, web: &Bound) -> Ready {
+    let counters = web.front().counters().clone();
+    Ready {
+        pulse: Pulse::new(agent.hosts.clone(), agent.settings.extended_pulse, counters),
+        web: web.load(),
+    }
 }
 
-pub fn start(
-    parts: &mut Parts,
-    settings: &Settings,
-    mut pulse: Pulse,
-    localhost: &Arc<Host>,
-    sources: Sources,
-) {
+pub fn start(parts: &mut Parts, agent: &Arc<Agent>, ready: Ready) {
+    let (settings, localhost) = (&agent.settings, &agent.localhost);
+    let Ready { mut pulse, web } = ready;
+    let sources = Sources {
+        agent: agent.clone(),
+        web,
+        runtime: Handle::current(),
+    };
     if !settings.plugins.pulse {
         return;
     }
@@ -164,7 +156,7 @@ pub fn start(
                     ..tick
                 },
             };
-            pulse.collect(&cx, &sources.figures(), Some(&*sources.streaming));
+            pulse.collect(&cx, &sources.figures(), Some(&*sources.agent.streaming));
             if let Some(glibc) = &mut glibc {
                 glibc.collect(&sink, tick.uptime);
             }
