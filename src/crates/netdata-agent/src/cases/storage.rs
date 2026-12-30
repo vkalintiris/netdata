@@ -79,7 +79,7 @@ cases! {
     a_counter_goes_on_after_the_ring_was_emptied,
     a_ring_is_read_beside_pages,
     a_series_without_samples_is_there,
-    a_metric_without_samples_is_empty,
+    a_metric_that_nobody_has_is_empty,
     random_calls_agree_with_one_plain_read_of_a_ring,
 }
 
@@ -1505,16 +1505,20 @@ fn a_series_without_samples_is_there(agent: Agent) {
     assert!(0 < there && there < opened);
 }
 
-fn a_metric_without_samples_is_empty(agent: Agent) {
+fn a_metric_that_nobody_has_is_empty(agent: Agent) {
     step(Step::AddSamples);
     let host = open_host(agent);
-    let context = host.context(b"cases.samples").expect("a context");
-    let metrics = context.instances().flat_map(|instance| instance.metrics());
-    let infos = metrics.filter_map(|metric| metric.info());
-    let stored: Vec<_> = infos.map(|info| info.uuid.0).collect();
+    let uuids = |context: &[u8]| {
+        let context = host.context(context).expect("a context");
+        let metrics = context.instances().flat_map(|instance| instance.metrics());
+        let infos = metrics.filter_map(|metric| metric.info());
+        infos.map(|info| info.uuid.0).collect::<Vec<_>>()
+    };
+    let (stored, waiting) = (uuids(b"cases.samples"), uuids(b"cases.waiting"));
     assert!(stored.len() > 1);
+    assert_eq!(waiting.len(), 1);
     let mut asked = vec![[0xa5; 16]];
-    asked.extend(&stored);
+    asked.extend(stored.iter().chain(&waiting));
     asked.push([0x5a; 16]);
     let found = retention::are_empty(&asked);
     let (first, rest) = found.split_first().expect("an answer");

@@ -91,6 +91,8 @@ fn pages(
 }
 
 fn add_samples(host: FakeHost) {
+    let waiting = host.context("cases.waiting").instance("cases.waiting");
+    waiting.metric("waiting").set_pages(0, Vec::new());
     let chart = host.context("cases.samples").instance("cases.samples");
     let two = |_| StoredSlot::number(2.0);
     let small = |name, slot: &dyn Fn(i64) -> StoredSlot, is_new: &dyn Fn(i64) -> bool| {

@@ -5,10 +5,12 @@
 //! It deletes data of users, so what cannot be read, or what the Agent cannot tell, stays, and is looked at again later.
 //!
 //! A dimension can come back with its UUID. Three things keep its row:
-//! - The Agent is asked in the transaction that deletes. So nothing that can take long lies between the answer and the end of it:
-//!   not the wait for other threads that write, nor for another program that has the file.
+//! - The Agent is asked in the transaction that deletes, and keeps those that are in memory, with samples or without. So nothing that
+//!   can take long lies between the answer and the end of it: not the wait for other threads that write, nor for another program that
+//!   has the file.
 //! - Only the thread that calls this stores dimensions. So one that comes back after the question is stored after the transaction.
-//! - The caller deletes what was queued before it stores.
+//! - The caller deletes what was queued before it stores. One that is freed and comes back while it stores is deleted by the next
+//!   call only if there is no storage engine that could tell: then its samples go with the Agent anyway.
 use crate::{failure::Failure, interface::Leftover, loose, meta::Meta, settings, told, work::Work};
 use rusqlite::types::ValueRef;
 use std::{
@@ -264,7 +266,7 @@ impl CleanUp {
 }
 
 /// Deletes the rows of these dimensions, and with the last one of a chart that chart and its labels. `are_gone`: the caller knows that
-/// none has samples. Otherwise the Agent is asked, and those stay that have some, or of which it cannot tell. Returns how many it
+/// none has samples. Otherwise the Agent is asked, and those stay that have some or may get some, or of which it cannot tell. Returns how many it
 /// deleted, all in one transaction.
 fn delete_dimensions(meta: &Meta, uuids: &[[u8; 16]], are_gone: bool) -> Result<usize, Failure> {
     if uuids.is_empty() {

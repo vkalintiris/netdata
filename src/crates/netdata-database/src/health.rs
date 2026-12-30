@@ -663,8 +663,9 @@ impl Meta {
                 "SELECT MAX(alarm_event_id) FROM health_log_detail WHERE health_log_id = ? AND alarm_id = ?",
                 [row, alert],
                 |row| number_if_any(row, 0),
-            )?;
-            let last_event = last_event.flatten();
+            );
+            // without it the alert still keeps its number
+            let last_event = last_event.ok().flatten().flatten();
             Ok(Some(Known { alert, last_event }))
         })
     }

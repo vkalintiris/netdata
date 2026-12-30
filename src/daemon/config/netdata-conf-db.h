@@ -6,6 +6,7 @@
 #include "libnetdata/libnetdata.h"
 
 extern bool dbengine_enabled;
+extern bool dbengine_tiers_missing; // a tier that is configured could not be opened, so its samples cannot be seen
 extern bool dbengine_datafiles_present; // dbengine datafiles exist on disk, even if the agent is not currently running dbengine
 extern bool dbengine_use_direct_io;
 

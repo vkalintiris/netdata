@@ -70,6 +70,28 @@ fn a_reader_cannot_write() {
     });
 }
 
+#[test]
+fn a_reader_has_the_settings_for_its_memory() {
+    with("CREATE TABLE t (a)", |file, writer| {
+        let reader = file.read().unwrap();
+        let number = |work: &Work<'_>, setting: &'static str| {
+            let mut number = None;
+            work.each(setting, [], |row| {
+                number = row.get::<_, i64>(0).ok();
+                true
+            })
+            .unwrap();
+            number.unwrap()
+        };
+        for setting in ["PRAGMA temp_store", "PRAGMA cache_size"] {
+            let value = number(&reader.work(), setting);
+            assert_eq!(value, number(&writer.work(), setting));
+        }
+        // in memory, which is not the default
+        assert_eq!(number(&reader.work(), "PRAGMA temp_store"), 2);
+    });
+}
+
 /// SQLite compiles one with `LIKE` again for each value, if it may look at them.
 #[test]
 fn a_kept_statement_is_compiled_once() {

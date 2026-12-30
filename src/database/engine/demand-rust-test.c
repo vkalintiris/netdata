@@ -131,9 +131,13 @@ static void add_holes(RRDSET *chart, const char *id) {
     rrddim_finalize_collection_and_check_retention(metric);
 }
 
-static RRDSET *samples_chart(RRDHOST *host, const char *id) {
-    return rrdset_create(host, "cases", id, NULL, "cases", "cases.samples", "Stored samples", "things",
+static RRDSET *new_chart(RRDHOST *host, const char *id, const char *context) {
+    return rrdset_create(host, "cases", id, NULL, "cases", context, "Stored samples", "things",
                          "cases", "cases", 1, 1, RRDSET_TYPE_LINE);
+}
+
+static RRDSET *samples_chart(RRDHOST *host, const char *id) {
+    return new_chart(host, id, "cases.samples");
 }
 
 static void add_ring_seconds(RRDSET *chart, const char *id, bool counter, unsigned first, double (*value)(unsigned second),
@@ -237,6 +241,8 @@ static bool add_samples(RRDHOST *host) {
     host->db[0].mode = RRD_DB_MODE_DBENGINE;
     host->db[0].eng = storage_engine_get(RRD_DB_MODE_DBENGINE);
     host->db[0].si = (STORAGE_INSTANCE *)multidb_ctx[0];
+
+    new_metric(new_chart(host, "waiting", "cases.waiting"), "waiting", false);
 
     RRDSET *chart = samples_chart(host, "samples");
     add_small_pages(chart, "native", 2, 0, false);

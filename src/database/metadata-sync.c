@@ -1309,7 +1309,7 @@ static void start_metadata_hosts(uv_work_t *req)
 
     usec_t all_started_ut = now_monotonic_usec();
 
-    rrdcontext_write_queued(false);
+    rrdcontext_write_queued(false, false);
 
     // This helper already skips database scheduling once shutdown starts, but it
     // still has to release the worker-owned Judy list on that path.
@@ -1549,7 +1549,7 @@ static void metadata_event_loop(void *arg)
     if (config->metadata_running || config->ctx_load_running)
         netdata_exit_abandons("METASYNC ", "a metadata worker outlived the shutdown wait");
 
-    rrdcontext_write_queued(true);
+    rrdcontext_write_queued(true, config->metadata_running);
 
     // the next start ends the alerts whose rows are lost
     netdata_health_save_waiting(true);

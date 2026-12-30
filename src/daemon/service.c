@@ -27,15 +27,7 @@ static bool svc_rrddim_obsolete_to_archive(RRDDIM *rd, bool chart_obsolete) {
     else
         return false;
 
-    worker_is_busy(UV_EVENT_ARCHIVE_DIMENSION);
-
-    if (rd->rrd_memory_mode == RRD_DB_MODE_DBENGINE) {
-        if (!rrddim_finalize_collection_and_check_retention(rd)) {
-            /* This metric has no data and no references */
-            metaqueue_delete_dimension_uuid(uuidmap_uuid_ptr(rd->uuid));
-        }
-    }
-
+    // its delete callback ends the collection, and has its row deleted if it has no samples
     worker_is_busy(UV_EVENT_FREE_DIMENSION);
     svc_hand_over_destroy_lock();
     rrddim_free(st, rd);
@@ -87,6 +79,12 @@ static inline size_t svc_rrdset_archive_obsolete_dimensions(RRDSET *st, bool cha
         }
     }
     dfe_done(rd);
+
+    // the traversal held them, so they are freed only here
+    if(dim_archives) {
+        worker_is_busy(UV_EVENT_ARCHIVE_DIMENSION);
+        dictionary_garbage_collect(st->rrddim_root_index);
+    }
 
     if(dim_archives != dim_candidates)
         rrdset_flag_set(st, RRDSET_FLAG_OBSOLETE_DIMENSIONS);

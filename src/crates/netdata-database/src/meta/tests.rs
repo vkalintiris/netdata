@@ -164,9 +164,9 @@ fn the_end_leaves_one_file_and_counts_for_the_next_start() {
     assert_eq!(counted, Ok(1));
 }
 
-/// The only test that uses that of the Agent.
 #[test]
 fn the_one_of_the_agent_for_tests_is_in_memory() {
+    let _alone = without_that_of_the_agent();
     settings::set_usual();
     assert!(matches!(of_agent(), Err(Failure::Closed)));
     open_of_agent(None).unwrap();

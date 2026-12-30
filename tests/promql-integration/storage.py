@@ -161,7 +161,7 @@ AGENT_CASES = {
     "a_counter_goes_on_after_the_ring_was_emptied",
     "a_ring_is_read_beside_pages",
     "a_series_without_samples_is_there",
-    "a_metric_without_samples_is_empty",
+    "a_metric_that_nobody_has_is_empty",
     "random_calls_agree_with_one_plain_read_of_a_ring",
 }
 METADATA_REF_CASES = {

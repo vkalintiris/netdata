@@ -72,7 +72,16 @@ impl File {
         let connection = self.open(OpenFlags::SQLITE_OPEN_READ_ONLY);
         let connection = connection.map_err(|error| Failure::from(&error))?;
         let file = Arc::clone(self);
-        Ok(Reader { file, connection })
+        let reader = Reader { file, connection };
+        let settings = settings::get();
+        // or a large sort goes to a file
+        for sql in [
+            format!("PRAGMA temp_store={}", settings.temp_store),
+            format!("PRAGMA cache_size={}", settings.cache_size),
+        ] {
+            reader.work().run_once(&sql)?;
+        }
+        Ok(reader)
     }
 
     /// For SQLite's own function that repairs it.

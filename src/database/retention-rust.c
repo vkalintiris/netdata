@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Which metrics have stored samples, for the crate `netdata-agent`. The contract is in
+// Which metrics have stored samples or may get some, for the crate `netdata-agent`. The contract is in
 // src/crates/netdata-agent/src/sys/retention.rs.
 
 #include "rrd.h"
@@ -12,12 +12,11 @@ void nd_agent_metrics_are_empty(const uint8_t (*uuids)[16], size_t count, bool *
         nd_uuid_t uuid;
         uuid_copy(uuid, uuids[i]);
 
-        are_empty[i] = dbengine_enabled;
+        // a tier that could not be opened may have samples that nobody sees
+        are_empty[i] = dbengine_enabled && !dbengine_tiers_missing;
         for(size_t tier = 0; are_empty[i] && tier < nd_profile.storage_tiers; tier++) {
             STORAGE_INSTANCE *si = (STORAGE_INSTANCE *)multidb_ctx[tier];
-            time_t first_s = 0, last_s = 0;
-            // a tier that is not there cannot tell
-            if(!si || (rrdeng_metric_retention_by_uuid(si, &uuid, &first_s, &last_s) && first_s > 0))
+            if(rrdeng_metric_is_needed(si, &uuid))
                 are_empty[i] = false;
         }
     }

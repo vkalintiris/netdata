@@ -226,6 +226,12 @@ fn version(work: &Work<'_>) -> Result<Option<i64>, Error> {
     if version == 0 && number("SELECT count(*) FROM sqlite_schema WHERE type = 'table'")? == 0 {
         return Ok(None);
     }
+    // The number is lost when a user makes the file again from its `.dump`, and in a repair without the first page. These columns came
+    // with 18.
+    let columns = "SELECT count(*) FROM pragma_table_info('alert_hash') WHERE name IN ('time_group_condition', 'dims_group', 'data_source')";
+    if version == 0 && number(columns)? == 3 {
+        return Ok(Some(OLDEST));
+    }
     Ok(Some(version))
 }
 

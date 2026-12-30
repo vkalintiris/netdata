@@ -1124,6 +1124,20 @@ bool rrdeng_metric_retention_by_uuid(STORAGE_INSTANCE *si, nd_uuid_t *dim_uuid, 
     return true;
 }
 
+bool rrdeng_metric_is_needed(STORAGE_INSTANCE *si, nd_uuid_t *uuid) {
+    METRIC *metric = mrg_metric_get_and_acquire_by_uuid(main_mrg, uuid, (Word_t)si);
+    if(!metric)
+        return false;
+
+    time_t first_s, last_s;
+    mrg_metric_get_retention(main_mrg, metric, &first_s, &last_s, NULL);
+    // the registry can keep a metric without samples also when nobody holds it, see acquired_metric_has_retention()
+    bool is_needed = first_s > 0 || mrg_metric_is_shared(main_mrg, metric);
+
+    mrg_metric_release(main_mrg, metric);
+    return is_needed;
+}
+
 bool rrdeng_metric_retention_by_id(STORAGE_INSTANCE *si, UUIDMAP_ID id, time_t *first_entry_s, time_t *last_entry_s) {
     struct rrdengine_instance *ctx = (struct rrdengine_instance *)si;
     if (unlikely(!ctx)) {

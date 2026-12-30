@@ -228,19 +228,6 @@ static void rrddim_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
     // means "the db still has retention for this dimension".
     bool has_db_retention = rrddim_finalize_collection_and_check_retention(rd);
 
-    // Delete the dimension's SQLite metadata when freeing it leaves no queryable
-    // data behind:
-    //   - dbengine: only when no on-disk retention remains;
-    //   - ram/alloc/none: all use the in-memory rrddim storage backend, so data
-    //     lives only in RAM and a freed dimension is always orphaned (the
-    //     retention check above misreports these modes as retained).
-    if ((rd->rrd_memory_mode == RRD_DB_MODE_DBENGINE && !has_db_retention) ||
-        rd->rrd_memory_mode == RRD_DB_MODE_RAM ||
-        rd->rrd_memory_mode == RRD_DB_MODE_ALLOC ||
-        rd->rrd_memory_mode == RRD_DB_MODE_NONE) {
-        metaqueue_delete_dimension_uuid(uuidmap_uuid_ptr(rd->uuid));
-    }
-
     bool db_data_lifetime_transferred = false;
 
     for(size_t tier = 0; tier < nd_profile.storage_tiers;tier++) {
@@ -263,6 +250,21 @@ static void rrddim_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
             nd_munmap(rd->db.data, rd->db.memsize);
         else
             freez(rd->db.data);
+    }
+
+    // The clean-up keeps the row of a metric that a dimension holds, so this comes after the release.
+    //
+    // Delete the dimension's SQLite metadata when freeing it leaves no queryable
+    // data behind:
+    //   - dbengine: only when no on-disk retention remains;
+    //   - ram/alloc/none: all use the in-memory rrddim storage backend, so data
+    //     lives only in RAM and a freed dimension is always orphaned (the
+    //     retention check above misreports these modes as retained).
+    if ((rd->rrd_memory_mode == RRD_DB_MODE_DBENGINE && !has_db_retention) ||
+        rd->rrd_memory_mode == RRD_DB_MODE_RAM ||
+        rd->rrd_memory_mode == RRD_DB_MODE_ALLOC ||
+        rd->rrd_memory_mode == RRD_DB_MODE_NONE) {
+        metaqueue_delete_dimension_uuid(uuidmap_uuid_ptr(rd->uuid));
     }
 
     string_freez(rd->id);
@@ -312,6 +314,9 @@ static void rrddim_react_callback(const DICTIONARY_ITEM *item __maybe_unused, vo
     }
 
     if(ctr->react_action & RRDDIM_REACT_NEW) {
+        // the clean-up deletes the row of a chart with that of its last dimension, also when the chart is still there
+        rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
+
         // heterogeneity check (in react not insert: insert still holds index-write).
         // compare and flag-set inside the loop body so td stays referenced via the
         // dfe iterator (no UAF after dfe_done). rd is in the items list by react

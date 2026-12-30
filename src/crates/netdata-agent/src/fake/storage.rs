@@ -255,9 +255,9 @@ pub(super) struct Storage {
 }
 
 impl Storage {
-    pub(super) fn has_samples(&self, uuid: &[u8; 16]) -> bool {
-        let stored = self.stored.get(uuid);
-        stored.is_some_and(|stored| stored.tiers.iter().any(|pages| !pages.is_empty()))
+    /// Whether there are samples of it, or a metric that waits for them.
+    pub(super) fn knows(&self, uuid: &[u8; 16]) -> bool {
+        self.stored.contains_key(uuid)
     }
 }
 

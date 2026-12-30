@@ -287,8 +287,8 @@ static void rrdhost_load_rrdcontext_data_failed(RRDHOST *host, const char *what)
            what, rrdhost_hostname(host));
 }
 
-void rrdcontext_write_queued(bool is_last) {
-    netdata_database_flush_contexts(is_last);
+void rrdcontext_write_queued(bool is_last, bool is_meta_stuck) {
+    netdata_database_flush_contexts(is_last, is_meta_stuck);
 }
 
 void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
@@ -307,7 +307,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host, bool update_locked) {
     th_ignored_metrics = th_ignored_instances = th_zero_retention_metrics = th_rowid_lookup_failures = 0;
 
     // a host re-created for the same id must read the writes queued by its previous instance
-    rrdcontext_write_queued(false);
+    rrdcontext_write_queued(false, false);
 
     // A failed read is logged and the load goes on as before: what was read is kept and, as on every load, the
     // instances and contexts left without metrics are deleted. Contexts not read are rebuilt from their charts;

@@ -47,6 +47,15 @@ const FOR_TESTS: &str = "file:/netdata-meta.db?vfs=memdb";
 
 static OF_AGENT: RwLock<Option<Arc<Meta>>> = RwLock::new(None);
 
+/// For a test that opens that of the Agent. There is none at first, and no other such test runs until the value goes.
+#[cfg(test)]
+pub(crate) fn without_that_of_the_agent() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let alone = turn(&ONE_TEST);
+    *OF_AGENT.write().unwrap_or_else(PoisonError::into_inner) = None;
+    alone
+}
+
 /// That of the Agent.
 pub fn of_agent() -> Result<Arc<Meta>, Failure> {
     let meta = OF_AGENT.read().unwrap_or_else(PoisonError::into_inner);

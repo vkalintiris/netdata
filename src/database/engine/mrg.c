@@ -238,6 +238,11 @@ bool mrg_metric_release(MRG *mrg, METRIC *metric) {
     return metric_release(mrg, metric);
 }
 
+// Whether somebody else holds it too. The caller has acquired it.
+bool mrg_metric_is_shared(MRG *mrg __maybe_unused, METRIC *metric) {
+    return __atomic_load_n(&metric->refcount, __ATOMIC_RELAXED) > 1;
+}
+
 // The PGC main/open cache key for a metric.
 //
 // This is the metric's UUIDMAP_ID, NOT its address. A bare METRIC pointer is not a

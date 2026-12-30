@@ -357,9 +357,9 @@ fn the_charts_of_the_agent_count_each_statement() {
     };
     store.write(write).unwrap();
     alerts.transitions(0..=9, |_| true).unwrap();
-    // with BEGIN and COMMIT
+    // with BEGIN and COMMIT, and two settings of the connection that reads
     let expected = SqlCounts {
-        ok: 5,
+        ok: 7,
         rows: 2,
         ..SqlCounts::default()
     };

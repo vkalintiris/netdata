@@ -467,6 +467,16 @@ fn what_a_start_reads_of_a_node() {
     assert_eq!(alert(&OTHER_NODE, b"system.cpu", b"name"), Some(known));
     assert_eq!(alert(&OTHER_NODE, b"system.cpu", b"other"), None);
     assert_eq!(alert(&OTHER_NODE, b"other", b"name"), None);
+    test.change("ALTER TABLE health_log_detail RENAME TO away");
+    let without_events = Known {
+        alert: 9,
+        last_event: None,
+    };
+    assert_eq!(
+        alert(&OTHER_NODE, b"system.cpu", b"name"),
+        Some(without_events)
+    );
+    test.change("ALTER TABLE away RENAME TO health_log_detail");
     test.change("DELETE FROM health_log_detail WHERE unique_id = 901");
     let known = Known {
         last_event: None,

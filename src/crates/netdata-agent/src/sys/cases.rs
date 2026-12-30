@@ -100,6 +100,8 @@ pub enum CasesStep {
     ///   The multiples of 110 have no value. The multiples of 70 have a sum, and say that it is made of no samples.
     /// - `holes_gauge` is in tier 0. Each second `n` from 1 to 200 has the value `n`, but 41 to 49, 91 to 99, 141 to 149 and
     ///   191 to 199 are missing.
+    ///
+    /// The metric `waiting` of the context `cases.waiting` has no sample yet.
     AddSamples,
     /// Adds metrics to the context `cases.samples` as `AddSamples` does, which may follow, but to a host that keeps its
     /// finest samples in the ring of the database modes `ram` and `alloc`. The ring has room for some of the last slots, at

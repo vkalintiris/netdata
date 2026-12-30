@@ -376,11 +376,12 @@ pub unsafe extern "C" fn netdata_database_delete_context(host: *const u8, id: By
 
 /// Writes the contexts that wait. For each one that was deleted, also if it came back, `netdata-meta.db` first notes that its
 /// dimensions need a look, as [`netdata_database_schedule_contexts`]. `is_last`: the Agent ends. Then it takes some seconds at most,
-/// and what cannot be written until then or comes later is lost.
+/// and what cannot be written until then or comes later is lost. `is_meta_stuck`: a thread that writes `netdata-meta.db` was given up,
+/// and it would be waited for. The clean-up of all dimensions finds later what is not noted.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_flush_contexts(is_last: bool) {
+pub extern "C" fn netdata_database_flush_contexts(is_last: bool, is_meta_stuck: bool) {
     let was_deleted = |host: &[u8; 16], id: &[u8]| {
-        if let Ok(meta) = meta::of_agent() {
+        if !is_meta_stuck && let Ok(meta) = meta::of_agent() {
             cleanup::schedule_contexts(&meta, &[(*host, id)], &|| true);
         }
     };
@@ -1423,6 +1424,35 @@ fn path(bytes: &[u8]) -> &Path {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As when a worker that writes was given up.
+    #[test]
+    fn the_last_flush_does_not_wait_for_a_write_that_is_stuck() {
+        let _alone = meta::without_that_of_the_agent();
+        crate::settings::set_usual();
+        let directory = tempfile::TempDir::new().unwrap();
+        assert!(meta::open_of_agent(Some(directory.path())).is_ok());
+        let contexts = CONTEXTS.get_or_init(|| contexts::Contexts::open(Some(directory.path())));
+        contexts.queue_delete(&[1; 16], b"gone");
+        let limit = std::time::Duration::from_secs(5);
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let (end, may_end) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let stuck = meta::of_agent().unwrap().write(|_| {
+                    begun.send(()).unwrap();
+                    let _ = may_end.recv_timeout(limit);
+                    Ok(())
+                });
+                assert!(stuck.is_ok());
+            });
+            has_begun.recv().unwrap();
+            let start = std::time::Instant::now();
+            netdata_database_flush_contexts(true, true);
+            assert!(start.elapsed() < limit);
+            end.send(()).unwrap();
+        });
+    }
 
     #[test]
     fn c_gets_a_zero_after_each_text() {

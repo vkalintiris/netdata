@@ -123,6 +123,28 @@ fn a_step_leaves_out_what_is_done_or_not_there() {
     assert_eq!(test.number("PRAGMA user_version"), 20);
 }
 
+/// As after `sqlite3 old .dump | sqlite3 new`.
+#[test]
+fn a_file_without_its_number_opens() {
+    let test = Test::with(
+        "CREATE TABLE alert_hash (hash_id, time_group_condition, dims_group, data_source); INSERT INTO alert_hash (hash_id) VALUES (7)",
+    );
+    drop(test.open().unwrap());
+    assert_eq!(test.number("PRAGMA user_version"), 20);
+    assert_eq!(test.number("SELECT hash_id FROM alert_hash"), 7);
+
+    // as after damage in the first page
+    test.sql("PRAGMA user_version = 0");
+    fs::write(test.path(RECOVER), "").unwrap();
+    drop(test.open().unwrap());
+    assert!(!test.path(RECOVER).exists());
+    assert_eq!(test.number("PRAGMA user_version"), 20);
+    assert_eq!(test.number("SELECT hash_id FROM alert_hash"), 7);
+
+    let test = Test::with("CREATE TABLE alert_hash (hash_id, time_group_condition, dims_group)");
+    assert!(test.trouble().is_too_old());
+}
+
 #[test]
 fn a_newer_file_opens() {
     let test = Test::with(OF_VERSION_18);

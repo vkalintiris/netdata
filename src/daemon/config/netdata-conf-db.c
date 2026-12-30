@@ -7,6 +7,7 @@
 int default_rrd_history_entries = RRD_DEFAULT_HISTORY_ENTRIES;
 
 bool dbengine_enabled = false; // will become true if and when dbengine is initialized
+bool dbengine_tiers_missing = false;
 bool dbengine_datafiles_present = false; // detected at startup, regardless of the configured memory mode
 bool dbengine_use_direct_io = true;
 static size_t storage_tiers_grouping_iterations[RRD_STORAGE_TIERS] = {1, 60, 60, 60, 60};
@@ -334,6 +335,7 @@ void netdata_conf_dbengine_init(const char *hostname) {
                hostname, created_tiers,
             nd_profile.storage_tiers, created_tiers);
 
+        dbengine_tiers_missing = true;
         nd_profile.storage_tiers = created_tiers;
     }
     else if(!created_tiers)

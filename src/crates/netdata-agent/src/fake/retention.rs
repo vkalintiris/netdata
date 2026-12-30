@@ -10,7 +10,7 @@ agent_functions! { retention:
             slice::from_raw_parts(uuids, count).iter().zip(slice::from_raw_parts_mut(are_empty, count))
         };
         for (uuid, is_empty) in places {
-            *is_empty = with(|state| !state.storage.has_samples(uuid));
+            *is_empty = with(|state| !state.storage.knows(uuid));
         }
     }
 }
