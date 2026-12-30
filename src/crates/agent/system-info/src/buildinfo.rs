@@ -28,11 +28,12 @@ enum Category {
     Libs,
     Plugins,
     Exporters,
+    Developer,
     Runtime,
 }
 
 /// Each category with its JSON key and its title on the console.
-const CATEGORIES: [(Category, &str, &str); 12] = [
+const CATEGORIES: [(Category, &str, &str); 13] = [
     (Category::Packaging, "package", "Packaging"),
     (Category::Directories, "directories", "Default Directories"),
     (Category::OperatingSystem, "os", "Operating System"),
@@ -48,6 +49,11 @@ const CATEGORIES: [(Category, &str, &str); 12] = [
     (Category::Libs, "libs", "Libraries"),
     (Category::Plugins, "plugins", "Plugins"),
     (Category::Exporters, "exporters", "Exporters"),
+    (
+        Category::Developer,
+        "debug-n-devel",
+        "Debug/Developer Features",
+    ),
     (Category::Runtime, "runtime", "Runtime Information"),
 ];
 
@@ -79,6 +85,9 @@ const BUILT_IN: &[BuildSlot] = {
         S::LibZlib,
         S::LibBrotli,
         S::LibProtobuf,
+        S::LibTls,
+        S::LibCryptography,
+        S::LibStackTraces,
         S::PluginLinuxCgroups,
         S::PluginLinuxProc,
         S::PluginLinuxTc,

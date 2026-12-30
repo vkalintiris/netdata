@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The table of `daemon/buildinfo.c`, without what only the C daemon or other platforms have: its C libraries, the
-//! collectors of FreeBSD, macOS and Windows, and its debugging switches.
+//! collectors of FreeBSD, macOS and Windows, and its tracing of allocations. `tls` and `cryptography` are in place of
+//! its `openssl` and `libcrypto`.
 
 use super::Category::{self, *};
 
@@ -72,6 +73,9 @@ pub enum BuildSlot {
     LibZlib,
     LibBrotli,
     LibProtobuf,
+    LibTls,
+    LibCryptography,
+    LibStackTraces,
     PluginApps,
     PluginLinuxCgroups,
     PluginLinuxCgroupNetwork,
@@ -104,6 +108,7 @@ pub enum BuildSlot {
     ExportOpentsdbHttp,
     ExportAllmetrics,
     ExportShell,
+    DeveloperMode,
     RuntimeProfile,
     RuntimeParent,
     RuntimeChild,
@@ -143,7 +148,7 @@ const fn entry(
 use BuildSlot as S;
 
 #[rustfmt::skip]
-pub(super) const TABLE: [Entry; 101] = [
+pub(super) const TABLE: [Entry; 105] = [
     entry(S::PackagingNetdataVersion, Packaging, true, None, "Netdata Version", "version"),
     entry(S::PackagingInstallType, Packaging, true, None, "Installation Type", "type"),
     entry(S::PackagingArchitecture, Packaging, true, None, "Package Architecture", "arch"),
@@ -208,6 +213,9 @@ pub(super) const TABLE: [Entry; 101] = [
     entry(S::LibZlib, Libs, false, Some("zlib"), "zlib (lossless data-compression library)", "zlib"),
     entry(S::LibBrotli, Libs, false, None, "Brotli (generic-purpose lossless compression algorithm)", "brotli"),
     entry(S::LibProtobuf, Libs, false, Some("protobuf"), "protobuf (platform-neutral data serialization protocol)", "protobuf"),
+    entry(S::LibTls, Libs, true, None, "TLS", "tls"),
+    entry(S::LibCryptography, Libs, true, None, "Cryptography", "cryptography"),
+    entry(S::LibStackTraces, Libs, true, Some("stacktraces"), "stacktraces (library for getting stack traces)", "stacktraces"),
     entry(S::PluginApps, Plugins, false, Some("apps"), "apps (monitor processes)", "apps"),
     entry(S::PluginLinuxCgroups, Plugins, false, None, "cgroups (monitor containers and VMs)", "cgroups"),
     entry(S::PluginLinuxCgroupNetwork, Plugins, false, Some("cgroup Network Tracking"), "cgroup-network (associate interfaces to CGROUPS)", "cgroup-network"),
@@ -240,6 +248,7 @@ pub(super) const TABLE: [Entry; 101] = [
     entry(S::ExportOpentsdbHttp, Exporters, false, None, "OpenTSDB HTTP / HTTPS", "opentsdb:http"),
     entry(S::ExportAllmetrics, Exporters, false, None, "All Metrics API", "allmetrics"),
     entry(S::ExportShell, Exporters, false, None, "Shell (use metrics in shell scripts)", "shell"),
+    entry(S::DeveloperMode, Developer, false, None, "Developer Mode (more runtime checks, slower)", "dev-mode"),
     entry(S::RuntimeProfile, Runtime, true, Some("ConfigProfile"), "Profile", "profile"),
     entry(S::RuntimeParent, Runtime, false, Some("StreamParent"), "Stream Parent (accept data from Children)", "parent"),
     entry(S::RuntimeChild, Runtime, false, Some("StreamChild"), "Stream Child (send data to a Parent)", "child"),

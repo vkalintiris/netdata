@@ -69,6 +69,43 @@ pub fn simple_pattern(pattern: &str, text: &str) -> u8 {
     code
 }
 
+/// The libraries that are linked. `build.rs` finds the versions, when the sources have the `Cargo.lock`.
+fn libraries() -> [(BuildSlot, String); 7] {
+    let named = |name: &str, version: Option<&str>| match version {
+        Some(version) => format!("{name} {version}"),
+        None => name.to_owned(),
+    };
+    let ring = named("ring", option_env!("NETDATA_LIB_RING"));
+    let aws = named("aws-lc-rs", option_env!("NETDATA_LIB_AWS_LC_RS"));
+    [
+        (
+            BuildSlot::LibLz4,
+            named("lz4_flex", option_env!("NETDATA_LIB_LZ4_FLEX")),
+        ),
+        (
+            BuildSlot::LibZstd,
+            named("zstd", option_env!("NETDATA_LIB_ZSTD")),
+        ),
+        (
+            BuildSlot::LibZlib,
+            named("flate2", option_env!("NETDATA_LIB_FLATE2")),
+        ),
+        (
+            BuildSlot::LibBrotli,
+            named("brotli", option_env!("NETDATA_LIB_BROTLI")),
+        ),
+        (
+            BuildSlot::LibProtobuf,
+            named("prost", option_env!("NETDATA_LIB_PROST")),
+        ),
+        (
+            BuildSlot::LibTls,
+            named("rustls", option_env!("NETDATA_LIB_RUSTLS")),
+        ),
+        (BuildSlot::LibCryptography, format!("{ring}, {aws}")),
+    ]
+}
+
 /// The build of this binary with the directories in use.
 pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo {
     let text = |path: &Path| path.display().to_string();
@@ -91,6 +128,11 @@ pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo 
         },
     });
     info.set_enabled(BuildSlot::ExportMongoc, cfg!(feature = "mongodb"));
+    for (slot, text) in libraries() {
+        info.set_text(slot, text);
+    }
+    info.set_text(BuildSlot::LibStackTraces, "std::backtrace");
+    info.set_enabled(BuildSlot::DeveloperMode, cfg!(debug_assertions));
     info.set_install_type(&InstallType::read(&dirs.config));
     info.set_installed_plugins(dirs.plugins.iter().map(|path| path.as_path()));
     info.set_runtime(&Runtime {
@@ -198,5 +240,15 @@ mod tests {
         unpack(&file, &mut shown).unwrap();
         assert_eq!(shown, b"ENABLE_ML:BOOL=ON\n");
         assert!(unpack(&dir.path().join("none.gz"), &mut shown).is_err());
+    }
+
+    #[test]
+    fn the_linked_libraries_have_versions() {
+        for (slot, text) in libraries() {
+            let numbers = text
+                .split(' ')
+                .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()));
+            assert!(numbers.count() >= 1, "{slot:?}: {text}");
+        }
     }
 }

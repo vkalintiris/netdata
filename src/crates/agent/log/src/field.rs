@@ -263,11 +263,14 @@ impl Collect {
     }
 }
 
-/// Whether the field only says where the line goes. A library's own `source` field is not that.
+/// The field that takes an event out of the flood protection of its source.
+pub(crate) const UNLIMITED: &str = "unlimited";
+
+/// Whether the field only says where, or whether, the line goes. A library's own `source` field is not that.
 fn is_routing(name: &str, value: &Value) -> bool {
     match (name, value) {
         ("source", Value::Text(t)) => Source::from_name(t).is_some(),
-        ("priority" | crate::fatal::MARK, _) => true,
+        ("priority" | UNLIMITED | crate::fatal::MARK, _) => true,
         _ => false,
     }
 }

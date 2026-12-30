@@ -26,7 +26,8 @@ fn the_table_is_in_the_order_of_the_slots() {
     }
 }
 
-/// The keys of `netdata -W buildinfojson` of the C build, less those this build drops.
+/// The keys of `netdata -W buildinfojson` of the C build, less those this build drops, and two of its own: `tls` and
+/// `cryptography`.
 #[test]
 fn categories_and_keys_are_those_of_c() {
     let expected = [
@@ -53,7 +54,10 @@ fn categories_and_keys_are_those_of_c() {
         ),
         ("databases", "sqlite dbengine alloc ram none"),
         ("connectivity", "aclk static native-https tls-host-verify"),
-        ("libs", "lz4 zstd zlib brotli protobuf"),
+        (
+            "libs",
+            "lz4 zstd zlib brotli protobuf tls cryptography stacktraces",
+        ),
         (
             "plugins",
             "apps cgroups cgroup-network proc tc diskspace statsd timex idlejitter charts.d debugfs cups ebpf freeipmi network-viewer systemd-journal nfacct perf slabinfo xen xen-vbd-error",
@@ -62,6 +66,7 @@ fn categories_and_keys_are_those_of_c() {
             "exporters",
             "mongodb openmetrics prom-remote-write graphite graphite:http json json:http opentsdb opentsdb:http allmetrics shell",
         ),
+        ("debug-n-devel", "dev-mode"),
         ("runtime", "profile parent child mem-total mem-available"),
     ];
     let document = json(&build(), &SystemInfo::default());

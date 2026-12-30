@@ -21,7 +21,7 @@ use tracing_subscriber::registry::LookupSpan;
 
 use crate::config::{Config, Output, Settings};
 use crate::fatal::{self, Fatal};
-use crate::field::{Collect, Field, Record, Value};
+use crate::field::{Collect, Field, Record, UNLIMITED, Value};
 use crate::flood::Window;
 use crate::queue::{OF_PROCESS, Queue, Queues, Work};
 use crate::sink::{self, Datagrams, LogFile, StreamState, find_journal};
@@ -149,6 +149,8 @@ struct Route {
     source: Option<Source>,
     priority: Option<Priority>,
     fatal: bool,
+    /// Not subject to the flood protection, and not counted by it: for the lines of plugins.
+    unlimited: bool,
 }
 
 impl Visit for Route {
@@ -161,8 +163,10 @@ impl Visit for Route {
     }
 
     fn record_bool(&mut self, field: &TracingField, value: bool) {
-        if field.name() == fatal::MARK {
-            self.fatal = value;
+        match field.name() {
+            fatal::MARK => self.fatal = value,
+            UNLIMITED => self.unlimited = value,
+            _ => {}
         }
     }
 
@@ -705,7 +709,7 @@ impl Logger {
         if !route.fatal && (priority > config.level || matches!(state.sink(source), Sink::Off)) {
             return None;
         }
-        let verdict = if route.fatal {
+        let verdict = if route.fatal || route.unlimited {
             crate::flood::Verdict {
                 drop: false,
                 notice: None,

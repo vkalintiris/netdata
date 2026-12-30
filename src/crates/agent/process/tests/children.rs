@@ -294,35 +294,46 @@ async fn stderr_lines() {
 }
 
 #[tokio::test]
-async fn a_flood_on_stderr_is_counted_and_dropped() {
+async fn a_flood_on_stderr_is_slowed_down_and_kept() {
     let (spawner, log) = spawner_with(StderrLimits {
-        lines: 10,
+        lines: 1000,
+        period: Duration::from_millis(100),
         ..StderrLimits::default()
     });
-    let mut c = Command::shell("i=0; while [ $i -lt 5000 ]; do echo line $i >&2; i=$((i+1)); done");
+    // more than the pipe and what is read after the end of the child hold
+    let mut c =
+        Command::shell("i=0; while [ $i -lt 20000 ]; do echo line $i >&2; i=$((i+1)); done");
     c.stderr(nd_process::Stderr::Log("flood".into()));
+    let started = Instant::now();
     let mut child = spawner.spawn(&c).unwrap();
     assert!(child.wait().await.success());
+    let took = started.elapsed();
     let lines = log.0.lock().unwrap();
-    assert_eq!(lines.len(), 11);
-    assert_eq!(lines[10].2, StderrKind::Dropped(4990));
+    assert_eq!(lines.len(), 20_000);
+    assert_eq!(lines.last().unwrap().1, "line 19999");
+    // but for the last 64 KiB, which wait in the pipe when the child ends
+    assert!(took >= Duration::from_millis(500), "{took:?}");
 }
 
 #[tokio::test]
 async fn an_endless_stderr_line_and_one_that_never_stops() {
     let (spawner, log) = spawner_with(StderrLimits {
         lines: 50,
+        period: Duration::from_secs(60),
         ..StderrLimits::default()
     });
     let mut c = Command::shell("exec cat /dev/urandom >&2");
     c.stderr(nd_process::Stderr::Log("noise".into()));
     let child = spawner.spawn(&c).unwrap();
     wait_until("the limit", || log.0.lock().unwrap().len() >= 50).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // it is not read any more, and can still be stopped at once
+    let read = log.0.lock().unwrap().len();
+    assert!(read < 200, "{read}");
     let ended = child.stop(quick()).await;
     assert_eq!(ended.sent, Sent::Term);
     let lines = log.0.lock().unwrap();
     assert!(lines.iter().all(|l| l.1.len() <= 3 * 8 * 1024));
-    assert!(matches!(lines.last().unwrap().2, StderrKind::Dropped(_)));
 }
 
 #[tokio::test]

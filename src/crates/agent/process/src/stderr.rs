@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What children write to stderr, line by line into the log.
+//!
+//! No line is dropped here: who runs a plugin with debug output needs all of it. A child that writes without end is
+//! slowed down instead, by a pipe that is read no faster than the limits allow, so that it can neither fill the memory
+//! of the logger nor keep a processor busy.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,18 +19,19 @@ use tokio::time::Instant;
 pub struct StderrLimits {
     /// A longer line is logged in pieces of this many bytes.
     pub line_max: usize,
-    /// How many lines a child may log in each period. The rest are counted and dropped.
+    /// After this many lines in a period, nothing is read until it ends. A long line counts once for each KiB.
     pub lines: u32,
     pub period: Duration,
 }
 
 impl Default for StderrLimits {
-    /// The line length of the log forwarder of C, and the default flood protection of the daemon.
+    /// The line length of the log forwarder of C, and 10,000 lines a second: far more than debugging takes, and a
+    /// burst of one period fits easily in what the logger lets wait.
     fn default() -> Self {
         Self {
             line_max: 8 * 1024,
             lines: 1000,
-            period: Duration::from_secs(60),
+            period: Duration::from_millis(100),
         }
     }
 }
@@ -37,8 +42,6 @@ pub enum StderrKind {
     Plain,
     /// A line of the logger of a plugin, in logfmt or JSON, with its own fields.
     Structured,
-    /// This many lines passed the limit and are lost; the text is empty.
-    Dropped(u64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,16 +84,12 @@ impl StderrLog for TracingLog {
             }
             StderrKind::Plain => tracing::warn!(
                 source = "collector",
+                // the flood protection is for what the daemon itself says
+                unlimited = true,
                 module = module.as_str(),
                 tid = line.pid,
                 "STDERR: {}",
                 line.text
-            ),
-            StderrKind::Dropped(count) => tracing::warn!(
-                source = "collector",
-                module = module.as_str(),
-                tid = line.pid,
-                "STDERR: {count} lines dropped, too many of them"
             ),
         }
     }
@@ -116,24 +115,16 @@ struct Lines {
     partial: Vec<u8>,
     window: Instant,
     logged: u32,
-    dropped: u64,
 }
 
 impl Lines {
-    fn send(&self, text: &str, kind: StderrKind) {
-        self.log.line(StderrLine {
-            name: &self.name,
-            pid: self.pid,
-            text,
-            kind,
-        });
-    }
-
-    fn report_dropped(&mut self) {
-        if self.dropped != 0 {
-            let dropped = std::mem::take(&mut self.dropped);
-            self.send("", StderrKind::Dropped(dropped));
+    /// Until when nothing is to be read, if the child wrote too much in this period.
+    fn pause(&mut self) -> Option<Instant> {
+        if self.window.elapsed() >= self.limits.period {
+            self.window = Instant::now();
+            self.logged = 0;
         }
+        (self.logged >= self.limits.lines.max(1)).then(|| self.window + self.limits.period)
     }
 
     /// Logs what `partial` holds as one line.
@@ -141,23 +132,20 @@ impl Lines {
         let mut line = std::mem::take(&mut self.partial);
         line.retain(|&c| c == b'\t' || !c.is_ascii_control());
         if !line.iter().all(u8::is_ascii_whitespace) {
-            if self.window.elapsed() >= self.limits.period {
-                self.report_dropped();
-                self.window = Instant::now();
-                self.logged = 0;
-            }
-            if self.logged < self.limits.lines {
-                self.logged += 1;
-                let text = String::from_utf8_lossy(&line);
-                let kind = if is_structured(&text) {
-                    StderrKind::Structured
-                } else {
-                    StderrKind::Plain
-                };
-                self.send(&text, kind);
+            let cost = u32::try_from(1 + line.len() / 1024).unwrap_or(u32::MAX);
+            self.logged = self.logged.saturating_add(cost);
+            let text = String::from_utf8_lossy(&line);
+            let kind = if is_structured(&text) {
+                StderrKind::Structured
             } else {
-                self.dropped += 1;
-            }
+                StderrKind::Plain
+            };
+            self.log.line(StderrLine {
+                name: &self.name,
+                pid: self.pid,
+                text: &text,
+                kind,
+            });
         }
         line.clear();
         self.partial = line;
@@ -216,7 +204,6 @@ pub(crate) fn forward(
         partial: Vec::new(),
         window: Instant::now(),
         logged: 0,
-        dropped: 0,
     };
     let task = tokio::spawn(async move {
         let mut buffer = vec![0; 4096];
@@ -240,10 +227,15 @@ pub(crate) fn forward(
                 if after >= DRAIN_BYTES {
                     break;
                 }
+            } else if let Some(until) = lines.pause() {
+                tokio::select! {
+                    () = tokio::time::sleep_until(until) => {}
+                    // the rest is bounded, and somebody waits for it
+                    _ = &mut ended => deadline = Some(Instant::now() + DRAIN_TIME),
+                }
             }
         }
         lines.flush();
-        lines.report_dropped();
     });
     Forward { child_ended, task }
 }

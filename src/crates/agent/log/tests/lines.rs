@@ -285,6 +285,31 @@ fn flood_protection_of_the_daemon_log() {
     assert_eq!(lines(dir.path().join("health.log")).len(), 6);
 }
 
+/// The lines of plugins (`nd_process::TracingLog`): somebody may be debugging one.
+#[test]
+fn an_unlimited_event_is_outside_the_flood_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    let logger = logger();
+    logger.configure(&settings(dir.path(), "protection=3/60"));
+    tracing::subscriber::with_default(logger.subscriber(), || {
+        for i in 0..10 {
+            tracing::info!(unlimited = true, "p{i}");
+        }
+        // they did not use up what the others may log
+        for i in 0..6 {
+            tracing::info!("m{i}");
+        }
+        tracing::info!(unlimited = true, "last");
+    });
+    let daemon = lines(dir.path().join("daemon.log"));
+    let msg = |m: &str| format!("comm=netdata source=daemon level=info msg={m}");
+    let plugin: Vec<String> = (0..10).map(|i| msg(&format!("p{i}"))).collect();
+    assert_eq!(daemon[..10], plugin);
+    assert_eq!(daemon[10..13], [msg("m0"), msg("m1"), msg("m2")]);
+    assert!(daemon[13].contains("too many logs"), "{}", daemon[13]);
+    assert_eq!(daemon[14..], [msg("last")]);
+}
+
 #[test]
 fn reopen_after_rotation() {
     let dir = tempfile::tempdir().unwrap();
