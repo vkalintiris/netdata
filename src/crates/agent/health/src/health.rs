@@ -233,12 +233,14 @@ impl Health {
         }
     }
 
-    /// The other changes of a host are not about its alerts.
+    /// The other changes of a host are not about its alerts. In C any label counts, so all alerts are made anew when the first
+    /// child connects (`_is_parent`).
     fn note_labels(&self, host: &Arc<Host>) {
         let of = self.of_host(host);
-        let version = host.labels().version();
-        let before = lock(&of.labels_version).replace(version);
-        if before.is_some_and(|before| before != version) {
+        let mut seen = lock(&of.labels);
+        let labels = Arc::clone(&host.labels());
+        let before = seen.replace(labels.clone());
+        if before.is_some_and(|before| self.rules().use_changed(&before, &labels)) {
             of.life.note(Changes::LABELS);
         }
     }

@@ -34,7 +34,7 @@ impl Changes {
     /// In a chart, whose flags say more.
     pub(crate) const CHART: Self = Self(1);
 
-    /// The labels of the host: all alerts are made anew.
+    /// Labels of the host that rules ask for: all alerts are made anew.
     pub(crate) const LABELS: Self = Self(2);
 
     pub(crate) fn is_none(self) -> bool {
@@ -75,6 +75,11 @@ impl Life {
     /// Who changed a chart marks that first.
     pub(crate) fn note(&self, change: Changes) {
         self.changes.fetch_or(change.0, Ordering::Release);
+    }
+
+    /// The caller does what the change asks for.
+    pub(crate) fn forget(&self, change: Changes) {
+        self.changes.fetch_and(!change.0, Ordering::AcqRel);
     }
 
     /// Before the caller looks at the charts: what is noted from now on is for the next time.

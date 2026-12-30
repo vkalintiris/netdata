@@ -14,6 +14,10 @@ use crate::host::Pinned;
 use crate::life::Changes;
 use crate::sql::Refused;
 
+/// What the model notes at a chart for the next round.
+const NEW: ChartFlags = ChartFlags::PENDING_HEALTH_INITIALIZATION;
+const RELABELED: ChartFlags = ChartFlags::PENDING_LABEL_RECHECK;
+
 /// What the health thread keeps from one round to the next.
 #[derive(Default)]
 pub struct Rounds {
@@ -248,6 +252,7 @@ impl Pinned<'_> {
     fn begin(self) -> Result<(), Refused> {
         let life = &self.of.life;
         self.load_log(life.take_settings(self.health.settings.log_retention))?;
+        self.begin_labels();
         #[cfg(test)]
         self.health.probe.begin(self);
         life.begin();
@@ -264,8 +269,6 @@ impl Pinned<'_> {
             return;
         }
         let is_host_relabeled = changes.has(Changes::LABELS);
-        const NEW: ChartFlags = ChartFlags::PENDING_HEALTH_INITIALIZATION;
-        const RELABELED: ChartFlags = ChartFlags::PENDING_LABEL_RECHECK;
         for chart in self.host.charts() {
             let flags = chart.flags();
             if !is_host_relabeled && !flags.intersects(NEW | RELABELED) {
@@ -291,6 +294,8 @@ impl Pinned<'_> {
             if !goes_on() {
                 break;
             }
+            // before its labels are read: what is noted until now needs no second look
+            chart.clear_flags(NEW | RELABELED);
             // one that a changed chart got meanwhile
             self.detach_chart(&chart);
             self.attach(&chart, None);

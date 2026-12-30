@@ -54,6 +54,8 @@ impl Probe {
         if first == 0 {
             return;
         }
+        // In C the labels are always noted at the start, and make all alerts a second time. The scenarios have that.
+        node.of.life.note(Changes::LABELS);
         node.of.log.set_numbers(first, NUMBERS_PER_NODE);
         for entry in node.of.log.entries().iter().rev() {
             let (event, state) = (&entry.event, entry.now());
@@ -599,12 +601,6 @@ impl Player {
         stage.local.change_labels(|known| {
             known.replace_all(&labels(&start));
         });
-        // also without labels
-        stage
-            .health
-            .of_host(&stage.local)
-            .life
-            .note(Changes::LABELS);
         Self {
             stage,
             directory: directory.into(),
@@ -764,9 +760,12 @@ impl Player {
                 };
             }
             "labels" => {
-                local.change_labels(|known| {
+                let is_changed = local.change_labels(|known| {
                     known.replace_all(&labels(step));
                 });
+                if is_changed {
+                    health.of_host(&local).life.note(Changes::LABELS);
+                }
             }
             "label" => {
                 let (_, chart) = self.find(text_of("chart"));

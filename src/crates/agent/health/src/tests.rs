@@ -318,6 +318,60 @@ fn people_are_told_once_and_once_more_after_a_restart() {
     assert_eq!(daemon.count(twice), 0);
 }
 
+/// How often alerts were made and removed.
+fn made(daemon: &Daemon) -> (i64, i64) {
+    let count = |status| {
+        daemon.count(&format!(
+            "SELECT count(*) FROM health_log_detail WHERE new_status = {status}"
+        ))
+    };
+    (count(0), count(-2))
+}
+
+#[test]
+fn only_a_label_that_a_rule_asks_for_makes_alerts_anew() {
+    let directory = directory(&format!("{RAISED}host labels: room=a* b\n"));
+    let mut daemon = Daemon::of(directory.path());
+    let label = |daemon: &Daemon, name: &str, value: &str| {
+        let changed = daemon.stage.local.change_labels(|labels| {
+            labels.set(name, value, nd_model::LabelSource::AUTO);
+        });
+        assert!(changed);
+    };
+    // before the first round, as at a start
+    daemon.chart.change_labels(|labels| {
+        labels.set("place", "x", nd_model::LabelSource::AUTO);
+    });
+    assert!(
+        daemon
+            .chart
+            .flags()
+            .contains(nd_model::ChartFlags::PENDING_LABEL_RECHECK)
+    );
+    label(&daemon, "room", "a1");
+    label(&daemon, "_is_parent", "false");
+    daemon.run(5, 1);
+    assert_eq!(made(&daemon), (1, 0));
+
+    label(&daemon, "_is_parent", "true");
+    label(&daemon, "_streams_to", "");
+    daemon.run(5, 1);
+    assert_eq!(made(&daemon), (1, 0));
+
+    label(&daemon, "room", "b");
+    daemon.run(5, 1);
+    assert_eq!(made(&daemon), (2, 1));
+
+    label(&daemon, "room", "c");
+    daemon.run(5, 1);
+    assert_eq!(made(&daemon), (2, 2));
+    assert!(daemon.status().is_none());
+
+    label(&daemon, "room", "a2");
+    daemon.run(5, 1);
+    assert_eq!(made(&daemon), (3, 2));
+}
+
 #[test]
 fn a_new_rule_with_the_same_name_goes_on_with_its_numbers() {
     let directory = directory(RAISED);

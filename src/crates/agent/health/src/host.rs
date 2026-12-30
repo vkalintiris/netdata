@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 
 use indexmap::IndexMap;
-use nd_model::{Chart, ChartFlags, Host, HostFlags, IngestStatus, SlotId, Text};
+use nd_model::{Chart, ChartFlags, Host, HostFlags, IngestStatus, Labels, SlotId, Text};
 use nd_query::Evaluator;
 use netdata_health_engine::engine::{ChartId, Engine, Explained, Node, Pass, Reminder};
 
@@ -39,8 +39,8 @@ pub(crate) struct HostHealth {
     pub(crate) log: Arc<NodeLog>,
     pub(crate) life: Life,
     pub(crate) cloud: cloud::Node,
-    /// The version of the labels of the host that was seen last.
-    pub(crate) labels_version: Mutex<Option<u64>>,
+    /// The labels of the host that were seen last.
+    pub(crate) labels: Mutex<Option<Arc<Labels>>>,
 }
 
 /// The charts of a host, for the engine. It names a chart by its number, and asks for those of a context.
@@ -250,6 +250,13 @@ impl<'a> Pinned<'a> {
             lock(&self.of.charts).by_number.remove(&number);
         }
         left
+    }
+
+    /// All alerts are about to be made: with the labels of now, whatever was noted before.
+    pub(crate) fn begin_labels(self) {
+        let mut seen = lock(&self.of.labels);
+        *seen = Some(Arc::clone(&self.host.labels()));
+        self.of.life.forget(Changes::LABELS);
     }
 
     pub(crate) fn load_log(self, retention: u32) -> Result<(), Refused> {
