@@ -149,18 +149,29 @@ Uploading changes nothing locally: files stay under local retention, and
 a local file is not deleted by retention until its catalog entry confirms it is in the remote. While an older file
 waits for this confirmation, retention deletes the oldest files that are confirmed. The files that wait still count
 against the limits, so the limits hold only when enough files are confirmed. When a query
-needs an offloaded file that is no longer local, the Agent downloads it whole into a download cache at
-`<base_dir>/remote-read`, bounded by `remote_storage.read_cache_max_size` (1GB) and shared by logs and traces, then
-answers from it; repeated queries over the same files are served from the cache.
+needs an offloaded file that is no longer local, the Agent reads it back in one of two ways:
 
-- A query whose offloaded files exceed the cache fails with a message to narrow the time window or stream filter.
-- A download may take 30 seconds plus one second per MiB of the file, at most 5 minutes. A file that takes longer, or
-  that the remote cannot serve, is left out of the answer, and the query still reads its other files; the Logs tab
-  shows what could be read. While the remote is down, each file waits out its own limit in turn (a file that another
-  query is already downloading can cost up to about three limits), so a query over many offloaded files can take
-  minutes.
-- A query downloads its files one at a time, and the cache admits a query's files all at once: one wide query, of logs
-  or traces, makes other queries wait for room and can evict their cached files.
+- **In parts.** The newer logs queries (their request carries an `op`) fetch only the parts of a file that they need and
+  keep them in memory for that one request, so the next request fetches them again. They need no room in the download
+  cache, and one query can use more data than the cache holds. They take a file whole, through the cache, when they need
+  most of it, and always when they search for free text; then they take the files in batches that fit the cache.
+- **Whole.** The other logs queries, and trace queries, download every file they need into a download cache at
+  `<base_dir>/remote-read`, bounded by `remote_storage.read_cache_max_size` (1GB) and shared by logs and traces, then
+  answer from it. Repeated queries over the same files are served from the cache.
+
+What to expect from them:
+
+- A query that reads whole files at once fails when they exceed the cache, with a message to narrow the time window or
+  stream filter.
+- A download may take 30 seconds plus one second per MiB, at most 5 minutes; for a part, the size is that of the part. A
+  file that takes longer, or that the remote cannot serve, is left out of the answer, and the query still reads its other
+  files; the Logs tab shows what could be read. While the remote is down, a query that reads whole files waits out the
+  limit of each file in turn (a file that another query is already downloading can cost up to about three limits), so
+  over many offloaded files it can take minutes. A query that reads in parts stops asking a remote that does not
+  answer.
+- A query that reads whole files downloads them one at a time, and the cache admits them all at once: one wide query, of
+  logs or traces, makes other queries wait for room and can evict their cached files. A query that reads in parts sends
+  many requests at the same time, and up to four downloads of whole files run together.
 - If the cache directory becomes unwritable, downloads fail as above and the plugin logs the write errors; a query that
   needs room the cache cannot free fails with a message about the cache directory.
 

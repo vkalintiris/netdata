@@ -192,7 +192,7 @@ impl Files {
     fn source(&self, i: usize, by_pieces: bool) -> (usize, FileSource) {
         let file = &self.stored[i];
         let source = match by_pieces {
-            true => Source::Held(Arc::new(chunk_file::Held::new(file.bytes.len()))),
+            true => Source::Held(Arc::new(chunk_file::Held::new("remote", file.bytes.len()))),
             false => Source::Memory(Arc::clone(&file.bytes)),
         };
         let summary = file.summary.clone();

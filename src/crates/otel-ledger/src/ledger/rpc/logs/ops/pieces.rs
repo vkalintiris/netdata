@@ -56,9 +56,26 @@ struct State {
     /// last round, which are read when the next is asked for.
     pins: Vec<file_cache::CachedFile>,
     unread: Vec<Unread>,
-    /// The store does not answer: it is asked for nothing more.
-    unavailable: bool,
+    /// The files the store last failed to answer for, one after another.
+    unanswered: usize,
     error: Option<FileSetError>,
+}
+
+impl State {
+    /// The store was asked for `files` and did not answer for `unanswered`.
+    fn note(&mut self, files: usize, unanswered: usize) {
+        if unanswered < files {
+            self.unanswered = 0;
+        } else {
+            self.unanswered += files;
+        }
+    }
+
+    /// The store does not answer: it is asked for nothing more. One file
+    /// proves nothing about the others.
+    fn unavailable(&self) -> bool {
+        self.unanswered > 1
+    }
 }
 
 /// What to do with one file in a round.
@@ -144,13 +161,13 @@ impl RemotePieces {
         let mut state = self.state();
         state.entries.extend(opened.by_pieces.drain(..));
         state.pins = std::mem::take(&mut opened.pins);
-        state.unavailable |= opened.unavailable;
+        state.note(opened.downloads.made, opened.downloads.timed_out);
     }
 
     /// How the call opens its next files when it asked for `remote`.
     pub(crate) fn policy(&self, remote: RemotePolicy) -> RemotePolicy {
         match remote {
-            RemotePolicy::Fetch if self.state().unavailable => RemotePolicy::Cached,
+            RemotePolicy::Fetch if self.state().unavailable() => RemotePolicy::Cached,
             _ => remote,
         }
     }
@@ -214,9 +231,12 @@ impl RemotePieces {
                 Err(e) => failed.push((*file, e)),
             }
         }
+        drop(fetched);
         for (file, _) in &failed {
             state.unread.push(not_downloaded(*file));
         }
+        let unanswered = failed.iter().filter(|(_, e)| e.unavailable).count();
+        state.note(files, unanswered);
         // The store's own words are for the journal, once for the round.
         if let Some((file, e)) = failed.first() {
             tracing::warn!(
@@ -225,7 +245,6 @@ impl RemotePieces {
                 state.entries[file].remote_key,
                 e.text
             );
-            state.unavailable = failed.len() == files && failed.iter().all(|(_, e)| e.unavailable);
         }
     }
 
@@ -258,7 +277,7 @@ impl RemotePieces {
                 }
                 state.unread.extend(opened.unread);
                 state.pins = opened.pins;
-                state.unavailable = opened.unavailable;
+                state.note(opened.downloads.made, opened.downloads.timed_out);
             }
             Err(e) => state.error = Some(e),
         }
@@ -270,7 +289,7 @@ impl FetchPieces for RemotePieces {
         let mut state = self.state();
         state.pins.clear();
         let mut out: Vec<Fetched> = lacking.iter().map(|_| Fetched::Unread).collect();
-        if state.unavailable {
+        if state.unavailable() {
             for Lacking { file, .. } in lacking {
                 state.unread.push(not_downloaded(*file));
             }
@@ -357,10 +376,10 @@ mod tests {
 
     #[test]
     fn a_file_that_needs_most_of_itself_is_read_whole() {
-        let empty = Held::new(1_000);
+        let empty = Held::new("a", 1_000);
         assert_eq!(wanted(&empty, 0, 100), Some(one(0..100)));
         assert_eq!(wanted(&empty, 0, 500), Some(one(0..1_000)));
-        let mut large = Held::new(10 << 20).with(vec![(0, vec![0; 100])]);
+        let mut large = Held::new("a", 10 << 20).with(vec![(0, vec![0; 100])]);
         // Two reads close together are one piece.
         for start in [1 << 20, (1 << 20) + 4_000] {
             assert!(

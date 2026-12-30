@@ -83,6 +83,29 @@ pub enum RowsAnchor {
     Time { ns: i64, inclusive: bool },
 }
 
+impl RowsAnchor {
+    /// The instant that ends the page's side: every row there is before it for
+    /// a backward page, and at or after it for a forward one.
+    fn bound(self, direction: Direction) -> i64 {
+        match (self, direction) {
+            (RowsAnchor::Id { id, .. }, Direction::Backward) => id.timestamp_ns.saturating_add(1),
+            (RowsAnchor::Id { id, .. }, Direction::Forward) => id.timestamp_ns,
+            (RowsAnchor::Time { ns, inclusive }, _) => ns.saturating_add(i64::from(inclusive)),
+        }
+    }
+
+    /// The whole seconds of `window` that hold the page's side.
+    pub fn narrow(self, direction: Direction, window: &Range<u32>) -> Range<u32> {
+        let bound = self.bound(direction);
+        match direction {
+            Direction::Backward => {
+                window.start..seconds_ceil(bound).clamp(window.start, window.end)
+            }
+            Direction::Forward => seconds_floor(bound).clamp(window.start, window.end)..window.end,
+        }
+    }
+}
+
 /// One call of `rows`.
 #[derive(Debug, Clone)]
 pub struct RowsQuery {
@@ -407,14 +430,13 @@ impl PageSide {
         let mut lo = i64::from(query.window.start) * NS_PER_S;
         let mut hi = i64::from(query.window.end) * NS_PER_S;
         let mut places = Vec::new();
-        match (query.direction, query.anchor) {
-            (_, None) => {}
-            (_, Some(RowsAnchor::Id { id, inclusive })) => places.push((id, inclusive)),
-            (Direction::Backward, Some(RowsAnchor::Time { ns, inclusive })) => {
-                hi = hi.min(if inclusive { ns.saturating_add(1) } else { ns });
+        if let Some(anchor) = query.anchor {
+            match query.direction {
+                Direction::Backward => hi = hi.min(anchor.bound(query.direction)),
+                Direction::Forward => lo = lo.max(anchor.bound(query.direction)),
             }
-            (Direction::Forward, Some(RowsAnchor::Time { ns, inclusive })) => {
-                lo = lo.max(if inclusive { ns.saturating_add(1) } else { ns });
+            if let RowsAnchor::Id { id, inclusive } = anchor {
+                places.push((id, inclusive));
             }
         }
         if let Some(after) = query.after {

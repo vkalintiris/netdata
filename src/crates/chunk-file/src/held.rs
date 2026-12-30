@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 /// thrown away whatever it returned: a layer above may have taken the failed
 /// read for something else.
 pub struct Held {
+    name: Arc<str>,
     len: usize,
     pieces: Vec<Piece>,
     missing: Mutex<Vec<Range<usize>>>,
@@ -25,9 +26,10 @@ struct Piece {
 }
 
 impl Held {
-    /// A container of `len` bytes, none of them held.
-    pub fn new(len: usize) -> Held {
+    /// The container `name`, of `len` bytes, none of them held.
+    pub fn new(name: &str, len: usize) -> Held {
         Held {
+            name: name.into(),
             len,
             pieces: Vec::new(),
             missing: Mutex::new(Vec::new()),
@@ -44,10 +46,16 @@ impl Held {
             });
         }
         Held {
+            name: Arc::clone(&self.name),
             len: self.len,
             pieces,
             missing: Mutex::new(Vec::new()),
         }
+    }
+
+    /// What to call the container in an error.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// The container's length.
@@ -119,7 +127,7 @@ mod tests {
     #[test]
     fn a_read_answers_from_a_piece_or_is_noted() {
         let data: Vec<u8> = (0..100).collect();
-        let none = Held::new(data.len());
+        let none = Held::new("a", data.len());
         assert!(Bytes::from(&none).read().is_err());
         assert_eq!(none.missing(0), [Range { start: 0, end: 100 }]);
 

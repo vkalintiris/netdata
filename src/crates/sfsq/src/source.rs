@@ -54,7 +54,7 @@ impl Source {
         match self {
             Source::File(p) => p.display().to_string().into(),
             Source::Memory(_) => "<in-memory chunk>".into(),
-            Source::Held(_) => "<remote file>".into(),
+            Source::Held(held) => held.name().into(),
         }
     }
 }

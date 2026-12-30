@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::registry::{TenantRegistries, WalDesc};
-use file_lifecycle::remote_read::RemoteRead;
+use file_lifecycle::remote_read::{Downloads, RemoteRead};
 use otel_catalog::CatalogEntry;
 use otel_logs_identity::ServiceStream;
 use tokio::sync::{RwLock, Semaphore};
@@ -66,6 +66,17 @@ pub(super) fn not_downloaded(file: usize) -> Unread {
     Unread {
         file,
         reason: UnreadReason::RemoteUnavailable("the download failed".to_string()),
+    }
+}
+
+/// The file `file`, no longer local, as one that a catalog which cannot be read
+/// may list.
+fn not_listed(file: usize) -> Unread {
+    Unread {
+        file,
+        reason: UnreadReason::RemoteUnavailable(
+            "no longer local, and a catalog of remote files could not be read".to_string(),
+        ),
     }
 }
 
@@ -185,8 +196,8 @@ pub(crate) struct Opened {
     /// Keep the fetched remote files in the download cache: hold them
     /// until the files are read.
     pub(crate) pins: Vec<file_cache::CachedFile>,
-    /// The store did not answer: it is not worth asking again in this call.
-    pub(crate) unavailable: bool,
+    /// What was downloaded for them.
+    pub(crate) downloads: Downloads,
 }
 
 /// One attempt of [`FileSets::open`].
@@ -196,7 +207,7 @@ struct OpenOnce {
     retry: Vec<Unread>,
     by_pieces: Vec<(usize, CatalogEntry)>,
     pins: Vec<file_cache::CachedFile>,
-    unavailable: bool,
+    downloads: Downloads,
 }
 
 /// What [`FileSets::open`] does with the remote files a call took.
@@ -450,8 +461,9 @@ impl FileSets {
     /// up again by its identity, once, and opened in its current form: its
     /// records and their identities are the same at every stage, so the call
     /// reads each of them once, under the file's description. A file no
-    /// longer registered is `gone`; one still registered that cannot be
-    /// read is `unread`. A write-ahead file's tail is opened here, so an
+    /// longer registered is `gone`, unless a catalog that could list it cannot
+    /// be read; that one and one still registered that cannot be read are
+    /// `unread`. A write-ahead file's tail is opened here, so an
     /// unlink after `open` cannot fail its read.
     pub(crate) async fn open(
         &self,
@@ -482,7 +494,7 @@ impl FileSets {
                 by_pieces,
                 gone: Vec::new(),
                 pins,
-                unavailable: first.unavailable,
+                downloads: first.downloads,
             });
         }
 
@@ -506,6 +518,7 @@ impl FileSets {
                     again.push(j);
                     original_of.insert(j, u);
                 }
+                None if now.unreadable_catalogs > 0 => unread.push(not_listed(u.file)),
                 None => gone.push(u.file),
             }
         }
@@ -541,14 +554,17 @@ impl FileSets {
             by_pieces,
             gone,
             pins,
-            unavailable: first.unavailable || second.unavailable,
+            downloads: Downloads {
+                made: first.downloads.made + second.downloads.made,
+                timed_out: first.downloads.timed_out + second.downloads.timed_out,
+            },
         })
     }
 
     /// The failures of reading files made readable by [`Self::open`] (a
     /// sealed file removed or evicted after `open`, whose path no longer
     /// opens), settled by looking each up again: one no longer registered
-    /// is gone and dropped; one now only in remote storage was not read and
+    /// is gone and dropped, unless a catalog that could list it cannot be read; one now only in remote storage was not read and
     /// is `remote_unavailable`; any other stays a failure.
     pub(crate) async fn settle_failures(
         &self,
@@ -572,6 +588,7 @@ impl FileSets {
         for (i, reason) in failed {
             let current = now.files.iter().find(|f| f.id == set.files[i].id);
             match current.map(|f| f.kind) {
+                None if now.unreadable_catalogs > 0 => moved.push(not_listed(i)),
                 None => {}
                 Some(sfsq::logs::FileKind::Remote)
                     if set.files[i].kind != sfsq::logs::FileKind::Remote =>
@@ -647,7 +664,7 @@ impl FileSets {
 
         let mut fetched: HashMap<usize, (PathBuf, sfst::Summary)> = HashMap::new();
         let mut pins = Vec::new();
-        let mut unavailable = false;
+        let mut downloads = Downloads::default();
         match (&self.remote, remote) {
             (Some(read), RemotePolicy::Fetch | RemotePolicy::Pieces | RemotePolicy::Cached)
                 if !remote_entries.is_empty() =>
@@ -680,12 +697,12 @@ impl FileSets {
                                 Some(file) => {
                                     fetched.insert(*i, (file.path.clone(), file.summary.clone()));
                                 }
-                                None if fetch.unavailable => unread.push(not_downloaded(*i)),
+                                None if fetch.downloads.hung() => unread.push(not_downloaded(*i)),
                                 None => retry.push(not_downloaded(*i)),
                             }
                         }
                         pins = fetch.pins;
-                        unavailable = fetch.unavailable;
+                        downloads = fetch.downloads;
                     }
                     Some(Err(file_cache::CacheError::Cancelled)) => {}
                     Some(Err(file_cache::CacheError::TooLarge {
@@ -758,7 +775,8 @@ impl FileSets {
                         (Some((path, summary)), _) => (summary, sfsq::Source::File(path)),
                         (None, Some(entry)) => {
                             let len = usize::try_from(entry.size.as_u64()).unwrap_or(usize::MAX);
-                            let held = Arc::new(chunk_file::Held::new(len));
+                            let name = entry.id.to_filename("sfst");
+                            let held = Arc::new(chunk_file::Held::new(&name, len));
                             (entry.summary(), sfsq::Source::Held(held))
                         }
                         (None, None) => continue,
@@ -778,7 +796,7 @@ impl FileSets {
             retry,
             by_pieces: by_pieces.into_iter().collect(),
             pins,
-            unavailable,
+            downloads,
         })
     }
 

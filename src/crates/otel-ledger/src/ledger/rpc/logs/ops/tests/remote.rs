@@ -1,6 +1,8 @@
 //! Tests of the operations over more remote files than the download cache
 //! holds together: the answers are those of the same files on the local disk.
 
+use std::collections::HashSet;
+
 use super::*;
 
 /// The seconds of each file's records.
@@ -688,15 +690,15 @@ async fn a_page_that_ends_inside_a_second_names_the_file_it_lacked() {
     assert!(lost > 0);
 }
 
-// Downloads that all run out of their time: the call asks for no other, and
-// not for the same again.
+// Downloads that all run out of their time: the call asks for no more than run
+// at once, and not for the same again.
 #[tokio::test(start_paused = true)]
-async fn a_store_that_hangs_on_whole_files_is_asked_for_one_batch() {
-    let store = Store::new(&[
-        vec![rec(999, vec![("message", s("one"))])],
-        vec![rec(999, vec![("message", s("two"))])],
-        vec![rec(999, vec![("message", s("three"))])],
-    ]);
+async fn a_store_that_hangs_on_whole_files_is_not_waited_for_file_by_file() {
+    let mut files = Vec::new();
+    for f in 0..10 {
+        files.push(vec![rec(999, vec![("message", s(&format!("{f}")))])]);
+    }
+    let store = Store::new(&files);
     // Takes connections, and never answers.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -708,26 +710,338 @@ async fn a_store_that_hangs_on_whole_files_is_asked_for_one_batch() {
     });
     let storage = file_lifecycle::storage::OpendalStorage::new(&s3(address)).unwrap();
     let largest = store.entries.iter().map(|e| e.size.as_u64()).max().unwrap();
-    let cache =
-        file_cache::FileCache::open(tempfile::tempdir().unwrap().keep(), largest * 5).unwrap();
-    for op in ["rows", "stats"] {
+    // One batch; and a batch for each file, where the first proves nothing.
+    for (files, held, times) in [(3, 50, 1), (10, 50, 1), (10, 2, 2)] {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let cache = file_cache::FileCache::open(dir, largest * held).unwrap();
+        for op in ["rows", "search", "stats"] {
+            let mut tr = registries();
+            for entry in &store.entries[..files] {
+                crate::test_helpers::track_catalog_entry(&mut tr, "default", entry.clone());
+            }
+            let handler = over_remote(tr, RemoteRead::new(storage.clone(), cache.clone()));
+            let mut body = json!({"op": op, "query": text_query()});
+            if op != "stats" {
+                body["limit"] = json!(20);
+            }
+            if op != "rows" {
+                body["timeline"] = json!({"step": 1_000});
+            }
+            let started = tokio::time::Instant::now();
+            let got = answer(&handler, body).await.unwrap();
+            let took = started.elapsed().as_secs();
+            let case = format!("{op}, {files} files, {held}: {took} s");
+            assert!(took >= 30 * times && took < 30 * times + 10, "{case}");
+            assert_eq!(got["status"]["issues"][0]["files"], files, "{case}");
+            assert_eq!(got["status"]["complete"], json!(true), "{case}");
+        }
+    }
+}
+
+/// Serves the objects under `dir`; the one named `bad` is always a 500.
+async fn serve(dir: PathBuf, bad: String) -> std::net::SocketAddr {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            let (dir, bad) = (dir.clone(), bad.clone());
+            tokio::spawn(async move {
+                let mut connection = BufReader::new(connection);
+                loop {
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        if connection.read_line(&mut head).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    let path = head.split(' ').nth(1).unwrap();
+                    let key = path.split('?').next().unwrap();
+                    let key = key.trim_start_matches("/bucket/");
+                    let answer = if key == bad {
+                        b"HTTP/1.1 500 x\r\ncontent-length: 0\r\n\r\n".to_vec()
+                    } else {
+                        let data = std::fs::read(dir.join(key)).unwrap();
+                        let head = head.to_lowercase();
+                        let range = head.split_once("range: bytes=").unwrap().1;
+                        let (a, b) = range.lines().next().unwrap().split_once('-').unwrap();
+                        let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                        let mut answer = format!(
+                            "HTTP/1.1 206 x\r\ncontent-length: {}\r\n\
+                             content-range: bytes {a}-{b}/{}\r\n\r\n",
+                            b - a + 1,
+                            data.len()
+                        )
+                        .into_bytes();
+                        answer.extend_from_slice(&data[a..=b]);
+                        answer
+                    };
+                    if connection.write_all(&answer).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+// The first round of a list is one file, when files follow one another in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_object_that_the_store_cannot_give_costs_only_itself() {
+    let mut files = Vec::new();
+    for seconds in in_a_row(20) {
+        files.push(seconds.into_iter().map(|at| rec(at, vec![])).collect());
+    }
+    let store = Store::new(&files);
+    let bad = store.entries[19].remote_key.clone();
+    let address = serve(store.dir.clone(), bad).await;
+    let storage = file_lifecycle::storage::OpendalStorage::new(&s3(address)).unwrap();
+    for op in ["rows", "search"] {
         let mut tr = registries();
         for entry in &store.entries {
             crate::test_helpers::track_catalog_entry(&mut tr, "default", entry.clone());
         }
-        let handler = over_remote(tr, RemoteRead::new(storage.clone(), cache.clone()));
-        let mut body = json!({"op": op, "query": text_query()});
-        match op {
-            "rows" => body["limit"] = json!(20),
-            _ => body["timeline"] = json!({"step": 1_000}),
+        let dir = tempfile::tempdir().unwrap().keep();
+        let cache = file_cache::FileCache::open(dir, 1 << 30).unwrap();
+        let handler = over_remote(tr, RemoteRead::new(storage.clone(), cache))
+            .with_budget(Duration::from_secs(600));
+        let mut body = json!({"op": op, "query": query(), "limit": 20});
+        if op == "search" {
+            body["timeline"] = json!({"step": 1_000});
         }
-        let started = tokio::time::Instant::now();
         let got = answer(&handler, body).await.unwrap();
-        let took = started.elapsed();
-        assert!(took >= Duration::from_secs(30), "{op}: {took:?}");
-        assert!(took < Duration::from_secs(60), "{op}: {took:?}");
-        assert_eq!(got["status"]["issues"][0]["files"], 3, "{op}");
-        assert_eq!(got["status"]["complete"], json!(true), "{op}");
+        assert_eq!(got["rows"].as_array().unwrap().len(), 20, "{op}");
+        assert_eq!(
+            got["status"]["issues"],
+            json!([{"kind": "remote_unavailable", "files": 1,
+                    "detail": "the download failed"}]),
+            "{op}"
+        );
+    }
+}
+
+/// A file in the store and a local one of the same hundred seconds, the
+/// handler over them, and the catalog that lists the first.
+fn one_of_each() -> (LogsOpsHandler, PathBuf) {
+    let records = |n: &str| (0..100).map(|i| rec(i, vec![("n", s(n))])).collect();
+    let dir = tempfile::tempdir().unwrap().keep();
+    let mut tr = registries();
+    install_sealed(&mut tr, &cart(), 1, vec![records("local")]);
+    let entry = store_remote(&dir, &archive(), 2, vec![records("remote")]);
+    let catalog = crate::test_helpers::track_catalog_entry(&mut tr, "default", entry);
+    (ops_handler(tr, Some(&dir)), catalog)
+}
+
+fn unlisted() -> Value {
+    json!({"kind": "remote_unavailable", "files": 0,
+           "detail": "1 catalog(s) of remote files could not be read; the files they list are unknown"})
+}
+
+// Every call reads the catalogs for itself, so each says when it could not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catalog_that_cannot_be_read_is_named_by_every_call() {
+    let (handler, catalog) = one_of_each();
+    let good = std::fs::read(&catalog).unwrap();
+    let window = json!({"after": T, "before": T + 100});
+    let ask = |op: &str| match op {
+        "rows" => json!({"op": op, "query": window, "limit": 20}),
+        "stats" => json!({"op": op, "query": window, "timeline": {"step": 1_000}}),
+        _ => json!({"op": op, "query": window, "limit": 20, "timeline": {"step": 1_000}}),
+    };
+    let mut bodies = vec![ask("rows")];
+    for direction in ["backward", "forward"] {
+        let mut body = ask("rows");
+        body["direction"] = json!(direction);
+        body["anchor"] = json!({"time": ((T + 50) * NS).to_string()});
+        bodies.push(body);
+    }
+    for (op, then) in [("rows", "rows"), ("search", "rows"), ("search", "stats")] {
+        let first = answer(&handler, ask(op)).await.unwrap();
+        assert_eq!(first["status"]["issues"], json!([]), "{op}");
+        let mut body = ask(then);
+        body["next"] = match op {
+            "rows" => first["status"]["next"].clone(),
+            _ => first["then"][then].clone(),
+        };
+        assert!(body["next"].is_object(), "{op}, {then}");
+        bodies.push(body);
+    }
+    let list = answer(&handler, ask("rows")).await.unwrap();
+    let mut ids = HashMap::new();
+    for row in list["rows"].as_array().unwrap() {
+        let of = if row.to_string().contains("remote") {
+            "remote"
+        } else {
+            "local"
+        };
+        ids.insert(of, row["id"].clone());
+    }
+
+    std::fs::write(&catalog, b"damaged").unwrap();
+    for body in bodies {
+        let got = answer(&handler, body.clone()).await.unwrap();
+        assert_eq!(got["status"]["issues"], json!([unlisted()]), "{body}");
+    }
+    let record = |of: &str| json!({"op": "record", "id": ids[of]});
+    let got = answer(&handler, record("remote")).await.unwrap();
+    assert_eq!(got, json!({"issues": [unlisted()]}));
+    let got = answer(&handler, record("local")).await.unwrap();
+    assert!(got["record"].is_object(), "{got}");
+    std::fs::write(&catalog, &good).unwrap();
+    let got = answer(&handler, record("remote")).await.unwrap();
+    assert!(got["record"].is_object(), "{got}");
+}
+
+// A local file that left during the call may have gone to the store: when the
+// catalogs cannot tell, it is not taken for one that no longer exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_left_while_a_catalog_cannot_be_read_is_named() {
+    for op in ["rows", "record"] {
+        let (handler, catalog) = one_of_each();
+        std::fs::write(&catalog, b"damaged").unwrap();
+        handler
+            .file_sets()
+            .between_describe_and_open(Box::new(|tr| {
+                let reg = tr.get_or_create(&TenantId::from("default"));
+                let path = reg.sfst.file_path(file_id(&cart(), 1));
+                reg.sfst.remove(1);
+                std::fs::remove_file(path).unwrap();
+            }));
+        let id = sfsq::logs::RecordId {
+            timestamp_ns: (T * NS) as i64,
+            file: file_id(&cart(), 1),
+            rank: 0,
+        };
+        let body = match op {
+            "rows" => json!({"op": op, "query": query(), "limit": 5}),
+            _ => json!({"op": op, "id": id.encode()}),
+        };
+        let got = answer(&handler, body).await.unwrap();
+        let left = json!({"kind": "remote_unavailable", "files": 1,
+            "detail": "no longer local, and a catalog of remote files could not be read"});
+        match op {
+            "rows" => assert_eq!(got["status"]["issues"], json!([unlisted(), left])),
+            _ => assert_eq!(got, json!({"issues": [left]})),
+        }
+    }
+}
+
+/// The issues about files of every call of `body`, to the end.
+async fn issues(handler: &LogsOpsHandler, mut body: Value) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    loop {
+        let got = answer(handler, body.clone()).await.unwrap();
+        let mut of_files = Vec::new();
+        for issue in got["status"]["issues"].as_array().unwrap() {
+            if issue["kind"] != "budget" {
+                of_files.push(issue.clone());
+            }
+        }
+        out.push(of_files);
+        if got["status"]["complete"] == json!(true) {
+            return out;
+        }
+        body["next"] = got["status"]["next"].clone();
+    }
+}
+
+/// How many files the calls that made `issues` name, each once.
+fn named_once(issues: &[Vec<Value>]) -> u64 {
+    let mut files = 0;
+    for issue in issues.iter().flatten() {
+        files += issue["files"].as_u64().unwrap() - issue["again"].as_u64().unwrap_or(0);
+    }
+    files
+}
+
+// Two files, one after the other in time, each with a part damaged that only
+// the printing of its rows reads. Some damage costs every page of a file its
+// rows, some only a page that is not the file's home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_whose_rows_are_lost_is_new_to_one_page_and_has_its_name() {
+    let mut files = Vec::new();
+    for f in 0..2u64 {
+        let mut records = Vec::new();
+        for i in 0..3_000u64 {
+            let id = (f * 3_000 + i).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            records.push(rec(
+                f * 100 + i / 30,
+                vec![("id", s(&format!("{id:016x}")))],
+            ));
+        }
+        files.push(records);
+    }
+    let store = Store::new(&files);
+    let mut good = Vec::new();
+    for entry in &store.entries {
+        good.push(std::fs::read(store.dir.join(&entry.remote_key)).unwrap());
+    }
+    let mut names = HashSet::new();
+    for entry in &store.entries {
+        names.insert(entry.id.to_filename("sfst"));
+    }
+    let mut new_once = 0;
+    for part in 0..24 {
+        for (entry, good) in store.entries.iter().zip(&good) {
+            let mut bytes = good.clone();
+            let n = bytes.len();
+            bytes[n * part / 24..n * (part + 1) / 24].fill(0x5a);
+            std::fs::write(store.dir.join(&entry.remote_key), bytes).unwrap();
+        }
+        let (handler, _) = store.by_pieces(4 << 10);
+        let body = json!({"op": "rows", "query": query(), "limit": 500});
+        let calls = issues(&handler, body).await;
+        let mut lost = HashSet::new();
+        for issue in calls.iter().flatten() {
+            let detail = issue["detail"].as_str().unwrap();
+            if let Some((file, _)) = detail.split_once(": cannot read its rows") {
+                lost.insert(file.rsplit('/').next().unwrap().to_string());
+            }
+        }
+        if lost.is_empty() {
+            continue;
+        }
+        assert_eq!(lost, names, "{part}");
+        assert!(named_once(&calls) <= 2, "{part}: {calls:?}");
+        new_once += usize::from(named_once(&calls) == 2);
+    }
+    assert!(new_once > 0);
+}
+
+// Two files that can never be read: one spans the anchor, the other is beyond
+// the first page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_spans_the_anchor_is_new_to_one_page() {
+    let mut tr = registries();
+    let run = |from: u64, to: u64| vec![(from..to).map(|i| rec(i, vec![])).collect()];
+    install_sealed(&mut tr, &cart(), 1, run(0, 100));
+    install_sealed(&mut tr, &archive(), 2, run(40, 60));
+    install_sealed(&mut tr, &archive(), 3, run(5, 15));
+    install_sealed(&mut tr, &archive(), 4, run(85, 95));
+    let reg = tr.get_or_create(&TenantId::from("default"));
+    for seq in [2, 3, 4] {
+        std::fs::remove_file(reg.sfst.file_path(file_id(&archive(), seq))).unwrap();
+    }
+    let handler = ops_handler(tr, None);
+    let id = sfsq::logs::RecordId {
+        timestamp_ns: ((T + 50) * NS) as i64,
+        file: file_id(&cart(), 1),
+        rank: 0,
+    };
+    let time = |ns: u64| json!({"time": ns.to_string()});
+    for anchor in [
+        time((T + 50) * NS),
+        time((T + 50) * NS + 1),
+        json!({"id": id.encode()}),
+    ] {
+        for direction in ["backward", "forward"] {
+            let body = json!({"op": "rows", "query": query(), "limit": 25,
+                              "direction": direction, "anchor": anchor});
+            let calls = issues(&handler, body).await;
+            assert!(calls.len() > 1);
+            assert_eq!(named_once(&calls), 2, "{anchor}, {direction}: {calls:?}");
+        }
     }
 }
 

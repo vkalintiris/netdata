@@ -102,9 +102,22 @@ pub struct RemoteFetch {
     /// them until every file has been read; dropping them lets the cache
     /// evict the files.
     pub pins: Vec<CachedFile>,
-    /// Every download the fetch made ran out of its time: another object would
-    /// fare the same.
-    pub unavailable: bool,
+    pub downloads: Downloads,
+}
+
+/// The downloads a fetch made; what the cache held is none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Downloads {
+    pub made: usize,
+    /// Of `made`, those that ran out of their time.
+    pub timed_out: usize,
+}
+
+impl Downloads {
+    /// Every download ran out of its time: the same again would too.
+    pub fn hung(&self) -> bool {
+        self.made > 0 && self.timed_out == self.made
+    }
 }
 
 /// Why [`RemoteRead::read_pieces`] failed.
@@ -125,9 +138,9 @@ pub struct PiecesError {
 pub struct RemoteRead<S: Storage = OpendalStorage> {
     storage: S,
     cache: FileCache,
-    /// The downloads the handle and its clones may run at once; `None`: each
-    /// fetch downloads one object at a time.
-    downloads: Option<Arc<Semaphore>>,
+    /// The downloads the handle and its clones may run at once, and how many
+    /// those are; `None`: each fetch downloads one object at a time.
+    downloads: Option<(Arc<Semaphore>, usize)>,
     /// The pieces the handle and its clones may read at once.
     pieces: Arc<Semaphore>,
 }
@@ -145,8 +158,13 @@ impl<S: Storage> RemoteRead<S> {
     /// The handle with up to `at_once` downloads together, over every fetch
     /// of it and of its clones: an object is whole in memory until it is
     /// written, so the limit is on all of them and not per fetch.
+    ///
+    /// A fetch of such a handle stops at a store that hangs: once as many of
+    /// its downloads as may run at once ran out of their time, and none ended
+    /// otherwise, it fails the rest without asking for them.
     pub fn with_downloads_at_once(mut self, at_once: usize) -> Self {
-        self.downloads = Some(Arc::new(Semaphore::new(at_once.max(1))));
+        let at_once = at_once.max(1);
+        self.downloads = Some((Arc::new(Semaphore::new(at_once)), at_once));
         self
     }
 
@@ -244,9 +262,9 @@ impl<S: Storage> RemoteRead<S> {
             })
             .collect();
 
-        let downloads = match &self.downloads {
-            Some(downloads) => Arc::clone(downloads),
-            None => Arc::new(Semaphore::new(1)),
+        let (downloads, stop_after) = match &self.downloads {
+            Some((downloads, at_once)) => (Arc::clone(downloads), *at_once),
+            None => (Arc::new(Semaphore::new(1)), usize::MAX),
         };
         let (made, timed_out) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let pins = self
@@ -261,6 +279,14 @@ impl<S: Storage> RemoteRead<S> {
                     let (storage, progress) = (&self.storage, &progress);
                     let (made, timed_out) = (&made, &timed_out);
                     async move {
+                        let so_far = Downloads {
+                            made: made.load(Ordering::Relaxed),
+                            timed_out: timed_out.load(Ordering::Relaxed),
+                        };
+                        if so_far.hung() && so_far.made >= stop_after {
+                            progress.fetch_add(1, Ordering::Relaxed);
+                            return Err(anyhow::anyhow!("not asked for: the store hangs"));
+                        }
                         // Unreachable arm: the cache only invokes this closure
                         // for names this call planned, and all of them are in
                         // `objects`.
@@ -294,12 +320,14 @@ impl<S: Storage> RemoteRead<S> {
                 None => failed.push(entry.clone()),
             }
         }
-        let (made, timed_out) = (made.into_inner(), timed_out.into_inner());
         Ok(RemoteFetch {
             files,
             failed,
             pins,
-            unavailable: made > 0 && timed_out == made,
+            downloads: Downloads {
+                made: made.into_inner(),
+                timed_out: timed_out.into_inner(),
+            },
         })
     }
 }

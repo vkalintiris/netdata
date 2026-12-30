@@ -261,6 +261,44 @@ async fn downloads_at_once_are_limited_over_every_fetch() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_fetch_ends_at_a_store_that_hangs() {
+    let objects: Vec<(u64, u64)> = (1..=10).map(|seq| (seq, 10)).collect();
+    // How many may download at once, whether the first one answers, and then
+    // how many are asked for and how long it takes.
+    for (at_once, one_answers, asked, seconds) in [
+        (Some(4), false, 4, 31),
+        (Some(4), true, 10, 93),
+        (None, false, 10, 310),
+    ] {
+        let mut storage = storage_with(&objects);
+        for (seq, _) in &objects[usize::from(one_answers)..] {
+            storage
+                .read_delays
+                .insert(format!("key-{seq}"), Duration::from_secs(1_000));
+        }
+        let reads = Arc::clone(&storage.read_calls);
+        let mut remote = remote(storage, MIB);
+        if let Some(at_once) = at_once {
+            remote = remote.with_downloads_at_once(at_once);
+        }
+        let entries = objects
+            .iter()
+            .map(|&(seq, size)| entry(seq, size))
+            .collect();
+        let started = tokio::time::Instant::now();
+        let (fetched, progress) = fetch(&remote, entries).await;
+        let took = started.elapsed();
+        let case = format!("{at_once:?}, {one_answers}");
+        assert_eq!(took, Duration::from_secs(seconds), "{case}");
+        assert_eq!(reads.load(Ordering::Relaxed), asked, "{case}");
+        assert_eq!(fetched.downloads.made, asked, "{case}");
+        assert_eq!(fetched.downloads.hung(), !one_answers, "{case}");
+        assert_eq!(fetched.failed.len(), 10 - usize::from(one_answers));
+        assert_eq!(progress, 10, "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_download_within_its_size_allowance_succeeds() {
     // 2 MiB may take 32 s: slower than the 30 s base, still in time.
     let mut storage = storage_with(&[(1, 2 * MIB)]);
