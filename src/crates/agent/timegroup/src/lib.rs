@@ -20,4 +20,4 @@ mod series;
 
 pub use aggregator::{Aggregator, Smoothing, Window};
 pub use condition::{Comparison, Condition, InvalidCondition, Operand, Point};
-pub use grouping::{PointMode, TierFetch, TimeGrouping};
+pub use grouping::{Method, OptionKind, PointMode, TierFetch, TimeGrouping, Traits, Unit};

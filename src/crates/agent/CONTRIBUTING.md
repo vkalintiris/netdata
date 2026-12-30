@@ -71,6 +71,24 @@ Change the `Step` in its module. Within a step, parts stop in the reverse order 
 blocks needs `on_stop_blocking`, because a limit has no effect on code that blocks a task. Do not leave it to `Drop`: the engines
 and the model hold each other until the process ends, so theirs never runs.
 
+## A time grouping
+
+Add its row in `timegroup/src/grouping.rs`: the variant, its names and what the executor and the answers need to know. One more
+percentage of a method that is there needs nothing else. A new method is a new `Method`: the compiler then asks what options
+it takes (`Method::options`) and how it reduces a row (`Aggregator::new` in `timegroup/src/aggregator.rs`).
+
+The lists that are written by hand have tests that name what is missing:
+
+| List | Test |
+|---|---|
+| alerts: `TIME_GROUPS` in `health-engine/src/definition/lookup.rs`, and there `has_condition`, `has_operand` | `health/src/rules/groupings.rs` |
+| the configuration page of alerts: `src/health/schema.d/health%3Aalert%3Aprototype.json` | the same |
+| MCP: `TIME_GROUPS` and `NUMERIC` in `mcp/src/tools/query.rs`, the `enum` in `mcp/src/tools/tools.json` | the tests of `mcp/src/tools/query.rs` |
+| what each grouping reads and answers | `registry` in `timegroup/tests/c_values.rs` |
+
+Describe it for users where the others are: `src/web/api/queries/README.md`, `src/web/api/netdata-swagger.yaml`
+and `src/health/REFERENCE.md`.
+
 ## Smaller things
 
 - **A collector**: the guide, then `mod` and `ALL` in `collect/src/modules/mod.rs`. A new chart also needs its user documentation

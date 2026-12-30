@@ -114,7 +114,7 @@ fn question(run: &Run<'_>, arguments: &Params, find: Find) -> Result<Question, M
     // C scores these two by one query of all the metrics
     query.as_one_query = matches!(method, Method::AnomalyRate | Method::Value);
     if matches!(find, Find::Unstable) {
-        query.grouping = TimeGrouping::from_name("cv").unwrap_or(query.grouping);
+        query.grouping = TimeGrouping::Cv;
         query.grouping_options = "cv".into();
     }
     Ok(Question {

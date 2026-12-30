@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use nd_base::Seconds;
 use nd_http::ContentType;
-use nd_timegroup::TimeGrouping;
+use nd_timegroup::{TimeGrouping, Unit};
 
 use crate::data::{AnswerOptions as _, Options};
 use crate::names::{options, time_grouping};
@@ -152,17 +152,14 @@ impl BadgeRequest {
         if self.options.contains(Options::PERCENTAGE) && !self.options.contains(Options::RAW) {
             return "%".into();
         }
-        match self.grouping {
-            TimeGrouping::Cv
-            | TimeGrouping::PercentageOfSamples
-            | TimeGrouping::PercentageOfTime => "%".into(),
-            TimeGrouping::NumberOfFlaps => "flaps".into(),
-            TimeGrouping::NumberOfTimes => "events".into(),
-            // the sum of a rate is a volume
-            TimeGrouping::Sum if all_rates => match units.strip_suffix("/s") {
-                Some(volume) if !volume.is_empty() => volume.to_string(),
-                _ => units,
-            },
+        let unit = self.grouping.traits().unit;
+        if let Some(replaced) = unit.replacement() {
+            return replaced.into();
+        }
+        match units.strip_suffix("/s") {
+            Some(volume) if unit == Unit::Volume && all_rates && !volume.is_empty() => {
+                volume.to_string()
+            }
             _ => units,
         }
     }

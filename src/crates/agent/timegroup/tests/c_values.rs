@@ -5,7 +5,7 @@
 
 use nd_timegroup::{
     Aggregator, Comparison, Condition, Operand, Point, PointMode, Smoothing, TierFetch,
-    TimeGrouping, Window,
+    TimeGrouping, Unit, Window,
 };
 
 const ROWS: [&[f64]; 4] = [
@@ -637,7 +637,8 @@ fn registry() {
         Some("percentile95")
     );
     assert_eq!(G::from_name("coefficient-of-variation"), Some(G::Cv));
-    for &(_, grouping) in G::NAMES {
+    for &(name, grouping) in G::NAMES {
+        assert_eq!(G::from_name(name), Some(grouping));
         assert_eq!(G::from_name(grouping.name()), Some(grouping));
         let fetch = match grouping {
             G::Min => TierFetch::Min,
@@ -650,9 +651,28 @@ fn registry() {
             G::NumberOfFlaps | G::NumberOfTimes => PointMode::Hold,
             _ => PointMode::Linear,
         };
+        let unit = match grouping {
+            G::Sum => Unit::Volume,
+            G::Cv | G::PercentageOfSamples | G::PercentageOfTime => Unit::Percent,
+            G::NumberOfFlaps => Unit::Flaps,
+            G::NumberOfTimes => Unit::Events,
+            _ => Unit::Same,
+        };
+        let joins_tiers = matches!(
+            grouping,
+            G::Sum
+                | G::PercentageOfTime
+                | G::NumberOfFlaps
+                | G::Min
+                | G::Max
+                | G::Extremes
+                | G::Latest
+                | G::IncrementalSum
+        );
+        let traits = grouping.traits();
         assert_eq!(
-            (grouping.tier_fetch(), grouping.point_mode()),
-            (fetch, mode),
+            (traits.fetch, traits.mode, traits.unit, traits.joins_tiers),
+            (fetch, mode, unit, joins_tiers),
             "{grouping:?}"
         );
         assert_eq!(

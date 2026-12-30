@@ -134,6 +134,9 @@ impl Config {
 }
 
 #[cfg(test)]
+mod groupings;
+
+#[cfg(test)]
 mod tests {
     use super::asks_for;
 

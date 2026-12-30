@@ -9,7 +9,7 @@ use std::{
 
 use nd_base::{STORAGE_TIERS, Seconds};
 use nd_storage::Retention;
-use nd_timegroup::{Aggregator, TimeGrouping, Window as GroupWindow};
+use nd_timegroup::{Aggregator, TimeGrouping, Unit, Window as GroupWindow};
 
 use crate::execute::{Buffers, Prepared, Samples, Settings, prepare, run};
 use crate::flags::{DimFlags, Options, ValueFlags};
@@ -101,14 +101,7 @@ fn replaced_units(
     if percentage || percentage_of_group {
         return Some("%");
     }
-    match request.grouping {
-        TimeGrouping::Cv | TimeGrouping::PercentageOfSamples | TimeGrouping::PercentageOfTime => {
-            Some("%")
-        }
-        TimeGrouping::NumberOfFlaps => Some("flaps"),
-        TimeGrouping::NumberOfTimes => Some("events"),
-        _ => None,
-    }
+    request.grouping.traits().unit.replacement()
 }
 
 /// The threads of a query and the metrics each takes at a time, so that what they hold stays within
@@ -623,7 +616,7 @@ pub fn execute_observed(
         .is_some_and(group::calculates_percentage_of_group);
     let units = Units {
         replaced: replaced_units(request, options, of_group),
-        volume: request.grouping == TimeGrouping::Sum,
+        volume: request.grouping.traits().unit == Unit::Volume,
     };
 
     let members: Vec<Member> = queried

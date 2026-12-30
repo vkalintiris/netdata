@@ -4,7 +4,7 @@
 use crate::condition::Matcher;
 use crate::number::str2ndd;
 use crate::series::Reduction;
-use crate::{Condition, Point, TimeGrouping};
+use crate::{Condition, Method, Point, TimeGrouping};
 
 /// The widest windows of `ses` and `des`, in points: `[web] ses max tg_des_window` and
 /// `[web] des max tg_des_window`. A value of 1 or less means the default, 15, see [`Smoothing::normalized`].
@@ -491,27 +491,13 @@ impl Aggregator {
         window: &Window,
         smoothing: &Smoothing,
     ) -> Self {
-        use TimeGrouping as G;
+        use Method as M;
         let options = options.as_ref();
 
         // as many values as a row is expected to have, without trusting a huge group with the memory
         let series = |reduction| State::Series {
             values: Vec::with_capacity(window.group.clamp(10, 1024)),
             reduction,
-        };
-        let median = |default| {
-            series(Reduction::Median(
-                percentage(options, default, 50.0) / 100.0,
-            ))
-        };
-        let percentile = |default| {
-            series(Reduction::Percentile(
-                percentage(options, default, 100.0) / 100.0,
-            ))
-        };
-        let trimmed_mean = |default| {
-            let trimmed = percentage(options, default, 50.0) / 100.0;
-            series(Reduction::TrimmedMean(1.0 - trimmed * 2.0))
         };
         let condition = |tally| State::Condition {
             matcher: Matcher::new(Condition::parse(options).unwrap_or_default()),
@@ -522,56 +508,40 @@ impl Aggregator {
             relative,
         };
 
-        let state = match grouping {
-            G::Average => State::Average {
+        let state = match grouping.traits().method {
+            M::Average => State::Average {
                 sum: 0.0,
                 count: 0,
                 divisor: (window.resampling_group != 1).then_some(window.resampling_divisor),
             },
-            G::Sum => State::Sum { sum: 0.0, count: 0 },
-            G::Min => State::Min(None),
-            G::Max => State::Max(None),
-            G::Latest => State::Latest(None),
-            G::Extremes => State::Extremes(Signs::NONE),
-            G::IncrementalSum => State::IncrementalSum {
+            M::Sum => State::Sum { sum: 0.0, count: 0 },
+            M::Min => State::Min(None),
+            M::Max => State::Max(None),
+            M::Latest => State::Latest(None),
+            M::Extremes => State::Extremes(Signs::NONE),
+            M::IncrementalSum => State::IncrementalSum {
                 first: f64::NAN,
                 last: f64::NAN,
                 count: 0,
             },
-            G::Median => median(0.0),
-            G::TrimmedMedian1 => median(1.0),
-            G::TrimmedMedian2 => median(2.0),
-            G::TrimmedMedian3 => median(3.0),
-            G::TrimmedMedian5 => median(5.0),
-            G::TrimmedMedian10 => median(10.0),
-            G::TrimmedMedian15 => median(15.0),
-            G::TrimmedMedian20 => median(20.0),
-            G::TrimmedMedian25 => median(25.0),
-            G::TrimmedMean1 => trimmed_mean(1.0),
-            G::TrimmedMean2 => trimmed_mean(2.0),
-            G::TrimmedMean3 => trimmed_mean(3.0),
-            G::TrimmedMean5 => trimmed_mean(5.0),
-            G::TrimmedMean10 => trimmed_mean(10.0),
-            G::TrimmedMean15 => trimmed_mean(15.0),
-            G::TrimmedMean20 => trimmed_mean(20.0),
-            G::TrimmedMean25 => trimmed_mean(25.0),
-            G::Percentile25 => percentile(25.0),
-            G::Percentile50 => percentile(50.0),
-            G::Percentile75 => percentile(75.0),
-            G::Percentile80 => percentile(80.0),
-            G::Percentile90 => percentile(90.0),
-            G::Percentile95 => percentile(95.0),
-            G::Percentile97 => percentile(97.0),
-            G::Percentile98 => percentile(98.0),
-            G::Percentile99 => percentile(99.0),
-            G::Stddev => stddev(false),
-            G::Cv => stddev(true),
-            G::Ses => State::Ses {
+            M::Median(default) => series(Reduction::Median(
+                percentage(options, default, 50.0) / 100.0,
+            )),
+            M::TrimmedMean(default) => {
+                let trimmed = percentage(options, default, 50.0) / 100.0;
+                series(Reduction::TrimmedMean(1.0 - trimmed * 2.0))
+            }
+            M::Percentile(default) => series(Reduction::Percentile(
+                percentage(options, default, 100.0) / 100.0,
+            )),
+            M::Stddev => stddev(false),
+            M::Cv => stddev(true),
+            M::Ses => State::Ses {
                 alpha: alpha(window, smoothing.ses_max_window),
                 level: 0.0,
                 count: 0,
             },
-            G::Des => {
+            M::Des => {
                 let alpha = alpha(window, smoothing.des_max_window);
                 State::Des {
                     alpha,
@@ -581,20 +551,20 @@ impl Aggregator {
                     count: 0,
                 }
             }
-            G::PercentageOfSamples => condition(Tally::Samples {
+            M::PercentageOfSamples => condition(Tally::Samples {
                 matched: 0,
                 count: 0,
             }),
-            G::PercentageOfTime => condition(Tally::Time {
+            M::PercentageOfTime => condition(Tally::Time {
                 matched: 0.0,
                 total: 0.0,
             }),
-            G::NumberOfFlaps => condition(Tally::Flaps {
+            M::NumberOfFlaps => condition(Tally::Flaps {
                 flaps: 0,
                 count: 0,
                 state: None,
             }),
-            G::NumberOfTimes => condition(Tally::Times { times: 0, count: 0 }),
+            M::NumberOfTimes => condition(Tally::Times { times: 0, count: 0 }),
         };
 
         Self { state }

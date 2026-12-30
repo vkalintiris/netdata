@@ -43,6 +43,8 @@ const TIME_GROUPS: &[&str] = &[
     "extremes",
     "latest",
 ];
+/// The offered groupings whose options C requires to be a number.
+const NUMERIC: &[&str] = &["percentile", "trimmed-mean", "trimmed-median"];
 const AGGREGATIONS: &[&str] = &["sum", "min", "max", "extremes", "average", "percentage"];
 
 const AGGREGATION_WARNING: &str = "⚠️ WARNING: Potentially Misleading Aggregation\n\n\
@@ -109,7 +111,7 @@ fn time_group(arguments: &Params) -> Result<(TimeGrouping, Aggregation), McpErro
         .map(Aggregation::parse)
         .ok_or_else(|| invalid_enum("aggregation", AGGREGATIONS))?;
 
-    let numeric = matches!(name, "percentile" | "trimmed-mean" | "trimmed-median");
+    let numeric = NUMERIC.contains(&name);
     // a `null` counts as given here: C refuses it where it reads the options
     match arguments.get("time_group_options") {
         None | Some(Value::Null) if name == "percentile" => {
@@ -358,4 +360,58 @@ pub(super) fn query_metrics(run: &Run<'_>, arguments: &Params) -> Result<Vec<Str
         texts.push(INSTANCE_NOTICE.to_string());
     }
     Ok(texts)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::discriminant;
+
+    use nd_timegroup::{OptionKind, TimeGrouping};
+    use serde_json::Value;
+
+    use super::{NUMERIC, TIME_GROUPS};
+
+    /// The list that the model sees is written by hand, and so is the one that refuses the others.
+    #[test]
+    fn time_groupings_offered() {
+        let tools: Value = serde_json::from_str(include_str!("tools.json")).unwrap();
+        let tool = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "query_metrics")
+            .unwrap();
+        let schema = &tool["inputSchema"]["properties"]["time_group"]["enum"];
+        let schema: Vec<&str> = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(schema, TIME_GROUPS);
+
+        let offered: Vec<TimeGrouping> = TIME_GROUPS
+            .iter()
+            .map(|name| TimeGrouping::from_name(name).expect(name))
+            .collect();
+        // a grouping is offered itself, or another percentage of its method is
+        for &(name, grouping) in TimeGrouping::NAMES {
+            let method = discriminant(&grouping.traits().method);
+            assert!(
+                offered
+                    .iter()
+                    .any(|o| discriminant(&o.traits().method) == method),
+                "{name} is not offered"
+            );
+        }
+        // `median` takes a percentage too, and C does not look at its options
+        for (name, grouping) in TIME_GROUPS.iter().zip(offered) {
+            let percentage = grouping.traits().method.options() == OptionKind::Percentage;
+            assert_eq!(
+                NUMERIC.contains(name),
+                percentage && *name != "median",
+                "{name}"
+            );
+        }
+    }
 }

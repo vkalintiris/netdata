@@ -106,11 +106,11 @@ impl Settings {
         Self {
             window,
             grouping,
-            fetch: grouping.tier_fetch(),
+            fetch: grouping.traits().fetch,
             mode: if anomaly_bit {
                 PointMode::Hold
             } else {
-                grouping.point_mode()
+                grouping.traits().mode
             },
             absolute: options.contains(Options::ABSOLUTE),
             anomaly_bit,
@@ -126,20 +126,10 @@ impl Settings {
     }
 }
 
-/// Whether the answer of a row stays right when some of its points are for much less time than others.
 fn joins_tiers(grouping: TimeGrouping, anomaly_bit: bool) -> bool {
-    match grouping {
-        // the sum of anomaly rates is one of points, not of seconds
-        TimeGrouping::Sum => !anomaly_bit,
-        TimeGrouping::PercentageOfTime
-        | TimeGrouping::NumberOfFlaps
-        | TimeGrouping::Min
-        | TimeGrouping::Max
-        | TimeGrouping::Extremes
-        | TimeGrouping::Latest
-        | TimeGrouping::IncrementalSum => true,
-        _ => false,
-    }
+    let traits = grouping.traits();
+    // the sum of anomaly rates is one of points, not of seconds
+    traits.joins_tiers && !(anomaly_bit && traits.mode == PointMode::Total)
 }
 
 /// Batches kept from one metric to the next.

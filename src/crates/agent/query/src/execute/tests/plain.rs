@@ -73,7 +73,7 @@ impl<'c> Plain<'c> {
     /// None for a storage that does not advance, and for points that overlap where tiers are joined.
     pub fn new(case: &'c Case, plan: &Plan) -> Option<Self> {
         let anomaly_bit = case.options.contains(Options::ANOMALY_BIT);
-        let mode = case.grouping.point_mode();
+        let mode = case.grouping.traits().mode;
         let mut plain = Self {
             case,
             segments: Vec::new(),
@@ -151,7 +151,7 @@ impl<'c> Plain<'c> {
             return f64::from(point.anomaly_count) * 100.0 / count;
         }
         let (min, max) = (sign(point.min), sign(point.max));
-        match self.case.grouping.tier_fetch() {
+        match self.case.grouping.traits().fetch {
             TierFetch::Average => sign(point.sum) / count,
             TierFetch::Min => min.min(max),
             TierFetch::Max => max.max(min),
