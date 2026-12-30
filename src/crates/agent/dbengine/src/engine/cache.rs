@@ -268,6 +268,15 @@ impl Cache {
     }
 
     pub fn get(&self, key: &Key) -> Option<Value> {
+        self.look(key, true)
+    }
+
+    /// As [`get`](Self::get), for a caller that leaves what is missing to a later `get`: that one counts the miss.
+    pub fn find(&self, key: &Key) -> Option<Value> {
+        self.look(key, false)
+    }
+
+    fn look(&self, key: &Key, count_miss: bool) -> Option<Value> {
         let mut shard = lock(self.shard(key));
         let found = shard.slots.get_mut(key).map(|slot| {
             slot.uses = (slot.uses + 1).min(MAX_USES);
@@ -275,7 +284,7 @@ impl Cache {
         });
         if found.is_some() {
             shard.hits += 1;
-        } else {
+        } else if count_miss {
             shard.misses += 1;
         }
         found

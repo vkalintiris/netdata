@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use nd_base::{Seconds, StoragePoint};
 use nd_storage::{Cursor, Priority};
 
-use super::file::{PageRef, Place};
+use super::file::PageRef;
 use super::live::{MetricRef, PageData};
 use super::sync::lock;
 use super::warn_read;
@@ -133,15 +133,42 @@ impl Query {
             if let Some(error) = error {
                 warn_read(&error);
             }
-            let pages = choose(pages, self.after, self.before, After::Step);
-            Plan {
-                optimal_end: pages.last().map_or(0, |part| part.last.min(self.limit)),
-                pages: pages
-                    .into_iter()
-                    .map(|page| (page, Mutex::new(Loaded::Waiting)))
-                    .collect(),
-            }
+            self.plan_of(pages)
         })
+    }
+
+    /// The plan, unless a file has to be read to make it.
+    fn cached_plan(&self) -> Option<&Plan> {
+        if let Some(plan) = self.plan.get() {
+            return Some(plan);
+        }
+        let tier = &self.metric.tier;
+        let pages = tier.cached_pages(&self.metric.entry, self.after, self.before)?;
+        Some(self.plan.get_or_init(|| self.plan_of(pages)))
+    }
+
+    fn plan_of(&self, pages: Vec<PageRef>) -> Plan {
+        let pages = choose(pages, self.after, self.before, After::Step);
+        Plan {
+            optimal_end: pages.last().map_or(0, |part| part.last.min(self.limit)),
+            pages: pages
+                .into_iter()
+                .map(|page| (page, Mutex::new(Loaded::Waiting)))
+                .collect(),
+        }
+    }
+
+    /// Loads the page if the cache has all for it. False when a thread has to get it, or one is at it.
+    fn load_cached(&self, page: &PageRef, place: &Mutex<Loaded>) -> bool {
+        let Ok(mut place) = place.try_lock() else {
+            return false;
+        };
+        if matches!(*place, Loaded::Waiting)
+            && let Some(data) = self.metric.tier.cached_page(&self.metric.entry, page)
+        {
+            *place = Loaded::Ready(Some(data));
+        }
+        !matches!(*place, Loaded::Waiting)
     }
 
     /// Loads a page once. A second thread that needs it waits for the first.
@@ -190,6 +217,8 @@ pub struct QueryCursor {
     after: Seconds,
     end: Seconds,
     next_page: usize,
+    /// The pages before this one need no thread.
+    loaded: usize,
     page: Option<OpenPage>,
 }
 
@@ -223,34 +252,60 @@ impl QueryCursor {
                 pages: Vec::new(),
                 optimal_end: 0,
             });
-        } else if reads_ahead && priority != Priority::SynchronousFirst && !query.is_in_memory() {
-            query.read_ahead();
         }
-        Self {
+        let ahead_now = reads_ahead
+            && after <= before
+            && priority != Priority::SynchronousFirst
+            && !query.is_in_memory();
+        let mut cursor = Self {
             query,
             reads_ahead,
             after,
             end: before,
             next_page: 0,
+            loaded: 0,
             page: None,
+        };
+        if ahead_now {
+            cursor.look_ahead();
+        }
+        cursor
+    }
+
+    /// Keeps the next pages at hand. What the cache has is taken here; a thread is asked only for what has to be read
+    /// or uncompressed. Only when half of the pages are used up, so that it gets several of them at once.
+    fn look_ahead(&mut self) {
+        self.loaded = self.loaded.max(self.next_page);
+        if self.loaded >= self.next_page + AHEAD / 2 {
+            return;
+        }
+        let Some(plan) = self.query.cached_plan() else {
+            self.query.read_ahead();
+            return;
+        };
+        while self.loaded < self.next_page + AHEAD
+            && let Some((part, place)) = plan.pages.get(self.loaded)
+        {
+            if !self.query.load_cached(&part.page, place) {
+                self.query.read_ahead();
+                return;
+            }
+            self.loaded += 1;
         }
     }
 
     /// Goes to the next page that has a sample of the range.
     fn open_page(&mut self) -> bool {
         self.page = None;
-        let plan = self.query.plan();
+        let query = Arc::clone(&self.query);
+        let plan = query.plan();
         while let Some((part, _)) = plan.pages.get(self.next_page) {
             let (first, last) = (part.first.max(self.after), part.last);
             let data = self.query.take(self.next_page);
             self.next_page += 1;
             self.query.taken.store(self.next_page, Ordering::Relaxed);
-            let on_disk = plan
-                .pages
-                .get(self.next_page)
-                .is_some_and(|(part, _)| matches!(part.page.place, Place::Disk { .. }));
-            if self.reads_ahead && on_disk {
-                self.query.read_ahead();
+            if self.reads_ahead {
+                self.look_ahead();
             }
             let Some(data) = data else {
                 continue;

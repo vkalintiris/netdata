@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use nd_base::Seconds;
 
-use super::cache::{Cache, Key, Value};
+use super::cache::{Cache, Key, SharedExtent, Value};
 use super::error::{ReadCause, ReadError};
 use super::live::PageData;
 use super::sync::{lock, read, write};
@@ -46,6 +46,14 @@ pub enum Place {
         offset: u64,
         size: u32,
     },
+}
+
+/// Where a search takes the blocks of journals v2 from.
+#[derive(Clone, Copy)]
+pub struct Blocks<'a> {
+    pub(crate) cache: &'a Cache,
+    /// Without it, what is not in memory fails the search: its caller does not want to wait for a file.
+    pub(crate) read: bool,
 }
 
 /// A page of a metric, found but maybe not read.
@@ -309,7 +317,7 @@ impl DataFile {
             metrics.dedup_by_key(|(uuid, _)| *uuid);
             return Ok(metrics);
         }
-        let index = self.index_file()?;
+        let index = self.index_file(true)?;
         let header = &index.header;
         let mut list = vec![0; header.metric_count as usize * v2::METRIC_BYTES];
         index
@@ -331,7 +339,7 @@ impl DataFile {
     /// Adds the pages of a metric that overlap `first..=last`.
     pub fn find_pages(
         self: &Arc<Self>,
-        cache: &Cache,
+        from: Blocks<'_>,
         uuid: &Uuid,
         first: Seconds,
         last: Seconds,
@@ -366,8 +374,8 @@ impl DataFile {
             }
         }
 
-        let index = self.index_file()?;
-        let Some(metric) = self.find_metric(cache, &index, uuid)? else {
+        let index = self.index_file(from.read)?;
+        let Some(metric) = self.find_metric(from, &index, uuid)? else {
             return Ok(());
         };
         let base = index.first_time();
@@ -375,7 +383,7 @@ impl DataFile {
         if time(metric.delta_end_s) < first || time(metric.delta_start_s) > last {
             return Ok(());
         }
-        let list = self.page_list(cache, &index, &metric)?;
+        let list = self.page_list(from, &index, &metric)?;
         for page in v2::page_entries(&list) {
             let (start, end) = (time(page.delta_start_s), time(page.delta_end_s));
             if end < first || start > last {
@@ -387,7 +395,7 @@ impl DataFile {
             let at =
                 index.header.extent_offset as usize + page.extent_index as usize * v2::EXTENT_BYTES;
             let mut entry = [0; v2::EXTENT_BYTES];
-            self.read_index(cache, &index, at, &mut entry)?;
+            self.read_index(from, &index, at, &mut entry)?;
             let extent = v2::extent_entry(&entry);
             out.push(found(
                 start,
@@ -404,7 +412,7 @@ impl DataFile {
     /// step keeps the search short for any file.
     fn find_metric(
         &self,
-        cache: &Cache,
+        from: Blocks<'_>,
         index: &IndexFile,
         uuid: &Uuid,
     ) -> Result<Option<MetricEntry>, ReadError> {
@@ -428,7 +436,7 @@ impl DataFile {
             guess = !guess;
             let mut entry = [0; v2::METRIC_BYTES];
             let at = index.header.metric_offset as usize + middle * v2::METRIC_BYTES;
-            self.read_index(cache, index, at, &mut entry)?;
+            self.read_index(from, index, at, &mut entry)?;
             let metric = v2::metric_entry(&entry);
             match metric.uuid.cmp(uuid) {
                 std::cmp::Ordering::Equal => return Ok(Some(metric)),
@@ -444,19 +452,19 @@ impl DataFile {
     /// The verified page list of a metric.
     fn page_list(
         &self,
-        cache: &Cache,
+        from: Blocks<'_>,
         index: &IndexFile,
         metric: &MetricEntry,
     ) -> Result<Vec<u8>, ReadError> {
         let at = metric.page_offset as usize;
         let mut header = [0; v2::PAGE_HEADER_BYTES];
-        self.read_index(cache, index, at, &mut header)?;
+        self.read_index(from, index, at, &mut header)?;
         let start = at + v2::PAGE_HEADER_BYTES;
         let length = v2::page_list_len(&header)
             .filter(|&length| length <= index.header.journal_v2_file_size as usize)
             .ok_or_else(|| self.error(ReadCause::Checksum))?;
         let mut list = vec![0; length];
-        self.read_index(cache, index, start, &mut list)?;
+        self.read_index(from, index, start, &mut list)?;
         if !v2::page_list_is_intact(&list) {
             return Err(self.error(ReadCause::Checksum));
         }
@@ -467,7 +475,7 @@ impl DataFile {
     /// Reads from the journal v2, through the blocks at hand and the cache.
     fn read_index(
         &self,
-        cache: &Cache,
+        from: Blocks<'_>,
         index: &IndexFile,
         at: usize,
         out: &mut [u8],
@@ -475,7 +483,7 @@ impl DataFile {
         let (mut at, mut out) = (at, out);
         while !out.is_empty() {
             let number = (at / BLOCK_SIZE) as u32;
-            let length = self.with_block(cache, index, number, |block| {
+            let length = self.with_block(from, index, number, |block| {
                 // an offset past the end can only come from a damaged file
                 let part = block
                     .get(at % BLOCK_SIZE..)
@@ -494,7 +502,7 @@ impl DataFile {
     /// Gives a block of the journal v2 to `look`: one at hand, else from the cache or the disk.
     fn with_block<R>(
         &self,
-        cache: &Cache,
+        from: Blocks<'_>,
         index: &IndexFile,
         number: u32,
         look: impl FnOnce(&[u8]) -> R,
@@ -512,7 +520,7 @@ impl DataFile {
                     Ok(look(&block.bytes))
                 }
                 _ => {
-                    let bytes = self.index_block(cache, index, number)?;
+                    let bytes = self.index_block(from, index, number)?;
                     let block = place.insert(Block {
                         file: self.id,
                         number,
@@ -526,7 +534,7 @@ impl DataFile {
 
     fn index_block(
         &self,
-        cache: &Cache,
+        from: Blocks<'_>,
         index: &IndexFile,
         number: u32,
     ) -> Result<Arc<[u8]>, ReadError> {
@@ -534,8 +542,16 @@ impl DataFile {
             file: self.id,
             block: number,
         };
-        if let Some(Value::Index(block)) = cache.get(&key) {
+        let cache = from.cache;
+        let cached = match from.read {
+            true => cache.get(&key),
+            false => cache.find(&key),
+        };
+        if let Some(Value::Index(block)) = cached {
             return Ok(block);
+        }
+        if !from.read {
+            return Err(self.error(ReadCause::Cancelled));
         }
         let mut block = vec![0; BLOCK_SIZE];
         let offset = u64::from(number) * BLOCK_SIZE as u64;
@@ -551,14 +567,17 @@ impl DataFile {
     pub fn keep_readable(&self) {
         let _ = self.data();
         if self.is_sealed() {
-            let _ = self.index_file();
+            let _ = self.index_file(true);
         }
     }
 
-    fn index_file(&self) -> Result<Arc<IndexFile>, ReadError> {
+    fn index_file(&self, open: bool) -> Result<Arc<IndexFile>, ReadError> {
         let mut place = lock(&self.index_file);
         if let Some(index) = &*place {
             return Ok(Arc::clone(index));
+        }
+        if !open {
+            return Err(self.error(ReadCause::Cancelled));
         }
         let file = File::open(self.dir.file(FileKind::JournalV2, self.fileno))
             .map_err(|e| self.not_opened(&e))?;
@@ -596,6 +615,15 @@ impl DataFile {
         let data = Arc::new(data);
         *place = Some(Arc::clone(&data));
         Ok(data)
+    }
+
+    /// The extent, if it is in the cache.
+    pub fn cached_extent(&self, cache: &Cache, offset: u64) -> Option<SharedExtent> {
+        let file = self.id;
+        match cache.find(&Key::Extent { file, offset })? {
+            Value::Extent(extent) => Some(extent),
+            _ => None,
+        }
     }
 
     /// Reads an extent, from the cache if it is there.

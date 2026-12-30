@@ -11,10 +11,10 @@ use nd_storage::{
     Collector, Cursor, Metric, MetricGroup, Priority, Retention, Tier, TierStatistics,
 };
 
-use super::cache::{SharedExtent, Value};
+use super::cache::{Key, SharedExtent, Value};
 use super::collect::PageCollector;
 use super::error::{ReadCause, ReadError};
-use super::file::{DataFile, PageRef, Place};
+use super::file::{Blocks, DataFile, PageRef, Place};
 use super::guard::RateLimit;
 use super::live::{Entry, MetricRef, PageData, Registry};
 use super::query::QueryCursor;
@@ -190,7 +190,9 @@ impl TierState {
         let to = Seconds::from(u32::MAX);
         let mut pages = Vec::new();
         for file in files {
-            let found = file.find_pages(&self.shared.cache, &entry.uuid, from, to, &mut pages);
+            let cache = &self.shared.cache;
+            let blocks = Blocks { cache, read: true };
+            let found = file.find_pages(blocks, &entry.uuid, from, to, &mut pages);
             if found.is_err() {
                 return;
             }
@@ -211,6 +213,27 @@ impl TierState {
         first: Seconds,
         last: Seconds,
     ) -> (Vec<PageRef>, Option<ReadError>) {
+        self.search(entry, first, last, true)
+    }
+
+    /// As [`pages`](Self::pages), but `None` when a file would have to be read for it.
+    pub fn cached_pages(
+        &self,
+        entry: &Entry,
+        first: Seconds,
+        last: Seconds,
+    ) -> Option<Vec<PageRef>> {
+        let (pages, error) = self.search(entry, first, last, false);
+        error.is_none().then_some(pages)
+    }
+
+    fn search(
+        &self,
+        entry: &Entry,
+        first: Seconds,
+        last: Seconds,
+        read: bool,
+    ) -> (Vec<PageRef>, Option<ReadError>) {
         let overlaps = |page: &PageRef| page.end >= first && page.start <= last;
         let mut pages: Vec<PageRef> = Vec::new();
         // The memory comes before the files: the writer publishes a page in a file before it takes it out of here.
@@ -228,8 +251,10 @@ impl TierState {
         drop(state);
         let mut error = None;
         let files = is_on_disk.then(|| self.files());
+        let cache = &self.shared.cache;
         for file in files.iter().flat_map(|files| files.iter()) {
-            let found = file.find_pages(&self.shared.cache, &entry.uuid, first, last, &mut pages);
+            let from = Blocks { cache, read };
+            let found = file.find_pages(from, &entry.uuid, first, last, &mut pages);
             if let Err(e) = found {
                 error.get_or_insert(e);
             }
@@ -248,14 +273,40 @@ impl TierState {
                     return Ok(data);
                 }
                 let extent = self.extent(file, *offset, *size)?;
-                let known = entry.state().update_every;
-                let data = self
-                    .page_of_extent(&extent, &entry.uuid, page.start, known)
-                    .map_err(|e| e.at(file.fileno, Some(*offset)))?;
-                self.shared.cache.insert(key, Value::Page(data.clone()));
-                Ok(data)
+                self.keep_page(entry, page, &extent, key)
+                    .map_err(|e| e.at(file.fileno, Some(*offset)))
             }
         }
+    }
+
+    /// The samples of a page, if no file has to be read and no extent uncompressed for them.
+    pub fn cached_page(&self, entry: &Entry, page: &PageRef) -> Option<PageData> {
+        match &page.place {
+            Place::Memory(data) => Some(data.clone()),
+            Place::Disk { file, offset, .. } => {
+                let key = file.key(entry.uuid, page.start);
+                if let Some(Value::Page(data)) = self.shared.cache.find(&key) {
+                    return Some(data);
+                }
+                let extent = file.cached_extent(&self.shared.cache, *offset)?;
+                // `load` reports what is wrong with it
+                self.keep_page(entry, page, &extent, key).ok()
+            }
+        }
+    }
+
+    /// Takes a page out of its extent, and caches it.
+    fn keep_page(
+        &self,
+        entry: &Entry,
+        page: &PageRef,
+        extent: &DecodedExtent<'_>,
+        key: Key,
+    ) -> Result<PageData, ReadError> {
+        let known = entry.state().update_every;
+        let data = self.page_of_extent(extent, &entry.uuid, page.start, known)?;
+        self.shared.cache.insert(key, Value::Page(data.clone()));
+        Ok(data)
     }
 
     pub fn extent(

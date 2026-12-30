@@ -6,7 +6,7 @@ use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReadCause {
-    /// The caller asked to stop.
+    /// The caller asked to stop, or to read no file.
     Cancelled,
     /// The system could not read the file.
     Io,
