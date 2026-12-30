@@ -25,6 +25,8 @@ mod cloud;
 mod extras;
 #[path = "daemon/gaps.rs"]
 mod gaps;
+#[path = "daemon/kept.rs"]
+mod kept;
 #[path = "daemon/mcp.rs"]
 mod mcp;
 #[path = "daemon/signals.rs"]
@@ -577,6 +579,23 @@ fn what_is_collected_reaches_all_who_work_with_it() {
         assert_eq!(answer["status"], "success", "{mode}: {answer}");
         assert!(running.stop(Signal::SIGTERM).success());
     }
+}
+
+/// A wrong prefix is ignored by all, also by the collectors: else the host would have no metrics.
+#[test]
+fn a_wrong_host_access_prefix_is_ignored() {
+    let agent = Agent::new();
+    let wrong = agent.at("nohost");
+    agent.configure(&format!(
+        "[global]\n host access prefix = {}\n",
+        wrong.display()
+    ));
+    let running = agent.start();
+    wait_for("a chart of /proc/stat", || {
+        let charts = agent.json("/api/v1/charts");
+        charts["charts"]["system.cpu"].is_object().then_some(())
+    });
+    assert!(running.stop(Signal::SIGTERM).success());
 }
 
 #[test]

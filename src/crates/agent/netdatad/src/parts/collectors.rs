@@ -163,7 +163,7 @@ fn modules_of_this_host(parts: &mut Parts, needs: &Needs<'_>) {
         ..
     } = needs;
     let config = &settings.config;
-    let prefix = PathBuf::from(config.get("global", "host access prefix", ""));
+    let prefix = PathBuf::from(&settings.host.access_prefix);
     let every = localhost.info().update_every;
     let setup = Setup::new(Arc::new(Conf(config.clone())), prefix, every);
     if let Some(kind) = localhost.labels().get("_virtualization") {

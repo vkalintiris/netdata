@@ -534,10 +534,7 @@ pub async fn run(ground: Ground) -> bool {
         queries,
         counters: pulse.counters().clone(),
         all_metrics: AllMetricsEndpoint {
-            metrics: AllMetrics::new(
-                exporting.prometheus,
-                settings.config.get("global", "host access prefix", ""),
-            ),
+            metrics: AllMetrics::new(exporting.prometheus, &settings.host.access_prefix),
             source: source.clone(),
         },
         known: web::Known {

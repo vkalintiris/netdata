@@ -66,6 +66,21 @@ struct Stop {
     run: Box<dyn FnOnce(Duration) -> Ending + Send>,
 }
 
+/// The order of the stop, from what was given in the order of the start: each step, and in it the last started first.
+fn in_order<T>(
+    started: impl IntoIterator<Item = T>,
+    step_of: impl Fn(&T) -> Step,
+) -> impl Iterator<Item = (Step, Vec<T>)> {
+    let mut left: Vec<T> = started.into_iter().collect();
+    left.reverse();
+    // stable: the reverse of the start stays within a step
+    left.sort_by_key(&step_of);
+    Step::ALL.iter().map(move |&step| {
+        let later = left.split_off(left.partition_point(|s| step_of(s) <= step));
+        (step, std::mem::replace(&mut left, later))
+    })
+}
+
 #[derive(Default)]
 pub struct Parts {
     stops: Vec<Stop>,
@@ -302,21 +317,27 @@ impl Parts {
         );
     }
 
+    /// What [`Self::stop`] does, in its order: every step, with the parts that it stops.
+    pub fn plan(&self) -> Vec<(Step, Vec<&'static str>)> {
+        in_order(&self.stops, |s| s.step)
+            .map(|(step, stops)| (step, stops.iter().map(|s| s.part).collect()))
+            .collect()
+    }
+
     /// Runs every step. `true` when nothing had to be given up.
     pub async fn stop(self, timeline: &Timeline) -> bool {
         let mut complete = true;
-        let mut stops = self.stops;
-        // stable: the order of the start stays within a step
-        stops.sort_by_key(|s| s.step);
-        for &step in Step::ALL {
+        for (step, stops) in in_order(self.stops, |s| s.step) {
             let begun = timeline.step_begins(step);
             let left = timeline.left().saturating_sub(FOR_THE_EXIT);
             let deadline = Instant::now() + step.limit().min(left);
-            let later = stops.split_off(stops.partition_point(|s| s.step <= step));
-            let now = std::mem::replace(&mut stops, later).into_iter().rev();
+            // the daemon tests compare these lines with a stored plan
+            let together = if step.is_together() { " together" } else { "" };
+            tracing::debug!("stopping step {step:?}{together}");
             // those of one step begin here all at once, or each when it is its turn
             let mut begun_now = Vec::new();
-            for stop in now {
+            for stop in stops {
+                tracing::debug!("stopping part {}", stop.part);
                 let ending = timeout_at(deadline, (stop.run)(timeline.left()));
                 if step.is_together() {
                     begun_now.push((stop.part, tokio::spawn(ending)));
@@ -366,11 +387,16 @@ mod tests {
                 order.lock().unwrap().push(name);
             });
         }
+        let plan = parts.plan();
+        let steps: Vec<Step> = plan.iter().map(|(step, _)| *step).collect();
+        assert_eq!(steps, Step::ALL);
+        let planned: Vec<&str> = plan.into_iter().flat_map(|(_, parts)| parts).collect();
         let timeline = Timeline::begin(status_in(dir.path()));
         assert!(parts.stop(&timeline).await);
         timeline.end();
         let order = order.lock().unwrap();
         assert_eq!(*order, ["queries", "second", "first", "database"]);
+        assert_eq!(*order, planned);
     }
 
     #[tokio::test(start_paused = true)]
