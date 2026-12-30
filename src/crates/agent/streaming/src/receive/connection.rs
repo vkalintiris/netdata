@@ -96,7 +96,7 @@ impl Drop for Attached {
         self.shared.reasons.count(reason);
         let departure = Departure {
             reason,
-            stop_health: self.conf.health == HealthMode::Auto,
+            stop_health: self.conf.health != HealthMode::Disabled,
             tell_cloud_after: Duration::from_millis(restart.min(TELL_CLOUD_LIMIT_MS)),
         };
         self.shared.daemon.disconnected(&self.host, departure);

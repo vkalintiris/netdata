@@ -475,9 +475,12 @@ fn health_follows_the_configuration() {
     let (health, stop) = of(Options::default().with("health enabled by default", "auto"));
     assert!(health.enabled && health.postponed_until > wall() && stop);
     let (health, stop) = of(Options::default().with("health enabled by default", "yes"));
-    assert!(health.enabled && !stop);
-    let (health, _) = of(Options::default().with("health enabled by default", "no"));
-    assert_eq!((health.enabled, health.postponed_until), (false, 0));
+    assert!(health.enabled && stop);
+    let (health, stop) = of(Options::default().with("health enabled by default", "no"));
+    assert_eq!(
+        (health.enabled, health.postponed_until, stop),
+        (false, 0, false)
+    );
 }
 
 #[test]

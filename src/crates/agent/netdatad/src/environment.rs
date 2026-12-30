@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nd_collect::modules::cgroups;
 use nd_process::{Directories, PluginEnv, Registry};
 use nd_system_info::timezone::{self, Sources, Timezone};
 
@@ -101,7 +102,13 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
         log: found.log,
         system_info: Vec::new(),
     };
+    let (option, default) = cgroups::NAME_TIMEOUT;
+    let name_timeout = config.get_duration_seconds("plugin:cgroups", option, default);
     let more = vec![
+        (
+            cgroups::NAME_TIMEOUT_VARIABLE.to_owned(),
+            cgroups::name_timeout_ms(name_timeout).to_string().into(),
+        ),
         (
             "NETDATA_CONF_CPUS".to_owned(),
             settings.threads.cpus.to_string().into(),

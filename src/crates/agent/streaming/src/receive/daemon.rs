@@ -19,7 +19,7 @@ pub struct Health {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Departure {
     pub reason: HandshakeReason,
-    /// Alerts of the child are evaluated only while it is connected: end that.
+    /// The child had alerts here. They end with its connection, whether health is `yes` or `auto` for it.
     pub stop_health: bool,
     /// How long Cloud is not told that the child is offline, because it may only restart.
     pub tell_cloud_after: Duration,

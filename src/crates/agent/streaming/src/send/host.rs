@@ -206,6 +206,10 @@ impl HostStream {
     /// None when it already runs with these settings, or the host is gone.
     pub fn begin(self: &Arc<Self>, route: Route) -> Option<Arc<Run>> {
         let mut current = self.run.lock();
+        // whoever closes says so first, and then ends each run, for which it needs the lock
+        if self.shared.is_closed.load(Ordering::Acquire) {
+            return None;
+        }
         // It is marked before its removal is told, so either this sees the mark or `end` finds the run.
         let host = self.host.upgrade()?;
         if host.flags().contains(HostFlags::REMOVED) {

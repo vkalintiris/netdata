@@ -507,3 +507,52 @@ fn a_cloud_that_became_silent_does_not_hold_the_end_up() {
     let log = agent.log();
     assert!(!log.contains("giving up"), "{log}");
 }
+
+/// What `health.d` has to say of a node that is away waits until it is back, as in C. Cloud hears that the node left.
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_hears_that_a_child_with_alerts_left() {
+    let mut line = Line::start().await;
+    let agent = streaming::parent(" postpone alerts on connect = 0\n");
+    let agent = trusting(agent, &line.fake);
+    claim_conf(&agent, &line.fake);
+    fs::create_dir(agent.at("etc/health.d")).unwrap();
+    fs::write(
+        agent.at("etc/health.d/test.conf"),
+        "template: test_high\n on: test.context\n calc: $one\n units: things\n every: 1s\n warn: $this > 10\n",
+    )
+    .unwrap();
+    let running = block(|| agent.start());
+    let claim = line.claimed().await;
+    line.introduce(claim, &guid(&agent)).await;
+    let child = streaming::child("child", &agent);
+    let sending = block(|| child.start());
+    let node = "99999999-2222-3333-4444-888888888888";
+    line.name(claim, &guid(&child), node).await;
+    let stream = [field_text(1, node), common::field_number(2, 0)].concat();
+    line.command(claim, "StartAlarmStreaming", stream);
+    line.said("alarm-snapshot-v2", "AlarmSnapshot", "WARNING")
+        .await;
+    block(|| assert!(sending.stop(Signal::SIGTERM).success()));
+    line.becomes(node, false).await;
+    block(|| {
+        let child = guid(&child);
+        wait_for("the end of the alert", || {
+            let alarms = agent.json(&format!("/host/{child}/api/v1/alarms?all"));
+            alarms["alarms"].as_object()?.is_empty().then_some(())
+        });
+    });
+    let is_removed = |topic: &str, payload: &[u8]| {
+        topic.ends_with("/alarm-log-v2") && to_json("AlarmLogEntry", payload).contains("REMOVED")
+    };
+    let told = line.fake.drain().into_iter().any(
+        |seen| matches!(seen, Seen::Publish { topic, payload } if is_removed(&topic, &payload)),
+    );
+    assert!(
+        !told
+            && !line
+                .kept
+                .iter()
+                .any(|(topic, payload)| is_removed(topic, payload))
+    );
+    block(|| assert!(running.stop(Signal::SIGTERM).success()));
+}

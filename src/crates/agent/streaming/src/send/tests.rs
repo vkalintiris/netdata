@@ -512,6 +512,29 @@ fn stopping_is_final() {
     assert_eq!(child.sender.status(&host).unwrap().state, State::Disabled);
 }
 
+/// The daemon ends: its plugins stop after this, and their charts become obsolete.
+#[test]
+fn after_the_close_nothing_reaches_the_parent() {
+    let parent = Parent::new();
+    let child = Child::new(conf(&parent.text()));
+    let chart = chart(&child.local, "a", 1);
+    assert!(collect(&chart, wall() - 100));
+    run_until_live(&child, &chart, collect);
+    child.sender.close(&child.hosts.all());
+    chart.set_obsolete(wall());
+    // a sample starts a host that does not run
+    for _ in 0..10 {
+        collect(&chart, chart.last_updated() + 1);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let status = child.sender.status(&child.local).unwrap();
+    assert_eq!(
+        (status.state, status.reason),
+        (State::Disabled, HandshakeReason::SHUTDOWN)
+    );
+    assert!(!parent.seen.lock().charts["system.a"].is_obsolete);
+}
+
 /// The certificate has to be trusted, but may be for another name.
 #[test]
 fn encrypted_with_a_verified_certificate() {

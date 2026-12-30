@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -46,6 +48,8 @@ pub struct Shared {
     /// The label `_virtualization` of the host, which the daemon sets before it starts the collectors. `/sys/devices/pci`
     /// looks at root ports by default only on `none`.
     pub virtualization: OnceLock<String>,
+    /// The variables of every program that the daemon starts, which it sets before it starts the collectors.
+    pub child_environment: OnceLock<Arc<[(String, OsString)]>>,
     /// The disks and the mount points of the Functions `block-devices` and `mount-points`.
     pub(crate) block_devices: Published<diskstats::Source>,
     pub(crate) mount_points: Published<diskspace::Source>,
@@ -118,6 +122,15 @@ impl Env {
     }
     pub fn section(&self, name: &str) -> Section {
         Section::new(self.setup.options.clone(), name)
+    }
+
+    /// A helper program, with the environment that all children of the daemon get.
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        if let Some(variables) = self.setup.shared.child_environment.get() {
+            command.envs(variables.iter().map(|(name, value)| (name, value)));
+        }
+        command
     }
 
     /// Where a file of the host is seen from here.

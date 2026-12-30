@@ -379,6 +379,11 @@ impl Registry {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn take_read_error(&self) -> bool {
+        self.requests.read_error.swap(false, Acquire)
+    }
+
     /// Whether a scan could find this path: it is absolute, not too deep, and each directory above it is searched.
     pub fn can_be_found(&self, path: &str) -> bool {
         let Some(reach) = self.reach.get() else {

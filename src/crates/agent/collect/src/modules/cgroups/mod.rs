@@ -25,6 +25,7 @@ mod walk;
 use std::time::Instant;
 
 use collector::Collector;
+pub use config::{NAME_TIMEOUT, NAME_TIMEOUT_VARIABLE, name_timeout_ms};
 pub use discovery::Discovery;
 pub(crate) use function::{CONTAINERS_HELP, Row, SERVICES_HELP, table};
 pub use record::{Cgroup, Disabled, Hierarchy, Orchestrator, Registry, Snapshot, State, directory};

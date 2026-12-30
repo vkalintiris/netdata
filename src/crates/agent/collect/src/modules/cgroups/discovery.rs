@@ -432,9 +432,9 @@ impl Discovery {
 
     fn helper_context(&self) -> helpers::Context<'_> {
         helpers::Context {
+            env: &self.env,
             stop: self.env.stop(),
             timeout: self.config.name_timeout,
-            host_prefix: &self.env.setup.host_prefix,
         }
     }
 

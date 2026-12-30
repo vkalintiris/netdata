@@ -544,10 +544,11 @@ pub async fn run(ground: Ground) -> bool {
             exporting: connectors,
         },
     };
+    // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for minutes
+    streaming::start(&mut parts, &streaming, &model.hosts, &contexts);
     web::start(&mut parts, bound, needs).await;
 
     steps.next("static threads");
-    streaming::start(&mut parts, &streaming, &model.hosts, &contexts);
     statsd::start(&mut parts, &settings, &model.localhost).await;
     let needs = collectors::Needs {
         settings: &settings,
@@ -559,6 +560,7 @@ pub async fn run(ground: Ground) -> bool {
     };
     collectors::start(&mut parts, &needs);
     profile::start(&mut parts, &settings, &model.localhost);
+    streaming::stop_first(&mut parts, &streaming);
     if let Some(ml) = &ml {
         ml::start(&mut parts, ml, &model.hosts, &model.localhost);
     }

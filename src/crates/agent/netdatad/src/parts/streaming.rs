@@ -8,8 +8,9 @@
 //!   so has the history that parents ask for.
 //! - Start: [`open`] before the model, whose hooks need the sender. [`receive`] after it. Children are refused until
 //!   [`start`], when all is ready that they need.
-//! - Stop: [`Step::RefuseWork`] refuses children, [`Step::CollectorsStreaming`] ends their connections, and
-//!   [`Step::Replication`] ends those to parents: a host starts to stream again as long as it is collected.
+//! - Stop: [`Step::RefuseWork`] refuses children. [`Step::CollectorsStreaming`] ends first the connections to parents, before
+//!   the collectors, whose charts have to stay at the parents, and last those of children. [`Step::Replication`] ends the
+//!   threads of replication.
 //! - Cloud gives the claim id and the state of its connection, and hears of children that come and go.
 
 mod conf;
@@ -141,8 +142,10 @@ pub fn open(parts: &mut Parts, needs: Needs) -> Arc<Streaming> {
         ml.connect(&streaming);
     }
     let stopped = streaming.clone();
-    parts.on_stop_blocking(Step::Replication, "streams to parents", move || {
-        stopped.stop_sending();
+    parts.on_stop_blocking(Step::Replication, "replication", move || {
+        if let Some(sender) = stopped.sender() {
+            sender.shutdown();
+        }
     });
     streaming
 }
@@ -204,6 +207,16 @@ pub fn start(
     streaming.accepts.store(true, Ordering::Relaxed);
 }
 
+/// To be called after all collectors have started, so that this stops before them: what they clean up is not for the parents.
+pub fn stop_first(parts: &mut Parts, streaming: &Arc<Streaming>) {
+    let streaming = streaming.clone();
+    parts.on_stop_blocking(Step::CollectorsStreaming, "streams to parents", move || {
+        if let (Some(sender), Some(hosts)) = (streaming.sender(), streaming.hosts.get()) {
+            sender.close(&hosts.all());
+        }
+    });
+}
+
 impl Streaming {
     pub fn sender(&self) -> Option<&Sender> {
         self.sender.get().map(|sender| &**sender)
@@ -245,17 +258,5 @@ impl Streaming {
         if let Some(receivers) = self.receivers() {
             data.receiving = receivers.receiving(host);
         }
-    }
-
-    fn stop_sending(&self) {
-        let Some(sender) = self.sender() else {
-            return;
-        };
-        if let Some(hosts) = self.hosts.get() {
-            for host in hosts.all() {
-                sender.stop(&host, HandshakeReason::SHUTDOWN);
-            }
-        }
-        sender.shutdown();
     }
 }

@@ -109,6 +109,14 @@ fn a_parent_has_the_history_the_functions_and_the_alerts_of_a_child() {
         (shown["ingest"]["status"] == "offline").then_some(())
     });
     assert!(samples_of(&parent, "child").len() >= known.len());
+    // the end of its plugin is not the end of its charts
+    let charts = parent.json("/host/child/api/v1/charts");
+    assert!(charts["charts"]["test.chart"].is_object(), "{charts}");
+    wait_for("the end of its alert", || {
+        let alarms = parent.json("/host/child/api/v1/alarms?all");
+        let alarms = alarms["alarms"].as_object()?;
+        alarms.is_empty().then_some(())
+    });
     assert!(receiving.stop(Signal::SIGTERM).success());
 }
 
@@ -151,5 +159,28 @@ fn a_parent_that_was_killed_gets_everything_again() {
     for sending in sending {
         assert!(sending.stop(Signal::SIGTERM).success());
     }
+    assert!(receiving.stop(Signal::SIGTERM).success());
+}
+
+/// The socket takes connections long before the daemon can answer. Whoever is told `busy` stays away for up to two minutes.
+#[test]
+fn a_child_that_comes_during_the_start_is_taken() {
+    let parent = parent("");
+    let receiving = parent.spawn();
+    let mut line = wait_for("the socket", || {
+        UnixStream::connect(parent.at("run/web.sock")).ok()
+    });
+    line.set_read_timeout(Some(PATIENCE)).unwrap();
+    write!(
+        line,
+        "STREAM key={KEY}&hostname=early&machine_guid=33333333-2222-3333-4444-555555555555&update_every=1&ver=1 \
+         HTTP/1.1\r\nUser-Agent: test/1\r\nAccept: */*\r\n\r\n"
+    )
+    .unwrap();
+    let mut reply = [0; 200];
+    let size = line.read(&mut reply).unwrap();
+    let reply = String::from_utf8_lossy(&reply[..size]);
+    assert!(reply.starts_with("Hit me baby"), "{reply}");
+    drop(line);
     assert!(receiving.stop(Signal::SIGTERM).success());
 }

@@ -54,12 +54,22 @@ pub(super) fn pattern(list: &str) -> SimplePattern {
     SimplePattern::new(list, Separators::Whitespace, PrefixMode::Exact, true)
 }
 
+/// The option in `[plugin:cgroups]` for how long `cgroup-name` may take, and its default in seconds.
+pub const NAME_TIMEOUT: (&str, i64) = ("cgroup-name timeout", 120);
+/// The variable that tells it to `cgroup-name`. C gives it to all children.
+pub const NAME_TIMEOUT_VARIABLE: &str = "NETDATA_CGROUP_NAME_TIMEOUT_MS";
+
+/// The value of the variable; 0 is no limit. The helper reads 32 bits with a sign (`cgroup_name_timeout_ms_from_seconds()`).
+pub fn name_timeout_ms(seconds: i64) -> u32 {
+    let most = i32::MAX.unsigned_abs();
+    let ms = seconds.max(0).saturating_mul(1000);
+    u32::try_from(ms).map_or(most, |ms| ms.min(most))
+}
+
 pub(super) fn read(env: &Env) -> Config {
     let options = env.options();
-    let timeout = options.seconds("cgroup-name timeout", 120);
-    // C keeps it in milliseconds, in 32 bits
-    let name_timeout = (timeout > 0)
-        .then(|| Duration::from_secs(timeout.unsigned_abs().min(i32::MAX as u64 / 1000)));
+    let timeout = name_timeout_ms(options.seconds(NAME_TIMEOUT.0, NAME_TIMEOUT.1));
+    let name_timeout = (timeout > 0).then(|| Duration::from_millis(timeout.into()));
     let host = env.setup.update_every;
     let update_every = options.interval("update every", host, host);
     let scan_every = options.interval("check for new cgroups every", 10, update_every);

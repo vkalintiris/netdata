@@ -238,6 +238,8 @@ pub(super) struct Collector {
     sources: Vec<Box<dyn Source>>,
     /// The snapshot whose cgroups are known.
     known: Option<Arc<Snapshot>>,
+    /// A file could not be read in the last update.
+    is_missing: bool,
 }
 
 /// The CPUs of the host, as the kernel counts them.
@@ -295,6 +297,7 @@ impl Collector {
             monitored: HashMap::new(),
             sources,
             known: None,
+            is_missing: false,
         }
     }
 
@@ -325,6 +328,11 @@ impl Collector {
 
     pub fn collect(&mut self, cx: &Cx<'_>) {
         let registry = &self.env.setup.shared.cgroups;
+        // Not at once: a service that restarts has no cgroup for a moment. A scan in that moment would forget it, and the
+        // next one, which finds it again, comes much later.
+        if std::mem::take(&mut self.is_missing) {
+            registry.read_failed();
+        }
         let snapshot = registry.snapshot();
         self.forget_gone(&snapshot);
         for source in &mut self.sources {
@@ -341,8 +349,6 @@ impl Collector {
                 source.update(cx, &snapshot, cgroup);
             }
         }
-        if std::mem::take(&mut self.reader.failed) {
-            self.env.setup.shared.cgroups.read_failed();
-        }
+        self.is_missing = std::mem::take(&mut self.reader.failed);
     }
 }

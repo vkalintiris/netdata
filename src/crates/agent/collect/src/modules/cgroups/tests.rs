@@ -194,6 +194,38 @@ fn a_cgroup_that_is_gone_takes_its_charts_and_its_row() {
 }
 
 #[test]
+fn the_time_for_a_name_fits_in_32_bits() {
+    let given = [-1, 0, 120, 2_147_483, 2_147_484, i64::MAX];
+    let expected = [0, 0, 120_000, 2_147_483_000, 2_147_483_647, 2_147_483_647];
+    assert_eq!(given.map(super::name_timeout_ms), expected);
+}
+
+#[test]
+fn a_service_that_restarts_keeps_its_charts() {
+    let id = "system.slice/ssh.service";
+    let mut f = fixture(true, &[id]);
+    f.collect();
+    let cgroups = f.setup.clone();
+    let cgroups = &cgroups.shared.cgroups;
+    let instance = |of: &crate::modules::cgroups::Registry| of.snapshot().cgroups[0].instance;
+    let before = instance(cgroups);
+    // the update falls into the moment without a cgroup: a scan now would forget the service
+    f.remove(id);
+    f.collect();
+    assert!(!cgroups.take_read_error());
+    for (path, text) in unified_cgroup(id) {
+        f.write(&path, &text);
+    }
+    f.collect();
+    assert!(cgroups.take_read_error());
+    f.discovery.scan();
+    f.collect();
+    assert_eq!(instance(cgroups), before);
+    assert_eq!(f.values("ssh", "pids_current"), all(&[7]));
+    assert!(!cgroups.take_read_error());
+}
+
+#[test]
 fn without_a_limit_the_host_is_the_limit_and_without_the_file_there_is_none() {
     let mut f = fixture(true, &["docker/web"]);
     f.write("docker/web/memory.max", "max\n");
@@ -249,4 +281,30 @@ fn a_container_of_the_legacy_hierarchies() {
     );
     assert_eq!(f.values("web", "mem_failcnt"), all(&[3]));
     assert_eq!(f.values("web", "merged_ops"), all(&[2048, 4096]));
+}
+
+#[test]
+fn helpers_have_the_environment_of_all_children() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::helpers::{Context, NameAnswer, name};
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("cgroup-name");
+    let text = "#!/bin/sh\necho \"$NETDATA_USER_CONFIG_DIR $NETDATA_HOST_PREFIX $NETDATA_CGROUP_NAME_TIMEOUT_MS\"\n";
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let setup = Setup::with_lxc(MemoryOptions::new([]), "/host".into(), 1, false);
+    let variables = [("NETDATA_USER_CONFIG_DIR".to_owned(), "/etc/x".into())];
+    assert!(setup.shared.child_environment.set(variables.into()).is_ok());
+    let env = setup.env(&MODULE);
+    let context = Context {
+        env: &env,
+        stop: env.stop(),
+        timeout: Some(Duration::from_secs(5)),
+    };
+    assert_eq!(
+        name(&context, &script, "/x", "x"),
+        NameAnswer::Exited(Some(0), Some("/etc/x /host 5000".to_owned()))
+    );
 }

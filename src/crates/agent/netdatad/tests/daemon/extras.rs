@@ -2,6 +2,7 @@
 //! What is off by default or needs a system around it: the load for measurements, the chart of the allocator, and the
 //! announcements of `logind`.
 
+use std::collections::BTreeSet;
 use std::os::unix::net::UnixListener;
 
 use super::*;
@@ -237,4 +238,37 @@ fn exporters_have_charts_of_their_own_only_with_pulse() {
     ];
     assert_eq!(charts_of_exporting("yes"), ids);
     assert_eq!(charts_of_exporting("no"), [""; 0]);
+}
+
+/// The names of the `NETDATA_*` variables that a script wrote to a file.
+fn variables(agent: &Agent, file: &str) -> BTreeSet<String> {
+    let text = agent.text(file);
+    let names = text.lines().filter_map(|line| line.split_once('='));
+    names
+        .map(|(name, _)| name.to_owned())
+        .filter(|name| name.starts_with("NETDATA_"))
+        .collect()
+}
+
+#[test]
+fn helpers_of_collectors_have_the_environment_of_plugins() {
+    let agent = Agent::new();
+    let dump = |name: &str| {
+        let file = agent.at(name).display().to_string();
+        format!("env > '{file}.new' && mv '{file}.new' '{file}'\nsleep 60")
+    };
+    agent.program("test.plugin", &dump("of-plugin"));
+    agent.program("tc-qos-helper.sh", &dump("of-tc"));
+    let running = agent.start();
+    let [plugin, tc] = ["of-plugin", "of-tc"].map(|file| {
+        wait_for("the script", || {
+            Some(variables(&agent, file)).filter(|names| !names.is_empty())
+        })
+    });
+    for name in ["NETDATA_USER_CONFIG_DIR", "NETDATA_CGROUP_NAME_TIMEOUT_MS"] {
+        assert!(plugin.contains(name), "{name}: {plugin:?}");
+    }
+    let missing: Vec<_> = plugin.difference(&tc).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(running.stop(Signal::SIGTERM).success());
 }

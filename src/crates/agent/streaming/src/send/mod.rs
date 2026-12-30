@@ -32,7 +32,7 @@ use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     time::Duration,
@@ -79,6 +79,8 @@ pub(crate) struct Shared {
     waits: Waits,
     sessions: AtomicU64,
     runs: AtomicUsize,
+    /// The daemon stops: no host starts any more.
+    is_closed: AtomicBool,
 }
 
 impl Shared {
@@ -147,6 +149,7 @@ impl Sender {
                 waits,
                 sessions: AtomicU64::new(0),
                 runs: AtomicUsize::new(0),
+                is_closed: AtomicBool::new(false),
             }),
             threads: Mutex::default(),
         };
@@ -171,6 +174,14 @@ impl Sender {
             task::spawn(stream, run);
         }
     }
+    /// From now on nothing is sent, whatever still happens to the hosts. The daemon does this before its collectors end: what these
+    /// clean up would hide the charts at the parent, where they have to stay until the daemon is back.
+    pub fn close(&self, hosts: &[Arc<Host>]) {
+        self.shared.is_closed.store(true, Ordering::Release);
+        for host in hosts {
+            self.stop(host, HandshakeReason::SHUTDOWN);
+        }
+    }
     /// After it returns nothing is sent any more. Call it when the child of a host leaves, and before a host is archived or
     /// removed: the task of a host does not end by itself while all its parents are refused. A host that is collected here starts again
     /// with its next sample.
@@ -179,7 +190,7 @@ impl Sender {
             stream.end(reason);
         }
     }
-    /// The end of the daemon, when all hosts are stopped. It waits for the answers that are being made.
+    /// The end of the daemon, after [`Self::close`]. It waits for the answers that are being made.
     pub fn shutdown(&self) {
         self.shared.replicator.stop();
         for thread in self.threads.lock().drain(..) {

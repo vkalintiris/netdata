@@ -7,7 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Helper, Line, Stop};
+use super::config::NAME_TIMEOUT_VARIABLE;
+use crate::{Env, Helper, Line, Stop};
 
 /// What the helper of names gets after the timeout of the user, and then again to exit.
 const GRACE: Duration = Duration::from_secs(2);
@@ -16,19 +17,19 @@ const RECORD_MAX: usize = 8190;
 
 /// What the helpers need to know.
 pub(super) struct Context<'a> {
+    pub env: &'a Env,
     pub stop: &'a Stop,
     /// `cgroup-name timeout`; None waits for ever.
     pub timeout: Option<Duration>,
-    pub host_prefix: &'a Path,
 }
 
 impl Context<'_> {
     fn command(&self, script: &Path) -> Command {
         let timeout = self.timeout.map_or(0, |time| time.as_millis());
-        let mut command = Command::new(script);
+        let mut command = self.env.command(script);
         command
-            .env("NETDATA_CGROUP_NAME_TIMEOUT_MS", timeout.to_string())
-            .env("NETDATA_HOST_PREFIX", self.host_prefix);
+            .env(NAME_TIMEOUT_VARIABLE, timeout.to_string())
+            .env("NETDATA_HOST_PREFIX", &self.env.setup.host_prefix);
         command
     }
     fn deadline(&self) -> Option<Instant> {

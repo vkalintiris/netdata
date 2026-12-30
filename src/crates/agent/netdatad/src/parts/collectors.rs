@@ -170,6 +170,7 @@ fn modules_of_this_host(parts: &mut Parts, needs: &Needs<'_>) {
         // nobody set it before
         let _ = setup.shared.virtualization.set(kind.to_string());
     }
+    let _ = setup.shared.child_environment.set(needs.variables.clone());
     let hostname = localhost.info().hostname.to_string();
     let sink = Arc::new(HostSink::new((*localhost).clone()));
     let running = nd_collect::start(modules::ALL, &setup, sink);

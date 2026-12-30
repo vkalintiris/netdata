@@ -551,9 +551,10 @@ fn start(env: &Env) -> Result<crate::Body, Failure> {
     );
     let mut tc = Tc::new(env);
     let update_every = env.setup.update_every;
+    let env = env.clone();
     Ok(Box::new(move |worker: &Worker| {
         loop {
-            let mut command = Command::new("/bin/sh");
+            let mut command = env.command("/bin/sh");
             // the option may hold arguments too
             command
                 .arg("-c")
