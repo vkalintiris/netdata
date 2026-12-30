@@ -162,6 +162,12 @@ impl Owner {
         }
     }
 
+    /// Whether `self` is a connection of a plugin that `now` took the place of. The daemon's own handlers come and go
+    /// with each registration.
+    pub(crate) fn is_replaced_by(&self, now: Option<&Self>) -> bool {
+        matches!((self, now), (Self::Plugin(_), Some(Self::Plugin(p))) if !self.is_connection(p))
+    }
+
     pub(crate) fn is_connection(&self, other: &Arc<dyn Provider>) -> bool {
         matches!(self, Self::Plugin(p) if std::ptr::addr_eq(Arc::as_ptr(p), Arc::as_ptr(other)))
     }
@@ -251,12 +257,25 @@ pub(crate) struct Node {
     /// The Function `config <id>` is registered.
     pub listed: bool,
     pub owner: Option<Owner>,
+    /// Counts the registrations by an owner.
+    pub registrations: u64,
+    /// Counts what the daemon repeated to the owner.
+    pub replays: u64,
+    /// Counts what the owner said about it: registrations, statuses, answers to what was repeated.
+    pub reports: u64,
+    /// The owner took it back while its file was written: without a file nothing of it stays.
+    pub let_go: bool,
     pub restore: Restore,
 }
 
 impl Node {
     pub(crate) fn is_available(&self) -> bool {
         self.listed && self.owner.as_ref().is_some_and(Owner::is_available)
+    }
+
+    /// It was offered to the plugin through its template, but in the end its settings were not saved.
+    pub(crate) fn is_abandoned(&self) -> bool {
+        self.restore.via_template && !self.restore.published && !self.has_replacement()
     }
 
     /// The user's settings have to replace what the owner registered.

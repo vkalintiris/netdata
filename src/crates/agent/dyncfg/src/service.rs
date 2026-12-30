@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The configurations of the local host: who registers them, and what is repeated to them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Instant;
 
 use nd_functions::{
     Access, HostFunctions, Invocation, Origin, Provider, Responder, validate_payload,
@@ -15,7 +16,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::command::Method;
+use crate::command::{Method, Turn};
 use crate::daemon::{Configurable, Declaration, Request};
 use crate::files::{self, Store};
 use crate::node::{
@@ -95,10 +96,15 @@ pub(crate) struct State {
     pub host: Uuid,
     pub schema_dirs: SchemaDirs,
     pub writer: Writer,
+    /// The configurations whose file is being changed, and the commands that save too and wait for that.
+    pub writing: BTreeMap<String, VecDeque<(Turn, Responder)>>,
     /// What to do once the lock is released.
     changes: Vec<Change>,
     me: Weak<DynCfg>,
     counter: u64,
+    /// The time that a test wants it to be.
+    #[cfg(test)]
+    pub clock: Option<Instant>,
 }
 
 /// What a registration brings.
@@ -117,6 +123,14 @@ struct Spec<'a> {
 }
 
 impl State {
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = self.clock {
+            return clock;
+        }
+        Instant::now()
+    }
+
     pub(crate) fn next(&mut self) -> u64 {
         self.counter += 1;
         self.counter
@@ -143,6 +157,11 @@ impl State {
                     self.changes
                         .extend(old.map(|owner| Change::Release { _owner: owner }));
                     node.sync = new.sync;
+                }
+                if replace_owner {
+                    node.registrations += 1;
+                    node.reports += 1;
+                    node.let_go = false;
                 }
             }
             None => {
@@ -188,7 +207,7 @@ impl State {
     }
 
     /// A repeat of `action` for a configuration, if its owner can take it.
-    pub(crate) fn replay(&self, id: &str, action: Action) -> Option<Effect> {
+    pub(crate) fn replay(&mut self, id: &str, action: Action) -> Option<Effect> {
         let node = self.nodes.get(id)?;
         let route_id = if action == Action::Add {
             template_of(id)?
@@ -217,7 +236,7 @@ impl State {
             command.push(' ');
             command.push_str(name);
         }
-        Some(Effect {
+        let effect = Effect {
             owner: route.owner.clone(),
             id: route_id.to_string(),
             action: Some(action),
@@ -230,7 +249,11 @@ impl State {
                 serial: node.serial,
                 action,
             },
-        })
+        };
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.replays += 1;
+        }
+        Some(effect)
     }
 
     fn replayed(&mut self, id: &str, serial: u64, action: Action, code: u16) {
@@ -240,6 +263,7 @@ impl State {
         if node.serial != serial || node.restore.phase != Phase::Legacy {
             return;
         }
+        node.reports += 1;
         if !is_success(code) {
             tracing::error!(
                 "DYNCFG: received response code {code} on request to id '{id}', cmd: {}",
@@ -310,15 +334,22 @@ impl State {
             let (parent, stock_add, deadline) = (r.parent, r.stock_add, r.edit_deadline);
             self.begin_add(id, parent, stock_add, deadline);
         } else if r.mutation == Some(Action::Remove) {
-            // the accepted Remove deletes the node
-            node.restore.published = false;
+            // the accepted Remove deletes the node; if its answer is lost, nobody offers the job and nothing is expected
+            // of the plugin, so that a user can remove it
+            let r = &mut node.restore;
+            r.phase = Phase::Withdrawn;
+            (r.published, r.via_template, r.policy_pending) = (false, false, false);
+            r.deadline = None;
         } else if node.saved.saves == 0 && !present {
             self.discard(id);
-        } else if generation.is_some() {
-            node.restore = Restore {
-                phase: Phase::Withdrawn,
-                ..Restore::default()
-            };
+        } else {
+            node.let_go = true;
+            if generation.is_some() {
+                node.restore = Restore {
+                    phase: Phase::Withdrawn,
+                    ..Restore::default()
+                };
+            }
         }
     }
 
@@ -369,6 +400,7 @@ impl State {
         {
             node.current.status = status;
             node.restore.health += 1;
+            node.reports += 1;
         }
     }
 
@@ -397,11 +429,8 @@ impl State {
                 names(cmds)
             );
         }
-        if let Some(claim) = &spec.claim {
-            let same = self.nodes.get(id).is_some_and(|n| {
-                matches!(&spec.owner, Owner::Plugin(p) if n.owner.as_ref().is_some_and(|o| o.is_connection(p)))
-            });
-            if !self.accepts(id, spec.kind, claim, same) {
+        if let (Some(claim), Owner::Plugin(connection)) = (&spec.claim, &spec.owner) {
+            if !self.accepts(id, spec.kind, claim, connection) {
                 return true;
             }
         } else if let Owner::Plugin(connection) = &spec.owner {
@@ -440,6 +469,10 @@ impl State {
             sync: matches!(spec.owner, Owner::Daemon(_)),
             listed: false,
             owner: Some(spec.owner),
+            registrations: 1,
+            replays: 0,
+            reports: 0,
+            let_go: false,
             restore: Restore::default(),
         };
         self.merge(id, node, true);
@@ -492,19 +525,56 @@ impl State {
                     .cloned()
                     .collect();
                 for job in jobs {
-                    if self.retire_private_child(&job, 0) {
-                        continue;
-                    }
-                    if let Some(node) = self.nodes.get_mut(&job)
-                        && node.kind == ConfigType::Job
-                        && node.saved.source_type == SourceType::Dyncfg
-                    {
-                        node.restore = Restore::default();
-                        effects.extend(self.replay(&job, Action::Add));
-                    }
+                    self.replay_job(&job, effects);
                 }
             }
             _ => effects.extend(self.replay(id, Action::Update)),
+        }
+    }
+
+    /// A job that a user saved, for a template without the restore protocol.
+    fn replay_job(&mut self, job: &str, effects: &mut Vec<Effect>) {
+        if self.retire_private_child(job, 0) {
+            return;
+        }
+        if let Some(node) = self.nodes.get_mut(job)
+            && node.kind == ConfigType::Job
+            && node.saved.source_type == SourceType::Dyncfg
+        {
+            node.restore = Restore::default();
+            node.let_go = false;
+            effects.extend(self.replay(job, Action::Add));
+        }
+    }
+
+    /// An owner registered `id`, or its template, and could not get what is saved for it now.
+    pub(crate) fn offer_again(&mut self, id: &str, effects: &mut Vec<Effect>) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if node.kind == ConfigType::Template {
+            return self.apply_to_jobs(id, Action::Enable, effects);
+        }
+        // a job that the plugin itself has registered has a way of its own
+        if let Some(parent) = self.parent_of(id)
+            && (!node.listed
+                || node
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| o.is_replaced_by(parent.owner.as_ref())))
+        {
+            match parent.restore.binding {
+                0 => self.replay_job(id, effects),
+                binding => self.restore_child(id, binding, effects),
+            }
+        } else if node.restore.phase == Phase::Legacy {
+            let has_older = node.current.source_type == SourceType::Dyncfg;
+            self.replay_saved(id, effects);
+            if has_older {
+                effects.extend(self.replay(id, Action::Update));
+            }
+        } else {
+            effects.extend(self.restore_begin(id, false));
         }
     }
 }
@@ -543,10 +613,13 @@ impl DynCfg {
                 files,
                 host,
                 schema_dirs,
-                writer: Writer::start(runtime.clone()),
+                writer: Writer::new(runtime.clone()),
+                writing: BTreeMap::new(),
                 changes: Vec::new(),
                 me: me.clone(),
                 counter: 0,
+                #[cfg(test)]
+                clock: None,
             }),
             in_flight: Mutex::default(),
             host,

@@ -2,9 +2,10 @@
 //! The restore protocol of passive collector jobs (`restore-v1`, `src/plugins.d/DYNCFG.md`): a job waits until the
 //! daemon tells it which settings to use and whether it is enabled, in one message.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nd_functions::validate_payload;
+use nd_functions::{Provider, validate_payload};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, Status};
 
 use crate::node::{
@@ -53,10 +54,16 @@ impl State {
 
     /// Whether a decision or an edit is still open. Expired ones are closed here.
     pub(crate) fn is_busy(&mut self, id: &str) -> bool {
+        let now = self.now();
+        let parent = self.parent_of(id).map(|p| p.restore.binding);
         let Some(node) = self.nodes.get_mut(id) else {
             return false;
         };
-        let now = Instant::now();
+        // nobody is left who could answer
+        let of = node.restore.parent;
+        if node.is_abandoned() || of != 0 && parent != Some(of) {
+            return false;
+        }
         let r = &mut node.restore;
         if r.edit_deadline.is_some_and(|d| now >= d) {
             r.edit_deadline = None;
@@ -107,9 +114,12 @@ impl State {
         id: &str,
         kind: ConfigType,
         claim: &Claim<'_>,
-        same_connection: bool,
+        connection: &Arc<dyn Provider>,
     ) -> bool {
         let old = self.nodes.get(id);
+        let same_connection = old
+            .and_then(|n| n.owner.as_ref())
+            .is_some_and(|o| o.is_connection(connection));
         let mut r = old.map(|n| &n.restore);
         let matches = |r: &Restore| r.published && r.generation == claim.generation;
 
@@ -120,7 +130,12 @@ impl State {
             let Some(parent) = template_of(id).and_then(|t| self.nodes.get(t)) else {
                 return false;
             };
-            if !parent.restore.published {
+            // what a plugin that was replaced said last must not take the jobs of the new one
+            let same = parent
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.is_connection(connection));
+            if !parent.restore.published || !same {
                 return false;
             }
             r = r.filter(|r| r.parent == parent.restore.binding);
@@ -269,6 +284,7 @@ impl State {
 
         let new_revision = self.next();
         let delivery = self.next();
+        let until = self.now() + REPLAY_TIMEOUT;
         let node = self.nodes.get_mut(id)?;
         let r = &mut node.restore;
         if !retry {
@@ -276,7 +292,7 @@ impl State {
         }
         let revision = r.revision;
         r.delivery = delivery;
-        r.deadline = Some(Instant::now() + REPLAY_TIMEOUT);
+        r.deadline = Some(until);
         r.phase = Phase::Pending;
         r.policy_pending = false;
 
@@ -350,10 +366,11 @@ impl State {
 
         let revision = self.next();
         let delivery = self.next();
+        let until = self.now() + REPLAY_TIMEOUT;
         let r = &mut self.nodes.get_mut(id)?.restore;
         r.revision = revision;
         r.delivery = delivery;
-        r.deadline = Some(Instant::now() + REPLAY_TIMEOUT);
+        r.deadline = Some(until);
         r.policy_pending = true;
         Some(Effect {
             owner,
@@ -433,24 +450,30 @@ impl State {
                 effects.extend(self.apply_policy(&id, cmd));
                 continue;
             }
-            if self.retire_private_child(&id, binding) {
-                continue;
-            }
-            let serial = self.next();
-            let Some(node) = self.nodes.get_mut(&id) else {
-                continue;
-            };
-            if !node.has_replacement() || node.restore.parent == binding {
-                continue;
-            }
-            node.restore = Restore {
-                parent: binding,
-                binding: serial,
-                via_template: true,
-                ..Restore::default()
-            };
-            effects.extend(self.restore_begin(&id, false));
+            self.restore_child(&id, binding, effects);
         }
+    }
+
+    /// A job that a user saved, for the registration `parent` of its template.
+    pub(crate) fn restore_child(&mut self, id: &str, parent: u64, effects: &mut Vec<Effect>) {
+        if self.retire_private_child(id, parent) {
+            return;
+        }
+        let binding = self.next();
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        if !node.has_replacement() || node.restore.parent == parent {
+            return;
+        }
+        node.restore = Restore {
+            parent,
+            binding,
+            via_template: true,
+            ..Restore::default()
+        };
+        node.let_go = false;
+        effects.extend(self.restore_begin(id, false));
     }
 
     /// Answers to what a replaced template reserved will not come. True when the node is gone.
@@ -459,13 +482,14 @@ impl State {
             return true;
         };
         let r = &node.restore;
-        if r.parent == parent || !r.hidden && r.phase != Phase::Adding {
+        if r.parent == parent || !r.hidden && r.phase != Phase::Adding && !node.is_abandoned() {
             return false;
         }
         let keep = node.saved.saves != 0 || self.files.is_present(id);
         self.unlist(id);
         if keep {
             if let Some(node) = self.nodes.get_mut(id) {
+                node.let_go = true;
                 node.restore = Restore {
                     phase: Phase::Withdrawn,
                     ..Restore::default()
@@ -484,7 +508,8 @@ impl State {
         };
         let replacement = node.has_replacement();
         let r = &mut node.restore;
-        if r.revision != d.revision
+        if r.phase == Phase::Withdrawn
+            || r.revision != d.revision
             || r.delivery != d.delivery
             || r.parent != 0 && parent != Some(r.parent)
         {

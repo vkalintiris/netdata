@@ -14,6 +14,9 @@ use tracing::{Event, Metadata, Subscriber, span};
 use crate::service::lock;
 use crate::{Agent, Cmds, DynCfg, Settings, Status, message};
 
+mod random;
+mod writes;
+
 /// Accepts every command.
 struct Plugin;
 

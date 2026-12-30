@@ -495,6 +495,10 @@ impl Record {
             sync: self.sync,
             listed: false,
             owner: None,
+            registrations: 0,
+            replays: 0,
+            reports: 0,
+            let_go: false,
             restore: Restore::default(),
         };
         let now = now_ut();
