@@ -4,10 +4,13 @@
 //! Dimensions are trained one pass at a time, in the order in which their current database pages will be full, so that
 //! trainings that follow each other read the same extents.
 //!
+//! A pass takes `train every`, however long the queue is. A dimension without a model does not wait for it: it is
+//! in a second line too, by the time at which it is looked at next. C has only the passes.
+//!
 //! C: `ml/ml_queue.cc`.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
@@ -39,6 +42,8 @@ pub(crate) enum Popped<K> {
     /// Models are waiting to be written.
     Flush,
     Train(K, Option<PassTiming>),
+    /// The passes are empty: only dimensions without a model wait.
+    Idle,
 }
 
 struct State<K> {
@@ -46,6 +51,9 @@ struct State<K> {
     next: Vec<K>,
     /// Entries a worker is sorting.
     sorting: usize,
+    /// Dimensions without a model, by when to look, and then by arrival.
+    first: BTreeMap<(Instant, u64), (K, u32)>,
+    arrivals: u64,
     flush: bool,
     snapshot: QueueSnapshot,
 }
@@ -65,6 +73,8 @@ impl<K> Default for Queue<K> {
                 current: VecDeque::new(),
                 next: Vec::new(),
                 sorting: 0,
+                first: BTreeMap::new(),
+                arrivals: 0,
                 flush: false,
                 snapshot: QueueSnapshot::default(),
             }),
@@ -81,6 +91,27 @@ impl<K> Queue<K> {
         state.next.push(key);
         state.snapshot.pushed += 1;
         self.changed.notify_one();
+    }
+
+    /// Has a dimension without a model looked at when `due`; `attempts` trainings of it gave none.
+    pub fn push_first(&self, key: K, due: Instant, attempts: u32) {
+        let mut state = self.state.lock();
+        state.arrivals += 1;
+        let arrival = state.arrivals;
+        state.first.insert((due, arrival), (key, attempts));
+        self.changed.notify_one();
+    }
+
+    /// The dimension without a model that waits longest among those that are due, with its failed trainings.
+    pub fn pop_first(&self, now: Instant) -> Option<(K, u32)> {
+        let mut state = self.state.lock();
+        let entry = state.first.first_entry()?;
+        (entry.key().0 <= now).then(|| entry.remove())
+    }
+
+    /// When the next dimension without a model is due.
+    pub fn first_due(&self) -> Option<Instant> {
+        self.state.lock().first.first_key_value().map(|(k, _)| k.0)
     }
 
     /// Wakes a worker to write the pending models.
@@ -144,6 +175,9 @@ impl<K> Queue<K> {
             if !state.next.is_empty() && state.sorting == 0 {
                 timing = Some(self.start_pass(&mut state, &key_of));
                 continue;
+            }
+            if !state.first.is_empty() && state.next.is_empty() {
+                return Popped::Idle;
             }
             self.changed.wait(&mut state);
         }

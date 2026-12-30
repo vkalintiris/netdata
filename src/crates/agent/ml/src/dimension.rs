@@ -42,6 +42,8 @@ struct State {
     downstream: bool,
     /// The training queue holds this dimension.
     queued: bool,
+    /// The line of dimensions without a model holds this one.
+    awaiting: bool,
     /// ml.db could not be asked for the models.
     load_failed: bool,
 }
@@ -260,6 +262,7 @@ impl MlDimension {
         *state = State {
             enabled: state.enabled,
             queued: state.queued,
+            awaiting: state.awaiting,
             training: state.training,
             generation: state.generation.wrapping_add(1),
             ..State::default()
@@ -273,6 +276,21 @@ impl MlDimension {
             state.enabled && !state.queued && (!state.downstream || state.models.is_empty());
         state.queued |= claim;
         claim
+    }
+
+    /// Whether to put the dimension into the line of those without a model now.
+    pub(crate) fn claim_first(&self) -> bool {
+        let mut state = self.0.lock();
+        let claim = state.enabled && state.models.is_empty() && !state.awaiting;
+        state.awaiting |= claim;
+        claim
+    }
+
+    /// Whether the dimension stays in that line: it leaves it when it has a model.
+    pub(crate) fn wants_first_model(&self) -> bool {
+        let mut state = self.0.lock();
+        state.awaiting = state.enabled && state.models.is_empty();
+        state.awaiting
     }
 
     pub(crate) fn claim_for_training(&self) -> Claim {

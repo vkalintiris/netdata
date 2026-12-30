@@ -30,6 +30,10 @@ use crate::{
 
 /// Every so many transactions, old rows of any dimension are pruned too.
 const PRUNE_EVERY: u64 = 64;
+/// How often a dimension without a model is looked at, and the first pause after a training that gave none.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// The longest a worker sleeps while dimensions without a model wait: a new one may be due sooner.
+const IDLE: Duration = Duration::from_secs(1);
 
 /// The stored samples of one dimension, from the database tier with the highest resolution.
 pub trait SampleSource {
@@ -93,7 +97,7 @@ pub enum Resolved<T> {
 /// How the workers reach the dimensions of the daemon.
 pub trait Registry: Send + Sync + 'static {
     /// Names a dimension in the queue, without keeping it alive.
-    type Key: Send + 'static;
+    type Key: Clone + Send + 'static;
     type Target: Target;
     fn resolve(&self, key: &Self::Key) -> Resolved<Self::Target>;
     /// False while something more urgent runs: backfilling, replication, or queries of users.
@@ -171,6 +175,8 @@ pub struct WorkerStats {
 #[derive(Debug, Default)]
 pub struct Worker {
     pub(crate) index: usize,
+    /// The last training was of a dimension without a model: the passes have the next.
+    took_first: bool,
     values: Vec<f64>,
     samples: Vec<Sample>,
 }
@@ -268,6 +274,10 @@ impl<R: Registry> Trainer<R> {
     /// Puts a dimension into the training queue, unless it is there or needs none. For each new dimension of a
     /// running host, and for all of a host that starts.
     pub fn enqueue(&self, key: R::Key, dimension: &MlDimension) {
+        if dimension.claim_first() {
+            self.queue
+                .push_first(key.clone(), Instant::now() + LOOK_AGAIN, 0);
+        }
         if dimension.claim_for_queue() {
             self.queue.push(key);
         }
@@ -526,15 +536,99 @@ impl<R: Registry> Trainer<R> {
         }
     }
 
+    /// Trains the first dimension without a model that can be trained, if one is due. Returns what is left of its
+    /// share of time; None when there is none, and then no time has passed.
+    fn train_first(&self, worker: &mut Worker, now: Instant) -> Option<Duration> {
+        while let Some((key, attempts)) = self.queue.pop_first(now) {
+            let target = match self.registry.resolve(&key) {
+                Resolved::Gone => continue,
+                Resolved::Unavailable => {
+                    self.queue.push_first(key, now + LOOK_AGAIN, attempts);
+                    continue;
+                }
+                Resolved::Found(target) => target,
+            };
+            let dimension = target.dimension();
+            if dimension.wants_load_again() {
+                self.load_models(&target);
+            }
+            if !dimension.wants_first_model() {
+                continue;
+            }
+            // what cannot be trained yet costs no query and no share of time
+            let missing = self.seconds_missing(&target);
+            if missing > 0 {
+                let wait = Duration::from_secs(missing.unsigned_abs()).max(LOOK_AGAIN);
+                self.queue.push_first(key, now + wait, attempts);
+                continue;
+            }
+            let Claim::Train(generation) = dimension.claim_for_training() else {
+                self.queue.push_first(key, now + LOOK_AGAIN, attempts);
+                continue;
+            };
+            let allotted = self.allotment();
+            let start = Instant::now();
+            let result = self.train(&target, generation, worker);
+            if dimension.wants_first_model() {
+                // twice as long each time, or a series with too many gaps is read over and over
+                let longest = Duration::from_secs(self.config.train_every.into());
+                let wait = LOOK_AGAIN
+                    .saturating_mul(1 << attempts.min(16))
+                    .min(longest);
+                self.queue.push_first(key, now + wait, attempts + 1);
+            }
+            let consumed = start.elapsed();
+            let remaining = allotted.saturating_sub(consumed);
+            let times = [allotted, consumed, remaining];
+            self.account(worker.index, result, false, None, times);
+            return Some(remaining);
+        }
+        None
+    }
+
+    /// How many seconds of samples the dimension lacks for a training. 0 when that cannot be told.
+    fn seconds_missing(&self, target: &R::Target) -> Seconds {
+        if target.is_replicating() {
+            return 1;
+        }
+        let Some(retention) = target.source().retention() else {
+            return 1;
+        };
+        let held = retention.last - retention.first + Seconds::from(target.update_every().max(1));
+        (Seconds::from(self.config.min_training_window) - held).max(0)
+    }
+
     /// Takes one thing from the queue and does it, waiting for one if needed. Returns how long the worker should
     /// sleep before the next step; None when the queue stopped.
     pub fn step(&self, worker: &mut Worker) -> Option<Duration> {
+        self.step_at(worker, Instant::now())
+    }
+
+    /// [`Self::step`] with the time given, which decides which dimensions without a model are due.
+    pub fn step_at(&self, worker: &mut Worker, now: Instant) -> Option<Duration> {
+        if self.queue.stopped() {
+            return None;
+        }
+        // they take turns with the passes when both have work
+        if !(worker.took_first && self.queue.len() > 0)
+            && let Some(sleep) = self.train_first(worker, now)
+        {
+            worker.took_first = true;
+            return Some(self.after_training(sleep));
+        }
+        worker.took_first = false;
+        if self.queue.len() == 0
+            && let Some(due) = self.queue.first_due()
+        {
+            return Some(due.saturating_duration_since(now).min(IDLE));
+        }
         let (key, pass) = match self.queue.pop(|key| self.page_close_time(key)) {
             Popped::Stop => return None,
             Popped::Flush => {
                 self.flush();
                 return Some(Duration::ZERO);
             }
+            Popped::Idle => return Some(Duration::ZERO),
             Popped::Train(key, pass) => (key, pass),
         };
         let allotted = self.allotment();
@@ -571,10 +665,15 @@ impl<R: Registry> Trainer<R> {
             [allotted, consumed, remaining],
         );
 
+        Some(self.after_training(remaining))
+    }
+
+    /// A full batch of models is written at once, and then there is no sleep.
+    fn after_training(&self, sleep: Duration) -> Duration {
         if self.pending.lock().len() >= self.config.flush_batch_size && self.flush() > 0 {
-            return Some(Duration::ZERO);
+            return Duration::ZERO;
         }
-        Some(remaining)
+        sleep
     }
 
     fn account(

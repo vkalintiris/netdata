@@ -339,3 +339,128 @@ fn workers_train_in_parallel_and_stop_writes_what_is_pending() {
         .sum();
     assert_eq!(written, 4);
 }
+
+/// Seconds from now, on the clock that decides what is due.
+fn after(seconds: u64) -> std::time::Instant {
+    std::time::Instant::now() + Duration::from_secs(seconds)
+}
+
+#[test]
+fn a_dimension_without_a_model_does_not_wait_for_the_pass() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    // five constant ones, ahead of it in the pass and in the line
+    for key in 0..5 {
+        let constant = daemon.add(key, &host, vec![1.0; 2000]);
+        trainer.enqueue(key, &constant.metric.state);
+    }
+    let handle = daemon.add(5, &host, wave(2000, 1));
+    trainer.enqueue(5, &handle.metric.state);
+    feed(&trainer, &MlChart::default(), &handle, &wave(20, 1));
+
+    let mut worker = Worker::new(0);
+    trainer.step_at(&mut worker, after(60)).unwrap();
+    assert_eq!(handle.metric.state.models().len(), 1);
+    assert_eq!(trainer.queue().size, 6, "the passes still have all of them");
+}
+
+#[test]
+fn a_host_that_comes_back_gets_its_models_before_the_next_pass() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    let others: Vec<_> = (1..20)
+        .map(|key| daemon.add(key, &host, vec![1.0; 2000]))
+        .collect();
+    let chart = MlChart::default();
+    let enqueue = || {
+        for (key, other) in (1..).zip(&others) {
+            trainer.enqueue(key, &other.metric.state);
+        }
+        trainer.enqueue(0, &handle.metric.state);
+    };
+    let mut worker = Worker::new(0);
+    host.start(enqueue);
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    trainer.step_at(&mut worker, after(60)).unwrap();
+    assert_eq!(handle.metric.state.models().len(), 1);
+    // it has a model: it leaves the line, and the passes go on
+    for _ in 0..3 {
+        trainer.step_at(&mut worker, after(120)).unwrap();
+    }
+
+    host.stop(|| {
+        handle.metric.state.reset();
+        chart.reset();
+    });
+    host.start(enqueue);
+    feed(&trainer, &chart, &handle, &wave(20, 1));
+    trainer.step_at(&mut worker, after(180)).unwrap();
+    assert_eq!(handle.metric.state.models().len(), 1);
+}
+
+#[test]
+fn a_series_that_gives_no_model_is_tried_less_and_less() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let mut gappy = wave(900, 3);
+    gappy[10] = f64::NAN;
+    let handle = daemon.add(0, &host, gappy);
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    let chart = MlChart::default();
+    let mut worker = Worker::new(0);
+    // two hours, a step each 30 seconds, and always a value that changes
+    for step in 1..=240 {
+        feed(&trainer, &chart, &handle, &wave(2, step));
+        trainer.step_at(&mut worker, after(30 * step)).unwrap();
+    }
+    let stats = trainer.worker_stats()[0];
+    assert!(stats.not_enough_values > 1, "{stats:?}");
+    // 9 of the line, and one of each pass
+    let passes = trainer.queue().passes;
+    assert!(stats.not_enough_values <= 9 + passes, "{stats:?} {passes}");
+}
+
+#[test]
+fn a_dimension_that_is_gone_leaves_both_queues() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    let handle = daemon.add(0, &host, wave(2000, 1));
+    host.start(|| trainer.enqueue(0, &handle.metric.state));
+    daemon.0.lock().unwrap().remove(&0);
+    let mut worker = Worker::new(0);
+    trainer.step_at(&mut worker, after(60)).unwrap();
+    assert_eq!(trainer.queue().size, 0);
+}
+
+#[test]
+fn the_host_rate_threshold_decides_what_is_an_event() {
+    let events = |threshold: &str| {
+        let daemon = Daemon::default();
+        let settings = config(&[("host anomaly rate threshold", threshold)]);
+        let trainer = Trainer::new(settings, daemon.clone(), None);
+        let host = Arc::new(MlHost::default());
+        host.start(|| ());
+        let handles = [
+            daemon.add(0, &host, Vec::new()),
+            daemon.add(1, &host, Vec::new()),
+        ];
+        let chart = MlChart::default();
+        // nine quiet steps, then one with half of the metrics anomalous: 5 % over the window
+        (0..12).fold(false, |seen, step| {
+            chart.begin();
+            chart.received(&host, &handles[0].metric.state, step == 9);
+            chart.received(&host, &handles[1].metric.state, false);
+            chart.end(trainer.counters());
+            let found = host.detect(trainer.config(), 10 + step, 1, [("a", &chart)]);
+            seen | found.unwrap().events.is_some_and(|(above, _)| above)
+        })
+    };
+    assert!(events("1"));
+    assert!(!events("10"));
+}
