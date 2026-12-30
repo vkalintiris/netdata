@@ -25,7 +25,7 @@ pub const CONFIGURE: &str = from_build!("NETDATA_BUILD_CONFIGURE", "cargo");
 const CONFIG_DIR: &str = from_build!("NETDATA_BUILD_CONFIG_DIR", "/etc/netdata");
 const STOCK_CONFIG_DIR: &str =
     from_build!("NETDATA_BUILD_STOCK_CONFIG_DIR", "/usr/lib/netdata/conf.d");
-const STOCK_DATA_DIR: &str = from_build!("NETDATA_BUILD_STOCK_DATA_DIR", "/usr/share/netdata");
+pub const STOCK_DATA_DIR: &str = from_build!("NETDATA_BUILD_STOCK_DATA_DIR", "/usr/share/netdata");
 const LOG_DIR: &str = from_build!("NETDATA_BUILD_LOG_DIR", "/var/log/netdata");
 const WEB_DIR: &str = from_build!("NETDATA_BUILD_WEB_DIR", "/usr/share/netdata/web");
 const CACHE_DIR: &str = from_build!("NETDATA_BUILD_CACHE_DIR", "/var/cache/netdata");

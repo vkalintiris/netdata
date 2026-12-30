@@ -231,11 +231,7 @@ fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandL
             println!("{}", tools::get(line, &file, &section, &key, &default));
             0
         }
-        // there is no CMake cache here: what this build knows of how it was configured
-        "cmakecache" => {
-            println!("{}", built::CONFIGURE);
-            0
-        }
+        "cmakecache" => tools::cmake_cache(),
         // done before anything else, see `keeps_open_files`
         "keepopenfds" => return Ok(line),
         "simple-pattern" => {

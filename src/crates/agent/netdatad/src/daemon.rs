@@ -18,8 +18,8 @@ use crate::environment::{self, Found, Variables};
 use crate::frame::Parts;
 use crate::parts::model::local::{self, About, Local};
 use crate::parts::{
-    alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model, pulse,
-    registry, statsd, storage, streaming, web,
+    alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model,
+    profile, pulse, registry, statsd, storage, streaming, web,
 };
 use crate::protocol::Answer;
 use crate::scripts::Scripts;
@@ -27,7 +27,7 @@ use crate::settings::Settings;
 use crate::shutdown::{Step, Timeline};
 use crate::start::Ground;
 use crate::status::{StatusFile, now_s};
-use crate::{sys, system, tools};
+use crate::{logind, sys, system, tools};
 
 /// The version of the metric correlations, which Cloud and parents get to know (`metric_correlations_version`).
 const METRIC_CORRELATIONS: i32 = 1;
@@ -307,6 +307,7 @@ pub async fn run(ground: Ground) -> bool {
     steps.next("commands liveness support");
     let commands = Arc::new(Commands::default());
     let (exit, mut exits) = mpsc::unbounded_channel();
+    tokio::spawn(logind::run(exit.clone()));
     own_commands(&commands, &settings, &logger, exit);
     match Socket::bind(&socket) {
         Ok(listening) => {
@@ -556,6 +557,7 @@ pub async fn run(ground: Ground) -> bool {
         variables: &variables,
     };
     collectors::start(&mut parts, &needs);
+    profile::start(&mut parts, &settings, &model.localhost);
     if let Some(ml) = &ml {
         ml::start(&mut parts, ml, &model.hosts, &model.localhost);
     }

@@ -51,6 +51,7 @@ pub mod health;
 pub mod metadata;
 pub mod ml;
 pub mod model;
+pub mod profile;
 pub mod pulse;
 pub mod queries;
 pub mod registry;

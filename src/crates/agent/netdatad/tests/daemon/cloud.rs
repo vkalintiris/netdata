@@ -170,7 +170,7 @@ async fn cloud_knows_the_node_its_contexts_and_alerts_and_asks_it() {
     let mut line = Line::start().await;
     let agent = agent(&line.fake);
     claim_conf(&agent, &line.fake);
-    agent.configure("[health]\n run at least every = 1s\n");
+    agent.configure("[health]\n run at least every = 1s\n[cloud]\n conversation log = yes\n");
     fs::create_dir(agent.at("etc/health.d")).unwrap();
     fs::write(
         agent.at("etc/health.d/test.conf"),
@@ -198,6 +198,15 @@ async fn cloud_knows_the_node_its_contexts_and_alerts_and_asks_it() {
     let raised = line.said("alarm-snapshot-v2", "AlarmSnapshot", "test_high");
     let shown = raised.await;
     assert!(shown.to_string().contains("WARNING"), "{shown}");
+    let conversation = agent.text("log/aclk.log");
+    for (direction, message) in [
+        ("INCOMING", "StartAlarmStreaming"),
+        ("OUTGOING", "ContextsSnapshot"),
+    ] {
+        let mut lines = conversation.lines();
+        let found = lines.any(|line| line.contains(direction) && line.contains(message));
+        assert!(found, "{direction} {message}\n{conversation}");
+    }
 
     let info = "UpdateNodeInfo";
     let shown = line

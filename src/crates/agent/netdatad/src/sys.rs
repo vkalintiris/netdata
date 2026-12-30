@@ -118,6 +118,35 @@ pub fn tune_malloc(arenas: usize, trim_threshold: usize) {
     let _ = (arenas, trim_threshold);
 }
 
+/// Bytes that the allocator holds.
+pub struct Allocator {
+    /// In arenas, used or free.
+    pub arenas: usize,
+    /// Free in arenas.
+    pub free: usize,
+    /// Free at the top, so that it could be given back.
+    pub releasable: usize,
+    /// Mapped for large buffers.
+    pub mapped: usize,
+}
+
+/// `None` with another allocator than that of glibc, or when it does not tell.
+pub fn allocator() -> Option<Allocator> {
+    #[cfg(target_env = "gnu")]
+    {
+        // SAFETY: always safe to call; it takes the locks of the arenas itself.
+        let info = unsafe { libc::mallinfo2() };
+        (info.hblkhd > 0 || info.fordblks > 0).then_some(Allocator {
+            arenas: info.arena,
+            free: info.fordblks,
+            releasable: info.keepcost,
+            mapped: info.hblkhd,
+        })
+    }
+    #[cfg(not(target_env = "gnu"))]
+    None
+}
+
 fn check(result: c_int) -> io::Result<c_int> {
     if result == -1 {
         Err(io::Error::last_os_error())

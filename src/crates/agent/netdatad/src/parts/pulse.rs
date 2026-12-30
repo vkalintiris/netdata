@@ -8,6 +8,8 @@
 //!   What it asks then may be stopped, but is still there.
 //! - Not with `[plugins] netdata pulse = no`.
 
+mod glibc;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +22,7 @@ use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
 use nd_registry::Registry;
 use tokio::runtime::Handle;
 
+use self::glibc::Glibc;
 use super::alerts::Rules;
 use super::cloud::Cloud;
 use super::metadata::Metadata;
@@ -128,6 +131,9 @@ pub fn start(
     let every = u32::try_from(every).unwrap_or(of_host).max(1);
     let sink = HostSink::new(localhost.clone());
     let counters: Arc<Counters> = pulse.counters().clone();
+    let mut glibc = settings
+        .extended_pulse
+        .then(|| Glibc::new(&settings.config, every));
     let mut last: Option<Duration> = None;
     parts.ticking(
         Step::Workers,
@@ -146,6 +152,9 @@ pub fn start(
                 },
             };
             pulse.collect(&cx, &sources.figures(), Some(&*sources.streaming));
+            if let Some(glibc) = &mut glibc {
+                glibc.collect(&sink, tick.uptime);
+            }
         },
     );
 }

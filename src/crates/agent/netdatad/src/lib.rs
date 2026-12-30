@@ -26,6 +26,7 @@ pub mod environment;
 pub mod frame;
 mod help;
 mod init;
+mod logind;
 pub mod parts;
 pub mod privileges;
 pub mod report;

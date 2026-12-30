@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What `netdata -W ...` does instead of running the daemon. Each returns the exit code.
 
+use std::fs::File;
+use std::io::{self, Write};
 use std::path::Path;
 
+use flate2::read::MultiGzDecoder;
 use nd_config::linux::LinuxHost;
 use nd_config::sections::directories::Directories as Dirs;
 use nd_config::sections::{db, global, logs, profile};
 use nd_config::{Config, Facts};
 use nd_sqlite::Location;
 use nd_system_info::{
-    BuildInfo, BuildInputs, Directories, InstallType, Runtime, SystemInfo, SystemMemory,
+    BuildInfo, BuildInputs, BuildSlot, Directories, InstallType, Runtime, SystemInfo, SystemMemory,
 };
 use nd_text::pattern::Separators;
 use nd_text::{PatternMatch, PrefixMode, SimplePattern};
@@ -33,6 +36,23 @@ pub fn get(line: CommandLine, file: &str, section: &str, name: &str, default: &s
         return cloud.get(section, name, default);
     }
     config.get(section, name, default)
+}
+
+fn unpack(file: &Path, to: &mut impl Write) -> io::Result<()> {
+    io::copy(&mut MultiGzDecoder::new(File::open(file)?), to).map(drop)
+}
+
+/// Prints the CMake cache of the build, which packages have beside the stock data.
+pub fn cmake_cache() -> u8 {
+    let file = Path::new(built::STOCK_DATA_DIR).join("build-info-cmake-cache.gz");
+    if let Err(e) = unpack(&file, &mut io::stdout().lock()) {
+        println!(
+            "Could not open build info cmake cache archive located at {}: {e}",
+            file.display()
+        );
+        println!("Configured with: {}", built::CONFIGURE);
+    }
+    0
 }
 
 pub fn simple_pattern(pattern: &str, text: &str) -> u8 {
@@ -70,6 +90,7 @@ pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo 
             home: text(&config.get_path("directories", "home", lib)),
         },
     });
+    info.set_enabled(BuildSlot::ExportMongoc, cfg!(feature = "mongodb"));
     info.set_install_type(&InstallType::read(&dirs.config));
     info.set_installed_plugins(dirs.plugins.iter().map(|path| path.as_path()));
     info.set_runtime(&Runtime {
@@ -158,5 +179,24 @@ pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
             tracing::error!("The maintenance of the metadata database failed: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cmake_cache_is_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cache.gz");
+        let packed = File::create(&file).unwrap();
+        let mut packed = flate2::write::GzEncoder::new(packed, flate2::Compression::default());
+        packed.write_all(b"ENABLE_ML:BOOL=ON\n").unwrap();
+        packed.finish().unwrap();
+        let mut shown = Vec::new();
+        unpack(&file, &mut shown).unwrap();
+        assert_eq!(shown, b"ENABLE_ML:BOOL=ON\n");
+        assert!(unpack(&dir.path().join("none.gz"), &mut shown).is_err());
     }
 }

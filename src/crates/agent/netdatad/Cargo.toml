@@ -60,6 +60,7 @@ nd-storage = { workspace = true }
 nd-streaming = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
+flate2 = { workspace = true }
 libc = { workspace = true }
 nix = { workspace = true, features = ["fs", "process", "resource", "signal", "user"] }
 parking_lot = "0.12"

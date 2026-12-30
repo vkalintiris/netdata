@@ -21,6 +21,8 @@ use nix::unistd::Pid;
 mod alerts;
 #[path = "daemon/cloud.rs"]
 mod cloud;
+#[path = "daemon/extras.rs"]
+mod extras;
 #[path = "daemon/gaps.rs"]
 mod gaps;
 #[path = "daemon/mcp.rs"]
@@ -107,6 +109,11 @@ impl Agent {
         self.dir.path().join(name)
     }
 
+    /// The bus of the test, not that of the machine.
+    fn bus(&self) -> String {
+        format!("unix:path={}", self.at("bus").display())
+    }
+
     /// A script in the directory of the plugins.
     fn program(&self, name: &str, script: &str) -> PathBuf {
         let file = self.at("plugins").join(name);
@@ -137,6 +144,7 @@ impl Agent {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("NETDATA_RUN_DIR", self.at("run"))
+            .env("DBUS_SYSTEM_BUS_ADDRESS", self.bus())
             .env("NETDATA_CRASH_REPORTS_URL", &self.reports)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
