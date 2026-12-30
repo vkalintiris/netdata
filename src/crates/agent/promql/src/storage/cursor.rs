@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From netdata-agent/src/storage/cursor.rs at 5e09cda807. "C" in its comments is the storage engine.
+// From netdata-agent/src/storage/cursor.rs at 5e09cda807.
 //! The way along a series.
+//!
+//! One file, because all of it works on the state of one [`Cursor`], and so that changes of the branch can be merged.
+//!
+//! | To follow | Start at |
+//! |---|---|
+//! | The next sample from the page at hand, the fast path | `next_bound`, `bind` |
+//! | All other ways to the next sample: the next page, tier or hole | `next_unbound`, `step` |
+//! | Where a coarse tier hands over to a finer one (a *seam*) | `seam` |
+//! | What is kept, given up and read again | `release`, `replay`, `replay_next` |
+//!
+//! Some values are read ahead of the cursor in *runs* (`raw.rs`). Before the reader of the storage engine goes on from
+//! the place of the cursor again, `unread` gives back what is left of a run.
 use super::{
     Found, PageStore, ReadError, ReadGroup, Series, SeriesCounter, SeriesPage, SeriesSpan, Slot,
     SlotError, SlotState, TIERS,
@@ -105,20 +117,20 @@ pub struct Cursor<P: PageStore> {
     // What `next` needs for each sample comes first.
     readers: Readers<P>,
     bound: Bound,
-    /// What C has read ahead for `next`: the slots from `bound.position` on.
+    /// What is read ahead for `next`: the slots from `bound.position` on.
     forward_run: Run,
     /// The same for a replay: slots with this cadence, after the last one that was returned.
     replay_run: Run,
     replay_cadence: u32,
     /// The replay reads one slot at a time.
     replay_singly: bool,
-    /// The slots that C has read ahead for replays, and that nobody asked for.
+    /// The slots that were read ahead for replays, and that nobody asked for.
     replay_dropped: u64,
     /// The page of `next`, if `page_held`.
     page: SeriesPage,
     page_held: bool,
     replaying: bool,
-    /// The window starts later than C knows.
+    /// The window starts later than the reader knows.
     trim_owed: bool,
     /// Bit `n`: span `n` was begun by the current replay.
     begun: u16,
@@ -135,7 +147,7 @@ pub struct Cursor<P: PageStore> {
 
     end_ms: i64,
     marker: Option<Marker>,
-    /// What C knows about the next span.
+    /// The next span that the storage engine was told of.
     ahead: Option<usize>,
     only_ends: bool,
     error: Option<ReadError>,
@@ -437,7 +449,7 @@ impl<P: PageStore> Cursor<P> {
         }
         let first = ceil_seconds(first_ms);
         self.pass(Which::Replay, first_ms, stop)?;
-        // `replay_next` can be asked for a time before the start. C must not be: it has read up to here.
+        // `replay_next` can be asked for a time before the start. The reader must not be: it has read up to here.
         self.replay.at.next = self.replay.at.next.max(first);
         Ok(())
     }
@@ -464,7 +476,8 @@ impl<P: PageStore> Cursor<P> {
             && let Some(span) = self.replay.at.span.map(usize::from)
             && self.readers.is_open(span)
         {
-            // The slots that were read ahead can end before C sees the end of the replay. Then its page stays in the memory.
+            // The slots that were read ahead can end before the reader sees the end of the replay. Then its page
+            // stays in the memory.
             self.readers.replay_stop(span, true);
         }
         next.map(|_| Next::End)
@@ -486,7 +499,7 @@ impl<P: PageStore> Cursor<P> {
             readers: work.readers,
             lookups: work.lookups,
             acquired_pages: work.pages,
-            // C has counted what it read ahead.
+            // The reader has counted what it read ahead.
             replayed: work.replayed - self.replay_dropped - u64::from(self.replay_run.len()),
             codec_prefix: work.codec_prefix,
             counter_prefix: work.counter_prefix,
@@ -598,7 +611,7 @@ impl<P: PageStore> Cursor<P> {
     }
 
     /// Reads the values from the next slot of the bound page on. It does not read on after `until_ms`: when the caller
-    /// takes all samples up to there, C is at the place from which a release or a replay goes on.
+    /// takes all samples up to there, the reader is at the place from which a release or a replay goes on.
     #[inline(always)]
     fn read_values(&mut self, until_ms: i64) -> Result<(), CursorError> {
         self.unread(Which::Forward);
@@ -645,8 +658,8 @@ impl<P: PageStore> Cursor<P> {
         }
     }
 
-    /// Puts C back to where the cursor is, when it has read values that were not returned. It decodes the page again, so
-    /// after that the cursor reads one slot at a time: until the next page, or the next replay.
+    /// Puts the reader back to where the cursor is, when it has read values that were not returned. It decodes the page
+    /// again, so after that the cursor reads one slot at a time: until the next page, or the next replay.
     fn unread(&mut self, which: Which) {
         let (run, at) = match which {
             Which::Forward => (&mut self.forward_run, &self.forward.at),
@@ -663,7 +676,7 @@ impl<P: PageStore> Cursor<P> {
         }
     }
 
-    /// Forgets what C has read ahead for a replay that ends or starts again. C then has nothing to put back.
+    /// Forgets what was read ahead for a replay that ends or starts again. The reader then has nothing to put back.
     fn drop_replay_run(&mut self) {
         self.replay_dropped += u64::from(self.replay_run.len());
         self.replay_run = Run::default();
@@ -674,7 +687,7 @@ impl<P: PageStore> Cursor<P> {
         self.forward.at.span.map_or(0, usize::from)
     }
 
-    /// The next sample of the replay, if C has read it ahead.
+    /// The next sample of the replay, if it is read ahead.
     #[inline(always)]
     fn replayed(&mut self, until: i64) -> Option<Next> {
         if !self.readers.has(&self.replay_run) {
@@ -745,7 +758,7 @@ impl<P: PageStore> Cursor<P> {
         let span = self.span(i);
         let mut last = page.last.min(span.last).min(self.last);
         if i + 1 < self.spans().len() {
-            // After the last second of a span C has to know the next one.
+            // After the last second of a span the next one has to be known.
             last = last.min(span.last - 1);
         }
         if at.next > last {
@@ -818,8 +831,8 @@ impl<P: PageStore> Cursor<P> {
         self.fail(error)
     }
 
-    /// Says to C where `next` reads on. Other cursors read ahead for this one, so C must know it before any call that may
-    /// read from the disk, and after each change.
+    /// Says to the storage engine where `next` reads on. Other cursors read ahead for this one, so it must know that
+    /// before any call that may read from the disk, and after each change.
     fn tell_ahead(&mut self) {
         let span = if self.error.is_some() || self.has_ended(Which::Forward) {
             None
@@ -832,7 +845,7 @@ impl<P: PageStore> Cursor<P> {
         }
     }
 
-    /// Says to C which spans have the ends of the window that starts at `first`.
+    /// Says to the storage engine which spans have the ends of the window that starts at `first`.
     fn tell_ends(&mut self, first: i64) {
         if self.only_ends {
             let lower = self.spans().iter().position(|span| first <= reach(span));
@@ -841,7 +854,8 @@ impl<P: PageStore> Cursor<P> {
         }
     }
 
-    /// `next_bound` gives samples up without a word to C. Each call but the next bound sample has to say it first.
+    /// `next_bound` gives samples up without a word to the reader. Each call but the next bound sample has to say it
+    /// first.
     fn pay_trim(&mut self) {
         if self.trim_owed {
             self.trim_owed = false;
@@ -1047,7 +1061,7 @@ impl<P: PageStore> Cursor<P> {
         let end = gap.last.min(span_last);
         if cadence != 0 && duration >= cadence {
             let time = (gap.first + duration % cadence).max(self.forward.wanted);
-            // A span with a boundary has a page at the end of the coarse slot: `rrdeng_read_check_cadence` when C opens a series.
+            // A span has a boundary only when the finer tier has a slot at the end of the coarse one.
             debug_assert!(
                 time >= self.forward.at.next,
                 "a hole goes on past the end of a coarse slot"
@@ -1065,7 +1079,7 @@ impl<P: PageStore> Cursor<P> {
         None
     }
 
-    /// As `forward_slot`. C has the pages of a replay, and gives the holes too.
+    /// As `forward_slot`. The reader has the pages of a replay, and gives the holes too.
     fn replay_slot(
         &mut self,
         i: usize,
@@ -1146,7 +1160,7 @@ impl<P: PageStore> Cursor<P> {
         stop: &Stop<'_>,
     ) -> Result<Option<Next>, CursorError> {
         let i = span - 1;
-        // The page can be gone when only the ends are kept, so a replay gets it from C.
+        // The page can be gone when only the ends are kept, so a replay asks the reader for the slot again.
         let windowed = which == Which::Replay && self.only_ends;
         let slot = if windowed {
             self.seam_in_window(i, time, stop)?
@@ -1200,7 +1214,7 @@ impl<P: PageStore> Cursor<P> {
         Ok(Some(sample(time, value)))
     }
 
-    /// The slot of a seam that ends at `time`, from the window that C has. `None`: it has no value.
+    /// The slot of a seam that ends at `time`, from the window that the reader keeps. `None`: it has no value.
     fn seam_in_window(
         &mut self,
         i: usize,

@@ -190,7 +190,7 @@ pub fn prometheus_name(name: &[u8]) -> Vec<u8> {
     if name.contains(&0) {
         return Vec::new();
     }
-    // The tests of the branch count how often a name is made.
+    // Tests count how often a name is made, under the name of the C function.
     #[cfg(test)]
     crate::fake::count("prometheus_rrdlabels_sanitize_name");
     nd_text::sanitize::prometheus_label_name(name, name.len() + 1)

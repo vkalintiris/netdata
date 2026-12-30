@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From netdata-agent/src/storage/tests.rs at 5e09cda807. The tests of the rules of C at the boundary are left out.
+// From netdata-agent/src/storage/tests.rs at 5e09cda807. Its tests of the calls into C are left out.
 //! The way along a series, on the fake storage engine.
 use super::{
     raw::{Readers, Run},
@@ -658,8 +658,8 @@ fn cursors_of_a_group_can_take_turns_at_each_sample() {
     }
 }
 
-/// To give back what was read ahead, C decodes the page again. At each sample that costs far more than it saves, and the
-/// answers are the same: only this test sees it.
+/// To give back what was read ahead, the reader decodes the page again. At each sample that costs far more than it
+/// saves, and the answers are the same: only this test sees it.
 #[test]
 fn no_way_of_reading_decodes_a_page_again_and_again() {
     const SLOTS: i64 = 1000;
@@ -808,7 +808,7 @@ fn what_is_read_ahead_and_not_returned_does_not_count() {
 }
 
 #[test]
-fn a_release_after_each_sample_does_not_call_c_each_time() {
+fn a_release_after_each_sample_does_not_call_the_reader_each_time() {
     let fake = Fake::start();
     let stop = Stop::never();
     for counter in [false, true] {

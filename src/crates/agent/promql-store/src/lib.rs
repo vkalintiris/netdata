@@ -13,6 +13,9 @@
 //!
 //! Nothing here takes the collection lock of a chart, and no lock is held between two steps of a walk. A walk reads each
 //! list as it was when it came to it, so it can miss what was added after that.
+//!
+//! The C files that the modules name are not all in this tree. They are on the branch `sjr-health` at revision
+//! `5e09cda807`.
 
 mod catalogue;
 mod reader;

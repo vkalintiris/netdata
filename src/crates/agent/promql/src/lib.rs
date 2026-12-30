@@ -17,12 +17,15 @@
 //! Most files come from the branch `sjr-health` at revision `5e09cda807`, directory `src/crates`. They keep their names,
 //! so that later changes of the branch can be merged. Each file says what it comes from.
 //!
+//! What a comment names of the branch may not be in this tree: its crates `netdata-agent` and `netdata-promql`, and C
+//! sources under `src/`. Read them at that revision, for example with `git show 5e09cda807:<path>`.
+//!
 //! | Here | On the branch |
 //! |---|---|
 //! | `http/` | `netdata-promql/src/http/` |
 //! | `agent/` | `netdata-promql/src/agent/` |
 //! | `storage/{cursor,series,raw}.rs`, `storage/tests.rs` | `netdata-agent/src/storage/` |
-//! | `storage/pages.rs` | `netdata-agent/src/sys/storage.rs`, `storage/error.rs` |
+//! | `storage/pages.rs` | `netdata-agent/src/{sys/storage.rs,storage/error.rs}` |
 //! | `catalogue.rs` | the parts of `netdata-agent/src/{hosts,contexts,labels,text}.rs` that PromQL uses |
 //! | `stop.rs` | `netdata-agent/src/stop.rs` |
 //! | `fake/` | `netdata-agent/src/fake/` |

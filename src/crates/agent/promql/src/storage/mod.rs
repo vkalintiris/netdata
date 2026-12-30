@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From netdata-agent/src/storage and src/sys/storage.rs at 5e09cda807.
+// From netdata-agent/src/storage and netdata-agent/src/sys/storage.rs at 5e09cda807.
 //! The stored samples of a metric.
 //!
 //! The line between the storage engine and this module is the page. The engine has the files, the pages with their
