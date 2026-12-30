@@ -9,7 +9,8 @@ use nd_exporting::{CHARTS, CpuTime, Report, chart_id};
 
 use crate::direct::Direct;
 
-/// The chart of the work for all instances. In C this is the time of threads.
+/// The chart of the work for all instances. Its title speaks of a thread; the values are the processor time of that
+/// work.
 const CPU: ChartSpec<'_> = ChartSpec {
     type_id: "netdata",
     id: "exporting_main_thread_cpu",

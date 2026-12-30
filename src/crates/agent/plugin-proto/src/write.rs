@@ -283,7 +283,7 @@ pub fn begin2(
     out.push(b'\n');
 }
 
-/// `buffer_print_sn_flags()`.
+/// The flags of a value: `E` for an empty slot, else `A` (not anomalous) and `R` (reset), or `''` for neither.
 #[inline]
 fn sn_flags(out: &mut Vec<u8>, flags: SnFlags, send_anomaly_bit: bool) {
     if flags == EMPTY_SLOT {

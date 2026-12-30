@@ -36,7 +36,8 @@ pub struct Identity {
     pub node_id: Option<Uuid>,
 }
 
-/// The first check of the dimensions starts half an hour after the start of the daemon.
+/// Identities are kept so long. The clean-up of the database, which removes the rows of metrics without samples, looks
+/// at the dimensions for the first time half an hour after the start.
 const KEEP_IDENTITIES: Seconds = 3600;
 /// Every metric that stops can end at the clock, so a large host must not be read again soon for it.
 const LOOK_AGAIN_AFTER: Seconds = 3600;

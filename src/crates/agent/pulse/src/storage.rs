@@ -246,7 +246,7 @@ impl Charts {
     pub fn new(tables: &Tables) -> Self {
         let once = Instance::default;
         Self {
-            // C names another module for this one
+            // its module is `stats`, not `pulse`
             retention: tables.stats(&RETENTION),
             tiers: HashMap::new(),
             retention_due: Every::new(RETENTION_EVERY),

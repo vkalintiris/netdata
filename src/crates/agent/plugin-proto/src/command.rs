@@ -41,7 +41,7 @@ impl Access {
     /// The old role `admin`.
     pub const ADMIN: Self = Self(0x7b);
 
-    /// `http_access_from_hex()`.
+    /// From hex, with or without `0x`. Unknown bits are dropped.
     pub fn from_hex(word: &[u8]) -> Self {
         let hex = match word {
             [b'0', b'x' | b'X', rest @ ..] => rest,

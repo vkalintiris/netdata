@@ -18,7 +18,7 @@ use crate::{
     parse,
 };
 
-/// `RRD_ID_LENGTH_MAX`.
+/// The longest id in a private chart, in bytes. Metric names are cut to it first.
 const ID_MAX: usize = 1200;
 const TYPES: usize = KINDS.len();
 
@@ -91,7 +91,7 @@ struct Application {
 pub struct Statsd {
     options: Options,
     private_matching: SimplePattern,
-    /// In the order C walks them: the last one read comes first, for applications and for their charts.
+    /// The last one read comes first, for applications and for their charts.
     apps: Vec<Application>,
     app_charts: HashMap<String, AppDef>,
     metrics: Vec<Option<Metric>>,
@@ -290,7 +290,7 @@ impl Statsd {
             {
                 continue;
             }
-            // of several applications, the last one decides
+            // of several applications, the last one here, which was read first, decides
             metric.plan.private = app.private_charts;
             metric.plan.gaps = app.gaps;
             decided = true;
@@ -370,7 +370,7 @@ impl Statsd {
 
         if plan.private && !plan.obsolete && (updated || !plan.gaps) {
             let update = private_update(metric, &self.options);
-            // two metrics with one chart id: C keeps the values of the one it flushed first
+            // two metrics with one chart id: the one flushed first wins
             charts.entry(update.chart.id.clone()).or_insert(update);
         }
 

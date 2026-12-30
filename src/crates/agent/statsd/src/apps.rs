@@ -105,7 +105,7 @@ pub(crate) struct App {
     pub charts: Vec<ChartLines>,
 }
 
-/// The applications, in the order their files were read. Where two disagree, C lets the one read first win.
+/// The applications, in the order their files were read. Where two disagree, the one read first wins.
 #[derive(Debug, Default)]
 pub struct Apps {
     pub(crate) apps: Vec<App>,

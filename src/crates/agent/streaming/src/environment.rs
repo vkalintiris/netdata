@@ -50,8 +50,7 @@ pub trait Environment: Send + Sync + 'static {
     /// The parent knows the node id of the host, and [`Host::node_id`] has it now. `url` is the Cloud of the parent, for the
     /// dashboard of an agent that is not connected itself.
     fn node_id_adopted(&self, host: &Arc<Host>, url: &str) {}
-    /// The child that sends us the host must get the path again, or the node id: `stream_path_send_to_child()` and
-    /// `stream_receiver_send_node_and_claim_id_to_child()` in C.
+    /// The child that sends us the host must get the path again, or the node id.
     fn tell_child(&self, host: &Arc<Host>, news: News) {}
 }
 

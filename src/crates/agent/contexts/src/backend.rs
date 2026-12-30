@@ -129,7 +129,7 @@ impl std::error::Error for Unreadable {}
 /// `host` is always the machine GUID. What is stored must be in the database before a host is loaded again, which is
 /// minutes later: a queue that is written every few seconds is fine.
 pub trait Backend: Send + Sync + 'static {
-    /// Contexts of version zero, which C ignores, may be given too.
+    /// Contexts of version zero may be given too; they are skipped.
     fn read_contexts(
         &self,
         host: &Uuid,

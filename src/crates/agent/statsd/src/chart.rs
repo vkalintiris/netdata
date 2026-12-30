@@ -8,7 +8,7 @@ use nd_text::sanitize::{RRD_STRING, fix_chart_name, text_sanitize};
 
 pub const PLUGIN: &str = "statsd.plugin";
 
-/// `NETDATA_CHART_PRIO_STATSD_PRIVATE`.
+/// Of private charts, and of application charts that give none.
 pub const PRIORITY_PRIVATE: i64 = 90000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub struct DimensionDef {
 }
 
 impl DimensionDef {
-    /// `rrddim_add()` without a name takes the id; a given name is sanitized.
+    /// Without a name the id is the name; a given name is sanitized.
     pub(crate) fn new(
         id: &str,
         name: &[u8],
@@ -100,12 +100,12 @@ pub(crate) fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A title, family, context, units or dimension name (`rrd_string_strdupz()`).
+/// Sanitizes a title, family, context, units or dimension name.
 pub(crate) fn rrd_text(text: &[u8]) -> String {
     lossy(&text_sanitize(text, text.len() * 2 + 1, &RRD_STRING, true, "").text)
 }
 
-/// `netdata_fix_chart_id()` and `netdata_fix_chart_name()`.
+/// An id or name of a chart, with the characters that it may not have replaced.
 pub(crate) fn chart_id(text: &[u8]) -> String {
     lossy(&fix_chart_name(text))
 }

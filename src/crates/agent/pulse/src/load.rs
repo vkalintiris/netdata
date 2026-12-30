@@ -363,7 +363,7 @@ impl Charts {
             ],
             aclk: tables.pulse(&ACLK).charts(labelled()),
             aclk_extended: tables.pulse(&ACLK_EXTENDED).charts(labelled()),
-            // C gives this one no label
+            // without the label `endpoint`
             acks: tables.pulse(&ACKS).charts(once()),
         }
     }

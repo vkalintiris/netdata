@@ -294,7 +294,7 @@ struct Node {
     refused: Refused,
 }
 
-/// Why connections ended, as the dimensions of C: a reason, `info`, `connect` and `other`.
+/// The dimensions of the event charts: one for each reason, then `info`, `connect` and `other`.
 const REASONS: usize = 42;
 const INFO: usize = REASONS;
 const CONNECT: usize = REASONS + 1;
@@ -607,7 +607,7 @@ impl Charts {
             if let Some(slot) = rejections.0.get_mut(CONNECT) {
                 *slot = requests;
             }
-            // accepted connections, which C counts with those that ended
+            // this chart also has the accepted connections, as `connected`
             disconnects.add(HandshakeReason(1), connected);
             in_rejected.update(cx, &rejections);
             in_left.update(cx, &disconnects);

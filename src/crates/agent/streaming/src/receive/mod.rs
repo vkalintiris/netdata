@@ -145,7 +145,7 @@ impl Shared {
             // the first agent on the way up that is connected gives the claim id to all before it
             .or_else(|| self.sender.link(host).claim_of_parent())
             .unwrap_or_default();
-        // C children ignore a nil claim id (`stream_sender_get_node_and_claim_id_from_parent()`)
+        // a nil claim id says that there is none any more; C children ignore it
         let is_unclaimed = has_changed && agent.claim_id.is_none() && claim_id.is_nil();
         if node_id.is_nil() && !is_unclaimed {
             return;

@@ -17,7 +17,7 @@ pub struct Gaps {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
-    /// `update every (flushInterval)`, in seconds; never below the one of the daemon.
+    /// `update every (flushInterval)`, in seconds. The caller gives at least that of the daemon.
     pub update_every: u32,
     /// `create private charts for metrics matching`, a simple pattern.
     pub private_charts_matching: String,

@@ -25,6 +25,18 @@
 //!     assert!(set.value.is_none()); // "#": the value is the collected one
 //! }
 //! ```
+//!
+//! What a caller must do:
+//!
+//! - Use one [`Parser`] for each connection, and give it each line with its newline. Disconnect the peer on an error.
+//! - Ask [`ParentParser::line_limit`] before each line of a parent.
+//! - Sanitize ids, names and texts before [`mod@write`] gets them: it escapes nothing. A quote or a newline would end a
+//!   word or a line.
+//! - Validate the body of a function call before [`write::call_function`], or the body can carry commands.
+//! - Check what needs state: the current chart or host, whether a chart or a transaction exists, and what the peer can
+//!   do.
+//!
+//! To read the code, begin with `parser.rs` (a plugin or a child), `parent.rs` (a parent) and `write.rs`.
 
 pub mod command;
 pub mod dyncfg;

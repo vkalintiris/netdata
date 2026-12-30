@@ -12,7 +12,18 @@
 //! The charts of StatsD about itself are in what `nd_statsd::Statsd::flush` gives, and those of the cgroups discovery are
 //! made by `nd-collect`.
 //!
-//! Nothing here waits for a lock that collection holds.
+//! Nothing here waits for a lock that collection holds. [`Pulse::collect`] asks the storage engines for their figures,
+//! which can wait for the disk, so call it on a thread that may block.
+//!
+//! # What the caller must also do
+//!
+//! - Make the [`Pulse`] when the daemon starts, because the uptime counts from then.
+//! - Name threads so that [`subsystem_of`] knows them. The others count as `other`.
+//! - Call [`ExportingCharts::update`] for each report of exporting, and [`ExportingCharts::update_main`] for its
+//!   processor time.
+//! - Call [`MlCharts::host`] after each detection of a host, and [`MlCharts::forget_removed`] after each round.
+//!
+//! To read the code, begin with [`Pulse::collect`].
 
 mod counters;
 mod daemon;

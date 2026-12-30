@@ -24,7 +24,7 @@ use crate::{aggregator::Statsd, options::Options};
 
 /// The largest datagram, and the longest line of a stream.
 const BUFFER: usize = 65535;
-/// What `listen-sockets.c` asks of the kernel.
+/// The receive buffer that is asked for each internet socket.
 const RECEIVE_BUFFER: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,6 +4,20 @@
 //! [`Statsd`] holds the metrics. [`Statsd::process`] takes what arrived, and [`Statsd::flush`], called once every
 //! [`Options::update_every`] seconds, returns the charts and their values as plain data. [`Server`] feeds a shared
 //! `Statsd` from the network.
+//!
+//! # Use
+//!
+//! 1. Read the applications with [`Apps::load`] and make the [`Statsd`]. [`Options::update_every`] must not be less
+//!    than that of the daemon. The crate does not know it, so the caller makes sure.
+//! 2. Open the sockets with [`Server::bind`], and run [`Server::run`] on a Tokio runtime.
+//! 3. In each interval call [`Statsd::flush`], release the lock, and give the result to [`HostCharts::apply`]. So the
+//!    server does not wait for the collection. A caller that collects the result itself stores the values first, and
+//!    then marks what [`Flush::obsolete`] names. A value that is `None` leaves a gap.
+//!
+//! The number of metric names, of members of a set, and of samples of a timer or histogram in one interval has no
+//! limit. Do not expose the server to senders that you do not trust.
+//!
+//! To read the code, begin with `aggregator.rs` ([`Statsd::process`] and [`Statsd::flush`]).
 
 mod aggregator;
 mod apps;

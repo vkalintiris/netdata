@@ -20,7 +20,7 @@ const fn origin(plugin: &'static str, module: &'static str) -> ModuleDef {
     }
 }
 
-/// The charts of C differ in their plugin and module.
+/// The plugin is `netdata` with the module `pulse` or `stats`, or `registry`: one maker for each.
 pub(crate) struct Tables {
     pulse: Env,
     stats: Env,
